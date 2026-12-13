@@ -56,6 +56,386 @@ pub struct TmuxThemeEngine {
     pub console: ConsoleSettings,
     /// tmux format: true for a session pickers may list ([terminal.sessions].hidden_session_prefixes).
     pub visible_session: String,
+    pub agent_hud: Option<AgentHud>,
+    pub header: Option<HeaderSettings>,
+}
+
+/// Agent-only status selection and bounded native segment command from the SSOT.
+#[derive(Debug, Clone)]
+pub struct AgentHud {
+    pub selector: String,
+    pub command: String,
+}
+
+impl AgentHud {
+    fn from_toml(doc: &toml::Value) -> Result<Option<Self>, String> {
+        let tmux = &doc["theme"]["tmux"];
+        let Some(agent) = tmux.get("presets").and_then(|p| p.get("agent")) else {
+            return Ok(None);
+        };
+        if agent.get("enabled").and_then(toml::Value::as_bool) != Some(true) {
+            return Ok(None);
+        }
+        for (key, allowed) in [
+            (
+                "segments",
+                &[
+                    "identity",
+                    "state",
+                    "relay",
+                    "permission",
+                    "worktree",
+                    "result",
+                ][..],
+            ),
+            ("compact_segments", &["identity", "state", "unread"][..]),
+        ] {
+            let actual = agent
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .ok_or("missing agent HUD segments")?;
+            if actual.len() != allowed.len()
+                || actual
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .collect::<Vec<_>>()
+                    != allowed
+            {
+                return Err(format!(
+                    "agent HUD {key} must contain only its documented operational fields"
+                ));
+            }
+        }
+        let safe = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 160
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" _-.*?/".contains(&b))
+        };
+        let mut conditions = vec!["#{!=:#{@mios-agent-kind},}".to_string()];
+        for (key, field, op) in [
+            ("session_patterns", "session_name", "m"),
+            ("window_names", "window_name", "=="),
+        ] {
+            for v in agent
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .ok_or("missing agent selectors")?
+            {
+                let v = v
+                    .as_str()
+                    .filter(|s| safe(s))
+                    .ok_or("unsafe agent selector")?;
+                conditions.push(format!("#{{{op}:{v},#{{{field}}}}}"));
+            }
+        }
+        if let Some(profiles) = tmux
+            .get("preset_by_profile")
+            .and_then(toml::Value::as_table)
+        {
+            for (profile, preset) in profiles {
+                if !safe(profile) || preset.as_str() != Some("agent") {
+                    return Err("invalid preset_by_profile".into());
+                }
+                if tmux.get("profile").and_then(toml::Value::as_str) == Some(profile) {
+                    conditions.push("1".into());
+                }
+                for key in ["@mios-profile", "MIOS_PROFILE"] {
+                    conditions.push(format!("#{{==:#{{{key}}},{profile}}}"));
+                }
+            }
+        }
+        let selector = conditions
+            .into_iter()
+            .reduce(|a, b| format!("#{{||:{a},{b}}}"))
+            .unwrap();
+        let binary = doc["mcp"]["agents"]["binary"]
+            .as_str()
+            .filter(|s| s.starts_with('/') && !s.contains([' ', '*', '?']) && safe(s))
+            .ok_or("invalid agent binary")?;
+        let directory = doc["mcp"]["agents"]["state_directory"]
+            .as_str()
+            .filter(|s| {
+                safe(s)
+                    && !s.contains([' ', '*', '?'])
+                    && !s.starts_with('/')
+                    && !s.split('/').any(|p| p == "..")
+            })
+            .ok_or("invalid relay state directory")?;
+        let budget = agent
+            .get("budget_ms")
+            .and_then(toml::Value::as_integer)
+            .filter(|n| (10..=1000).contains(n))
+            .ok_or("invalid HUD budget_ms")?;
+        let interval = tmux["status_interval_s"]
+            .as_integer()
+            .filter(|n| *n > 0)
+            .ok_or("invalid status interval")?;
+        let limit = doc["mcp"]["agents"]["max_state_bytes"]
+            .as_integer()
+            .filter(|n| *n > 0)
+            .ok_or("invalid relay state budget")?;
+        Ok(Some(Self { selector, command: format!("{binary} --status-segment #{{q:pane_id}} --socket #{{q:socket_path}} --interval {interval} --budget-ms {budget} --state-directory {directory} --max-bytes {limit}") }))
+    }
+}
+
+/// Shared tiled and popup headers. Values are inert SSOT text, never tmux commands.
+#[derive(Debug, Clone)]
+pub struct HeaderSettings {
+    controls: Vec<String>,
+    control_glyphs: BTreeMap<String, String>,
+    control_colors: BTreeMap<String, String>,
+    status_glyphs: BTreeMap<String, String>,
+    status_colors: BTreeMap<String, String>,
+    ascii: BTreeMap<String, String>,
+    apps: BTreeMap<String, (String, String)>,
+    app_glyph: String,
+    app_ascii: String,
+}
+
+impl HeaderSettings {
+    fn from_toml(doc: &toml::Value) -> Result<Option<Self>, String> {
+        let Some(h) = doc["theme"]["tmux"].get("header") else {
+            return Ok(None);
+        };
+        let inert = |v: &toml::Value| -> Result<String, String> {
+            let s = v.as_str().ok_or("header value must be text")?;
+            if s.is_empty()
+                || s.len() > 64
+                || s.chars().any(|c| c.is_control() || "#'\"\\,{}".contains(c))
+            {
+                return Err("unsafe tmux header text".into());
+            }
+            Ok(s.into())
+        };
+        let table = |name: &str| -> Result<BTreeMap<String, String>, String> {
+            h.get(name)
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("missing header {name}"))?
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), inert(v)?)))
+                .collect()
+        };
+        if h.get("align").and_then(toml::Value::as_str) != Some("centre") {
+            return Err("header align must be centre".into());
+        }
+        let controls = h
+            .get("controls")
+            .and_then(toml::Value::as_array)
+            .ok_or("missing header controls")?
+            .iter()
+            .map(inert)
+            .collect::<Result<Vec<_>, _>>()?;
+        let allowed = ["close", "park", "zoom", "float"];
+        let unique = controls.iter().collect::<std::collections::BTreeSet<_>>();
+        if controls.len() != allowed.len()
+            || unique.len() != controls.len()
+            || controls.iter().any(|s| !allowed.contains(&s.as_str()))
+        {
+            return Err("header controls must contain close, park, zoom and float once".into());
+        }
+        let control_glyphs = table("control_glyphs")?;
+        let control_colors = table("control_colors")?;
+        let status_glyphs = table("status_glyphs")?;
+        let status_colors = table("status_colors")?;
+        let ascii = table("ascii_fallback")?;
+        for key in &controls {
+            if !control_glyphs.contains_key(key)
+                || !control_colors.contains_key(key)
+                || !ascii.contains_key(key)
+            {
+                return Err(format!("missing header control {key}"));
+            }
+        }
+        for key in [
+            "running", "queued", "waiting", "blocked", "parked", "error", "done", "unknown",
+        ] {
+            if !status_glyphs.contains_key(key)
+                || !status_colors.contains_key(key)
+                || !ascii.contains_key(key)
+            {
+                return Err(format!("missing header state {key}"));
+            }
+        }
+        for key in status_glyphs.keys() {
+            if ![
+                "running", "queued", "waiting", "blocked", "parked", "error", "done", "unknown",
+            ]
+            .contains(&key.as_str())
+            {
+                return Err("unknown header state".into());
+            }
+        }
+        for reference in control_colors.values().chain(status_colors.values()) {
+            let key = reference
+                .strip_prefix("colors.")
+                .ok_or("header colours must reference colors tokens")?;
+            if doc
+                .get("colors")
+                .and_then(|c| c.get(key))
+                .and_then(toml::Value::as_str)
+                .is_none()
+            {
+                return Err(format!("unknown header colour token {key}"));
+            }
+        }
+        if ascii.values().any(|s| !s.is_ascii()) {
+            return Err("header fallback must be ASCII".into());
+        }
+        let mut apps = BTreeMap::new();
+        if let Some(rows) = doc
+            .get("agent_cli")
+            .and_then(|c| c.get("tools"))
+            .and_then(toml::Value::as_array)
+        {
+            for row in rows {
+                let name = row
+                    .get("name")
+                    .and_then(toml::Value::as_str)
+                    .ok_or("missing agent name")?;
+                if !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+                {
+                    return Err("unsafe agent name for header".into());
+                }
+                if let (Some(glyph), Some(ascii)) =
+                    (row.get("header_glyph"), row.get("header_ascii"))
+                {
+                    let ascii = inert(ascii)?;
+                    if !ascii.is_ascii() {
+                        return Err("agent header fallback must be ASCII".into());
+                    }
+                    apps.insert(name.into(), (inert(glyph)?, ascii));
+                }
+            }
+        }
+        let app_glyph = inert(h.get("app_glyph").ok_or("missing header app_glyph")?)?;
+        let app_ascii = inert(h.get("app_ascii").ok_or("missing header app_ascii")?)?;
+        if !app_ascii.is_ascii() {
+            return Err("header app_ascii must be ASCII".into());
+        }
+        Ok(Some(Self {
+            controls,
+            control_glyphs,
+            control_colors,
+            status_glyphs,
+            status_colors,
+            ascii,
+            apps,
+            app_glyph,
+            app_ascii,
+        }))
+    }
+
+    fn lines(&self, engine: &TmuxThemeEngine) -> Vec<String> {
+        let ascii_mode = engine.glyph_mode == "ascii"
+            || (engine.glyph_mode == "auto" && !engine.font.to_lowercase().contains("nerd"));
+        let mut lines = Vec::new();
+        let mut set =
+            |key: &str, value: &str| lines.push(format!("set -g @mios-{key} \"{value}\""));
+        for tier in ["nerd", "ascii", "vt"] {
+            let color = |reference: &str| -> &str {
+                let key = reference.trim_start_matches("colors.");
+                if tier == "vt" {
+                    engine
+                        .console
+                        .colors
+                        .get(key)
+                        .map(String::as_str)
+                        .unwrap_or(&engine.console.colors["fg"])
+                } else {
+                    &engine.palette[key]
+                }
+            };
+            let controls = self
+                .controls
+                .iter()
+                .map(|key| {
+                    let glyph = if tier == "nerd" && !ascii_mode {
+                        &self.control_glyphs[key]
+                    } else {
+                        &self.ascii[key]
+                    };
+                    format!(
+                        "#[fg={}]{}#[default]",
+                        color(&self.control_colors[key]),
+                        glyph
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            set(
+                &format!("header-controls-{tier}"),
+                &format!("#[align=left]{controls}"),
+            );
+            let mut state = format!("#{{E:@mios-header-state-{tier}-unknown}}");
+            for (key, glyph) in &self.status_glyphs {
+                let glyph = if tier == "nerd" && !ascii_mode {
+                    glyph
+                } else {
+                    &self.ascii[key]
+                };
+                let option = format!("header-state-{tier}-{key}");
+                set(
+                    &option,
+                    &format!(
+                        "#[fg={}]{}#[default]",
+                        color(&self.status_colors[key]),
+                        glyph
+                    ),
+                );
+                state = format!(
+                    "#{{?#{{==:#{{@mios-agent-state}},{key}}},#{{E:@mios-{option}}},{state}}}"
+                );
+            }
+            set(&format!("header-state-{tier}"), &state);
+            let mut app = if tier == "nerd" && !ascii_mode {
+                self.app_glyph.clone()
+            } else {
+                self.app_ascii.clone()
+            };
+            for (name, (glyph, ascii)) in &self.apps {
+                let value = if tier == "nerd" && !ascii_mode {
+                    glyph
+                } else {
+                    ascii
+                };
+                app = format!("#{{?#{{==:#{{@mios-agent-kind}},{name}}},{value},{app}}}");
+            }
+            set(&format!("header-app-{tier}"), &app);
+            let hud = if engine.sysmon {
+                " #{E:@mios-agent-hud}"
+            } else {
+                ""
+            };
+            set(&format!("pane-header-agent-{tier}"),
+                &format!("#[align=left]#{{E:@mios-header-app-{tier}}} #{{E:@mios-header-state-{tier}}} #[align=centre]#{{pane_title}}{hud}"));
+        }
+        let narrow = format!("#{{e|<:#{{client_width}},{}}}", engine.narrow_cols);
+        for key in [
+            "header-controls",
+            "header-state",
+            "header-app",
+            "pane-header-agent",
+        ] {
+            let ordinary = if ascii_mode {
+                format!("#{{E:@mios-{key}-ascii}}")
+            } else if engine.narrow_cols > 0 {
+                format!("#{{?{narrow},#{{E:@mios-{key}-ascii}},#{{E:@mios-{key}-nerd}}}}")
+            } else {
+                format!("#{{E:@mios-{key}-nerd}}")
+            };
+            set(
+                key,
+                &format!("#{{?#{{E:@mios-console-client}},#{{E:@mios-{key}-vt}},{ordinary}}}"),
+            );
+        }
+        set("pane-header-role", "#[align=centre]#{pane_title}");
+        set("pane-header", "#{?#{!=:#{@mios-agent-kind},},#{E:@mios-pane-header-agent},#{E:@mios-pane-header-role}}");
+        set("popup-header", "#{E:@mios-header-controls} #[align=centre]#{?#{!=:#{@mios-popup-title},},#{@mios-popup-title},#{pane_title}}");
+        lines
+    }
 }
 
 /// Linux-console variant of the status line and menus ([theme.tmux.console]).
@@ -488,7 +868,9 @@ impl TmuxThemeEngine {
             .and_then(|v| v.as_table())
             .ok_or("Missing [theme.tmux.console] section in mios.toml")?;
         let mut console_colors = BTreeMap::new();
-        for key in ["fg", "bg", "accent", "cursor", "muted", "success"] {
+        for key in [
+            "fg", "bg", "accent", "cursor", "muted", "success", "error", "warning",
+        ] {
             let v = console_tbl
                 .get(key)
                 .and_then(|v| v.as_str())
@@ -529,6 +911,8 @@ impl TmuxThemeEngine {
             workspace_hooks,
             console,
             visible_session,
+            agent_hud: AgentHud::from_toml(doc)?,
+            header: HeaderSettings::from_toml(doc)?,
         })
     }
 
@@ -663,7 +1047,16 @@ impl TmuxThemeEngine {
         for hook in OWNED_HOOKS {
             lines.push(format!("set-hook -gu {hook}[90]"));
         }
+        lines.push("set -g @mios-workspace-relay-command ''".into());
         if let Some(command) = &self.workspace_startup {
+            // Mouse callbacks share the validated SSOT binary and the event's pane/socket.
+            let relay_command = command
+                .strip_suffix(" --workspace-hook ensure")
+                .ok_or("invalid workspace callback command")?;
+            lines.push(format!(
+                "set -g @mios-workspace-relay-command {}",
+                serde_json::to_string(relay_command).map_err(|e| e.to_string())?
+            ));
             let run = format!(
                 "run-shell -b {}",
                 serde_json::to_string(command).map_err(|e| e.to_string())?
@@ -850,6 +1243,32 @@ impl TmuxThemeEngine {
             &vt_right_narrow,
         ));
 
+        // The native relay, like sysmon, is available in the Linux guest only.
+        if let Some(hud) = self.agent_hud.as_ref().filter(|_| self.sysmon) {
+            // Preserve tmux's desktop layout and its left/right budgets exactly. Select the HUD
+            // at the status-format boundary so it occupies the row without window names or clocks.
+            // Capture once, making source-file idempotent; no styles appear inside conditionals.
+            lines.push("if-shell -F '#{==:#{@mios-status-format-desktop},}' 'set -gF @mios-status-format-desktop \"#{status-format[0]}\"'".into());
+            lines.push(format!("set -g @mios-agent-selected '{}'", hud.selector));
+            lines.push(format!(
+                "set -g @mios-agent-hud-wide \"#({})\"",
+                hud.command
+            ));
+            lines.push(format!(
+                "set -g @mios-agent-hud-narrow \"#({} --compact)\"",
+                hud.command
+            ));
+            lines.push(format!("set -g @mios-agent-hud \"#{{?{narrow},#{{E:@mios-agent-hud-narrow}},#{{E:@mios-agent-hud-wide}}}}\""));
+            lines.push("set -g status-format[0] \"#{?#{E:@mios-agent-selected},#{E:@mios-agent-hud},#{E:@mios-status-format-desktop}}\"".into());
+        } else {
+            // Disabling the preset on reload restores the saved desktop row.
+            lines.push("if-shell -F '#{!=:#{@mios-status-format-desktop},}' 'set -gF status-format[0] \"#{@mios-status-format-desktop}\"'".into());
+        }
+
+        if let Some(header) = &self.header {
+            lines.extend(header.lines(self));
+        }
+
         let substitutions: Vec<(char, &str)> = vec![
             ('', &self.prompt.powerline_left),
             ('', &self.prompt.powerline_right),
@@ -964,6 +1383,259 @@ mod remote_status_tests {
         with(ssot(), &[("narrow_cols", toml::Value::Integer(0))])
     }
 
+    #[test]
+    fn agent_preset_contains_only_bounded_operational_command_and_desktop_is_unchanged() {
+        let enabled = ssot();
+        let mut disabled = enabled.clone();
+        disabled["theme"]["tmux"]["presets"]["agent"]["enabled"] = false.into();
+        for style in ["rounded", "powerline", "minimal"] {
+            let on = render(&enabled, style, true);
+            let off = render(&disabled, style, true);
+            for name in [
+                "status-left",
+                "status-right",
+                "window-status-format",
+                "window-status-current-format",
+            ] {
+                assert_eq!(value(&on, name), value(&off, name));
+            }
+            for name in ["status-left-length", "status-right-length"] {
+                let prefix = format!("set -g {name} ");
+                assert_eq!(
+                    on.lines().find(|l| l.starts_with(&prefix)),
+                    off.lines().find(|l| l.starts_with(&prefix))
+                );
+            }
+            for name in ["@mios-agent-hud-wide", "@mios-agent-hud-narrow"] {
+                let hud = value(&on, name);
+                assert!(hud.contains("--status-segment #{q:pane_id} --socket #{q:socket_path}"));
+                assert!(hud.contains("--interval 2") && hud.contains("--budget-ms 200"));
+                for forbidden in ["sysmon", "%H", "%a", "#H", "#[", "weather", "music"] {
+                    assert!(!hud.contains(forbidden), "{name}: {hud}");
+                }
+            }
+            // Indirection keeps style commas out of the conditional, including on Linux VTs.
+            assert_eq!(value(&on, "status-format[0]"),
+                "#{?#{E:@mios-agent-selected},#{E:@mios-agent-hud},#{E:@mios-status-format-desktop}}");
+        }
+    }
+
+    #[test]
+    fn agent_preset_rejects_injection_extra_fields_and_invalid_budgets() {
+        for (key, val) in [
+            ("budget_ms", toml::Value::Integer(0)),
+            ("budget_ms", toml::Value::Integer(1001)),
+            ("session_patterns", strs(&["lane-*,#(touch bad)"])),
+            ("window_names", strs(&["bad'quote"])),
+            (
+                "compact_segments",
+                strs(&["identity", "state", "unread", "clock"]),
+            ),
+            (
+                "segments",
+                toml::Value::Array(vec![toml::Value::Integer(0)]),
+            ),
+        ] {
+            let mut doc = ssot();
+            doc["theme"]["tmux"]["presets"]["agent"][key] = val;
+            assert!(TmuxThemeEngine::from_toml(&doc, None, None).is_err());
+        }
+    }
+
+    #[test]
+    fn headers_share_palette_but_tiled_agents_have_no_controls() {
+        let doc = ssot();
+        let config = render(&doc, "rounded", true);
+        let controls = value(&config, "@mios-header-controls-nerd");
+        assert!(controls.starts_with("#[align=left]"));
+        for key in ["close", "park", "zoom", "float"] {
+            let reference = doc["theme"]["tmux"]["header"]["control_colors"][key]
+                .as_str()
+                .unwrap();
+            let color = doc["colors"][reference.strip_prefix("colors.").unwrap()]
+                .as_str()
+                .unwrap();
+            assert!(controls.contains(&format!("#[fg={color}]")));
+        }
+        for tier in ["nerd", "ascii", "vt"] {
+            let header = value(&config, &format!("@mios-pane-header-agent-{tier}"));
+            assert!(header.starts_with("#[align=left]#{E:@mios-header-app-"));
+            assert!(header.contains("#[align=centre]#{pane_title}"));
+            assert!(!header.contains("controls") && !header.contains(''));
+        }
+        assert!(value(&config, "@mios-header-controls-vt").is_ascii());
+        assert!(value(&config, "@mios-header-controls-vt").contains("#[fg=red][x]"));
+        assert!(value(&config, "@mios-popup-header")
+            .starts_with("#{E:@mios-header-controls} #[align=centre]"));
+        assert_eq!(
+            doc["mcp"]["tmux"]["workspace"]["desktop_border_lines"].as_str(),
+            Some("spaces")
+        );
+    }
+
+    #[test]
+    fn header_rejects_unsafe_text_and_nonpalette_colors() {
+        for (table, key, bad) in [
+            ("control_colors", "close", "red"),
+            ("control_colors", "close", "colors.absent"),
+            ("control_glyphs", "close", "#(unsafe)"),
+            ("ascii_fallback", "running", "▶"),
+            ("status_glyphs", "waiting", "bad,format"),
+        ] {
+            let mut doc = ssot();
+            doc["theme"]["tmux"]["header"][table][key] = bad.into();
+            assert!(TmuxThemeEngine::from_toml(&doc, None, None).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires tmux; run explicitly on the native build host"]
+    fn agent_hud_live_tmux_selection_reload_and_console_formats() {
+        use std::process::Command;
+        struct Server(std::path::PathBuf);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = Command::new("tmux")
+                    .args(["-S"])
+                    .arg(&self.0)
+                    .arg("kill-server")
+                    .output();
+            }
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("mios-agent-hud-")
+            .tempdir()
+            .unwrap();
+        let server = Server(dir.path().join("tmux"));
+        let tmux = |args: &[&str]| -> String {
+            let out = Command::new("tmux")
+                .arg("-S")
+                .arg(&server.0)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "tmux {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .trim_end()
+                .to_string()
+        };
+        tmux(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "desktop",
+            "-n",
+            "shell",
+        ]);
+        let desktop = tmux(&["show-options", "-gv", "status-format[0]"]);
+        let mut doc = ssot();
+        let apply = |doc: &toml::Value| {
+            let config = render(doc, "rounded", true);
+            // Exercise real tmux syntax while leaving workspace/desktop hooks outside this fixture.
+            let selected = config
+                .lines()
+                .filter(|l| {
+                    l.starts_with("set -g @mios-agent-")
+                        || l.starts_with("set -g @mios-header-")
+                        || l.starts_with("set -g @mios-pane-header")
+                        || l.starts_with("set -g @mios-popup-header")
+                        || l.starts_with("set -g status-format[0]")
+                        || l.starts_with("if-shell -F '#{")
+                            && l.contains("@mios-status-format-desktop")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let path = dir.path().join("theme.conf");
+            std::fs::write(&path, selected).unwrap();
+            tmux(&["source-file", path.to_str().unwrap()]);
+        };
+        apply(&doc);
+        apply(&doc);
+        assert_eq!(
+            tmux(&["show-options", "-gv", "@mios-status-format-desktop"]),
+            desktop
+        );
+        let chosen = || tmux(&["display-message", "-p", "#{E:@mios-agent-selected}"]);
+        assert_eq!(chosen(), "0");
+        for session in ["lane-12", "lane-test"] {
+            tmux(&["rename-session", session]);
+            assert_eq!(chosen(), "1");
+        }
+        tmux(&["rename-session", "desktop"]);
+        for window in ["MiOS AI", "MiOS AI Workers", "cloud-lanes"] {
+            tmux(&["rename-window", window]);
+            assert_eq!(chosen(), "1");
+        }
+        tmux(&["rename-window", "shell"]);
+        tmux(&["set-option", "-p", "@mios-agent-kind", "cli"]);
+        assert_eq!(chosen(), "1");
+        tmux(&["set-option", "-pu", "@mios-agent-kind"]);
+        for profile in ["dev", "devcontainer"] {
+            tmux(&["set-option", "@mios-profile", profile]);
+            assert_eq!(chosen(), "1");
+            tmux(&["set-option", "-u", "@mios-profile"]);
+            doc["theme"]["tmux"]["profile"] = profile.into();
+            apply(&doc);
+            assert_eq!(chosen(), "1");
+            doc["theme"]["tmux"]["profile"] = "".into();
+            apply(&doc);
+            assert_eq!(chosen(), "0");
+        }
+        tmux(&["set-option", "-p", "@mios-agent-kind", "cli"]);
+        tmux(&[
+            "set-option",
+            "-g",
+            "@mios-agent-hud-wide",
+            "lane-12 running unread:0",
+        ]);
+        tmux(&[
+            "set-option",
+            "-g",
+            "@mios-agent-hud-narrow",
+            "lane-12 running unread:0",
+        ]);
+        tmux(&["set-option", "-g", "@mios-console-client", "1"]);
+        assert_eq!(
+            tmux(&["display-message", "-p", "#{E:status-format[0]}"]),
+            "lane-12 running unread:0"
+        );
+        let pane_pid = tmux(&["display-message", "-p", "#{pane_pid}"]);
+        doc["theme"]["tmux"]["glyph_mode"] = "nerd".into();
+        doc["theme"]["tmux"]["remote_glyph_mode"] = "nerd".into();
+        doc["theme"]["tmux"]["narrow_cols"] = 0.into();
+        apply(&doc);
+        tmux(&["set-option", "-p", "@mios-agent-state", "running"]);
+        tmux(&["select-pane", "-T", "lane-12"]);
+        tmux(&["set-option", "-g", "@mios-agent-hud-wide", "unread:0"]);
+        tmux(&["set-option", "-g", "@mios-console-client", "0"]);
+        let nerd = tmux(&["display-message", "-p", "#{E:@mios-pane-header}"]);
+        assert!(
+            nerd.contains('') && nerd.contains("#[align=centre]lane-12"),
+            "{nerd}"
+        );
+        assert!(!nerd.contains(''));
+        assert!(tmux(&["display-message", "-p", "#{E:@mios-popup-header}"]).contains(''));
+        tmux(&["set-option", "-g", "@mios-console-client", "1"]);
+        let ascii = tmux(&["display-message", "-p", "#{E:@mios-pane-header}"]);
+        assert!(
+            ascii.is_ascii() && ascii.contains("#[fg=green]run#[default]"),
+            "{ascii}"
+        );
+        assert!(
+            tmux(&["display-message", "-p", "#{E:@mios-popup-header}"]).contains("#[fg=red][x]")
+        );
+        assert_eq!(tmux(&["display-message", "-p", "#{pane_pid}"]), pane_pid);
+        doc["theme"]["tmux"]["presets"]["agent"]["enabled"] = false.into();
+        apply(&doc);
+        assert_eq!(tmux(&["show-options", "-gv", "status-format[0]"]), desktop);
+    }
     #[test]
     fn wide_status_is_byte_identical_to_the_single_line_status() {
         for style in ["rounded", "powerline", "minimal"] {

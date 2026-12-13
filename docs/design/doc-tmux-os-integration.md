@@ -21,7 +21,7 @@ The concept of "Tmux as the Operating System" synthesizes proven patterns from c
 
 ### 2.1 Workspace & Worktree Autodiscovery (`twm` & `tms`)
 - **`tms` (tmux-sessionizer)**: Pattern for instantaneous fuzzy project switching based on Git repository discovery. In MiOS, this is extended into worktree-aware navigation where each concurrent lane (e.g. `.devloop/worktrees/*`) is dynamically bound to dedicated tmux windows without cluttering the operator's primary viewport.
-- **`twm` (tmux workspace manager)**: Manages named layouts with declarative YAML/TOML presets. MiOS implements this natively in Rust (`workspace()` in `tools/native/mios-agent-relay/src/main.rs`) via SSOT-driven `[mcp.tmux.workspace]` definitions for responsive 5-pane desktop and portrait presets. M8 moves this engine into the miosd desktop applet (section 7).
+- **`twm` (tmux workspace manager)**: Manages named layouts with declarative YAML/TOML presets. MiOS implements this natively in Rust (`workspace()` in `tools/native/mios-agent-relay/src/main.rs`) via SSOT-driven `[mcp.tmux.workspace]` definitions for responsive desktop and portrait presets. M8 moves this engine into the miosd desktop applet (section 7).
 
 ### 2.2 Multi-Agent Orchestration Multiplexers (`rmux`)
 - **`rmux`**: Explores a universal multiplexer daemon with typed Rust SDKs designed specifically for AI agent swarms. Rather than scraping terminal ANSI escapes, agents interact through structured RPC endpoints.
@@ -66,27 +66,158 @@ The concept of "Tmux as the Operating System" synthesizes proven patterns from c
                    +-----------------------+-----------------------+
                    |                                               |
                    v                                               v
-+-------------------------------------+             +-----------------------------+
-|        HUMAN DESKTOP PLANE          |             |   HEADLESS AUTOMATION PLANE |
-|   Socket: /tmp/tmux-1000/mios-human |             |   Socket: /run/user/<uid>/  |
-|                                     |             |           mios-tmux/        |
-| [Portrait Observer (above head)]    |             |                             |
-| +-----------------+---------------+ |             | - Slot 0: Helper Slot 0     |
-| |                 | Worker 0 | W1 | |             | - Slot 1: Helper Slot 1     |
-| |    HEAD PANE    |----------+----| |             | - Slot 2: Helper Slot 2     |
-| |  (LEFT ~1/3)    | Worker 2 | W3 | |             | - Slot 3: Helper Slot 3     |
-| +-----------------+---------------+ |             +-----------------------------+
-|    (Head Left + 4 Workers Right 2x2)|
-+-------------------------------------+
+ +-----------------------------------+       +-------------------------------+
+ |       HUMAN DESKTOP PLANE         |       |   HEADLESS AUTOMATION PLANE   |
+ | /tmp/tmux-<uid>/mios-human         |       | /run/user/<uid>/mios-tmux/     |
+ | +-------------+-----------------+ |       |                               |
+ | |             | Slim monitor    | |       | Caller-owned private slots    |
+ | | Chat / head +-----------------+ |       | allocated only when needed    |
+ | +-------------+ Agents tile     | |       +-------------------------------+
+ | | Metrics     | Dynamic grid    | |
+ | +-------------+-----------------+ |
+ | One MiOS AI window; paged agents  |
+ +-----------------------------------+
 ```
 
 ### 3.1 Tier 1: Human Interactive Desktop (`tmux -L mios-human`)
-- **Socket Path**: `/tmp/tmux-<uid>/mios-human` (configured in `[keybindings].socket_name`).
-- **Layout**: Managed multi-pane responsive layout adhering to the operator's geometry:
-  * **Head Pane (Left ~1/3 Width)**: Primary active interaction head (Antigravity, Codex, Claude Code, OpenCode, or Bash shell) chosen via the native paginated head CLI chooser.
-  * **Four Blank Worker Panes (Right 2×2 Grid)**: Pre-allocated, caller-owned blank worker slots reserved for dynamic helper tasks and tool executions without hardcoded roles (Worker 0, Worker 1, Worker 2, Worker 3).
-  * **Portrait Observer Pane**: Positioned above the active head pane in portrait display configurations (monitor on top; head on bottom). In compact landscape, the active agent is on the left and the monitor/observer on the right.
-- **Keybindings**: SSOT prefix `Ctrl+B` (with `Ctrl+Alt+Shift` desktop shortcuts mapped globally).
+
+The socket `/tmp/tmux-<uid>/mios-human` comes from
+`[keybindings].socket_name`. One **MiOS AI** window contains chat above
+metrics on the left, a slim monitor at the upper right, and the **agents tile
+at the bottom right**. `[mcp.tmux.workspace.layout]` owns the geometry and
+responsive compact/portrait arrangements. The head is selected through the
+native CLI chooser; any registered participant can take that role.
+
+The agents tile starts with one reserved spawn cell. Claimed panes form a
+dynamic grid with paging when they exceed the visible cell budget. Existing
+lane processes are moved and re-adopted, preserving their pane IDs and PIDs.
+The prefix comes from `[keybindings]` (default `Ctrl+B`); workspace focus,
+paging and scrolling bindings are projected from the SSOT.
+
+#### Navigation and retained geometry
+
+With `[keybindings].mouse` enabled, the generated wheel binding pages the
+agents grid only when the pane under the pointer is an **inactive managed
+worker** with a workspace relay callback. A focused agent retains terminal
+history/application scrolling: wheel-up forwards mouse input in alternate
+screen, copy mode or an application mouse mode; otherwise it enters copy
+mode. Wheel-down follows native mouse handling. Ordinary panes retain those
+same native fallbacks. The SSOT prefix Page Up/Page Down bindings page the
+managed grid and retain copy scrolling outside it.
+
+A border drag at an unchanged viewport records the left column, chat and
+monitor shares in `@mios-workspace-column_share`,
+`@mios-workspace-chat_share` and `@mios-workspace-monitor_share`. The layout
+engine reapplies those window options over `[mcp.tmux.workspace.layout]`
+defaults. They survive layout refreshes within that tmux window; they do not
+persist across server restarts or rewrite the TOML. Monitor drags also retain
+`@mios-workspace-monitor-rows` and update `@mios-workspace-monitor-full`.
+Clicking the monitor border or the SSOT monitor-toggle binding (default
+prefix `M` on Linux) switches full/slim monitor views. The relay exposes the
+same operation as `--workspace-monitor toggle|full|slim` in a managed pane.
+
+#### Fixed lane launch and supervised lifecycle
+
+`mios-agent-relay --workspace-lane NN` resolves the CLI, lane worktree and
+fixed relay identity from `[mcp.tmux.workspace.supervisor]`: `lane_cli`,
+`lane_root`, `lane_directory` and `lane_agents`. A missing identity mapping,
+unavailable worktree, unmanaged window or occupied slot budget refuses the
+launch. The launcher does not invent a replacement lane identity.
+`--workspace-launch CLIENT` uses the selected `[agent_cli]` catalog entry;
+both routes require its `auth_check`, `login`, `start` and `resume` commands.
+
+The supervisor bounds `auth_check` by `auth_timeout_s` and suppresses its
+output. A failed check leaves the slot waiting for sign-in. Only an operator
+typing `login` in that slot requests the configured interactive flow; the
+operator completes authorization. Separately, the `mios agent` dispatcher
+checks the configured inference route before launching a local-runtime
+client and refuses an unavailable selected model. A sign-in check alone does
+not verify that route or the child's projected MCP connection. Diagnose
+identity and MCP availability in the exact failing launch context, recording
+the first sanitized error before changing configuration. Never copy another
+worker's credentials or relay lease; a participating child needs its own
+relay identity and capability.
+
+The child receives `MIOS_WORKSPACE_CONTROL_DIR`, a private per-identity
+control directory. Its `DONE` file stops the active turn and leaves the
+supervisor alive in the done state; `PAUSE` likewise stops the child while
+retaining the parent. `RESUME` clears DONE/PAUSE and resets the retry count.
+An operator `STOP` file ends the supervisor and its child process group.
+These control files are distinct from a lane's Markdown status receipt.
+Successful turns resume the saved session after `idle_backoff_s`; failures
+use `backoff_s` until `max_restarts`, then wait for explicit resume.
+
+The supervisor consumes only its own node's relay inbox. Ordinary peer
+messages enter the next turn as context, never as new operator permission;
+delivery acknowledgements do not certify task completion. The supervisor's
+mailbox capability belongs to that supervisor and is not a child's lease.
+Cross-mesh relay and automatic registration recovery are not implied by this
+lifecycle. The implementation is in
+`tools/native/mios-agent-relay/src/workspace_hook.rs`; mouse projection is in
+`tools/native/mios-unit-gen/src/tmux_desktop.rs`.
+
+#### Agent HUD
+
+`[theme.tmux.presets.agent]` selects an operational status row for `lane-*`
+sessions, **MiOS AI**, **MiOS AI Workers** and **cloud-lanes** windows, or panes
+with `@mios-agent-kind`. `[theme.tmux].preset_by_profile` maps `dev` and
+`devcontainer` to this preset. Set the profile in `[theme.tmux].profile`, the
+tmux `@mios-profile` option, or its `MIOS_PROFILE` environment. Other sessions
+retain the desktop status format, content and width budgets. The native
+segment runs in the Linux guest; the Windows host projection has no Linux
+shell job.
+
+The wide row contains only agent ID/node, CLI/state/elapsed time, local relay
+registration/presence/unread count/last message age, permission mode,
+worktree branch/dirty marker, and last test/build result. Narrow clients get
+ID, state and unread count. The row contains no clock, date, user, icons or
+system metrics. It uses plain text, so console clients do not embed colour
+commas in tmux conditional branches.
+
+`mios-agent-relay --status-segment <pane|session>` reads the caller's local
+registry and status metadata. The theme supplies the socket, cache interval,
+state directory, state size limit and runtime budget from the SSOT. One
+private cache per socket/target serves both widths for
+`[theme.tmux].status_interval_s`; a nonblocking lock prevents parallel
+refreshes. The command exits empty when the local registry is unavailable
+and bounds subprocess work by `presets.agent.budget_ms`. It never probes a
+peer node or renews a registration. Cross-mesh relay remains roadmapped.
+
+Explicit pane metadata uses `@mios-agent-id`, `@mios-agent-kind`,
+`@mios-agent-node`, `@mios-agent-state`, `@mios-agent-started-at` (Unix seconds),
+`@mios-agent-permission`, `@mios-agent-test` and `@mios-agent-build`.
+Registration/status records supply matching fields where available. Missing
+state, permission, elapsed time or result stays unknown; terminal output is
+never scraped to guess it. Message bodies, transcripts and credentials are
+never included in the segment or cache. Git status reads only the current
+pane's worktree, disables optional locks, and shares the runtime deadline.
+
+#### Pane and popup headers
+
+The workspace uses spaces for borders and one top header per pane. Agent
+headers show the `[agent_cli.tools]` icon/tag and coloured state at the left,
+with the lane title centred and the operational HUD. Role panes show their
+role title. Tiled agent headers contain no window-control dots. Nested
+viewers keep their status line off; navigation hints belong to the workspace
+window status. The supervisor publishes the same HUD fields in its lane HUD
+file without copying terminal output.
+
+`[theme.tmux.header]` supplies control order, palette references, state
+glyphs and ASCII fallbacks. Floating/modal titles reserve space for the
+coloured round controls. Console/linux/vt and narrow clients use ASCII;
+capable clients use the configured Nerd Font tier in the same session.
+Agent close/minimize actions park, focus stays inside the agents tile, and
+per-client popup focus does not create another shared agent window.
+
+`mios-gen render-tmux-theme --runtime DIRECTORY --reload` renders layered
+SSOT theme, keys and prompt files into a private caller-owned directory,
+then sources the config into caller-owned human and automation tmux
+servers. Reload failures are reported without restarting sessions. The
+authenticated local theme POST integration must dispatch this same CLI as
+the desktop user through an approved per-user binding; the renderer does
+not switch users or accept another user's sockets.
+Image builds project the theme in `automation/65-bake-hyprland.sh`; the
+existing theme and keybinding drift gates verify committed projections.
 
 ### 3.2 Tier 2: Headless Automation Slots (`/run/user/<uid>/mios-tmux/`)
 - **Socket Path**: Caller-owned private runtime `/run/user/<uid>/mios-tmux/` or `/tmp/mios-tmux-<uid>/` with mode `0700` (strict owner-only access; never shared 0755/0775).

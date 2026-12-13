@@ -1288,6 +1288,10 @@ enum Commands {
         #[arg(long, value_name = "DIRECTORY", conflicts_with_all = ["check", "check_fixture", "write_fixture", "out"])]
         runtime: Option<PathBuf>,
 
+        /// Reload the projected config into all caller-owned MiOS tmux servers without restarting sessions
+        #[arg(long, requires = "runtime")]
+        reload: bool,
+
         /// Visual styling format for status line segments (powerline, rounded, minimal)
         #[arg(long)]
         style: Option<String>,
@@ -3704,6 +3708,7 @@ fn main() -> ExitCode {
             write_fixture,
             out,
             runtime,
+            reload,
             style,
             status_position,
         } => {
@@ -3712,7 +3717,13 @@ fn main() -> ExitCode {
                 (
                     "render-tmux-theme",
                     "usr/share/mios/tmux/mios-theme.tmux.conf",
-                    match tmux_theme::tmux_runtime::project_runtime(&r, &dir) {
+                    match tmux_theme::tmux_runtime::project_runtime(&r, &dir).and_then(|()| {
+                        if reload {
+                            tmux_theme::tmux_runtime::reload_runtime(&r, &dir)
+                        } else {
+                            Ok(())
+                        }
+                    }) {
                         // Silent on success: callers run this from login shells.
                         Ok(_) => Ok(()),
                         Err(msg) => Err((msg, 1)),

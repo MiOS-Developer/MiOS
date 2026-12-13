@@ -573,6 +573,34 @@ fn refuse_if_managed(command: &str, message: &str) -> String {
     )
 }
 
+/// Closing a worker parks its process; protected roles fail closed if no relay is available.
+/// The same guarded command backs menus, launcher key tables and direct prefix keys.
+fn guard_close_command(command: &str, linux: bool, message: &str) -> String {
+    if !matches!(command, "kill-pane" | "kill-window") {
+        return command.into();
+    }
+    let protected = format!("#{{||:#{{@mios-agent-kind}},{MANAGED_PANE}}}");
+    let guard = if command == "kill-window" {
+        let panes = format!("#{{m/r:1,#{{P:#{{?{protected},1,0}}}}}}");
+        format!("#{{||:#{{@mios-workspace-active}},#{{||:#{{@mios-workspace-observer}},{panes}}}}}")
+    } else {
+        protected
+    };
+    let refuse = format!("display-message {}", quote(message));
+    let ordinary = format!(
+        "if-shell -F {} {} {}",
+        quote(&guard),
+        quote(&refuse),
+        quote(command)
+    );
+    if command == "kill-pane" && linux {
+        let park = "run-shell -b \"env TMUX_PANE=#{pane_id} #{E:@mios-workspace-relay-command} --workspace-park worker\"";
+        format!("if-shell -F '#{{&&:#{{@mios-workspace-worker}},#{{@mios-workspace-relay-command}}}}' {} {}", quote(park), quote(&ordinary))
+    } else {
+        ordinary
+    }
+}
+
 /// `[keybindings.agent]` dispatch: the focused CLI's adapter keys, else `fallback`.
 fn accept_chain(agent: &toml::Value, fallback: String) -> Result<String, UnitGenError> {
     let mut command = fallback;
@@ -790,7 +818,11 @@ fn parse_menus(
                             "menu {id}: item {label:?}: menu alias inside a {{ }} block"
                         )));
                     }
-                    ItemTarget::Command(c)
+                    ItemTarget::Command(guard_close_command(
+                        &c,
+                        platform == "linux",
+                        &req_text(tmux, "keybindings.tmux", "managed_refusal_message")?,
+                    ))
                 }
                 (None, Some(_)) => ItemTarget::Menu(req_str(it, msec, "menu")?),
                 (None, None) if bound_keys.contains(&key) => ItemTarget::Bound,
@@ -986,6 +1018,7 @@ pub(crate) fn render_tmux_keys(
                 )))
             }
         };
+        command = guard_close_command(&command, linux, &managed_msg);
         match row.get("managed").and_then(toml::Value::as_str) {
             None => {}
             Some("refuse") => command = refuse_if_managed(&command, &managed_msg),
@@ -1292,11 +1325,22 @@ pub(crate) fn render_tmux_keys(
                     "{:^width$}",
                     menu.title,
                     width = usize::from(columns.saturating_sub(4))
+                        .saturating_sub(mios_resolver::popup::header_control_columns(doc))
                 );
                 // A cramped client retains the natural label width rather than forcing a wide menu off-screen.
                 format!("#[align=centre]#{{?#{{e|>=:#{{client_width}},{columns}}},#{{l:{padded}}},#{{l:{}}}}}",menu.title)
             } else {
                 format!("#[align=centre]{}", menu.title)
+            };
+            let title = if doc
+                .get("theme")
+                .and_then(|t| t.get("tmux"))
+                .and_then(|t| t.get("header"))
+                .is_some()
+            {
+                format!("#{{E:@mios-header-controls}} {title}")
+            } else {
+                title
             };
             let mut args: Vec<String> = vec![
                 "display-menu".into(),
@@ -2086,6 +2130,27 @@ mod tests {
         );
         assert!(win.contains("select-pane -t :.+") && win.contains("\"mios-menu-session="));
         assert!(!win.contains("New bare Tmux-OS session"));
+    }
+
+    #[test]
+    fn close_worker_parks_and_managed_window_close_is_refused() {
+        let conf = render(&ssot()).unwrap();
+        let pane = conf
+            .lines()
+            .find(|l| l.contains(" -T mios-menu-kill-pane y "))
+            .unwrap();
+        assert!(pane.contains("--workspace-park worker"));
+        assert!(
+            pane.contains("@mios-workspace-worker")
+                && pane.contains("@mios-workspace-relay-command")
+        );
+        assert!(pane.contains("@mios-agent-kind") && pane.contains("display-message"));
+        let window = conf
+            .lines()
+            .find(|l| l.contains(" -T mios-menu-kill-window y "))
+            .unwrap();
+        assert!(window.contains("#{P:") && window.contains("@mios-workspace-active"));
+        assert!(!guard_close_command("kill-pane", false, "Protected").contains("run-shell"));
     }
 
     #[test]

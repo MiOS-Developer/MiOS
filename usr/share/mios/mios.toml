@@ -3222,6 +3222,8 @@ fields = [
   { key = "theme.tmux.glyph_mode", options = ["auto", "nerd", "ascii"] },
   { key = "theme.tmux.remote_glyph_mode", options = ["auto", "nerd", "ascii"] },
   { key = "theme.tmux.status_interval_s", min = 1 },
+  { key = "theme.tmux.profile", options = ["", "dev", "devcontainer"], label = "Tmux profile (empty: select by session or pane)" },
+  { key = "theme.tmux.presets.agent.budget_ms", min = 10, max = 1000, label = "Agent HUD runtime budget (milliseconds)" },
   { key = "theme.prompt.glyph_mode", options = ["auto", "nerd", "ascii"] },
   { key = "theme.prompt.remote_glyph_mode", options = ["auto", "nerd", "ascii"] },
   { key = "preflight.require_virt", label = "Require virtualization (Hyper-V + WSL2)" },
@@ -5711,18 +5713,18 @@ branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 # The payload under linux_prefix is read-only and image-baked, so a CLI's own
 # self-updater is turned off; updates arrive with the image or `mios agents --update`.
 tools = [
-  { name = "claude", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
-  { name = "claude-cloud", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
-  { name = "codex", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
-  { name = "codex-cloud", package = "@openai/codex", kind = "cloud", mcp = true, experimental = true, launch_template = "codex cloud exec --env {env_id} {task}", status_template = "codex cloud list --json", result_template = "codex apply {task_id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["OPENAI_API_KEY"] },
-  { name = "gemini", package = "@google/gemini-cli", kind = "npm", mcp = true, experimental = false, launch_template = "gemini -p {task} -o json --approval-mode default", required_credentials = ["GEMINI_API_KEY"] },
-  { name = "copilot", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
-  { name = "opencode", package = "opencode-ai", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
-  { name = "zcode", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
-  { name = "agy", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
-  { name = "aider", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
-  { name = "jules", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
-  { name = "gh-agent-task", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
+  { name = "claude", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
+  { name = "claude-cloud", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
+  { name = "codex", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
+  { name = "codex-cloud", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "cloud", mcp = true, experimental = true, launch_template = "codex cloud exec --env {env_id} {task}", status_template = "codex cloud list --json", result_template = "codex apply {task_id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["OPENAI_API_KEY"] },
+  { name = "gemini", header_glyph = "󰊭", header_ascii = "[gm]", package = "@google/gemini-cli", kind = "npm", mcp = true, experimental = false, launch_template = "gemini -p {task} -o json --approval-mode default", required_credentials = ["GEMINI_API_KEY"] },
+  { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
+  { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "opencode-ai", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
+  { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+  { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
+  { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
+  { name = "jules", header_glyph = "󰊤", header_ascii = "[jl]", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
+  { name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
 
 
@@ -5889,12 +5891,12 @@ revision = "d9e45cfe72cff75f7ba923c32ac35a19f424effb"
 # Terminal cell geometry, not a client/phone name, selects the responsive view.
 [mcp.tmux.workspace]
 global_sessions = true
-# Pane headers are decorative; shared edges retain tmux topology.
-desktop_border_lines = "double"
+# Frameless tiles retain tmux topology; their top edge is the shared MiOS header.
+desktop_border_lines = "spaces"
 compact_border_lines = "single"
 desktop_border_status = "top"
 compact_border_status = "off"
-desktop_border_format = "╭─ #{pane_title} ─╮"
+desktop_border_format = "#{E:@mios-pane-header}"
 compact_border_format = "#{pane_title}"
 golden_ratio = 1.618033988749895
 remote_compact = true
@@ -17278,6 +17280,10 @@ center_on_launch    = true        # runtime monitor work area; no persisted pixe
 windows_codepage    = 65001
 
 [theme.tmux]
+# Agent HUD selection: explicit profile here, @mios-profile / MIOS_PROFILE in tmux,
+# or the session/window/pane selectors below. Other sessions retain their status.
+profile = ""
+preset_by_profile = { dev = "agent", devcontainer = "agent" }
 pane_border_lines = "single"
 popup_border_lines = "rounded"
 menu_border_lines = "rounded"
@@ -17305,6 +17311,30 @@ narrow_sysmon_cols     = 24   # column budget of that sysmon segment: items past
 # current size (@mios-workspace-applied) spawn nothing, so resizing and layout switching cannot flood the host.
 workspace_hooks        = ["client-attached", "client-session-changed", "client-resized", "client-active"]
 
+# Local relay only: no cross-mesh probing or terminal/transcript scraping.
+# Unknown permission/state/result fields stay unknown until the agent reports them.
+[theme.tmux.presets.agent]
+enabled = true
+session_patterns = ["lane-*"]
+window_names = ["MiOS AI", "MiOS AI Workers", "cloud-lanes"]
+budget_ms = 200
+segments = ["identity", "state", "relay", "permission", "worktree", "result"]
+compact_segments = ["identity", "state", "unread"]
+
+# Shared pane/modal headers. Tiled agents show app/state, never control dots.
+# Control colours reference the same palette tokens as desktop.hyprland.hyprbars.buttons.
+# Popup controls are key/menu actions: close parks an agent, never terminates it.
+[theme.tmux.header]
+controls = ["close", "park", "zoom", "float"]
+control_glyphs = { close = "", park = "", zoom = "", float = "" }
+control_colors = { close = "colors.error", park = "colors.warning", zoom = "colors.success", float = "colors.accent" }
+align = "centre"
+app_glyph = ""
+app_ascii = "[ai]"
+status_glyphs = { running = "", queued = "", waiting = "", blocked = "", parked = "", error = "", done = "", unknown = "?" }
+status_colors = { running = "colors.success", queued = "colors.warning", waiting = "colors.warning", blocked = "colors.error", parked = "colors.muted", error = "colors.error", done = "colors.success", unknown = "colors.muted" }
+ascii_fallback = { close = "[x]", park = "[-]", zoom = "[+]", float = "[^]", running = "run", queued = "queue", waiting = "wait", blocked = "block", parked = "park", error = "err", done = "done", unknown = "?" }
+
 # Linux console clients (kernel VT: 8/16 colours, 512-glyph font, no rounded arcs). A tmux client whose TERM
 # matches terms (or that is not UTF-8) gets ASCII status glyphs, single borders and these named colours, per
 # client: a VT and a desktop client attached to one session each see their own variant. An SSH client whose
@@ -17318,6 +17348,8 @@ accent               = "blue"
 cursor               = "yellow"
 muted                = "brightblack"
 success              = "green"
+error                = "red"
+warning              = "yellow"
 menu_style           = "bg=black,fg=white"
 menu_selected_style  = "bg=yellow,fg=black"
 menu_border_style    = "fg=white"

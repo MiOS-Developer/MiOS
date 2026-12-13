@@ -1392,3 +1392,6 @@ usr/share/mios/virtio/*.iso
 # mios-mcp-server --install-native or the image overlay unpacks beside them are never tracked (task_3662).
 /usr/share/mios/vendored/*/
 /usr/share/mios/vendored/VERSIONS.txt
+
+# Native agent HUD, scaffolded from templates.rust.
+!/tools/native/mios-agent-relay/src/status_segment.rs

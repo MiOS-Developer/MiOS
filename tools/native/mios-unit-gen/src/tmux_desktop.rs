@@ -88,7 +88,7 @@ fn bind(out: &mut String, key: &str, guard: &str, action: &str, fallback: &str, 
 
 /// Desktop format definitions and scoped callbacks. A missing or explicitly
 /// disabled desktop table is a no-op, allowing an ordinary tmux-os install.
-pub fn render(doc: &Value) -> Result<String, UnitGenError> {
+fn render_desktop(doc: &Value) -> Result<String, UnitGenError> {
     let Some(table) = at(doc, PREFIX) else {
         return Ok(String::new());
     };
@@ -241,6 +241,67 @@ pub fn render(doc: &Value) -> Result<String, UnitGenError> {
     Ok(out)
 }
 
+/// Workspace callbacks use pane-local ownership tags. They never kill or detach
+/// an agent, and ordinary panes retain the desktop/native mouse behavior.
+pub fn render(doc: &Value) -> Result<String, UnitGenError> {
+    let mut out = render_desktop(doc)?;
+    if at(doc, "keybindings.mouse").and_then(Value::as_bool) != Some(true) {
+        return Ok(out);
+    }
+    let callback = |action: &str| {
+        format!(
+            "run-shell -b -t = {}",
+            quote(&format!(
+                "env TMUX_PANE=#{{pane_id}} #{{E:@mios-workspace-relay-command}} --workspace-{action}"
+            ))
+        )
+    };
+    let desktop_titles = at(doc, "keybindings.tmux.desktop.enabled").and_then(Value::as_bool)
+        == Some(true)
+        && at(doc, "keybindings.tmux.desktop.pane_titles").and_then(Value::as_bool) == Some(true);
+    let fallback = if desktop_titles {
+        format!(
+            "if-shell -F -t = {} {} {}",
+            quote(MUTABLE),
+            quote(&self::callback(
+                "title-click",
+                true,
+                " --x #{mouse_window_x} --y #{mouse_window_y}"
+            )),
+            quote("")
+        )
+    } else {
+        String::new()
+    };
+    bind(
+        &mut out,
+        "MouseUp1Border",
+        "#{&&:#{@mios-workspace-relay-command},#{@mios-workspace-observer-for}}",
+        &callback("monitor toggle"),
+        &fallback,
+        true,
+    );
+    // Mouse targeting is explicit; keyboard focus keeps native terminal history.
+    let scroll_guard = "#{&&:#{@mios-workspace-relay-command},#{&&:#{@mios-workspace-worker},#{!:#{pane_active}}}}";
+    bind(
+        &mut out,
+        "WheelUpPane",
+        scroll_guard,
+        &callback("scroll up"),
+        "if-shell -F -t = '#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'copy-mode -e -t ='",
+        true,
+    );
+    bind(
+        &mut out,
+        "WheelDownPane",
+        scroll_guard,
+        &callback("scroll down"),
+        "send-keys -M",
+        true,
+    );
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +401,22 @@ windows = "Windows"
         assert!(!out.contains("dock-state") && !out.contains("title-click"));
         value["keybindings"]["mouse"] = Value::Boolean(false);
         assert!(!render(&value).unwrap().contains("bind-key"));
+    }
+
+    #[test]
+    fn workspace_mouse_callbacks_preserve_focused_history_and_agent_processes() {
+        let value: Value = "[keybindings]\nmouse=true".parse().unwrap();
+        let out = render(&value).unwrap();
+        assert!(out.contains("@mios-workspace-observer-for"));
+        assert!(out.contains("--workspace-monitor toggle"));
+        for direction in ["up", "down"] {
+            assert!(out.contains(&format!("--workspace-scroll {direction}")));
+        }
+        assert!(out.contains("@mios-workspace-worker"));
+        assert!(out.contains("#{!:#{pane_active}}"));
+        assert!(out.contains("copy-mode -e -t ="));
+        assert!(out.contains("send-keys -M"));
+        assert!(!out.contains("kill-pane") && !out.contains("break-pane"));
     }
 
     #[test]

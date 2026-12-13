@@ -407,6 +407,8 @@ image_shapes = ["^\\d+$", "^v\\d+$", "^pg\\d+$", "^\\d+\\.\\d+$", "^v?\\d+\\.\\d
 git_shapes = ["^v?\\d+(\\.\\d+)*$", "^[A-Z]\\d+(\\.\\d+)*$"]
 pinned_refs = []
 exempt_globs = [".devloop/handoff/*"]
+[build.float.digest_mirrors]
+"docker.io" = "mirror.gcr.io"
 [build.bake_refs]
 quickshell = "latest"
 surfer = "latest"
@@ -462,6 +464,13 @@ sha256 = "96bb0951186a86544d6815db88d89895a0f90927431b0a54dbc3d2da2785c1c2"
 [build.pins.satty.assets.aarch64]
 name = "satty-aarch64-unknown-linux-gnu.tar.gz"
 sha256 = "b810ec7513f330be1062c39fbe612da767d90afa202396b193d8860ace51c7e7"
+[build.pins.shaderglass]
+repository_from = "desktop.shaderglass.source_repository"
+tag_prefix = "v"
+version = "1.3.2"
+[build.pins.shaderglass.assets.x86_64]
+name = "ShaderGlass-{version}-win-x64.zip"
+sha256 = "d6ccda733179ae4fca040815e2e6e570a690bd7454321190cff75f74b20dd98d"
 [build.bake]
 runner_disk_budget_gb = 40
 additional_image_store = "/usr/lib/bootc/storage"
@@ -1616,6 +1625,8 @@ fields = [
 { key = "theme.tmux.glyph_mode", options = ["auto", "nerd", "ascii"] },
 { key = "theme.tmux.remote_glyph_mode", options = ["auto", "nerd", "ascii"] },
 { key = "theme.tmux.status_interval_s", min = 1 },
+{ key = "theme.tmux.profile", options = ["", "dev", "devcontainer"], label = "Tmux profile (empty: select by session or pane)" },
+{ key = "theme.tmux.presets.agent.budget_ms", min = 10, max = 1000, label = "Agent HUD runtime budget (milliseconds)" },
 { key = "theme.prompt.glyph_mode", options = ["auto", "nerd", "ascii"] },
 { key = "theme.prompt.remote_glyph_mode", options = ["auto", "nerd", "ascii"] },
 { key = "preflight.require_virt", label = "Require virtualization (Hyper-V + WSL2)" },
@@ -2515,6 +2526,7 @@ council_review_max_tokens = 96
 council_settle_s = 1.0
 council_additions = true
 council_beside_answer = false
+answer_first_word_s = 90.0
 compact_context = 65536
 max_sources = 8
 sources_registry_cap = 64
@@ -2888,11 +2900,11 @@ version = "v2.0.0"
 revision = "d9e45cfe72cff75f7ba923c32ac35a19f424effb"
 [mcp.tmux.workspace]
 global_sessions = true
-desktop_border_lines = "double"
+desktop_border_lines = "spaces"
 compact_border_lines = "single"
 desktop_border_status = "top"
 compact_border_status = "off"
-desktop_border_format = "╭─ #{pane_title} ─╮"
+desktop_border_format = "#{E:@mios-pane-header}"
 compact_border_format = "#{pane_title}"
 golden_ratio = 1.618033988749895
 remote_compact = true
@@ -2926,6 +2938,16 @@ spiral_share = 0.6180339887498949
 spiral_start = "down"
 spiral_turn = "clockwise"
 spiral_depth = 4
+[mcp.tmux.workspace.head]
+role = "orchestrator"
+prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
+relay_id_prefix = "head-"
+[mcp.tmux.workspace.head.prompt_args]
+codex = ["{prompt}"]
+claude = ["{prompt}"]
+gemini = ["-i", "{prompt}"]
+opencode = ["--prompt", "{prompt}"]
+copilot = ["-i", "{prompt}"]
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
 sha256 = "44e8f5749e98230b87585b60131d2116ae00d8e8ceb57348a84b6c8dfd93cd20"
@@ -2969,18 +2991,18 @@ antigravity_windows_installer = "https://antigravity.google/cli/install.ps1"
 antigravity_windows_installer_sha256 = "51c2cb4fada22ce0228da71b9506370383d6544bfebcec85fe7616a52b805344"
 branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 tools = [
-{ name = "claude", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
-{ name = "claude-cloud", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
-{ name = "codex", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
-{ name = "codex-cloud", package = "@openai/codex", kind = "cloud", mcp = true, experimental = true, launch_template = "codex cloud exec --env {env_id} {task}", status_template = "codex cloud list --json", result_template = "codex apply {task_id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["OPENAI_API_KEY"] },
-{ name = "gemini", package = "@google/gemini-cli", kind = "npm", mcp = true, experimental = false, launch_template = "gemini -p {task} -o json --approval-mode default", required_credentials = ["GEMINI_API_KEY"] },
-{ name = "copilot", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
-{ name = "opencode", package = "opencode-ai", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
-{ name = "zcode", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
-{ name = "agy", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
-{ name = "aider", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
-{ name = "jules", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
-{ name = "gh-agent-task", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
+{ name = "claude", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
+{ name = "claude-cloud", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
+{ name = "codex", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
+{ name = "codex-cloud", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "cloud", mcp = true, experimental = true, launch_template = "codex cloud exec --env {env_id} {task}", status_template = "codex cloud list --json", result_template = "codex apply {task_id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["OPENAI_API_KEY"] },
+{ name = "gemini", header_glyph = "󰊭", header_ascii = "[gm]", package = "@google/gemini-cli", kind = "npm", mcp = true, experimental = false, launch_template = "gemini -p {task} -o json --approval-mode default", required_credentials = ["GEMINI_API_KEY"] },
+{ name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
+{ name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "opencode-ai", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
+{ name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+{ name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
+{ name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
+{ name = "jules", header_glyph = "󰊤", header_ascii = "[jl]", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
+{ name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
 [agent_cli.interaction]
 enabled = true
@@ -4113,6 +4135,10 @@ stream_to_reasoning = false
 stream_path = "/var/lib/mios/hermes-tail/frontier/frontier.jsonl"
 [agent_pipe]
 stream_keepalive_s = 15
+embed_concurrency = 1
+embed_yield_max_s = 30
+embed_slow_log_s = 10
+shutdown_grace_s = 20
 tool_loop_limit = 20
 reflexion_limit = 2
 tool_max_iters = 15
@@ -4869,9 +4895,21 @@ vision_model = ""
 chat_model = ""
 img_keep_n = 3
 max_rounds = 60
+access = "smart"
+effort = "medium"
 theme = "colors"
 vision_fallback_allowed = true
 portal_glass = "svc:portal/portal/glass.css"
+[nanokvm.ai_mode.effort_round_scale]
+low = 0.334
+medium = 1.0
+high = 2.5
+max = 5.0
+[nanokvm.ai_mode.ask_tool_rounds]
+low = 6
+medium = 8
+high = 20
+max = 40
 [nanokvm.ai_mode.layout]
 background = "desktop"
 panes = ["chat", "controls"]
@@ -5853,6 +5891,7 @@ github_api = "https://api.github.com"
 channel = "newest"
 asset_pattern = "^ShaderGlass-[0-9][0-9A-Za-z.+-]*-win-x64\\.zip$"
 install_dir = "/usr/lib/mios/shaderglass"
+update_dir = "/usr/local/lib/mios/shaderglass"
 exe = "ShaderGlass.exe"
 install_files = ["ShaderGlass.exe", "LICENSE", "MANUAL.pdf", "README.txt", "CustomShader.slang"]
 license_markers = ["GNU GENERAL PUBLIC LICENSE", "Version 3"]
@@ -5860,6 +5899,7 @@ app_id = "org.mios.ShaderGlass"
 memory_max = "4G"
 idle_exit_s = 30
 map_timeout_s = 60
+notify_timeout_s = 2
 bindings = [
 { key = "SUPER + G", args = "toggle", label = "ShaderGlass: overlay on the active window on/off" },
 { key = "SUPER + SHIFT + G", args = "cycle", label = "ShaderGlass: next shader (kept for the app)" },
@@ -5873,7 +5913,7 @@ driver = "x11"
 d3d = "dxvk"
 gpu = "compositor"
 debug = "-all"
-dll_overrides = "mscoree,mshtml="
+dll_overrides = "mscoree,mshtml=;winedbg.exe=d"
 [desktop.shaderglass.launch]
 args = ["-f", "-input", "Choose..."]
 setup_shortcut = "m"
@@ -5952,6 +5992,10 @@ heavy_lock = "/home/mios/mios-desktop-work-1/heavy.lock"
 scope_memory_max = "4G"
 container_memory = "3g"
 container_cpus = 4
+[desktop.shaderglass.bake]
+enabled = true
+pin = "shaderglass"
+source_dir = "/usr/share/mios/sources/shaderglass"
 [desktop.start_menu]
 publish = ["forge", "cockpit", "code_server", "searxng", "hermes_dashboard", "guacamole_web"]
 forge_label = "Forge"
@@ -7738,7 +7782,7 @@ front_door = true
 path = "/"
 upstream = "portal_tailnet"
 require_auth = true
-auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
+auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices", "/portal/desktop", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
 [tailscale.serve.routes.agent_share]
 enabled = false
 proto = "https"
@@ -8028,6 +8072,7 @@ preserve = [
 [bootstrap.prereqs]
 git_pkg = "Git.Git"
 wsl_pkg = "Microsoft.WSL"
+wsl_pre_release = false
 podman_pkg = "RedHat.Podman-Desktop"
 podman_cli_pkg = "RedHat.Podman"
 podman_cli_msi_url = "https://github.com/podman-container-tools/podman/releases/download/v6.2.0/podman-installer-windows-amd64.msi"
@@ -8546,6 +8591,7 @@ summon_window_name = "MiOS-DEV"
 center_on_launch = true
 windows_codepage = 65001
 [theme.tmux]
+profile = ""
 pane_border_lines = "single"
 popup_border_lines = "rounded"
 menu_border_lines = "rounded"
@@ -8567,6 +8613,62 @@ remote_term = "xterm-256color"
 narrow_cols = 120
 narrow_sysmon_cols = 24
 workspace_hooks = ["client-attached", "client-session-changed", "client-resized", "client-active"]
+[theme.tmux.preset_by_profile]
+dev = "agent"
+devcontainer = "agent"
+[theme.tmux.presets.agent]
+enabled = true
+session_patterns = ["lane-*"]
+window_names = ["MiOS AI", "MiOS AI Workers", "cloud-lanes"]
+budget_ms = 200
+segments = ["identity", "state", "relay", "permission", "worktree", "result"]
+compact_segments = ["identity", "state", "unread"]
+[theme.tmux.header]
+controls = ["close", "park", "zoom", "float"]
+align = "centre"
+app_glyph = ""
+app_ascii = "[ai]"
+[theme.tmux.header.control_glyphs]
+close = ""
+park = ""
+zoom = ""
+float = ""
+[theme.tmux.header.control_colors]
+close = "colors.error"
+park = "colors.warning"
+zoom = "colors.success"
+float = "colors.accent"
+[theme.tmux.header.status_glyphs]
+running = ""
+queued = ""
+waiting = ""
+blocked = ""
+parked = ""
+error = ""
+done = ""
+unknown = "?"
+[theme.tmux.header.status_colors]
+running = "colors.success"
+queued = "colors.warning"
+waiting = "colors.warning"
+blocked = "colors.error"
+parked = "colors.muted"
+error = "colors.error"
+done = "colors.success"
+unknown = "colors.muted"
+[theme.tmux.header.ascii_fallback]
+close = "[x]"
+park = "[-]"
+zoom = "[+]"
+float = "[^]"
+running = "run"
+queued = "queue"
+waiting = "wait"
+blocked = "block"
+parked = "park"
+error = "err"
+done = "done"
+unknown = "?"
 [theme.tmux.console]
 terms = ["linux*", "vt*"]
 border_lines = "single"
@@ -8576,6 +8678,8 @@ accent = "blue"
 cursor = "yellow"
 muted = "brightblack"
 success = "green"
+error = "red"
+warning = "yellow"
 menu_style = "bg=black,fg=white"
 menu_selected_style = "bg=yellow,fg=black"
 menu_border_style = "fg=white"
@@ -9110,6 +9214,8 @@ throttle_status = 429
 [logging.pipeline]
 enable = true
 streamer_service = "mios-log-streamer.service"
+exclude_units = ["mios-log-streamer.service"]
+not_error_patterns = ["\\bLOG:  connection (received|authenticated|authorized)", "\\blevel=(debug|info|trace)\\b", "\"(GET|HEAD|POST) [^\"]*\" [23]\\d\\d "]
 min_priority = 3
 batch_size = 50
 flush_interval_s = 5
@@ -9999,12 +10105,12 @@ max_tracked_files = 4583
 max_bootstrap_files = 224
 max_tracked_mb = 449
 tracked_mb_headroom = 1
-max_shell_lines = 62131
-max_ps_lines = 33043
+max_shell_lines = 65668
+max_ps_lines = 36197
 max_automation_phases = "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS}"
-max_libexec_verbs = 332
+max_libexec_verbs = 339
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
-max_tooling_python_lines = 103348
+max_tooling_python_lines = 103888
 [legibility.file_budget]
 target_tracked_files = 500
 target_bootstrap_files = 500
@@ -10014,31 +10120,31 @@ max_files = 8
 target_files = 5
 globs = ["usr/share/mios/vendored/*", "*Cargo.lock"]
 [legibility.file_budget.domains.projections]
-max_files = 392
+max_files = 458
 target_files = 5
 globs = ["usr/share/man/*", "usr/share/containers/systemd/*", "usr/share/applications/*.desktop", "usr/share/mios/dropins/*", "usr/lib/systemd/system/*", "usr/lib/systemd/user/*", "usr/lib/tmpfiles.d/*", "usr/lib/sysusers.d/*", "usr/lib/sysctl.d/*", "usr/lib/modprobe.d/*", "usr/share/mios/ai/v1/*", "usr/share/mios/reference/*", "ADR.md", "ROADMAP.md", "TASKS.md", "ARTIFACT-PROMPT.md", "automation/manifest.json", "usr/share/mios/pipe-boundaries.manifest.json"]
 [legibility.file_budget.domains.agent_pipe]
-max_files = 419
+max_files = 453
 target_files = 40
 globs = ["usr/lib/mios/agent-pipe/*"]
 [legibility.file_budget.domains.modules]
-max_files = 581
+max_files = 597
 target_files = 45
 globs = ["usr/libexec/*", "usr/bin/*"]
 [legibility.file_budget.domains.docs]
-max_files = 675
+max_files = 681
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 [legibility.file_budget.domains.tests]
-max_files = 564
+max_files = 627
 target_files = 40
 globs = ["tests/*"]
 [legibility.file_budget.domains.rust]
-max_files = 405
+max_files = 446
 target_files = 60
 globs = ["src/*", "tools/native/*", "rust-toolchain.toml"]
 [legibility.file_budget.domains.automation]
-max_files = 163
+max_files = 166
 target_files = 15
 globs = ["automation/*", "Justfile", "Containerfile*"]
 [legibility.file_budget.domains.etc]
@@ -10050,11 +10156,11 @@ max_files = 127
 target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 [legibility.file_budget.domains.data]
-max_files = 672
+max_files = 713
 target_files = 60
 globs = ["usr/*"]
 [legibility.file_budget.domains.tools]
-max_files = 102
+max_files = 106
 target_files = 30
 globs = ["tools/*", "installation/*"]
 [legibility.file_budget.domains.archive]

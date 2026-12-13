@@ -1,6 +1,7 @@
 // AI-hint: Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.agents]
 // AI-functions: main, dispatch
+mod status_segment;
 mod workspace_hook;
 
 use serde_json::{json, Value};
@@ -4269,6 +4270,10 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--status-segment") {
+        status_segment::main(&args);
+        return;
+    }
     if args.len() >= 3 && args[1] == "--workspace-hook" {
         workspace_hook::main(&args);
     }
