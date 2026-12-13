@@ -2125,6 +2125,11 @@ def _agent_cli_config():
     return config
 
 
+def _is_opencode_v2_banner(version: str) -> bool:
+    # V2 prefixes its version (for example, "opencode v2.5.1").
+    return bool(re.fullmatch(r"\s*(?:opencode\s+)?v?2\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?\s*", version))
+
+
 def _project_agent_clients(home=None):
     """Refresh only our server entry in the caller's client files, without credentials."""
     cfg = mios_toml.load_merged()["mcp"]
@@ -2183,7 +2188,7 @@ def _project_agent_clients(home=None):
     v2 = False
     if opencode.exists():
         version = subprocess.run([str(opencode), "--version"], capture_output=True, text=True, timeout=10)
-        v2 = bool(re.match(r"\s*2\.", version.stdout))
+        v2 = version.returncode == 0 and _is_opencode_v2_banner(version.stdout)
     ocpath = home / ".config/opencode/opencode.json"
     oc = json.loads(ocpath.read_text()) if ocpath.exists() else {}
     mcp = oc.setdefault("mcp", {})

@@ -780,6 +780,12 @@ class TestPrivateDirectoryRemoval(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAgentProjection(unittest.TestCase):
+    def test_opencode_v2_banners_select_native_mcp_dialect(self):
+        for version in ("opencode v2.5.1\n", "2.0.0", "opencode v2.6.0-beta.1"):
+            self.assertTrue(relay._is_opencode_v2_banner(version), version)
+        for version in ("1.19.6", "opencode v1.19.6", "error: expected v2.5.1", ""):
+            self.assertFalse(relay._is_opencode_v2_banner(version), version)
+
     def test_client_projection_migrates_invalid_entries_and_preserves_user_config(self):
         with tempfile.TemporaryDirectory(prefix="mios-clients-proof-") as temporary:
             home = Path(temporary)
