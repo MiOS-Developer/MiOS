@@ -1560,10 +1560,9 @@ index b307484..f123622 100644
  The following keys are available in menus:
  .Bl -column "Key" "Function" -offset indent
 diff --git a/tmux.h b/tmux.h
-index b53dae8..89184ad 100644
 --- a/tmux.h
 +++ b/tmux.h
-@@ -1586,6 +1586,9 @@ struct layout_cell {
+@@ -1587,6 +1587,9 @@
  
  	struct layout_geometry	 g;
  	struct layout_geometry	 fg; /* saved floating pane */
@@ -1573,22 +1572,23 @@ index b53dae8..89184ad 100644
  
  	struct window_pane	*wp;
  	struct layout_cells	 cells;
-@@ -1709,12 +1712,14 @@ struct mouse_event {
+@@ -1710,6 +1713,7 @@
  
  	u_int		sgr_type;
  	u_int		sgr_b;
 +	uint64_t		pointer_generation; /* native control lease, zero for physical input */
  };
  
- /* Key event. */
+ /* Key delivery state. */
+@@ -1723,6 +1727,7 @@
  struct key_event {
  	struct client		*client;
  
 +	int			 pointer_queued;
  	key_code		 key;
  	struct mouse_event	 m;
- 
-@@ -2207,6 +2212,12 @@ typedef int (*overlay_key_cb)(struct client *, void *, struct key_event *);
+ 	enum key_event_delivery	 delivered;
+@@ -2223,6 +2228,12 @@
  typedef void (*overlay_free_cb)(struct client *, void *);
  typedef void (*overlay_resize_cb)(struct client *, void *);
  
@@ -1601,7 +1601,7 @@ index b53dae8..89184ad 100644
  /* Client connection. */
  struct client {
  	const char		*name;
-@@ -2223,6 +2234,16 @@ struct client {
+@@ -2239,6 +2250,16 @@
  	struct event		 event;
  	int			 retval;
  
@@ -1618,10 +1618,10 @@ index b53dae8..89184ad 100644
  	struct timeval		 creation_time;
  	struct timeval		 activity_time;
  	struct timeval	 	 last_activity_time;
-@@ -3336,6 +3357,11 @@ int	 server_client_check_nested(struct client *);
- int	 server_client_handle_key(struct client *, struct key_event *);
+@@ -3354,6 +3375,11 @@
  int	 server_client_handle_key_after(struct client *, struct key_event *,
  	     struct cmdq_item *, struct cmdq_item **);
+ int	 server_client_key_prompt(struct cmdq_item *, void *);
 +int	 server_client_pointer(struct client *, struct client *, const char *, int, int, int, int, struct cmdq_item *);
 +int	 server_client_pointer_valid(struct mouse_event *);
 +struct window_pane *server_client_get_pane(struct client *);
@@ -1630,7 +1630,7 @@ index b53dae8..89184ad 100644
  struct client *server_client_create(int);
  int	 server_client_open(struct client *, char **);
  void	 server_client_unref(struct client *);
-@@ -3878,6 +3904,8 @@ int		 layout_add_horizontal_border(struct layout_cell *,
+@@ -3896,6 +3922,8 @@
  		     struct layout_cell *, int);
  void		 layout_fix_offsets(struct window *);
  void		 layout_fix_panes(struct window *, struct window_pane *);
@@ -1639,7 +1639,7 @@ index b53dae8..89184ad 100644
  void		 layout_resize_adjust(struct window *, struct layout_cell *,
  		     enum layout_type, int);
  void		 layout_resize_set_size(struct window *, struct layout_cell *,
-@@ -4017,6 +4045,7 @@ void		 window_copy_scroll(struct window_pane *, int, u_int, u_int, int);
+@@ -4035,6 +4063,7 @@
  void		 window_copy_pageup(struct window_pane *, int);
  void		 window_copy_pagedown(struct window_pane *, int, int);
  void		 window_copy_start_drag(struct client *, struct mouse_event *);
@@ -1647,7 +1647,7 @@ index b53dae8..89184ad 100644
  char		*window_copy_get_word(struct window_pane *, u_int, u_int);
  char		*window_copy_get_line(struct window_pane *, u_int);
  int		 window_copy_get_current_offset(struct window_pane *, u_int *,
-@@ -4172,6 +4201,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
+@@ -4190,6 +4219,7 @@
  #define MENU_NOMOUSE 0x1
  #define MENU_TAB 0x2
  #define MENU_STAYOPEN 0x4
