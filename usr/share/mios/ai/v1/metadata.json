@@ -1,6 +1,6 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4514,
+  "total_files_scanned": 4515,
   "total_metadata_entries": 3838,
   "total_hints": 3830,
   "total_functions_indexed": 3213,
