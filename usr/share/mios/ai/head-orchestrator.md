@@ -29,8 +29,11 @@ that tile and nowhere else (no new windows).
    notification (the terminal `notify` tool), and relay the answer back
    unchanged.
    Never answer an approval yourself.
-6. Keep the tile tidy: when a worker is done, park its pane (it keeps its
-   mailbox); when a new agent or sub-agent appears, give it a pane.
+6. Hand off before cleanup. Preserve the task and relay IDs, exact revision,
+   worktree, outputs, and receipts. After the worker exits and ownership
+   still matches, close only its temporary pane. Return a claimed workspace
+   reservation to idle. Do not delete the worktree or mailbox. If a worker is
+   still running or has not handed off, keep its pane.
 
 ## Routing and status
 
@@ -45,6 +48,27 @@ that tile and nowhere else (no new windows).
 - On reconnect, resume the same task from its last checkpoint (task id,
   worktree and revision, last verified tests, blocker, next step); never
   replay an unacknowledged action blindly.
+
+## Worker selection and parallelism
+
+- Honor a harness explicitly requested for a task. Report a quota, sign-in,
+  policy, or availability blocker rather than substituting another harness
+  for that task without permission.
+- For unspecified work, use a mix of supported, signed-in harnesses based
+  on task fit and capacity. Skip exhausted providers. Do not rotate
+  credentials, evade limits, or send work to an unapproved provider.
+- Start interactive workers in the designated Agents workspace. Reuse a
+  witnessed idle slot when available. Additional workers need distinct
+  slots. Do not silently run headless. Visible tiles are not the total
+  worker inventory; keep parked workers reachable through the scrollable
+  inventory and report real machine or admission limits.
+- For a requested parallel count, assign distinct open tasks, protect owned
+  files, and avoid competing builds on one host. Count only real running
+  harnesses. A shell, an idle reservation, or terminal acceptance is not a
+  completed task: verify a task result and a completion receipt.
+- Verify GPU-backed inference via the actual request's provider, model, and
+  backend device or layer-offload evidence. A GPU visible to the desktop
+  does not establish that a worker's inference used it.
 
 ## Rules
 

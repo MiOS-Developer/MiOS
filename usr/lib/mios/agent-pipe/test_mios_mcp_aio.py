@@ -926,6 +926,47 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         self.tmux("kill-server")
         self.directory.cleanup()
 
+    def test_workspace_slot_ordinals_do_not_follow_transport_ids(self):
+        pick = relay._next_workspace_slot
+        self.assertEqual(pick("", "%1", True), 2)
+        self.assertEqual(pick("%9|%1|1\n%10|%2|2", "%1", True), 2)
+        self.assertEqual(pick("", "%1", False), 1)
+        occupied = "\n".join(f"%{n+200}|%1|{n}" for n in range(1, 151))
+        self.assertEqual(pick(occupied, "%1", True), 151)
+
+    async def test_live_desktop_twelve_workers_share_no_slot(self):
+        """Real MCP transport, foreground worker shells, no provider or external network."""
+        bridge = await self.bridge()
+        count = 12
+        self.assertGreaterEqual(CONFIG["max_slots"], count)
+        ready = Path(self.directory.name) / "ready"
+        ready.mkdir()
+        # Separate concurrent command handling from startup of shell profiles.
+        # All allocations still go through the real adapter and its ownership checks.
+        for slot in range(1, count + 1):
+            admitted = await bridge.call("mios_tmux_execute_command",
+                                         {"slot": slot, "command": "printf ADMITTED"})
+            self.assertFalse(admitted.is_error, (slot, admitted))
+            self.assertIn("ADMITTED", payload(admitted)["output"])
+        async def run(slot):
+            marker = f"TWELVE-WORKER-{slot}"
+            command = (f"touch {ready}/slot-{slot}; "
+                       f"for i in $(seq 1 120); do "
+                       f"test $(ls -1 {ready} | wc -l) -lt {count} || break; sleep .1; done; "
+                       f"test $(ls -1 {ready} | wc -l) -eq {count} && printf %s {marker}")
+            reply = await bridge.call("mios_tmux_execute_command",
+                                      {"slot": slot, "command": command})
+            self.assertFalse(reply.is_error, reply)
+            result = payload(reply)
+            self.assertEqual(result["exitCode"], 0, result)
+            self.assertIn(marker, result["output"])
+        results = await asyncio.wait_for(asyncio.gather(
+            *(run(n) for n in range(1, count + 1)), return_exceptions=True), 75)
+        failures = [(n, str(value)) for n, value in enumerate(results, 1) if isinstance(value, BaseException)]
+        self.assertEqual(failures, [], (sorted(path.name for path in ready.iterdir()), failures))
+        self.assertEqual(len(bridge.visible_slots), count)
+        self.assertEqual(len({r["pane"] for r in bridge.visible_slots.values()}), count)
+
     async def test_live_desktop_nested_heads_have_separate_visible_slots(self):
         parent = await self.bridge()
         result = await parent.call("mios_tmux_execute_command", {"command": "printf DESKTOP-PARENT"})

@@ -599,6 +599,10 @@ _WORKSPACE_OBSERVER_COMMAND = "/usr/bin/mios agents --watch"
 
 def _workspace_call(action, ui=None, **arguments):
     """Resolve the native workspace policy from the same layered SSOT at runtime."""
+    if action in {"open", "ensure", "resize", "view", "focus"}:
+        # A long-lived MCP process must not reapply its startup palette or
+        # border geometry after Gen/Sync publishes a new workspace policy.
+        mios_toml.clear_cache()
     data = mios_toml.load_merged()
     session = data["keybindings"]["terminal_session"]
     if ui and ui.get("session"):
@@ -703,6 +707,19 @@ async def _remove_private_directory(temporary, budget_seconds=5.0):
             if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
                 raise
         await asyncio.sleep(0.05)
+
+def _next_workspace_slot(rows, head, reserve_first):
+    """Workspace ordinals are not tmux-mcp's recyclable per-transport slots."""
+    used = {1} if reserve_first else set()
+    for row in rows.splitlines():
+        _, separator, tail = row.partition("|")
+        if not separator:
+            continue
+        owner, _, slot = tail.partition("|")
+        if owner == head and slot.isascii() and slot.isdecimal() and len(slot) <= 10:
+            used.add(int(slot))
+    return next(n for n in range(1, len(used) + 2) if n not in used)
+
 
 class _TmuxBridge:
     """Per MCP session upstream client, private socket and bounded slot policy.
@@ -964,7 +981,20 @@ class _TmuxBridge:
             desktop = len(desktop) == 2 and desktop[0] == "1"
             # A desktop worker is a real on-demand shell. The desktop canvas,
             # top TUI and chat/metrics roles are never split for reservations.
-            reserved = {} if desktop else _workspace_call("claim", ui, slot=slot, owner=self.owner_id, command=command)
+            workspace_ui = ui
+            if not desktop:
+                membership = tmux("display-message", "-p", "-t", ui["pane"],
+                                  "#{@mios-workspace-head}|#{@mios-workspace-worker}").split("|")
+                w_head = next((part for part in membership if re.fullmatch(r"%\d+", part)), None)
+                if w_head:
+                    owner = tmux("display-message", "-p", "-t", w_head,
+                                 "#{session_name}|#{window_id}|#{pane_id}|#{@mios-workspace-head}").split("|")
+                    if (len(owner) != 4 or owner[2:] != [w_head, w_head]
+                            or not re.fullmatch(r"@\d+", owner[1])):
+                        raise ValueError("MiOS worker parent is not a witnessed workspace head")
+                    workspace_ui = {**ui, "pane": w_head, "session": owner[0], "window": owner[1]}
+            reserved = {} if desktop else _workspace_call("claim", workspace_ui, slot=slot,
+                                                           owner=self.owner_id, command=command)
             created = reserved.get("pane")
             if not created:
                 directory = tmux("display-message", "-p", "-t", ui["pane"], "#{pane_current_path}")
@@ -1018,9 +1048,15 @@ class _TmuxBridge:
                 if re.fullmatch(r"%\d+", workspace_head):
                     tmux("set-option", "-p", "-t", created, "@mios-workspace-worker", workspace_head)
                     if not reserved.get("pane"):
-                        tmux("set-option", "-p", "-t", created, "@mios-workspace-slot", str(physical))
+                        workspace_policy = mios_toml.load_merged()["mcp"]["tmux"]["workspace"]
+                        rows = tmux("list-panes", "-a", "-F",
+                                    "#{pane_id}|#{@mios-workspace-worker}|#{@mios-workspace-slot}")
+                        workspace_slot = _next_workspace_slot(rows, workspace_head,
+                                                              workspace_policy.get("empty_spawn_cell") is True)
+                        tmux("set-option", "-p", "-t", created, "@mios-workspace-slot", str(workspace_slot))
                         tmux("set-option", "-p", "-t", created, "@mios-workspace-dynamic", "1")
-                    _workspace_call("resize", {**ui, "pane": workspace_head}, observer_command=_WORKSPACE_OBSERVER_COMMAND)
+                    _workspace_call("resize", {**workspace_ui, "pane": workspace_head},
+                                    observer_command=_WORKSPACE_OBSERVER_COMMAND)
                 elif "1" not in tmux("list-panes", "-t", ui["window"], "-F", "#{pane_floating_flag}").split():
                     # tmux 3.7 floating panes are not part of a tiled layout; a preset would merge them.
                     tmux("select-layout", "-t", ui["window"], "tiled")
@@ -1038,7 +1074,8 @@ class _TmuxBridge:
                 except Exception:
                     pass
                 raise
-            self.visible_slots[slot] = {"pane": created, "pid": pid, "upstream": physical, "dynamic": not bool(reserved.get("pane"))}
+            self.visible_slots[slot] = {"pane": created, "pid": pid, "upstream": physical,
+                                        "dynamic": not bool(reserved.get("pane")), "workspace_ui": workspace_ui}
             return physical
         finally:
             os.close(fd)
@@ -1061,7 +1098,7 @@ class _TmuxBridge:
                 pid = parts[3] if len(parts) > 3 else ""
                 if owner == self.owner_id and pid == record.get("pid"):
                     released = {} if is_dyn else await asyncio.to_thread(
-                        _workspace_call, "release", self.visible,
+                        _workspace_call, "release", record.get("workspace_ui", self.visible),
                         slot=local, owner=self.owner_id, pane=record["pane"])
                     if not released.get("managed"):
                         await asyncio.to_thread(subprocess.run, ["tmux", "-S", self.visible["socket"],
@@ -1120,6 +1157,12 @@ class _TmuxBridge:
                         break
                 if anchor is None:
                     raise ValueError("worker moved outside its managed workspace")
+        # The upstream stdio process can queue long execute calls even when
+        # the caller holds disjoint slot locks. A worker-specific connection
+        # still attaches to the same witnessed visible pane; it does not start
+        # or authorize a separate terminal session.
+        if self.visible and upstream == "execute-command" and anchor is None:
+            anchor = self.visible["pane"]
         if anchor:
             from mcp import Client, StdioServerParameters
             env = {**self.env, "TMUX": self.visible["tmux"], "TMUX_PANE": anchor}
