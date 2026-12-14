@@ -2,6 +2,7 @@
 pub mod bootstrap_sync;
 pub mod naming_doc;
 pub mod source_stage;
+pub mod theme_surface;
 
 // Names registry: referenced_names.txt and names.generated.txt from the SSOT and the tracked consumers.
 pub mod names_registry {
