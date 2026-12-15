@@ -2639,7 +2639,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
             ])
         extra_tools = [] if terminal_only else _translation_tools()
         rows = [*(payload.get("tools") or []), *terminal, *_agent_relay_tools(), *extra_tools]
-        local_worker_tools = not http and not terminal_only and _ctx.request is None
+        local_worker_tools = not http and _ctx.request is None and (not terminal_only or "workspace_worker" in _active_scopes())
         if local_worker_tools:
             rows.extend(mios_worker_launch.tool_rows())
         federation = getattr(bridge, "federation", None)
@@ -2672,7 +2672,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
             return types.CallToolResult(content=[types.TextContent(
                 type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
                 isError=True)
-        local_worker_tools = not http and not terminal_only and _ctx.request is None
+        local_worker_tools = not http and _ctx.request is None and (not terminal_only or "workspace_worker" in _active_scopes())
         if params.name in mios_worker_launch.TOOL_NAMES:
             if not local_worker_tools:
                 return types.CallToolResult(content=[types.TextContent(type="text", text="Native worker tools require local witnessed stdio")], isError=True)
