@@ -3178,8 +3178,10 @@ def main() -> int:
             cmd_name = row.get("launch_template", "").split()[0] if row.get("launch_template") else ""
             base = row["name"].replace("-cloud", "")
             vendor_codex = Path(cfg_cli["linux_prefix"]) / "npm/bin/codex"
+            cloud_compat = Path(cfg_cli["linux_prefix"]) / "compat/codex-cloud/bin/codex.js"
             executable = (
-                (str(vendor_codex) if name == "codex-cloud" and os.access(vendor_codex, os.X_OK) else None)
+                (str(cloud_compat) if name == "codex-cloud" and os.access(cloud_compat, os.X_OK) else None)
+                or (str(vendor_codex) if name == "codex-cloud" and os.access(vendor_codex, os.X_OK) else None)
                 or (shutil.which(cmd_name) if cmd_name else None)
                 or shutil.which(row["name"])
                 or shutil.which(base)

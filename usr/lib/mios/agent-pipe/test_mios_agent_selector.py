@@ -18,7 +18,7 @@ loader.exec_module(relay)
 
 
 class SelectorTests(unittest.TestCase):
-    def launch(self, name, args, provider=None, use_local=False):
+    def launch(self, name, args, provider=None, use_local=False, cloud_compat=False):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             relative = {"agy": "native/agy", "codex": "npm/bin/codex",
@@ -26,6 +26,13 @@ class SelectorTests(unittest.TestCase):
             vendor = root / relative
             vendor.parent.mkdir(parents=True)
             vendor.touch(mode=0o700)
+            expected = vendor
+            if cloud_compat:
+                compat = root / "compat/codex-cloud/bin/codex.js"
+                compat.parent.mkdir(parents=True)
+                compat.touch(mode=0o700)
+                if name == "codex-cloud":
+                    expected = compat
             if provider is not None:
                 (root / "config.toml").write_text(f'model_provider = "{provider}"\n')
             catalog = {"agy": "native", "codex": "npm", "codex-cloud": "cloud"}
@@ -53,11 +60,15 @@ class SelectorTests(unittest.TestCase):
                 self.assertEqual(os.environ["OPENAI_API_BASE"], env["OPENAI_API_BASE"])
                 invoke.assert_called_once()
                 argv = invoke.call_args.args[0]
-                self.assertEqual(argv[0], str(vendor))
+                self.assertEqual(argv[0], str(expected))
                 return argv[1:]
 
     def test_cloud_menu(self):
         self.assertEqual(self.launch("codex-cloud", []), ["cloud"])
+
+    def test_pinned_cloud_compat_never_changes_normal_codex(self):
+        self.assertEqual(self.launch("codex-cloud", [], cloud_compat=True), ["cloud"])
+        self.assertEqual(self.launch("codex", [], cloud_compat=True), ["miOS-head-brief"])
 
     def test_cloud_explicit_command_is_not_rewritten(self):
         args = ["cloud", "exec", "--env", "environment"]
