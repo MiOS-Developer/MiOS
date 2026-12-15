@@ -5899,7 +5899,7 @@ compact_border_status = "off"
 desktop_border_format = "#{E:@mios-pane-header}"
 compact_border_format = "#{pane_title}"
 golden_ratio = 1.618033988749895
-remote_compact = true
+remote_compact = false # Use viewport geometry on SSH; true explicitly forces compact.
 # Cell budgets, rather than inferred physical DPI, choose the desktop viewport.
 # Desktop: chat above processes at left; Agents and nested workers at right.
 # Compact: Agents above chat; reserve the right workspace only when it fits.
