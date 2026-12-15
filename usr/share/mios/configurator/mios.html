@@ -354,7 +354,7 @@ linker = "lld-link"
 driver = "cargo-xwin"
 driver_version = "0.23.1"
 rustflags = ["-C", "target-feature=+crt-static"]
-system_dlls = ["kernel32.dll", "ntdll.dll", "bcrypt.dll", "advapi32.dll", "user32.dll", "gdi32.dll", "dwmapi.dll", "ole32.dll", "oleaut32.dll", "shell32.dll", "shlwapi.dll", "comctl32.dll", "comdlg32.dll", "ws2_32.dll", "userenv.dll", "iphlpapi.dll", "secur32.dll", "crypt32.dll", "winmm.dll", "version.dll", "uxtheme.dll", "windowscodecs.dll", "dwrite.dll", "dxgi.dll", "d2d1.dll", "d3d11.dll", "propsys.dll", "msvcrt.dll", "ucrtbase.dll", "api-ms-win-core-synch-l1-2-0.dll", "bcryptprimitives.dll", "wtsapi32.dll"]
+system_dlls = ["kernel32.dll", "ntdll.dll", "bcrypt.dll", "advapi32.dll", "user32.dll", "gdi32.dll", "dwmapi.dll", "ole32.dll", "oleaut32.dll", "shell32.dll", "shlwapi.dll", "comctl32.dll", "comdlg32.dll", "ws2_32.dll", "userenv.dll", "iphlpapi.dll", "secur32.dll", "crypt32.dll", "winmm.dll", "version.dll", "uxtheme.dll", "windowscodecs.dll", "dwrite.dll", "dxgi.dll", "d2d1.dll", "d3d11.dll", "propsys.dll", "msvcrt.dll", "ucrtbase.dll", "api-ms-win-core-synch-l1-2-0.dll", "bcryptprimitives.dll", "wtsapi32.dll", "powrprof.dll"]
 [build.native.categories.cli]
 binaries = ["generate-names-registry", "mios-ai-config", "mios-aiplane-lint", "mios-bake-plan", "mios-browser", "mios-comment-lex", "mios-drift-runner", "mios-edge-status", "mios-hardcode-lint", "mios-render-quadlets", "mios-resolver", "mios-size-ceiling", "mios-ssot-lint", "mios-task", "mios-toml-get", "mios-template-compile", "mios-template-conform", "mios-toolchain-pin", "mios-unit-gen", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd", "mios-install", "mios-gen", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot"]
 install_dir = "/usr/bin"
@@ -366,7 +366,7 @@ install_dir = "/usr/bin"
 expose_bin = false
 compat_dirs = []
 [build.native.categories.services]
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -755,6 +755,170 @@ shortcuts = ["chat", "overview", "desktops", "terminals", "settings"]
 osk_dvh = [38, 22, 72]
 osk_px = [980, 420, 1680]
 repeat_ms = [450, 45]
+[mcp]
+protocol_version = "2026-07-28"
+python = "/usr/lib/mios/mcp/.venv/bin/python3"
+wheelhouse = "usr/share/mios/vendored/wheels"
+python_packages = ["mcp", "uvicorn", "openai"]
+[mcp.agents]
+enabled = true
+binary = "/usr/libexec/mios/mios-agent-relay"
+state_directory = "mios/agent-relay"
+lease_s = 3600
+queue_offline = true
+mailbox_retention_s = 86400
+max_agents = 256
+max_pending = 1024
+max_message_bytes = 32768
+max_receipts = 4096
+max_state_bytes = 2097152
+[mcp.agents.remote]
+enabled = false
+users = []
+head_agent_id = ""
+lanes = []
+tools = ["lanes_list", "lane_status", "lane_output", "lane_send", "lane_start", "lane_stop", "lane_resume", "questions_pending", "question_answer"]
+rate_window_s = 60
+calls_per_window = 60
+max_tail_lines = 80
+max_output_bytes = 16384
+audit_max_bytes = 1048576
+[mcp.agents.observation]
+refresh_s = 5
+max_rows = 32
+window_name = "MiOS Agents"
+[mcp.agents.wake]
+enabled = false
+interval_s = 30
+accuracy_s = 10
+max_outstanding_wakes = 1
+quiescence_stops_wake = true
+state_relpath = "mios/supervision-state.json"
+wake_queue_relpath = "mios/wake-queue.json"
+[mcp.agents.succession]
+lease_duration_s = 5400
+renew_interval_s = 1800
+probe_interval_s = 600
+retry_probe_s = 60
+min_outage_s = 900
+tail_lines = 80
+preferred_holder = ""
+successors = []
+[mcp.gateway]
+service = "ai"
+sign_in = "portal"
+portal = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_AGENT_PIPE}"
+settings = "/run/mios-tailscale-sync/mcp-gateway.json"
+[mcp.gateway.backends]
+mcp = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
+computer = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_COMPUTER_USE_SERVER_PORT}/mcp"
+agents = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp/agents"
+[mcp.tmux]
+helper_prompt = "MiOS> "
+helper_term = "tmux-256color"
+completed_pane_timeout_s = 60
+enabled = true
+binary = "/usr/libexec/mios/tmux-mcp"
+max_slots = 32
+timeout_s = 300
+history_limit = 50000
+max_sessions = 8
+session_idle_s = 1800
+allowed_tools = ["open-pane", "execute-command", "send-keys", "run-in-repl", "start-and-watch", "write-to-display", "capture-pane", "screenshot-pane", "pane-state", "watch-pane", "list-slots", "close-pane", "notify"]
+upstream = "https://github.com/MadAppGang/tmux-mcp"
+version = "v2.0.0"
+revision = "d9e45cfe72cff75f7ba923c32ac35a19f424effb"
+[mcp.tmux.workspace]
+global_sessions = true
+desktop_border_lines = "single"
+compact_border_lines = "single"
+desktop_border_status = "top"
+compact_border_status = "top"
+desktop_border_format = "#{E:@mios-pane-header}"
+compact_border_format = "#{E:@mios-compact-pane-header}"
+golden_ratio = 1.618033988749895
+remote_compact = false
+resource_min_columns = 60
+resource_min_rows = 8
+resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
+enabled = true
+tui_python = "python3"
+head_agent = ""
+worker_panes = 4
+empty_spawn_cell = true
+empty_spawn_cell_label = "Agents"
+head_percent = 38
+desktop_head_percent = 38
+desktop_min_columns = 160
+desktop_min_rows = 40
+portrait_ratio_percent = 200
+minimum_head_rows = 16
+worker_layout = "balanced"
+worker_min_columns = 36
+worker_min_rows = 8
+workers_window_name = "MiOS AI Workers"
+window_name = "MiOS AI"
+introduction = "Choose a head CLI. Use MiOS-MCP and tmux-mcp to coordinate visible workers."
+selection_hint = "Client number/name; n/p: pages; q: close."
+navigation_hint = "Ctrl-b w: choose windows/panes; arrows: expand tree. Ctrl-b z: zoom. Ctrl-b o: next pane. Ctrl-b g: live agents."
+navigation_hint_compact = "Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom."
+[mcp.tmux.workspace.layout]
+worker_layout = "grid"
+all_workers_min_columns = 20
+all_workers_min_rows = 8
+all_workers_head_columns = 34
+left_roles = ["chat", "metrics"]
+column_share = 0.3819660112501051
+chat_share = 0.6180339887498949
+monitor_share = 0.2360679774997897
+monitor_min_rows = 8
+portrait_monitor_share = 0.6180339887498949
+compact_monitor_share = 0.2360679774997897
+spiral_share = 0.6180339887498949
+spiral_start = "down"
+spiral_turn = "clockwise"
+spiral_depth = 4
+[mcp.tmux.workspace.worker_prompt_args]
+codex = ["--disable", "daemon_auto_start", "{prompt}"]
+agy = ["-i", "{prompt}"]
+vibe = ["{prompt}"]
+[mcp.tmux.workspace.head]
+role = "orchestrator"
+prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
+skill_file = "/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md"
+relay_id_prefix = "head-"
+[mcp.tmux.workspace.head.prompt_args]
+codex = ["--disable", "daemon_auto_start", "{prompt}"]
+claude = ["{prompt}"]
+gemini = ["-i", "{prompt}"]
+opencode = ["--prompt", "{prompt}"]
+copilot = ["-i", "{prompt}"]
+[mcp.tmux.assets.x86_64]
+path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
+sha256 = "44e8f5749e98230b87585b60131d2116ae00d8e8ceb57348a84b6c8dfd93cd20"
+[mcp.tmux.assets.aarch64]
+path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_arm64.tar.gz"
+sha256 = "10ca7af43fa0c83ae0e4e892171bad260a7055caee43507aa5b56f1a1a7e997f"
+[mcp.servers.mios_terminal]
+enabled = true
+transport = "stdio"
+command = "/usr/lib/mios/mcp/.venv/bin/python3"
+args = ["/usr/libexec/mios/mios-mcp-server", "--tmux-only"]
+tier = "common"
+namespace = "terminal_"
+note = "Native MiOS terminal component; installed in every MiOS image."
+[mcp.federation]
+enabled = true
+serve_http = false
+startup_timeout_s = 30
+call_timeout_s = 300
+restart_backoff_s = 10
+max_restarts = 5
+catalog_cache = true
+idle_stop_s = 600
+max_tools_per_server = 256
+log_directory = "mios/mcp-federation"
+tailnet_discover = true
 [settings_page]
 essentials = ["identity.username", "identity.hostname", "identity.fullname", "user.name", "mios.name"]
 groups = [
@@ -881,6 +1045,8 @@ fields = [
 { key = "mcp.federation.max_restarts", label = "Give up after this many failures in a row" },
 { key = "mcp.federation.catalog_cache", label = "List cached tools without starting the server" },
 { key = "mcp.federation.idle_stop_s", label = "Stop an unused server after" },
+{ key = "monitor.build.log_dirs", label = "Build log directories and directory patterns" },
+{ key = "monitor.build.patterns", label = "Build log filename patterns" },
 { key = "mcp.tmux.workspace.global_sessions", label = "Apply to human tmux sessions" },
 { key = "terminal.startup.auto_attach", label = "Enter tmux from local and interactive SSH shells" },
 { key = "keybindings.tmux.desktop.enabled", label = "Open the native desktop at login" },
@@ -2845,135 +3011,6 @@ mdns_discovery = false
 mdns_service_type = "_mios-a2a._tcp"
 mdns_advertise = false
 mdns_refresh_sec = 300
-[mcp]
-protocol_version = "2026-07-28"
-python = "/usr/lib/mios/mcp/.venv/bin/python3"
-wheelhouse = "usr/share/mios/vendored/wheels"
-python_packages = ["mcp", "uvicorn", "openai"]
-[mcp.gateway]
-service = "ai"
-sign_in = "portal"
-portal = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_AGENT_PIPE}"
-settings = "/run/mios-tailscale-sync/mcp-gateway.json"
-[mcp.gateway.backends]
-mcp = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
-computer = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_COMPUTER_USE_SERVER_PORT}/mcp"
-[mcp.agents]
-enabled = true
-binary = "/usr/libexec/mios/mios-agent-relay"
-state_directory = "mios/agent-relay"
-lease_s = 3600
-queue_offline = true
-mailbox_retention_s = 86400
-max_agents = 256
-max_pending = 1024
-max_message_bytes = 32768
-max_receipts = 4096
-max_state_bytes = 2097152
-[mcp.agents.observation]
-refresh_s = 5
-max_rows = 32
-window_name = "MiOS Agents"
-[mcp.agents.succession]
-lease_duration_s = 5400
-renew_interval_s = 1800
-probe_interval_s = 600
-retry_probe_s = 60
-min_outage_s = 900
-tail_lines = 80
-preferred_holder = ""
-successors = []
-[mcp.tmux]
-helper_prompt = "MiOS> "
-helper_term = "tmux-256color"
-completed_pane_timeout_s = 60
-enabled = true
-binary = "/usr/libexec/mios/tmux-mcp"
-max_slots = 32
-timeout_s = 300
-history_limit = 50000
-max_sessions = 8
-session_idle_s = 1800
-allowed_tools = ["open-pane", "execute-command", "send-keys", "run-in-repl", "start-and-watch", "write-to-display", "capture-pane", "screenshot-pane", "pane-state", "watch-pane", "list-slots", "close-pane", "notify"]
-upstream = "https://github.com/MadAppGang/tmux-mcp"
-version = "v2.0.0"
-revision = "d9e45cfe72cff75f7ba923c32ac35a19f424effb"
-[mcp.tmux.workspace]
-global_sessions = true
-desktop_border_lines = "spaces"
-compact_border_lines = "single"
-desktop_border_status = "top"
-compact_border_status = "off"
-desktop_border_format = "#{E:@mios-pane-header}"
-compact_border_format = "#{pane_title}"
-golden_ratio = 1.618033988749895
-remote_compact = true
-resource_min_columns = 60
-resource_min_rows = 8
-resource_command = "exec btop --config /etc/btop/btop.conf"
-enabled = true
-tui_python = "python3"
-head_agent = ""
-worker_panes = 4
-head_percent = 38
-desktop_head_percent = 38
-desktop_min_columns = 160
-desktop_min_rows = 40
-portrait_ratio_percent = 200
-minimum_head_rows = 16
-worker_min_columns = 12
-workers_window_name = "MiOS AI Workers"
-window_name = "MiOS AI"
-introduction = "Choose a head CLI. Use MiOS-MCP and tmux-mcp to coordinate visible workers."
-selection_hint = "Client number/name; n/p: pages; q: close."
-navigation_hint = "Ctrl-b w: choose windows/panes; arrows: expand tree. Ctrl-b z: zoom. Ctrl-b o: next pane. Ctrl-b g: live agents."
-navigation_hint_compact = "Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom."
-[mcp.tmux.workspace.layout]
-left_roles = ["chat", "metrics"]
-column_share = 0.3819660112501051
-chat_share = 0.6180339887498949
-monitor_share = 0.2360679774997897
-monitor_min_rows = 8
-spiral_share = 0.6180339887498949
-spiral_start = "down"
-spiral_turn = "clockwise"
-spiral_depth = 4
-[mcp.tmux.workspace.head]
-role = "orchestrator"
-prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
-relay_id_prefix = "head-"
-[mcp.tmux.workspace.head.prompt_args]
-codex = ["{prompt}"]
-claude = ["{prompt}"]
-gemini = ["-i", "{prompt}"]
-opencode = ["--prompt", "{prompt}"]
-copilot = ["-i", "{prompt}"]
-[mcp.tmux.assets.x86_64]
-path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
-sha256 = "44e8f5749e98230b87585b60131d2116ae00d8e8ceb57348a84b6c8dfd93cd20"
-[mcp.tmux.assets.aarch64]
-path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_arm64.tar.gz"
-sha256 = "10ca7af43fa0c83ae0e4e892171bad260a7055caee43507aa5b56f1a1a7e997f"
-[mcp.servers.mios_terminal]
-enabled = true
-transport = "stdio"
-command = "/usr/lib/mios/mcp/.venv/bin/python3"
-args = ["/usr/libexec/mios/mios-mcp-server", "--tmux-only"]
-tier = "common"
-namespace = "terminal_"
-note = "Native MiOS terminal component; installed in every MiOS image."
-[mcp.federation]
-enabled = true
-serve_http = false
-startup_timeout_s = 30
-call_timeout_s = 300
-restart_backoff_s = 10
-max_restarts = 5
-catalog_cache = true
-idle_stop_s = 600
-max_tools_per_server = 256
-log_directory = "mios/mcp-federation"
-tailnet_discover = true
 [agent_cli]
 enabled = true
 linux_prefix = "/usr/lib/mios/agent-cli"
@@ -2986,11 +3023,14 @@ windows_uv_installer_sha256 = "536e6ebe00d41efc96b0ab1121bf6f969b0e9cbd88d1e19cf
 python = "python3.12"
 uv_package = "uv"
 aider_package = "aider-chat"
+vibe_package = "mistral-vibe"
 antigravity_linux_installer = "https://antigravity.google/cli/install.sh"
 antigravity_windows_installer = "https://antigravity.google/cli/install.ps1"
 antigravity_windows_installer_sha256 = "51c2cb4fada22ce0228da71b9506370383d6544bfebcec85fe7616a52b805344"
 branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 tools = [
+{ name = "hermes", header_glyph = "⚚", header_ascii = "[he]", kind = "native", executable = "/usr/bin/hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", system_owned = true, mcp = false, experimental = false, launch_template = "hermes chat -q {task}", required_credentials = [] },
+{ name = "vibe", header_glyph = "󱠾", header_ascii = "[vb]", package = "mistral-vibe", kind = "python", mcp = false, experimental = false, launch_template = "vibe --prompt {task} --output json", required_credentials = ["MISTRAL_API_KEY"] },
 { name = "claude", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
 { name = "claude-cloud", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
 { name = "codex", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
@@ -3088,6 +3128,11 @@ package_key = "aider_package"
 [ide.agents.recipes.agy]
 method = "script"
 url_key = "antigravity_linux_installer"
+[ide.agents.recipes.hermes]
+method = "image"
+[ide.agents.recipes.vibe]
+method = "uv-tool"
+package_key = "vibe_package"
 [ide.agents.recipes.zcode]
 method = "image"
 [ide.agents.state]
@@ -3121,7 +3166,12 @@ terminal_only = [
 { agent = "aider", reason = "no Open VSX extension" },
 { agent = "jules", reason = "no Open VSX extension" },
 { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
+{ agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },
+{ agent = "vibe", reason = "no Open VSX extension" },
 ]
+[monitor.build]
+log_dirs = ["/var/log/mios", "/var/tmp/mios-*-build", "/mnt/c/MiOS/logs", "/mnt/m/MiOS/logs", "M:\\MiOS\\logs", "C:\\MiOS\\logs", "C:\\mios-bootstrap\\installation"]
+patterns = ["mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log"]
 [keybindings]
 enabled = true
 tmux_prefix = "C-b"
@@ -3190,6 +3240,7 @@ bindings = [
 { key = "b", command = "send-prefix", note = "Send the prefix to the pane" },
 { key = "o", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-focus next\"", command_windows = "select-pane -t :.+", note = "Next pane or next agent" },
 { key = "f", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle\"", command_windows = "resize-pane -Z", note = "Compact or auto AI workspace view" },
+{ key = "W", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle-workers\"", command_windows = "select-layout tiled", note = "Expanded all-workers or auto AI workspace view" },
 { key = ":", command = "command-prompt", note = "Command prompt" },
 { key = "?", command = "list-keys -N", note = "List these keys (arrows, PgUp, PgDn, q)" },
 { key = "[", command = "copy-mode", note = "Copy and scroll mode" },
@@ -4326,18 +4377,22 @@ facts_file = "/var/lib/mios/distributed-inference/facts.json"
 proof_file = "/var/lib/mios/distributed-inference/proof.json"
 route_file = "/var/lib/mios/distributed-inference/route.json"
 model_name = "mios-distributed"
-worker_threads = 2
-worker_memory_mib = 4096
+worker_threads = 6
+worker_memory_mib = 16384
 host_reserve_mib = 4096
 workspace_mib_per_device = 1024
 context = 32768
 parallel = 1
-batch = 512
-ubatch = 128
+batch = 2048
+ubatch = 256
+host_tensors = "^(output|output_norm|token_embd)\\.weight"
+speculative = ""
+context_checkpoints = 4
 max_fact_age_s = 120
 max_proof_age_s = 86400
 probe_timeout_s = 10
 min_machines = 2
+give_way_lanes = ["cpu"]
 [llamacpp.sharing]
 enabled = false
 producer = false
@@ -5276,6 +5331,34 @@ app_types = [
 { type = "system", os_priority = "both" },
 { type = "browser", os_priority = "linux-first", linux_default = "mios-portal", windows_default = "zen" },
 { type = "fallback", os_priority = "linux-first" },
+]
+[desktop.remote_windows]
+enabled = true
+launch_match_ms = 30000
+return_settle_ms = 1500
+return_within_min = 1440
+launch_file = "mios-lamp-launch.json"
+state_file = "mios-remote-windows.json"
+[desktop.compositor]
+enabled = true
+priority = 1
+pin = true
+interval_ms = 500
+min_threads = 2
+busy_pct = 30
+wait_pct = 2
+shrink_after_s = 60
+max_share_pct = 50
+runaway_ms = 1500
+wakeups_per_s = 10
+gpu_priority = true
+gpu_priority_exec = "/usr/libexec/mios/mios-compositor-exec"
+gpu_memory_pct = 90
+programs = [
+{ path = "/usr/bin/Hyprland", pin = "guard" },
+{ path = "/usr/bin/cage", pin = "started" },
+{ path = "/usr/bin/gnome-shell", pin = "never" },
+{ path = "/usr/bin/gamescope", pin = "never" },
 ]
 [desktop.launch]
 overall_timeout_ms = 15000
@@ -7991,34 +8074,37 @@ unit = "hermes-worker.service"
 browser = "mios-portal"
 editor = "code"
 [colors]
-bg = "#282262"
+canvas = "#425780"
+ink = "#363450"
+primary_surface = "#82B2A3"
+bg = "#363450"
 fg = "#E7DFD3"
-accent = "#1A407F"
-cursor = "#F35C15"
-success = "#3E7765"
-warning = "#F35C15"
-error = "#DC271B"
-info = "#1A407F"
-muted = "#948E8E"
+accent = "#425780"
+cursor = "#D4A98F"
+success = "#708F85"
+warning = "#D4A98F"
+error = "#BA8589"
+info = "#425780"
+muted = "#A6A1A5"
 subtle = "#B7C9D7"
-earth = "#734F39"
-silver = "#E0E0E0"
-ansi_0_black = "#282262"
-ansi_1_red = "#DC271B"
-ansi_2_green = "#3E7765"
-ansi_3_yellow = "#F35C15"
-ansi_4_blue = "#1A407F"
-ansi_5_magenta = "#734F39"
+earth = "#806D67"
+silver = "#D8D5D0"
+ansi_0_black = "#363450"
+ansi_1_red = "#BA8589"
+ansi_2_green = "#708F85"
+ansi_3_yellow = "#D4A98F"
+ansi_4_blue = "#425780"
+ansi_5_magenta = "#806D67"
 ansi_6_cyan = "#B7C9D7"
 ansi_7_white = "#E7DFD3"
-ansi_8_bright_black = "#948E8E"
-ansi_9_bright_red = "#FF6B5C"
-ansi_10_bright_green = "#5FAA8E"
-ansi_11_bright_yellow = "#FF8540"
-ansi_12_bright_blue = "#3D6BA8"
-ansi_13_bright_magenta = "#9D7660"
-ansi_14_bright_cyan = "#E0E0E0"
-ansi_15_bright_white = "#FFFFFF"
+ansi_8_bright_black = "#A6A1A5"
+ansi_9_bright_red = "#D39A99"
+ansi_10_bright_green = "#82B2A3"
+ansi_11_bright_yellow = "#E2BD9F"
+ansi_12_bright_blue = "#92ACC4"
+ansi_13_bright_magenta = "#B79A89"
+ansi_14_bright_cyan = "#D8D5D0"
+ansi_15_bright_white = "#EDE8DF"
 [bootstrap]
 mode = "auto"
 windows_install_mode = "full"
@@ -8374,6 +8460,26 @@ scrollbar_state = "hidden"
 padding = "0"
 suppress_app_title = true
 launch_mode = "focus"
+[theme.palette.dark]
+canvas = "colors.bg"
+[theme.palette.light]
+bg = "colors.silver"
+fg = "colors.ansi_0_black"
+canvas = "colors.silver"
+accent = "colors.ansi_6_cyan"
+info = "colors.ansi_4_blue"
+muted = "colors.ansi_5_magenta"
+ansi_1_red = "#8F4650"
+ansi_2_green = "#3E6357"
+ansi_3_yellow = "#795038"
+ansi_6_cyan = "#39687B"
+ansi_8_bright_black = "#6B656D"
+ansi_9_bright_red = "#A45260"
+ansi_10_bright_green = "#426F62"
+ansi_11_bright_yellow = "#895B3D"
+ansi_12_bright_blue = "#536F90"
+ansi_13_bright_magenta = "#786053"
+ansi_14_bright_cyan = "#4B6873"
 [theme.shell]
 fill_opacity_pct = 22
 outline_opacity_pct = 14
@@ -8479,6 +8585,8 @@ row_px = 36
 compact_px = 30
 hero_px = 48
 pill_px = 999
+radius_px = 20
+inset_px = 6
 focus_px = 2
 meter_px = 8
 chart_px = 76
@@ -8623,19 +8731,31 @@ window_names = ["MiOS AI", "MiOS AI Workers", "cloud-lanes"]
 budget_ms = 200
 segments = ["identity", "state", "relay", "permission", "worktree", "result"]
 compact_segments = ["identity", "state", "unread"]
+[theme.tmux.chrome]
+canvas = "colors.canvas"
+active = "colors.subtle"
+wave = "colors.primary_surface"
 [theme.tmux.header]
 controls = ["close", "park", "zoom", "float"]
+pane_controls = ["close", "zoom"]
+floating_controls = ["close", "zoom", "float"]
+floating_border_lines = "single"
+title_fill = "colors.primary_surface"
+title_text = "colors.ink"
+title_label_fill = "colors.subtle"
+title_label_text = "colors.ink"
 align = "centre"
 app_glyph = ""
 app_ascii = "[ai]"
+tiled_title_max_cells = 22
 [theme.tmux.header.control_glyphs]
 close = ""
 park = ""
 zoom = ""
 float = ""
 [theme.tmux.header.control_colors]
-close = "colors.error"
-park = "colors.warning"
+close = "colors.earth"
+park = "colors.subtle"
 zoom = "colors.success"
 float = "colors.accent"
 [theme.tmux.header.status_glyphs]
@@ -8669,6 +8789,15 @@ parked = "park"
 error = "err"
 done = "done"
 unknown = "?"
+[theme.tmux.header.apps.mios-mons]
+glyph = "󰊗"
+ascii = "[mon]"
+[theme.tmux.header.apps.mon]
+glyph = "󰄪"
+ascii = "[sys]"
+[theme.tmux.header.apps.terminal-shell]
+glyph = ""
+ascii = "[sh]"
 [theme.tmux.console]
 terms = ["linux*", "vt*"]
 border_lines = "single"
@@ -10917,8 +11046,12 @@ const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glas
 `;
 
 function glassCss(glass        , style        )         {
-  const rad = bounded(glass && glass.radius, 0, 40, 20), inset = bounded(glass && glass.inset, 0, 24, 6);
-  const fill = bounded(glass && glass.fill, 0, 100, 22), line = bounded(glass && glass.outline, 0, 100, 14);
+  const gRad = glass && glass.radius != null ? glass.radius : (style && style.radius_px != null ? style.radius_px : (style && style.rad_px));
+  const gInset = glass && glass.inset != null ? glass.inset : (style && style.inset_px);
+  const gFill = glass && glass.fill != null ? glass.fill : (style && (style.fill_opacity_pct != null ? style.fill_opacity_pct : style.fill_pct));
+  const gLine = glass && glass.outline != null ? glass.outline : (style && (style.outline_opacity_pct != null ? style.outline_opacity_pct : style.outline_pct));
+  const rad = bounded(gRad          , 0, 40, 20), inset = bounded(gInset          , 0, 24, 6);
+  const fill = bounded(gFill          , 0, 100, 22), line = bounded(gLine          , 0, 100, 14);
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass .edge_pass          , glass .edge_width          )};
@@ -11117,7 +11250,7 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-addr .mh-badge{flex:none}
 .mh-addrs .mh-copy{flex:none;min-height:var(--mh-compact);padding:0 var(--mh-sp-6);font-size:var(--mh-fs-note)}
 .mh-qrbox{grid-column:2;min-width:0}.mh-qrbox summary{color:var(--mh-dim)}
-.mh-qr{display:block;width:min(var(--mh-qr),var(--mh-qr-max));height:auto;margin:var(--mh-sp-3) 0;border-radius:var(--mh-sp-3)}
+.mh-qr{display:block;width:min(var(--mh-qr),var(--mh-qr-max));height:auto;margin:var(--mh-sp-3) 0;border-radius:var(--mh-rad-in)}
 .mh-qrjoin .mh-qr{width:min(var(--mh-qr-join),var(--mh-qr-max))}
 .mh-steps{display:grid;grid-template-columns:minmax(var(--mh-sp-10),max-content) 1fr;gap:var(--mh-sp-3) var(--mh-sp-6);margin:var(--mh-sp-6) 0 0;font-size:var(--mh-fs-note)}
 .mh-steps dt{color:var(--mh-dim)}.mh-steps dd{margin:0;min-width:0}
