@@ -1943,6 +1943,7 @@ struct WorkspacePolicy {
     start: usize,
     clockwise: bool,
     depth: Option<usize>,
+    grid: bool,
 }
 
 impl WorkspacePolicy {
@@ -2016,6 +2017,11 @@ fn workspace_policy(config: &Value) -> Result<WorkspacePolicy, String> {
         "counterclockwise" => false,
         _ => return Err(invalid("spiral_turn")),
     };
+    let grid = match word("worker_layout", "spiral")?.as_str() {
+        "spiral" => false,
+        "grid" => true,
+        _ => return Err(invalid("worker_layout")),
+    };
     let depth = layout
         .get("spiral_depth")
         .map(|v| {
@@ -2041,6 +2047,7 @@ fn workspace_policy(config: &Value) -> Result<WorkspacePolicy, String> {
         start,
         clockwise,
         depth,
+        grid,
     })
 }
 
@@ -2175,6 +2182,63 @@ fn workspace_nested(
     ))
 }
 
+// Slot order is already canonical. Split only the region below the monitor,
+// keeping existing pane IDs and sharing indivisible cells left/top first.
+fn workspace_grid(
+    rect: WorkspaceRect,
+    panes: &[String],
+    min_columns: usize,
+) -> Result<String, String> {
+    if panes.is_empty() || min_columns == 0 {
+        return Err("workspace grid has no worker cells".into());
+    }
+    let count = panes.len();
+    let fit = rect.w.saturating_add(1) / (min_columns + 1);
+    let preferred = count.isqrt().max(2).min(count);
+    let cols = (preferred.min(fit)..=fit)
+        .filter(|&n| n > 0 && n <= count)
+        .find(|&n| {
+            let rows = count.div_ceil(n);
+            rect.h.saturating_add(1) / rows >= 3
+        })
+        .ok_or("workspace grid does not fit")?;
+    let rows = count.div_ceil(cols);
+    let usable_h = rect.h - (rows - 1);
+    let mut y = rect.y;
+    let mut next = 0;
+    let mut row_layouts = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let n = count / rows + usize::from(r < count % rows);
+        let h = usable_h / rows + usize::from(r < usable_h % rows);
+        let usable_w = rect.w - (n - 1);
+        let mut x = rect.x;
+        let mut cells = Vec::with_capacity(n);
+        for c in 0..n {
+            let w = usable_w / n + usize::from(c < usable_w % n);
+            cells.push(WorkspaceRect { x, y, w, h }.leaf(&panes[next])?);
+            x += w + 1;
+            next += 1;
+        }
+        let row = WorkspaceRect { y, h, ..rect };
+        row_layouts.push(if n == 1 { cells.remove(0) } else { row.branch(true, &cells) });
+        y += h + 1;
+    }
+    Ok(if rows == 1 { row_layouts.remove(0) } else { rect.branch(false, &row_layouts) })
+}
+
+fn workspace_worker_region(
+    rect: WorkspaceRect,
+    panes: &[String],
+    config: &Value,
+    policy: &WorkspacePolicy,
+) -> Result<String, String> {
+    if policy.grid {
+        workspace_grid(rect, panes, workspace_number(config, "worker_min_columns", 3, 100)?)
+    } else {
+        workspace_nested(rect, panes, policy.turn(policy.start), config)
+    }
+}
+
 fn workspace_left_width(config: &Value, w: usize) -> Result<usize, String> {
     let policy = workspace_policy(config)?;
     Ok(policy
@@ -2203,9 +2267,13 @@ fn workspace_worker_capacity(
     let Ok((_, rect)) = workspace_monitor_split(config, &policy, right) else {
         return Ok(0);
     };
-    let limit = policy.depth.unwrap_or(workers.len()).min(workers.len());
+    let limit = if policy.grid {
+        workers.len()
+    } else {
+        policy.depth.unwrap_or(workers.len()).min(workers.len())
+    };
     for count in (1..=limit).rev() {
-        if workspace_nested(rect, &workers[..count], policy.turn(policy.start), config).is_ok() {
+        if workspace_worker_region(rect, &workers[..count], config, &policy).is_ok() {
             return Ok(count);
         }
     }
@@ -2281,7 +2349,7 @@ fn workspace_layout(
             let right_layout = if show_workers {
                 let (monitor, spiral) = workspace_monitor_split(config, &policy, right)?;
                 let monitor = monitor.leaf(observer)?;
-                let spiral = workspace_nested(spiral, workers, policy.turn(policy.start), config)?;
+                let spiral = workspace_worker_region(spiral, workers, config, &policy)?;
                 right.branch(
                     policy.start.is_multiple_of(2),
                     &if policy.start >= 2 {
@@ -5588,6 +5656,25 @@ mod tmuxos_layout_tests {
                 "chat_share":0.6180339887498949,"monitor_share":0.6180339887498949,
                 "spiral_share":0.6180339887498949,"spiral_start":"down",
                 "spiral_turn":"clockwise","spiral_depth":4}})
+    }
+
+    #[test]
+    fn workspace_grid_keeps_equal_cells_in_slot_order() {
+        let rect = WorkspaceRect { x: 74, y: 13, w: 118, h: 37 };
+        for count in [4, 12] {
+            let panes: Vec<String> = (1..=count).map(|i| format!("%{i}")).collect();
+            let layout = workspace_grid(rect, &panes, 12).unwrap();
+            let cells = leaves(&format!("0000,{layout}"));
+            assert_eq!(cells.iter().map(|p| &p.0).collect::<Vec<_>>(), panes.iter().collect::<Vec<_>>());
+            let widths = cells.iter().map(|p| p.3);
+            let heights = cells.iter().map(|p| p.4);
+            assert!(widths.clone().max().unwrap() - widths.min().unwrap() <= 1);
+            assert!(heights.clone().max().unwrap() - heights.min().unwrap() <= 1);
+            assert!(cells.iter().all(|p| p.1 >= rect.x && p.2 >= rect.y
+                && p.1 + p.3 <= rect.x + rect.w && p.2 + p.4 <= rect.y + rect.h));
+        }
+        assert!(workspace_grid(WorkspaceRect { x: 0, y: 0, w: 11, h: 7 },
+            &["%1".into()], 12).is_err());
     }
 
     // Parse a tmux custom layout into (pane, x, y, w, h) leaves.

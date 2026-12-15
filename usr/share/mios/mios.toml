@@ -5933,6 +5933,7 @@ navigation_hint_compact = "Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom."
 # Each *_share is the named pane's fraction of its split (0.1-0.9); remove a share
 # to derive it from golden_ratio. New workspaces and every relayout use this table.
 [mcp.tmux.workspace.layout]
+worker_layout = "grid"              # stable order, equal tiles; spiral remains optional
 left_roles = ["chat", "metrics"]     # top to bottom; either order
 column_share = 0.3819660112501051    # left column width (1 - 1/phi)
 chat_share = 0.6180339887498949      # chat rows within the left column (1/phi)
