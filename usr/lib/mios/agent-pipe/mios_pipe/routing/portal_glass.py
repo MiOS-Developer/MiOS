@@ -220,8 +220,21 @@ ACCESS_CSS = (
 def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     """styles.ts glassCss(glass, style), character for character."""
     g = glass or {}
-    rad, inset = _bounded(g.get("radius"), 0, 40, 20), _bounded(g.get("inset"), 0, 24, 6)
-    fill, line = _bounded(g.get("fill"), 0, 100, 22), _bounded(g.get("outline"), 0, 100, 14)
+    s = style or {}
+    rad_in = g.get("radius")
+    if rad_in is None and s:
+        rad_in = s.get("radius_px") if s.get("radius_px") is not None else s.get("rad_px")
+    inset_in = g.get("inset")
+    if inset_in is None and s:
+        inset_in = s.get("inset_px")
+    fill_in = g.get("fill")
+    if fill_in is None and s:
+        fill_in = s.get("fill_opacity_pct", s.get("fill_pct"))
+    line_in = g.get("outline")
+    if line_in is None and s:
+        line_in = s.get("outline_opacity_pct", s.get("outline_pct"))
+    rad, inset = _bounded(rad_in, 0, 40, 20), _bounded(inset_in, 0, 24, 6)
+    fill, line = _bounded(fill_in, 0, 100, 22), _bounded(line_in, 0, 100, 14)
     dark = g.get("dark")
     light = g.get("light") or dark
     desk = ""

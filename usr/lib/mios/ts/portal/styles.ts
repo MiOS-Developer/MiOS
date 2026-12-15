@@ -149,8 +149,12 @@ export const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--
  *  --mh-hover, --mh-line, --mh-dim, --mh-shadow), the desktop's glass in both themes, and .mios-glass: one class that
  *  makes any element a glass panel. Every token is bounded, so a bad SSOT value cannot break a rule. */
 export function glassCss(glass?: Glass, style?: Style): string {
-  const rad = bounded(glass && glass.radius, 0, 40, 20), inset = bounded(glass && glass.inset, 0, 24, 6);
-  const fill = bounded(glass && glass.fill, 0, 100, 22), line = bounded(glass && glass.outline, 0, 100, 14);
+  const gRad = glass && glass.radius != null ? glass.radius : (style && style.radius_px != null ? style.radius_px : (style && style.rad_px));
+  const gInset = glass && glass.inset != null ? glass.inset : (style && style.inset_px);
+  const gFill = glass && glass.fill != null ? glass.fill : (style && (style.fill_opacity_pct != null ? style.fill_opacity_pct : style.fill_pct));
+  const gLine = glass && glass.outline != null ? glass.outline : (style && (style.outline_opacity_pct != null ? style.outline_opacity_pct : style.outline_pct));
+  const rad = bounded(gRad as number, 0, 40, 20), inset = bounded(gInset as number, 0, 24, 6);
+  const fill = bounded(gFill as number, 0, 100, 22), line = bounded(gLine as number, 0, 100, 14);
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass!.edge_pass as number, glass!.edge_width as number)};
@@ -354,7 +358,7 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-addr .mh-badge{flex:none}
 .mh-addrs .mh-copy{flex:none;min-height:var(--mh-compact);padding:0 var(--mh-sp-6);font-size:var(--mh-fs-note)}
 .mh-qrbox{grid-column:2;min-width:0}.mh-qrbox summary{color:var(--mh-dim)}
-.mh-qr{display:block;width:min(var(--mh-qr),var(--mh-qr-max));height:auto;margin:var(--mh-sp-3) 0;border-radius:var(--mh-sp-3)}
+.mh-qr{display:block;width:min(var(--mh-qr),var(--mh-qr-max));height:auto;margin:var(--mh-sp-3) 0;border-radius:var(--mh-rad-in)}
 .mh-qrjoin .mh-qr{width:min(var(--mh-qr-join),var(--mh-qr-max))}
 .mh-steps{display:grid;grid-template-columns:minmax(var(--mh-sp-10),max-content) 1fr;gap:var(--mh-sp-3) var(--mh-sp-6);margin:var(--mh-sp-6) 0 0;font-size:var(--mh-fs-note)}
 .mh-steps dt{color:var(--mh-dim)}.mh-steps dd{margin:0;min-width:0}

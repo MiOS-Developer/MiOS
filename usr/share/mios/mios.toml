@@ -2341,7 +2341,7 @@ pins = ["open_webui", "forge_http", "code_server"]
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
 hide_apps = ["portal", "mcp_gateway", "ttyd_bash", "ttyd_powershell", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
-             "chrome_cdp", "local_forge_repo"]
+             "chrome_cdp", "local_forge_repo", "open_webui_tailnet"]
 
 # Tile labels by [ports] key (a key without one is title-cased).
 [portal.home.labels]
@@ -16993,6 +16993,8 @@ row_px              = 36      # sidebar links, segmented buttons
 compact_px          = 30      # small inline buttons (pin, copy)
 hero_px             = 48      # the Home question row
 pill_px             = 999     # a capsule (buttons, chips, fields)
+radius_px           = 20      # panel/card outer radius (--mh-rad: min(desktop decoration rounding, bar/2 + inset))
+inset_px            = 6       # panel inner inset (--mh-inset: [theme.shell].inset_px)
 focus_px            = 2       # the keyboard focus ring
 meter_px            = 8       # a usage bar
 chart_px            = 76      # a history chart

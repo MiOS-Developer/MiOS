@@ -217,9 +217,68 @@ def projection_errors(root: Path, d: dict) -> list[str]:
     return e
 
 
+def web_glass_errors(root: Path, d: dict) -> list[str]:
+    """Portal web rounded glass gate: [theme.portal_style] + desktop decoration rounding + hyprglass spec.
+    Checks:
+    1. home.js / styles.ts / portal_glass.py consume only design tokens (--mh-rad, --mh-rad-in, --mh-pill, 50%, 0)
+       with no hardcoded border-radius literals.
+    2. Fallback radius matches the SSOT panel radius min(R, bar/2 + inset).
+    3. Inner radius rule '--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));' is present and consistent.
+    """
+    e: list[str] = []
+    dec = d.get("desktop", {}).get("hyprland", {}).get("config", {}).get("decoration", {})
+    shell = d.get("theme", {}).get("shell", {})
+    pstyle = d.get("theme", {}).get("portal_style", {})
+    R = dec.get("rounding")
+    bar = shell.get("top_height_px")
+    inset = shell.get("inset_px")
+    prad = pstyle.get("radius_px") if isinstance(pstyle.get("radius_px"), int) else pstyle.get("rad_px")
+
+    expected_rad = None
+    if isinstance(R, int) and isinstance(bar, int) and isinstance(inset, int):
+        base_rad = min(R, bar // 2 + inset)
+        expected_rad = min(R, prad) if isinstance(prad, int) else base_rad
+    elif isinstance(prad, int):
+        expected_rad = min(R, prad) if isinstance(R, int) else prad
+
+    targets = [
+        root / "usr/lib/mios/ts/portal/styles.ts",
+        root / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        root / "usr/share/mios/portal/home.js",
+    ]
+
+    for path in targets:
+        if not path.is_file():
+            continue
+        rel = str(path.relative_to(root))
+        text = path.read_text(encoding="utf-8", errors="replace")
+
+        for m in re.finditer(r"border(?:-(?:top|bottom)-(?:left|right))?-radius\s*:\s*([^;}\n]+)", text):
+            val = m.group(1).strip()
+            if re.search(r"(?<!-)\b[1-9]\d*(?:\.\d+)?(?:px|rem)\b", val):
+                lineno = text[:m.start()].count("\n") + 1
+                e.append(f"{rel}:{lineno}: hardcoded border-radius '{val}' (must consume design tokens --mh-rad, --mh-rad-in, --mh-pill)")
+
+        if expected_rad is not None:
+            if rel.endswith("portal_glass.py"):
+                m_rad = re.search(r"_bounded\([^,]+,\s*0,\s*40,\s*(\d+)\)", text)
+                if m_rad and int(m_rad.group(1)) != expected_rad:
+                    e.append(f"{rel}: fallback radius {m_rad.group(1)} disagrees with SSOT radius {expected_rad}")
+            elif rel.endswith("styles.ts"):
+                m_rad = re.search(r"bounded\([^,]+,\s*0,\s*40,\s*(\d+)\)", text)
+                if m_rad and int(m_rad.group(1)) != expected_rad:
+                    e.append(f"{rel}: fallback radius {m_rad.group(1)} disagrees with SSOT radius {expected_rad}")
+
+        if rel.endswith("portal_glass.py") or rel.endswith("styles.ts"):
+            if "--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));" not in text:
+                e.append(f"{rel}: missing inner radius rule '--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));'")
+
+    return e
+
+
 def tree_errors(root: Path) -> list[str]:
     d = tomllib.loads((root / "usr/share/mios/mios.toml").read_text())
-    e = qml_errors(root) + toml_errors(d, root)
+    e = qml_errors(root) + toml_errors(d, root) + web_glass_errors(root, d)
     if not e:
         e += bridge_errors(root, d) + projection_errors(root, d)
     return e
@@ -250,6 +309,20 @@ class TestDesignLanguage(unittest.TestCase):
             self.assertTrue(e, "main's QML must fail the gate (hard-coded radii / heights)")
             self.assertTrue(te, "main's SSOT must fail the gate (literal hyprbars geometry)")
 
+    def test_portal_web_glass_tokens_match_ssot(self):
+        d = tomllib.loads((TREE / "usr/share/mios/mios.toml").read_text())
+        e = web_glass_errors(TREE, d)
+        self.assertEqual(e, [], "portal web glass must conform to SSOT design tokens")
+
+    def test_portal_web_glass_dynamic_rerender(self):
+        d = tomllib.loads((TREE / "usr/share/mios/mios.toml").read_text())
+        # Changing decoration rounding
+        d_changed = tomllib.loads((TREE / "usr/share/mios/mios.toml").read_text())
+        d_changed["desktop"]["hyprland"]["config"]["decoration"]["rounding"] = 16
+        e = web_glass_errors(TREE, d_changed)
+        # Should detect fallback disagreement against changed SSOT
+        self.assertTrue(any("fallback radius" in err for err in e), "changing rounding catches disagreeing fallback")
+
     def test_gate_catches_each_offence_kind(self):
         # synthetic offences on the tree's own files: each must be caught
         with tempfile.TemporaryDirectory() as t:
@@ -264,6 +337,17 @@ class TestDesignLanguage(unittest.TestCase):
                            "Bad.qml:8: radius", "Bad.qml:9: anchors.margins: 6", "Bad.qml:10: spacing: literal 4", "Bad.qml:12: QML shadow"):
                 self.assertTrue(any(x.startswith(needle) for x in e), (needle, e))
             self.assertFalse(any(x.startswith("Bad.qml:13") for x in e), e)
+
+            # Synthetic web glass offences
+            d = tomllib.loads((TREE / "usr/share/mios/mios.toml").read_text())
+            ts_dir = root / "usr/lib/mios/ts/portal"
+            ts_dir.mkdir(parents=True)
+            bad_ts = ts_dir / "styles.ts"
+            bad_ts.write_text(".bad { border-radius: 12px; }\nconst rad = bounded(g, 0, 40, 99);\n")
+            we = web_glass_errors(root, d)
+            self.assertTrue(any("hardcoded border-radius" in x for x in we), f"must catch literal border-radius: {we}")
+            self.assertTrue(any("fallback radius 99 disagrees" in x for x in we), f"must catch disagreeing fallback: {we}")
+            self.assertTrue(any("missing inner radius rule" in x for x in we), f"must catch missing inner radius rule: {we}")
 
 
 class TestDesignReference(unittest.TestCase):

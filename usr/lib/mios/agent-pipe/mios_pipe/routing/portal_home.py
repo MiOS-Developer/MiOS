@@ -254,12 +254,34 @@ def glass_tokens(merged: Json) -> Json:
     resolved down to hyprglass' built-in `glass`) for the dark and the light glass theme: frost sigma (device px),
     specular streak, bevel ring, fresnel rim and tint, the edge pass gain and width, and the theme [theme].mode starts in."""
     shell = _table(merged, "theme", "shell")
+    pstyle = _table(merged, "theme", "portal_style")
     n = {k: v for k, v in {"bar": shell.get("top_height_px"), "inset": shell.get("inset_px"), "fill": shell.get("fill_opacity_pct"),
                            "outline": shell.get("outline_opacity_pct"),
                            "round": _table(merged, "desktop", "hyprland", "config", "decoration").get("rounding")}.items() if type(v) is int}
     out: Json = {k: n[k] for k in ("inset", "fill", "outline") if k in n}
-    if {"bar", "inset", "round"} <= set(n):
-        out["radius"] = min(n["round"], n["bar"] // 2 + n["inset"])
+    if type(pstyle.get("inset_px")) is int:
+        out["inset"] = pstyle["inset_px"]
+    if type(pstyle.get("fill_opacity_pct")) is int:
+        out["fill"] = pstyle["fill_opacity_pct"]
+    elif type(pstyle.get("fill_pct")) is int:
+        out["fill"] = pstyle["fill_pct"]
+    if type(pstyle.get("outline_opacity_pct")) is int:
+        out["outline"] = pstyle["outline_opacity_pct"]
+    elif type(pstyle.get("outline_pct")) is int:
+        out["outline"] = pstyle["outline_pct"]
+
+    prad = pstyle.get("radius_px") if type(pstyle.get("radius_px")) is int else pstyle.get("rad_px")
+    round_val = n.get("round")
+    bar_val = n.get("bar")
+    inset_val = out.get("inset", n.get("inset"))
+    if type(round_val) is int and type(bar_val) is int and type(inset_val) is int:
+        base_rad = min(round_val, bar_val // 2 + inset_val)
+        if type(prad) is int:
+            out["radius"] = min(round_val, prad)
+        else:
+            out["radius"] = base_rad
+    elif type(prad) is int:
+        out["radius"] = min(round_val, prad) if type(round_val) is int else prad
     chain, builtin, config = _hyprglass_preset(merged)
     if not chain:
         return out
