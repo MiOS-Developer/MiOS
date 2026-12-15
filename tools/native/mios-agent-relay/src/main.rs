@@ -29,7 +29,7 @@ fn display_text(value: &Value) -> String {
         .collect()
 }
 
-fn pending_counts<'a>(messages: &'a [Value]) -> std::collections::HashMap<&'a str, usize> {
+fn pending_counts(messages: &[Value]) -> std::collections::HashMap<&str, usize> {
     let mut counts = std::collections::HashMap::new();
     for m in messages {
         if m["status"].as_str() == Some("queued") {

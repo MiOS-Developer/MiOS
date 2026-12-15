@@ -44,6 +44,7 @@ fn acquire_state_lock(state_path: &Path) -> Result<StateLock, String> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(&lock_path)
         .map_err(|e| format!("{}: {e}", lock_path.display()))?;

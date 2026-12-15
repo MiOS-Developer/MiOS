@@ -403,13 +403,12 @@ pub fn reconcile(
 
     let has_outstanding = !state["heads"][head_id]["outstanding_wake"].is_null();
     let mut wake_issued: Value = Value::Null;
-    let wake_suppressed_reason: Value;
     let mut delivered_batch: Vec<String> = Vec::new();
 
-    if has_outstanding {
+    let wake_suppressed_reason: Value = if has_outstanding {
         let pending: Vec<Value> = state["heads"][head_id]["deferred_receipt_ids"]
             .as_array_mut()
-            .map(|arr| arr.drain(..).collect())
+            .map(std::mem::take)
             .unwrap_or_default();
         if let Some(ids) = state["heads"][head_id]["outstanding_wake"]["receipt_ids"].as_array_mut()
         {
@@ -419,16 +418,16 @@ pub fn reconcile(
                 }
             }
         }
-        wake_suppressed_reason = json!("outstanding_wake_active");
+        json!("outstanding_wake_active")
     } else if head_busy {
         let has_deferred = state["heads"][head_id]["deferred_receipt_ids"]
             .as_array()
             .is_some_and(|a| !a.is_empty());
-        wake_suppressed_reason = if has_deferred {
+        if has_deferred {
             json!("head_busy")
         } else {
             Value::Null
-        };
+        }
     } else {
         let batch: Vec<String> = state["heads"][head_id]["deferred_receipt_ids"]
             .as_array_mut()
@@ -452,8 +451,8 @@ pub fn reconcile(
             state["heads"][head_id]["outstanding_wake"] = ticket.clone();
             wake_issued = ticket;
         }
-        wake_suppressed_reason = Value::Null;
-    }
+        Value::Null
+    };
 
     if !delivered_batch.is_empty() {
         if let Some(receipts_arr) = state["receipts"].as_array_mut() {
