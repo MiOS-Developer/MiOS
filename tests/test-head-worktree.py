@@ -87,5 +87,13 @@ class WorktreeWitnessTests(unittest.TestCase):
             self.assertEqual(launcher._verified_head_worktree(self.ui), str(self.root))
 
 
+    def test_worker_window_allowed_for_head_managed_compact_session_only(self):
+        row = {"window": "@1", "head_pane": "%1"}
+        self.assertTrue(launcher._worker_window_allowed({"window": "@1", "session": "mios"}, row))
+        self.assertTrue(launcher._worker_window_allowed({"window": "@5", "session": "mios-workspace-1"}, row))
+        self.assertFalse(launcher._worker_window_allowed({"window": "@5", "session": "mios-workspace-2"}, row))
+        self.assertFalse(launcher._worker_window_allowed({"window": "@5", "session": "tmux-os"}, row))
+
+
 if __name__ == "__main__":
     unittest.main()

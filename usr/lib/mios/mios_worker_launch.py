@@ -654,6 +654,13 @@ def _native_executable(api, row):
     return path
 
 
+def _worker_window_allowed(ui, row):
+    if ui.get("window") == row.get("window"):
+        return True
+    head_num = str(row.get("head_pane", "")).lstrip("%")
+    return bool(head_num.isdigit() and ui.get("session") == f"mios-workspace-{head_num}")
+
+
 def _find_worker(api):
     """Resolve from witnessed pane metadata, not a caller-selected receipt ID."""
     marker = os.environ.get("MIOS_WORKER_LAUNCH_ID", "")
@@ -684,7 +691,7 @@ def _find_worker(api):
     ui = _ambient(api)
     ledger = _ledger(api)
     row = ledger.get(tag)
-    if not row or row.get("pane") != pane or row["socket"] != ui["socket"] or row["window"] != ui["window"]:
+    if not row or row.get("pane") != pane or row["socket"] != ui["socket"] or not _worker_window_allowed(ui, row):
         raise Blocked("worker_binding_changed")
     if row["state"] not in {"bootstrapping", "bootstrap_registered", "cli_started"}:
         raise Blocked("worker_not_active")
@@ -815,7 +822,7 @@ def call(api, name, args):
 
 def _startup_witness(api, row, launch_id):
     ui = _ambient(api)
-    if ui["socket"] != row["socket"] or ui["window"] != row["window"]:
+    if ui["socket"] != row["socket"] or not _worker_window_allowed(ui, row):
         raise Blocked("worker_wrong_workspace")
     pane = ui["pane"]
     # The child starts directly with the pane, then waits for native tags.

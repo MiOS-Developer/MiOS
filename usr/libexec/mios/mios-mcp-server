@@ -119,10 +119,12 @@ _WORKSPACE_SCOPES = {
         "mios_agent_ack",
         "mios_agent_list",
         "mios_agent_observe",
+        "mios_agent_probe",
         "mios_agent_receive",
         "mios_agent_register",
         "mios_agent_send",
         "mios_agent_unregister",
+        "mios_agent_worker_context",
     }),
     "workspace_operator": frozenset({
         "mios_agent_ack",
