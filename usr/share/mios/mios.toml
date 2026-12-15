@@ -5955,7 +5955,7 @@ prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
 relay_id_prefix = "head-"            # registers as head-<short hostname>
 # argv appended to an interactive launch to seed the brief ({prompt} = file
 # text). A CLI without an entry still gets MIOS_HEAD_BRIEF_FILE in its env.
-prompt_args = { codex = ["{prompt}"], claude = ["{prompt}"], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+prompt_args = { codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["{prompt}"], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
