@@ -1573,11 +1573,18 @@ index b53dae8..89184ad 100644
  
  	struct window_pane	*wp;
  	struct layout_cells	 cells;
-@@ -1709,12 +1712,14 @@ struct mouse_event {
+@@ -1709,19 +1712,21 @@ struct mouse_event {
  
  	u_int		sgr_type;
  	u_int		sgr_b;
 +	uint64_t		pointer_generation; /* native control lease, zero for physical input */
+ };
+ 
+ /* Key delivery state. */
+ enum key_event_delivery {
+ 	KEY_EVENT_NOT_OFFERED,
+ 	KEY_EVENT_NOT_CONSUMED,
+ 	KEY_EVENT_CONSUMED
  };
  
  /* Key event. */
@@ -1587,7 +1594,7 @@ index b53dae8..89184ad 100644
 +	int			 pointer_queued;
  	key_code		 key;
  	struct mouse_event	 m;
- 
+ 	enum key_event_delivery	 delivered;
 @@ -2207,6 +2212,12 @@ typedef int (*overlay_key_cb)(struct client *, void *, struct key_event *);
  typedef void (*overlay_free_cb)(struct client *, void *);
  typedef void (*overlay_resize_cb)(struct client *, void *);
@@ -1618,7 +1625,7 @@ index b53dae8..89184ad 100644
  	struct timeval		 creation_time;
  	struct timeval		 activity_time;
  	struct timeval	 	 last_activity_time;
-@@ -3336,6 +3357,11 @@ int	 server_client_check_nested(struct client *);
+@@ -3336,7 +3357,12 @@ int	 server_client_check_nested(struct client *);
  int	 server_client_handle_key(struct client *, struct key_event *);
  int	 server_client_handle_key_after(struct client *, struct key_event *,
  	     struct cmdq_item *, struct cmdq_item **);
@@ -1627,6 +1634,7 @@ index b53dae8..89184ad 100644
 +struct window_pane *server_client_get_pane(struct client *);
 +void	 server_client_pointer_delivered(struct window_pane *, struct mouse_event *, u_int, u_int);
 +void	 popup_pointer_cancel(struct client *, uint64_t);
+ int	 server_client_key_prompt(struct cmdq_item *, void *);
  struct client *server_client_create(int);
  int	 server_client_open(struct client *, char **);
  void	 server_client_unref(struct client *);
@@ -1707,3 +1715,65 @@ index a49bfa2..872c74e 100644
  		width = w->sx - px;
  
  	if (r == NULL) {
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -586,13 +586,24 @@
+ 	bc->data.b.cell_type = redraw_get_cell_type(mask);
+ }
+ 
++/* MiOS opt-in: only native floats get edge-to-edge and rounded chrome. */
++static int
++redraw_mios_float_chrome(struct window_pane *wp)
++{
++	struct options *oo = wp->window->options;
++
++	return (window_pane_is_floating(wp) &&
++	    options_get(oo, "@mios-float-chrome") != NULL &&
++	    strcmp(options_get_string(oo, "@mios-float-chrome"), "1") == 0);
++}
++
+ /*
+  * Mark border cells for a pane status line, keeping the border cell type for
+  * drawing.
+  */
+ static void
+ redraw_mark_border_status(struct redraw_build_ctx *bctx, struct window_pane *wp,
+-    __unused int left, int right, int top, int bottom)
++    int left, int right, int top, int bottom)
+ {
+ 	struct redraw_build_cell	*bc;
+ 	u_int				 x, y, off = 0;
+@@ -606,8 +617,14 @@
+ 	else
+ 		wy = bottom;
+ 
+-	sx = wp->xoff + 2;
+-	ex = right - 1;
++	/* A float's Powerline caps occupy the actual upper corner cells. */
++	if (pane_status == PANE_STATUS_TOP && redraw_mios_float_chrome(wp)) {
++		sx = left;
++		ex = right;
++	} else {
++		sx = wp->xoff + 2;
++		ex = right - 1;
++	}
+ 	if (sx > ex)
+ 		return;
+ 
+@@ -1245,6 +1262,16 @@
+ 	} else {
+ 		window_pane_get_border_style(wp, c, &gc);
+ 		window_pane_get_border_cell(wp, cell_type, &gc);
++		if ((redraw_mios_float_chrome(wp) ||
++		    (!window_pane_is_floating(wp) &&
++		    options_get(wp->window->options, "@mios-rounded-tiled-piping") != NULL &&
++		    strcmp(options_get_string(wp->window->options,
++		    "@mios-rounded-tiled-piping"), "1") == 0)) &&
++		    !tty_acs_needed(tty) &&
++		    window_pane_get_pane_lines(wp) == PANE_LINES_SINGLE) {
++			gc.attr &= ~GRID_ATTR_CHARSET;
++			utf8_copy(&gc.data, tty_acs_rounded_borders(cell_type));
++		}
+ 	}
+ 
+ 	if (span->data.type == REDRAW_SPAN_BORDER &&

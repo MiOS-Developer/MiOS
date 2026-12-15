@@ -2630,6 +2630,10 @@ pub fn open_on(
     if console {
         args.extend(["-b".into(), s(&v, "theme.tmux.console.border_lines")?]);
     }
+    args.extend([
+        "-T".into(),
+        mios_service_core::tmux_theme::popup_chrome_title(&cfg.title),
+    ]);
     args.push("--".into());
     args.extend([
         me.display().to_string(),

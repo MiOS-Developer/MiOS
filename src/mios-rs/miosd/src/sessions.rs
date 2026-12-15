@@ -271,7 +271,7 @@ enum Choice {
         socket: String,
         tmux_root: Option<String>,
     },
-    /// The MiOS AI workspace ([keybindings].terminal_session) when it is not running yet.
+    /// Open the MiOS AI application workspace, independent of existing session names.
     Workspace,
     App {
         id: String,
@@ -2340,6 +2340,15 @@ fn rows(
             Line::from(format!("{}{}{state}", n.name, g.sep)),
             Style::default().add_modifier(Modifier::BOLD),
         ));
+        // Application entry stays first even when the default session is active.
+        // A bare session with the same name is not proof of a workspace.
+        if i == 0 && n.local && workspace.is_some() {
+            out.push((
+                Some(Choice::Workspace),
+                Line::from("    MiOS AI Workspace"),
+                Style::default(),
+            ));
+        }
         for s in &n.sessions {
             let mark = if s.unavailable.is_some() {
                 "attach unavailable (Windows ConPTY required)"
@@ -2353,15 +2362,6 @@ fn rows(
                 Line::from(format!("    {}   {} window(s), {mark}", s.name, s.windows)),
                 Style::default(),
             ));
-        }
-        if i == 0 {
-            if let Some(name) = workspace.filter(|w| !n.sessions.iter().any(|s| s.name == *w)) {
-                out.push((
-                    Some(Choice::Workspace),
-                    Line::from(format!("    + MiOS AI workspace ({name})")),
-                    Style::default(),
-                ));
-            }
         }
         // A WSL guest's Windows host starts no bare Tmux-OS session over a MiOS node's ssh.
         if n.online
@@ -3299,12 +3299,12 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
                 .args(["-L", &socket, "attach-session", "-t", &session])
                 .exec()
         }
-        Choice::Workspace => Command::new(TERMINAL).args(["--action", "ai"]).exec(),
+        Choice::Workspace => Command::new(TERMINAL).arg("--workspace").exec(),
         Choice::App { id } => match app_command(&id, c.console) {
             Ok(mut command) => command.exec(),
             Err(error) => return error,
         },
-        Choice::New { node } if nodes[node].local => Command::new(TERMINAL).arg("--new").exec(),
+        Choice::New { node } if nodes[node].local => Command::new(TERMINAL).arg("--bare").exec(),
         Choice::NewNested { socket, tmux_root } => {
             let mut cmd = Command::new("tmux");
             let root = tmux_root.as_deref().unwrap_or(&c.socket_root);
@@ -3330,7 +3330,7 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
         Choice::New { node } => Command::new("ssh")
             .arg("-t")
             .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
-            .arg(format!("{TERMINAL} --new"))
+            .arg(format!("{TERMINAL} --bare"))
             .exec(),
         Choice::Shell => Command::new(TERMINAL).arg("--bare").exec(),
     };
@@ -5167,7 +5167,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_sessions_are_filtered_and_the_ai_workspace_is_offered_when_missing() {
+    fn hidden_sessions_are_filtered_and_ai_application_precedes_existing_sessions() {
         let c = cfg(3);
         let visible = visible_sessions(
             &c,
@@ -5189,7 +5189,16 @@ mod tests {
         );
         assert!(without.iter().any(|r| r.0 == Some(Choice::Workspace)));
         let with = rows(&[local(&["mios"])], false, &[], &[], Some("mios"), &UNICODE);
-        assert!(!with.iter().any(|r| r.0 == Some(Choice::Workspace)));
+        assert_eq!(with[1].0, Some(Choice::Workspace));
+        assert_eq!(with[1].1.to_string().trim(), "MiOS AI Workspace");
+        assert_eq!(
+            with[2].0,
+            Some(Choice::Attach {
+                node: 0,
+                session: "mios".into()
+            })
+        );
+        assert!(with.iter().any(|r| r.0 == Some(Choice::New { node: 0 })));
     }
 
     #[test]
@@ -5215,13 +5224,11 @@ mod tests {
                 session: "tmux-os".into()
             })
         );
-        assert_eq!(
-            navigate(&t, mios, KeyCode::Up, 5),
-            mios,
-            "Up at the top stays"
-        );
+        let workspace = at(Choice::Workspace);
+        assert_eq!(navigate(&t, mios, KeyCode::Up, 5), workspace);
+        assert_eq!(navigate(&t, workspace, KeyCode::Up, 5), workspace);
         assert_eq!(navigate(&t, mios, KeyCode::End, 5), at(Choice::Shell));
-        assert_eq!(navigate(&t, at(Choice::Shell), KeyCode::Home, 5), mios);
+        assert_eq!(navigate(&t, at(Choice::Shell), KeyCode::Home, 5), workspace);
         assert_eq!(
             navigate(&t, mios, KeyCode::Char('e'), 5),
             at(Choice::App { id: "btop".into() })
@@ -5242,7 +5249,7 @@ mod tests {
         );
         assert_eq!(
             navigate(&t, at(Choice::Shell), KeyCode::BackTab, 5),
-            mios,
+            workspace,
             "wraps to the first section"
         );
         assert_eq!(
@@ -5254,7 +5261,7 @@ mod tests {
             navigate(&t, mios, KeyCode::PageDown, 2),
             at(Choice::New { node: 0 })
         );
-        assert_eq!(navigate(&t, at(Choice::Shell), KeyCode::PageUp, 100), mios);
+        assert_eq!(navigate(&t, at(Choice::Shell), KeyCode::PageUp, 100), workspace);
         for r in &t {
             assert!(r.0.is_some() || r.1.to_string().contains("this node"));
         }

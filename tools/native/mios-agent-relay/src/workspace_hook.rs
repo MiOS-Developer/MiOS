@@ -37,8 +37,16 @@ fn window_id(s: &str) -> bool {
 /// Per-window single flight. Holding `lock` means this process lays the window out; anyone arriving meanwhile only
 /// touches `dirty` and leaves, and the holder reruns once for them.
 pub struct Flight {
-    _lock: File,
+    lock: File,
     dirty: PathBuf,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        // On Unix an overlapping fork may still hold a duplicate descriptor
+        // until exec. Release the lock explicitly rather than waiting for close.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Flight {
@@ -61,7 +69,7 @@ impl Flight {
             .open(&lock_path)
             .map_err(|e| format!("{}: {e}", lock_path.display()))?;
         match lock.try_lock() {
-            Ok(()) => Ok(Some(Flight { _lock: lock, dirty })),
+            Ok(()) => Ok(Some(Flight { lock, dirty })),
             Err(fs::TryLockError::WouldBlock) => {
                 let mut options = OpenOptions::new();
                 options.write(true).create(true).truncate(true);
@@ -77,13 +85,6 @@ impl Flight {
     /// Consume the pending-rerun mark; true when some event arrived during the last pass.
     pub fn take_dirty(&self) -> bool {
         fs::remove_file(&self.dirty).is_ok()
-    }
-}
-
-// Explicit unlock prevents a concurrently forked child retaining the lock after this pass.
-impl Drop for Flight {
-    fn drop(&mut self) {
-        let _ = self._lock.unlock();
     }
 }
 
@@ -209,6 +210,23 @@ fn log(msg: &str) {
     }
 }
 
+fn receipt_applied(result: &Value) -> bool {
+    result["managed"] == true
+        && matches!(result["layout"].as_str(), Some("desktop" | "compact" | "portrait"))
+}
+
+#[test]
+fn resize_receipt_never_commits_a_deferred_or_unmanaged_layout() {
+    for layout in ["desktop", "compact", "portrait"] {
+        assert!(receipt_applied(&json!({"managed": true, "layout": layout})));
+    }
+    for layout in ["floating", "operator_modified", "automation", "bare"] {
+        assert!(!receipt_applied(&json!({"managed": true, "layout": layout})));
+    }
+    assert!(!receipt_applied(&json!({"managed": false, "layout": "desktop"})));
+    assert!(!receipt_applied(&json!({})));
+}
+
 fn get<'a>(v: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {
     path.split('.').try_fold(v, |v, k| v.get(k))
 }
@@ -239,15 +257,15 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
         "-p",
         "-t",
         &pane,
-        &format!("#{{window_id}}|#{{window_width}}|#{{window_height}}|#{{{APPLIED_OPTION}}}"),
+        &format!("#{{window_id}}|#{{window_width}}|#{{window_height}}|#{{{APPLIED_OPTION}}}|#{{@mios-workspace-viewport}}"),
     ])?;
     let f: Vec<&str> = probe.split('|').collect();
-    if f.len() != 4 || !window_id(f[0]) {
+    if f.len() != 5 || !window_id(f[0]) {
         return Err(format!("unexpected window probe {probe:?}"));
     }
     let window = f[0].to_owned();
     // Idempotent: the window is already laid out for this size (the usual case for events caused by our own reshaping).
-    if f[3] == applied_key(f[1], f[2]) {
+    if f[3] == applied_key(f[1], f[2]) && f[4] == f[3] {
         return Ok("unchanged");
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -304,25 +322,34 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
             "directory": start,
         });
         let result: Value = workspace(&request)?;
-        let _ = result;
-        // Record the size this pass produced, so the window-resized events our own reshaping caused are no-ops.
+        if !receipt_applied(&result) {
+            return Ok("deferred");
+        }
+        // A rapid resize may arrive mid-pass. Cache only the viewport the
+        // successful layout actually produced, never a newer terminal size.
         let size = tmux(&[
             "display-message",
             "-p",
             "-t",
             &ui.window,
-            "#{window_width}|#{window_height}",
+            "#{window_width}|#{window_height}|#{@mios-workspace-viewport}",
         ])?;
-        if let Some((w, h)) = size.split_once('|') {
-            tmux(&[
-                "set-option",
-                "-w",
-                "-t",
-                &ui.window,
-                APPLIED_OPTION,
-                &applied_key(w, h),
-            ])?;
+        let fields: Vec<_> = size.split('|').collect();
+        let [width, height, viewport] = fields.as_slice() else {
+            return Err("unexpected post-layout viewport".into());
+        };
+        if applied_key(width, height) != *viewport {
+            outcome = "resized-during-layout";
+            continue;
         }
+        tmux(&[
+            "set-option",
+            "-w",
+            "-t",
+            &ui.window,
+            APPLIED_OPTION,
+            viewport,
+        ])?;
         if !flight.take_dirty() {
             break;
         }
@@ -342,7 +369,10 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
 pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
     let valid = match action {
         "focus" => value == "next" || pane_id(value),
-        "view" => matches!(value, "toggle" | "compact" | "auto"),
+        "view" => matches!(
+            value,
+            "toggle" | "compact" | "auto" | "workers" | "all-workers" | "toggle-workers"
+        ),
         _ => return Err("workspace key action must be focus or view".into()),
     };
     if !valid {
@@ -450,7 +480,7 @@ pub fn key_main(args: &[String]) -> ! {
     let action = args[1].trim_start_matches("--workspace-");
     let r = match args.get(2) {
         Some(value) if args.len() == 3 => key(action, value),
-        _ => Err("usage: mios-agent-relay --workspace-focus next|%N | --workspace-view toggle|compact|auto".into()),
+        _ => Err("usage: mios-agent-relay --workspace-focus next|%N | --workspace-view toggle|compact|auto|workers|toggle-workers".into()),
     };
     if let Err(e) = r {
         log(&format!("workspace-{action}: {e}"));
@@ -569,6 +599,12 @@ mod tests {
         assert!(key("view", "toggle")
             .unwrap_err()
             .contains("inside MiOS-Tmux"));
+        assert!(key("view", "workers")
+            .unwrap_err()
+            .contains("inside MiOS-Tmux"));
+        assert!(key("view", "toggle-workers")
+            .unwrap_err()
+            .contains("inside MiOS-Tmux"));
     }
 
     #[test]
@@ -578,6 +614,7 @@ mod tests {
             g.contains(APPLIED_OPTION) && g.contains("#{window_width}x#{window_height}"),
             "{g}"
         );
-        assert!(g.starts_with("#{!=:") && !g.contains("#["), "{g}");
+        assert!(g.starts_with("#{||:") && !g.contains("#["), "{g}");
+        assert!(g.contains("@mios-workspace-viewport"), "{g}");
     }
 }

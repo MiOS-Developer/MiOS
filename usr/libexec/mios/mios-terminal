@@ -29,6 +29,14 @@ if [[ -n "$_test_dir" ]]; then
     [[ -z "${MIOS_TERMINAL_TEST_GEN:-}" ]] || { _gen="$MIOS_TERMINAL_TEST_GEN"; _libgen="$MIOS_TERMINAL_TEST_GEN"; }
     [[ -z "${MIOS_TERMINAL_TEST_MIOSD:-}" ]] || _miosd="$MIOS_TERMINAL_TEST_MIOSD"
 fi
+# Use the same capability-checked backend as the global selector when a
+# new human session is created. Keep fixture PATH injection, and do not
+# change the client binary inside previously attached terminals.
+_mios_tmux=tmux
+if [[ -z "$_test_dir" && -z "${TMUX:-}" ]]; then
+    _mios_tmux=$(/usr/bin/mios-toml-get keybindings.tmux.desktop binary)
+    [[ "$_mios_tmux" == /* && -x "$_mios_tmux" ]] || { printf 'mios-terminal: native tmux backend is unavailable\n' >&2; exit 64; }
+fi
 _mios_desktop_entry() {
     if [[ -n "$_test_dir" ]]; then
         # The native desktop has its own namespace policy. A fixture must
@@ -61,8 +69,8 @@ case "${1:-}" in
     --launcher)
         if [[ -n "${TMUX:-}" ]]; then
             # A shell inside tmux-os: the launcher on this pane's client.
-            _client="$(tmux display-message -p '#{client_name}')"
-            _cons="$(tmux display-message -p '#{?#{E:@mios-console-client},1,0}')"
+            _client="$("$_mios_tmux" display-message -p '#{client_name}')"
+            _cons="$("$_mios_tmux" display-message -p '#{?#{E:@mios-console-client},1,0}')"
             exec "$_miosd" launcher open --root / --client "$_client" --console "$_cons"
         fi
         # Outside tmux (the desktop CTRL+SUPER chord with no tmux-os terminal focused): the bare Tmux-OS session,
@@ -74,8 +82,8 @@ case "${1:-}" in
         [[ -z "$_test_dir" ]] || _mios_runtime="$_test_dir/runtime"
         umask 077
         "$_libgen" render-tmux-theme --runtime "$_mios_runtime"
-        tmux source-file "$_mios_runtime/tmux.conf"
-        exec tmux display-message -l "$(/usr/bin/mios-toml-get keybindings.tmux reload_message)" ;;
+        "$_mios_tmux" source-file "$_mios_runtime/tmux.conf"
+        exec "$_mios_tmux" display-message -l "$(/usr/bin/mios-toml-get keybindings.tmux reload_message)" ;;
     --app)
         [[ $# -ge 2 && "$2" =~ ^[a-z0-9-]+$ ]] || exit 64
         if [[ -n "${TMUX:-}" ]]; then shift; exec "$_gen" tmux-os --root / app "$@"; fi
@@ -158,7 +166,7 @@ if (( _mios_new )); then
     _mios_base="$(/usr/bin/mios-toml-get terminal.sessions new_session_name)"
     _mios_session="$_mios_base"
     for (( _n = 2; ; _n++ )); do
-        TMUX_TMPDIR="${_mios_terminal_config[8]}" tmux -L "${_mios_terminal_config[0]}" has-session -t "=$_mios_session" 2>/dev/null || break
+        TMUX_TMPDIR="${_mios_terminal_config[8]}" "$_mios_tmux" -L "${_mios_terminal_config[0]}" has-session -t "=$_mios_session" 2>/dev/null || break
         _mios_session="$_mios_base-$_n"
     done
 fi
@@ -169,7 +177,7 @@ export TMUX_TMPDIR="${_mios_terminal_config[8]}"
 # One observation window per session, even when multiple SSH clients enter at once.
 _mios_observer_window() (
     _session="$1"; shift
-    _tmux=(tmux "$@")
+    _tmux=("$_mios_tmux" "$@")
     _lock="mios-observer-${_session//[^a-zA-Z0-9]/_}"
     "${_tmux[@]}" wait-for -L "$_lock"
     trap '"${_tmux[@]}" wait-for -U "$_lock"' EXIT
@@ -195,25 +203,25 @@ _mios_observer_window() (
 if [[ -n "${TMUX:-}" ]]; then
     if [[ "$_mios_action" == ai ]]; then exec "$_mios_python" /usr/libexec/mios/mios-mcp-server --workspace "${_mios_workspace[@]}"; fi
     if [[ "$_mios_action" == agents ]]; then
-        _session=$(tmux display-message -p '#{session_id}')
-        _head=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{@mios-workspace-head}')
+        _session=$("$_mios_tmux" display-message -p '#{session_id}')
+        _head=$("$_mios_tmux" display-message -p -t "${TMUX_PANE:-}" '#{@mios-workspace-head}')
         if [[ ! "$_head" =~ ^%[0-9]+$ ]]; then
-            _head=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{@mios-workspace-worker}')
+            _head=$("$_mios_tmux" display-message -p -t "${TMUX_PANE:-}" '#{@mios-workspace-worker}')
         fi
         if [[ "$_head" =~ ^%[0-9]+$ ]]; then
-            _main=$(tmux display-message -p -t "$_head" '#{@mios-workspace-window}')
+            _main=$("$_mios_tmux" display-message -p -t "$_head" '#{@mios-workspace-window}')
             if [[ "$_main" =~ ^@[0-9]+$ ]]; then
-                _session=$(tmux display-message -p -t "$_main" '#{session_id}')
+                _session=$("$_mios_tmux" display-message -p -t "$_main" '#{session_id}')
             fi
         fi
         _window=$(_mios_observer_window "$_session")
-        exec tmux select-window -t "$_window"
+        exec "$_mios_tmux" select-window -t "$_window"
     fi
-    if [[ -n "$_mios_head" ]]; then exec tmux new-window -n 'MiOS Agent' "$_mios_head"; fi
+    if [[ -n "$_mios_head" ]]; then exec "$_mios_tmux" new-window -n 'MiOS Agent' "$_mios_head"; fi
     if [[ -n "$_mios_action" && "$_mios_action" != terminal ]]; then
-        exec tmux new-window -n "${_mios_terminal_config[5]}" "${_mios_terminal_config[4]}"
+        exec "$_mios_tmux" new-window -n "${_mios_terminal_config[5]}" "${_mios_terminal_config[4]}"
     fi
-    exec tmux new-window
+    exec "$_mios_tmux" new-window
 fi
 _mios_runtime="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/mios-terminal"
 if [[ -z "$_test_dir" ]]; then
@@ -229,62 +237,62 @@ export MIOS_OMP_THEME="$_mios_runtime/mios.omp.json"
 export MIOS_THEME_PROJECTED=1
 _mios_bootstrap=""
 _mios_created=0
-if ! tmux -L "${_mios_terminal_config[0]}" has-session -t "=${_mios_terminal_config[1]}" 2>/dev/null; then
+if ! "$_mios_tmux" -L "${_mios_terminal_config[0]}" has-session -t "=${_mios_terminal_config[1]}" 2>/dev/null; then
     if [[ "$_mios_action" == ai ]]; then
-        if ! _mios_bootstrap=$(tmux -L "${_mios_terminal_config[0]}" -f "$_mios_runtime/tmux.conf" new-session -d -s "${_mios_terminal_config[1]}" \
+        if ! _mios_bootstrap=$("$_mios_tmux" -L "${_mios_terminal_config[0]}" -f "$_mios_runtime/tmux.conf" new-session -d -s "${_mios_terminal_config[1]}" \
             -P -F '#{pane_id}:#{pane_pid}' 'exec /usr/bin/sleep infinity' 2>/dev/null); then
             # Another terminal may have created the session concurrently. Its pane
             # belongs to that caller and must never become our bootstrap reservation.
             _mios_bootstrap=""
-            tmux -L "${_mios_terminal_config[0]}" has-session -t "=${_mios_terminal_config[1]}"
+            "$_mios_tmux" -L "${_mios_terminal_config[0]}" has-session -t "=${_mios_terminal_config[1]}"
         fi
     else
         _mios_bare=()
         (( _mios_bare_opt )) && _mios_bare=(-e TMUXOS_SESSION_BARE=1)  # bare Tmux-OS: no workspace/observer panes
-        tmux -L "${_mios_terminal_config[0]}" -f "$_mios_runtime/tmux.conf" new-session -d -s "${_mios_terminal_config[1]}" \
+        "$_mios_tmux" -L "${_mios_terminal_config[0]}" -f "$_mios_runtime/tmux.conf" new-session -d -s "${_mios_terminal_config[1]}" \
             "${_mios_bare[@]}" /bin/bash --noprofile --rcfile /usr/share/mios/tmux/mios-bashrc
         # Bare sessions also carry @mios-bare, so tmux hooks skip them without spawning anything.
-        (( ! _mios_bare_opt )) || tmux -L "${_mios_terminal_config[0]}" set-option -t "=${_mios_terminal_config[1]}:" @mios-bare 1
+        (( ! _mios_bare_opt )) || "$_mios_tmux" -L "${_mios_terminal_config[0]}" set-option -t "=${_mios_terminal_config[1]}:" @mios-bare 1
         _mios_created=1
     fi
 fi
-tmux -L "${_mios_terminal_config[0]}" source-file "$_mios_runtime/tmux.conf"
-tmux -L "${_mios_terminal_config[0]}" set-environment -g MIOS_OMP_THEME "$MIOS_OMP_THEME"
-tmux -L "${_mios_terminal_config[0]}" set-environment -g MIOS_THEME_PROJECTED 1
-tmux -L "${_mios_terminal_config[0]}" set-option -g default-command '/bin/bash --noprofile --rcfile /usr/share/mios/tmux/mios-bashrc'
+"$_mios_tmux" -L "${_mios_terminal_config[0]}" source-file "$_mios_runtime/tmux.conf"
+"$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g MIOS_OMP_THEME "$MIOS_OMP_THEME"
+"$_mios_tmux" -L "${_mios_terminal_config[0]}" set-environment -g MIOS_THEME_PROJECTED 1
+"$_mios_tmux" -L "${_mios_terminal_config[0]}" set-option -g default-command '/bin/bash --noprofile --rcfile /usr/share/mios/tmux/mios-bashrc'
 if [[ "$_mios_action" == agents ]]; then
     _mios_view=$(_mios_observer_window "${_mios_terminal_config[1]}" -L "${_mios_terminal_config[0]}")
-    tmux -L "${_mios_terminal_config[0]}" select-window -t "$_mios_view"
+    "$_mios_tmux" -L "${_mios_terminal_config[0]}" select-window -t "$_mios_view"
 elif [[ "$_mios_action" == ai ]]; then
-    MIOS_TMUX_UI_SOCKET=$(tmux -L "${_mios_terminal_config[0]}" display-message -p '#{socket_path}') \
+    MIOS_TMUX_UI_SOCKET=$("$_mios_tmux" -L "${_mios_terminal_config[0]}" display-message -p '#{socket_path}') \
         "$_mios_python" /usr/libexec/mios/mios-mcp-server --workspace "${_mios_workspace[@]}"
     if [[ -n "$_mios_bootstrap" ]]; then
-        _mios_witness=$(tmux -L "${_mios_terminal_config[0]}" display-message -p -t "${_mios_bootstrap%%:*}" '#{pane_id}:#{pane_pid}:#{pane_current_command}')
+        _mios_witness=$("$_mios_tmux" -L "${_mios_terminal_config[0]}" display-message -p -t "${_mios_bootstrap%%:*}" '#{pane_id}:#{pane_pid}:#{pane_current_command}')
         if [[ "$_mios_witness" == "$_mios_bootstrap:sleep" ]]; then
-            tmux -L "${_mios_terminal_config[0]}" kill-pane -t "${_mios_bootstrap%%:*}"
+            "$_mios_tmux" -L "${_mios_terminal_config[0]}" kill-pane -t "${_mios_bootstrap%%:*}"
         fi
     fi
 elif [[ -n "$_mios_action" && "$_mios_action" != terminal ]]; then
-    tmux -L "${_mios_terminal_config[0]}" new-window -n "${_mios_terminal_config[5]}" "${_mios_terminal_config[4]}"
+    "$_mios_tmux" -L "${_mios_terminal_config[0]}" new-window -n "${_mios_terminal_config[5]}" "${_mios_terminal_config[4]}"
 elif (( _mios_created )); then
     # Only a session created here starts at its first window: the current window is per session, so
     # selecting it on an existing session would move every other attached client too.
-    tmux -L "${_mios_terminal_config[0]}" select-window -t "${_mios_terminal_config[1]}:^" 2>/dev/null || true
+    "$_mios_tmux" -L "${_mios_terminal_config[0]}" select-window -t "${_mios_terminal_config[1]}:^" 2>/dev/null || true
 fi
 if [[ -n "$_mios_app" ]]; then
     # Defer the native launch until attach supplies the exact invoking client.
     if [[ "$(/usr/bin/mios-toml-get terminal.popups enabled 2>/dev/null)" == true ]]; then
         _mios_app_popup=1
     else
-        tmux -L "${_mios_terminal_config[0]}" new-window -t "=${_mios_terminal_config[1]}:" -n "${_mios_spec[1]}" -- "${_mios_spec[@]:5}"
+        "$_mios_tmux" -L "${_mios_terminal_config[0]}" new-window -t "=${_mios_terminal_config[1]}:" -n "${_mios_spec[1]}" -- "${_mios_spec[@]:5}"
     fi
 fi
 if [[ -n "$_mios_head" ]]; then
-    tmux -L "${_mios_terminal_config[0]}" new-window -n 'MiOS Agent' "$_mios_head"
+    "$_mios_tmux" -L "${_mios_terminal_config[0]}" new-window -n 'MiOS Agent' "$_mios_head"
 fi
 # A local VT client runs under the native console bridge ([keybindings.global.controller.console]): it owns the mouse
 # modes tmux asks the VT for and turns gpm/controller pointer events into SGR 1006 reports. One process per VT login.
-_mios_attach=(tmux -L "${_mios_terminal_config[0]}" attach-session -t "=${_mios_terminal_config[1]}")
+_mios_attach=("$_mios_tmux" -L "${_mios_terminal_config[0]}" attach-session -t "=${_mios_terminal_config[1]}")
 if (( _mios_app_popup )); then
     _mios_attach+=(\; run-shell -b "TMUX_PANE=#{pane_id} $_gen tmux-os --root / app $_mios_app --client #{q:client_name} --console $_mios_console")
 fi

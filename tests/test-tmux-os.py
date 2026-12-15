@@ -288,6 +288,7 @@ if kind == "toml":
         "terminal.sessions.program": str(pathlib.Path(sys.argv[0]).with_name("native")),
         "terminal.sessions.selector": os.environ["ROUTE_SELECTOR"],
         "keybindings.tmux.desktop.enabled": os.environ["ROUTE_DESKTOP"],
+        "keybindings.tmux.desktop.binary": str(pathlib.Path(sys.argv[0]).with_name("tmux")),
         "terminal.sessions.new_session_name": "MiOS-Test",
         "mcp.python": "/usr/bin/python3", "mcp.agents.binary": "/bin/true",
     }

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4539,
-  "total_metadata_entries": 3854,
-  "total_hints": 3846,
+  "total_files_scanned": 4543,
+  "total_metadata_entries": 3856,
+  "total_hints": 3848,
   "total_functions_indexed": 3228,
-  "total_related_links": 8442,
+  "total_related_links": 8448,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13157,6 +13157,19 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-visible12-view.py",
+      "hint": "Real-tmux integration test for MIOS-VISIBLE12-SPEC proving expanded 12-worker all-visible view at 192x51, default auto layout preservation, native view controls, and bidirectional resize without restarting processes or miscounting parked panes.",
+      "related": [
+        "tools/native/mios-agent-relay/src/main.rs",
+        "tools/native/mios-agent-relay/src/workspace_hook.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-vision-redact.py",
@@ -26708,6 +26721,19 @@
       "hint": "Native Cockpit public and discovery listeners projected from the canonical ports.",
       "related": [
         "usr/lib/systemd/system/mios-cockpit-link.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-compositor.service",
+      "hint": "Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to",
+      "related": [
+        "src/mios-rs/miosd/src/compositor.rs",
+        "usr/share/doc/mios/compositor-priority.md",
+        "usr/lib/systemd/system-preset/90-mios.preset"
       ],
       "functions": [],
       "doc": null,

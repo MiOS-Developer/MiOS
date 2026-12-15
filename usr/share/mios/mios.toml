@@ -5980,20 +5980,20 @@ patterns = ["mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log
 [mcp.tmux.workspace]
 global_sessions = true
 # Frameless tiles retain tmux topology; their top edge is the shared MiOS header.
-desktop_border_lines = "spaces"
+desktop_border_lines = "single"
 compact_border_lines = "single"
 desktop_border_status = "top"
-compact_border_status = "off"
+compact_border_status = "top"
 desktop_border_format = "#{E:@mios-pane-header}"
-compact_border_format = "#{pane_title}"
+compact_border_format = "#{E:@mios-compact-pane-header}"
 golden_ratio = 1.618033988749895
-remote_compact = true
+remote_compact = false # Use viewport geometry on SSH; true explicitly forces compact.
 # Cell budgets, rather than inferred physical DPI, choose the desktop viewport.
 # Desktop: chat above processes at left; Agents and nested workers at right.
 # Compact: Agents above chat; reserve the right workspace only when it fits.
 resource_min_columns = 60
 resource_min_rows = 8
-resource_command = "exec btop --config /etc/btop/btop.conf"
+resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
 enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
@@ -6232,6 +6232,7 @@ bindings = [
   { key = "b", command = "send-prefix", note = "Send the prefix to the pane" },
   { key = "o", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-focus next\"", command_windows = "select-pane -t :.+", note = "Next pane or next agent" },   # native relay ([mcp.agents].binary): no interpreter per key press
   { key = "f", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle\"", command_windows = "resize-pane -Z", note = "Compact or auto AI workspace view" },   # native relay layout pass
+  { key = "W", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle-workers\"", command_windows = "select-layout tiled", note = "Expanded all-workers or auto AI workspace view" },   # native relay expanded Agents grid pass
   # Upstream essentials, restored so the keyboard alone (Linux VT, SSH, phones) can run every pane action.
   { key = ":", command = "command-prompt", note = "Command prompt" },
   { key = "?", command = "list-keys -N", note = "List these keys (arrows, PgUp, PgDn, q)" },
@@ -16030,39 +16031,43 @@ browser         = "mios-portal"
 editor          = "code"
 
 [colors]
+canvas      = "#425780"   # soft MiOS blue; light selects warm paper
+ink         = "#363450"   # dark text on pastel controls in both modes
+primary_surface = "#82B2A3" # stable seafoam surface; ANSI green ink may darken in light mode
+# Slate base, seafoam primary, mist highlight, peach flare, cream/ink text.
 # ── Named tokens (the configurator HTML, OSC-aware apps, theming) ─────────
-bg          = "#282262"   # deep indigo  (Hokusai sky)            [main bg]
+bg          = "#363450"   # deep indigo  (Hokusai sky)            [main bg]
 fg          = "#E7DFD3"   # cream         (Hokusai foam)           [main fg]
-accent      = "#1A407F"   # operator blue (interactive / link)
-cursor      = "#F35C15"   # sunset orange (visible cursor)
-success     = "#3E7765"   # wave green
-warning     = "#F35C15"   # sunset orange
-error       = "#DC271B"   # coral red
-info        = "#1A407F"   # operator blue
-muted       = "#948E8E"   # warm grey
+accent      = "#425780"   # operator blue (interactive / link)
+cursor      = "#D4A98F"   # sunset orange (visible cursor)
+success     = "#708F85"   # wave green
+warning     = "#D4A98F"   # sunset orange
+error       = "#BA8589"   # coral red
+info        = "#425780"   # operator blue
+muted       = "#A6A1A5"   # warm grey
 subtle      = "#B7C9D7"   # pale blue-grey
-earth       = "#734F39"   # brown
-silver      = "#E0E0E0"   # operator silver
+earth       = "#806D67"   # brown
+silver      = "#D8D5D0"   # operator silver
 
 # ── ANSI 16-color slot mapping (terminal palette via OSC-4) ───────────────
 # Slot 0..7 are the canonical low colors; 8..15 are the bright variants.
 # Programs that emit `\e[31m` etc. resolve through these slots.
-ansi_0_black            = "#282262"   # deep indigo
-ansi_1_red              = "#DC271B"   # coral red
-ansi_2_green            = "#3E7765"   # wave green
-ansi_3_yellow           = "#F35C15"   # sunset orange
-ansi_4_blue             = "#1A407F"   # operator blue
-ansi_5_magenta          = "#734F39"   # brown
+ansi_0_black            = "#363450"   # deep indigo
+ansi_1_red              = "#BA8589"   # coral red
+ansi_2_green            = "#708F85"   # wave green
+ansi_3_yellow           = "#D4A98F"   # sunset orange
+ansi_4_blue             = "#425780"   # operator blue
+ansi_5_magenta          = "#806D67"   # brown
 ansi_6_cyan             = "#B7C9D7"   # pale blue-grey
 ansi_7_white            = "#E7DFD3"   # cream
-ansi_8_bright_black     = "#948E8E"   # warm grey
-ansi_9_bright_red       = "#FF6B5C"   # lighter coral
-ansi_10_bright_green    = "#5FAA8E"   # lighter wave-green
-ansi_11_bright_yellow   = "#FF8540"   # lighter sunset
-ansi_12_bright_blue     = "#3D6BA8"   # lighter operator blue
-ansi_13_bright_magenta  = "#9D7660"   # lighter brown
-ansi_14_bright_cyan     = "#E0E0E0"   # operator silver
-ansi_15_bright_white    = "#FFFFFF"   # pure white
+ansi_8_bright_black     = "#A6A1A5"   # warm grey
+ansi_9_bright_red       = "#D39A99"   # lighter coral
+ansi_10_bright_green    = "#82B2A3"   # lighter wave-green
+ansi_11_bright_yellow   = "#E2BD9F"   # lighter sunset
+ansi_12_bright_blue     = "#92ACC4"   # lighter operator blue
+ansi_13_bright_magenta  = "#B79A89"   # lighter brown
+ansi_14_bright_cyan     = "#D8D5D0"   # operator silver
+ansi_15_bright_white    = "#EDE8DF"   # pure white
 
 [bootstrap]
 mode             = "auto"
@@ -16829,6 +16834,28 @@ launch_mode         = "focus"            # frame-less / border-less / no-titleba
 #   tab offset = R + min(R, bar) / 2 + inset_px     where the controls tab's first button starts inside its window
 # tests/test-design-language.py fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
 # parameter instead of these tokens; tests/test-design-language-live.py measures the bar row in a nested session.
+[theme.palette.dark]
+canvas = "colors.bg" # deep ink canvas; MiOS blue stays the accent
+
+[theme.palette.light]
+bg = "colors.silver"
+fg = "colors.ansi_0_black"
+canvas = "colors.silver"
+accent = "colors.ansi_6_cyan"
+info = "colors.ansi_4_blue"
+muted = "colors.ansi_5_magenta"
+ansi_1_red = "#8F4650"
+ansi_2_green = "#3E6357"
+ansi_3_yellow = "#795038"
+ansi_6_cyan = "#39687B"
+ansi_8_bright_black = "#6B656D"
+ansi_9_bright_red = "#A45260"
+ansi_10_bright_green = "#426F62"
+ansi_11_bright_yellow = "#895B3D"
+ansi_12_bright_blue = "#536F90"
+ansi_13_bright_magenta = "#786053"
+ansi_14_bright_cyan = "#4B6873"
+
 [theme.shell]
 fill_opacity_pct = 22
 outline_opacity_pct = 14
@@ -17472,16 +17499,34 @@ compact_segments = ["identity", "state", "unread"]
 # Shared pane/modal headers. Tiled agents show app/state, never control dots.
 # Control colours reference the same palette tokens as desktop.hyprland.hyprbars.buttons.
 # Popup controls are key/menu actions: close parks an agent, never terminates it.
+[theme.tmux.chrome]
+canvas = "colors.canvas" # lighter Hokusai blue; text still uses the dark ink token
+active = "colors.subtle"
+wave = "colors.primary_surface"
+
 [theme.tmux.header]
 controls = ["close", "park", "zoom", "float"]
+pane_controls = ["close", "zoom"]
+floating_controls = ["close", "zoom", "float"]
+floating_border_lines = "single"
+title_fill = "colors.primary_surface"
+title_text = "colors.ink"
+title_label_fill = "colors.subtle" # Hokusai blue-grey mist; softer than operator silver
+title_label_text = "colors.ink"
 control_glyphs = { close = "", park = "", zoom = "", float = "" }
-control_colors = { close = "colors.error", park = "colors.warning", zoom = "colors.success", float = "colors.accent" }
+control_colors = { close = "colors.earth", park = "colors.subtle", zoom = "colors.success", float = "colors.accent" }
 align = "centre"
 app_glyph = ""
 app_ascii = "[ai]"
 status_glyphs = { running = "", queued = "", waiting = "", blocked = "", parked = "", error = "", done = "", unknown = "?" }
 status_colors = { running = "colors.success", queued = "colors.warning", waiting = "colors.warning", blocked = "colors.error", parked = "colors.muted", error = "colors.error", done = "colors.success", unknown = "colors.muted" }
 ascii_fallback = { close = "[x]", park = "[-]", zoom = "[+]", float = "[^]", running = "run", queued = "queue", waiting = "wait", blocked = "block", parked = "park", error = "err", done = "done", unknown = "?" }
+tiled_title_max_cells = 22
+
+[theme.tmux.header.apps]
+mios-mons = { glyph = "󰊗", ascii = "[mon]" }
+mon = { glyph = "󰄪", ascii = "[sys]" }
+terminal-shell = { glyph = "", ascii = "[sh]" }
 
 # Linux console clients (kernel VT: 8/16 colours, 512-glyph font, no rounded arcs). A tmux client whose TERM
 # matches terms (or that is not UTF-8) gets ASCII status glyphs, single borders and these named colours, per
@@ -24766,6 +24811,8 @@ unit = [
     "tests/test-workspace-supervision.py",
     "tests/test-durable-wake.py",
     "tests/test-head-worktree.py",
+    "tests/test-visible12-view.py",
+    "tests/test-mios-tmux-native-float-chrome.py",
     "tests/test-overflow-broker.py",
     "tests/test-mios-xbox-owner-password.py",
     "tests/test-portal-login-session.py",

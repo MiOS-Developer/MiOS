@@ -11,7 +11,7 @@
 
 :root, #main-window {
   color-scheme: dark !important;
-  --mios-chrome-fill: color-mix(in srgb, #282262 22%, transparent);
+  --mios-chrome-fill: color-mix(in srgb, #363450 22%, transparent);
   --mios-chrome-outline: color-mix(in srgb, #B7C9D7 14%, transparent);
   --mios-chrome-radius: 28px;
   --lwt-accent-color: transparent !important;
@@ -22,8 +22,8 @@
   --toolbar-color: #E7DFD3 !important;
   --toolbar-field-background-color: var(--mios-chrome-fill) !important;
   --toolbar-field-color: #E7DFD3 !important;
-  --focus-outline-color: #F35C15 !important;
-  --tab-selected-bgcolor: color-mix(in srgb, #F35C15 14%, transparent) !important;
+  --focus-outline-color: #D4A98F !important;
+  --tab-selected-bgcolor: color-mix(in srgb, #D4A98F 14%, transparent) !important;
   --sidebar-background-color: transparent !important;
   --sidebar-text-color: #E7DFD3 !important;
   --sidebar-border-color: transparent !important;

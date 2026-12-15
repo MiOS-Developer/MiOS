@@ -374,40 +374,40 @@ _mios_input MIOS_PATHS_AI_SYSTEM_PROMPT MIOS_AI_SYSTEM_PROMPT || { return 1 2>/d
 : "${MIOS_ALIASES_BROWSER:=mios-portal}"
 : "${MIOS_ALIASES_EDITOR:=code}"
 _mios_input MIOS_COLORS_ANSI_0_BLACK MIOS_ANSI_0_BLACK || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_0_BLACK:=#282262}"
+: "${MIOS_COLORS_ANSI_0_BLACK:=#363450}"
 [ -n "${MIOS_ANSI_0_BLACK+x}" ] || MIOS_ANSI_0_BLACK="${MIOS_COLORS_ANSI_0_BLACK:-}"
 _mios_input MIOS_COLORS_ANSI_10_BRIGHT_GREEN MIOS_ANSI_10_BRIGHT_GREEN || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_10_BRIGHT_GREEN:=#5FAA8E}"
+: "${MIOS_COLORS_ANSI_10_BRIGHT_GREEN:=#82B2A3}"
 [ -n "${MIOS_ANSI_10_BRIGHT_GREEN+x}" ] || MIOS_ANSI_10_BRIGHT_GREEN="${MIOS_COLORS_ANSI_10_BRIGHT_GREEN:-}"
 _mios_input MIOS_COLORS_ANSI_11_BRIGHT_YELLOW MIOS_ANSI_11_BRIGHT_YELLOW || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_11_BRIGHT_YELLOW:=#FF8540}"
+: "${MIOS_COLORS_ANSI_11_BRIGHT_YELLOW:=#E2BD9F}"
 [ -n "${MIOS_ANSI_11_BRIGHT_YELLOW+x}" ] || MIOS_ANSI_11_BRIGHT_YELLOW="${MIOS_COLORS_ANSI_11_BRIGHT_YELLOW:-}"
 _mios_input MIOS_COLORS_ANSI_12_BRIGHT_BLUE MIOS_ANSI_12_BRIGHT_BLUE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_12_BRIGHT_BLUE:=#3D6BA8}"
+: "${MIOS_COLORS_ANSI_12_BRIGHT_BLUE:=#92ACC4}"
 [ -n "${MIOS_ANSI_12_BRIGHT_BLUE+x}" ] || MIOS_ANSI_12_BRIGHT_BLUE="${MIOS_COLORS_ANSI_12_BRIGHT_BLUE:-}"
 _mios_input MIOS_COLORS_ANSI_13_BRIGHT_MAGENTA MIOS_ANSI_13_BRIGHT_MAGENTA || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_13_BRIGHT_MAGENTA:=#9D7660}"
+: "${MIOS_COLORS_ANSI_13_BRIGHT_MAGENTA:=#B79A89}"
 [ -n "${MIOS_ANSI_13_BRIGHT_MAGENTA+x}" ] || MIOS_ANSI_13_BRIGHT_MAGENTA="${MIOS_COLORS_ANSI_13_BRIGHT_MAGENTA:-}"
 _mios_input MIOS_COLORS_ANSI_14_BRIGHT_CYAN MIOS_ANSI_14_BRIGHT_CYAN || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_14_BRIGHT_CYAN:=#E0E0E0}"
+: "${MIOS_COLORS_ANSI_14_BRIGHT_CYAN:=#D8D5D0}"
 [ -n "${MIOS_ANSI_14_BRIGHT_CYAN+x}" ] || MIOS_ANSI_14_BRIGHT_CYAN="${MIOS_COLORS_ANSI_14_BRIGHT_CYAN:-}"
 _mios_input MIOS_COLORS_ANSI_15_BRIGHT_WHITE MIOS_ANSI_15_BRIGHT_WHITE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_15_BRIGHT_WHITE:=#FFFFFF}"
+: "${MIOS_COLORS_ANSI_15_BRIGHT_WHITE:=#EDE8DF}"
 [ -n "${MIOS_ANSI_15_BRIGHT_WHITE+x}" ] || MIOS_ANSI_15_BRIGHT_WHITE="${MIOS_COLORS_ANSI_15_BRIGHT_WHITE:-}"
 _mios_input MIOS_COLORS_ANSI_1_RED MIOS_ANSI_1_RED || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_1_RED:=#DC271B}"
+: "${MIOS_COLORS_ANSI_1_RED:=#BA8589}"
 [ -n "${MIOS_ANSI_1_RED+x}" ] || MIOS_ANSI_1_RED="${MIOS_COLORS_ANSI_1_RED:-}"
 _mios_input MIOS_COLORS_ANSI_2_GREEN MIOS_ANSI_2_GREEN || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_2_GREEN:=#3E7765}"
+: "${MIOS_COLORS_ANSI_2_GREEN:=#708F85}"
 [ -n "${MIOS_ANSI_2_GREEN+x}" ] || MIOS_ANSI_2_GREEN="${MIOS_COLORS_ANSI_2_GREEN:-}"
 _mios_input MIOS_COLORS_ANSI_3_YELLOW MIOS_ANSI_3_YELLOW || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_3_YELLOW:=#F35C15}"
+: "${MIOS_COLORS_ANSI_3_YELLOW:=#D4A98F}"
 [ -n "${MIOS_ANSI_3_YELLOW+x}" ] || MIOS_ANSI_3_YELLOW="${MIOS_COLORS_ANSI_3_YELLOW:-}"
 _mios_input MIOS_COLORS_ANSI_4_BLUE MIOS_ANSI_4_BLUE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_4_BLUE:=#1A407F}"
+: "${MIOS_COLORS_ANSI_4_BLUE:=#425780}"
 [ -n "${MIOS_ANSI_4_BLUE+x}" ] || MIOS_ANSI_4_BLUE="${MIOS_COLORS_ANSI_4_BLUE:-}"
 _mios_input MIOS_COLORS_ANSI_5_MAGENTA MIOS_ANSI_5_MAGENTA || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_5_MAGENTA:=#734F39}"
+: "${MIOS_COLORS_ANSI_5_MAGENTA:=#806D67}"
 [ -n "${MIOS_ANSI_5_MAGENTA+x}" ] || MIOS_ANSI_5_MAGENTA="${MIOS_COLORS_ANSI_5_MAGENTA:-}"
 _mios_input MIOS_COLORS_ANSI_6_CYAN MIOS_ANSI_6_CYAN || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_COLORS_ANSI_6_CYAN:=#B7C9D7}"
@@ -416,10 +416,10 @@ _mios_input MIOS_COLORS_ANSI_7_WHITE MIOS_ANSI_7_WHITE || { return 1 2>/dev/null
 : "${MIOS_COLORS_ANSI_7_WHITE:=#E7DFD3}"
 [ -n "${MIOS_ANSI_7_WHITE+x}" ] || MIOS_ANSI_7_WHITE="${MIOS_COLORS_ANSI_7_WHITE:-}"
 _mios_input MIOS_COLORS_ANSI_8_BRIGHT_BLACK MIOS_ANSI_8_BRIGHT_BLACK || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_8_BRIGHT_BLACK:=#948E8E}"
+: "${MIOS_COLORS_ANSI_8_BRIGHT_BLACK:=#A6A1A5}"
 [ -n "${MIOS_ANSI_8_BRIGHT_BLACK+x}" ] || MIOS_ANSI_8_BRIGHT_BLACK="${MIOS_COLORS_ANSI_8_BRIGHT_BLACK:-}"
 _mios_input MIOS_COLORS_ANSI_9_BRIGHT_RED MIOS_ANSI_9_BRIGHT_RED || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ANSI_9_BRIGHT_RED:=#FF6B5C}"
+: "${MIOS_COLORS_ANSI_9_BRIGHT_RED:=#D39A99}"
 [ -n "${MIOS_ANSI_9_BRIGHT_RED+x}" ] || MIOS_ANSI_9_BRIGHT_RED="${MIOS_COLORS_ANSI_9_BRIGHT_RED:-}"
 _mios_input MIOS_VERITY_ANTIFAB_ENABLE MIOS_ANTIFAB_ENABLE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_VERITY_ANTIFAB_ENABLE:=true}"
@@ -1146,53 +1146,62 @@ _mios_input MIOS_URLS_CODE_SERVER MIOS_CODE_SERVER_URL || { return 1 2>/dev/null
 [ -n "${MIOS_CODE_SERVER_URL+x}" ] || MIOS_CODE_SERVER_URL="${MIOS_URLS_CODE_SERVER:-}"
 : "${MIOS_CODE_SERVER_VERSION:=4.139.1}"
 _mios_input MIOS_COLORS_ACCENT MIOS_COLOR_ACCENT || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ACCENT:=#1A407F}"
+: "${MIOS_COLORS_ACCENT:=#425780}"
 _mios_input MIOS_COLORS_BG MIOS_COLOR_BG || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_BG:=#282262}"
+: "${MIOS_COLORS_BG:=#363450}"
+_mios_input MIOS_COLORS_CANVAS MIOS_COLOR_CANVAS || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_COLORS_CANVAS:=#425780}"
 _mios_input MIOS_COLORS_CURSOR MIOS_COLOR_CURSOR || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_CURSOR:=#F35C15}"
+: "${MIOS_COLORS_CURSOR:=#D4A98F}"
 _mios_input MIOS_COLORS_EARTH MIOS_COLOR_EARTH || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_EARTH:=#734F39}"
+: "${MIOS_COLORS_EARTH:=#806D67}"
 _mios_input MIOS_COLORS_ERROR MIOS_COLOR_ERROR || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_ERROR:=#DC271B}"
+: "${MIOS_COLORS_ERROR:=#BA8589}"
 _mios_input MIOS_COLORS_FG MIOS_COLOR_FG || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_COLORS_FG:=#E7DFD3}"
 _mios_input MIOS_COLORS_INFO MIOS_COLOR_INFO || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_INFO:=#1A407F}"
+: "${MIOS_COLORS_INFO:=#425780}"
+_mios_input MIOS_COLORS_INK MIOS_COLOR_INK || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_COLORS_INK:=#363450}"
 _mios_input MIOS_COLORS_MUTED MIOS_COLOR_MUTED || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_MUTED:=#948E8E}"
+: "${MIOS_COLORS_MUTED:=#A6A1A5}"
+_mios_input MIOS_COLORS_PRIMARY_SURFACE MIOS_COLOR_PRIMARY_SURFACE || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_COLORS_PRIMARY_SURFACE:=#82B2A3}"
 _mios_input MIOS_COLORS_SILVER MIOS_COLOR_SILVER || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_SILVER:=#E0E0E0}"
+: "${MIOS_COLORS_SILVER:=#D8D5D0}"
 _mios_input MIOS_COLORS_SUBTLE MIOS_COLOR_SUBTLE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_COLORS_SUBTLE:=#B7C9D7}"
 _mios_input MIOS_COLORS_SUCCESS MIOS_COLOR_SUCCESS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_SUCCESS:=#3E7765}"
+: "${MIOS_COLORS_SUCCESS:=#708F85}"
 _mios_input MIOS_COLORS_WARNING MIOS_COLOR_WARNING || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_COLORS_WARNING:=#F35C15}"
+: "${MIOS_COLORS_WARNING:=#D4A98F}"
 [ -n "${MIOS_COLOR_ACCENT+x}" ] || MIOS_COLOR_ACCENT="${MIOS_COLORS_ACCENT:-}"
-: "${MIOS_COLOR_ANSI_0_BLACK:=#282262}"
-: "${MIOS_COLOR_ANSI_10_BRIGHT_GREEN:=#5FAA8E}"
-: "${MIOS_COLOR_ANSI_11_BRIGHT_YELLOW:=#FF8540}"
-: "${MIOS_COLOR_ANSI_12_BRIGHT_BLUE:=#3D6BA8}"
-: "${MIOS_COLOR_ANSI_13_BRIGHT_MAGENTA:=#9D7660}"
-: "${MIOS_COLOR_ANSI_14_BRIGHT_CYAN:=#E0E0E0}"
-: "${MIOS_COLOR_ANSI_15_BRIGHT_WHITE:=#FFFFFF}"
-: "${MIOS_COLOR_ANSI_1_RED:=#DC271B}"
-: "${MIOS_COLOR_ANSI_2_GREEN:=#3E7765}"
-: "${MIOS_COLOR_ANSI_3_YELLOW:=#F35C15}"
-: "${MIOS_COLOR_ANSI_4_BLUE:=#1A407F}"
-: "${MIOS_COLOR_ANSI_5_MAGENTA:=#734F39}"
+: "${MIOS_COLOR_ANSI_0_BLACK:=#363450}"
+: "${MIOS_COLOR_ANSI_10_BRIGHT_GREEN:=#82B2A3}"
+: "${MIOS_COLOR_ANSI_11_BRIGHT_YELLOW:=#E2BD9F}"
+: "${MIOS_COLOR_ANSI_12_BRIGHT_BLUE:=#92ACC4}"
+: "${MIOS_COLOR_ANSI_13_BRIGHT_MAGENTA:=#B79A89}"
+: "${MIOS_COLOR_ANSI_14_BRIGHT_CYAN:=#D8D5D0}"
+: "${MIOS_COLOR_ANSI_15_BRIGHT_WHITE:=#EDE8DF}"
+: "${MIOS_COLOR_ANSI_1_RED:=#BA8589}"
+: "${MIOS_COLOR_ANSI_2_GREEN:=#708F85}"
+: "${MIOS_COLOR_ANSI_3_YELLOW:=#D4A98F}"
+: "${MIOS_COLOR_ANSI_4_BLUE:=#425780}"
+: "${MIOS_COLOR_ANSI_5_MAGENTA:=#806D67}"
 : "${MIOS_COLOR_ANSI_6_CYAN:=#B7C9D7}"
 : "${MIOS_COLOR_ANSI_7_WHITE:=#E7DFD3}"
-: "${MIOS_COLOR_ANSI_8_BRIGHT_BLACK:=#948E8E}"
-: "${MIOS_COLOR_ANSI_9_BRIGHT_RED:=#FF6B5C}"
+: "${MIOS_COLOR_ANSI_8_BRIGHT_BLACK:=#A6A1A5}"
+: "${MIOS_COLOR_ANSI_9_BRIGHT_RED:=#D39A99}"
 [ -n "${MIOS_COLOR_BG+x}" ] || MIOS_COLOR_BG="${MIOS_COLORS_BG:-}"
+[ -n "${MIOS_COLOR_CANVAS+x}" ] || MIOS_COLOR_CANVAS="${MIOS_COLORS_CANVAS:-}"
 [ -n "${MIOS_COLOR_CURSOR+x}" ] || MIOS_COLOR_CURSOR="${MIOS_COLORS_CURSOR:-}"
 [ -n "${MIOS_COLOR_EARTH+x}" ] || MIOS_COLOR_EARTH="${MIOS_COLORS_EARTH:-}"
 [ -n "${MIOS_COLOR_ERROR+x}" ] || MIOS_COLOR_ERROR="${MIOS_COLORS_ERROR:-}"
 [ -n "${MIOS_COLOR_FG+x}" ] || MIOS_COLOR_FG="${MIOS_COLORS_FG:-}"
 [ -n "${MIOS_COLOR_INFO+x}" ] || MIOS_COLOR_INFO="${MIOS_COLORS_INFO:-}"
+[ -n "${MIOS_COLOR_INK+x}" ] || MIOS_COLOR_INK="${MIOS_COLORS_INK:-}"
 [ -n "${MIOS_COLOR_MUTED+x}" ] || MIOS_COLOR_MUTED="${MIOS_COLORS_MUTED:-}"
+[ -n "${MIOS_COLOR_PRIMARY_SURFACE+x}" ] || MIOS_COLOR_PRIMARY_SURFACE="${MIOS_COLORS_PRIMARY_SURFACE:-}"
 _mios_input MIOS_DESKTOP_COLOR_SCHEME MIOS_COLOR_SCHEME || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_DESKTOP_COLOR_SCHEME:=prefer-dark}"
 [ -n "${MIOS_COLOR_SCHEME+x}" ] || MIOS_COLOR_SCHEME="${MIOS_DESKTOP_COLOR_SCHEME:-}"
@@ -4100,7 +4109,7 @@ _mios_input MIOS_VERSIONS_K3S MIOS_VERSION_K3S || { return 1 2>/dev/null || exit
 : "${MIOS_KEYBINDINGS_REPEAT_TIME_MS:=500}"
 : "${MIOS_KEYBINDINGS_SOCKET_NAME:=mios-human}"
 : "${MIOS_KEYBINDINGS_TERMINAL_SESSION:=mios}"
-[ -n "${MIOS_KEYBINDINGS_TMUX_BINDINGS+x}" ] || MIOS_KEYBINDINGS_TMUX_BINDINGS='{ command = "select-pane -L", key = "h", note = "Pane left" },{ command = "select-pane -D", key = "j", note = "Pane down" },{ command = "select-pane -U", key = "k", note = "Pane up" },{ command = "select-pane -R", key = "l", note = "Pane right" },{ command = "split-window -v -c '"'"'#{pane_current_path}'"'"'", key = "s", note = "Split below (keeps the directory)" },{ command = "split-window -h -c '"'"'#{pane_current_path}'"'"'", key = "v", note = "Split right (keeps the directory)" },{ command = "next-window", key = "n", note = "Next window" },{ command = "previous-window", key = "p", note = "Previous window" },{ command = "choose-tree -Zw -f '"'"'#{E:@mios-visible-session}'"'"'", key = "w", note = "Choose a window or pane (arrows, Enter)" },{ command = "resize-pane -Z", key = "z", note = "Zoom the pane (also hides floating panes)" },{ command = "copy-mode", key = "y", note = "Copy and scroll mode" },{ command = "detach-client", key = "d", note = "Detach this client" },{ command = "send-keys BTab", key = "Tab", note = "Send Shift-Tab (mobile keyboards)" },{ command = "send-prefix", key = "b", note = "Send the prefix to the pane" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-focus next\"", command_windows = "select-pane -t :.+", key = "o", note = "Next pane or next agent" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle\"", command_windows = "resize-pane -Z", key = "f", note = "Compact or auto AI workspace view" },{ command = "command-prompt", key = ":", note = "Command prompt" },{ command = "list-keys -N", key = "?", note = "List these keys (arrows, PgUp, PgDn, q)" },{ command = "copy-mode", key = "[", note = "Copy and scroll mode" },{ command = "paste-buffer -p", key = "]", note = "Paste the latest buffer" },{ command = "choose-buffer -Z", key = "=", note = "Choose a buffer to paste" },{ command = "command-prompt -I '"'"'#W'"'"' { rename-window -- '"'"'%%'"'"' }", key = ",", note = "Rename the window" },{ command = "command-prompt -I '"'"'#S'"'"' { rename-session -- '"'"'%%'"'"' }", key = "$", note = "Rename the session" },{ command = "new-window -c '"'"'#{pane_current_path}'"'"'", key = "c", note = "New window (keeps the directory)" },{ command = "select-window -t :=0", key = "0", note = "Window 0" },{ command = "select-window -t :=1", key = "1", note = "Window 1" },{ command = "select-window -t :=2", key = "2", note = "Window 2" },{ command = "select-window -t :=3", key = "3", note = "Window 3" },{ command = "select-window -t :=4", key = "4", note = "Window 4" },{ command = "select-window -t :=5", key = "5", note = "Window 5" },{ command = "select-window -t :=6", key = "6", note = "Window 6" },{ command = "select-window -t :=7", key = "7", note = "Window 7" },{ command = "select-window -t :=8", key = "8", note = "Window 8" },{ command = "select-window -t :=9", key = "9", note = "Window 9" },{ command = "break-pane", key = "!", managed = "refuse", note = "Break the pane into its own window" },{ command = "display-panes", key = "q", note = "Show pane numbers (press one to pick it)" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-terminal --session-cycle prev --client #{q:client_name}\"", command_windows = "switch-client -p", key = "(", note = "Previous session (skips hidden sessions)" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-terminal --session-cycle next --client #{q:client_name}\"", command_windows = "switch-client -n", key = ")", note = "Next session (skips hidden sessions)" },{ command = "swap-pane -U", key = "{", managed = "refuse", note = "Swap the pane up" },{ command = "swap-pane -D", key = "}", managed = "refuse", note = "Swap the pane down" },{ command = "select-pane -U", key = "Up", note = "Pane up", repeat = true },{ command = "select-pane -D", key = "Down", note = "Pane down", repeat = true },{ command = "select-pane -L", key = "Left", note = "Pane left", repeat = true },{ command = "select-pane -R", key = "Right", note = "Pane right", repeat = true },{ command = "resize-pane -L 5", key = "H", note = "Resize the pane left by 5", repeat = true },{ command = "resize-pane -D 5", key = "J", note = "Resize the pane down by 5", repeat = true },{ command = "resize-pane -U 5", key = "K", note = "Resize the pane up by 5", repeat = true },{ command = "resize-pane -R 5", key = "L", note = "Resize the pane right by 5", repeat = true },{ command = "copy-mode -eu", key = "PPage", note = "Scroll up (copy mode; leaves at the bottom)" },{ command = "if-shell -F '"'"'#{pane_in_mode}'"'"' '"'"'send-keys -X page-down'"'"'", key = "NPage", note = "Scroll down in copy mode" },{ key = "x", menu = "kill-pane", note = "Kill the pane (asks first; No is the default)" },{ key = "&", menu = "kill-window", note = "Kill the window (asks first; No is the default)" }'
+[ -n "${MIOS_KEYBINDINGS_TMUX_BINDINGS+x}" ] || MIOS_KEYBINDINGS_TMUX_BINDINGS='{ command = "select-pane -L", key = "h", note = "Pane left" },{ command = "select-pane -D", key = "j", note = "Pane down" },{ command = "select-pane -U", key = "k", note = "Pane up" },{ command = "select-pane -R", key = "l", note = "Pane right" },{ command = "split-window -v -c '"'"'#{pane_current_path}'"'"'", key = "s", note = "Split below (keeps the directory)" },{ command = "split-window -h -c '"'"'#{pane_current_path}'"'"'", key = "v", note = "Split right (keeps the directory)" },{ command = "next-window", key = "n", note = "Next window" },{ command = "previous-window", key = "p", note = "Previous window" },{ command = "choose-tree -Zw -f '"'"'#{E:@mios-visible-session}'"'"'", key = "w", note = "Choose a window or pane (arrows, Enter)" },{ command = "resize-pane -Z", key = "z", note = "Zoom the pane (also hides floating panes)" },{ command = "copy-mode", key = "y", note = "Copy and scroll mode" },{ command = "detach-client", key = "d", note = "Detach this client" },{ command = "send-keys BTab", key = "Tab", note = "Send Shift-Tab (mobile keyboards)" },{ command = "send-prefix", key = "b", note = "Send the prefix to the pane" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-focus next\"", command_windows = "select-pane -t :.+", key = "o", note = "Next pane or next agent" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle\"", command_windows = "resize-pane -Z", key = "f", note = "Compact or auto AI workspace view" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle-workers\"", command_windows = "select-layout tiled", key = "W", note = "Expanded all-workers or auto AI workspace view" },{ command = "command-prompt", key = ":", note = "Command prompt" },{ command = "list-keys -N", key = "?", note = "List these keys (arrows, PgUp, PgDn, q)" },{ command = "copy-mode", key = "[", note = "Copy and scroll mode" },{ command = "paste-buffer -p", key = "]", note = "Paste the latest buffer" },{ command = "choose-buffer -Z", key = "=", note = "Choose a buffer to paste" },{ command = "command-prompt -I '"'"'#W'"'"' { rename-window -- '"'"'%%'"'"' }", key = ",", note = "Rename the window" },{ command = "command-prompt -I '"'"'#S'"'"' { rename-session -- '"'"'%%'"'"' }", key = "$", note = "Rename the session" },{ command = "new-window -c '"'"'#{pane_current_path}'"'"'", key = "c", note = "New window (keeps the directory)" },{ command = "select-window -t :=0", key = "0", note = "Window 0" },{ command = "select-window -t :=1", key = "1", note = "Window 1" },{ command = "select-window -t :=2", key = "2", note = "Window 2" },{ command = "select-window -t :=3", key = "3", note = "Window 3" },{ command = "select-window -t :=4", key = "4", note = "Window 4" },{ command = "select-window -t :=5", key = "5", note = "Window 5" },{ command = "select-window -t :=6", key = "6", note = "Window 6" },{ command = "select-window -t :=7", key = "7", note = "Window 7" },{ command = "select-window -t :=8", key = "8", note = "Window 8" },{ command = "select-window -t :=9", key = "9", note = "Window 9" },{ command = "break-pane", key = "!", managed = "refuse", note = "Break the pane into its own window" },{ command = "display-panes", key = "q", note = "Show pane numbers (press one to pick it)" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-terminal --session-cycle prev --client #{q:client_name}\"", command_windows = "switch-client -p", key = "(", note = "Previous session (skips hidden sessions)" },{ command = "run-shell -b -c '"'"'#{pane_current_path}'"'"' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-terminal --session-cycle next --client #{q:client_name}\"", command_windows = "switch-client -n", key = ")", note = "Next session (skips hidden sessions)" },{ command = "swap-pane -U", key = "{", managed = "refuse", note = "Swap the pane up" },{ command = "swap-pane -D", key = "}", managed = "refuse", note = "Swap the pane down" },{ command = "select-pane -U", key = "Up", note = "Pane up", repeat = true },{ command = "select-pane -D", key = "Down", note = "Pane down", repeat = true },{ command = "select-pane -L", key = "Left", note = "Pane left", repeat = true },{ command = "select-pane -R", key = "Right", note = "Pane right", repeat = true },{ command = "resize-pane -L 5", key = "H", note = "Resize the pane left by 5", repeat = true },{ command = "resize-pane -D 5", key = "J", note = "Resize the pane down by 5", repeat = true },{ command = "resize-pane -U 5", key = "K", note = "Resize the pane up by 5", repeat = true },{ command = "resize-pane -R 5", key = "L", note = "Resize the pane right by 5", repeat = true },{ command = "copy-mode -eu", key = "PPage", note = "Scroll up (copy mode; leaves at the bottom)" },{ command = "if-shell -F '"'"'#{pane_in_mode}'"'"' '"'"'send-keys -X page-down'"'"'", key = "NPage", note = "Scroll down in copy mode" },{ key = "x", menu = "kill-pane", note = "Kill the pane (asks first; No is the default)" },{ key = "&", menu = "kill-window", note = "Kill the window (asks first; No is the default)" }'
 : "${MIOS_KEYBINDINGS_TMUX_COMMAND_ALIAS_INDEX:=200}"
 : "${MIOS_KEYBINDINGS_TMUX_COMMAND_ALIAS_SLOTS:=32}"
 : "${MIOS_KEYBINDINGS_TMUX_COMMAND_TIMEOUT_MS:=3000}"
@@ -4766,11 +4775,11 @@ _mios_input MIOS_PORTS_MCP_GATEWAY MIOS_PORT_MCP_GATEWAY MIOS_MCP_GATEWAY_PORT |
 : "${MIOS_MCP_TMUX_TIMEOUT_S:=300}"
 : "${MIOS_MCP_TMUX_UPSTREAM:=https://github.com/MadAppGang/tmux-mcp}"
 : "${MIOS_MCP_TMUX_VERSION:=v2.0.0}"
-[ -n "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_FORMAT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_FORMAT='#{pane_title}'
+[ -n "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_FORMAT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_FORMAT='#{E:@mios-compact-pane-header}'
 : "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_LINES:=single}"
-: "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_STATUS:=off}"
+: "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_STATUS:=top}"
 [ -n "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_FORMAT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_FORMAT='#{E:@mios-pane-header}'
-: "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_LINES:=spaces}"
+: "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_LINES:=single}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_STATUS:=top}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_HEAD_PERCENT:=38}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_MIN_COLUMNS:=160}"
@@ -4810,8 +4819,8 @@ _mios_input MIOS_PORTS_MCP_GATEWAY MIOS_PORT_MCP_GATEWAY MIOS_MCP_GATEWAY_PORT |
 : "${MIOS_MCP_TMUX_WORKSPACE_NAVIGATION_HINT:=Ctrl-b w: choose windows/panes; arrows: expand tree. Ctrl-b z: zoom. Ctrl-b o: next pane. Ctrl-b g: live agents.}"
 : "${MIOS_MCP_TMUX_WORKSPACE_NAVIGATION_HINT_COMPACT:=Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom.}"
 : "${MIOS_MCP_TMUX_WORKSPACE_PORTRAIT_RATIO_PERCENT:=200}"
-: "${MIOS_MCP_TMUX_WORKSPACE_REMOTE_COMPACT:=true}"
-: "${MIOS_MCP_TMUX_WORKSPACE_RESOURCE_COMMAND:=exec btop --config /etc/btop/btop.conf}"
+: "${MIOS_MCP_TMUX_WORKSPACE_REMOTE_COMPACT:=false}"
+: "${MIOS_MCP_TMUX_WORKSPACE_RESOURCE_COMMAND:=exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes}"
 : "${MIOS_MCP_TMUX_WORKSPACE_RESOURCE_MIN_COLUMNS:=60}"
 : "${MIOS_MCP_TMUX_WORKSPACE_RESOURCE_MIN_ROWS:=8}"
 : "${MIOS_MCP_TMUX_WORKSPACE_SELECTION_HINT:=Client number/name; n/p: pages; q: close.}"

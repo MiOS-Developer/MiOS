@@ -722,7 +722,7 @@ fn open_popup(
         "-y".into(),
         "C".into(),
         "-T".into(),
-        surface_title(merged, &string(f, "shell_title")?),
+        mios_service_core::tmux_theme::popup_chrome_title(&string(f, "shell_title")?),
         "-d".into(),
         cwd.into(),
     ];
@@ -1122,7 +1122,7 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
                 "-y".into(),
                 "C".into(),
                 "-T".into(),
-                surface_title(merged, &format!(" {} ", t.label)),
+                mios_service_core::tmux_theme::popup_chrome_title(&t.label),
                 "-d".into(),
                 cwd,
             ]);

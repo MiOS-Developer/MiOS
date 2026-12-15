@@ -177,13 +177,23 @@ fn render_desktop(doc: &Value) -> Result<String, UnitGenError> {
     }
     // mouse_y is pane-relative and available for Pane events. Only the quiet
     // canvas's painted first row is a global menu button. Every other pane
-    // retains native focus and mouse forwarding, including application modes.
+    // retains native focus. The head pane does not get a nested click.
     bind(
         &mut out,
         "MouseDown1Pane",
         TOPBAR,
         &callback("dock-click", true, " --item apps"),
-        "select-pane -t = ; send-keys -M",
+        "select-pane -t = ; if-shell -F -t = '#{!=:#{pane_id},#{@mios-workspace-head}}' 'send-keys -M'",
+        true,
+    );
+    // Mouse-up is forwarded by default even when mouse-down is bound.
+    // Consume the paired event only for the workspace head.
+    bind(
+        &mut out,
+        "MouseUp1Pane",
+        "#{==:#{pane_id},#{@mios-workspace-head}}",
+        "",
+        "send-keys -M",
         true,
     );
     if dock {
@@ -379,6 +389,7 @@ windows = "Windows"
             .unwrap();
         assert!(topbar.contains(TOPBAR));
         assert!(topbar.contains("send-keys -M"));
+        assert!(topbar.contains("#{!=:#{pane_id},#{@mios-workspace-head}}"));
         let panel_bar = out
             .lines()
             .find(|line| line.contains("MouseDown1Border"))
@@ -386,7 +397,9 @@ windows = "Windows"
         assert!(panel_bar.contains(PANEL_TOPBAR));
         assert!(panel_bar.contains("--item apps"));
         assert!(panel_bar.contains("mouse_window_y"));
-        assert!(!out.contains("MouseUp1Pane"));
+        let release = out.lines().find(|line| line.contains("MouseUp1Pane")).unwrap();
+        assert!(release.contains("#{==:#{pane_id},#{@mios-workspace-head}}"));
+        assert!(release.contains("send-keys -M"));
         assert!(!out.contains("MouseDown3Pane") && !out.contains("MouseUp3Pane"));
         assert!(!out.contains("resize-pane -x") && !out.contains("resize-pane -y"));
         assert!(!out.contains("select-pane -M"));

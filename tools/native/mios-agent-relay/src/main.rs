@@ -2147,6 +2147,70 @@ fn workspace_monitor_split(
     Ok(workspace_carve(right, policy.start, extent))
 }
 
+// Choose a readable grid for the worker region while preserving the SSOT
+// head, monitor and metrics rectangles. The capacity planner calls this same
+// function, so an undersized tile becomes overflow, not a crushed pane.
+fn workspace_worker_grid(
+    area: WorkspaceRect,
+    panes: &[String],
+    min_width: usize,
+    min_height: usize,
+) -> Result<String, String> {
+    let n = panes.len();
+    let mut best: Option<(usize, String)> = None;
+    for rows in 1..=n {
+        let mut offset = 0;
+        let mut row_cells = Vec::new();
+        let mut score = 0;
+        let h = area.h.saturating_sub(rows - 1);
+        for row in 0..rows {
+            let cols = n / rows + usize::from(row < n % rows);
+            let w = area.w.saturating_sub(cols - 1);
+            let r = WorkspaceRect {
+                h: h * (offset + cols) / n - h * offset / n,
+                y: area.y + h * offset / n + row,
+                ..area
+            };
+            if r.h < min_height || w / cols < min_width {
+                break;
+            }
+            let mut cells = Vec::new();
+            for col in 0..cols {
+                let width = w * (col + 1) / cols - w * col / cols;
+                let rect = WorkspaceRect {
+                    x: area.x + w * col / cols + col,
+                    w: width,
+                    ..r
+                };
+                let ideal = r.h * 3;
+                score = score.max(width.abs_diff(ideal) * 100 / width.max(ideal));
+                cells.push(rect.leaf(&panes[offset + col])?);
+            }
+            row_cells.push(if cols == 1 { cells.remove(0) } else { r.branch(true, &cells) });
+            offset += cols;
+        }
+        if offset == n && best.as_ref().is_none_or(|(old, _)| score < *old) {
+            best = Some((score, if rows == 1 {
+                row_cells.remove(0)
+            } else {
+                area.branch(false, &row_cells)
+            }));
+        }
+    }
+    best.map(|(_, layout)| layout).ok_or_else(|| "worker tiles do not fit at readable size".into())
+}
+
+#[cfg(test)]
+#[test]
+fn balanced_worker_grid_refuses_cramped_tiles() {
+    let area = WorkspaceRect { w: 118, h: 37, x: 74, y: 13 };
+    let panes = ["%1", "%2", "%3", "%4"].map(str::to_string);
+    let grid = workspace_worker_grid(area, &panes, 36, 12).unwrap();
+    assert_eq!(workspace_layout_order(&grid).len(), 4);
+    assert!(grid.contains("58x18,74,13,1") && grid.contains("59x18,133,32,4"), "{grid}");
+    assert!(workspace_worker_grid(WorkspaceRect { w: 64, h: 25, ..area }, &panes, 36, 12).is_err());
+}
+
 // Carve the spiral cell while the remainder rotates (clockwise by default:
 // right/down/left/up). Every split starts from its current rectangle; no old
 // origin is accumulated.
@@ -2158,6 +2222,16 @@ fn workspace_nested(
 ) -> Result<String, String> {
     if panes.is_empty() {
         return Err("workspace has no worker cells".into());
+    }
+    match config.get("worker_layout") {
+        None => {}
+        Some(value) if value.as_str() == Some("spiral") => {}
+        Some(value) if value.as_str() == Some("balanced") => {
+            let min_width = workspace_number(config, "worker_min_columns", 3, 100)?;
+            let min_height = workspace_number(config, "worker_min_rows", 3, 80)?;
+            return workspace_worker_grid(rect, panes, min_width, min_height);
+        }
+        Some(_) => return Err("invalid [mcp.tmux.workspace].worker_layout".into()),
     }
     if panes.len() == 1 {
         return rect.leaf(&panes[0]);
@@ -2211,6 +2285,211 @@ fn workspace_left_width(config: &Value, w: usize) -> Result<usize, String> {
         .clamp(3, w.saturating_sub(4).max(3)))
 }
 
+fn workspace_layout_optional_usize(
+    config: &Value,
+    key: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    let Some(raw) = config.get("layout").and_then(|l| l.get(key)) else {
+        return Ok(default);
+    };
+    if raw.is_null() {
+        return Ok(default);
+    }
+    let val = raw
+        .as_u64()
+        .map(|n| n as usize)
+        .filter(|n| (*n >= min) && (*n <= max))
+        .ok_or_else(|| format!("invalid workspace layout.{key}"))?;
+    Ok(val)
+}
+
+/// Derive the best readable grid `(cols, rows, visible_count)` that fits `count`
+/// worker tiles inside `(w, h)` without violating `(min_cols, min_rows)`.
+fn workspace_grid_dimensions(
+    w: usize,
+    h: usize,
+    count: usize,
+    min_cols: usize,
+    min_rows: usize,
+) -> Option<(usize, usize, usize)> {
+    if count == 0 || w < min_cols || h < min_rows {
+        return None;
+    }
+    let max_cols = (w + 1) / (min_cols + 1);
+    let max_rows = (h + 1) / (min_rows + 1);
+    if max_cols == 0 || max_rows == 0 {
+        return None;
+    }
+    let visible = count.min(max_cols * max_rows);
+    let mut best: Option<(usize, usize, usize, usize)> = None;
+    for cols in 1..=max_cols.min(visible) {
+        let rows = visible.div_ceil(cols);
+        if rows > max_rows {
+            continue;
+        }
+        let tile_w = (w + 1 - cols) / cols;
+        let tile_h = (h + 1 - rows) / rows;
+        if tile_w < min_cols || tile_h < min_rows {
+            continue;
+        }
+        let score = tile_w.min(tile_h * 2) * 1000 + tile_w * tile_h;
+        let replace = match best {
+            None => true,
+            Some((best_score, _, _, _)) => score > best_score,
+        };
+        if replace {
+            best = Some((score, cols, rows, visible));
+        }
+    }
+    best.map(|(_, cols, rows, visible)| (cols, rows, visible))
+}
+
+fn workspace_split_extents(total: usize, parts: usize) -> Vec<usize> {
+    let usable = total - (parts - 1);
+    let base = usable / parts;
+    let rem = usable % parts;
+    (0..parts).map(|i| base + usize::from(i < rem)).collect()
+}
+
+/// Build a valid tmux layout string for a `cols x rows` worker grid inside `rect`.
+fn workspace_grid_layout(
+    rect: WorkspaceRect,
+    panes: &[String],
+    cols: usize,
+    rows: usize,
+) -> Result<String, String> {
+    if panes.is_empty() || cols == 0 || rows == 0 {
+        return Err("expanded Agents grid requires at least one worker".into());
+    }
+    if panes.len() == 1 {
+        return rect.leaf(&panes[0]);
+    }
+    let actual_rows = panes.len().div_ceil(cols).min(rows);
+    let row_heights = workspace_split_extents(rect.h, actual_rows);
+    let mut y = rect.y;
+    let mut row_nodes = Vec::with_capacity(actual_rows);
+    let mut offset = 0usize;
+    for (r_idx, &rh) in row_heights.iter().enumerate() {
+        let remaining_rows = actual_rows - r_idx;
+        let remaining_panes = panes.len() - offset;
+        let row_cols = remaining_panes.div_ceil(remaining_rows).min(cols);
+        let slice = &panes[offset..offset + row_cols];
+        offset += row_cols;
+        let row_rect = WorkspaceRect {
+            w: rect.w,
+            h: rh,
+            x: rect.x,
+            y,
+        };
+        if slice.len() == 1 {
+            row_nodes.push(row_rect.leaf(&slice[0])?);
+        } else {
+            let col_widths = workspace_split_extents(rect.w, slice.len());
+            let mut x = rect.x;
+            let mut leaves = Vec::with_capacity(slice.len());
+            for (pane, &cw) in slice.iter().zip(&col_widths) {
+                leaves.push(WorkspaceRect { w: cw, h: rh, x, y }.leaf(pane)?);
+                x += cw + 1;
+            }
+            row_nodes.push(row_rect.branch(true, &leaves));
+        }
+        y += rh + 1;
+    }
+    if row_nodes.len() == 1 {
+        Ok(row_nodes.remove(0))
+    } else {
+        Ok(rect.branch(false, &row_nodes))
+    }
+}
+
+/// Plan the expanded Agents view (`view == "workers"`) inside the same MiOS AI window.
+/// Returns `(cols, rows, visible_workers, include_head, head_width)`.
+fn workspace_expanded_plan(
+    config: &Value,
+    w: usize,
+    h: usize,
+    workers_len: usize,
+) -> Result<(usize, usize, usize, bool, usize), String> {
+    if workers_len == 0 {
+        return Ok((0, 0, 0, true, w));
+    }
+    let min_cols = workspace_layout_optional_usize(config, "all_workers_min_columns", 20, 8, 120)?;
+    let min_rows = workspace_layout_optional_usize(config, "all_workers_min_rows", 8, 3, 60)?;
+    let head_cols =
+        workspace_layout_optional_usize(config, "all_workers_head_columns", 34, 12, 120)?;
+
+    // Prefer keeping the head pane visible in a slim left strip if ALL workers fit at readable dimensions.
+    if w > head_cols + 1 + min_cols {
+        let right_w = w - head_cols - 1;
+        if let Some((cols, rows, vis)) =
+            workspace_grid_dimensions(right_w, h, workers_len, min_cols, min_rows)
+        {
+            if vis == workers_len {
+                return Ok((cols, rows, vis, true, head_cols));
+            }
+        }
+    }
+    // Next try full-window Agents grid (all readable tiles in the same window; head parked reversibly).
+    if let Some((cols, rows, vis)) =
+        workspace_grid_dimensions(w, h, workers_len, min_cols, min_rows)
+    {
+        return Ok((cols, rows, vis, false, 0));
+    }
+    // Extreme narrow fallback: show at least 1 worker (or head) using worker_min_columns.
+    let fallback_cols = workspace_number(config, "worker_min_columns", 3, 100)?;
+    if let Some((cols, rows, vis)) = workspace_grid_dimensions(w, h, workers_len, fallback_cols, 3)
+    {
+        return Ok((cols, rows, vis, false, 0));
+    }
+    Ok((1, 1, 1.min(workers_len), false, 0))
+}
+
+fn workspace_checksum(layout: &str) -> String {
+    let checksum = layout.bytes().fold(0_u16, |sum, byte| {
+        sum.rotate_right(1).wrapping_add(byte as u16)
+    });
+    format!("{checksum:04x},{layout}")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn workspace_expanded_layout(
+    w: usize,
+    h: usize,
+    head: &str,
+    workers: &[String],
+    cols: usize,
+    rows: usize,
+    include_head: bool,
+    head_w: usize,
+) -> Result<String, String> {
+    let rect = WorkspaceRect { w, h, x: 0, y: 0 };
+    if workers.is_empty() {
+        return Ok(workspace_checksum(&rect.leaf(head)?));
+    }
+    let body = if include_head {
+        let left = WorkspaceRect {
+            w: head_w,
+            h,
+            x: 0,
+            y: 0,
+        };
+        let right = WorkspaceRect {
+            w: w - head_w - 1,
+            h,
+            x: head_w + 1,
+            y: 0,
+        };
+        let grid = workspace_grid_layout(right, workers, cols, rows)?;
+        rect.branch(true, &[left.leaf(head)?, grid])
+    } else {
+        workspace_grid_layout(rect, workers, cols, rows)?
+    };
+    Ok(workspace_checksum(&body))
+}
+
 fn workspace_worker_capacity(
     config: &Value,
     w: usize,
@@ -2239,6 +2518,32 @@ fn workspace_worker_capacity(
         }
     }
     Ok(0)
+}
+
+// Keep a focused overflow worker inside the same viewport used to calculate
+// the tiled layout. Shift the last page back to avoid leaving empty cells.
+fn workspace_visible_workers<'a>(workers: &'a [String], capacity: usize, active: &str) -> &'a [String] {
+    let count = capacity.min(workers.len());
+    if count == 0 {
+        return &workers[..0];
+    }
+    let selected = workers.iter().position(|pane| pane == active).unwrap_or(0);
+    let start = ((selected / count) * count).min(workers.len() - count);
+    &workers[start..start + count]
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_overflow_focus_owns_a_visible_tile() {
+    let workers: Vec<_> = (1..=12).map(|id| format!("%{id}")).collect();
+    let visible = |capacity, focus| workspace_visible_workers(&workers, capacity, focus);
+    assert_eq!(visible(4, "%0"), &workers[..4]);
+    assert_eq!(visible(4, "%5"), &workers[4..8]);
+    assert_eq!(visible(4, "%12"), &workers[8..]);
+    assert_eq!(visible(5, "%12"), &workers[7..]);
+    assert_eq!(visible(80, "%12"), &workers[..]);
+    assert!(visible(0, "%12").is_empty());
+    assert!(workspace_visible_workers(&[], 4, "%12").is_empty());
 }
 
 fn workspace_layout(
@@ -3125,10 +3430,12 @@ fn workspace(request: &Value) -> Result<Value, String> {
                 if result["managed"] == true {
                     // A selector host can be bare without making this explicit workspace bare.
                     tmux(&["set-option", "-w", "-t", row[3], "@mios-bare", "0"])?;
-                    if request["view"] == "compact" {
-                        resize["action"] = json!("view");
-                        resize["view"] = json!("compact");
-                        result = workspace(&resize)?;
+                    if let Some(requested_view) = request["view"].as_str() {
+                        if matches!(requested_view, "compact" | "workers" | "all-workers") {
+                            resize["action"] = json!("view");
+                            resize["view"] = json!(requested_view);
+                            result = workspace(&resize)?;
+                        }
                     }
                     let active = result["active"].as_str().unwrap_or(row[0]);
                     let worker_count = result["workers"].as_array().map(|w| w.len()).unwrap_or(0);
@@ -3214,16 +3521,19 @@ fn workspace(request: &Value) -> Result<Value, String> {
                 tmux(&["set-option", "-p", "-t", &head, key, value])?;
             }
             if let Some(view) = request["view"].as_str() {
-                if !matches!(view, "auto" | "compact") {
-                    return Err("invalid workspace view".into());
-                }
+                let normalized = match view {
+                    "auto" => "auto",
+                    "compact" => "compact",
+                    "workers" | "all-workers" => "workers",
+                    _ => return Err("invalid workspace view".into()),
+                };
                 tmux(&[
                     "set-option",
                     "-w",
                     "-t",
                     &head,
                     "@mios-workspace-view",
-                    view,
+                    normalized,
                 ])?;
             }
             tmux(&["set-option", "-w", "-t", &head, "window-size", "latest"])?;
@@ -3736,6 +4046,7 @@ fn workspace(request: &Value) -> Result<Value, String> {
     let observer = observer_id.as_str();
     let mut workers = Vec::new();
     let mut ordered = Vec::new();
+    let mut idle_reservations = std::collections::HashSet::new();
     for row in rows
         .lines()
         .map(|s| s.split(['\t', '|']).collect::<Vec<_>>())
@@ -3744,6 +4055,9 @@ fn workspace(request: &Value) -> Result<Value, String> {
             return Err("invalid workspace metadata".into());
         }
         if row[1] == head && row[0] != head {
+            if !row[3].is_empty() && row[3] == row[4] && row[5] == "sleep" && row[6].is_empty() {
+                idle_reservations.insert(row[0].to_string());
+            }
             ordered.push((
                 row[2].parse::<usize>().unwrap_or(usize::MAX),
                 row[0].to_string(),
@@ -3764,6 +4078,9 @@ fn workspace(request: &Value) -> Result<Value, String> {
             "toggle" if view == "compact" => "auto",
             "toggle" | "compact" => "compact",
             "auto" => "auto",
+            "workers" | "all-workers" => "workers",
+            "toggle-workers" if view == "workers" => "auto",
+            "toggle-workers" => "workers",
             _ => return Err("invalid workspace view".into()),
         }
         .to_string();
@@ -3776,14 +4093,17 @@ fn workspace(request: &Value) -> Result<Value, String> {
             &view,
         ])?;
     }
+    let expanded_workers = view == "workers" && !workers.is_empty();
     let left_width = workspace_left_width(config, w)?;
-    let compact = view == "compact"
-        || (config["remote_compact"] == true && workspace_remote_viewer(socket, fields[0], w)?)
-        || workspace_compact(config, w, h)?
-        || left_width < workspace_number(config, "resource_min_columns", 20, 200)?
-        || h < workspace_number(config, "minimum_head_rows", 3, 40)?
-            + workspace_number(config, "resource_min_rows", 3, 40)?
-            + 1;
+    let compact = !expanded_workers
+        && (view == "compact"
+            || (config["remote_compact"] == true
+                && workspace_remote_viewer(socket, fields[0], w)?)
+            || workspace_compact(config, w, h)?
+            || left_width < workspace_number(config, "resource_min_columns", 20, 200)?
+            || h < workspace_number(config, "minimum_head_rows", 3, 40)?
+                + workspace_number(config, "resource_min_rows", 3, 40)?
+                + 1);
     let borders = workspace_borders(config, compact)?;
     let portrait =
         compact && w * 100 < h * workspace_number(config, "portrait_ratio_percent", 50, 400)?;
@@ -4006,81 +4326,160 @@ fn workspace(request: &Value) -> Result<Value, String> {
     // reservation is an idle process, not an online agent or completed task.
     if config["empty_spawn_cell"] == true && !ordered_slot_exists(&rows, &head, 1) {
         let mut spawn_cmd = vec![
-            "new-window",
-            "-d",
-            "-P",
-            "-F",
-            "#{pane_id}",
-            "-t",
-            &storage_target,
-            "-n",
-            "MiOS Agent Slot",
+            "new-window", "-d", "-P", "-F", "#{pane_id}",
+            "-t", &storage_target, "-n", "MiOS Agent Slot",
         ];
         if let Some(dir) = escaped_head_directory.as_deref() {
             spawn_cmd.extend(["-c", dir]);
         }
         spawn_cmd.push("exec /usr/bin/sleep infinity");
         let pane = tmux(&spawn_cmd)?;
-        let witness = tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{pane_pid}|#{pane_tty}",
-        ])?;
-        let (pid, _) = witness
-            .split_once('|')
-            .ok_or("invalid worker reservation witness")?;
+        let witness = tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}|#{pane_tty}"])?;
+        let (pid, _) = witness.split_once('|').ok_or("invalid worker reservation witness")?;
         if pid.parse::<u32>().is_err() {
             return Err("invalid worker reservation process".into());
         }
-        for (key, value) in [
-            ("@mios-workspace-worker", head.as_str()),
+        for (key, value) in [("@mios-workspace-worker", head.as_str()),
             ("@mios-workspace-slot", "1"),
-            ("@mios-workspace-reserved", pid),
-        ] {
+            ("@mios-workspace-reserved", pid)] {
             tmux(&["set-option", "-p", "-t", &pane, key, value])?;
         }
-        let label = config["empty_spawn_cell_label"]
-            .as_str()
+        let label = config["empty_spawn_cell_label"].as_str()
             .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control))
             .unwrap_or("Agents");
         tmux(&["select-pane", "-t", &pane, "-T", label])?;
+        idle_reservations.insert(pane.clone());
         workers.insert(0, pane.clone());
         members.push(pane);
     }
-    let visible_workers = workspace_worker_capacity(config, w, h, &workers, compact)?;
-    for pane in &members {
-        let destination = if pane == &active
-            || (!compact && (pane == &head || workers[..visible_workers].contains(pane)))
-        {
-            window.to_string()
+    // Do not allocate visible cells to idle reservations beside actual
+    // workers. Keep their original identity in storage for the next claim.
+    let real_worker_exists = workers.iter().any(|pane| !idle_reservations.contains(pane));
+    let display_workers: Vec<String> = workers.iter()
+        .filter(|pane| !real_worker_exists || !idle_reservations.contains(*pane))
+        .cloned().collect();
+    if real_worker_exists && idle_reservations.contains(&active) {
+        active = head.clone();
+    }
+    let (grid_cols, grid_rows, capacity, expanded_include_head, expanded_head_w) =
+        if expanded_workers {
+            workspace_expanded_plan(config, w, h, display_workers.len())?
         } else {
-            tmux(&["display-message", "-p", "-t", &anchor, "#{window_id}"])?
+            (0, 0, workspace_worker_capacity(config, w, h, &display_workers, compact)?, true, 0)
         };
-        if tmux(&["display-message", "-p", "-t", pane, "#{window_id}"])? != destination {
-            let target = if destination == window {
-                tmux(&[
-                    "list-panes",
-                    "-t",
-                    window,
-                    "-F",
-                    "#{pane_id}|#{pane_floating_flag}",
-                ])?
-                .lines()
-                .find_map(|line| {
-                    let (pane, floating) = line.split_once('|')?;
-                    (floating != "1").then(|| pane.to_string())
-                })
-                .ok_or("workspace no longer has a tiled target")?
-            } else {
-                anchor.clone()
-            };
-            tmux(&["join-pane", "-d", "-s", pane, "-t", &target])?;
-            select_layout_tiled_only(&tmux, &destination, "tiled")?;
+    let shown_workers = workspace_visible_workers(&display_workers, capacity, &active);
+    let visible_workers = shown_workers.len();
+    if expanded_workers && !expanded_include_head && !shown_workers.contains(&active) {
+        active = shown_workers.first().ok_or("expanded workspace has no worker")?.clone();
+    } else if !compact && active != head && !shown_workers.contains(&active) {
+        active = head.clone();
+    }
+    let is_visible = |pane: &String| {
+        if expanded_workers {
+            (pane == &head && expanded_include_head) || shown_workers.contains(pane)
+        } else if compact {
+            pane == &active
+        } else {
+            pane == &head || shown_workers.contains(pane)
+        }
+    };
+    let join_front = |pane: &String| -> Result<(), String> {
+        // Land in the largest usable tiled rectangle before applying the
+        // canonical layout. Repeatedly splitting the head can exhaust that
+        // pane while other panes still have ample room.
+        let panes = tmux(&[
+            "list-panes", "-t", window, "-F",
+            "#{pane_id}|#{pane_floating_flag}|#{pane_width}|#{pane_height}",
+        ])?;
+        let (target, split_axis, _) = panes
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('|');
+                let id = fields.next()?;
+                if fields.next()? == "1" {
+                    return None;
+                }
+                let width: usize = fields.next()?.parse().ok()?;
+                let height: usize = fields.next()?.parse().ok()?;
+                if width >= height.saturating_mul(2) && width >= 7 {
+                    Some((id, "-h", width.saturating_mul(height)))
+                } else if height >= 7 {
+                    Some((id, "-v", width.saturating_mul(height)))
+                } else if width >= 7 {
+                    Some((id, "-h", width.saturating_mul(height)))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(_, _, area)| *area)
+            .ok_or("workspace no longer has a splittable tiled target")?;
+        tmux(&["join-pane", "-d", split_axis, "-s", pane, "-t", target])?;
+        select_layout_tiled_only(&tmux, window, "tiled")?;
+        Ok(())
+    };
+    // Keep at least one destination pane before parking others.
+    let mut kept = false;
+    for pane in members.iter().filter(|p| is_visible(p)) {
+        if tmux(&["display-message", "-p", "-t", pane, "#{window_id}"])? == window {
+            kept = true;
+            break;
         }
     }
-    if !compact && resource.is_empty() {
+    if !kept {
+        if let Some(first) = members.iter().find(|p| is_visible(p)) {
+            join_front(first)?;
+        }
+    }
+    // Step 2: park observer (in expanded workers view) and resource (in compact
+    // or expanded workers view) into storage BEFORE joining parked workers,
+    // avoiding transient pane overcrowding inside `window`.
+    let obs_loc = tmux(&["display-message", "-p", "-t", observer, "#{window_id}"])?;
+    if expanded_workers && obs_loc == window {
+        tmux(&[
+            "break-pane",
+            "-d",
+            "-s",
+            observer,
+            "-t",
+            &format!("={storage}:"),
+            "-n",
+            "MiOS AI Agents",
+        ])?;
+    }
+    if !resource.is_empty() {
+        let location = tmux(&["display-message", "-p", "-t", &resource, "#{window_id}"])?;
+        if (compact || expanded_workers) && location == window {
+            tmux(&[
+                "break-pane",
+                "-d",
+                "-s",
+                &resource,
+                "-t",
+                &format!("={storage}:"),
+                "-n",
+                "MiOS Processes",
+            ])?;
+        }
+    }
+    // Move outgoing panes first: at capacity there may be no legal
+    // temporary split for the incoming page. Park each pane in its own
+    // storage window so overflow is not bounded by the anchor's cell count.
+    for pane in members.iter().filter(|pane| !is_visible(pane)) {
+        let current_session = tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
+        if current_session != storage {
+            tmux(&[
+                "break-pane", "-d", "-s", pane, "-t", &format!("={storage}:"), "-n",
+                "MiOS Workspace Pane",
+            ])?;
+        }
+    }
+    for pane in members.iter().filter(|pane| is_visible(pane)) {
+        if tmux(&["display-message", "-p", "-t", pane, "#{window_id}"])? != window {
+            join_front(pane)?;
+            select_layout_tiled_only(&tmux, window, "tiled")?;
+        }
+    }
+    if !compact && !expanded_workers && resource.is_empty() {
         let storage_target = format!("={storage}:");
         let res_cmd = string(config, "resource_command")?;
         let mut res_args = vec![
@@ -4121,43 +4520,51 @@ fn workspace(request: &Value) -> Result<Value, String> {
             &resource,
         ])?;
     }
-    let shown_workers = &workers[..visible_workers];
-    let layout = workspace_layout(
-        config,
-        w,
-        h,
-        if compact { &active } else { &head },
-        shown_workers,
-        Some(observer),
-        if compact { None } else { Some(&resource) },
-    )?;
-    if tmux(&["display-message", "-p", "-t", observer, "#{window_id}"])? != window {
-        tmux(&[
-            "join-pane",
-            "-d",
-            "-s",
-            observer,
-            "-t",
-            if compact { &active } else { &head },
-        ])?;
-    }
-    if !resource.is_empty() {
-        let location = tmux(&["display-message", "-p", "-t", &resource, "#{window_id}"])?;
-        if compact && location == window {
+    // Step 5: restore observer and resource into `window` when leaving expanded
+    // workers view (or compact view).
+    if !expanded_workers {
+        let obs_loc = tmux(&["display-message", "-p", "-t", observer, "#{window_id}"])?;
+        if obs_loc != window {
             tmux(&[
-                "break-pane",
+                "join-pane",
                 "-d",
                 "-s",
-                &resource,
+                observer,
                 "-t",
-                &format!("={storage}:"),
-                "-n",
-                "MiOS Processes",
+                if compact { &active } else { &head },
             ])?;
-        } else if !compact && location != window {
-            tmux(&["join-pane", "-d", "-s", &resource, "-t", &head])?;
+            select_layout_tiled_only(&tmux, window, "tiled")?;
         }
     }
+    if !compact && !expanded_workers && !resource.is_empty() {
+        let location = tmux(&["display-message", "-p", "-t", &resource, "#{window_id}"])?;
+        if location != window {
+            tmux(&["join-pane", "-d", "-s", &resource, "-t", &head])?;
+            select_layout_tiled_only(&tmux, window, "tiled")?;
+        }
+    }
+    let layout = if expanded_workers {
+        workspace_expanded_layout(
+            w,
+            h,
+            &head,
+            shown_workers,
+            grid_cols,
+            grid_rows,
+            expanded_include_head,
+            expanded_head_w,
+        )?
+    } else {
+        workspace_layout(
+            config,
+            w,
+            h,
+            if compact { &active } else { &head },
+            shown_workers,
+            Some(observer),
+            if compact { None } else { Some(&resource) },
+        )?
+    };
     for (key, value) in borders {
         tmux(&["set-option", "-w", "-t", window, key, &value])?;
     }
@@ -4200,19 +4607,26 @@ fn workspace(request: &Value) -> Result<Value, String> {
             cells[j].2 = displaced;
         }
     }
+    let layout_name = if expanded_workers {
+        if visible_workers == display_workers.len() {
+            "workers_expanded"
+        } else {
+            "workers_scroll"
+        }
+    } else if portrait {
+        "portrait"
+    } else if compact {
+        "compact"
+    } else {
+        "desktop"
+    };
     tmux(&[
         "set-option",
         "-w",
         "-t",
         window,
         "@mios-workspace-layout",
-        if portrait {
-            "portrait"
-        } else if compact {
-            "compact"
-        } else {
-            "desktop"
-        },
+        layout_name,
     ])?;
     tmux(&[
         "set-option",
@@ -4234,9 +4648,29 @@ fn workspace(request: &Value) -> Result<Value, String> {
         tmux(&["select-window", "-t", window])?;
         tmux(&["select-pane", "-t", &active])?;
     }
-    Ok(
-        json!({"managed":true,"layout":if portrait {"portrait"} else if compact {"compact"} else {"desktop"},"head":head,"active":active,"workers":workers,"observer":observer,"resource":resource}),
-    )
+    let reported_total = workers.iter().filter(|pane| !idle_reservations.contains(*pane)).count();
+    let reported_visible = shown_workers.iter().filter(|pane| !idle_reservations.contains(*pane)).count();
+    let parked_workers = reported_total.saturating_sub(reported_visible);
+    let effective_view = if view.is_empty() {
+        "auto"
+    } else {
+        view.as_str()
+    };
+    Ok(json!({
+        "managed": true,
+        "layout": layout_name,
+        "view": effective_view,
+        "head": head,
+        "active": active,
+        "workers": workers,
+         "visible_workers": reported_visible,
+        "parked_workers": parked_workers,
+        "all_workers_visible": reported_total > 0 && reported_visible == reported_total,
+        "include_head": expanded_include_head,
+        "grid": if expanded_workers { json!({"cols": grid_cols, "rows": grid_rows}) } else { Value::Null },
+        "observer": observer,
+        "resource": resource,
+    }))
 }
 
 // Read the actual PTY dimensions while waiting for a complete input line. A
@@ -5980,6 +6414,20 @@ mod tmuxos_layout_tests {
     }
 
     #[test]
+    fn automatic_depth_admits_more_than_four_when_the_viewport_fits() {
+        let mut cfg = config();
+        cfg["layout"].as_object_mut().unwrap().remove("spiral_depth");
+        let ws = workers(12);
+        let wide = workspace_worker_capacity(&cfg, 360, 96, &ws, false).unwrap();
+        let small = workspace_worker_capacity(&cfg, 160, 40, &ws, false).unwrap();
+        assert!(wide > 4 && wide <= ws.len(), "wide capacity {wide}");
+        assert!(small < wide, "small capacity {small}; wide capacity {wide}");
+        assert!(workspace_visible_workers(&ws, wide, ws.last().unwrap())
+            .contains(ws.last().unwrap()));
+        assert_eq!(workspace_worker_capacity(&cfg, 80, 24, &ws, true).unwrap(), 0);
+    }
+
+    #[test]
     fn roles_ratios_direction_and_depth_follow_ssot() {
         let mut cfg = config();
         cfg["layout"]["left_roles"] = json!(["metrics", "chat"]);
@@ -6870,5 +7318,47 @@ mod border_policy_tests {
                 "unexpected expanded cwd in pane: {row}"
             );
         }
+    }
+
+    #[test]
+    fn expanded_workers_plan_fits_12_with_head_at_192x51_and_scrolls_when_narrow() {
+        let cfg = json!({
+            "worker_min_columns": 12,
+            "layout": {
+                "all_workers_min_columns": 20,
+                "all_workers_min_rows": 8,
+                "all_workers_head_columns": 34
+            }
+        });
+        let (cols, rows, vis, include_head, head_w) =
+            workspace_expanded_plan(&cfg, 192, 51, 12).unwrap();
+        assert_eq!(
+            (cols, rows, vis, include_head, head_w),
+            (4, 3, 12, true, 34)
+        );
+
+        let workers: Vec<String> = (1..=12).map(|i| format!("%{i}")).collect();
+        let layout =
+            workspace_expanded_layout(192, 51, "%0", &workers, cols, rows, include_head, head_w)
+                .unwrap();
+        let order = workspace_layout_order(&layout);
+        assert_eq!(
+            order.len(),
+            13,
+            "head + 12 workers must all appear: {layout}"
+        );
+        assert!(order.contains(&"%0".to_string()));
+        for w in &workers {
+            assert!(order.contains(w), "missing worker {w} in {layout}");
+        }
+
+        // Medium viewport without room for slim head uses full-window 12-tile grid.
+        let (m_cols, m_rows, m_vis, m_head, _) =
+            workspace_expanded_plan(&cfg, 100, 30, 12).unwrap();
+        assert_eq!((m_cols, m_rows, m_vis, m_head), (4, 3, 12, false));
+
+        // Narrow viewport (72x22) cannot fit 12 readable 20x8 tiles: falls back honestly to scrollable subset (3x2 = 6).
+        let (n_cols, n_rows, n_vis, n_head, _) = workspace_expanded_plan(&cfg, 72, 22, 12).unwrap();
+        assert_eq!((n_cols, n_rows, n_vis, n_head), (3, 2, 6, false));
     }
 }

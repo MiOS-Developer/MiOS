@@ -1321,14 +1321,25 @@ pub(crate) fn render_tmux_keys(
                             .0
                     }
                 };
-                let padded = format!(
-                    "{:^width$}",
-                    menu.title,
-                    width = usize::from(columns.saturating_sub(4))
-                        .saturating_sub(mios_resolver::popup::header_control_columns(doc))
-                );
+                // tmux adds four border/margin cells. Measure the controls expanded
+                // for the current client, not the widest possible fallback tier.
+                let has_controls = doc
+                    .get("theme")
+                    .and_then(|v| v.get("tmux"))
+                    .and_then(|v| v.get("header"))
+                    .is_some();
+                let inner = columns.saturating_sub(if has_controls { 5 } else { 4 });
+                let padded = if has_controls {
+                    let width = format!("#{{e|-:{inner},#{{w:#{{E:@mios-header-controls}}}}}}");
+                    format!("#{{p|{width}|;l:{}}}", menu.title)
+                } else {
+                    format!("#{{p{inner};l:{}}}", menu.title)
+                };
                 // A cramped client retains the natural label width rather than forcing a wide menu off-screen.
-                format!("#[align=centre]#{{?#{{e|>=:#{{client_width}},{columns}}},#{{l:{padded}}},#{{l:{}}}}}",menu.title)
+                format!(
+                    "#[align=centre]#{{?#{{e|>=:#{{client_width}},{columns}}},{padded},#{{l:{}}}}}",
+                    menu.title
+                )
             } else {
                 format!("#[align=centre]{}", menu.title)
             };
@@ -1935,6 +1946,7 @@ mod tests {
             .unwrap();
         assert!(
             root.contains("#[align=centre]#{?#{e|>=:#{client_width},60}")
+                && root.contains("#{w:#{E:@mios-header-controls}}")
                 && root.contains("#{l:MiOS}}"),
             "centred title: {root}"
         );

@@ -107,6 +107,15 @@ pub fn plan(
     })
 }
 
+/// An interactive Windows/WSL terminal needs a controlling PTY in the
+/// authenticated guest login. Without the runuser relay, ConPTY updates the
+/// outer winsize but the guest tmux client never receives SIGWINCH.
+fn configure_login_terminal(plan: &mut Plan, interactive: bool) {
+    if interactive {
+        plan.args.insert(0, "--pty".into());
+    }
+}
+
 /// Resolve the layered SSOT and replace this process with the login. Returns only on failure.
 pub fn run(user: &str, command: &[String]) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
@@ -121,7 +130,10 @@ pub fn run(user: &str, command: &[String]) -> Result<(), String> {
         .and_then(|t| t.get("windows"))
         .ok_or("SSOT [terminal.windows] is missing")?;
     let cwd = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
-    let plan = plan(windows, user, &cwd, command)?;
+    let mut plan = plan(windows, user, &cwd, command)?;
+    let interactive = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
+        && unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
+    configure_login_terminal(&mut plan, interactive);
     let error = std::process::Command::new(&plan.program)
         .args(&plan.args)
         .envs(plan.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -171,6 +183,23 @@ mod tests {
             plan.env,
             vec![("MIOS_LOGIN_CWD".into(), "/mnt/c/Users/user".into())]
         );
+    }
+
+    #[test]
+    fn forwards_terminal_resize_only_for_interactive_logins() {
+        let mut plain = plan(
+            &windows(),
+            "user",
+            Path::new("/mnt/c/Users/user"),
+            &args(&["/usr/libexec/mios/mios-terminal"]),
+        )
+        .unwrap();
+        let original = plain.args.clone();
+        configure_login_terminal(&mut plain, false);
+        assert_eq!(plain.args, original);
+        configure_login_terminal(&mut plain, true);
+        assert_eq!(plain.args[0], "--pty");
+        assert_eq!(&plain.args[1..], original.as_slice());
     }
 
     #[test]
