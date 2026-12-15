@@ -1966,6 +1966,8 @@ system_dlls = [
   "api-ms-win-core-synch-l1-2-0.dll", "bcryptprimitives.dll",
   # Windows session notifications: learn.microsoft.com/windows/win32/api/wtsapi32/
   "wtsapi32.dll",
+  # Windows power management API: learn.microsoft.com/windows/win32/api/powrprof/
+  "powrprof.dll",
 ]
 
 [build.native.categories.cli]
