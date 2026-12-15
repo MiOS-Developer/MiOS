@@ -11632,7 +11632,6 @@ flatpaks      = [
     # carry Nautilus.
     "gnome-nightly:org.gnome.Nautilus.Devel",
     "fedora:org.gnome.Epiphany",                       # 50.x current (vs. potentially-stale Flathub)
-    "flathub:app.zen_browser.zen",                     # Zen -- secondary browser ([browser.zen])
     "com.github.tchx84.Flatseal",                      # Flatpak permissions UI
     "com.mattjakeman.ExtensionManager",                # GNOME shell extensions
     "com.google.ChromeDev",                           # secondary browser and agent CDP target
@@ -11658,14 +11657,6 @@ WEBKIT_DISABLE_COMPOSITING_MODE          = 1
 WEBKIT_DISABLE_DMABUF_RENDERER           = 1
 # Note: GSK_RENDERER=cairo + LIBGL_ALWAYS_SOFTWARE=1 + GDK_VULKAN_DISABLE
 # inherited from the global [graphics] override. Do NOT duplicate here.
-
-[[desktop.apps]]
-id          = "app.zen_browser.zen"
-remote      = "flathub"
-role        = "browser"
-default     = false
-desktop     = "mios-zen"
-description = "Zen -- secondary MiOS flatpak browser; SSOT web/chrome CSS and prefs from [browser.zen] via mios-theme-render --web; launched through mios-flatpak-run."
 
 [[desktop.apps]]
 id          = "org.gnome.Nautilus.Devel"
@@ -16871,7 +16862,7 @@ drawer_width_fraction = 0.72
 drawer_height_fraction = 0.6
 app_tile_px = 88
 app_icon_px = 32
-dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "mios-zen", "org.gnome.Nautilus.Devel", "org.gnome.Software"]
+dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "org.gnome.Nautilus.Devel", "org.gnome.Software"]
 notification_width_px    = 310
 notification_opacity_pct = 92   # notification card fill (bg at this alpha) for legibility over any window
 hover_opacity_pct        = 50   # dock/drawer hover highlight: accent at this alpha
@@ -23963,26 +23954,6 @@ startup_notify = false
 no_display = false                  # hidden from the drawer and search until [desktop.shaderglass].enabled (the install step flips both)
 ai_hint = "App-drawer entry for the ShaderGlass overlay: mios-shaderglass toggle attaches a ShaderGlass pane (Wine, RetroArch shaders, Hyprglass glass) to the active window, or removes it. No StartupWMClass: the pane must never be taken for this entry's window."
 ai_related = "/usr/bin/mios-shaderglass, src/mios-rs/miosd/src/shaderglass.rs, usr/share/mios/mios.toml [desktop.shaderglass]"
-
-[desktop.launchers.mios-zen]
-flatpak_app_id = "app.zen_browser.zen"
-exec_cmd = "/usr/libexec/mios/mios-flatpak-run --branch=stable --arch=x86_64 --command=launch-script.sh --file-forwarding app.zen_browser.zen @@u %u @@"
-title = "Zen Browser"
-generic_name = "Web Browser"
-comment = "Secondary MiOS web browser with SSOT theme and window glass"
-icon = "app.zen_browser.zen"
-categories = "Network;WebBrowser;"
-keywords = "web;browser;internet;zen;"
-startup_wm_class = "zen"
-# Only its non-web types (XML, feeds, PDF, mailto), which it declared before MiOS-Portal; the web
-# types are MiOS-Portal's. Its Exec still takes %u for a URL it is asked to open by name.
-mime_type = "text/xml;application/xml;application/rss+xml;application/rdf+xml;application/pdf;x-scheme-handler/mailto;"
-actions = [
-  { id = "new-window", name = "New Window", exec = "/usr/libexec/mios/mios-flatpak-run --branch=stable --arch=x86_64 --command=launch-script.sh app.zen_browser.zen --new-window" },
-  { id = "new-private-window", name = "New Private Window", exec = "/usr/libexec/mios/mios-flatpak-run --branch=stable --arch=x86_64 --command=launch-script.sh app.zen_browser.zen --private-window" },
-]
-ai_hint = "Zen, a secondary MiOS browser (mios.toml [browser.zen]). Launches through mios-flatpak-run so terminals, keybinds and other apps carrying the full MIOS_* session environment can open it."
-ai_related = "/usr/libexec/mios/mios-flatpak-run, /usr/libexec/mios/mios-theme-render (apply_web)"
 
 # System-wide default applications: mios-gen render-desktop writes etc/xdg/mimeapps.list from this
 # table, and check_desktop_launchers diffs it. Each named launcher is the [Default Applications] entry

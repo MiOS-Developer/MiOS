@@ -11,6 +11,19 @@
 # shellcheck disable=SC2154,SC2088
 set -eu
 
+# Auto-discover Wayland/X11 display when running outside full desktop environment
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    _uid="${UID:-$(id -u)}"
+    for _wsock in "/run/user/${_uid}"/wayland-*; do
+        if [ -S "$_wsock" ]; then
+            export WAYLAND_DISPLAY="$(basename "$_wsock")"
+            export XDG_RUNTIME_DIR="/run/user/${_uid}"
+            export DISPLAY=":0"
+            break
+        fi
+    done
+fi
+
 load() {
     prefix=$1
     shift
@@ -134,11 +147,7 @@ if [ -x "$portal_runner" ] && [ -f "$portal_host_qml" ] && [ -d /usr/lib64/qt6/q
         "surface_opacity_pct=$portal_surface_opacity_pct"
 fi
 
-# Fallback path: System browser (Zen / flatpak / xdg-open)
-if [ -x /usr/libexec/mios/mios-flatpak-run ] && command -v flatpak >/dev/null 2>&1 && flatpak info app.zen_browser.zen >/dev/null 2>&1; then
-    exec /usr/libexec/mios/mios-flatpak-run app.zen_browser.zen "$target_url" "$@"
-fi
-
+# Fallback path: System browser (xdg-open)
 if command -v xdg-open >/dev/null 2>&1; then
     exec xdg-open "$target_url"
 fi
