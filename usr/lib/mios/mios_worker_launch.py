@@ -272,6 +272,95 @@ def worktree_identity(directory):
     return git("rev-parse", "--verify", "HEAD"), git("rev-parse", "--path-format=absolute", "--git-common-dir")
 
 
+def _find_owned_base_repo(data=None, home=None):
+    """Find an owned Git repository to branch fresh workspace worktrees from."""
+    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
+    candidates = []
+    if isinstance(data, dict):
+        ws = data.get("workspace")
+        if isinstance(ws, dict) and isinstance(ws.get("root"), str) and isinstance(ws.get("primary"), str):
+            candidates.append(Path(ws["root"]) / ws["primary"])
+    for rel in (
+        "Projects/mios-integrate",
+        "Projects/MiOS",
+        "src/MiOS",
+        "src/mios-b550-fixes",
+        "wt/mios-reconcile-main",
+        "MiOS",
+    ):
+        candidates.append(home_dir / rel)
+    for cand in candidates:
+        try:
+            resolved = cand.resolve(strict=True)
+            worktree_identity(str(resolved))
+            return resolved
+        except (OSError, Blocked):
+            continue
+    # Self-contained user-owned base repo fallback so worktree creation works on any clean host.
+    base = home_dir / ".local" / "state" / "mios" / "head-workspace-base"
+    base.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        worktree_identity(str(base.resolve()))
+        return base.resolve()
+    except Blocked:
+        subprocess.run(["git", "-C", str(base), "init", "-q", "-b", "main"], check=True, timeout=10)
+        subprocess.run(
+            ["git", "-C", str(base), "-c", "user.name=MiOS Workspace",
+             "-c", "user.email=workspace@mios.local", "commit", "-q",
+             "--allow-empty", "-m", "Initialize MiOS workspace base"],
+            check=True, timeout=10,
+        )
+        return base.resolve()
+
+
+def ensure_head_worktree(agent_name, *, data=None, cwd=None, home=None):
+    """Ensure a workspace head runs inside an owned Git worktree.
+
+    If cwd is already an owned Git repository root, keep it unchanged.
+    Otherwise (e.g., spawned from / or non-git $HOME via the selector),
+    create a fresh detached Git worktree under ~/wt/mios-workspaces/.
+    """
+    current = str(Path(cwd if cwd is not None else os.getcwd()).resolve())
+    try:
+        rev, _ = worktree_identity(current)
+        return current, rev, False
+    except Blocked:
+        pass
+    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
+    base = _find_owned_base_repo(data=data, home=home_dir)
+    wt_root = home_dir / "wt" / "mios-workspaces"
+    wt_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    safe_agent = re.sub(r"[^a-z0-9-]+", "-", str(agent_name or "head").lower()).strip("-") or "head"
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    target = wt_root / f"head-{safe_agent}-{stamp}-{secrets.token_hex(3)}"
+    subprocess.run(
+        ["git", "-C", str(base), "worktree", "add", "-q", "--detach", str(target), "HEAD"],
+        check=True, timeout=30,
+    )
+    resolved = str(target.resolve())
+    rev, _ = worktree_identity(resolved)
+    return resolved, rev, True
+
+
+def ensure_worker_worktree(head_worktree, worker_id, revision, *, home=None):
+    """Create a fresh isolated sibling Git worktree for a spawned worker."""
+    head_rev, _ = worktree_identity(head_worktree)
+    if revision != head_rev:
+        raise Blocked("worktree_revision_or_ownership_mismatch")
+    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
+    wt_root = home_dir / "wt" / "mios-workspaces"
+    wt_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    safe_worker = re.sub(r"[^a-z0-9-]+", "-", str(worker_id or "worker").lower()).strip("-") or "worker"
+    target = wt_root / f"worker-{safe_worker}-{secrets.token_hex(3)}"
+    subprocess.run(
+        ["git", "-C", str(head_worktree), "worktree", "add", "-q", "--detach", str(target), revision],
+        check=True, timeout=30,
+    )
+    resolved = str(target.resolve())
+    worktree_identity(resolved)
+    return resolved
+
+
 def worker_prompt_templates(data):
     workspace = data["mcp"]["tmux"]["workspace"]
     inherited = workspace["head"].get("prompt_args", {})
@@ -498,7 +587,7 @@ def _verified_head_worktree(ui):
         # A launcher wrapper can stay in an unowned directory (e.g. /)
         # even when the bound MCP child inherited the actual head project.
         # The current process cwd is kernel-reported and is never caller argv.
-        if exc.code != "invalid_worktree_owner":
+        if exc.code not in {"invalid_worktree_owner", "worktree_unverified"}:
             raise
         child_path = os.getcwd()
         worktree_identity(child_path)
@@ -662,9 +751,16 @@ def call(api, name, args):
                 except Blocked:
                     continue
                 eligible.append(row["name"])
+            head_rev = None
+            if ctx["head_worktree"]:
+                try:
+                    head_rev, _ = worktree_identity(ctx["head_worktree"])
+                except Blocked:
+                    head_rev = None
             result = {"generation": ctx["generation"], "head_id": ctx["head_id"],
                       "visible": ctx["visible"], "eligible_harnesses": sorted(eligible),
-                      "head_worktree": ctx["head_worktree"]}
+                      "head_worktree": ctx["head_worktree"], "head_revision": head_rev,
+                      "auto_worktree": True}
             if ctx["worktree_blocker"]:
                 result["worktree_blocker"] = ctx["worktree_blocker"]
             return result
@@ -697,7 +793,13 @@ def call(api, name, args):
         cfg = _config(api)
         catalog = api["_agent_cli_config"]()["tools"]
         templates = worker_prompt_templates(cfg)
-        payload = validate_request(args, ctx, catalog, templates, cfg["mcp"]["agents"]["max_message_bytes"],
+        launch_args = dict(args)
+        if launch_args.get("worktree") == "auto":
+            launch_args["worktree"] = ensure_worker_worktree(
+                ctx["head_worktree"], launch_args["worker_id"], launch_args["revision"],
+                home=pwd.getpwuid(os.getuid()).pw_dir,
+            )
+        payload = validate_request(launch_args, ctx, catalog, templates, cfg["mcp"]["agents"]["max_message_bytes"],
                                    pwd.getpwuid(os.getuid()).pw_dir, auth_check=_provider_preflight)
         _native_executable(api, next(r for r in catalog if r["name"] == payload["agent"]))
         return admit(ledger, payload, lambda row: api["_workspace_call"](

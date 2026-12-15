@@ -52,5 +52,40 @@ class WorktreeWitnessTests(unittest.TestCase):
         self.assertRegex(h1, launcher.ID)
 
 
+    def test_ensure_head_worktree_from_root_generates_owned_git_worktree(self):
+        fake_home = Path(self.temp.name) / "home"
+        fake_home.mkdir()
+        wt, rev, created = launcher.ensure_head_worktree(
+            "agy", data={"workspace": {"root": str(self.temp.name), "primary": "owned"}},
+            cwd="/", home=str(fake_home),
+        )
+        self.assertTrue(created)
+        self.assertNotEqual(wt, str(self.root))
+        self.assertTrue(wt.startswith(str(fake_home / "wt" / "mios-workspaces")))
+        wt_rev, wt_common = launcher.worktree_identity(wt)
+        root_rev, root_common = launcher.worktree_identity(str(self.root))
+        self.assertEqual(wt_rev, rev)
+        self.assertEqual(wt_rev, root_rev)
+        self.assertEqual(wt_common, root_common)
+        # Spawning a worker worktree from the generated head worktree shares common dir & revision
+        worker_wt = launcher.ensure_worker_worktree(wt, "worker-1", rev, home=str(fake_home))
+        self.assertNotEqual(worker_wt, wt)
+        w_rev, w_common = launcher.worktree_identity(worker_wt)
+        self.assertEqual(w_rev, rev)
+        self.assertEqual(w_common, root_common)
+
+    def test_ensure_head_worktree_preserves_existing_owned_repo(self):
+        wt, rev, created = launcher.ensure_head_worktree("agy", cwd=str(self.root), home=self.temp.name)
+        self.assertFalse(created)
+        self.assertEqual(wt, str(self.root))
+        self.assertTrue(len(rev) == 40)
+
+    def test_non_git_owned_pane_falls_back_to_real_mcp_git_root(self):
+        non_git = Path(self.temp.name) / "plain-home"
+        non_git.mkdir()
+        with patch.object(launcher, "_tmux", return_value=str(non_git)),                 patch.object(os, "getcwd", return_value=str(self.root)):
+            self.assertEqual(launcher._verified_head_worktree(self.ui), str(self.root))
+
+
 if __name__ == "__main__":
     unittest.main()

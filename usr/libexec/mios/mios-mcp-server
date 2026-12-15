@@ -4021,9 +4021,20 @@ def main() -> int:
                 _project_agent_clients()
             head_args = []
             if not inspection and os.environ.get("MIOS_AGENT_ROLE") == "head":
-                head_cfg = mios_toml.load_merged()["mcp"]["tmux"]["workspace"].get("head", {})
+                merged_cfg = mios_toml.load_merged()
+                head_cfg = merged_cfg["mcp"]["tmux"]["workspace"].get("head", {})
                 head_args, head_env = _head_brief_args(name, head_cfg, sys.argv[3:])
                 os.environ.update(head_env)
+                try:
+                    head_wt, head_rev, wt_created = mios_worker_launch.ensure_head_worktree(name, data=merged_cfg)
+                    os.chdir(head_wt)
+                    os.environ["PWD"] = head_wt
+                    os.environ["MIOS_HEAD_WORKTREE"] = head_wt
+                    os.environ["MIOS_HEAD_REVISION"] = head_rev
+                    if wt_created:
+                        sys.stderr.write(f"[mios-workspace] created head worktree {head_wt} ({head_rev[:8]})\n")
+                except Exception as exc:
+                    sys.stderr.write(f"[mios-workspace] warning: head worktree setup skipped ({exc})\n")
                 if ui:
                     subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-p", "-t", ui["pane"],
                                     "@mios-agent-role", "head"], check=False, timeout=3)
