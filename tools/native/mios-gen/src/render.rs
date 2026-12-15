@@ -7535,6 +7535,7 @@ report("again")
 
     /// The starter that lets the compositor ask for a high-priority graphics context ([desktop.compositor]): only for
     /// cards whose kernel driver wants CAP_SYS_NICE for it. amdgpu accepts the program that owns the screen.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn priority_exec(data: &Value, driver: &str) -> Option<String> {
         let c = data.get("desktop")?.get("compositor")?;
         let on = |k: &str| c.get(k).and_then(Value::as_bool) == Some(true);
