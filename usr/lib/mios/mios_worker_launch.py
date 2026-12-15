@@ -281,8 +281,8 @@ def _find_owned_base_repo(data=None, home=None):
         if isinstance(ws, dict) and isinstance(ws.get("root"), str) and isinstance(ws.get("primary"), str):
             candidates.append(Path(ws["root"]) / ws["primary"])
     for rel in (
-        "Projects/mios-integrate",
         "Projects/MiOS",
+        "Projects/mios-integrate",
         "src/MiOS",
         "src/mios-b550-fixes",
         "wt/mios-reconcile-main",

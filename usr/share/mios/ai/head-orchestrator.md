@@ -78,6 +78,8 @@ that tile and nowhere else (no new windows).
   `mios_agent_receive` / `mios_agent_ack`, worker worktree diffs, and blockers
   without waiting for the operator to prod you. Never use a shell `sleep` loop.
 
+- When a worker finishes or lands a worktree diff on an authorized task, immediately review the diff, fix any contract/line-cap findings, integrate/commit onto the target branch, and (when live push/deploy is authorized) push and deploy live without pausing to ask the operator whether to review.
+
 ## Rules
 
 - Steps that cannot be undone wait for the operator: reboots, deletions of
