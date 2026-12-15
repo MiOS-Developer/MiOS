@@ -886,6 +886,54 @@ comment = "# No WantedBy: started per boot by mios-rdp gnome (mios-rdp-gnome.ser
 # Xwayland (WSLg's /tmp/.X11-unix is read-only). mios-rdp gnome writes the file from
 # [remote.gnome].wsl_session_env there and removes it everywhere else, so a Blade's GNOME keeps
 # its GPU, Xwayland and the upstream command line ($GNOME_SHELL_ARGS expands to no argument).
+[units."mios-compositor.service".Unit]
+comment = "# AI-hint: Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to\n# every program's memory through /proc.\n# AI-related: src/mios-rs/miosd/src/compositor.rs, usr/share/doc/mios/compositor-priority.md, usr/lib/systemd/system-preset/90-mios.preset"
+Description = "MiOS priority, processor cores and graphics memory for compositors"
+Documentation = "file:///usr/share/doc/mios/compositor-priority.md"
+Before = "greetd.service display-manager.service"
+After = "user.slice"
+Wants = "user.slice"
+ConditionVirtualization = ["|!container", "|wsl"]
+ConditionPathExists = "/usr/bin/miosd"
+
+[units."mios-compositor.service".Service]
+Type = "simple"
+ExecStartPre = "-+/usr/bin/miosd compositor memory"
+ExecStart = "/usr/bin/miosd compositor serve"
+ExecStopPost = "-+/usr/bin/miosd compositor memory --off"
+Restart = "on-failure"
+RestartSec = "5s"
+DynamicUser = "yes"
+Nice = "-10"
+RuntimeDirectory = "mios/compositor"
+RuntimeDirectoryMode = "0755"
+CapabilityBoundingSet = "CAP_SYS_NICE CAP_SYS_PTRACE"
+AmbientCapabilities = "CAP_SYS_NICE CAP_SYS_PTRACE"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+PrivateNetwork = "yes"
+IPAddressDeny = "any"
+RestrictAddressFamilies = "AF_UNIX"
+ProtectControlGroups = "yes"
+ProtectKernelModules = "yes"
+ProtectKernelLogs = "yes"
+ProtectClock = "yes"
+ProtectHostname = "yes"
+RestrictNamespaces = "yes"
+RestrictSUIDSGID = "yes"
+LockPersonality = "yes"
+MemoryDenyWriteExecute = "yes"
+SystemCallArchitectures = "native"
+SystemCallFilter = ["@system-service", "~@debug process_vm_readv process_vm_writev kcmp"]
+UMask = "0022"
+CPUQuota = "10%"
+MemoryMax = "128M"
+
+[units."mios-compositor.service".Install]
+WantedBy = "multi-user.target"
+
 [user_units."org.gnome.Shell@.service.d/20-mios-remote-login.conf".Service]
 comment = "# AI-hint: On a WSL guest the GNOME shells of a remote login take [remote.gnome].wsl_session_env (surfaceless llvmpipe, no Xwayland: no KMS, no GPU of its own, a read-only WSLg /tmp/.X11-unix) from the file mios-rdp gnome writes there; elsewhere the file is absent and the command line is upstream's.\n# AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml, usr/lib/udev/rules.d/62-mios-vgem-mutter.rules"
 EnvironmentFile = "-/run/mios/rdp/gnome-session.env"
@@ -1942,7 +1990,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -2208,6 +2256,21 @@ reconnect_max_ms   = 16000   # retry ceiling (<= park_s)
 redraw_ms          = 350     # a reattached page re-sends its size after this, so tmux repaints a fresh or overflowed screen
 ws_ping_interval_s = 20      # agent-pipe's (uvicorn) websocket ping to every browser
 ws_ping_timeout_s  = 20      # ... and how long it waits for the pong before closing that websocket
+
+# Remote lane control is disabled until an operator supplies explicit user/lane bindings.
+# Public transport is a separate approval; enabling this never enables a public listener.
+[mcp.agents.remote]
+enabled = false
+users = []
+head_agent_id = ""
+# Each lane: { name = "purpose", agent_id = "registered-session", supervisor = "registered-supervisor" }
+lanes = []
+tools = ["lanes_list", "lane_status", "lane_output", "lane_send", "lane_start", "lane_stop", "lane_resume", "questions_pending", "question_answer"]
+rate_window_s = 60
+calls_per_window = 60
+max_tail_lines = 80
+max_output_bytes = 16384
+audit_max_bytes = 1048576
 
 # The read-only status & goals view (GET /portal/status, mios_pipe/portal_status.py).
 # snapshot_dir holds the producer snapshots: agents-<uid>.json from
@@ -2478,6 +2541,8 @@ fields = [
   { key = "mcp.federation.max_restarts", label = "Give up after this many failures in a row" },
   { key = "mcp.federation.catalog_cache", label = "List cached tools without starting the server" },
   { key = "mcp.federation.idle_stop_s", label = "Stop an unused server after" },
+  { key = "monitor.build.log_dirs", label = "Build log directories and directory patterns" },
+  { key = "monitor.build.patterns", label = "Build log filename patterns" },
   { key = "mcp.tmux.workspace.global_sessions", label = "Apply to human tmux sessions" },
   { key = "terminal.startup.auto_attach", label = "Enter tmux from local and interactive SSH shells" },
   { key = "keybindings.tmux.desktop.enabled", label = "Open the native desktop at login" },
@@ -5655,6 +5720,7 @@ settings = "/run/mios-tailscale-sync/mcp-gateway.json"
 [mcp.gateway.backends]
 mcp      = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
 computer = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_COMPUTER_USE_SERVER_PORT}/mcp"
+agents   = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp/agents"
 
 # One mandatory management catalog for Windows hosts and every Linux image.
 # Versions float under Law 7; installed versions are recorded in the image SBOM.
@@ -5682,6 +5748,17 @@ window_name = "MiOS Agents"
 
 # Coordinator lease: identities are relay registrations; the relay refuses
 # values breaking lease_duration_s > renew_interval_s > 1.2 x probe_interval_s.
+# Durable workspace wake subscriber: reconciles verified typed tasks via
+# supervision.rs and queues at most one wake when the owned head is idle.
+[mcp.agents.wake]
+enabled = false
+interval_s = 30
+accuracy_s = 10
+max_outstanding_wakes = 1
+quiescence_stops_wake = true
+state_relpath = "mios/supervision-state.json"
+wake_queue_relpath = "mios/wake-queue.json"
+
 [mcp.agents.succession]
 lease_duration_s = 5400  # seeds a fresh lease; a lease then keeps its own
 renew_interval_s = 1800  # returned as next_renew_s
@@ -5704,6 +5781,7 @@ windows_uv_installer_sha256 = "536e6ebe00d41efc96b0ab1121bf6f969b0e9cbd88d1e19cf
 python = "python3.12"
 uv_package = "uv"
 aider_package = "aider-chat"
+vibe_package = "mistral-vibe"
 antigravity_linux_installer = "https://antigravity.google/cli/install.sh"
 antigravity_windows_installer = "https://antigravity.google/cli/install.ps1"
 antigravity_windows_installer_sha256 = "51c2cb4fada22ce0228da71b9506370383d6544bfebcec85fe7616a52b805344"
@@ -5713,6 +5791,8 @@ branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 # The payload under linux_prefix is read-only and image-baked, so a CLI's own
 # self-updater is turned off; updates arrive with the image or `mios agents --update`.
 tools = [
+  { name = "hermes", header_glyph = "\u269A", header_ascii = "[he]", kind = "native", executable = "/usr/bin/hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", system_owned = true, mcp = false, experimental = false, launch_template = "hermes chat -q {task}", required_credentials = [] },
+  { name = "vibe", header_glyph = "󱠾", header_ascii = "[vb]", package = "mistral-vibe", kind = "python", mcp = false, experimental = false, launch_template = "vibe --prompt {task} --output json", required_credentials = ["MISTRAL_API_KEY"] },
   { name = "claude", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "npm", mcp = true, experimental = false, launch_template = "claude -p {task}", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
   { name = "claude-cloud", header_glyph = "󰚩", header_ascii = "[cl]", package = "@anthropic-ai/claude-code", kind = "cloud", mcp = true, experimental = false, launch_template = "claude --cloud {task}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", result_template = "claude --teleport {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },
   { name = "codex", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "npm", mcp = true, experimental = false, launch_template = "codex exec {task}", required_credentials = ["OPENAI_API_KEY"] },
@@ -5823,6 +5903,8 @@ local = { opencode = "--opencode-stdin" }
 [ide.agents.recipes]
 aider = { method = "uv-tool", package_key = "aider_package" }
 agy = { method = "script", url_key = "antigravity_linux_installer" }
+hermes = { method = "image" }
+vibe = { method = "uv-tool", package_key = "vibe_package" }
 zcode = { method = "image" }
 
 # Each row's home-relative sign-in and config paths ("dir/" is a directory, created 0700 at IDE
@@ -5864,6 +5946,8 @@ terminal_only = [
   { agent = "aider", reason = "no Open VSX extension" },
   { agent = "jules", reason = "no Open VSX extension" },
   { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
+  { agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },
+  { agent = "vibe", reason = "no Open VSX extension" },
 ]
 
 
@@ -5889,6 +5973,10 @@ revision = "d9e45cfe72cff75f7ba923c32ac35a19f424effb"
 
 # Native interactive workspaces; every catalogued CLI can replace this default.
 # Terminal cell geometry, not a client/phone name, selects the responsive view.
+[monitor.build]
+log_dirs = ['/var/log/mios', '/var/tmp/mios-*-build', '/mnt/c/MiOS/logs', '/mnt/m/MiOS/logs', 'M:\MiOS\logs', 'C:\MiOS\logs', 'C:\mios-bootstrap\installation']
+patterns = ["mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log"]
+
 [mcp.tmux.workspace]
 global_sessions = true
 # Frameless tiles retain tmux topology; their top edge is the shared MiOS header.
@@ -5910,6 +5998,8 @@ enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
 worker_panes = 4
+empty_spawn_cell = true
+empty_spawn_cell_label = "Agents"
 # Golden ratio: the head's share (38.2%) of EVERY head/monitor split -- this
 # workspace and the Windows Terminal monitor ([terminal.monitor]). The monitor
 # takes the rest: on the RIGHT in landscape, on TOP in portrait.
@@ -5919,7 +6009,9 @@ desktop_min_columns = 160
 desktop_min_rows = 40
 portrait_ratio_percent = 200
 minimum_head_rows = 16
-worker_min_columns = 12
+worker_layout = "balanced"    # adaptive readable worker grid; spiral remains an explicit option
+worker_min_columns = 36
+worker_min_rows = 8
 workers_window_name = "MiOS AI Workers"
 window_name = "MiOS AI"
 introduction = "Choose a head CLI. Use MiOS-MCP and tmux-mcp to coordinate visible workers."
@@ -5933,11 +6025,17 @@ navigation_hint_compact = "Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom."
 # Each *_share is the named pane's fraction of its split (0.1-0.9); remove a share
 # to derive it from golden_ratio. New workspaces and every relayout use this table.
 [mcp.tmux.workspace.layout]
+worker_layout = "grid"              # stable slot order in equal tiles
+all_workers_min_columns = 20
+all_workers_min_rows = 8
+all_workers_head_columns = 34
 left_roles = ["chat", "metrics"]     # top to bottom; either order
 column_share = 0.3819660112501051    # left column width (1 - 1/phi)
 chat_share = 0.6180339887498949      # chat rows within the left column (1/phi)
 monitor_share = 0.2360679774997897   # slim 1/phi^3 strip (operator sketch 3: "slim this!"): the agents spiral (desktop) / head agent (compact, portrait) take the rest
 monitor_min_rows = 8                 # floor that keeps the slim monitor readable (3-40; minimum_head_rows still wins)
+portrait_monitor_share = 0.6180339887498949 # portrait role swap: Monitor 61.8% above Chat 38.2%
+compact_monitor_share = 0.2360679774997897  # compact landscape SSH: slim 23.6% / 8-row floor above Chat
 spiral_share = 0.6180339887498949    # each worker cell's share of the remaining spiral
 spiral_start = "down"                # where the remainder goes after the monitor: right|down|left|up (down = monitor on top)
 spiral_turn = "clockwise"            # clockwise | counterclockwise
@@ -5949,13 +6047,19 @@ spiral_depth = 4                     # worker cells shown in the spiral (1-8, ca
 # (MiOS-MCP agent relay). Any catalogued CLI, or the local MIOS_AI_ENDPOINT via
 # a catalogued CLI, can be head: the chooser / head_agent launch sets
 # MIOS_AGENT_ROLE=head and `mios agent NAME` hands the brief below to the CLI.
+[mcp.tmux.workspace.worker_prompt_args]
+codex = ["--disable", "daemon_auto_start", "{prompt}"]
+agy = ["-i", "{prompt}"]
+vibe = ["{prompt}"]
+
 [mcp.tmux.workspace.head]
 role = "orchestrator"
 prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
+skill_file = "/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md"
 relay_id_prefix = "head-"            # registers as head-<short hostname>
 # argv appended to an interactive launch to seed the brief ({prompt} = file
 # text). A CLI without an entry still gets MIOS_HEAD_BRIEF_FILE in its env.
-prompt_args = { codex = ["{prompt}"], claude = ["{prompt}"], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+prompt_args = { codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["{prompt}"], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
@@ -9675,18 +9779,22 @@ facts_file = "/var/lib/mios/distributed-inference/facts.json"
 proof_file = "/var/lib/mios/distributed-inference/proof.json"
 route_file = "/var/lib/mios/distributed-inference/route.json"
 model_name = "mios-distributed"
-worker_threads = 2
-worker_memory_mib = 4096
+worker_threads = 6
+worker_memory_mib = 16384
 host_reserve_mib = 4096
 workspace_mib_per_device = 1024
 context = 32768
 parallel = 1
-batch = 512
-ubatch = 128
+batch = 2048
+ubatch = 256
+host_tensors = "^(output|output_norm|token_embd)\\.weight"
+speculative = ""
+context_checkpoints = 4
 max_fact_age_s = 120
 max_proof_age_s = 86400
 probe_timeout_s = 10
 min_machines = 2
+give_way_lanes = ["cpu"]
 
 [llamacpp.sharing]
 # A provisioner pins stable machine/model/artifact/approved-plan identity and the
@@ -11624,6 +11732,46 @@ description = "adw-gtk3-dark theme extension (consumed by GTK3 apps inside flatp
 id          = "org.gtk.Gtk3theme.adw-gtk3"
 remote      = "flathub"
 description = "adw-gtk3 theme extension (light variant, kept for apps that auto-switch)."
+
+[desktop.remote_windows]
+enabled = true
+launch_match_ms = 30000
+return_settle_ms = 1500
+return_within_min = 1440
+launch_file = "mios-lamp-launch.json"
+state_file = "mios-remote-windows.json"
+
+[desktop.compositor]
+enabled = true
+priority = 1
+pin = true
+interval_ms = 500
+min_threads = 2
+busy_pct = 30
+wait_pct = 2
+shrink_after_s = 60
+max_share_pct = 50
+runaway_ms = 1500
+wakeups_per_s = 10
+gpu_priority = true
+gpu_priority_exec = "/usr/libexec/mios/mios-compositor-exec"
+gpu_memory_pct = 90
+
+[[desktop.compositor.programs]]
+path = "/usr/bin/Hyprland"
+pin = "guard"
+
+[[desktop.compositor.programs]]
+path = "/usr/bin/cage"
+pin = "started"
+
+[[desktop.compositor.programs]]
+path = "/usr/bin/gnome-shell"
+pin = "never"
+
+[[desktop.compositor.programs]]
+path = "/usr/bin/gamescope"
+pin = "never"
 
 [image]
 ref            = "ghcr.io/mios-developer/mios:latest"
@@ -24615,6 +24763,12 @@ unit = [
     "tests/test-usbguard-sec.py",
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
+    "tests/test-workspace-supervision.py",
+    "tests/test-durable-wake.py",
+    "tests/test-head-worktree.py",
+    "tests/test-overflow-broker.py",
+    "tests/test-mios-xbox-owner-password.py",
+    "tests/test-portal-login-session.py",
     "tests/test-livepatch-mok.py",
     "tests/test-xdp-fastpath.py",
     "tests/test-microvm-squashfs-nbd.py",
@@ -31216,6 +31370,37 @@ AccuracySec = '30s'
 Unit = 'mios-wsl-flatpak-heal.service'
 
 [user_units."mios-wsl-flatpak-heal.timer".Install]
+WantedBy = 'timers.target'
+
+[user_units."mios-workspace-wake.service".Unit]
+comment = "# AI-hint: Guarded native systemd user oneshot service that reconciles verified MiOS workspace tasks and queues at most one wake when the owned head is idle, stopping cleanly at quiescence.\n# AI-related: tools/native/mios-agent-relay/src/wake_subscriber.rs, tools/native/mios-agent-relay/src/supervision.rs, usr/lib/systemd/user/mios-workspace-wake.timer, usr/share/mios/mios.toml"
+Description = "MiOS durable workspace wake subscriber (guarded oneshot tick)"
+ConditionGroup = 'mios-ai'
+ConditionPathExists = '%t/mios/supervision-state.json'
+
+[user_units."mios-workspace-wake.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-agent-relay --wake-tick %t/mios/supervision-state.json'
+NoNewPrivileges = 'yes'
+PrivateTmp = 'yes'
+Nice = 10
+
+[user_units."mios-workspace-wake.service".Install]
+WantedBy = 'default.target'
+
+[user_units."mios-workspace-wake.timer".Unit]
+comment = "# AI-hint: Guarded native systemd user timer triggering mios-workspace-wake.service on a bounded interval only while supervision state exists; never competes with legacy agents-watch or spawns duplicate crons.\n# AI-related: usr/lib/systemd/user/mios-workspace-wake.service, tools/native/mios-agent-relay/src/wake_subscriber.rs, usr/share/mios/mios.toml"
+Description = "MiOS durable workspace wake subscriber cadence"
+ConditionGroup = 'mios-ai'
+ConditionPathExists = '%t/mios/supervision-state.json'
+
+[user_units."mios-workspace-wake.timer".Timer]
+OnActiveSec = '30s'
+OnUnitActiveSec = '30s'
+AccuracySec = '10s'
+Unit = 'mios-workspace-wake.service'
+
+[user_units."mios-workspace-wake.timer".Install]
 WantedBy = 'timers.target'
 
 [user_units."mios-wsl-graphical-session.service".Unit]

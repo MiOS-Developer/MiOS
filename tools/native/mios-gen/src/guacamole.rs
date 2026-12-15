@@ -11,7 +11,9 @@ use toml::Value;
 
 /// The JSON report's target label (the real path is /run/<[guacamole].runtime_dir>/).
 pub const TARGET: &str = "/run/<guacamole.runtime_dir>/user-mapping.xml";
+#[cfg_attr(not(unix), allow(dead_code))]
 pub const MAPPING_FILE: &str = "user-mapping.xml";
+#[cfg_attr(not(unix), allow(dead_code))]
 pub const CATALOG_FILE: &str = "connections.json";
 const PROTOCOLS: [&str; 3] = ["rdp", "vnc", "ssh"];
 /// guacd parameters a session table may not set: the renderer owns the target and
@@ -180,6 +182,7 @@ pub struct Host {
 pub struct Settings {
     pub connections: bool,
     pub runtime_dir: String,
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub file_group: String,
     pub data_source: String,
     pub url_path: String,

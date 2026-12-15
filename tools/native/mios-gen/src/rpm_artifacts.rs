@@ -302,6 +302,7 @@ fn mkdir(path: &Path) -> Result<(), String> {
             _ => return Err("artifact directories must be normalized".into()),
         }
         if fs::symlink_metadata(&current).is_err() {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -487,6 +488,7 @@ impl Keys {
         let home = temp.path().join("gnupg");
         let db = temp.path().join("rpmdb");
         for directory in [&home, &db] {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {

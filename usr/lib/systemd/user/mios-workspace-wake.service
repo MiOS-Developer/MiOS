@@ -1,0 +1,16 @@
+# AI-hint: Guarded native systemd user oneshot service that reconciles verified MiOS workspace tasks and queues at most one wake when the owned head is idle, stopping cleanly at quiescence.
+# AI-related: tools/native/mios-agent-relay/src/wake_subscriber.rs, tools/native/mios-agent-relay/src/supervision.rs, usr/lib/systemd/user/mios-workspace-wake.timer, usr/share/mios/mios.toml
+[Unit]
+Description=MiOS durable workspace wake subscriber (guarded oneshot tick)
+ConditionGroup=mios-ai
+ConditionPathExists=%t/mios/supervision-state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-agent-relay --wake-tick %t/mios/supervision-state.json
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+
+[Install]
+WantedBy=default.target

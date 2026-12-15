@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Project one MiOS Workspace role into supported native agent formats."""
+import argparse
+import json
+from pathlib import Path
+
+AGENT = "myos-workspace"
+DESC = "MiOS AI Workspace task worker with verified local routing and evidence-based handoff."
+ROLE = Path("usr/share/mios/ai/myos-workspace-agent.md")
+MARK = "Generated from " + ROLE.as_posix() + "; do not edit."
+
+
+def quote(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def md(body, frontmatter):
+    fields = {"name": AGENT, "description": DESC, **frontmatter}
+    def scalar(value):
+        return "true" if value is True else "false" if value is False else quote(value)
+    header = "\n".join(f"{key}: {scalar(value)}" for key, value in fields.items())
+    return f"---\n{header}\n---\n<!-- {MARK} -->\n\n{body}"
+
+
+def render(body):
+    toml = f"# {MARK}\nname = {quote(AGENT)}\ndescription = {quote(DESC)}\n"
+    command = (
+        "Use the native MiOS Workspace agent for the authorized task, or read the "
+        "native agent inventory if no task was supplied. Do not start another CLI "
+        "or change the selected provider. Report unsupported local routing and quota limits."
+    )
+    return {
+        ".agents/agents/myos-workspace/agent.md": md(body, {
+            "subagent": True, "mainAgent": True, "model": "inherit", "commandExecutionPolicy": "sandbox"}),
+        ".claude/agents/myos-workspace.md": md(body, {"model": "inherit"}),
+        ".codex/agents/myos-workspace.toml": toml + f"developer_instructions = {quote(body)}\n",
+        ".gemini/agents/myos-workspace.md": md(body, {}),
+        ".opencode/agents/myos-workspace.md": md(body, {"mode": "subagent"}),
+        ".github/agents/myos-workspace.agent.md": md(body, {}),
+        ".vibe/agents/myos-workspace.toml": toml + 'agent_type = "agent"\ndisplay_name = "MiOS Workspace"\n'
+            + f"instructions = {quote(body)}\n",
+        ".opencode/commands/agent.md":
+            f'---\ndescription: {quote(DESC)}\nagent: "{AGENT}"\n---\n<!-- {MARK} -->\n\n{command}\n',
+        ".opencode/commands/agents.md":
+            f'---\ndescription: "Show native MiOS Workspace agent status"\n---\n<!-- {MARK} -->\n\n'
+            "List native subagent states and locate the MiOS Workspace agent. "
+            "Do not start an agent or a CLI from this inventory command.\n",
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    ap.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+    root = args.root.resolve(strict=True)
+    body = (root / ROLE).read_text(encoding="utf-8")
+    entries = {root / name: text for name, text in render(body).items()}
+    for path, expected in entries.items():
+        if path.resolve() != path:
+            ap.error(f"refusing symlinked path: {path.relative_to(root)}")
+        existing = path.read_text(encoding="utf-8") if path.is_file() else None
+        if args.check and existing != expected:
+            ap.error(f"outdated asset: {path.relative_to(root)}")
+        if existing not in (None, expected) and MARK not in existing:
+            ap.error(f"refusing to overwrite an operator asset: {path.relative_to(root)}")
+    if not args.check:
+        for path, text in entries.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
+                path.write_text(text, encoding="utf-8")
+    print(f"{len(entries)} MiOS Workspace assets {'verified' if args.check else 'projected'}")
+
+
+if __name__ == "__main__":
+    main()

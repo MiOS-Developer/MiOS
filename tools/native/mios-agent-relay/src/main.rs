@@ -2,9 +2,12 @@
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.agents]
 // AI-functions: main, dispatch
 mod status_segment;
+mod supervision;
+mod wake_subscriber;
 mod workspace_hook;
+mod agent_control;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -26,6 +29,18 @@ fn display_text(value: &Value) -> String {
         .collect()
 }
 
+fn pending_counts<'a>(messages: &'a [Value]) -> std::collections::HashMap<&'a str, usize> {
+    let mut counts = std::collections::HashMap::new();
+    for m in messages {
+        if m["status"].as_str() == Some("queued") {
+            if let Some(recipient) = m["to"].as_str() {
+                *counts.entry(recipient).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
 fn observation(state: &Value, request: &Value, now: u64) -> Result<Value, String> {
     let max_rows = request["observation"]["max_rows"]
         .as_u64()
@@ -34,6 +49,7 @@ fn observation(state: &Value, request: &Value, now: u64) -> Result<Value, String
     let messages = state["messages"]
         .as_array()
         .ok_or("invalid relay messages")?;
+    let queued_by_recipient = pending_counts(messages);
     let mut agents: Vec<Value> = state["agents"]
         .as_object()
         .ok_or("invalid relay agents")?
@@ -43,7 +59,7 @@ fn observation(state: &Value, request: &Value, now: u64) -> Result<Value, String
                 "agent_id":display_text(&json!(id)), "kind":display_text(&a["kind"]),
                 "label":display_text(&a["label"]), "expires":a["expires"].as_u64().unwrap_or(0),
                 "online":a["expires"].as_u64().unwrap_or(0)>now,
-                "pending":messages.iter().filter(|m| m["to"]==*id && m["status"]=="queued").count(),
+                "pending":queued_by_recipient.get(id.as_str()).copied().unwrap_or(0),
                 "parent_agent_id":display_text(&a["parent_agent_id"]),
                 "session_name":display_text(&a["session_name"]),
                 "node":display_text(&a["node"]),
@@ -1507,9 +1523,10 @@ fn dispatch_relay(
     };
 
     if action == "list" {
+        let queued_by_recipient = pending_counts(state["messages"].as_array().unwrap());
         let agents:Vec<Value>=state["agents"].as_object().unwrap().iter().map(|(id,a)|json!({
             "agent_id":id,"kind":a["kind"],"label":a["label"],"online":a["expires"].as_u64().unwrap_or(0)>now,
-            "pending":state["messages"].as_array().unwrap().iter().filter(|m|m["to"]==*id && m["status"]=="queued").count()
+            "pending":queued_by_recipient.get(id.as_str()).copied().unwrap_or(0)
         })).collect();
         return Ok(json!({"agents":agents}));
     }
@@ -1724,6 +1741,9 @@ fn run(directory: &Path, request: &Value) -> Result<Value, Box<dyn std::error::E
     // a request never chooses where they live.
     let action = request["action"].as_str().unwrap_or("");
     let result = match action {
+        "control" => agent_control::call(directory, &mut state, request, now),
+        "control_publish" => agent_control::publish(&mut state, request, now),
+        "control_catalog" => Ok(agent_control::catalog(&request["config"]["remote"])),
         "lease" => handle_lease(directory, &state, request, now),
         "status" => handle_status(directory, &state, request, now),
         "probe" => handle_probe(directory, request, now),
@@ -1732,7 +1752,7 @@ fn run(directory: &Path, request: &Value) -> Result<Value, Box<dyn std::error::E
         _ => dispatch(&mut state, request, now),
     }
     .map_err(std::io::Error::other)?;
-    if !matches!(action, "list" | "lease" | "status" | "probe") {
+    if !matches!(action, "list" | "lease" | "status" | "probe" | "control_catalog") {
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer(temporary.as_file_mut(), &state)?;
         temporary.as_file_mut().sync_all()?;
@@ -1753,6 +1773,15 @@ fn run(directory: &Path, request: &Value) -> Result<Value, Box<dyn std::error::E
 /// tmux 3.7 floating panes are not part of a tiled layout: a layout preset would merge or move them.
 /// Workspace code never lays out a window that holds one (MiOS-Tmux opens floats elsewhere in managed
 /// windows; this is the defensive half). Older tmux has no pane_floating_flag and reports no floats.
+fn ordered_slot_exists(rows: &str, head: &str, slot: usize) -> bool {
+    rows.lines().any(|line| {
+        let mut fields = line.split(['\t', '|']);
+        let _ = fields.next();
+        fields.next() == Some(head)
+            && fields.next().and_then(|value| value.parse::<usize>().ok()) == Some(slot)
+    })
+}
+
 fn has_floating_pane(
     tmux: &dyn Fn(&[&str]) -> Result<String, String>,
     window: &str,
@@ -2623,7 +2652,13 @@ fn workspace_desktop_place_in(
     let config = at("mcp.tmux.workspace").ok_or("desktop workspace policy is missing")?;
     let spiral = mios_resolver::popup::SpiralPolicy::from_workspace(config)?;
     // A live receipt, not a global slot or an idle-looking pane, occupies a cell.
-    let rows = tmux(&["list-panes", "-t", context[2], "-F", "#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{pane_floating_flag}\t#{@mios-mcp-owner}\t#{@mcp_slot}\t#{@mios-mcp-placement-receipt}"])?;
+    let rows = tmux(&[
+        "list-panes",
+        "-t",
+        context[2],
+        "-F",
+        "#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{pane_floating_flag}\t#{@mios-mcp-owner}\t#{@mcp_slot}\t#{@mios-mcp-placement-receipt}",
+    ])?;
     let mut occupied = std::collections::BTreeSet::new();
     for row in rows.lines() {
         let parts: Vec<_> = row.split('\t').collect();
@@ -2683,7 +2718,7 @@ fn workspace_desktop_place_in(
                     && area.width >= minimum.0 + 2
                     && area.height >= minimum.1 + 2 =>
             {
-                break
+                break;
             }
             Err(_) => return Ok(json!({"managed":true,"placed":false,"reason":"compact"})),
         }
@@ -2723,7 +2758,10 @@ fn workspace_desktop_place_in(
     let receipt = json!({"schema":1,"pane":pane,"pid":pid,"start":start,"tty":fields[4],"owner":owner,"upstream_slot":slot,"placement_cell":placement_cell,"window":context[2],"session":context[1]});
     let receipt_text = receipt.to_string();
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-    let apply = format!("float-pane -d -t {pane} -x {width} -y {height} -X {x} -Y {y} ; set-option -p -t {pane} {RECEIPT} {} ; display-message -p mios-worker-placement-applied", quote(&receipt_text));
+    let apply = format!(
+        "float-pane -d -t {pane} -x {width} -y {height} -X {x} -Y {y} ; set-option -p -t {pane} {RECEIPT} {} ; display-message -p mios-worker-placement-applied",
+        quote(&receipt_text)
+    );
     if tmux(&[
         "if-shell",
         "-F",
@@ -3085,6 +3123,8 @@ fn workspace(request: &Value) -> Result<Value, String> {
                 resize["action"] = json!("resize");
                 let mut result = workspace(&resize)?;
                 if result["managed"] == true {
+                    // A selector host can be bare without making this explicit workspace bare.
+                    tmux(&["set-option", "-w", "-t", row[3], "@mios-bare", "0"])?;
                     if request["view"] == "compact" {
                         resize["action"] = json!("view");
                         resize["view"] = json!("compact");
@@ -3165,6 +3205,8 @@ fn workspace(request: &Value) -> Result<Value, String> {
                 &head,
             ])?;
             let window = tmux(&["display-message", "-p", "-t", &head, "#{window_id}"])?;
+            // Override only the managed window, never the selector session itself.
+            tmux(&["set-option", "-w", "-t", &window, "@mios-bare", "0"])?;
             for (key, value) in [
                 ("@mios-workspace-head", &head),
                 ("@mios-workspace-window", &window),
@@ -3280,19 +3322,23 @@ fn workspace(request: &Value) -> Result<Value, String> {
         resize["head"] = json!(head);
         resize["action"] = json!("resize");
         let ready = created
-            .and_then(|()| workspace(&resize).map(|_| ()))
-            .and_then(|()| tmux(&["wait-for", "-S", latch]).map(|_| ()));
-        if let Err(error) = ready {
-            if let Some(observer) = created_observer {
-                let _ = tmux(&["kill-pane", "-t", &observer]);
+            .and_then(|()| workspace(&resize))
+            .and_then(|receipt| tmux(&["wait-for", "-S", latch]).map(|_| receipt));
+        let ready = match ready {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if let Some(observer) = created_observer {
+                    let _ = tmux(&["kill-pane", "-t", &observer]);
+                }
+                let _ = tmux(&["kill-window", "-t", &head]);
+                let _ = tmux(&["kill-session", "-t", &storage]);
+                return Err(error);
             }
-            let _ = tmux(&["kill-window", "-t", &head]);
-            let _ = tmux(&["kill-session", "-t", &storage]);
-            return Err(error);
-        }
+        };
         tmux(&["select-window", "-t", &head])?;
         tmux(&["select-pane", "-t", &head])?;
-        return Ok(json!({"head":head,"worker_panes":0}));
+        let workers = ready["workers"].as_array().map_or(0, Vec::len);
+        return Ok(json!({"head":head,"worker_panes":workers}));
     }
     let mut window = match tmux(&[
         "display-message",
@@ -3310,7 +3356,13 @@ fn workspace(request: &Value) -> Result<Value, String> {
             Err(_) => return Ok(json!({"managed": false})),
         };
     }
-    let context = match tmux(&["display-message", "-p", "-t", &window, "#{session_name}|#{window_id}|#{@mios-workspace-head}|#{window_width}|#{window_height}|#{@mios-workspace-observer}|#{window_zoomed_flag}"]) {
+    let context = match tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        &window,
+        "#{session_name}|#{window_id}|#{@mios-workspace-head}|#{window_width}|#{window_height}|#{@mios-workspace-observer}|#{window_zoomed_flag}",
+    ]) {
         Ok(c) => c,
         Err(_) => return Ok(json!({"managed": false})),
     };
@@ -3339,7 +3391,105 @@ fn workspace(request: &Value) -> Result<Value, String> {
         path,
         &format!("mios-workspace-{}.lock", head.trim_start_matches('%')),
     )?;
-    let rows = tmux(&["list-panes", "-a", "-F", "#{pane_id}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-workspace-reserved}|#{pane_pid}|#{pane_current_command}|#{@mios-mcp-owner}"])?;
+    let rows = tmux(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_id}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-workspace-reserved}|#{pane_pid}|#{pane_current_command}|#{@mios-mcp-owner}",
+    ])?;
+    // One native interactive launch. The durable Python admission ledger is
+    // written before this operation; any error after split is indeterminate.
+    // Keep these panes outside connection-owned helper retirement.
+    if matches!(action, "launch-context" | "launch-worker") {
+        let meta = tmux(&["display-message", "-p", "-t", &head,
+            "#{pid}|#{window_id}|#{pane_id}|#{pane_pid}|#{@mios-workspace-head}|#{@mios-agent-role}|#{pane_dead}"])?;
+        let witness: Vec<_> = meta.split('|').collect();
+        if witness.len() != 7 || witness[2] != head || witness[4] != head
+            || witness[5] != "head" || witness[6] != "0" {
+            return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
+        }
+        let server_pid: u32 = witness[0].parse().map_err(|_| "invalid server PID")?;
+        let head_pid: u32 = witness[3].parse().map_err(|_| "invalid head PID")?;
+        let generation = digest(&format!("{socket}|{window}|{head}|{server_pid}|{}|{head_pid}|{}",
+            workspace_process_start(server_pid)?, workspace_process_start(head_pid)?));
+        let visible = witness[1] == window && fields[6] != "1";
+        if action == "launch-context" {
+            return Ok(json!({"managed":true,"head":head,"window":window,
+                "session":fields[0],"generation":generation,"visible":visible}));
+        }
+        if request["generation"].as_str() != Some(generation.as_str()) {
+            return Ok(json!({"managed":false,"blocker":"stale_generation"}));
+        }
+        if !visible {
+            return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
+        }
+        let max_slots = request["max_slots"].as_u64().filter(|n| (1..=64).contains(n))
+            .ok_or("invalid launch slot budget")?;
+        let occupied: std::collections::BTreeSet<u64> = rows.lines()
+            .filter_map(|line| {
+                let row: Vec<_> = line.split(['\t', '|']).collect();
+                if row.len() == 7 && row[1] == head { row[2].parse().ok() } else { None }
+            }).collect();
+        let Some(slot) = (1..=max_slots).find(|n| !occupied.contains(n)) else {
+            return Ok(json!({"managed":false,"blocker":"workspace_capacity"}));
+        };
+        let observer = fields[5];
+        if !observer.starts_with('%') || !observer[1..].chars().all(|c| c.is_ascii_digit())
+            || tmux(&["display-message", "-p", "-t", observer,
+                "#{window_id}|#{pane_id}|#{@mios-workspace-observer-for}"]).ok().as_deref()
+                != Some(format!("{window}|{observer}|{head}").as_str()) {
+            return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
+        }
+        let launch_id = string(request, "launch_id")?;
+        if launch_id.len() != 64 || !launch_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            return Err("invalid launch identity".into());
+        }
+        let ledger = string(request, "ledger")?;
+        let directory = string(request, "directory")?;
+        let python = string(request, "adapter_python")?;
+        let adapter = string(request, "adapter")?;
+        for value in [ledger, directory, python, adapter] {
+            if !Path::new(value).is_absolute() || value.contains('\n') || value.contains('\0') {
+                return Err("invalid native launch path".into());
+            }
+        }
+        let ledger_path = Path::new(ledger);
+        if !owned_path(ledger_path) || !ledger_path.is_dir()
+            || ledger_path.canonicalize().ok().as_deref() != Some(ledger_path)
+            || !Path::new(directory).is_dir() {
+            return Err("unverified worker launch directory".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if fs::symlink_metadata(ledger_path).map_err(|e| e.to_string())?.permissions().mode() & 0o077 != 0 {
+                return Err("worker ledger is not private".into());
+            }
+        }
+        // tmux executes multiple shell-command arguments directly, without
+        // sh -c. Only the fixed bootstrap executable and opaque receipt ID
+        // enter argv; task text and credentials are not tmux command strings.
+        let cwd = workspace_escape_format(directory);
+        let pane = tmux(&["split-window", "-d", "-v", "-P", "-F", "#{pane_id}",
+            "-t", observer, "-c", &cwd, python, adapter, "--worker-bootstrap", launch_id, ledger])?;
+        if !pane.starts_with('%') || !pane[1..].chars().all(|c| c.is_ascii_digit()) {
+            return Err("worker pane receipt is unverified".into());
+        }
+        let slot_text = slot.to_string();
+        for (key, value) in [
+            ("@mios-workspace-worker", head.as_str()),
+            ("@mios-workspace-slot", slot_text.as_str()),
+            ("@mios-workspace-dynamic", "1"),
+            ("@mios-mcp-owner", launch_id),
+            ("@mios-agent-role", "worker"),
+            ("@mios-worker-launch-id", launch_id),
+        ] {
+            tmux(&["set-option", "-p", "-t", &pane, key, value])?;
+        }
+        // The child waits for these witnesses, then invokes the existing native
+        // resize pass. Returning now does not wait for provider/model work.
+        return Ok(json!({"managed":true,"pane":pane,"generation":generation,"slot":slot}));
+    }
     if action == "claim" || action == "release" {
         let slot = request["slot"]
             .as_u64()
@@ -3635,7 +3785,6 @@ fn workspace(request: &Value) -> Result<Value, String> {
             + workspace_number(config, "resource_min_rows", 3, 40)?
             + 1;
     let borders = workspace_borders(config, compact)?;
-    let visible_workers = workspace_worker_capacity(config, w, h, &workers, compact)?;
     let portrait =
         compact && w * 100 < h * workspace_number(config, "portrait_ratio_percent", 50, 400)?;
     let mut active = tmux(&[
@@ -3689,11 +3838,29 @@ fn workspace(request: &Value) -> Result<Value, String> {
         }
     }
     // Refuse to move panes the operator added to the managed window.
-    let present = tmux(&["list-panes", "-t", window, "-F", "#{pane_id}"])?;
-    if present
-        .lines()
-        .any(|p| p != observer && p != resource && !members.iter().any(|m| m == p))
-    {
+    let topology = tmux(&[
+        "list-panes",
+        "-t",
+        window,
+        "-F",
+        "#{pane_id}|#{pane_floating_flag}",
+    ])?;
+    let floats = topology.lines().any(|line| line.ends_with("|1"));
+    if floats {
+        // tmux 3.8 v1 custom layouts preserve the independent floating tree.
+        // Never apply that assumption to an unrecognized or older backend.
+        let version = tmux(&["display-message", "-p", "-t", window, "#{version}"])?;
+        if !version.starts_with("3.8") {
+            return Ok(json!({"managed":true,"layout":"floating"}));
+        }
+    }
+    if topology.lines().any(|line| {
+        let (pane, floating) = line.split_once('|').unwrap_or((line, ""));
+        floating != "1"
+            && pane != observer
+            && pane != resource
+            && !members.iter().any(|m| m == pane)
+    }) {
         return Ok(json!({"managed":true,"layout":"operator_modified"}));
     }
     let mut anchor = tmux(&[
@@ -3769,22 +3936,32 @@ fn workspace(request: &Value) -> Result<Value, String> {
         ])?;
         tmux(&["kill-pane", "-t", &temporary])?;
     }
+    let head_directory = tmux(&["display-message", "-p", "-t", &head, "#{pane_current_path}"])
+        .ok()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty() && Path::new(d).is_dir());
+    let escaped_head_directory = head_directory.as_deref().map(workspace_escape_format);
+    let storage_target = format!("={storage}:");
     if anchor.is_empty() {
         anchor = if storage_exists {
-            tmux(&[
+            let mut cmd = vec![
                 "new-window",
                 "-d",
                 "-P",
                 "-F",
                 "#{pane_id}",
                 "-t",
-                &format!("={storage}:"),
+                &storage_target,
                 "-n",
                 string(config, "workers_window_name")?,
-                "exec /usr/bin/sleep infinity",
-            ])?
+            ];
+            if let Some(dir) = escaped_head_directory.as_deref() {
+                cmd.extend(["-c", dir]);
+            }
+            cmd.push("exec /usr/bin/sleep infinity");
+            tmux(&cmd)?
         } else {
-            tmux(&[
+            let mut cmd = vec![
                 "new-session",
                 "-d",
                 "-P",
@@ -3794,8 +3971,12 @@ fn workspace(request: &Value) -> Result<Value, String> {
                 &storage,
                 "-n",
                 string(config, "workers_window_name")?,
-                "exec /usr/bin/sleep infinity",
-            ])?
+            ];
+            if let Some(dir) = escaped_head_directory.as_deref() {
+                cmd.extend(["-c", dir]);
+            }
+            cmd.push("exec /usr/bin/sleep infinity");
+            tmux(&cmd)?
         };
         tmux(&[
             "set-option",
@@ -3821,6 +4002,54 @@ fn workspace(request: &Value) -> Result<Value, String> {
             &head,
         ])?;
     }
+    // Keep one stable attach target before any CLI starts a worker. The
+    // reservation is an idle process, not an online agent or completed task.
+    if config["empty_spawn_cell"] == true && !ordered_slot_exists(&rows, &head, 1) {
+        let mut spawn_cmd = vec![
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            &storage_target,
+            "-n",
+            "MiOS Agent Slot",
+        ];
+        if let Some(dir) = escaped_head_directory.as_deref() {
+            spawn_cmd.extend(["-c", dir]);
+        }
+        spawn_cmd.push("exec /usr/bin/sleep infinity");
+        let pane = tmux(&spawn_cmd)?;
+        let witness = tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{pane_pid}|#{pane_tty}",
+        ])?;
+        let (pid, _) = witness
+            .split_once('|')
+            .ok_or("invalid worker reservation witness")?;
+        if pid.parse::<u32>().is_err() {
+            return Err("invalid worker reservation process".into());
+        }
+        for (key, value) in [
+            ("@mios-workspace-worker", head.as_str()),
+            ("@mios-workspace-slot", "1"),
+            ("@mios-workspace-reserved", pid),
+        ] {
+            tmux(&["set-option", "-p", "-t", &pane, key, value])?;
+        }
+        let label = config["empty_spawn_cell_label"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control))
+            .unwrap_or("Agents");
+        tmux(&["select-pane", "-t", &pane, "-T", label])?;
+        workers.insert(0, pane.clone());
+        members.push(pane);
+    }
+    let visible_workers = workspace_worker_capacity(config, w, h, &workers, compact)?;
     for pane in &members {
         let destination = if pane == &active
             || (!compact && (pane == &head || workers[..visible_workers].contains(pane)))
@@ -3831,7 +4060,19 @@ fn workspace(request: &Value) -> Result<Value, String> {
         };
         if tmux(&["display-message", "-p", "-t", pane, "#{window_id}"])? != destination {
             let target = if destination == window {
-                tmux(&["display-message", "-p", "-t", window, "#{pane_id}"])?
+                tmux(&[
+                    "list-panes",
+                    "-t",
+                    window,
+                    "-F",
+                    "#{pane_id}|#{pane_floating_flag}",
+                ])?
+                .lines()
+                .find_map(|line| {
+                    let (pane, floating) = line.split_once('|')?;
+                    (floating != "1").then(|| pane.to_string())
+                })
+                .ok_or("workspace no longer has a tiled target")?
             } else {
                 anchor.clone()
             };
@@ -3920,10 +4161,6 @@ fn workspace(request: &Value) -> Result<Value, String> {
     for (key, value) in borders {
         tmux(&["set-option", "-w", "-t", window, key, &value])?;
     }
-    if has_floating_pane(&tmux, window)? {
-        // Reported in the result, never printed (run-shell -b would show it in the pane).
-        return Ok(json!({"managed":true,"layout":"floating"}));
-    }
     tmux(&["select-layout", "-t", window, &layout])?;
     // Older tmux releases ignore pane IDs in a saved layout and assign cells
     // in index order. Reconcile by pane ID without restarting any process.
@@ -3932,10 +4169,11 @@ fn workspace(request: &Value) -> Result<Value, String> {
         "-t",
         window,
         "-F",
-        "#{pane_id}|#{pane_top}|#{pane_left}",
+        "#{pane_id}|#{pane_top}|#{pane_left}|#{pane_floating_flag}",
     ])?;
     let mut cells: Vec<(usize, usize, String)> = positioned
         .lines()
+        .filter(|line| !line.ends_with("|1"))
         .map(|line| {
             let row: Vec<&str> = line.split(['\t', '|']).collect();
             Ok((
@@ -3947,6 +4185,9 @@ fn workspace(request: &Value) -> Result<Value, String> {
         .collect::<Result<_, String>>()?;
     cells.sort();
     let desired = workspace_layout_order(&layout);
+    if cells.len() != desired.len() {
+        return Err("tiled workspace membership changed during layout".into());
+    }
     for (i, pane) in desired.iter().enumerate() {
         if cells[i].2 != *pane {
             let j = cells
@@ -4274,6 +4515,12 @@ fn main() {
         status_segment::main(&args);
         return;
     }
+    if args.len() >= 3 && args[1] == "--supervise" {
+        supervision::cli_main(&args);
+    }
+    if args.len() >= 2 && args[1] == "--wake-tick" {
+        wake_subscriber::cli_main(&args);
+    }
     if args.len() >= 3 && args[1] == "--workspace-hook" {
         workspace_hook::main(&args);
     }
@@ -4432,13 +4679,17 @@ mod tests {
                 "from":"head","to":"worker","message":"q".repeat(200),"created":3,"status":"queued"}));
         }
         send["message_id"] = json!("new-2");
-        assert!(dispatch(&mut state, &send, 4)
-            .unwrap_err()
-            .contains("full of queued mail"));
+        assert!(
+            dispatch(&mut state, &send, 4)
+                .unwrap_err()
+                .contains("full of queued mail")
+        );
         let messages = state["messages"].as_array().unwrap();
-        assert!(messages
-            .iter()
-            .all(|m| m["message_id"] != "new-2" && m["status"] == "queued"));
+        assert!(
+            messages
+                .iter()
+                .all(|m| m["message_id"] != "new-2" && m["status"] == "queued")
+        );
         assert_eq!(
             messages
                 .iter()
@@ -4570,10 +4821,29 @@ mod tests {
         );
         let mut bad = observer_request();
         bad["observation"]["max_rows"] = json!(0);
-        assert!(observation(&state, &bad, 100)
-            .unwrap_err()
-            .contains("max_rows"));
+        assert!(
+            observation(&state, &bad, 100)
+                .unwrap_err()
+                .contains("max_rows")
+        );
     }
+    #[test]
+    fn pending_counts_counts_queued_only_with_exact_parity() {
+        let msgs = vec![
+            json!({"to": "a", "status": "queued"}),
+            json!({"to": "b", "status": "queued"}),
+            json!({"to": "a", "status": "received"}),
+            json!({"to": "a", "status": "queued"}),
+            json!({"to": "foreign", "status": "received"}),
+        ];
+        let counts = pending_counts(&msgs);
+        assert_eq!(counts.get("a"), Some(&2));
+        assert_eq!(counts.get("b"), Some(&1));
+        assert_eq!(counts.get("foreign"), None);
+        assert_eq!(counts.get("missing"), None);
+        assert!(pending_counts(&[]).is_empty());
+    }
+
     #[test]
     fn observation_missing_registry_and_read_only_state() {
         let temp = tempfile::tempdir().unwrap();
@@ -4596,7 +4866,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn observation_rejects_symlinks_and_private_state_is_not_public() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("registry");
         run(&path, &request("register", "head")).unwrap();
@@ -4614,10 +4884,12 @@ mod tests {
         );
         let alias = temp.path().join("DEVLOOP-PLANTED-SYMLINK");
         symlink(&path, &alias).unwrap();
-        assert!(observe(&alias, &observer_request())
-            .unwrap_err()
-            .to_string()
-            .contains("unsafe"));
+        assert!(
+            observe(&alias, &observer_request())
+                .unwrap_err()
+                .to_string()
+                .contains("unsafe")
+        );
         assert!(socket_candidates(&alias, "mios-human", 0).is_empty());
     }
     #[cfg(unix)]
@@ -4668,12 +4940,16 @@ mod tests {
             "received"
         );
         send["message_id"] = json!("DEVLOOP-PLANTED-OFFLINE");
-        assert!(dispatch(&mut state, &send, 7)
-            .unwrap_err()
-            .contains("offline"));
-        assert!(dispatch(&mut state, &request("receive", "worker"), 100)
-            .unwrap_err()
-            .contains("closed"));
+        assert!(
+            dispatch(&mut state, &send, 7)
+                .unwrap_err()
+                .contains("offline")
+        );
+        assert!(
+            dispatch(&mut state, &request("receive", "worker"), 100)
+                .unwrap_err()
+                .contains("closed")
+        );
     }
     #[test]
     fn cached_schema_clients_can_resume_and_reply() {
@@ -4708,9 +4984,11 @@ mod tests {
             "queued"
         );
         legacy["message_id"] = json!("DEVLOOP-PLANTED-LEGACY-OFFLINE");
-        assert!(dispatch(&mut state, &legacy, 200)
-            .unwrap_err()
-            .contains("offline"));
+        assert!(
+            dispatch(&mut state, &legacy, 200)
+                .unwrap_err()
+                .contains("offline")
+        );
     }
     #[test]
     fn dormant_mailboxes_resume_without_identity_takeover() {
@@ -4723,29 +5001,37 @@ mod tests {
         send["message_id"] = json!("offline-task");
         let mut deny_offline = send.clone();
         deny_offline["config"]["queue_offline"] = json!(false);
-        assert!(dispatch(&mut state, &deny_offline, 100)
-            .unwrap_err()
-            .contains("offline"));
+        assert!(
+            dispatch(&mut state, &deny_offline, 100)
+                .unwrap_err()
+                .contains("offline")
+        );
         assert!(state["messages"].as_array().unwrap().is_empty());
         let queued = dispatch(&mut state, &send, 100).unwrap();
         assert_eq!(queued["status"], "queued");
         assert_eq!(queued["recipient_online"], false);
         let mut third = request("register", "third");
-        assert!(dispatch(&mut state, &third, 300)
-            .unwrap_err()
-            .contains("full"));
+        assert!(
+            dispatch(&mut state, &third, 300)
+                .unwrap_err()
+                .contains("full")
+        );
         third["config"]["max_agents"] = json!(3);
         dispatch(&mut state, &third, 300).unwrap();
         assert!(state["agents"]["worker"].is_object());
         let mut imposter = request("register", "worker");
         imposter["token"] = json!("DEVLOOP-PLANTED-IMPERSONATION-00000");
-        assert!(dispatch(&mut state, &imposter, 301)
-            .unwrap_err()
-            .contains("another lease"));
+        assert!(
+            dispatch(&mut state, &imposter, 301)
+                .unwrap_err()
+                .contains("another lease")
+        );
         imposter["action"] = json!("receive");
-        assert!(dispatch(&mut state, &imposter, 301)
-            .unwrap_err()
-            .contains("invalid lease"));
+        assert!(
+            dispatch(&mut state, &imposter, 301)
+                .unwrap_err()
+                .contains("invalid lease")
+        );
         let inbox = dispatch(&mut state, &request("receive", "worker"), 302).unwrap();
         assert_eq!(inbox["messages"][0]["message_id"], "offline-task");
         assert_eq!(inbox["messages"][0]["status"], "queued");
@@ -4766,21 +5052,27 @@ mod tests {
         dispatch(&mut state, &request("register", "head"), 1).unwrap();
         let mut stolen = request("register", "head");
         stolen["token"] = json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        assert!(dispatch(&mut state, &stolen, 2)
-            .unwrap_err()
-            .contains("another lease"));
+        assert!(
+            dispatch(&mut state, &stolen, 2)
+                .unwrap_err()
+                .contains("another lease")
+        );
         let mut send = request("send", "head");
         send["to"] = json!("DEVLOOP-PLANTED-ABSENT");
         send["message"] = json!("negative");
         send["message_id"] = json!("task-1");
-        assert!(dispatch(&mut state, &send, 2)
-            .unwrap_err()
-            .contains("offline"));
+        assert!(
+            dispatch(&mut state, &send, 2)
+                .unwrap_err()
+                .contains("offline")
+        );
         assert!(state["messages"].as_array().unwrap().is_empty());
         stolen["action"] = json!("receive");
-        assert!(dispatch(&mut state, &stolen, 2)
-            .unwrap_err()
-            .contains("invalid lease"));
+        assert!(
+            dispatch(&mut state, &stolen, 2)
+                .unwrap_err()
+                .contains("invalid lease")
+        );
     }
     #[test]
     fn simultaneous_sends_preserve_every_message() {
@@ -5560,18 +5852,20 @@ mod responsive_workspace {
         let cfg = config();
         assert!(workspace_layout(&cfg, 11, 8, "%0", &[], Some("%1"), None).is_err());
         assert!(workspace_layout(&cfg, 89, 44, "operator-pane", &[], Some("%1"), None).is_err());
-        assert!(workspace_nested(
-            WorkspaceRect {
-                w: 3,
-                h: 3,
-                x: 0,
-                y: 0
-            },
-            &["%1".into(), "%2".into()],
-            0,
-            &cfg
-        )
-        .is_err());
+        assert!(
+            workspace_nested(
+                WorkspaceRect {
+                    w: 3,
+                    h: 3,
+                    x: 0,
+                    y: 0
+                },
+                &["%1".into(), "%2".into()],
+                0,
+                &cfg
+            )
+            .is_err()
+        );
     }
 }
 
@@ -5946,9 +6240,11 @@ mod desktop_worker_placement_tests {
         ])
         .unwrap();
         // The shipped config really defines the composite this witness used to read.
-        assert!(!tmux(&["show-options", "-gqv", "@mios-managed-pane"])
-            .unwrap()
-            .is_empty());
+        assert!(
+            !tmux(&["show-options", "-gqv", "@mios-managed-pane"])
+                .unwrap()
+                .is_empty()
+        );
         let split = |flag: &str| {
             tmux(&[
                 "split-window",
@@ -6315,15 +6611,17 @@ mod desktop_worker_placement_tests {
             tmux(&["display-message", "-p", "-t", &pane, geometry]).unwrap(),
             before
         );
-        assert!(tmux(&[
-            "show-options",
-            "-pqv",
-            "-t",
-            &pane,
-            "@mios-mcp-placement-receipt"
-        ])
-        .unwrap()
-        .is_empty());
+        assert!(
+            tmux(&[
+                "show-options",
+                "-pqv",
+                "-t",
+                &pane,
+                "@mios-mcp-placement-receipt"
+            ])
+            .unwrap()
+            .is_empty()
+        );
     }
 }
 

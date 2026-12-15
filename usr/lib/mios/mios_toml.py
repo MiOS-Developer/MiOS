@@ -749,6 +749,13 @@ PALETTE_DEFAULTS = {
     "ansi_15_bright_white": "#FFFFFF",
 }
 
+def is_dark_colour(colour):
+    """White text reads better on this #RRGGBB colour than black text."""
+    red, green, blue = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+                        for c in (int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue < 0.179
+
+
 def colors(data=None):
     """Resolved palette: mios.toml [colors] over PALETTE_DEFAULTS (SSOT wins)."""
     if data is None:
@@ -892,8 +899,24 @@ def vendored_member(root, rel):
             return dest
     raise FileNotFoundError(f"vendored member {member} is in no bundle under {vdir}")
 
-def write_atomic(path, text, *, mode=None):
-    """Atomically replace text; preserve the existing mode unless explicitly supplied."""
+def private_group(username, getpw=None, getgr=None, getall=None):
+    """The gid of username's own group when no other account is in it (the private group useradd makes), else None.
+
+    A file root writes as root:<this group> 0640 is readable by that login only; with None the caller keeps it 0600."""
+    import grp
+    import pwd
+    getpw, getgr, getall = getpw or pwd.getpwnam, getgr or grp.getgrgid, getall or pwd.getpwall
+    try:
+        pw = getpw(str(username or ""))
+        group = getgr(pw.pw_gid)
+        others = set(group.gr_mem) - {pw.pw_name}
+        others |= {a.pw_name for a in getall() if a.pw_gid == pw.pw_gid and a.pw_name != pw.pw_name}
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+    return None if others or pw.pw_uid == 0 else pw.pw_gid
+
+def write_atomic(path, text, *, mode=None, gid=None):
+    """Atomically replace text; preserve the existing mode unless explicitly supplied. `gid`: the file's group."""
     import stat
     import tempfile
     parent = os.path.dirname(path) or "."
@@ -908,6 +931,8 @@ def write_atomic(path, text, *, mode=None):
             # Durable before the rename: a reset after rename must not leave an empty file
             # (a hard reset once left mios.toml at 0 bytes and every login failed).
             os.fsync(fh.fileno())
+        if gid is not None:
+            os.chown(tmp, -1, gid)   # before it is readable by the group, and before it has its name
         os.chmod(tmp, mode)
         os.replace(tmp, path)
         dirfd = os.open(parent, os.O_RDONLY)

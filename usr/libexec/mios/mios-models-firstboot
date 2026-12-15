@@ -46,9 +46,9 @@ def _sha256_file(path, chunk=1024 * 1024):
 _HF_RESOLVE = re.compile(r"^https://huggingface\.co/(?P<repo>[^/]+/[^/]+)/resolve/(?P<rev>[^/]+)/(?P<path>.+)$")
 
 
-def _resolve_hf(source):
-    """(immutable url, commit, sha256) for a Hugging Face resolve/<rev> source, from the
-    revision API's LFS metadata (the upstream-published digest); None when not HF.
+def _resolve_hf_info(source):
+    """(immutable url, commit, sha256, size_bytes) for a Hugging Face resolve/<rev>
+    source, from the revision API's LFS metadata; None when not HF.
     Raises RuntimeError when it is HF but the digest cannot be obtained."""
     m = _HF_RESOLVE.match(source)
     if not m:
@@ -78,10 +78,115 @@ def _resolve_hf(source):
             lfs = sib.get("lfs") or {}
             digest = lfs.get("sha256", "") if isinstance(lfs, dict) else ""
             digest = digest.lower() if isinstance(digest, str) else ""
+            size = lfs.get("size") if isinstance(lfs, dict) else None
+            if not isinstance(size, int) or size <= 0:
+                raw_size = sib.get("size")
+                size = raw_size if isinstance(raw_size, int) and raw_size > 0 else None
             if re.fullmatch(r"[0-9a-f]{64}", digest):
-                return f"{HF_ENDPOINT}/{repo}/resolve/{commit}/{path}", commit, digest
+                return f"{HF_ENDPOINT}/{repo}/resolve/{commit}/{path}", commit, digest, size
             raise RuntimeError(f"{path} has no LFS sha256 at {commit}")
     raise RuntimeError(f"{path} is not in {repo}@{commit}")
+
+
+def _resolve_hf(source):
+    resolved = _resolve_hf_info(source)
+    return None if resolved is None else resolved[:3]
+
+
+def _host_ram_mib():
+    """Return host MemTotal in MiB from /proc/meminfo, or None if unavailable."""
+    try:
+        text = pathlib.Path("/proc/meminfo").read_text()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 3 and parts[2] == "kB":
+                try:
+                    return int(parts[1]) // 1024
+                except ValueError:
+                    return None
+    return None
+
+
+def _host_vram_mib(policy=None):
+    """Return max discrete GPU VRAM in MiB (nvidia-smi, then DRM sysfs), or 0."""
+    cmds = (policy or {}).get("nvidia_smi") or ["/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi"]
+    best = 0
+    for exe in cmds:
+        if not isinstance(exe, str) or not os.path.isfile(exe):
+            continue
+        try:
+            res = subprocess.run(
+                [exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    val = line.strip()
+                    if val.isdigit():
+                        best = max(best, int(val))
+        except (OSError, subprocess.SubprocessError):
+            continue
+    if best > 0:
+        return best
+    drm = pathlib.Path("/sys/class/drm")
+    if drm.is_dir():
+        for entry in sorted(drm.glob("card*/device/mem_info_vram_total")):
+            try:
+                raw = int(entry.read_text().strip())
+                best = max(best, raw // (1024 * 1024))
+            except (OSError, ValueError):
+                continue
+    return best
+
+
+def _free_bytes(directory):
+    """Return available bytes for unprivileged callers on directory's filesystem."""
+    st = os.statvfs(directory)
+    return int(st.f_bavail) * int(st.f_frsize)
+
+
+def _tier_index(lane):
+    """Map model_file -> [(lane_name, row), ...] from [llamacpp.tiers]. Returns (index, has_tiers)."""
+    tiers = lane.get("tiers")
+    if not isinstance(tiers, dict):
+        return {}, False
+    index = {}
+    has_tiers = False
+    for tier_lane in ("heavy", "cpu_node", "micro", "embed"):
+        rows = tiers.get(tier_lane)
+        if not isinstance(rows, list):
+            continue
+        has_tiers = True
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            mf = row.get("model_file")
+            if isinstance(mf, str) and mf:
+                index.setdefault(mf, []).append((tier_lane, row))
+    return index, has_tiers
+
+
+def _model_tier_eligible(name, tier_index, ram_mib, vram_mib, vram_reserve_mib):
+    """True when at least one enabled [llamacpp.tiers] row for name fits this host,
+    or when name is not gated by any tier row."""
+    rows = tier_index.get(name)
+    if not rows:
+        return True
+    for tier_lane, row in rows:
+        if row.get("enable", True) is False:
+            continue
+        need_mib = int(row.get("need_mib") or 0)
+        if tier_lane == "heavy":
+            if vram_mib >= need_mib + vram_reserve_mib:
+                return True
+        else:
+            min_ram = int(row.get("min_ram_mib") or 0)
+            if ram_mib is None or (ram_mib >= min_ram and ram_mib >= need_mib):
+                return True
+    return False
 
 
 def _publish_model_label(descriptor):
@@ -293,11 +398,27 @@ def _provision():
         raise OSError("configured serving directory is unavailable")
     _ready_marker = None if baked else serving / ".ready"
 
+    tier_policy = lane.get("tier_policy") if isinstance(lane.get("tier_policy"), dict) else {}
+    tier_index, has_tiers = _tier_index(lane)
+    ram_mib = _host_ram_mib() if has_tiers else None
+    vram_mib = _host_vram_mib(tier_policy) if has_tiers else 0
+    vram_reserve_mib = int(tier_policy.get("vram_reserve_mib") or 0)
+    raw_min_free = ai_cfg.get("firstboot_min_free_gib")
+    min_free_gib = int(raw_min_free) if isinstance(raw_min_free, int) and raw_min_free >= 0 else (25 if has_tiers else 0)
+    min_free_bytes = min_free_gib * (1024 ** 3)
+
+    expected = set(models)
     verified = set()
     for i, (name, model) in enumerate(models.items()):
+        if name not in required and has_tiers and not _model_tier_eligible(
+                name, tier_index, ram_mib, vram_mib, vram_reserve_mib):
+            print(f"INFO: skipping {name}: host hardware (ram={ram_mib} MiB, vram={vram_mib} MiB) does not meet [llamacpp.tiers]")
+            expected.discard(name)
+            continue
         source = model["source"]
         digest = model.get("sha256", "").strip().lower()
         commit = ""
+        model_size = model.get("size_bytes") if isinstance(model.get("size_bytes"), int) else None
         PROGRESS.write_text(f"{i}/{len(models)}\n{name}\n")
         directory = serving if name in required else MODELS_DIR
         dest = directory / name
@@ -309,10 +430,12 @@ def _provision():
             continue
         if not digest:
             try:
-                resolved = _resolve_hf(source)
+                resolved = _resolve_hf_info(source)
                 if resolved is None:
                     raise RuntimeError("refusing an unverified weight: source publishes no digest")
-                source, commit, digest = resolved
+                source, commit, digest, resolved_size = resolved
+                if model_size is None:
+                    model_size = resolved_size
             except RuntimeError as error:
                 print(f"WARN: {name}: upstream digest unavailable ({error}); not downloading an unverifiable weight")
                 failures.append(name)
@@ -331,6 +454,13 @@ def _provision():
             print(f"WARN: baked model {name} is unavailable or fails verification; refusing immutable seed writes")
             failures.append(name)
             continue
+        if name not in required and min_free_bytes > 0:
+            free = _free_bytes(directory)
+            need = model_size or 0
+            if free <= min_free_bytes or free - need < min_free_bytes:
+                print(f"INFO: skipping {name}: free space ({free // (1024 ** 3)} GiB) would breach {min_free_gib} GiB safety floor")
+                expected.discard(name)
+                continue
         part_dest = directory / f"{name}.part"
         if part_dest.is_symlink():
             print(f"ERROR: refusing symbolic-link partial destination {name}")
@@ -361,7 +491,7 @@ def _provision():
             _publish_access(_ready_marker, serving)
     elif required or invalid_required or failures:
         _clear_marker(_ready_marker)
-    missing = sorted(set(models) - verified)
+    missing = sorted(expected - verified)
     if missing or failures:
         PROGRESS.write_text("Incomplete: " + ", ".join(missing + failures) + "\n")
         print("Sentinel NOT written -- the timer will retry.")
@@ -396,8 +526,9 @@ def main():
 
 
 _ready_marker = MODELS_DIR / ".ready"
-try:
-    main()
-except OSError as error:
-    print(f"WARN: model provisioning could not acquire its state directory: {error}")
-sys.exit(0)
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError as error:
+        print(f"WARN: model provisioning could not acquire its state directory: {error}")
+    sys.exit(0)

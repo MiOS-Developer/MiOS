@@ -1557,7 +1557,7 @@ mcp = "http://127.0.0.1:1/mcp"
         with open(f"{self.d}/gateway.json") as f:
             self.assertEqual(json.load(f), {"host": f"ai.{_SUFFIX}", "sign_in": f"https://portal.{_SUFFIX}",
                                             "portal": self.web, "backends": {"/mcp": "http://127.0.0.1:1/mcp"},
-                                            "hosted": True})
+                                            "remote": {}, "hosted": True})
         # One of them goes down later: nothing changes for the others, and it comes back without a new setting.
         for broken in (down, self.up):
             live, owned = hosted(broken, self.up)

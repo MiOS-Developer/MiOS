@@ -1003,3 +1003,54 @@ _run_stage after true
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+mod compositor_layers {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    /// mios-compositor.service runs as a throwaway account that may not read the
+    /// host tier's secrets (root:mios-ai 0640): it leaves that layer out and
+    /// names it instead of stopping.
+    #[test]
+    fn the_service_leaves_out_a_layer_of_secrets_and_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("usr/share/mios")).unwrap();
+        fs::create_dir_all(root.join("etc/mios/mios.d")).unwrap();
+        fs::write(
+            root.join("usr/share/mios/mios.toml"),
+            "[desktop.compositor]\nenabled = false\n",
+        )
+        .unwrap();
+        let secret = root.join("etc/mios/mios.d/52-secret.toml");
+        fs::write(&secret, "[ai]\nkey = \"x\"\n").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&secret).is_ok() {
+            return; // an account that reads every file cannot be refused
+        }
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_miosd"));
+        cmd.args(["compositor", "serve"]).env("MIOS_ROOT", root);
+        for name in [
+            "MIOS_TOML",
+            "MIOS_TOML_ROOT",
+            "MIOS_VENDOR_TOML",
+            "MIOS_VENDOR_TOML_D",
+            "MIOS_HOST_TOML",
+            "MIOS_HOST_TOML_D",
+        ] {
+            cmd.env_remove(name);
+        }
+        cmd.env("MIOS_USER_TOML", root.join("no-user.toml"))
+            .env("MIOS_USER_TOML_D", root.join("no-user.d"));
+        let out = cmd.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(
+            err.contains("left out") && err.contains("52-secret.toml"),
+            "{err}"
+        );
+        assert!(err.contains("[desktop.compositor] is off"), "{err}");
+    }
+}

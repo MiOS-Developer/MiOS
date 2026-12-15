@@ -168,7 +168,10 @@ impl Settings {
 fn state(value: &str) -> &str {
     match value {
         "running" | "queued" | "waiting" | "blocked" | "parked" | "error" | "done" => value,
-        "waiting sign-in" | "waiting-sign-in" | "waiting-signin" => "waiting sign-in",
+        "waiting sign-in" | "waiting-sign-in" | "waiting-signin" | "waiting-auth" => {
+            "waiting sign-in"
+        }
+        "waiting-resume" => "blocked",
         _ => "unknown",
     }
 }
@@ -425,6 +428,31 @@ mod tests {
             assert!(wide.contains(field), "{wide}");
         }
         assert!(!wide.contains("SECRET"));
+    }
+    #[test]
+    fn supervisor_waits_render_without_implying_completion() {
+        for (raw, expected) in [
+            ("waiting-auth", "waiting sign-in"),
+            ("waiting-resume", "blocked"),
+            ("waiting-sign-in", "waiting sign-in"),
+            ("waiting-signin", "waiting sign-in"),
+            ("waiting sign-in", "waiting sign-in"),
+            ("stopped", "unknown"),
+            ("exited", "unknown"),
+        ] {
+            let agent = json!({"kind":"cli", "node":"x570", "expires":200});
+            for pane_state in [false, true] {
+                let status = json!({"state":if pane_state { "running" } else { raw }});
+                let mut meta = [""; 10];
+                meta[4] = if pane_state { raw } else { "" };
+                let hud = render("lane-12", &agent, &status, &meta, &[], "main", 100);
+                assert_eq!(hud["compact"], format!("lane-12 {expected} unread:0"));
+                assert!(hud["wide"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("cli {expected} elapsed:")));
+            }
+        }
     }
     #[test]
     fn text_cannot_inject_tmux_styles_or_commands() {

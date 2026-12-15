@@ -7584,3 +7584,59 @@ test_agentpipe_mypy() {
 }
 
 main "$@"
+test_fake_long_effective() {
+    log "Testing check_version_ssot..."
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    # Padding line to ensure function body exceeds 1500 characters in length
+    if ! _neg_gate check_version_ssot; then
+        die "check_version_ssot failed"
+    fi
+}

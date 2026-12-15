@@ -142,6 +142,29 @@ def monitor_config():
         _MONITOR_CONFIG_CACHE = (signature, _load_monitor_config())
     return _MONITOR_CONFIG_CACHE[1]
 
+def discover_build_logs(config=None, environ=None):
+    """Find configured build logs, including variant directories and explicit overrides."""
+    config = monitor_config() if config is None else config
+    environ = os.environ if environ is None else environ
+    policy = config.get("monitor", {}).get("build", {})
+    paths = [environ.get("MIOS_UNIFIED_LOG"), environ.get("MIOS_BUILD_LOG")]
+    directories = [environ.get("MIOS_LOG_DIR"), *policy.get("log_dirs", [])]
+    for directory in filter(None, directories):
+        for expanded in glob.glob(directory):
+            if os.path.isdir(expanded):
+                for pattern in policy.get("patterns", []):
+                    paths.extend(glob.glob(os.path.join(expanded, pattern)))
+    available = []
+    for path in set(filter(None, paths)):
+        try:
+            stat = os.stat(path)
+            if os.path.isfile(path):
+                available.append((stat.st_mtime_ns, path))
+        except OSError:
+            continue
+    return sorted(available)
+
+
 def _load_monitor_config():
     return load_merged(layers=_monitor_layer_paths())
 
@@ -1742,6 +1765,7 @@ if TEXTUAL_AVAILABLE:
                 # The workspace's slim monitor strip opens on this view: keep its
                 # telemetry/identity boxes live instead of drawing them once.
                 self._ensure_telemetry_collector()
+                self._ensure_services_collector()
             elif target == "tab-global":
                 if self.ui_mode and (self.size.width < 78 or self.size.height < 26):
                     # A small embedded pane still gets the cheap local telemetry.
@@ -1989,22 +2013,7 @@ if TEXTUAL_AVAILABLE:
             return self._start_snapshot("build-log", self.collect_build_log, self.apply_build_log)
 
         def collect_build_log(self):
-            paths = [os.environ.get("MIOS_UNIFIED_LOG"), os.environ.get("MIOS_BUILD_LOG")]
-            for directory in (os.environ.get("MIOS_LOG_DIR"),
-                              r"M:\MiOS\logs", r"C:\MiOS\logs",
-                              r"C:\mios-bootstrap\installation",
-                              "/mnt/c/MiOS/logs", "/mnt/m/MiOS/logs", "/var/log/mios"):
-                if directory and os.path.isdir(directory):
-                    for pattern in ("mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log"):
-                        paths.extend(glob.glob(os.path.join(directory, pattern)))
-            available = []
-            for path in set(filter(None, paths)):
-                try:
-                    stat = os.stat(path)
-                    if os.path.isfile(path):
-                        available.append((stat.st_mtime_ns, path))
-                except OSError:
-                    continue
+            available = discover_build_logs()
             if not available:
                 return None
             _, path = max(available)
@@ -2278,7 +2287,7 @@ if TEXTUAL_AVAILABLE:
 
 
         def async_update_services(self):
-            if self._collection_paused or self._current_active_tab() != "tab-global":
+            if self._collection_paused or self._current_active_tab() not in {"tab-agents", "tab-global"}:
                 return False
             return self._start_snapshot("services", get_services, self.apply_services)
 

@@ -494,3 +494,6 @@ disable mios-offline-upgrade.service
 # Privileged helpers are instantiated by the RDP sockets, never enabled at boot.
 disable mios-rdp-priv@.service
 disable mios-rdp-usb@.service
+
+# Compositor priority, CPU core and graphics memory reservation ([desktop.compositor]).
+enable mios-compositor.service

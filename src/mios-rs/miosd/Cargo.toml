@@ -4,6 +4,7 @@
 name = "miosd"
 version.workspace = true
 edition.workspace = true
+default-run = "miosd"
 
 [dependencies]
 mios-resolver = { path = "../../../tools/native/mios-resolver" }

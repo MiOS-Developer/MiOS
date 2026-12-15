@@ -385,9 +385,22 @@ impl HeaderSettings {
                         glyph
                     ),
                 );
-                state = format!(
-                    "#{{?#{{==:#{{@mios-agent-state}},{key}}},#{{E:@mios-{option}}},{state}}}"
-                );
+                // Normalize presentation only; preserve the supervisor's raw lifecycle state.
+                let aliases: &[&str] = match key.as_str() {
+                    "waiting" => &[
+                        "waiting-auth",
+                        "waiting sign-in",
+                        "waiting-sign-in",
+                        "waiting-signin",
+                    ],
+                    "blocked" => &["waiting-resume"],
+                    _ => &[],
+                };
+                for value in std::iter::once(key.as_str()).chain(aliases.iter().copied()) {
+                    state = format!(
+                        "#{{?#{{==:#{{@mios-agent-state}},{value}}},#{{E:@mios-{option}}},{state}}}"
+                    );
+                }
             }
             set(&format!("header-state-{tier}"), &state);
             let mut app = if tier == "nerd" && !ascii_mode {
@@ -1611,6 +1624,33 @@ mod remote_status_tests {
         doc["theme"]["tmux"]["remote_glyph_mode"] = "nerd".into();
         doc["theme"]["tmux"]["narrow_cols"] = 0.into();
         apply(&doc);
+        for (raw, canonical) in [
+            ("waiting-auth", "waiting"),
+            ("waiting sign-in", "waiting"),
+            ("waiting-sign-in", "waiting"),
+            ("waiting-signin", "waiting"),
+            ("waiting-resume", "blocked"),
+            ("stopped", "unknown"),
+            ("exited", "unknown"),
+        ] {
+            tmux(&["set-option", "-p", "@mios-agent-state", raw]);
+            for tier in ["nerd", "ascii", "vt"] {
+                assert_eq!(
+                    tmux(&[
+                        "display-message",
+                        "-p",
+                        &format!("#{{E:@mios-header-state-{tier}}}")
+                    ]),
+                    tmux(&[
+                        "display-message",
+                        "-p",
+                        &format!("#{{E:@mios-header-state-{tier}-{canonical}}}")
+                    ]),
+                    "{raw} {tier}"
+                );
+            }
+            assert_eq!(tmux(&["show-options", "-pv", "@mios-agent-state"]), raw);
+        }
         tmux(&["set-option", "-p", "@mios-agent-state", "running"]);
         tmux(&["select-pane", "-T", "lane-12"]);
         tmux(&["set-option", "-g", "@mios-agent-hud-wide", "unread:0"]);

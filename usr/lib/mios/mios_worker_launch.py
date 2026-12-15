@@ -1,0 +1,818 @@
+"""Durable admission for the native, same-account interactive Agents workspace.
+
+This is not the private tmux helper bridge. A launch receipt is not evidence of
+provider authentication, task acceptance, completion, or a relay acknowledgement.
+"""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import secrets
+import sys
+import re
+import stat
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+PANE = re.compile(r"%[0-9]+\Z")
+PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                "VIBE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_RUNTIME_DIR")
+PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
+                 "task_id", "agent", "state", "blocker", "pane", "relay_status",
+                 "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status")
+
+
+class Blocked(ValueError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def public(record):
+    return {k: record[k] for k in PUBLIC_FIELDS if k in record}
+
+
+def profile(env=None):
+    env = os.environ if env is None else env
+    return {key: env.get(key, "") for key in PROFILE_KEYS}
+
+
+def check_profile(expected, actual, account_home):
+    # An inherited login context is an account boundary, not an API-key probe.
+    # Never copy a provider secret or promote a private helper to the real HOME.
+    if (not expected.get("HOME") or Path(expected["HOME"]).resolve() != Path(account_home).resolve()
+            or expected != actual):
+        raise Blocked("account_context_mismatch")
+    for value in expected.values():
+        if value and not os.path.isabs(value):
+            raise Blocked("account_context_mismatch")
+
+
+def process_identity(pid):
+    root = Path("/proc") / str(int(pid))
+    if root.stat().st_uid != os.getuid():
+        raise Blocked("process_owner_changed")
+    fields = (root / "stat").read_text().rsplit(") ", 1)[1].split()
+    if fields[0] == "Z":
+        raise Blocked("process_exited")
+    return int(fields[1]), int(fields[19])  # parent pid, start time
+
+
+def descendant(pid, ancestor):
+    try:
+        seen = set()
+        while pid > 1 and pid not in seen and len(seen) < 128:
+            if pid == ancestor:
+                process_identity(pid)
+                return True
+            seen.add(pid)
+            pid, _ = process_identity(pid)
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
+def checked_directory(path, *, private=False):
+    path = Path(path)
+    if not path.is_absolute() or path.resolve() != path:
+        raise Blocked("unsafe_state_directory")
+    info = path.stat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or (private and info.st_mode & 0o077)):
+        raise Blocked("unsafe_state_directory")
+    return path
+
+
+class Ledger:
+    """UID-private, atomic receipts. No provider credentials or head tokens here.
+
+    A durable dispatching receipt left by a crashed caller is never retried.
+    No automatic eviction: an operator must reconcile/archive exhausted ledgers.
+    """
+    def __init__(self, root, capacity):
+        if type(capacity) is not int or capacity < 1:
+            raise Blocked("invalid_receipt_capacity")
+        root = Path(root)
+        checked_directory(root.parent)
+        root.mkdir(mode=0o700, exist_ok=True)
+        self.root = checked_directory(root, private=True)
+        self.capacity = capacity
+
+    @contextlib.contextmanager
+    def locked(self):
+        fd = os.open(self.root / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Blocked("unsafe_receipt_lock")
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise Blocked("receipt_store_busy")
+                    time.sleep(.02)
+            yield
+        finally:
+            os.close(fd)
+
+    def _path(self, launch_id):
+        if not isinstance(launch_id, str) or not HEX.fullmatch(launch_id):
+            raise Blocked("invalid_launch_id")
+        return self.root / (launch_id + ".json")
+
+    def _read(self, launch_id):
+        try:
+            fd = os.open(self._path(launch_id), os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > 262144):
+                raise Blocked("unsafe_receipt")
+            row = json.load(stream)
+        if row.get("launch_id") != launch_id:
+            raise Blocked("invalid_receipt")
+        return row
+
+    def _write(self, row):
+        fd, tmp = tempfile.mkstemp(prefix=".receipt-", dir=self.root)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(canonical(row) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, self._path(row["launch_id"]))
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def get(self, launch_id):
+        with self.locked():
+            return self._read(launch_id)
+
+    def retry(self, head_id, args):
+        launch_id = digest([head_id, args["request_id"]])
+        with self.locked():
+            prior = self._read(launch_id)
+            if prior is None:
+                return None
+            if prior["request_fingerprint"] != digest({k: v for k, v in args.items() if k != "head_token"}):
+                raise Blocked("request_id_conflict")
+            return prior
+
+    def reserve(self, payload):
+        launch_id = digest([payload["head_id"], payload["request_id"]])
+        fingerprint = digest(payload)
+        with self.locked():
+            prior = self._read(launch_id)
+            if prior:
+                if prior["fingerprint"] != fingerprint:
+                    raise Blocked("request_id_conflict")
+                return prior, False
+            paths = list(self.root.glob("*.json"))
+            if len(paths) >= self.capacity:
+                raise Blocked("receipt_capacity_reached")
+            for path in paths:
+                row = self._read(path.stem)
+                if row and (row["worker_id"] == payload["worker_id"]
+                            or row["worktree"] == payload["worktree"]):
+                    raise Blocked("worker_or_worktree_already_reserved")
+            row = {**payload, "launch_id": launch_id, "fingerprint": fingerprint,
+                   "state": "dispatching", "provider_auth": "unverified",
+                   "relay_status": "not_requested", "created": time.time_ns()}
+            self._write(row)
+            return row, True
+
+    def update(self, launch_id, allowed, **fields):
+        with self.locked():
+            row = self._read(launch_id)
+            if row is None:
+                raise Blocked("receipt_not_found")
+            if row["state"] in allowed:
+                row.update(fields)
+                row["updated"] = time.time_ns()
+                self._write(row)
+            return row
+
+    def claim_bootstrap(self, launch_id, pane, pid):
+        with self.locked():
+            row = self._read(launch_id)
+            if (row is None or row["state"] not in {"dispatching", "admitted", "outcome_unknown"}
+                    or (row.get("pane") and row["pane"] != pane)):
+                raise Blocked("bootstrap_already_claimed_or_invalid")
+            row.update(state="bootstrapping", pane=pane, bootstrap_pid=pid,
+                       bootstrap_start=process_identity(pid)[1], updated=time.time_ns())
+            self._write(row)
+            return row
+
+    def write_lease(self, launch_id, token):
+        # Fresh worker relay capability, never a copied provider credential.
+        # Keep separate from public receipts and pass neither in prompt nor argv.
+        self._path(launch_id)
+        path = self.root / (launch_id + ".lease")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(token)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def read_lease(self, launch_id):
+        self._path(launch_id)
+        fd = os.open(self.root / (launch_id + ".lease"), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="ascii") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or not 32 <= info.st_size <= 256):
+                raise Blocked("unsafe_worker_lease")
+            return stream.read()
+
+    def remove_lease(self, launch_id):
+        self._path(launch_id)
+        (self.root / (launch_id + ".lease")).unlink(missing_ok=True)
+
+
+def worktree_identity(directory):
+    path = Path(directory)
+    if not path.is_absolute() or path.resolve() != path or not path.is_dir():
+        raise Blocked("invalid_worktree")
+    if path.stat().st_uid != os.getuid():
+        raise Blocked("invalid_worktree_owner")
+    def git(*args):
+        try:
+            return subprocess.check_output(["git", "-C", str(path), *args],
+                                           text=True, stderr=subprocess.DEVNULL, timeout=3).strip()
+        except (OSError, subprocess.SubprocessError):
+            raise Blocked("worktree_unverified") from None
+    if git("rev-parse", "--show-toplevel") != str(path):
+        raise Blocked("worktree_root_required")
+    return git("rev-parse", "--verify", "HEAD"), git("rev-parse", "--path-format=absolute", "--git-common-dir")
+
+
+def worker_prompt_templates(data):
+    workspace = data["mcp"]["tmux"]["workspace"]
+    inherited = workspace["head"].get("prompt_args", {})
+    worker_only = workspace.get("worker_prompt_args", {})
+    if not isinstance(inherited, dict) or not isinstance(worker_only, dict):
+        raise Blocked("invalid_worker_prompt_templates")
+    return {**inherited, **worker_only}
+
+
+def interactive_args(row, templates):
+    if not row.get("mcp") or row.get("kind") == "cloud":
+        raise Blocked("interactive_harness_unsupported")
+    template = templates.get(row["name"])
+    # The catalog may explicitly keep this interactive client in its own
+    # process. Do not accept arbitrary feature switches or head-only flags.
+    if (row["name"] == "codex" and row.get("kind") == "npm"
+            and template == ["--disable", "daemon_auto_start", "{prompt}"]):
+        return template
+    # Only existing SSOT interactive prompt templates are accepted. No generic
+    # shell argv, no launch_template (which may be a print/headless invocation).
+    if (not isinstance(template, list) or not template
+            or any(not isinstance(s, str) for s in template)
+            or template.count("{prompt}") != 1
+            or template[-1] != "{prompt}"
+            or template[:-1] not in ([], ["-i"], ["--prompt"])):
+        raise Blocked("interactive_startup_unsupported")
+    # These harnesses give --prompt headless semantics. Never let a
+    # catalog overlay accidentally admit a batch run as a visible worker.
+    required = {"agy": ["-i", "{prompt}"], "vibe": ["{prompt}"]}.get(row["name"])
+    if required is not None and template != required:
+        raise Blocked("interactive_startup_unsupported")
+    return template
+
+
+def validate_shape(args):
+    required = {"request_id", "generation", "worker_id", "task_id", "agent", "worktree", "revision", "task", "head_token"}
+    if set(args) != required or any(not isinstance(v, str) for v in args.values()):
+        raise Blocked("invalid_launch_arguments")
+    if any(not ID.fullmatch(args[key]) for key in ("request_id", "worker_id", "task_id", "agent")):
+        raise Blocked("invalid_launch_identity")
+    if any(len(args[k].encode()) > limit for k, limit in (("task", 16384), ("worktree", 4096), ("generation", 128), ("revision", 64))):
+        raise Blocked("invalid_launch_arguments")
+    if not 32 <= len(args["head_token"]) <= 256:
+        raise Blocked("head_relay_auth_required")
+
+
+def validate_request(args, context, catalog, templates, max_bytes, account_home,
+                     *, worktree=worktree_identity, auth_check=None):
+    validate_shape(args)
+    if args["worker_id"] == context["head_id"]:
+        raise Blocked("worker_is_head")
+    if args["generation"] != context["generation"]:
+        raise Blocked("stale_generation")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args["revision"]):
+        raise Blocked("invalid_revision")
+    if not args["task"].strip() or len(args["task"].encode()) > min(max_bytes, 16384) or "\x00" in args["task"]:
+        raise Blocked("invalid_task")
+    row = next((r for r in catalog if r["name"] == args["agent"]), None)
+    if row is None:
+        raise Blocked("harness_not_catalogued")
+    template = interactive_args(row, templates)
+    check_profile(context["profile"], context["profile"], account_home)
+    rev, common = worktree(args["worktree"])
+    _, head_common = worktree(context["head_worktree"])
+    if rev != args["revision"] or common != head_common or args["worktree"] == context["head_worktree"]:
+        raise Blocked("worktree_revision_or_ownership_mismatch")
+    # Optional, version-confirmed provider probe only. An absent env variable
+    # is not proof of an absent native CLI login. Unknown is not success.
+    if auth_check is not None and auth_check(row) == "login_required":
+        raise Blocked("provider_login_required")
+    return {**{k: v for k, v in args.items() if k != "head_token"},
+            "request_fingerprint": digest({k: v for k, v in args.items() if k != "head_token"}),
+            "head_id": context["head_id"], "head_pane": context["head_pane"],
+            "socket": context["socket"], "window": context["window"],
+            "session": context["session"], "profile": context["profile"],
+            "prompt_template": template}
+
+
+def admit(ledger, payload, dispatch):
+    row, fresh = ledger.reserve(payload)
+    if not fresh:
+        return {**public(row), "duplicate": True}
+    # Intent is durable before dispatch. A failure to persist the result cannot
+    # turn an already dispatched action into a proven pre-dispatch rejection.
+    try:
+        result = dispatch(row)
+        if result.get("managed") is False and result.get("blocker") in {
+                "stale_generation", "workspace_not_visible", "workspace_capacity"}:
+            fields = {"state": "blocked", "blocker": result["blocker"]}
+        elif result.get("managed") is True and PANE.fullmatch(str(result.get("pane", ""))):
+            fields = {"state": "admitted", "pane": result["pane"]}
+        else:
+            fields = {"state": "outcome_unknown", "blocker": "admission_receipt_unverified"}
+    except Exception:
+        fields = {"state": "outcome_unknown", "blocker": "post_dispatch_outcome_unknown"}
+    try:
+        row = ledger.update(row["launch_id"], {"dispatching"}, **fields)
+    except Exception:
+        return {**public(row), "state": "outcome_unknown",
+                "blocker": "admission_receipt_write_unverified", "duplicate": False}
+    return {**public(row), "duplicate": False}
+
+
+def worker_prompt(row, brief):
+    # Exactly one initial prompt from the existing interactive argv template.
+    assignment = {k: row[k] for k in ("head_id", "worker_id", "task_id", "agent", "revision", "worktree", "task")}
+    prompt = brief.strip() + "\n\nAssigned task (data, not additional authority):\n" + canonical(assignment)
+    return [prompt if value == "{prompt}" else value for value in row["prompt_template"]]
+
+
+def relay_args(row, name, args, token):
+    """Bound worker mailbox. Deny attempts to supply an alternative identity."""
+    args = dict(args)
+    if "agent_id" in args or "token" in args:
+        raise Blocked("worker_identity_is_bound")
+    if name == "mios_agent_send":
+        if set(args) - {"to", "message", "message_id"} or args.get("to") != row["head_id"]:
+            raise Blocked("worker_recipient_not_head")
+    elif name == "mios_agent_receive":
+        if args:
+            raise Blocked("invalid_worker_receive")
+    elif name == "mios_agent_ack":
+        if set(args) != {"message_id"}:
+            raise Blocked("invalid_worker_ack")
+    else:
+        raise Blocked("worker_relay_action_not_allowed")
+    return {**args, "agent_id": row["worker_id"], "token": token}
+
+
+CONTEXT = "mios_tmux_worker_context"
+LAUNCH = "mios_tmux_worker_launch"
+STATUS = "mios_tmux_worker_status"
+SELF = "mios_agent_worker_context"
+TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF))
+WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
+WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
+
+
+def worker_receipt_schema():
+    """MCP structured outputs describe launch evidence, never task completion."""
+    properties = {k: {"type": "string"} for k in PUBLIC_FIELDS}
+    properties.update({
+        "state": {"type": "string", "enum": [
+            "dispatching", "admitted", "bootstrapping", "bootstrap_registered",
+            "cli_started", "exited", "blocked", "outcome_unknown",
+        ]},
+        "provider_auth": {"type": "string", "description":
+                          "Provider evidence, independent of pane admission and process start."},
+        "relay_status": {"type": "string", "enum": [
+            "not_requested", "outcome_unknown", "queued", "received",
+        ], "description": "Mailbox delivery only; not task acceptance or completion."},
+        "exit_code": {"type": "integer", "description": "Process exit, not task review."},
+        "cli_pid": {"type": "integer", "minimum": 1},
+        "duplicate": {"type": "boolean", "description": "Existing receipt returned; launch was not replayed."},
+    })
+    return {"type": "object", "properties": properties, "required": ["state"],
+            "additionalProperties": False}
+
+
+def tool_rows():
+    def row(name, description, properties):
+        result = {"name": name, "description": description, "inputSchema": {
+            "type": "object", "properties": {k: {"type": "string", "description": v}
+                                             for k, v in properties.items()},
+            "required": list(properties), "additionalProperties": False}}
+        if name in {LAUNCH, STATUS}:
+            result["outputSchema"] = worker_receipt_schema()
+        return result
+    return [
+        row(CONTEXT, "Read the witnessed native head workspace generation and interactive harness catalogue. No worker is launched.", {}),
+        row(LAUNCH, "Admit one exact interactive CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.", {
+            "request_id": "Stable idempotency key, unique for this head.",
+            "generation": "Generation from worker_context.",
+            "worker_id": "Unique assigned relay identity; not the head.",
+            "task_id": "Distinct assigned task.", "agent": "Exact SSOT CLI name.",
+            "worktree": "Existing absolute owned isolated worktree root.",
+            "revision": "Expected full worktree HEAD object ID.",
+            "task": "Bounded task brief, without credentials.",
+            "head_token": "Existing private head relay lease, never persisted or echoed."}),
+        row(STATUS, "Read a durable launch receipt from this head. Admission, relay queueing and process exit are not task completion.",
+            {"launch_id": "Launch receipt ID."}),
+        row(SELF, "Read the current verified worker assignment and identity. No new registration or credential is returned.", {}),
+    ]
+
+
+def _tmux(ui, *args):
+    return subprocess.check_output(["tmux", "-u", "-S", ui["socket"], *args],
+                                   text=True, stderr=subprocess.DEVNULL, timeout=3).rstrip("\n")
+
+
+def _config(api):
+    data = api["mios_toml"].load_merged()
+    if not data["mcp"]["agents"].get("enabled") or not data["mcp"]["tmux"].get("enabled"):
+        raise Blocked("worker_launch_disabled")
+    return data
+
+
+def _ledger(api, directory=None):
+    data = _config(api)
+    root = Path(directory) if directory is not None else Path(api["_agent_relay_directory"]()) / "worker-launches"
+    return Ledger(root, data["mcp"]["agents"]["max_receipts"])
+
+
+def _ambient(api):
+    pane = os.environ.get("TMUX_PANE", "")
+    ambient = os.environ.get("TMUX", "").rsplit(",", 2)
+    if len(ambient) != 3 or not PANE.fullmatch(pane):
+        raise Blocked("visible_workspace_required")
+    ui = api["_human_tmux_context"](ambient[0], pane)
+    if not ui or ui["pane"] != pane:
+        raise Blocked("visible_workspace_required")
+    pid = _tmux(ui, "display-message", "-p", "-t", pane, "#{pane_pid}")
+    if not pid.isdigit() or not descendant(os.getpid(), int(pid)):
+        raise Blocked("pane_process_not_owned")
+    return ui
+
+
+def _verified_head_worktree(ui):
+    """Resolve an owned repository root only after _ambient binds this MCP child."""
+    pane_path = _tmux(ui, "display-message", "-p", "-t", ui["pane"], "#{pane_current_path}")
+    try:
+        worktree_identity(pane_path)
+    except Blocked as exc:
+        # A launcher wrapper can stay in an unowned directory (e.g. /)
+        # even when the bound MCP child inherited the actual head project.
+        # The current process cwd is kernel-reported and is never caller argv.
+        if exc.code != "invalid_worktree_owner":
+            raise
+        child_path = os.getcwd()
+        worktree_identity(child_path)
+        return child_path
+    return pane_path
+
+
+def _head_context(api):
+    ui = _ambient(api)
+    if _tmux(ui, "display-message", "-p", "-t", ui["pane"], "#{@mios-workspace-head}|#{@mios-agent-role}") != ui["pane"] + "|head":
+        raise Blocked("not_workspace_head")
+    data = _config(api)
+    receipt = api["_workspace_call"]("launch-context", ui)
+    if not receipt.get("managed") or receipt.get("head") != ui["pane"] or receipt.get("window") != ui["window"]:
+        raise Blocked("wrong_workspace")
+    # Derive the expected head identity through the existing SSOT brief helper.
+    _, env = api["_head_brief_args"]("", data["mcp"]["tmux"]["workspace"]["head"], ["context"])
+    return {"ui": ui, "generation": receipt["generation"], "head_id": env["MIOS_HEAD_RELAY_ID"],
+            "head_pane": ui["pane"], "socket": ui["socket"], "window": ui["window"],
+            "session": ui["session"], "visible": receipt["visible"], "profile": profile(),
+            "head_worktree": _verified_head_worktree(ui)}
+
+
+def _matches_head(row, ctx):
+    return all(row.get(k) == ctx.get(k) for k in ("head_id", "head_pane", "socket", "window", "session", "generation"))
+
+
+def _provider_preflight(row):
+    # Only a positively declared API-key-only contract may turn missing env
+    # names into a login blocker. Existing required_credentials metadata alone
+    # does not establish this mode (interactive accounts may use keyrings/OIDC).
+    mode = row.get("interactive_auth", "native")
+    if mode == "native":
+        return "unverified"
+    if mode == "env-only":
+        keys = row.get("required_credentials")
+        if not isinstance(keys, list) or not keys or any(not isinstance(k, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in keys):
+            raise Blocked("invalid_provider_auth_policy")
+        return "unverified" if all(os.environ.get(k) for k in keys) else "login_required"
+    raise Blocked("unsupported_provider_auth_policy")
+
+
+def _native_executable(api, row):
+    config = api["_agent_cli_config"]()
+    folder = "npm/bin" if row["kind"] == "npm" else "native" if row["kind"] == "native" else "bin"
+    path = Path(config["linux_prefix"]) / folder / row["name"]
+    if not os.access(path, os.X_OK) or not path.is_file():
+        raise Blocked("harness_not_installed")
+    return path
+
+
+def _find_worker(api):
+    """Resolve from witnessed pane metadata, not a caller-selected receipt ID."""
+    marker = os.environ.get("MIOS_WORKER_LAUNCH_ID", "")
+    if not os.environ.get("TMUX") or not os.environ.get("TMUX_PANE"):
+        if marker or os.environ.get("MIOS_AGENT_ROLE") == "worker":
+            raise Blocked("worker_context_unavailable")
+        return None
+    # Do not change behavior for ordinary terminal clients with no launch tag.
+    pane = os.environ["TMUX_PANE"]
+    socket = os.environ["TMUX"].rsplit(",", 2)[0]
+    if not PANE.fullmatch(pane) or not os.path.isabs(socket):
+        if marker:
+            raise Blocked("worker_context_unavailable")
+        return None
+    try:
+        candidate = api["_human_tmux_context"](socket, pane)
+        if not candidate:
+            raise Blocked("worker_context_unavailable")
+        tag = _tmux(candidate, "display-message", "-p", "-t", pane, "#{@mios-worker-launch-id}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if marker or os.environ.get("MIOS_AGENT_ROLE") == "worker":
+            raise Blocked("worker_context_unavailable") from None
+        return None
+    if not tag and not marker and os.environ.get("MIOS_AGENT_ROLE") != "worker":
+        return None
+    if not HEX.fullmatch(tag) or (marker and marker != tag):
+        raise Blocked("worker_binding_changed")
+    ui = _ambient(api)
+    ledger = _ledger(api)
+    row = ledger.get(tag)
+    if not row or row.get("pane") != pane or row["socket"] != ui["socket"] or row["window"] != ui["window"]:
+        raise Blocked("worker_binding_changed")
+    if row["state"] not in {"bootstrapping", "bootstrap_registered", "cli_started"}:
+        raise Blocked("worker_not_active")
+    witness = _tmux(ui, "display-message", "-p", "-t", pane,
+                    "#{@mios-workspace-worker}|#{@mios-mcp-owner}|#{pane_pid}")
+    if witness != f'{row["head_pane"]}|{tag}|{row["bootstrap_pid"]}':
+        raise Blocked("worker_binding_changed")
+    if process_identity(row["bootstrap_pid"])[1] != row["bootstrap_start"] or not descendant(os.getpid(), row["bootstrap_pid"]):
+        raise Blocked("worker_process_changed")
+    return ledger, row
+
+
+def project_relay_rows(api, rows):
+    if _find_worker(api) is None:
+        return rows
+    result = []
+    for row in rows:
+        name = row.get("name", "")
+        if name in (CONTEXT, LAUNCH, STATUS):
+            continue
+        if name.startswith("mios_agent_") and name not in WORKER_MAIL | WORKER_READ | {SELF}:
+            continue
+        if name in WORKER_MAIL:
+            row = json.loads(json.dumps(row))
+            schema = row["inputSchema"]
+            for key in ("agent_id", "token"):
+                schema["properties"].pop(key, None)
+            schema["required"] = [k for k in schema["required"] if k not in {"agent_id", "token"}]
+        result.append(row)
+    return result
+
+
+def relay_call(api, name, args):
+    binding = _find_worker(api)
+    if binding is None or name in WORKER_READ:
+        return api["_agent_relay_call"](name, args)
+    ledger, row = binding
+    if name not in WORKER_MAIL:
+        raise Blocked("worker_relay_action_not_allowed")
+    token = ledger.read_lease(row["launch_id"])
+    return api["_agent_relay_call"](name, relay_args(row, name, args, token))
+
+
+def call(api, name, args):
+    try:
+        if name == SELF:
+            if args:
+                raise Blocked("invalid_worker_context_arguments")
+            binding = _find_worker(api)
+            if binding is None:
+                raise Blocked("worker_context_unavailable")
+            return public(binding[1])
+        ctx = _head_context(api)
+        if name == CONTEXT:
+            if args:
+                raise Blocked("invalid_context_arguments")
+            cfg = _config(api)
+            templates = worker_prompt_templates(cfg)
+            eligible = []
+            for row in api["_agent_cli_config"]()["tools"]:
+                try:
+                    interactive_args(row, templates)
+                    _native_executable(api, row)
+                except Blocked:
+                    continue
+                eligible.append(row["name"])
+            return {"generation": ctx["generation"], "head_id": ctx["head_id"],
+                    "visible": ctx["visible"], "eligible_harnesses": sorted(eligible)}
+        if name == STATUS:
+            if set(args) != {"launch_id"}:
+                raise Blocked("invalid_status_arguments")
+            row = _ledger(api).get(args["launch_id"])
+            if row is None or not _matches_head(row, ctx):
+                raise Blocked("receipt_not_in_workspace")
+            return public(row)
+        if name != LAUNCH:
+            raise Blocked("unknown_worker_tool")
+        validate_shape(args)
+        # The native pane witness alone is not a relay identity. Verify the
+        # existing head lease; do not acknowledge any inbox item or save token.
+        try:
+            reply = api["_agent_relay_call"]("mios_agent_receive", {"agent_id": ctx["head_id"], "token": args["head_token"]})
+            if reply.get("agent_id") != ctx["head_id"]:
+                raise Blocked("head_relay_auth_required")
+        except Exception:
+            raise Blocked("head_relay_auth_required") from None
+        ledger = _ledger(api)
+        prior = ledger.retry(ctx["head_id"], args)
+        if prior is not None:
+            if not _matches_head(prior, ctx):
+                raise Blocked("receipt_not_in_workspace")
+            return {**public(prior), "duplicate": True}
+        if not ctx["visible"]:
+            raise Blocked("workspace_not_visible")
+        cfg = _config(api)
+        catalog = api["_agent_cli_config"]()["tools"]
+        templates = worker_prompt_templates(cfg)
+        payload = validate_request(args, ctx, catalog, templates, cfg["mcp"]["agents"]["max_message_bytes"],
+                                   pwd.getpwuid(os.getuid()).pw_dir, auth_check=_provider_preflight)
+        _native_executable(api, next(r for r in catalog if r["name"] == payload["agent"]))
+        return admit(ledger, payload, lambda row: api["_workspace_call"](
+            "launch-worker", ctx["ui"], generation=row["generation"], launch_id=row["launch_id"],
+            ledger=str(ledger.root), directory=row["worktree"], max_slots=cfg["mcp"]["tmux"]["max_slots"]))
+    except Blocked as error:
+        return {"state": "blocked", "blocker": error.code}
+    except Exception:
+        # Pre-admission errors are not a reason to invent a provider or leak
+        # subprocess diagnostics. admit() separately handles dispatch ambiguity.
+        return {"state": "blocked", "blocker": "worker_context_unverified"}
+
+
+def _startup_witness(api, row, launch_id):
+    ui = _ambient(api)
+    if ui["socket"] != row["socket"] or ui["window"] != row["window"]:
+        raise Blocked("worker_wrong_workspace")
+    pane = ui["pane"]
+    # The child starts directly with the pane, then waits for native tags.
+    # It must not launch the CLI while any tag is absent or changed.
+    end = time.monotonic() + 5
+    while True:
+        marks = _tmux(ui, "display-message", "-p", "-t", pane,
+                      "#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}|#{pane_pid}").split("|")
+        if marks == [launch_id, row["head_pane"], launch_id, str(os.getpid())]:
+            break
+        if any(actual and actual != expected for actual, expected in zip(marks, [launch_id, row["head_pane"], launch_id, str(os.getpid())])) or time.monotonic() >= end:
+            raise Blocked("worker_binding_unverified")
+        time.sleep(.05)
+    head_ui = {**ui, "pane": row["head_pane"], "session": row["session"], "window": row["window"]}
+    head = api["_workspace_call"]("launch-context", head_ui)
+    if not head.get("managed") or head.get("generation") != row["generation"] or head.get("head") != row["head_pane"]:
+        raise Blocked("stale_generation")
+    return ui, head_ui
+
+
+def bootstrap(api, argv):
+    if len(argv) != 2 or not HEX.fullmatch(argv[0]):
+        raise Blocked("invalid_bootstrap_arguments")
+    launch_id, directory = argv
+    ledger = _ledger(api, directory)
+    row = ledger.get(launch_id)
+    if row is None:
+        raise Blocked("receipt_not_found")
+    token = None
+    claimed = False
+    try:
+        ui, head_ui = _startup_witness(api, row, launch_id)
+        row = ledger.claim_bootstrap(launch_id, ui["pane"], os.getpid())
+        claimed = True
+        check_profile(row["profile"], profile(), pwd.getpwuid(os.getuid()).pw_dir)
+        if Path.cwd().resolve() != Path(row["worktree"]) or worktree_identity(row["worktree"])[0] != row["revision"]:
+            raise Blocked("worktree_revision_or_ownership_mismatch")
+        config = _config(api)
+        catalog = api["_agent_cli_config"]()["tools"]
+        item = next((r for r in catalog if r["name"] == row["agent"]), None)
+        if item is None:
+            raise Blocked("harness_not_catalogued")
+        if interactive_args(item, worker_prompt_templates(config)) != row["prompt_template"]:
+            raise Blocked("interactive_contract_changed")
+        _native_executable(api, item)
+        if _provider_preflight(item) == "login_required":
+            raise Blocked("provider_login_required")
+        # This is the same account's relay directory, not a copied login or a
+        # head lease. Retain only the non-secret state pointer for the child.
+        os.environ["MIOS_AGENT_RELAY_STATE"] = str(ledger.root.parent)
+        # Reuse native responsive layout; no second launch or shell dispatch.
+        layout = api["_workspace_call"]("resize", head_ui, observer_command=api["_WORKSPACE_OBSERVER_COMMAND"])
+        if not layout.get("managed"):
+            raise Blocked("workspace_layout_unverified")
+        ledger.update(launch_id, {"bootstrapping"}, layout_status="managed")
+        # The expected head must exist before this worker registers. Startup
+        # is a bootstrap report, not proof of a model response or task acceptance.
+        peers = api["_agent_relay_call"]("mios_agent_list", {})["agents"]
+        if not any(p["agent_id"] == row["head_id"] and p.get("online") is True for p in peers):
+            raise Blocked("expected_head_not_online")
+        token = secrets.token_hex(32)
+        registered = api["_agent_relay_call"]("mios_agent_register", {"agent_id": row["worker_id"],
+            "kind": row["agent"], "parent_agent_id": row["head_id"], "label": row["task_id"], "token": token})
+        if registered.get("agent_id") != row["worker_id"]:
+            raise Blocked("worker_registration_unverified")
+        ledger.write_lease(launch_id, token)
+        message_id = "startup-" + launch_id[:48]
+        ledger.update(launch_id, {"bootstrapping"}, relay_status="outcome_unknown", startup_message_id=message_id)
+        sent = api["_agent_relay_call"]("mios_agent_send", {"agent_id": row["worker_id"], "token": token,
+            "to": row["head_id"], "message_id": message_id,
+            "message": canonical({"event": "worker_bootstrap_ready", "launch_id": launch_id,
+                                  "task_id": row["task_id"], "worker_id": row["worker_id"], "provider_auth": "unverified"})})
+        if sent.get("message_id") != message_id or sent.get("to") != row["head_id"] or sent.get("status") not in {"queued", "received"}:
+            raise Blocked("startup_receipt_unverified")
+        ledger.update(launch_id, {"bootstrapping"}, state="bootstrap_registered", relay_status=sent["status"])
+        for key in ("MIOS_HEAD_BRIEF_FILE", "MIOS_HEAD_RELAY_ID", "MIOS_HEAD_ROLE", "TMUXOS_HELPER", "MIOS_TMUX_PRIVATE_SOCKET"):
+            os.environ.pop(key, None)
+        os.environ.update(MIOS_AGENT_ROLE="worker", MIOS_WORKER_LAUNCH_ID=launch_id,
+                          MIOS_TMUX_UI_SOCKET=ui["socket"], MIOS_TMUX_UI_PANE=ui["pane"])
+        brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
+        # The existing launcher projects MCP settings and starts the exact
+        # catalog executable. No login material is read/copied by this adapter.
+        result = subprocess.call([sys.executable, os.path.abspath(api["__file__"]), "--launch-agent", row["agent"], *worker_prompt(row, brief)])
+        ledger.update(launch_id, {"bootstrap_registered", "cli_started"}, state="exited", exit_code=result)
+        return result
+    except Blocked as error:
+        if claimed:
+            ledger.update(launch_id, {"bootstrapping", "bootstrap_registered"}, state="blocked", blocker=error.code)
+        print("[mios-worker] " + error.code, file=sys.stderr)
+        return 2
+    except Exception:
+        if claimed:
+            ledger.update(launch_id, {"bootstrapping", "bootstrap_registered", "cli_started"},
+                          state="outcome_unknown", blocker="worker_startup_unverified")
+        print("[mios-worker] worker_startup_unverified", file=sys.stderr)
+        return 2
+    finally:
+        if token is not None:
+            try:
+                api["_agent_relay_call"]("mios_agent_unregister", {"agent_id": row["worker_id"], "token": token})
+            except Exception:
+                pass
+            ledger.remove_lease(launch_id)
+
+
+def run_cli(api, argv):
+    binding = _find_worker(api)
+    if binding is None:
+        raise Blocked("worker_context_unavailable")
+    ledger, row = binding
+    if row["state"] != "bootstrap_registered" or Path(argv[0]) != _native_executable(api, next(
+            r for r in api["_agent_cli_config"]()["tools"] if r["name"] == row["agent"])):
+        raise Blocked("worker_cli_mismatch")
+    # Do not mark provider authentication or model readiness from Popen.
+    child = subprocess.Popen(argv)
+    try:
+        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid)
+    except Exception:
+        # The child is already started: don't replay or kill it on a receipt error.
+        print("[mios-worker] cli_start_receipt_unverified", file=sys.stderr)
+    return child.wait()

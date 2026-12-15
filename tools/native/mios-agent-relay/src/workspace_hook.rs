@@ -80,6 +80,13 @@ impl Flight {
     }
 }
 
+// Explicit unlock prevents a concurrently forked child retaining the lock after this pass.
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let _ = self._lock.unlock();
+    }
+}
+
 pub struct Ui {
     pub socket: String,
     pub pane: String,
@@ -542,6 +549,7 @@ mod tests {
         // SAFETY of the test: TMUX/TMUX_PANE unset -> nothing to bind, no tmux call, no SSOT read
         std::env::remove_var("TMUX");
         std::env::remove_var("TMUX_PANE");
+        std::env::remove_var("TMUXOS_HELPER");
         assert_eq!(run("ensure", None, None).unwrap(), "unbound");
     }
 

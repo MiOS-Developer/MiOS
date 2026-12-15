@@ -373,14 +373,23 @@ fn run_fed(
     ))
 }
 
+fn is_connect_timeout(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("failed to connect")
+        || lower.contains("connection timed out")
+        || lower.contains("connection timeout")
+        || lower.contains("could not connect to server")
+}
+
 impl Api for Curl {
     fn call(&self, request: &Request) -> Result<Response, ApiError> {
         let config = self.config(request)?;
         let deadline = Instant::now() + self.max_time + CONNECT_TIMEOUT;
         let (code, stdout, stderr) =
             run_fed(&self.program, &Self::ARGV, config.as_bytes(), deadline)?;
-        // 7: nothing accepted the connection.
-        if code == 7 {
+        // 7: nothing accepted the connection; 28 during connect phase happens on
+        // WSL2 mirrored loopback / dropped SYN instead of immediate ECONNREFUSED.
+        if code == 7 || (code == 28 && is_connect_timeout(&stderr)) {
             return Err(ApiError::Unreachable(format!(
                 "nothing answers at {}: Sunshine is not running there",
                 self.base
@@ -1563,6 +1572,48 @@ mod tests {
         assert!(matches!(
             curl.call(&list_clients(None)),
             Err(ApiError::Unreachable(_))
+        ));
+    }
+
+    #[test]
+    fn curl_connect_timeout_exit_28_is_unreachable_but_operation_timeout_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let connect_sh = dir.path().join("curl-connect-28.sh");
+        std::fs::write(
+            &connect_sh,
+            "#!/bin/sh\ncat >/dev/null\necho 'curl: (28) Failed to connect to localhost port 47990 after 1002 ms: Could not connect to server' >&2\nexit 28\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&connect_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let connect_curl = Curl {
+            program: connect_sh,
+            base: "https://localhost:47990".into(),
+            windows: false,
+            max_time: Duration::from_secs(1),
+        };
+        assert!(matches!(
+            connect_curl.call(&list_clients(None)),
+            Err(ApiError::Unreachable(_))
+        ));
+
+        let op_sh = dir.path().join("curl-op-28.sh");
+        std::fs::write(
+            &op_sh,
+            "#!/bin/sh\ncat >/dev/null\necho 'curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received' >&2\nexit 28\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&op_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let op_curl = Curl {
+            program: op_sh,
+            base: "https://localhost:47990".into(),
+            windows: false,
+            max_time: Duration::from_secs(1),
+        };
+        assert!(matches!(
+            op_curl.call(&list_clients(None)),
+            Err(ApiError::Failed(_))
         ));
     }
 

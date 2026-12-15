@@ -1599,6 +1599,7 @@ def write_gateway_settings(data: dict, suffix: str, owned: dict) -> None:
         "host": f"{gw['service']}.{suffix}", "sign_in": f"https://{gw['sign_in']}.{suffix}",
         "portal": mios_toml.expand_refs(data, gw["portal"]),
         "backends": {"/mcp" if name == "mcp" else f"/mcp/{name}": url for name, url in urls.items()},
+        "remote": (data.get("mcp", {}).get("agents", {}).get("remote", {})),
         "hosted": svc in eps and svc not in drained}), 0o644)
 
 

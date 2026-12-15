@@ -7,8 +7,8 @@
 `tailscale serve` forwards the shared name to this loopback service. Every request needs a bearer token
 that the Portal made for exactly this address, so a program that may use the tools at /mcp cannot operate
 the desktop at /mcp/computer. A request without one gets the 401 from which an MCP client starts the
-Portal's sign-in (the MCP authorization flow). Nothing a caller says about itself is believed, and neither
-its token nor its identity headers reach the MCP servers.
+Portal's sign-in (the MCP authorization flow). Nothing a caller says about itself is believed. None of
+its identity headers reach the MCP servers. The dedicated agents backend revalidates the resource token.
 
 mios-tailscale-sync writes the settings file (argv[1]) from [mcp.gateway] and the tailnet's name. Without
 that file the gateway knows no host of its own, so it refuses everything.
@@ -108,7 +108,9 @@ class Gateway:
         """Asked again and again while a request is open. The sync says whether this machine still has the name."""
         settings = self.settings()
         person = await self.person(settings, authorization, path) if settings.get("hosted") else None
-        return bool(person) and person.get("admin") is True and person["user"] == user
+        remote = settings.get("remote", {})
+        remote_ok = path != "/mcp/agents" or (remote.get("enabled") is True and user in remote.get("users", []))
+        return bool(person) and person.get("admin") is True and person["user"] == user and remote_ok
 
     async def cancel(self, url, headers, body):
         """Tell an MCP server to stop the call it works on. (Clients without a session cancel by closing the stream.)"""
@@ -152,11 +154,17 @@ class Gateway:
             return sign_in(', error="invalid_token"'), None
         if person.get("admin") is not True:     # every tool here runs with the operator's rights
             return rpc_error(403, "only an administrator of this machine may use its tools"), None
+        if path == "/mcp/agents":
+            remote = settings.get("remote", {})
+            if remote.get("enabled") is not True or person["user"] not in remote.get("users", []):
+                return rpc_error(403, "remote lane control is not permitted"), None
         return await self.forward(request, settings["backends"][path], person["user"], path, authorization[0])
 
     async def forward(self, request, url, user, path, authorization):
         # A program allowed to use the tools has no say over the desktop: that is another service, with its own token.
         headers = {**mcp_headers(request.headers, REQUEST_HEADERS), mios_callers.WITHOUT: "desktop"}
+        if path == "/mcp/agents":
+            headers["authorization"] = authorization
         if "mcp-session-id" in headers:
             headers["mcp-session-id"] = self.seal.open(headers["mcp-session-id"], user, path)
             if not headers["mcp-session-id"]:       # 404 tells an MCP client to start a new session

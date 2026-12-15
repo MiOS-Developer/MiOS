@@ -20,7 +20,7 @@ _CANONICAL_SECTIONS = {
     'agent_cli', 'keybindings', 'headscale', 'tailscale', 'aliases', 'workspace', 'generation',
     'node', 'open_terminal', 'updates', 'guacamole', 'streaming', 'nanokvm',
     'autounattend', 'hardware', 'smoke_tests', 'remote', 'boot', 'host', 'rde', 'spec', 'user_units', 'system', 'mons', 'settings_page',
-    'shared_login', 'k3s', 'ide'
+    'monitor', 'shared_login', 'k3s', 'ide'
 }
 
 def get_seeded_sections(data: dict) -> list:

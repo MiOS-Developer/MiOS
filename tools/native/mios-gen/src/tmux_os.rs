@@ -1135,6 +1135,9 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
         }
         Mode::Window => vec![
             "new-window".into(),
+            "-P".into(),
+            "-F".into(),
+            "#{pane_id}".into(),
             "-t".into(),
             format!("{session}:"),
             "-n".into(),
@@ -1173,6 +1176,8 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
             };
             vec![
                 "new-pane".into(),
+                "-T".into(),
+                t.label.clone(),
                 "-t".into(),
                 pane.clone(),
                 "-x".into(),
@@ -1190,7 +1195,21 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
         }
     };
     args.extend(argv);
-    Err(exec_tmux(&args))
+    if mode == Mode::Window {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let created = tmux(&refs)?;
+        // The tab name (-n) is not the pane title used by the shared
+        // renderer. Name only the pane returned by this exact creation.
+        if !created.strip_prefix('%').is_some_and(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+        }) {
+            return Err("application window created without a usable pane identity".into());
+        }
+        tmux(&["select-pane", "-t", &created, "-T", &t.label])?;
+        Ok(String::new())
+    } else {
+        Err(exec_tmux(&args))
+    }
 }
 
 /// `mios-gen tmux-os VERB ...`: runs inside a tmux job (TMUX and an explicit TMUX_PANE set by the binding).

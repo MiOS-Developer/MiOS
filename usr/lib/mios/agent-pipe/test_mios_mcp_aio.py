@@ -25,7 +25,26 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
+SSOT = ROOT / "usr/share/mios/mios.toml"
+if getattr(importlib.util.find_spec("mcp"), "origin", None) is None:
+    _mcp_py = tomllib.loads(SSOT.read_text(encoding="utf-8"))["mcp"]["python"]
+    if _mcp_py == sys.executable or not os.access(_mcp_py, os.X_OK):
+        raise SystemExit("the MCP SDK ([mcp].python) is required")
+    os.execv(_mcp_py, [_mcp_py, *sys.argv])
+
 RELAY = ROOT / "usr/libexec/mios/mios-mcp-server"
+_RELAY_CANDIDATES = [
+    ROOT / "tools/native/target/x86_64-unknown-linux-musl/release/mios-agent-relay",
+    ROOT / "tools/native/target/release/mios-agent-relay",
+    ROOT / "tools/native/target/debug/mios-agent-relay",
+]
+_REPO_RELAY = next((str(p) for p in _RELAY_CANDIDATES if p.is_file() and os.access(p, os.X_OK)), None)
+if _REPO_RELAY and not os.environ.get("MIOS_HOST_TOML"):
+    _aio_cfg_dir = tempfile.TemporaryDirectory(prefix="mios-aio-host-")
+    _aio_host = Path(_aio_cfg_dir.name) / "host.toml"
+    _aio_host.write_text(f'[mcp.agents]\nbinary = {json.dumps(_REPO_RELAY)}\n', encoding="utf-8")
+    os.environ["MIOS_HOST_TOML"] = str(_aio_host)
+    os.environ["MIOS_HOST_TOML_D"] = f"{_aio_cfg_dir.name}/absent-host.d"
 os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
 os.environ["MIOS_RESOLVER_NATIVE"] = "0"
 
@@ -411,7 +430,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
                            MIOS_USER_TOML_D=str(Path(cache) / "user.d"))
                 async with Client(StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)) as client:
                     names = {t.name for t in (await client.list_tools()).tools}
-                    self.assertEqual({n for n in names if not n.startswith(("mios_tmux_", "mios_agent_")) and n != "translate_frames"}, {t["name"] for t in catalog})
+                    self.assertEqual({n for n in names if not n.startswith(("mios_tmux_", "mios_agent_", "mios_workspace_")) and n != "translate_frames"}, {t["name"] for t in catalog})
                     for name, path, body in (
                         ("mios_test_verb", "/v1/dispatch", {"tool": "mios_test_verb", "args": {"x": 1}}),
                         ("mios_skill__test", "/skills/run", {"name": "test", "params": {"x": 1}}),
@@ -812,8 +831,8 @@ class TestAgentProjection(unittest.TestCase):
             self.assertIn("user-provider", oc["provider"])
             self.assertIn("user-server", oc["mcp"])
             cc = tomllib.loads(codex.read_text())
-            self.assertEqual(cc["model_provider"], "mios")
-            self.assertEqual(cc["model"], "projection-model")
+            self.assertNotIn("model_provider", cc)
+            self.assertNotIn("model", cc)
             self.assertEqual(cc["model_providers"]["mios"]["base_url"], endpoint)
             self.assertEqual(cc["model_providers"]["mios"]["wire_api"], "responses")
             self.assertIn("user-server", cc["mcp_servers"])
@@ -1142,7 +1161,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
 
     async def test_workspace_desktop_portrait_rotation_preserves_worker_processes(self):
         head = self.workspace()
-        self.assertEqual(len(self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()), 3)
+        self.assertEqual(len(self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()), 4 if CONFIG["workspace"].get("empty_spawn_cell") else 3)
         bridge = await self.admit(head)
         before = self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()
         self.assertEqual(len(before), 3 + CONFIG["workspace"]["worker_panes"])
@@ -1213,10 +1232,12 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.tmux('list-windows', '-t', self.session, '-F', '#{window_id}').splitlines()), 2)
             for pane, pid in pids.items():
                 self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"), pid)
+        dynamic_panes = {r["pane"] for r in bridge.visible_slots.values() if r.get("dynamic")}
         await bridge.close()
         remaining = self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
-        self.assertTrue(set(pids).isdisjoint(remaining), "closed dynamic workers must not become idle reservations")
-        self.assertEqual(len(self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()), 3)
+        self.assertTrue(dynamic_panes.isdisjoint(remaining), "closed dynamic workers must not become idle reservations")
+        self.assertEqual(len(self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()),
+                         4 if CONFIG["workspace"].get("empty_spawn_cell") else 3)
         self.assertEqual(self.tmux("display-message", "-p", "-t", self.head, "#{pane_id}"), self.head)
 
     async def legacy_reservation(self, head):

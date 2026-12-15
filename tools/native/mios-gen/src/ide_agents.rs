@@ -92,6 +92,7 @@ pub struct TerminalOnly {
 pub struct Extensions {
     pub enabled: bool,
     pub cli: String,
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub refresh_on_start: bool,
     pub install: Vec<Extension>,
     pub terminal_only: Vec<TerminalOnly>,
@@ -102,6 +103,7 @@ pub struct Config {
     pub enabled: bool,
     pub prefix: PathBuf,
     pub channel: String,
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub first_start: bool,
     pub export: Vec<String>,
     /// Every catalog row name, in catalog order.

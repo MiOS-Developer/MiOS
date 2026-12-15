@@ -22,6 +22,7 @@ pub mod images {
     pub const RPM_SIGNING_FILE_ENV: &str = "MIOS_RPM_SIGNING_KEY_FILE";
     pub const RPM_SIGNING_FILE_MARKER: &str =
         "id=mios_rpm_signing_key,src=${MIOS_RPM_SIGNING_KEY_FILE}";
+    #[cfg(unix)]
     const RPM_SIGNING_FILE_MAX: u64 = 256 * 1024;
 
     #[derive(Debug, Serialize)]

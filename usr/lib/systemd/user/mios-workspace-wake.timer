@@ -1,0 +1,15 @@
+# AI-hint: Guarded native systemd user timer triggering mios-workspace-wake.service on a bounded interval only while supervision state exists; never competes with legacy agents-watch or spawns duplicate crons.
+# AI-related: usr/lib/systemd/user/mios-workspace-wake.service, tools/native/mios-agent-relay/src/wake_subscriber.rs, usr/share/mios/mios.toml
+[Unit]
+Description=MiOS durable workspace wake subscriber cadence
+ConditionGroup=mios-ai
+ConditionPathExists=%t/mios/supervision-state.json
+
+[Timer]
+OnActiveSec=30s
+OnUnitActiveSec=30s
+AccuracySec=10s
+Unit=mios-workspace-wake.service
+
+[Install]
+WantedBy=timers.target

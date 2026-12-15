@@ -20,6 +20,7 @@ use std::process::Command;
 use toml::Value;
 
 /// A build that found the build lock held exits with EX_TEMPFAIL, as `flock -n -E 75` does.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub const LOCK_BUSY: i32 = 75;
 
 pub struct Opts {

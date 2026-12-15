@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+# AI-hint: Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision.
+# AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/render-myos-workspace-agent.py, usr/share/mios/ai/myos-workspace-agent.md, tests/test-workspace-supervision.py
+"""
+MiOS Pre-Tool Workspace-Only Execution Guard & Harness Capability Contract.
+
+Enforces that in MiOS workspace-only mode (`MIOS_WORKSPACE_ONLY=1` or explicit
+`--enforce`), terminal/command/subprocess execution routes strictly through
+explicitly owned visible MiOS workspace panes (`mios_tmux_*` with
+`isolated != true`), failing closed on hidden shells, generic `run_in_shell`,
+headless/hidden subagents (including hidden `/teamwork` teammates), separate OS
+terminals, speculative auth URL opens, or destructive session/worktree actions.
+
+Also provides:
+- Grounded, honest native capability inventory across MiOS CLI harnesses
+  (preserving built-in slash selectors and explicitly marking unsupported
+  native features rather than faking them).
+- Read-only classifier translating live `mios_agent_observe` snapshots into
+  typed `mios-agent-relay --supervise` job observations without mutating or
+  restarting any worker.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+# Tools explicitly denied under workspace-only pane execution.
+DENIED_HIDDEN_EXEC_TOOLS = frozenset({
+    "run_command",
+    "Bash",
+    "bash",
+    "shell",
+    "execute_bash",
+    "terminal",
+    "run_in_shell",
+    "mios_recipe__run_bash",
+    "mios_recipe__run_powershell",
+    "powershell_run",
+    "run_code",
+    "run_sandboxed_code",
+    "run_python_tool_script",
+    "mios_tmux_session_open",
+})
+
+# Subagent / teammate spawners that execute headless outside managed visible panes.
+DENIED_HEADLESS_SUBAGENT_TOOLS = frozenset({
+    "invoke_subagent",
+    "Agent",
+    "Task",
+    "spawn_agent",
+    "run_workflow",
+})
+
+# Managed visible MiOS workspace pane tools allowed when bound to owned visible slots.
+ALLOWED_VISIBLE_PANE_TOOLS = frozenset({
+    "mios_tmux_open_pane",
+    "mios_tmux_execute_command",
+    "mios_tmux_send_keys",
+    "mios_tmux_capture_pane",
+    "mios_tmux_close_pane",
+    "mios_tmux_list_slots",
+    "mios_tmux_pane_state",
+    "mios_tmux_watch_pane",
+    "mios_tmux_start_and_watch",
+    "mios_tmux_nested_workflow",
+    "mios_tmux_screenshot_pane",
+    "mios_tmux_notify",
+})
+
+# Read-only inspection and relay coordination tools always safe in workspace-only mode.
+ALLOWED_READONLY_AND_RELAY_TOOLS = frozenset({
+    "read_file",
+    "list_directory",
+    "find_local_file",
+    "find_file_fast",
+    "mios_agent_observe",
+    "mios_agent_list",
+    "mios_agent_status",
+    "mios_agent_register",
+    "mios_agent_send",
+    "mios_agent_receive",
+    "mios_agent_ack",
+    "mios_agent_lease",
+    "mios_workspace_slots",
+    "list_windows",
+    "update_steps",
+    "manage_task",
+    "schedule",
+})
+
+# Separate OS terminal / shell app binaries that must not be launched as side terminals.
+_TERMINAL_APP_RE = re.compile(
+    r"(^|[\\/])(wt|cmd|powershell|pwsh|conhost|alacritty|kitty|wezterm|gnome-terminal|konsole|xterm)(\.exe)?$",
+    re.IGNORECASE,
+)
+
+# Destructive pane/session/worktree patterns disallowed in routine worker execution.
+_DESTRUCTIVE_CMD_RE = re.compile(
+    r"\b(tmux\b[^\n]*\bkill-(session|server)\b|git\b[^\n]*\bworktree\s+remove\b|rm\s+-rf\s+(/|/home/user/wt|/home/user/MiOS|\.\./))",
+    re.IGNORECASE,
+)
+
+# Verified official auth URL prefixes permitted ONLY when backed by an observed CLI challenge.
+_VERIFIED_AUTH_URL_PREFIXES = (
+    "https://accounts.google.com/",
+    "https://claude.ai/",
+    "https://auth.openai.com/",
+    "https://github.com/login/device",
+)
+
+# Grounded MiOS Native Harness Capability Matrix (verified on X570).
+# Built-in slash selectors are preserved across all harnesses; unsupported native
+# capabilities are explicitly marked `False` / `"unsupported"` rather than faked.
+HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
+    "agy": {
+        "display_name": "Antigravity CLI",
+        "binary_hint": "/usr/lib/mios/agent-cli/native/agy",
+        "projected_role_asset": ".agents/agents/myos-workspace/agent.md",
+        "native_agent_selector": "/agents",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": True,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "builtin_subagent_visible_pane_binding": False,
+        "builtin_subagent_local_endpoint_routing": False,
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Built-in invoke_subagent/teamwork runs headless without visible MiOS tmux pane binding.",
+            "Built-in invoke_subagent accepts hosted model tiers only and cannot route directly to local MIOS_AI_ENDPOINT.",
+        ],
+    },
+    "claude": {
+        "display_name": "Claude Code",
+        "binary_hint": "/usr/local/bin/claude",
+        "projected_role_asset": ".claude/agents/myos-workspace.md",
+        "native_agent_selector": "/agents",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": True,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": True,
+        "pre_tool_hook_events": ["PreToolUse", "SubagentStop", "Stop"],
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Do not shadow built-in /agents selector; use PreToolUse hook + MiOS MCP read-only tools.",
+        ],
+    },
+    "codex": {
+        "display_name": "OpenAI Codex CLI",
+        "binary_hint": "/usr/bin/codex",
+        "projected_role_asset": ".codex/agents/myos-workspace.toml",
+        "native_agent_selector": "app-server / config.toml agents",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": True,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Custom /agent and /agents slash command registration is unsupported natively.",
+            "mios.toml sets [agent_cli.interaction.clients.codex.provider_values.mios.agents].enabled = false for local sessions.",
+            "Local X570 :8510 backend runs CPU-only (--n-gpu-layers 0 --parallel 1); GPU offload not verified.",
+        ],
+    },
+    "gemini": {
+        "display_name": "Gemini CLI",
+        "binary_hint": "/usr/lib/mios/agent-cli/npm/bin/gemini",
+        "projected_role_asset": ".gemini/agents/myos-workspace.md",
+        "native_agent_selector": "agents + custom commands (.gemini/commands)",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": True,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Google Code Assist OAuth rejects embedded user agents (MiOS Portal); must open verified link in regular system browser (Edge via mios-open-url).",
+            "Native PreToolUse shell interception is unsupported; enforce via outer MiOS workspace wrapper.",
+        ],
+    },
+    "opencode": {
+        "display_name": "OpenCode CLI",
+        "binary_hint": "/usr/local/bin/opencode",
+        "projected_role_asset": ".opencode/agents/myos-workspace.md",
+        "projected_command_assets": [".opencode/commands/agent.md", ".opencode/commands/agents.md"],
+        "native_agent_selector": "/agent, /agents (project command shims)",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": True,
+        "native_custom_slash_agent_override": True,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Local X570 :8510 backend is CPU-only (--n-gpu-layers 0 --parallel 1) and previously dropped streams (incomplete_stream); pause retries when backend unavailable.",
+        ],
+    },
+    "copilot": {
+        "display_name": "GitHub Copilot CLI",
+        "binary_hint": "/usr/bin/copilot",
+        "projected_role_asset": ".github/agents/myos-workspace.agent.md",
+        "native_agent_selector": "agent profile (.github/agents/*.agent.md)",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Custom /agent and /agents slash registration and native PreToolUse hooks are unsupported.",
+            "SSOT mios.toml launch_template 'copilot --exec {task}' is rejected by installed Copilot CLI 1.0.114 (non-auth CLI flag mismatch).",
+        ],
+    },
+    "vibe": {
+        "display_name": "Mistral Vibe CLI",
+        "binary_hint": "/usr/lib/mios/agent-cli/bin/vibe",
+        "projected_role_asset": ".vibe/agents/myos-workspace.toml",
+        "native_agent_selector": "native agent profile (.vibe/agents/*.toml)",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_tmux_list_slots", "mios_tmux_capture_pane", "mios_agent_observe"],
+        "unavailable_runtime_features": [
+            "Custom /agent and /agents slash override and native PreToolUse hook interception are unsupported.",
+        ],
+    },
+    "zcode": {
+        "display_name": "ZCode",
+        "projected_role_asset": None,
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_agent_observe"],
+        "unavailable_runtime_features": ["No native workspace agent profile format in current MiOS SSOT."],
+    },
+    "aider": {
+        "display_name": "Aider",
+        "projected_role_asset": None,
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": [],
+        "unavailable_runtime_features": ["MCP is disabled in mios.toml (mcp = false); no native /agent or /agents support."],
+    },
+    "claude-cloud": {
+        "display_name": "Claude Cloud",
+        "projected_role_asset": ".claude/agents/myos-workspace.md",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_agent_observe"],
+        "unavailable_runtime_features": ["Cloud-dispatched session; no direct local tmux pane attachment."],
+    },
+    "codex-cloud": {
+        "display_name": "Codex Cloud",
+        "projected_role_asset": ".codex/agents/myos-workspace.toml",
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": ["mios_agent_observe"],
+        "unavailable_runtime_features": ["Experimental cloud-dispatched session; no direct local tmux pane attachment."],
+    },
+    "jules": {
+        "display_name": "Jules Cloud",
+        "projected_role_asset": None,
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": [],
+        "unavailable_runtime_features": ["MCP disabled; cloud remote session only."],
+    },
+    "gh-agent-task": {
+        "display_name": "GitHub Agent Task",
+        "projected_role_asset": None,
+        "preserves_builtin_selectors": True,
+        "native_custom_subagents": False,
+        "native_custom_slash_agent_override": False,
+        "native_pre_tool_hook": False,
+        "readonly_mios_mcp_path": [],
+        "unavailable_runtime_features": ["MCP disabled; cloud remote session only."],
+    },
+}
+
+
+def evaluate_tool_call(
+    tool_name: str,
+    arguments: Optional[Dict[str, Any]] = None,
+    *,
+    owned_slots: Optional[Iterable[int]] = None,
+    workspace_only: bool = True,
+    observed_auth_urls: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """Fail-closed pre-tool guard for MiOS workspace-only execution."""
+    args = arguments if isinstance(arguments, dict) else {}
+    normalized = (tool_name or "").strip()
+    if not normalized:
+        return {"allow": False, "code": "empty_tool_name", "reason": "tool name required"}
+
+    if not workspace_only:
+        return {"allow": True, "code": "guard_disabled", "reason": "workspace_only mode not enabled"}
+
+    # Normalize MCP-prefixed names (e.g. mios-control:mios_tmux_execute_command).
+    short = normalized.split(":")[-1]
+
+    if short in DENIED_HIDDEN_EXEC_TOOLS:
+        return {
+            "allow": False,
+            "code": "hidden_shell_denied",
+            "reason": (
+                f"tool {short!r} executes outside an explicitly owned visible MiOS workspace pane; "
+                "use mios_tmux_execute_command on an owned visible slot instead"
+            ),
+        }
+
+    if short in DENIED_HEADLESS_SUBAGENT_TOOLS:
+        return {
+            "allow": False,
+            "code": "headless_subagent_denied",
+            "reason": (
+                f"tool {short!r} spawns a hidden/headless subagent without a visible MiOS workspace pane; "
+                "keep coordination in the registered head using managed visible slots"
+            ),
+        }
+
+    if short in {"launch_windows_app", "apps"}:
+        target = str(args.get("app") or args.get("executable") or args.get("command") or "")
+        if _TERMINAL_APP_RE.search(target):
+            return {
+                "allow": False,
+                "code": "separate_terminal_denied",
+                "reason": f"separate OS terminal launch ({target!r}) is disallowed in workspace-only mode",
+            }
+
+    if short == "open_url":
+        url = str(args.get("url") or "").strip()
+        observed = set(observed_auth_urls or ())
+        if url not in observed:
+            return {
+                "allow": False,
+                "code": "speculative_url_denied",
+                "reason": "opening speculative or unverified auth/browser URLs is disallowed; open only an exact URL emitted by an active CLI auth challenge",
+            }
+        if not any(url.startswith(prefix) for prefix in _VERIFIED_AUTH_URL_PREFIXES):
+            return {
+                "allow": False,
+                "code": "unverified_auth_origin",
+                "reason": f"URL origin is not a verified official provider auth origin: {url!r}",
+            }
+        return {"allow": True, "code": "verified_auth_url", "reason": "verified observed CLI auth challenge URL"}
+
+    if short in ALLOWED_VISIBLE_PANE_TOOLS:
+        if args.get("isolated") is True:
+            return {
+                "allow": False,
+                "code": "isolated_headless_pane_denied",
+                "reason": "isolated=true headless panes are disallowed in workspace-only mode",
+            }
+        if short == "mios_tmux_close_pane" and args.get("slot") == "all":
+            return {
+                "allow": False,
+                "code": "bulk_close_denied",
+                "reason": "slot='all' bulk pane close is disallowed; retire only explicitly owned finished slot numbers",
+            }
+        if owned_slots is not None and short in {
+            "mios_tmux_execute_command",
+            "mios_tmux_send_keys",
+            "mios_tmux_close_pane",
+        }:
+            slot = args.get("slot")
+            owned_set = set(owned_slots)
+            if not isinstance(slot, int) or slot not in owned_set:
+                return {
+                    "allow": False,
+                    "code": "unowned_slot_denied",
+                    "reason": f"slot {slot!r} is not in explicitly owned visible slots {sorted(owned_set)}",
+                }
+        cmd_text = str(args.get("command") or args.get("keys") or "")
+        if cmd_text and _DESTRUCTIVE_CMD_RE.search(cmd_text):
+            return {
+                "allow": False,
+                "code": "destructive_workspace_op_denied",
+                "reason": "destructive tmux session kill or worktree deletion is disallowed without explicit operator confirmation",
+            }
+        return {"allow": True, "code": "visible_managed_pane", "reason": f"allowed visible MiOS pane tool {short}"}
+
+    if short in ALLOWED_READONLY_AND_RELAY_TOOLS or short in {"write_file", "edit_file"}:
+        return {"allow": True, "code": "allowed_tool", "reason": f"allowed workspace tool {short}"}
+
+    return {
+        "allow": False,
+        "code": "unknown_tool_fail_closed",
+        "reason": f"tool {short!r} is not allowlisted for workspace-only execution",
+    }
+
+
+def classify_observation_panes(
+    observation: Dict[str, Any],
+    *,
+    head_id: str,
+    head_pane: str,
+    socket: str,
+    pane_transcripts: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Read-only classifier mapping a live `mios_agent_observe` snapshot into typed
+    `mios-agent-relay --supervise` job observations for a single registered head.
+    - Ignores unrelated sockets, foreign heads, anchors, observers, and metrics panes.
+    - Classifies bare shells / `sleep` placeholders strictly as `idle` (never `done` or `running`).
+    - Detects explicit auth challenges (`auth_needed`), stalled/failing local backends
+      (`blocked_backend` with `retry_suppressed=True`), dead panes (`exited`), and active CLIs (`running`).
+    """
+    transcripts = pane_transcripts or {}
+    out: List[Dict[str, Any]] = []
+    for row in observation.get("panes") or []:
+        if not isinstance(row, dict):
+            continue
+        if row.get("socket") != socket:
+            continue
+        if row.get("parent_pane") != head_pane:
+            continue
+        role = str(row.get("role") or "")
+        if not role.startswith("W"):
+            continue
+        pane_id = str(row.get("pane") or "")
+        slot = str(row.get("slot") or "")
+        cmd = str(row.get("command") or "")
+        kind = str(row.get("agent_kind") or "") or cmd
+        dead = bool(row.get("dead"))
+        text = transcripts.get(pane_id, "")
+        job_id = f"slot-{slot or pane_id.lstrip('%')}-{kind or 'worker'}"
+
+        state = "running"
+        summary = f"pane {pane_id} running {kind} ({cmd})"
+        auth_challenge_id: Optional[str] = None
+        retry_suppressed = False
+
+        if dead:
+            state = "exited"
+            summary = f"pane {pane_id} exited ({kind})"
+        elif cmd in {"sleep", "bash", "sh", "zsh"} and not text.strip():
+            state = "idle"
+            summary = f"pane {pane_id} is idle placeholder/shell ({cmd}); not active work"
+        elif any(
+            marker in text
+            for marker in (
+                "Sign in with Google",
+                "Enter Gemini API Key",
+                "accounts.google.com/o/oauth2",
+                "Please run /login",
+                "Authorization code",
+            )
+        ):
+            state = "auth_needed"
+            digest = hashlib.sha256(f"{pane_id}:{text[-240:]}".encode("utf-8")).hexdigest()[:12]
+            auth_challenge_id = f"cli-auth-{pane_id.lstrip('%')}-{digest}"
+            summary = f"pane {pane_id} ({kind}) awaiting operator sign-in"
+        elif any(
+            marker in text
+            for marker in (
+                "incomplete_stream",
+                "unexpected argument '--exec'",
+                "MIOS_AI_ENDPOINT",
+                "unavailable or rejected",
+            )
+        ):
+            state = "blocked_backend" if "incomplete_stream" in text or "MIOS_AI_ENDPOINT" in text else "failed"
+            retry_suppressed = state == "blocked_backend"
+            summary = f"pane {pane_id} ({kind}) blocked/failed; retries suppressed={retry_suppressed}"
+        elif cmd in {"sleep", "bash", "sh", "zsh"}:
+            state = "idle"
+            summary = f"pane {pane_id} returned to idle shell ({cmd})"
+
+        out.append({
+            "job_id": job_id,
+            "head_id": head_id,
+            "pane_id": pane_id,
+            "harness": kind,
+            "state": state,
+            "summary": summary,
+            "evidence_digest": hashlib.sha256(f"{pane_id}|{cmd}|{dead}|{state}".encode("utf-8")).hexdigest()[:16],
+            "auth_challenge_id": auth_challenge_id,
+            "transport_ack_only": False,
+            "retry_suppressed": retry_suppressed,
+        })
+    return out
+
+
+def _parse_hook_stdin(raw: str) -> Tuple[str, Dict[str, Any]]:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("hook payload must be a JSON object")
+    tool_name = str(payload.get("tool_name") or payload.get("tool") or payload.get("name") or "")
+    tool_input = payload.get("tool_input") or payload.get("arguments") or {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    return tool_name, tool_input
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--check-tool", help="JSON object with tool_name and tool_input/arguments")
+    ap.add_argument("--claude-pre-tool-hook", action="store_true", help="Read Claude PreToolUse JSON from stdin")
+    ap.add_argument("--owned-slots", default="", help="Comma-separated owned visible slot numbers (e.g. 2,3,5,6)")
+    ap.add_argument("--observed-auth-url", action="append", default=[], help="Observed verified CLI auth URL")
+    ap.add_argument("--inventory", action="store_true", help="Print grounded native MiOS harness capability matrix")
+    ap.add_argument("--classify-observation", type=Path, help="Classify live mios_agent_observe JSON file (read-only)")
+    ap.add_argument("--head-id", default="mios-teamwork-head-p1")
+    ap.add_argument("--head-pane", default="%1")
+    ap.add_argument("--socket", default="/tmp/tmux-1000/mios-human")
+    args = ap.parse_args(argv)
+
+    if args.inventory:
+        print(json.dumps({"schema": "mios.workspace.harness_inventory.v1", "harnesses": HARNESS_CAPABILITIES}, indent=2))
+        return 0
+
+    if args.classify_observation:
+        obs = json.loads(args.classify_observation.read_text(encoding="utf-8"))
+        classified = classify_observation_panes(
+            obs, head_id=args.head_id, head_pane=args.head_pane, socket=args.socket
+        )
+        print(json.dumps({"head_id": args.head_id, "observations": classified}, indent=2))
+        return 0
+
+    owned = None
+    if args.owned_slots.strip():
+        owned = [int(s.strip()) for s in args.owned_slots.split(",") if s.strip()]
+
+    if args.claude_pre_tool_hook:
+        raw = sys.stdin.read()
+        tool_name, tool_input = _parse_hook_stdin(raw)
+    elif args.check_tool:
+        tool_name, tool_input = _parse_hook_stdin(args.check_tool)
+    else:
+        ap.error("provide --check-tool, --claude-pre-tool-hook, --inventory, or --classify-observation")
+        return 2
+
+    decision = evaluate_tool_call(
+        tool_name,
+        tool_input,
+        owned_slots=owned,
+        workspace_only=True,
+        observed_auth_urls=args.observed_auth_url,
+    )
+    print(json.dumps(decision))
+    return 0 if decision["allow"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

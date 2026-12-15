@@ -261,8 +261,9 @@ _mios_input MIOS_PORTS_OPENCODE_GATEWAY MIOS_PORT_OPENCODE_GATEWAY MIOS_OPENCODE
 : "${MIOS_AGENT_CLI_LINUX_PREFIX:=/usr/lib/mios/agent-cli}"
 : "${MIOS_AGENT_CLI_NODE_MIN_MAJOR:=22}"
 : "${MIOS_AGENT_CLI_PYTHON:=python3.12}"
-[ -n "${MIOS_AGENT_CLI_TOOLS+x}" ] || MIOS_AGENT_CLI_TOOLS='{ experimental = false, kind = "npm", launch_template = "claude -p {task}", mcp = true, name = "claude", package = "@anthropic-ai/claude-code", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, kind = "cloud", launch_template = "claude --cloud {task}", mcp = true, name = "claude-cloud", package = "@anthropic-ai/claude-code", required_credentials = ["ANTHROPIC_API_KEY"], result_template = "claude --teleport {id}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", env = { DISABLE_AUTOUPDATER = "1" } },{ experimental = false, kind = "npm", launch_template = "codex exec {task}", mcp = true, name = "codex", package = "@openai/codex", required_credentials = ["OPENAI_API_KEY"] },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = true, kind = "cloud", launch_template = "codex cloud exec --env {env_id} {task}", mcp = true, name = "codex-cloud", package = "@openai/codex", required_credentials = ["OPENAI_API_KEY"], result_template = "codex apply {task_id}", status_template = "codex cloud list --json" },{ experimental = false, kind = "npm", launch_template = "gemini -p {task} -o json --approval-mode default", mcp = true, name = "gemini", package = "@google/gemini-cli", required_credentials = ["GEMINI_API_KEY"] },{ experimental = false, kind = "npm", launch_template = "copilot --exec {task}", mcp = true, name = "copilot", package = "@github/copilot", required_credentials = ["GITHUB_TOKEN"] },{ experimental = false, kind = "npm", launch_template = "opencode run {task}", mcp = true, name = "opencode", package = "opencode-ai", required_credentials = [] },{ bundle = "cloud", experimental = false, kind = "native", launch_template = "zcode {task}", mcp = true, name = "zcode", required_credentials = [], runtime_backend = "cloud", windows_binary = "zcode.cmd" },{ experimental = false, kind = "native", launch_template = "agy -p {task} --output-format json", mcp = true, name = "agy", required_credentials = ["ANTIGRAVITY_API_KEY"] },{ experimental = false, kind = "python", launch_template = "aider --message {task}", mcp = false, name = "aider", required_credentials = ["OPENAI_API_KEY"] },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, kind = "cloud", launch_template = "jules remote new --repo {repo} --session {task}", mcp = false, name = "jules", package = "@google/jules", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"], result_template = "jules remote pull --session {id}", status_template = "jules remote list --session" },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, kind = "cloud", launch_template = "gh agent-task create {task} -b {base} -R {repo}", mcp = false, name = "gh-agent-task", required_credentials = ["GITHUB_TOKEN"], result_template = "gh agent-task view {id} --json pullRequestUrl", status_template = "gh agent-task view {id} --json state,pullRequestUrl" }'
+[ -n "${MIOS_AGENT_CLI_TOOLS+x}" ] || MIOS_AGENT_CLI_TOOLS='{ executable = "/usr/bin/hermes", experimental = false, header_ascii = "[he]", header_glyph = "⚚", kind = "native", launch_template = "hermes chat -q {task}", mcp = false, name = "hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", required_credentials = [], system_owned = true },{ experimental = false, header_ascii = "[vb]", header_glyph = "󱠾", kind = "python", launch_template = "vibe --prompt {task} --output json", mcp = false, name = "vibe", package = "mistral-vibe", required_credentials = ["MISTRAL_API_KEY"] },{ experimental = false, header_ascii = "[cl]", header_glyph = "󰚩", kind = "npm", launch_template = "claude -p {task}", mcp = true, name = "claude", package = "@anthropic-ai/claude-code", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, header_ascii = "[cl]", header_glyph = "󰚩", kind = "cloud", launch_template = "claude --cloud {task}", mcp = true, name = "claude-cloud", package = "@anthropic-ai/claude-code", required_credentials = ["ANTHROPIC_API_KEY"], result_template = "claude --teleport {id}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", env = { DISABLE_AUTOUPDATER = "1" } },{ experimental = false, header_ascii = "[cx]", header_glyph = "", kind = "npm", launch_template = "codex exec {task}", mcp = true, name = "codex", package = "@openai/codex", required_credentials = ["OPENAI_API_KEY"] },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = true, header_ascii = "[cx]", header_glyph = "", kind = "cloud", launch_template = "codex cloud exec --env {env_id} {task}", mcp = true, name = "codex-cloud", package = "@openai/codex", required_credentials = ["OPENAI_API_KEY"], result_template = "codex apply {task_id}", status_template = "codex cloud list --json" },{ experimental = false, header_ascii = "[gm]", header_glyph = "󰊭", kind = "npm", launch_template = "gemini -p {task} -o json --approval-mode default", mcp = true, name = "gemini", package = "@google/gemini-cli", required_credentials = ["GEMINI_API_KEY"] },{ experimental = false, header_ascii = "[cp]", header_glyph = "", kind = "npm", launch_template = "copilot --exec {task}", mcp = true, name = "copilot", package = "@github/copilot", required_credentials = ["GITHUB_TOKEN"] },{ experimental = false, header_ascii = "[oc]", header_glyph = "", kind = "npm", launch_template = "opencode run {task}", mcp = true, name = "opencode", package = "opencode-ai", required_credentials = [] },{ bundle = "cloud", experimental = false, header_ascii = "[zc]", header_glyph = "󰨞", kind = "native", launch_template = "zcode {task}", mcp = true, name = "zcode", required_credentials = [], runtime_backend = "cloud", windows_binary = "zcode.cmd" },{ experimental = false, header_ascii = "[ag]", header_glyph = "󰒋", kind = "native", launch_template = "agy -p {task} --output-format json", mcp = true, name = "agy", required_credentials = ["ANTIGRAVITY_API_KEY"] },{ experimental = false, header_ascii = "[ai]", header_glyph = "󰚩", kind = "python", launch_template = "aider --message {task}", mcp = false, name = "aider", required_credentials = ["OPENAI_API_KEY"] },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, header_ascii = "[jl]", header_glyph = "󰊤", kind = "cloud", launch_template = "jules remote new --repo {repo} --session {task}", mcp = false, name = "jules", package = "@google/jules", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"], result_template = "jules remote pull --session {id}", status_template = "jules remote list --session" },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, header_ascii = "[gh]", header_glyph = "", kind = "cloud", launch_template = "gh agent-task create {task} -b {base} -R {repo}", mcp = false, name = "gh-agent-task", required_credentials = ["GITHUB_TOKEN"], result_template = "gh agent-task view {id} --json pullRequestUrl", status_template = "gh agent-task view {id} --json state,pullRequestUrl" }'
 : "${MIOS_AGENT_CLI_UV_PACKAGE:=uv}"
+: "${MIOS_AGENT_CLI_VIBE_PACKAGE:=mistral-vibe}"
 [ -n "${MIOS_AGENT_CLI_WINDOWS_DIRECTORY+x}" ] || MIOS_AGENT_CLI_WINDOWS_DIRECTORY='MiOS\agents'
 : "${MIOS_AGENT_CLI_WINDOWS_NODE_PACKAGE:=OpenJS.NodeJS.LTS}"
 [ -n "${MIOS_AGENT_CLI_WINDOWS_PREFIX+x}" ] || MIOS_AGENT_CLI_WINDOWS_PREFIX='C:\usr\lib\mios\agent-cli'
@@ -918,7 +919,7 @@ _mios_input MIOS_PATHS_BUILD_DIR MIOS_BUILD_DIR || { return 1 2>/dev/null || exi
 : "${MIOS_BUILD_NATIVE_CATEGORIES_DAEMONS_BINARIES:=mios-node,mios-wallpaperd,mios-inputd,mios-pip-gravity}"
 : "${MIOS_BUILD_NATIVE_CATEGORIES_DAEMONS_EXPOSE_BIN:=true}"
 : "${MIOS_BUILD_NATIVE_CATEGORIES_DAEMONS_INSTALL_DIR:=/usr/libexec/mios}"
-: "${MIOS_BUILD_NATIVE_CATEGORIES_SERVICES_BINARIES:=mios-agent-relay,mios-ssh-ca,mios-open-terminal-shell}"
+: "${MIOS_BUILD_NATIVE_CATEGORIES_SERVICES_BINARIES:=mios-agent-relay,mios-ssh-ca,mios-open-terminal-shell,mios-compositor-exec}"
 : "${MIOS_BUILD_NATIVE_CATEGORIES_SERVICES_EXPOSE_BIN:=false}"
 : "${MIOS_BUILD_NATIVE_CATEGORIES_SERVICES_INSTALL_DIR:=/usr/libexec/mios}"
 : "${MIOS_BUILD_NATIVE_LINUX_AUDIT_SCOPES:=usr/lib/mios/portal,usr/libexec/mios/rdp-native,usr/libexec/mios}"
@@ -1547,6 +1548,21 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 : "${MIOS_DEPLOY_VERIFY_MIN_BYTES:=4194304}"
 [ -n "${MIOS_DESKTOP_APPS+x}" ] || MIOS_DESKTOP_APPS='{ default = false, description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark, WSLg-compatible with the split-renderer override below).", id = "org.gnome.Epiphany", remote = "flathub", role = "browser", overrides = { GDK_BACKEND = "x11", WEBKIT_DISABLE_COMPOSITING_MODE = 1, WEBKIT_DISABLE_DMABUF_RENDERER = 1 } },{ default = false, description = "Zen -- secondary MiOS flatpak browser; SSOT web/chrome CSS and prefs from [browser.zen] via mios-theme-render --web; launched through mios-flatpak-run.", desktop = "mios-zen", id = "app.zen_browser.zen", remote = "flathub", role = "browser" },{ default = true, description = "GNOME Files (Nautilus). Devel build because Flathub stable is EOL on GNOME 3.28 runtime.", id = "org.gnome.Nautilus.Devel", remote = "gnome-nightly", role = "file-manager" },{ default = true, description = "Ptyxis -- GNOME 47-era libadwaita terminal (the rename of org.gnome.Ptyxis).", id = "app.devsuite.Ptyxis", remote = "flathub", role = "terminal" },{ default = false, description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run.", id = "com.google.ChromeDev", launcher = "mios-chrome", remote = "flathub", role = "browser", com = { google = { ChromeDev = { overrides = { CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1", GDK_BACKEND = "wayland" } } } } },{ default = false, description = "Chromium Web Browser (FOSS upstream). Operator-facing alt browser + CDP automation target.", id = "org.chromium.Chromium", launcher = "mios-chromium", remote = "flathub", role = "browser", org = { chromium = { Chromium = { overrides = { CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1", GDK_BACKEND = "wayland" } } } } },{ default = true, description = "GNOME shell extensions manager.", id = "com.mattjakeman.ExtensionManager", remote = "flathub", role = "extensions" },{ default = true, description = "Flatseal -- per-flatpak permissions UI.", id = "com.github.tchx84.Flatseal", remote = "flathub", role = "flatpak-permissions" },{ description = "adw-gtk3-dark theme extension (consumed by GTK3 apps inside flatpak sandboxes).", id = "org.gtk.Gtk3theme.adw-gtk3-dark", remote = "flathub" },{ description = "adw-gtk3 theme extension (light variant, kept for apps that auto-switch).", id = "org.gtk.Gtk3theme.adw-gtk3", remote = "flathub" }'
 [ -n "${MIOS_DESKTOP_APP_TYPES+x}" ] || MIOS_DESKTOP_APP_TYPES='{ default = "mios-portal", description = "Web browser -- MiOS-Portal (the native Gecko build, [desktop.portal.gecko]) on Linux; Zen (the Windows default browser) on Windows / '"'"'my browser'"'"' intent.", os_pref = "linux-first", type = "browser", windows_default = "zen" },{ default = "nautilus", description = "File manager.", os_pref = "linux-first", type = "files" },{ default = "texteditor", description = "Text editor.", os_pref = "linux-first", type = "editor" },{ default = "ptyxis", description = "Terminal emulator.", os_pref = "linux-first", type = "terminal" },{ default = "showtime", description = "Media / video player.", os_pref = "linux-first", type = "media" },{ description = "Games + game launchers -- the Windows side (Steam/Epic/GOG/Xbox).", os_pref = "windows", type = "games", windows_default = "steam" },{ default = "gnome-control-center", description = "System settings -- both OSes have one; agent picks by which system the ask targets.", os_pref = "both", type = "settings" },{ description = "System / OS apps -- assume either side; agent discerns from context.", os_pref = "both", type = "system" },{ os_priority = "windows", type = "games" },{ os_priority = "both", type = "settings" },{ os_priority = "both", type = "system" },{ linux_default = "mios-portal", os_priority = "linux-first", type = "browser", windows_default = "zen" },{ os_priority = "linux-first", type = "fallback" }'
+: "${MIOS_DESKTOP_COMPOSITOR_BUSY_PCT:=30}"
+: "${MIOS_DESKTOP_COMPOSITOR_ENABLED:=true}"
+: "${MIOS_DESKTOP_COMPOSITOR_GPU_MEMORY_PCT:=90}"
+: "${MIOS_DESKTOP_COMPOSITOR_GPU_PRIORITY:=true}"
+: "${MIOS_DESKTOP_COMPOSITOR_GPU_PRIORITY_EXEC:=/usr/libexec/mios/mios-compositor-exec}"
+: "${MIOS_DESKTOP_COMPOSITOR_INTERVAL_MS:=500}"
+: "${MIOS_DESKTOP_COMPOSITOR_MAX_SHARE_PCT:=50}"
+: "${MIOS_DESKTOP_COMPOSITOR_MIN_THREADS:=2}"
+: "${MIOS_DESKTOP_COMPOSITOR_PIN:=true}"
+: "${MIOS_DESKTOP_COMPOSITOR_PRIORITY:=1}"
+[ -n "${MIOS_DESKTOP_COMPOSITOR_PROGRAMS+x}" ] || MIOS_DESKTOP_COMPOSITOR_PROGRAMS='{ path = "/usr/bin/Hyprland", pin = "guard" },{ path = "/usr/bin/cage", pin = "started" },{ path = "/usr/bin/gnome-shell", pin = "never" },{ path = "/usr/bin/gamescope", pin = "never" }'
+: "${MIOS_DESKTOP_COMPOSITOR_RUNAWAY_MS:=1500}"
+: "${MIOS_DESKTOP_COMPOSITOR_SHRINK_AFTER_S:=60}"
+: "${MIOS_DESKTOP_COMPOSITOR_WAIT_PCT:=2}"
+: "${MIOS_DESKTOP_COMPOSITOR_WAKEUPS_PER_S:=10}"
 : "${MIOS_DESKTOP_CONTROLS_BACKUP_SUFFIX:=controls-backup}"
 : "${MIOS_DESKTOP_CONTROLS_CAPTURE_TIMEOUT_MS:=10000}"
 : "${MIOS_DESKTOP_CONTROLS_EDITABLE:=keybindings.global.bindings,keybindings.global.controller.system_layer,keybindings.global.controller.room,keybindings.tmux.bindings,desktop.hyprland.bindings,desktop.screenshot.bindings,desktop.shaderglass.bindings}"
@@ -2469,6 +2485,12 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_PORTAL_START_ON_LOGIN:=true}"
 : "${MIOS_DESKTOP_PORTAL_SURFACE_OPACITY_PCT:=55}"
 : "${MIOS_DESKTOP_PORTAL_WIDTH:=1280}"
+: "${MIOS_DESKTOP_REMOTE_WINDOWS_ENABLED:=true}"
+: "${MIOS_DESKTOP_REMOTE_WINDOWS_LAUNCH_FILE:=mios-lamp-launch.json}"
+: "${MIOS_DESKTOP_REMOTE_WINDOWS_LAUNCH_MATCH_MS:=30000}"
+: "${MIOS_DESKTOP_REMOTE_WINDOWS_RETURN_SETTLE_MS:=1500}"
+: "${MIOS_DESKTOP_REMOTE_WINDOWS_RETURN_WITHIN_MIN:=1440}"
+: "${MIOS_DESKTOP_REMOTE_WINDOWS_STATE_FILE:=mios-remote-windows.json}"
 : "${MIOS_DESKTOP_RESUME_COMMAND:=systemd-run,--user,--scope,--slice=app.slice,--collect,--quiet,--}"
 : "${MIOS_DESKTOP_RESUME_DESKTOP_LAUNCHER:=/usr/libexec/mios/mios-desktop-launch}"
 : "${MIOS_DESKTOP_RESUME_ENABLED:=true}"
@@ -3544,6 +3566,9 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDE_AGENTS_RECIPES_AGY_URL_KEY:=antigravity_linux_installer}"
 : "${MIOS_IDE_AGENTS_RECIPES_AIDER_METHOD:=uv-tool}"
 : "${MIOS_IDE_AGENTS_RECIPES_AIDER_PACKAGE_KEY:=aider_package}"
+: "${MIOS_IDE_AGENTS_RECIPES_HERMES_METHOD:=image}"
+: "${MIOS_IDE_AGENTS_RECIPES_VIBE_METHOD:=uv-tool}"
+: "${MIOS_IDE_AGENTS_RECIPES_VIBE_PACKAGE_KEY:=vibe_package}"
 : "${MIOS_IDE_AGENTS_RECIPES_ZCODE_METHOD:=image}"
 : "${MIOS_IDE_AGENTS_STATE_AGY:=.gemini/antigravity-cli/}"
 : "${MIOS_IDE_AGENTS_STATE_CLAUDE:=.claude/,.claude.json}"
@@ -3566,7 +3591,7 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDE_EXTENSIONS_ENABLED:=true}"
 [ -n "${MIOS_IDE_EXTENSIONS_INSTALL+x}" ] || MIOS_IDE_EXTENSIONS_INSTALL='{ agent = "claude", id = "anthropic.claude-code" },{ agent = "codex", id = "openai.chatgpt" },{ agent = "gemini", id = "google.geminicodeassist" },{ agent = "opencode", id = "sst-dev.opencode" }'
 : "${MIOS_IDE_EXTENSIONS_REFRESH_ON_START:=true}"
-[ -n "${MIOS_IDE_EXTENSIONS_TERMINAL_ONLY+x}" ] || MIOS_IDE_EXTENSIONS_TERMINAL_ONLY='{ agent = "claude-cloud", reason = "the claude row'"'"'s extension and CLI serve it" },{ agent = "codex-cloud", reason = "the codex row'"'"'s extension and CLI serve it" },{ agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor'"'"'s own editors only" },{ agent = "zcode", reason = "no Open VSX extension" },{ agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },{ agent = "aider", reason = "no Open VSX extension" },{ agent = "jules", reason = "no Open VSX extension" },{ agent = "gh-agent-task", reason = "a command of the system gh CLI" }'
+[ -n "${MIOS_IDE_EXTENSIONS_TERMINAL_ONLY+x}" ] || MIOS_IDE_EXTENSIONS_TERMINAL_ONLY='{ agent = "claude-cloud", reason = "the claude row'"'"'s extension and CLI serve it" },{ agent = "codex-cloud", reason = "the codex row'"'"'s extension and CLI serve it" },{ agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor'"'"'s own editors only" },{ agent = "zcode", reason = "no Open VSX extension" },{ agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },{ agent = "aider", reason = "no Open VSX extension" },{ agent = "jules", reason = "no Open VSX extension" },{ agent = "gh-agent-task", reason = "a command of the system gh CLI" },{ agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },{ agent = "vibe", reason = "no Open VSX extension" }'
 : "${MIOS_IDE_IMAGE:=localhost/mios-ide:latest}"
 : "${MIOS_IDE_IO_WEIGHT:=50}"
 : "${MIOS_IDE_KEYBINDINGS:=etc/skel/.local/share/code-server/User/keybindings.json}"
@@ -4387,13 +4412,16 @@ _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null ||
 : "${MIOS_LLAMACPP_CPU_NODE_MEMORY_SWAP_MAX:=512M}"
 : "${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE:=LFM3-1.7B-Q8_0.gguf}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_ARTIFACT_DIR:=/usr/libexec/mios/llamacpp-native}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_BATCH:=512}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_BATCH:=2048}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_BUILD_BASE:=registry.fedoraproject.org/fedora:44}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_BUILD_JOBS:=2}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_CONTEXT:=32768}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_CONTEXT_CHECKPOINTS:=4}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_ENGINE:=llamacpp-rpc}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_FACTS_FILE:=/var/lib/mios/distributed-inference/facts.json}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_GIVE_WAY_LANES:=cpu}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_HOST_RESERVE_MIB:=4096}"
+[ -n "${MIOS_LLAMACPP_DISTRIBUTED_HOST_TENSORS+x}" ] || MIOS_LLAMACPP_DISTRIBUTED_HOST_TENSORS='^(output|output_norm|token_embd)\.weight'
 : "${MIOS_LLAMACPP_DISTRIBUTED_IMAGE:=localhost/mios-llamacpp-native:latest}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_MAX_FACT_AGE_S:=120}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_MAX_PROOF_AGE_S:=86400}"
@@ -4405,9 +4433,9 @@ _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null ||
 : "${MIOS_LLAMACPP_DISTRIBUTED_ROUTE_FILE:=/var/lib/mios/distributed-inference/route.json}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_SOURCE_COMMIT:=713fee7fb05ceb2d5850dece2233019254da2055}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_SOURCE_URL:=https://github.com/ggml-org/llama.cpp.git}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_UBATCH:=128}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB:=4096}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_THREADS:=2}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_UBATCH:=256}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB:=16384}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_THREADS:=6}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_WORKSPACE_MIB_PER_DEVICE:=1024}"
 : "${MIOS_LLAMACPP_ENABLE:=true}"
 : "${MIOS_LLAMACPP_GGUF_EMBEDDINGGEMMA_2_Q8_0_GGUF_FAMILY:=gemma}"
@@ -4665,6 +4693,13 @@ _mios_input MIOS_PORTS_LOGIN_DB_VOTE MIOS_PORT_LOGIN_DB_VOTE MIOS_LOGIN_DB_VOTE_
 : "${MIOS_MCP_AGENTS_OBSERVATION_REFRESH_S:=5}"
 : "${MIOS_MCP_AGENTS_OBSERVATION_WINDOW_NAME:=MiOS Agents}"
 : "${MIOS_MCP_AGENTS_QUEUE_OFFLINE:=true}"
+: "${MIOS_MCP_AGENTS_REMOTE_AUDIT_MAX_BYTES:=1048576}"
+: "${MIOS_MCP_AGENTS_REMOTE_CALLS_PER_WINDOW:=60}"
+: "${MIOS_MCP_AGENTS_REMOTE_ENABLED:=false}"
+: "${MIOS_MCP_AGENTS_REMOTE_MAX_OUTPUT_BYTES:=16384}"
+: "${MIOS_MCP_AGENTS_REMOTE_MAX_TAIL_LINES:=80}"
+: "${MIOS_MCP_AGENTS_REMOTE_RATE_WINDOW_S:=60}"
+: "${MIOS_MCP_AGENTS_REMOTE_TOOLS:=lanes_list,lane_status,lane_output,lane_send,lane_start,lane_stop,lane_resume,questions_pending,question_answer}"
 : "${MIOS_MCP_AGENTS_STATE_DIRECTORY:=mios/agent-relay}"
 : "${MIOS_MCP_AGENTS_SUCCESSION_LEASE_DURATION_S:=5400}"
 : "${MIOS_MCP_AGENTS_SUCCESSION_MIN_OUTAGE_S:=900}"
@@ -4672,6 +4707,13 @@ _mios_input MIOS_PORTS_LOGIN_DB_VOTE MIOS_PORT_LOGIN_DB_VOTE MIOS_LOGIN_DB_VOTE_
 : "${MIOS_MCP_AGENTS_SUCCESSION_RENEW_INTERVAL_S:=1800}"
 : "${MIOS_MCP_AGENTS_SUCCESSION_RETRY_PROBE_S:=60}"
 : "${MIOS_MCP_AGENTS_SUCCESSION_TAIL_LINES:=80}"
+: "${MIOS_MCP_AGENTS_WAKE_ACCURACY_S:=10}"
+: "${MIOS_MCP_AGENTS_WAKE_ENABLED:=false}"
+: "${MIOS_MCP_AGENTS_WAKE_INTERVAL_S:=30}"
+: "${MIOS_MCP_AGENTS_WAKE_MAX_OUTSTANDING_WAKES:=1}"
+: "${MIOS_MCP_AGENTS_WAKE_QUIESCENCE_STOPS_WAKE:=true}"
+: "${MIOS_MCP_AGENTS_WAKE_STATE_RELPATH:=mios/supervision-state.json}"
+: "${MIOS_MCP_AGENTS_WAKE_WAKE_QUEUE_RELPATH:=mios/wake-queue.json}"
 : "${MIOS_MCP_FEDERATION_CALL_TIMEOUT_S:=300}"
 : "${MIOS_MCP_FEDERATION_CATALOG_CACHE:=true}"
 : "${MIOS_MCP_FEDERATION_ENABLED:=true}"
@@ -4683,9 +4725,10 @@ _mios_input MIOS_PORTS_LOGIN_DB_VOTE MIOS_PORT_LOGIN_DB_VOTE MIOS_LOGIN_DB_VOTE_
 : "${MIOS_MCP_FEDERATION_SERVE_HTTP:=false}"
 : "${MIOS_MCP_FEDERATION_STARTUP_TIMEOUT_S:=30}"
 : "${MIOS_MCP_FEDERATION_TAILNET_DISCOVER:=true}"
-[ -n "${MIOS_MCP_GATEWAY_BACKENDS_COMPUTER+x}" ] || MIOS_MCP_GATEWAY_BACKENDS_COMPUTER='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_COMPUTER_USE_SERVER_PORT:-}"'/mcp'
 _mios_input MIOS_PORTS_MCP MIOS_PORT_MCP MIOS_MCP_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_MCP:=8770}"
+[ -n "${MIOS_MCP_GATEWAY_BACKENDS_AGENTS+x}" ] || MIOS_MCP_GATEWAY_BACKENDS_AGENTS='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_PORTS_MCP:-}"'/mcp/agents'
+[ -n "${MIOS_MCP_GATEWAY_BACKENDS_COMPUTER+x}" ] || MIOS_MCP_GATEWAY_BACKENDS_COMPUTER='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_COMPUTER_USE_SERVER_PORT:-}"'/mcp'
 [ -n "${MIOS_MCP_GATEWAY_BACKENDS_MCP+x}" ] || MIOS_MCP_GATEWAY_BACKENDS_MCP='http://'"${MIOS_NETWORK_LOOPBACK:-}"':'"${MIOS_PORTS_MCP:-}"'/mcp'
 _mios_input MIOS_PORTS_MCP_GATEWAY MIOS_PORT_MCP_GATEWAY MIOS_MCP_GATEWAY_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_MCP_GATEWAY:=8710}"
@@ -4726,34 +4769,43 @@ _mios_input MIOS_PORTS_MCP_GATEWAY MIOS_PORT_MCP_GATEWAY MIOS_MCP_GATEWAY_PORT |
 [ -n "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_FORMAT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_FORMAT='#{pane_title}'
 : "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_LINES:=single}"
 : "${MIOS_MCP_TMUX_WORKSPACE_COMPACT_BORDER_STATUS:=off}"
-[ -n "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_FORMAT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_FORMAT='╭─ #{pane_title} ─╮'
-: "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_LINES:=double}"
+[ -n "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_FORMAT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_FORMAT='#{E:@mios-pane-header}'
+: "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_LINES:=spaces}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_BORDER_STATUS:=top}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_HEAD_PERCENT:=38}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_MIN_COLUMNS:=160}"
 : "${MIOS_MCP_TMUX_WORKSPACE_DESKTOP_MIN_ROWS:=40}"
+: "${MIOS_MCP_TMUX_WORKSPACE_EMPTY_SPAWN_CELL:=true}"
+: "${MIOS_MCP_TMUX_WORKSPACE_EMPTY_SPAWN_CELL_LABEL:=Agents}"
 : "${MIOS_MCP_TMUX_WORKSPACE_ENABLED:=true}"
 : "${MIOS_MCP_TMUX_WORKSPACE_GLOBAL_SESSIONS:=true}"
 : "${MIOS_MCP_TMUX_WORKSPACE_GOLDEN_RATIO:=1.618033988749895}"
 : "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PERCENT:=38}"
 [ -n "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CLAUDE+x}" ] || MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CLAUDE='{prompt}'
-[ -n "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CODEX+x}" ] || MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CODEX='{prompt}'
+[ -n "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CODEX+x}" ] || MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CODEX='--disable,daemon_auto_start,{prompt}'
 [ -n "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_COPILOT+x}" ] || MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_COPILOT='-i,{prompt}'
 [ -n "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_GEMINI+x}" ] || MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_GEMINI='-i,{prompt}'
 [ -n "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_OPENCODE+x}" ] || MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_OPENCODE='--prompt,{prompt}'
 : "${MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_FILE:=/usr/share/mios/ai/head-orchestrator.md}"
 : "${MIOS_MCP_TMUX_WORKSPACE_HEAD_RELAY_ID_PREFIX:=head-}"
 : "${MIOS_MCP_TMUX_WORKSPACE_HEAD_ROLE:=orchestrator}"
+: "${MIOS_MCP_TMUX_WORKSPACE_HEAD_SKILL_FILE:=/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md}"
 : "${MIOS_MCP_TMUX_WORKSPACE_INTRODUCTION:=Choose a head CLI. Use MiOS-MCP and tmux-mcp to coordinate visible workers.}"
+: "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_ALL_WORKERS_HEAD_COLUMNS:=34}"
+: "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_ALL_WORKERS_MIN_COLUMNS:=20}"
+: "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_ALL_WORKERS_MIN_ROWS:=8}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_CHAT_SHARE:=0.6180339887498949}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_COLUMN_SHARE:=0.3819660112501051}"
+: "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_COMPACT_MONITOR_SHARE:=0.2360679774997897}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_LEFT_ROLES:=chat,metrics}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_MONITOR_MIN_ROWS:=8}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_MONITOR_SHARE:=0.2360679774997897}"
+: "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_PORTRAIT_MONITOR_SHARE:=0.6180339887498949}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_SPIRAL_DEPTH:=4}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_SPIRAL_SHARE:=0.6180339887498949}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_SPIRAL_START:=down}"
 : "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_SPIRAL_TURN:=clockwise}"
+: "${MIOS_MCP_TMUX_WORKSPACE_LAYOUT_WORKER_LAYOUT:=grid}"
 : "${MIOS_MCP_TMUX_WORKSPACE_MINIMUM_HEAD_ROWS:=16}"
 : "${MIOS_MCP_TMUX_WORKSPACE_NAVIGATION_HINT:=Ctrl-b w: choose windows/panes; arrows: expand tree. Ctrl-b z: zoom. Ctrl-b o: next pane. Ctrl-b g: live agents.}"
 : "${MIOS_MCP_TMUX_WORKSPACE_NAVIGATION_HINT_COMPACT:=Ctrl-b o: agent; f: compact/auto; w: panes; z: zoom.}"
@@ -4766,8 +4818,13 @@ _mios_input MIOS_PORTS_MCP_GATEWAY MIOS_PORT_MCP_GATEWAY MIOS_MCP_GATEWAY_PORT |
 : "${MIOS_MCP_TMUX_WORKSPACE_TUI_PYTHON:=python3}"
 : "${MIOS_MCP_TMUX_WORKSPACE_WINDOW_NAME:=MiOS AI}"
 : "${MIOS_MCP_TMUX_WORKSPACE_WORKERS_WINDOW_NAME:=MiOS AI Workers}"
-: "${MIOS_MCP_TMUX_WORKSPACE_WORKER_MIN_COLUMNS:=12}"
+: "${MIOS_MCP_TMUX_WORKSPACE_WORKER_LAYOUT:=balanced}"
+: "${MIOS_MCP_TMUX_WORKSPACE_WORKER_MIN_COLUMNS:=36}"
+: "${MIOS_MCP_TMUX_WORKSPACE_WORKER_MIN_ROWS:=8}"
 : "${MIOS_MCP_TMUX_WORKSPACE_WORKER_PANES:=4}"
+[ -n "${MIOS_MCP_TMUX_WORKSPACE_WORKER_PROMPT_ARGS_AGY+x}" ] || MIOS_MCP_TMUX_WORKSPACE_WORKER_PROMPT_ARGS_AGY='-i,{prompt}'
+[ -n "${MIOS_MCP_TMUX_WORKSPACE_WORKER_PROMPT_ARGS_CODEX+x}" ] || MIOS_MCP_TMUX_WORKSPACE_WORKER_PROMPT_ARGS_CODEX='--disable,daemon_auto_start,{prompt}'
+[ -n "${MIOS_MCP_TMUX_WORKSPACE_WORKER_PROMPT_ARGS_VIBE+x}" ] || MIOS_MCP_TMUX_WORKSPACE_WORKER_PROMPT_ARGS_VIBE='{prompt}'
 : "${MIOS_MCP_WHEELHOUSE:=usr/share/mios/vendored/wheels}"
 : "${MIOS_MEMORY_COMPACTION_INTERVAL:=20}"
 : "${MIOS_MEMORY_COMPACTION_THRESHOLD_PCT:=80}"
@@ -4823,6 +4880,8 @@ _mios_input MIOS_ROUTING_MODEL_MODALITIES_IMAGE MIOS_MODEL_MODALITIES_IMAGE || {
 _mios_input MIOS_PORTS_MODEL_ROUTER MIOS_PORT_MODEL_ROUTER MIOS_MODEL_ROUTER_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_MODEL_ROUTER:=8750}"
 [ -n "${MIOS_MODEL_ROUTER_PORT+x}" ] || MIOS_MODEL_ROUTER_PORT="${MIOS_PORTS_MODEL_ROUTER:-}"
+[ -n "${MIOS_MONITOR_BUILD_LOG_DIRS+x}" ] || MIOS_MONITOR_BUILD_LOG_DIRS='/var/log/mios,/var/tmp/mios-*-build,/mnt/c/MiOS/logs,/mnt/m/MiOS/logs,M:\MiOS\logs,C:\MiOS\logs,C:\mios-bootstrap\installation'
+: "${MIOS_MONITOR_BUILD_PATTERNS:=mios-install-*.log,mios-build-*.log,deploy*.log,build*.log}"
 : "${MIOS_NAME:=MiOS AI}"
 : "${MIOS_NANOKVM_AI_MODE_ACCESS:=smart}"
 : "${MIOS_NANOKVM_AI_MODE_AGENT_GLOW_BLOOM_PX:=0}"
@@ -7819,6 +7878,23 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_DESCRIPTION:=MiOS shared Windows and Linux living wallpaper}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_INSTALL_WANTEDBY:=default.target}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-agent-relay --wake-tick %t/mios/supervision-state.json}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_SERVICE_NICE:=10}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_SERVICE_NONEWPRIVILEGES:=yes}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_SERVICE_PRIVATETMP:=yes}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_SERVICE_TYPE:=oneshot}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_UNIT_CONDITIONGROUP:=mios-ai}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_UNIT_CONDITIONPATHEXISTS:=%t/mios/supervision-state.json}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_SERVICE_UNIT_DESCRIPTION:=MiOS durable workspace wake subscriber (guarded oneshot tick)}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_INSTALL_WANTEDBY:=timers.target}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_TIMER_ACCURACYSEC:=10s}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_TIMER_ONACTIVESEC:=30s}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_TIMER_ONUNITACTIVESEC:=30s}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_TIMER_UNIT:=mios-workspace-wake.service}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_UNIT_CONDITIONGROUP:=mios-ai}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_UNIT_CONDITIONPATHEXISTS:=%t/mios/supervision-state.json}"
+: "${MIOS_USER_UNITS_MIOS_WORKSPACE_WAKE_TIMER_UNIT_DESCRIPTION:=MiOS durable workspace wake subscriber cadence}"
 : "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_INSTALL_WANTEDBY:=default.target}"
 [ -n "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_COMMENT_1='# WSLg env values are stable; pass them so the importer'"'"'s defaults are exact even
 # when this unit'"'"'s own env wasn'"'"'t populated by a login shell.'

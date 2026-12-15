@@ -21,7 +21,9 @@ use std::{
 use toml::Value;
 
 // The session map and host facts are shared with render-guacamole and the session selector.
-pub use mios_service_core::remote_avail::{live_instance, plain_name, port_of, HostFacts, Live};
+#[cfg(any(unix, test))]
+pub use mios_service_core::remote_avail::live_instance;
+pub use mios_service_core::remote_avail::{plain_name, port_of, HostFacts, Live};
 use mios_service_core::tailnet;
 
 /// firewalld service name of the VNC opening (one service, so a scrub finds every opening).
@@ -604,6 +606,7 @@ pub fn firewall_apply(
 // live_instance (the operator's Hyprland session, as mios-rdp's _live_instance) is shared:
 // mios_service_core::remote_avail, re-exported above.
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn hyprctl(sig: &str, wl: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new("hyprctl")
         .args(args)
@@ -619,6 +622,7 @@ fn hyprctl(sig: &str, wl: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn monitors(sig: &str, wl: &str) -> Vec<Json> {
     hyprctl(sig, wl, &["-j", "monitors", "all"])
         .ok()
@@ -627,6 +631,7 @@ fn monitors(sig: &str, wl: &str) -> Vec<Json> {
         .unwrap_or_default()
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn openssl(args: &[&str]) -> Result<(), String> {
     let o = Command::new("openssl")
         .args(args)
@@ -645,6 +650,7 @@ fn openssl(args: &[&str]) -> Result<(), String> {
 
 /// Self-signed X.509 host cert + key, generated once (0600 in a 0700 dir) and renewed a day
 /// before expiry. Never in the image, never in a tracked path.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn ensure_tls(v: &Vnc, p: &Paths, host: &str) -> Result<(), String> {
     #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -697,6 +703,7 @@ pub fn ensure_tls(v: &Vnc, p: &Paths, host: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
@@ -766,6 +773,7 @@ fn current_uid() -> Option<u32> {
     fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn short_hostname() -> String {
     fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()

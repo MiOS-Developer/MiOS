@@ -7,6 +7,8 @@
 #[cfg(target_os = "linux")]
 mod appmenu;
 #[cfg(target_os = "linux")]
+mod compositor;
+#[cfg(target_os = "linux")]
 mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
@@ -23,6 +25,8 @@ mod launcher;
 mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
+#[cfg(target_os = "linux")]
+mod remote_windows;
 #[cfg(target_os = "linux")]
 mod remote_sessions;
 #[cfg(target_os = "linux")]
@@ -551,6 +555,12 @@ enum Commands {
     Framerate {
         #[command(subcommand)]
         action: framerate::FramerateCommand,
+    },
+    /// Priority, cores and graphics memory of the running compositors ([desktop.compositor]; mios-compositor.service)
+    #[cfg(target_os = "linux")]
+    Compositor {
+        #[command(subcommand)]
+        action: compositor::CompositorCommand,
     },
     /// Global tmux session selector across this node and tailnet MiOS nodes ([terminal.sessions])
     #[cfg(target_os = "linux")]
@@ -2070,6 +2080,13 @@ async fn main() {
         Commands::Framerate { action } => {
             if let Err(error) = framerate::run(action).await {
                 eprintln!("[miosd] framerate: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Compositor { action } => {
+            if let Err(error) = compositor::run(action).await {
+                eprintln!("[miosd] compositor: {error}");
                 std::process::exit(1);
             }
         }

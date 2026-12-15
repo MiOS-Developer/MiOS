@@ -27,6 +27,7 @@ pub struct Desk {
 
 const CTX: &str = "desktop.nested.targets.headless";
 /// WirePlumber profile without hardware (usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf).
+#[cfg_attr(not(unix), allow(dead_code))]
 const SOUND_PROFILE: &str = "mios-desktop-session";
 
 impl Desk {
@@ -160,6 +161,7 @@ pub fn clear(dir: &Path) -> Result<(), String> {
 
 /// X11 display numbers an X server listens on without a lock of a living process (a clean-up of /tmp removed it). The
 /// next compositor takes such a number and the sockets of the running server with it.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn unlocked_x_displays(net_unix: &str, locked: impl Fn(u32) -> bool) -> Vec<u32> {
     let mut found: Vec<u32> = net_unix
         .lines()
@@ -173,11 +175,64 @@ pub fn unlocked_x_displays(net_unix: &str, locked: impl Fn(u32) -> bool) -> Vec<
 }
 
 /// The session's own D-Bus. It starts programs itself (no systemd activation), so they inherit this desktop.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn bus(own: &Path) -> Command {
     let mut c = Command::new("dbus-daemon");
     c.args(["--session", "--nofork", "--nopidfile"])
         .arg(format!("--address=unix:path={}", own.join("bus").display()));
     c
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn non_unix_headless_error(own: &Path) -> String {
+    format!(
+        "a headless desktop at {} needs a Unix host (Wayland and D-Bus use Unix sockets)",
+        own.display()
+    )
+}
+
+#[cfg(not(unix))]
+pub use non_unix::*;
+#[cfg(not(unix))]
+mod non_unix {
+    use super::*;
+    use crate::gpu_topology::{Gpu, RenderChoice};
+
+    /// A desktop without a screen runs Wayland, D-Bus and PipeWire over Unix sockets, so off Unix it cannot start.
+    pub enum Running {}
+
+    impl Running {
+        pub fn start(
+            own: &Path,
+            _render: &RenderChoice,
+            _gpus: &[Gpu],
+            _size: (u32, u32),
+        ) -> Result<Self, String> {
+            Err(non_unix_headless_error(own))
+        }
+
+        pub fn programs(
+            &self,
+            _desk: &Desk,
+            _own: &Path,
+            _env: &dyn Fn(&mut Command),
+        ) -> Result<(), String> {
+            match *self {}
+        }
+
+        pub fn watch(
+            &self,
+            _desk: &Desk,
+            _show: impl Fn(bool),
+            _busy: impl Fn() -> bool,
+        ) -> Option<String> {
+            match *self {}
+        }
+
+        pub fn stop(&self) {
+            match *self {}
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -548,5 +603,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(c.unused() > Duration::ZERO);
+    }
+
+    #[test]
+    fn non_unix_headless_error_names_path_and_unix_sockets() {
+        let msg = non_unix_headless_error(Path::new("/tmp/md-remote"));
+        assert!(msg.contains("md-remote"), "{msg}");
+        assert!(msg.contains("Unix"), "{msg}");
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn non_unix_running_start_refuses() {
+        let render = crate::gpu_topology::RenderChoice {
+            gpu: None,
+            reason: String::new(),
+        };
+        let err = Running::start(Path::new("C:\\md-remote"), &render, &[], (1920, 1080))
+            .err()
+            .expect("non-unix Running::start must fail");
+        assert!(err.contains("Unix"), "{err}");
     }
 }

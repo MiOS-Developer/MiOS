@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4515,
-  "total_metadata_entries": 3838,
-  "total_hints": 3830,
-  "total_functions_indexed": 3213,
-  "total_related_links": 8387,
+  "total_files_scanned": 4539,
+  "total_metadata_entries": 3854,
+  "total_hints": 3846,
+  "total_functions_indexed": 3228,
+  "total_related_links": 8442,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5523,12 +5523,53 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
+      "hint": "Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only",
+      "related": [
+        "tools/native/mios-gen/src/render.rs",
+        "automation/65-bake-hyprland.sh",
+        "usr/share/doc/mios/compositor-priority.md"
+      ],
+      "functions": [
+        "main",
+        "trusted",
+        "pass_on"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/cli.rs",
       "hint": "Entry dispatcher for mios CLI: the binary verb dispatcher, shell completions and the OpenAI-compatible /v1 chat fallback.",
       "related": [
         "usr/bin/mios",
         "MIOS_AI_ENDPOINT",
         "usr/libexec/mios/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/compositor.rs",
+      "hint": "miosd compositor -- keeps every compositor smooth on a busy machine: priority, processor cores and graphics memory",
+      "related": [
+        "src/mios-rs/miosd/src/compositor/plan.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/compositor/plan.rs",
+      "hint": "miosd compositor, pure part: the [desktop.compositor] settings, how many hardware threads a compositor needs",
+      "related": [
+        "src/mios-rs/miosd/src/compositor.rs",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -6102,6 +6143,21 @@
         "Catalogue::ssh_reach",
         "run"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/remote_windows.rs",
+      "hint": "miosd placement for remote displays ([desktop.remote_windows]): an app started from a dock or the app menu opens on that dock's display, and the windows of a remote display go to the main display when its client disconnects and back to it when the client reconnects.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/quickshell/AppLaunch.qml",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -8595,6 +8651,21 @@
         "usr/libexec/mios/win/driver_slipstream.py",
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/win/unattend_gen.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-durable-wake.py",
+      "hint": "Two-sided real-tmux integration test for MIOS-DURABLE-WAKE proving guarded native systemd timer/subscriber wake behavior: queues at most one wake when owned head is idle, stops at quiescence, and refuses wakes when busy, user has input, task failed/needs auth, target owner changed, work finished, or output-text-only guessing is attempted.",
+      "related": [
+        "tools/native/mios-agent-relay/src/wake_subscriber.rs",
+        "tools/native/mios-agent-relay/src/supervision.rs",
+        "usr/lib/systemd/user/mios-workspace-wake.service",
+        "usr/lib/systemd/user/mios-workspace-wake.timer",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -11183,6 +11254,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-overflow-broker.py",
+      "hint": "Positive (5 and 12 concurrent overflow slots) and negative (foreign window, spoofed storage, owner/worker/generation tamper, foreign pane injection) tests for MiOS MCP overflow parking broker.",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "tools/native/mios-agent-relay/src/main.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-overlay-workspace.py",
       "hint": "Automated unit test suite for OverlayFS Workspace Provisioning & Isolation (task_635, task_636).",
       "related": [
@@ -13281,6 +13364,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-workspace-supervision.py",
+      "hint": "Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace role projection, pre-tool workspace-only guard, and native Rust daemon typed supervision.",
+      "related": [
+        "tools/native/mios-agent-relay/src/supervision.rs",
+        "usr/libexec/mios/mios-workspace-guard",
+        "tools/render-myos-workspace-agent.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-wsl-guest.py",
       "hint": "Regression tests for a WSL guest: mios-wsl-keepalive.service applies [wsl2].keep_alive to the Windows host as the operator on every boot, and a login shell finds nvidia-smi (etc/profile.d/50-mios.sh, Snippet: mios-wslg-gpu.sh).",
       "related": [
@@ -14044,6 +14140,22 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-agent-relay/src/agent_control.rs",
+      "hint": "Bounded, audited remote lane control over this node's existing relay; no shell or transcript access.",
+      "related": [
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/share/mios/mios.toml [mcp.agents.remote]"
+      ],
+      "functions": [
+        "catalog",
+        "call",
+        "publish"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-agent-relay/src/main.rs",
       "hint": "Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.",
       "related": [
@@ -14053,6 +14165,60 @@
       "functions": [
         "main",
         "dispatch"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-agent-relay/src/status_segment.rs",
+      "hint": "Bounded cached operational HUD for tmux agent panes; reads local relay metadata only.",
+      "related": [
+        "tools/native/mios-service-core/src/tmux_theme.rs",
+        "usr/share/mios/mios.toml [theme.tmux.presets.agent]"
+      ],
+      "functions": [
+        "main",
+        "collect",
+        "render"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-agent-relay/src/supervision.rs",
+      "hint": "Scoped native MiOS daemon/relay head supervision state machine with typed worker transitions, deduplicated receipts, bounded wake/reconcile, busy-head deferral, and quiescence.",
+      "related": [
+        "tools/native/mios-agent-relay/src/main.rs",
+        "tools/native/mios-agent-relay/src/workspace_hook.rs",
+        "usr/libexec/mios/mios-workspace-guard",
+        "tests/test-workspace-supervision.py"
+      ],
+      "functions": [
+        "cli_main",
+        "handle_request",
+        "ack_transport_receipt"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-agent-relay/src/wake_subscriber.rs",
+      "hint": "Narrowly guarded native systemd timer/subscriber wake adapter built on supervision.rs. Reconciles verified typed tasks, queues at most one wake when the owned head is idle, stops at quiescence, and enforces fail-closed guards (busy head, user input, failed/auth-needed tasks, target owner mismatch, finished work) without output-text-only guessing.",
+      "related": [
+        "tools/native/mios-agent-relay/src/supervision.rs",
+        "tools/native/mios-agent-relay/src/main.rs",
+        "usr/lib/systemd/user/mios-workspace-wake.service",
+        "usr/lib/systemd/user/mios-workspace-wake.timer",
+        "usr/share/mios/mios.toml",
+        "tests/test-durable-wake.py"
+      ],
+      "functions": [
+        "cli_main",
+        "evaluate_wake_tick",
+        "probe_live_tmux_witness"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -29240,6 +29406,33 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-workspace-wake.service",
+      "hint": "Guarded native systemd user oneshot service that reconciles verified MiOS workspace tasks and queues at most one wake when the owned head is idle, stopping cleanly at quiescence.",
+      "related": [
+        "tools/native/mios-agent-relay/src/wake_subscriber.rs",
+        "tools/native/mios-agent-relay/src/supervision.rs",
+        "usr/lib/systemd/user/mios-workspace-wake.timer",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-workspace-wake.timer",
+      "hint": "Guarded native systemd user timer triggering mios-workspace-wake.service on a bounded interval only while supervision state exists; never competes with legacy agents-watch or spawns duplicate crons.",
+      "related": [
+        "usr/lib/systemd/user/mios-workspace-wake.service",
+        "tools/native/mios-agent-relay/src/wake_subscriber.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-wsl-desktop.service",
       "hint": "Starts the MiOS (Hyprland) desktop headless on a WSL guest's virtual KMS device (vkms, [wsl2.kernel]) for the desktop operator, so MiOS-DEV serves the MiOS session over VNC, RDP and Guacamole like a Blade. WSL guests only.",
       "related": [
@@ -35758,6 +35951,20 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-workspace-guard",
+      "hint": "Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision.",
+      "related": [
+        "tools/native/mios-agent-relay/src/supervision.rs",
+        "tools/render-myos-workspace-agent.py",
+        "usr/share/mios/ai/myos-workspace-agent.md",
+        "tests/test-workspace-supervision.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-wsl-flatpak-export-sync.sh",
       "hint": "Mirror flatpak's `.desktop` + icon exports into the system XDG dirs so",
       "related": [
@@ -39727,6 +39934,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/compositor-priority.md",
+      "hint": "Why and how MiOS gives every compositor priority, the fewest processor cores and its graphics memory; what the rights allow, what each make of graphics card supports, the measurements, how to check and switch off.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/compositor.rs",
+        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
+        "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
+        "usr/lib/systemd/system/mios-compositor.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/concepts/OFFLINE-FIRST.md",
       "hint": "Defines MiOS's offline-first capability matrix \u2014 maps each lifecycle phase (overlay, pull, build, deploy, run, host, re-build, use-AI) to its network requirement, proving the whole bootc/OCI workstation + local agentic AI OS can be deployed, run, and self-rebuilt fully offline / air-gapped. Lists the remaining build-time fetch gaps to vendor.",
       "related": [
@@ -40766,6 +40988,19 @@
         "usr/share/mios/mios.toml [nanokvm] [nanokvm.ai_mode] [nanokvm.ai_mode.layout]",
         "tests/test-nanokvm-render.py",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/remote-agent-control.md",
+      "hint": "Operator setup and authorization boundary for this node's remote lane-control MCP endpoint.",
+      "related": [
+        "/usr/share/mios/mios.toml [mcp.agents.remote]",
+        "/usr/libexec/mios/mios-mcp-gateway",
+        "/usr/libexec/mios/mios-mcp-server"
       ],
       "functions": [],
       "doc": null,

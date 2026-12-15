@@ -27,8 +27,8 @@ SupplementaryGroups=video render
 
 LimitNOFILE=1048576
 LimitMEMLOCK=infinity
-MemoryHigh=4096M
-MemoryMax=4096M
+MemoryHigh=16384M
+MemoryMax=16384M
 MemorySwapMax=0
 
 NoNewPrivileges=true

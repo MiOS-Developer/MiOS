@@ -2,6 +2,8 @@
 # AI-hint: Verifies that every open MiOS monitor dashboard shares one git/observer probe per interval instead of each spawning its own (CPU and battery regression guard).
 # AI-related: /usr/libexec/mios/mios-mon.py, usr/share/mios/mios.toml, mios.toml [terminal.monitor].git_poll_s agent_poll_s
 
+import ast
+import types
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -36,6 +38,57 @@ INTERVALS = {"terminal": {"monitor": {"git_poll_s": 60, "agent_poll_s": 60}}}
 def _expire(path):
     old = time.time() - 120
     os.utime(path, (old, old))
+
+
+class AgentStripCollectorTests(unittest.TestCase):
+    def test_agent_view_collects_visible_telemetry_and_services_but_paused_does_not(self):
+        # Exercise the actual methods without requiring a display or optional TUI imports.
+        tree = ast.parse((ROOT / "usr/libexec/mios/mios-mon.py").read_text())
+        app = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "MiosMonitorApp")
+        methods = [n for n in app.body if isinstance(n, ast.FunctionDef) and n.name in
+                   {"start_collectors", "update_telemetry", "async_update_services"}]
+        namespace = {"get_services": lambda: []}
+        exec(compile(ast.Module(body=methods, type_ignores=[]), "monitor-collectors", "exec"), namespace)
+        calls = []
+        fake = types.SimpleNamespace(collectors_enabled=True, desktop_panel=False, client_chooser=False,
+            _titles_initialized=True, _collection_paused=False, _current_active_tab=lambda: "tab-agents",
+            _ensure_agent_events_collector=lambda: calls.append("agents"),
+            _ensure_telemetry_collector=lambda: calls.append("telemetry"),
+            _ensure_services_collector=lambda: calls.append("services"),
+            _start_snapshot=lambda name, collect, apply: calls.append(name) or True,
+            collect_telemetry=lambda: {}, apply_telemetry=lambda data: None, apply_services=lambda data: None)
+        for name in ("logs", "build", "flash", "telemetry", "services", "agent_events"):
+            setattr(fake, "_" + name + "_started", False)
+        namespace["start_collectors"](fake)
+        self.assertEqual(calls, ["agents", "telemetry", "services"])
+        self.assertTrue(namespace["update_telemetry"](fake))
+        self.assertTrue(namespace["async_update_services"](fake))
+        calls.clear()
+        fake._collection_paused = True
+        self.assertFalse(namespace["update_telemetry"](fake))
+        self.assertFalse(namespace["async_update_services"](fake))
+        self.assertEqual(calls, [])
+
+
+class BuildDiscoveryTests(unittest.TestCase):
+    def test_variant_glob_and_explicit_override(self):
+        with tempfile.TemporaryDirectory(prefix="mios-monitor-build-") as root:
+            directory = Path(root, "mios-canary-build")
+            directory.mkdir()
+            log = directory / "build.log"
+            log.write_text("build running")
+            excluded = directory / "credentials.txt"
+            excluded.write_text("not a build log")
+            policy = {"monitor": {"build": {"log_dirs": [root + "/mios-*-build"], "patterns": ["build*.log"]}}}
+            self.assertEqual([p for _, p in monitor.discover_build_logs(policy, {})], [str(log)])
+            self.assertEqual(monitor.discover_build_logs({"monitor": {"build": {"log_dirs": [], "patterns": []}}}, {}), [])
+            override = Path(root, "custom.log")
+            override.touch()
+            self.assertIn(str(override), [p for _, p in monitor.discover_build_logs(policy, {"MIOS_BUILD_LOG": str(override)})])
+            log.unlink()
+            (directory / "build-dead.log").symlink_to(log)
+            (directory / "build-directory.log").mkdir()
+            self.assertEqual(monitor.discover_build_logs(policy, {}), [])
 
 
 class SharedProbeTests(unittest.TestCase):

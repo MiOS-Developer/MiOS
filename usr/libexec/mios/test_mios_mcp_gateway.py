@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import posixpath
+import platform
 import re
 import socket
 import subprocess
@@ -21,6 +22,7 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -213,7 +215,7 @@ class TestGateway(GatewayCase):
         await super().asyncSetUp()
         # The first three stand for a program that the person allowed to use both services.
         self.tokens = {"owner-token": ("owner", HOST), "guest-token": ("guest", HOST), "friend-token": ("friend", HOST),
-                       "tools-token": ("owner", f"{HOST}/mcp"), "desktop-token": ("owner", f"{HOST}/mcp/computer"),
+                       "tools-token": ("owner", f"{HOST}/mcp"), "desktop-token": ("owner", f"{HOST}/mcp/computer"), "agents-token": ("owner", f"{HOST}/mcp/agents"),
                        "forge-token": ("owner", f"forge.{SUFFIX}"), "portal-session": ("owner", "")}
         self.asked, self.portal_answers = [], True
 
@@ -226,7 +228,7 @@ class TestGateway(GatewayCase):
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
             user, service = self.tokens.get(token, ("", ""))
             asked = request.query_params.get("host", "")
-            good = bool(user) and asked in ([f"{service}/mcp", f"{service}/mcp/computer"] if service == HOST else [service])
+            good = bool(user) and asked in ([f"{service}/mcp", f"{service}/mcp/computer", f"{service}/mcp/agents"] if service == HOST else [service])
             return JSONResponse({"signed_in": good, **({"user": user, "admin": user != "friend"} if good else {})},
                                 200 if good else 401)
         self.portal, self.stop_portal = serve(Starlette(routes=[Route("/portal/session", session)]))
@@ -244,7 +246,7 @@ class TestGateway(GatewayCase):
         self.stop_portal()
 
     async def test_anonymous_is_401_on_every_method_and_path(self):
-        for path in ("/mcp", "/mcp/", "/mcp/computer", "/mcp/other", "/mcp/.well-known/other"):
+        for path in ("/mcp", "/mcp/", "/mcp/computer", "/mcp/agents", "/mcp/other", "/mcp/.well-known/other"):
             for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"):
                 for headers in ({}, {"Accept": "text/event-stream", "Mcp-Session-Id": "x"}, FORGED,
                                 {"Cookie": "mios_portal=owner-token"}, {"Authorization": "Basic b3duZXI6"}):
@@ -252,6 +254,25 @@ class TestGateway(GatewayCase):
                     self.assertEqual(got.status_code, 401, (method, path, headers))
                     self.assertTrue(got.headers["www-authenticate"].startswith("Bearer resource_metadata="))
         self.assertEqual((self.one.seen, self.asked), ([], []), "an anonymous request got past the gateway")
+
+    async def test_remote_policy_and_resource_bearer_forwarding(self):
+        settings = Path(self.one.dir.name) / "settings.json"
+        data = json.loads(settings.read_text())
+        data["backends"]["/mcp/agents"] = f"http://127.0.0.1:{self.one.computer}/mcp"
+        data["remote"] = {"enabled": False, "users": ["owner"]}
+        settings.write_text(json.dumps(data))
+        self.assertEqual((await self.ask(path="/mcp/agents", token="agents-token")).status_code, 403)
+        data["remote"]["enabled"] = True
+        settings.write_text(json.dumps(data))
+        for token, expected in (("tools-token", 401), ("guest-token", 403), ("agents-token", 200)):
+            self.assertEqual((await self.ask(path="/mcp/agents", token=token, **FORGED)).status_code, expected)
+        self.assertEqual(len(self.one.seen), 1)
+        headers = self.one.seen[0][2]
+        self.assertEqual(headers.get("authorization"), "Bearer agents-token")
+        self.assertFalse(set(k.lower() for k in FORGED) & set(headers))
+        self.one.seen.clear()
+        self.assertEqual((await self.ask(path="/mcp/computer", token="desktop-token")).status_code, 200)
+        self.assertNotIn("authorization", self.one.seen[0][2])
 
     async def test_the_refusal_tells_an_mcp_client_where_to_sign_in(self):
         for path in ("/mcp", "/mcp/computer"):
@@ -558,6 +579,108 @@ class TestOneSignIn(GatewayCase):
                 async for _chunk in chunks:
                     self.assertLess(time.monotonic() - began, 5, "PostgreSQL switched the person off")
             await device.browser.aclose()
+
+
+class TestRemoteAgentControl(unittest.IsolatedAsyncioTestCase):
+    """Real HTTP SDK, resource-token validation and native relay in a private fixture."""
+
+    async def asyncSetUp(self):
+        loader = importlib.machinery.SourceFileLoader("mios_remote_test_server", str(ROOT / "usr/libexec/mios/mios-mcp-server"))
+        self.server = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.server)
+        self.tmp = tempfile.TemporaryDirectory(prefix="mios-remote-control-")
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name) / "relay"
+        self.data = ssot()
+        target = self.data["build"]["native"]["linux"]["targets"][platform.machine()]
+        candidates = [
+            ROOT / "tools/native/target" / target / "debug/mios-agent-relay",
+            ROOT / "tools/native/target" / target / "release/mios-agent-relay",
+        ]
+        binary = Path(os.environ["MIOS_TEST_AGENT_RELAY"]) if os.environ.get("MIOS_TEST_AGENT_RELAY") else next((p for p in candidates if p.is_file()), candidates[0])
+        self.assertTrue(binary.is_file(), "build the native relay or set MIOS_TEST_AGENT_RELAY")
+        self.config = self.data["mcp"]["agents"]
+        self.config["binary"] = str(binary)
+        self.config["remote"].update(enabled=True, users=["owner"], head_agent_id="test-head",
+            lanes=[{"name": "one", "agent_id": "test-one", "supervisor": "test-head"},
+                   {"name": "two", "agent_id": "test-two", "supervisor": "test-head"}])
+        for agent in ("test-head", "test-one", "test-two"):
+            self.native("register", agent_id=agent, kind="codex", token="test-fixture-lease-not-a-credential")
+        self.portal_requests = []
+
+        async def session(request):
+            self.portal_requests.append(request.query_params.get("host"))
+            token = request.headers.get("authorization", "").removeprefix("Bearer ")
+            user = {"fixture-owner": "owner", "fixture-other": "other"}.get(token)
+            valid = bool(user) and request.query_params.get("host") == f"{HOST}/mcp/agents"
+            return JSONResponse({"signed_in": valid, "user": user, "admin": True}, 200 if valid else 401)
+
+        portal, stop = serve(Starlette(routes=[Route("/portal/session", session)]))
+        self.addCleanup(stop)
+        settings = Path(self.tmp.name) / "gateway.json"
+        settings.write_text(json.dumps({"host": HOST, "portal": f"http://127.0.0.1:{portal}", "hosted": True}))
+        self.data["mcp"]["gateway"]["settings"] = str(settings)
+        for mocker in (patch.object(self.server.mios_toml, "load_merged", return_value=self.data),
+                       patch.object(self.server, "_agent_relay_directory", return_value=self.directory)):
+            mocker.start()
+            self.addCleanup(mocker.stop)
+        app = self.server._sdk_server(http=True, agent_control=True).streamable_http_app(
+            streamable_http_path="/mcp/agents", json_response=True, stateless_http=True, host="127.0.0.1")
+        self.auth = self.server._AgentControlAuth(app)
+        self.port, stop = serve(self.auth)
+        self.addCleanup(stop)
+        self.addAsyncCleanup(self.auth.gateway.http.aclose)
+        self.url = f"http://127.0.0.1:{self.port}/mcp/agents"
+
+    def native(self, action, **fields):
+        proc = subprocess.run([self.config["binary"], "--state", str(self.directory)],
+            input=json.dumps({"action": action, "config": self.config, **fields}),
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, "native fixture command failed")
+        reply = json.loads(proc.stdout)
+        self.assertTrue(reply["ok"], "native fixture command refused")
+        return reply["result"]
+
+    @contextlib.asynccontextmanager
+    async def client(self):
+        async with httpx2.AsyncClient(headers={"Authorization": "Bearer fixture-owner"}, timeout=10) as http:
+            async with Client(streamable_http_client(self.url, http_client=http), mode="legacy") as client:
+                yield client
+
+    async def test_http_auth_and_forged_identity(self):
+        async with httpx2.AsyncClient() as http:
+            for headers, status in (({}, 401), (FORGED, 401),
+                    ({"Authorization": "Bearer fixture-invalid"}, 401),
+                    ({"Authorization": "Bearer fixture-other", **FORGED}, 403)):
+                reply = await http.post(self.url, headers=headers)
+                self.assertEqual(reply.status_code, status)
+            self.config["remote"]["enabled"] = False
+            reply = await http.post(self.url, headers={"Authorization": "Bearer fixture-owner"})
+            self.assertEqual(reply.status_code, 403)
+
+    async def test_catalog_and_unlisted_tool(self):
+        async with self.client() as client:
+            result = await client.list_tools()
+            self.assertEqual({t.name for t in result.tools}, set(self.config["remote"]["tools"]))
+            denied = await client.call_tool("execute_command", {"command": "true"})
+            self.assertTrue(denied.is_error)
+        self.assertTrue(self.portal_requests)
+        self.assertEqual(set(self.portal_requests), {f"{HOST}/mcp/agents"})
+
+    async def test_send_reaches_only_selected_lane_and_head(self):
+        async with self.client() as client:
+            sent = await client.call_tool("lane_send", {"lane": "one", "text": "fixture task", "request_id": "fixture-request"})
+            self.assertFalse(sent.is_error, sent.content)
+        messages = {}
+        for agent in ("test-one", "test-two", "test-head"):
+            messages[agent] = self.native("receive", agent_id=agent, token="test-fixture-lease-not-a-credential")["messages"]
+        self.assertEqual(len(messages["test-one"]), 1)
+        self.assertEqual(messages["test-two"], [])
+        self.assertEqual(len(messages["test-head"]), 1)
+        self.assertEqual(messages["test-one"][0]["authorization"], "remote-policy")
+        envelope = json.loads(messages["test-one"][0]["message"])
+        self.assertEqual(envelope["text"], "fixture task")
+        self.assertEqual(envelope["agent_id"], "test-one")
 
 
 if __name__ == "__main__":

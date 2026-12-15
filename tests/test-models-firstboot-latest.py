@@ -623,5 +623,83 @@ esac
         self.assertFalse((self.models / "x.gguf").exists())
 
 
+    def _run_patched(self, patch_code):
+        wrapper = self.t / "mios-firstboot-patched.py"
+        wrapper.write_text(
+            "import importlib.machinery, importlib.util, os\n"
+            f"loader = importlib.machinery.SourceFileLoader('fb', {repr(str(FETCHER))})\n"
+            "spec = importlib.util.spec_from_loader('fb', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            f"{patch_code}\n"
+            "mod.main()\n"
+        )
+        return subprocess.run([sys.executable, str(wrapper)], env=self._env(), capture_output=True, text=True, timeout=120)
+
+    def _serve_named(self, repo, file_name, payload, published_sha, reported_size=None):
+        api = self.http / f"huggingface.co/api/models/{repo}/revision/main__Q__blobs=true"
+        api.parent.mkdir(parents=True, exist_ok=True)
+        size = len(payload) if reported_size is None else reported_size
+        api.write_text(json.dumps({"sha": COMMIT, "siblings": [
+            {"rfilename": file_name, "lfs": {"sha256": published_sha, "size": size}}]}))
+        blob = self.http / f"huggingface.co/{repo}/resolve/{COMMIT}/{file_name}"
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(payload)
+
+    def test_hardware_tier_skips_unfit_ram_and_vram_models_and_writes_sentinel(self):
+        small = b"GGUF-small"
+        big = b"GGUF-big"
+        gpu_only = b"GGUF-gpu"
+        self._serve_named("org/small", "small.gguf", small, hashlib.sha256(small).hexdigest())
+        self._serve_named("org/big", "big.gguf", big, hashlib.sha256(big).hexdigest())
+        self._serve_named("org/gpu", "gpu.gguf", gpu_only, hashlib.sha256(gpu_only).hexdigest())
+        self.toml.write_text(
+            '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 0\n'
+            '[[ai.firstboot_models]]\nname = "small.gguf"\nsource = "https://huggingface.co/org/small/resolve/main/small.gguf"\n'
+            '[[ai.firstboot_models]]\nname = "big.gguf"\nsource = "https://huggingface.co/org/big/resolve/main/big.gguf"\n'
+            '[[ai.firstboot_models]]\nname = "gpu.gguf"\nsource = "https://huggingface.co/org/gpu/resolve/main/gpu.gguf"\n'
+            '[llamacpp.tier_policy]\nvram_reserve_mib = 1792\n'
+            '[[llamacpp.tiers.cpu_node]]\nname = "ram-6g"\nmodel_file = "small.gguf"\nneed_mib = 5482\nmin_ram_mib = 0\n'
+            '[[llamacpp.tiers.cpu_node]]\nname = "ram-64g"\nmodel_file = "big.gguf"\nneed_mib = 36859\nmin_ram_mib = 57344\n'
+            '[[llamacpp.tiers.heavy]]\nname = "gpu-6g"\nmodel_file = "gpu.gguf"\nneed_mib = 4847\n'
+        )
+        r = self._run_patched("mod._host_ram_mib = lambda: 30720\nmod._host_vram_mib = lambda _p=None: 0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.models / "small.gguf").is_file())
+        self.assertFalse((self.models / "big.gguf").exists())
+        self.assertFalse((self.models / "gpu.gguf").exists())
+        self.assertTrue((self.state / ".models-firstboot-done").exists())
+
+    def test_disk_free_space_floor_skips_optional_model_and_writes_sentinel(self):
+        small = b"GGUF-small"
+        huge = b"GGUF-huge"
+        self._serve_named("org/small", "small.gguf", small, hashlib.sha256(small).hexdigest(), reported_size=1024)
+        self._serve_named("org/huge", "huge.gguf", huge, hashlib.sha256(huge).hexdigest(), reported_size=90 * (1024 ** 3))
+        self.toml.write_text(
+            '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 25\n'
+            '[[ai.firstboot_models]]\nname = "small.gguf"\nsource = "https://huggingface.co/org/small/resolve/main/small.gguf"\n'
+            '[[ai.firstboot_models]]\nname = "huge.gguf"\nsource = "https://huggingface.co/org/huge/resolve/main/huge.gguf"\n'
+        )
+        r = self._run_patched("mod._free_bytes = lambda _d: 100 * (1024 ** 3)")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.models / "small.gguf").is_file())
+        self.assertFalse((self.models / "huge.gguf").exists())
+        self.assertTrue((self.state / ".models-firstboot-done").exists())
+
+    def test_disk_free_space_never_skips_already_verified_optional_model(self):
+        small = b"GGUF-small"
+        self._serve_named("org/small", "small.gguf", small, hashlib.sha256(small).hexdigest(), reported_size=1024)
+        self.models.mkdir(parents=True, exist_ok=True)
+        (self.models / "small.gguf").write_bytes(small)
+        self.toml.write_text(
+            '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 25\n'
+            '[[ai.firstboot_models]]\nname = "small.gguf"\nsource = "https://huggingface.co/org/small/resolve/main/small.gguf"\n'
+        )
+        r = self._run_patched("mod._free_bytes = lambda _d: 1 * (1024 ** 3)")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.models / "small.gguf").is_file())
+        self.assertTrue((self.state / ".models-firstboot-done").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
