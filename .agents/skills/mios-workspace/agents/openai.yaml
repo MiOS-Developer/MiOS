@@ -1,0 +1,10 @@
+interface:
+  display_name: "MiOS AI Workspace"
+  short_description: "Launch and monitor native MiOS workspace agents"
+policy:
+  allow_implicit_invocation: true
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "mios-control"
+      description: "Existing local MiOS workspace and relay tools"
