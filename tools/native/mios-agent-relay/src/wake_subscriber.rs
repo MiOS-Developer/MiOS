@@ -4,7 +4,9 @@
 use crate::supervision::{self, ReceiptState, WorkerState};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -78,6 +80,7 @@ fn owned_socket(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || path.as_os_str().len() >= 104 {
         return Err("unsafe tmux socket path".into());
     }
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     #[cfg(unix)]
     {
