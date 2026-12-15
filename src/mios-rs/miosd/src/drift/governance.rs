@@ -38,7 +38,7 @@ impl Check for TargetLanguagesCheck {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
             );
-            let errors = paths
+            let mut errors: Vec<String> = paths
                 .iter()
                 .filter(|p| {
                     !p.starts_with("tools/mios-portal-app/")
@@ -51,6 +51,16 @@ impl Check for TargetLanguagesCheck {
                     format!("{p}: non-target language outside the grandfather roster and every [laws.target_languages.domains] glob")
                 })
                 .collect();
+            for p in &paths {
+                if p.starts_with("src/mios-portal/") {
+                    let ext = p.rsplit('.').next();
+                    let is_allowed = matches!(ext, Some("patch" | "js" | "css" | "ftl" | "json" | "cfg" | "mozconfig"))
+                        || p.ends_with("/mozconfig");
+                    if !is_allowed {
+                        errors.push(format!("{p}: not an allowed file type in product tree (patch/js/css/ftl only)"));
+                    }
+                }
+            }
             finish(paths.len(), errors, "Law 14 language audit")
         })())
     }

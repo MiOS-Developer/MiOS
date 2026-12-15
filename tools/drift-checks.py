@@ -5283,7 +5283,7 @@ def check_portal_product() -> int:
                 names.add(e["binary"])
             if not str(e.get("reason", "")).strip():
                 viol.append(f"the {scope!r} linkage exception has no reason")
-        for b in (gecko.get("binary"), "libxul.so"):
+        for b in (gecko.get("binary"), "libxul.so", "plugin-container"):
             if b not in names:
                 viol.append(f"the {scope!r} linkage exception does not name {b!r}")
 
@@ -5308,6 +5308,12 @@ def check_portal_product() -> int:
     fx_version = re.compile(r"(?<![\w.])1\d\d\.\d+(?:\.\d+)?(?:esr|[ab]\d+)?(?![\w.])")
     semver = re.compile(r"(?<![\w.])\d+\.\d+\.\d+(?![\w.])")
     hex_colour = re.compile(r"#[0-9A-Fa-f]{3,8}\b|\b(?:rgba?|hsla?)\(\s*\d")
+    hex_only = re.compile(r"#[0-9A-Fa-f]{3,8}\b")
+    palette_hex = {
+        str(v).lower()
+        for v in (ssot.get("colors") or {}).values()
+        if isinstance(v, str) and re.match(r"^#[0-9A-Fa-f]{3,8}$", v)
+    }
     port = re.compile(r"localhost:\d|://[^/\s'\"]*:\d+")
     moz_cloud = re.compile(r"(?:https?|wss?)://[^\s'\"<>)]*(?:mozilla\.(?:org|com|net|ai)|firefox\.com|mozgcp\.net)(?!/MPL/2\.0)", re.IGNORECASE)
     moz_ai_hosts = re.compile(
@@ -5391,6 +5397,11 @@ def check_portal_product() -> int:
                     literals(rel, text)
                 else:
                     check_moz_hosts(rel, text)
+                    for n, line in enumerate(text.splitlines(), 1):
+                        for m_col in hex_only.finditer(line):
+                            raw_val = m_col.group(0).lower()
+                            if raw_val not in palette_hex:
+                                viol.append(f"{rel}:{n}: literal colour {m_col.group(0)!r} is not in [colors] SSOT palette (hex-leak task_2036)")
                 if "@MIOS:" in text:
                     viol.append(f"{rel}: carries an unrendered @MIOS: token")
                 # surfer license-check: MPL header on every js/css that Surfer copies into engine/.

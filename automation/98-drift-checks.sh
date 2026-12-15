@@ -109,6 +109,8 @@ _gate_bin() {
              "$ROOT/src/mios-rs/target/debug/mios-gate" \
              "$ROOT/src/mios-rs/target/release/mios-gate.exe" \
              "$ROOT/src/mios-rs/target/debug/mios-gate.exe" \
+             /var/lib/mios/build/target/release/mios-gate \
+             /var/lib/mios/build/target/debug/mios-gate \
              /usr/libexec/mios/mios-gate \
              /usr/bin/mios-gate; do
         [[ -x "$c" ]] || continue
@@ -2066,6 +2068,20 @@ check_target_languages() {
         [[ -z "$f_clean" ]] && continue
         grep -qxF "$f_clean" <<<"$allow" || bad+="$f_clean"$'\n'
     done < <(cd "$ROOT" && (git ls-files '*.cs' 2>/dev/null; git ls-files --others --exclude-standard '*.cs' 2>/dev/null))
+
+    # Product tree (src/mios-portal): allowlisted for patch/js/css/ftl (and json/cfg/mozconfig) only;
+    # a planted .cpp or other non-product file fails.
+    local product_tree="src/mios-portal"
+    if [[ -d "$ROOT/$product_tree" ]]; then
+        while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            case "$f" in
+                *.patch|*.js|*.css|*.ftl|*.json|*.cfg|*.mozconfig|*/mozconfig) ;;
+                *) bad+="$f"$'\n' ;;
+            esac
+        done < <(cd "$ROOT" && (git ls-files "$product_tree" 2>/dev/null; git ls-files --others --exclude-standard "$product_tree" 2>/dev/null) | tr -d '\r')
+    fi
+
     if [[ -n "$(printf '%s' "$bad" | tr -d '[:space:]')" ]]; then
         {
           echo "    Law 14 TARGET-LANGUAGES: new code must use the roadmap targets (Rust native tier; Python AI;"
@@ -3821,6 +3837,49 @@ check_phase_registry() {
         _violation "a phase script on disk is not in [build.phases].list, or the register describes it wrongly, so build.sh silently runs a pipeline short of a stage (task_975)"
 }
 
+# --- every phase script's MIOS_APPLY_CLASS header matches [build.phases].list ---
+check_phase_apply_class() {
+    echo "[98-drift-checks]   every phase script's MIOS_APPLY_CLASS matches [build.phases].list"
+    local bin; bin="$(_gate_bin)" || bin=""
+    if [[ -n "$bin" ]]; then
+        "$bin" phase-registry --root "$ROOT" >/dev/null 2>&1 || {
+            _violation "phase apply_class script-vs-SSOT drift detected (run: mios-gate phase-registry)"
+            return
+        }
+        return
+    fi
+    _need_python || return 0
+    local out
+    out="$(python3 -c "
+import os, tomllib, re, sys
+root = os.environ.get('MIOS_DRIFT_ROOT', '.')
+toml_path = os.path.join(root, 'usr/share/mios/mios.toml')
+t = tomllib.load(open(toml_path, 'rb'))
+phases = t.get('build', {}).get('phases', {}).get('list', [])
+bad = []
+for p in phases:
+    script = p.get('script')
+    expected = p.get('apply_class')
+    if not script or not expected:
+        continue
+    spath = os.path.join(root, 'automation', script)
+    if not os.path.isfile(spath):
+        continue
+    with open(spath, encoding='utf-8', errors='replace') as fh:
+        m = re.search(r'^#\s*MIOS_APPLY_CLASS=(\S+)', fh.read(2048), re.M)
+        if not m:
+            bad.append(f'{script}: missing # MIOS_APPLY_CLASS header')
+        elif m.group(1) != expected:
+            bad.append(f'{script}: MIOS_APPLY_CLASS={m.group(1)} but [build.phases] says {expected!r}')
+if bad:
+    for b in bad:
+        print(f'    {b}')
+    sys.exit(1)
+" 2>&1)" || {
+        _violations_from "check_phase_apply_class: " "$out"
+    }
+}
+
 # --- no miosd drift Check claims a verdict about a tree it never reads ---
 check_drift_stubs() {
     echo "[98-drift-checks]   no miosd drift Check claims a verdict it did not compute"
@@ -4283,6 +4342,7 @@ main() {
     check_signature_policy
     check_keybind_collisions
     check_phase_registry
+    check_phase_apply_class
     check_drift_stubs
     check_negatives_are_effective
     check_pipefail_grep_lint

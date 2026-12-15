@@ -1272,8 +1272,8 @@ mod tests {
             .iter()
             .find(|e| e.binaries.contains("libxul.so"))
             .ok_or("[[build.native.linux.exceptions]] names libxul.so")?;
-        // Executables the Firefox 158 artifact actually ships (it has no plugin-container).
-        for name in ["mios-portal", "firefox-bin", "pingsender"] {
+        // Executables the Firefox artifact ships.
+        for name in ["mios-portal", "firefox-bin", "pingsender", "plugin-container"] {
             assert!(gecko.binaries.contains(name), "{name} is not exempt");
         }
         assert_eq!(gecko.scope, PathBuf::from("usr/lib/mios/portal"));

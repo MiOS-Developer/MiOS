@@ -1918,6 +1918,7 @@ binaries = [
   "liblgpllibs.so", "libgkcodecs.so", "libmozavutil.so", "libmozavcodec.so", "libmozinference.so",
   "libnspr4.so", "libplc4.so", "libplds4.so", "libnss3.so", "libnssutil3.so", "libsmime3.so",
   "libssl3.so", "libsoftokn3.so", "libfreeblpriv3.so", "libclearkey.so", "libonnxruntime.so",
+  "plugin-container",
 ]
 [[build.native.linux.exceptions]]
 scope  = "usr/libexec/mios/rdp-native"
@@ -4186,6 +4187,7 @@ laws = [
 grandfathered_cs = [
   "usr/share/mios/windows/MiOS-Launcher.cs",
   "usr/share/mios/windows/MiosServiceTool.cs",
+  "usr/share/mios/windows/portal/mios-portal-home.cs",
 ]
 
 # Law 14 language-per-domain targets beyond the global map (Rust native; Python AI;
@@ -4198,6 +4200,12 @@ language = "C++"
 extensions = [".cpp", ".cc", ".cxx"]
 globs = ["usr/share/mios/hyprland/plugins/*"]
 reason = "Operator decision: C++ is a target language for compositor plugins only. Hyprland loads plugins through its C++ plugin ABI, so a compositor plugin cannot be written in another language."
+
+[laws.target_languages.domains.test_fixtures]
+language = "Go"
+extensions = [".go"]
+globs = ["tests/fixtures/*"]
+reason = "Upstream test fixtures verifying integration with external CLI/APIs retain their native upstream source language."
 
 [laws.projection_registry]
 surfaces = [

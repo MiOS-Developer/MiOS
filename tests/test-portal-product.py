@@ -374,7 +374,7 @@ class TestRender(Case):
                                    ("chat_min_width_px    = 300", "311", "chatMinPx: 311,"),
                                    ("compact_height_ratio = 0.618", "0.6", "heightShare: 0.6,"),
                                    ("column_share = 0.3819660112501051", "0.37", "chatShare: 0.37,"),
-                                   ("monitor_share = 0.2360679774997897", "0.22", "tabsShare: 0.22,"),
+                                   ("\nmonitor_share = 0.2360679774997897", "0.22", "tabsShare: 0.22,"),
                                    ("\naspect = 1.414", "1.5", "paperAspect: 1.5,"),
                                    ("\nbevel_strength = 0.12", "0.13", 'layer("light", 0.13 *'),
                                    ("\nbevel_shadow = 0.12", "0.14", 'layer("shade", 0.14,'),
@@ -2344,6 +2344,19 @@ class TestGate(Case):
     def test_negative_an_exception_that_drops_libxul_fails(self):
         self.root.edit("usr/share/mios/mios.toml", '"libxul.so", ', "")
         self.assertFails(self.root.gate(), "does not name 'libxul.so'")
+
+    def test_negative_an_exception_that_drops_plugin_container_fails(self):
+        self.root.edit("usr/share/mios/mios.toml", '  "plugin-container",\n', "")
+        self.assertFails(self.root.gate(), "does not name 'plugin-container'")
+
+    def test_negative_a_literal_colour_in_rendered_product_tree_fails(self):
+        self.root.edit(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css",
+                       "--lwt-text-color: #E7DFD3 !important;",
+                       "--lwt-text-color: #ff8800 !important;")
+        self.assertFails(self.root.gate(), "not in [colors] SSOT palette")
+        self.root.edit(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css",
+                       "--lwt-text-color: #ff8800 !important;",
+                       "--lwt-text-color: #E7DFD3 !important;")
 
     def test_negative_an_unregistered_product_file_fails(self):
         self.root.write(f"{TREE}/src/browser/base/sneaky.cpp", "int main() {}\n")

@@ -2026,6 +2026,12 @@ test_target_languages() {
     MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_target_languages >/dev/null 2>&1 && die "Check_target_languages passed despite forbidden C++ file"
 
     rm -f "$bogus_file"
+
+    local product_bogus="${ROOT}/src/mios-portal/sneaky.cpp"
+    echo 'int main() {}' > "$product_bogus"
+    MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_target_languages >/dev/null 2>&1 && die "Check_target_languages passed despite forbidden C++ in product tree"
+    rm -f "$product_bogus"
+
     _neg_gate check_target_languages || die "Check_target_languages failed after cleanup"
     log "Test_target_languages negative test passed"
 }
@@ -5368,7 +5374,16 @@ assert n == 1, "[build.phases].list was not emptied -- the mutation would prove 
 open(p, "w").write(s2)
 PYEOF2
     _neg_gate check_phase_registry && _pr_fail "check_phase_registry passed with [build.phases].list empty"
-    cp "$bak" "$toml"; rm -f "$bak"
+    cp "$bak" "$toml"
+
+    # A script header MIOS_APPLY_CLASS that disagrees with SSOT must fail.
+    local p67="${ROOT}/automation/67-bake-portal.sh"
+    local p67_bak; p67_bak="$(mktemp)"; cp "$p67" "$p67_bak"
+    sed -i 's/# MIOS_APPLY_CLASS=universal/# MIOS_APPLY_CLASS=bake-only/' "$p67"
+    _neg_gate check_phase_registry && { cp "$p67_bak" "$p67"; rm -f "$p67_bak"; _pr_fail "check_phase_registry passed despite apply_class mismatch"; }
+    cp "$p67_bak" "$p67"; rm -f "$p67_bak"
+
+    rm -f "$bak"
     unset -f _pr_fail
     _neg_gate check_phase_registry || die "check_phase_registry failed after restoration"
     log "check_phase_registry negative test passed"

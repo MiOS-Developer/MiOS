@@ -187,6 +187,48 @@ pub fn check(root: &Path) -> Report {
         ));
     }
 
+    // Phase apply_class script-vs-SSOT drift check: every registered script with a shell implementation
+    // must declare `# MIOS_APPLY_CLASS=<class>` matching its [build.phases].list apply_class entry.
+    for e in entries {
+        let Some(script) = e.get("script").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if native.contains(script) || !on_disk.contains(script) {
+            continue;
+        }
+        let ssot_class = e.get("apply_class").and_then(|v| v.as_str()).unwrap_or("");
+        if ssot_class.is_empty() {
+            findings.push(format!("{script}: [build.phases].list entry is missing `apply_class`"));
+            continue;
+        }
+        let path = dir.join(script);
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                let header_class = content
+                    .lines()
+                    .take(20)
+                    .find_map(|line| {
+                        line.trim()
+                            .strip_prefix('#')
+                            .and_then(|s| s.trim_start().strip_prefix("MIOS_APPLY_CLASS="))
+                            .map(|s| s.trim())
+                    });
+                match header_class {
+                    Some(c) if c == ssot_class => {}
+                    Some(c) => findings.push(format!(
+                        "{script}: header MIOS_APPLY_CLASS={c} disagrees with SSOT apply_class={ssot_class}"
+                    )),
+                    None => findings.push(format!(
+                        "{script}: missing `# MIOS_APPLY_CLASS` header in automation/{script}"
+                    )),
+                }
+            }
+            Err(e) => {
+                findings.push(format!("{script}: could not read script to check apply_class: {e}"));
+            }
+        }
+    }
+
     let unregistered: Vec<String> = on_disk.difference(&listed).cloned().collect();
     for script in &unregistered {
         if !registered_exceptions.contains(script) {
@@ -233,5 +275,26 @@ pub fn check(root: &Path) -> Report {
             ceiling
         ),
         findings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_phase_registry_and_apply_class_passes_on_shipped_tree() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let report = check(&root);
+        assert!(report.ok, "phase-registry failed: {:?}", report.findings);
+        assert!(report.findings.is_empty());
+    }
+
+    #[test]
+    fn test_phase_ratchet_passes_on_shipped_tree() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let report = ratchet(&root);
+        assert!(report.ok, "phase-ratchet failed: {:?}", report.findings);
     }
 }
