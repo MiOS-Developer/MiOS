@@ -1600,7 +1600,15 @@ fn run_render_kargs(toml_path: &str, kargs_dir: &str) -> Result<(), Box<dyn std:
 }
 
 fn run_render_quadlets(_dirs: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::var("MIOS_ROOT").unwrap_or_else(|_| ".".to_string());
+    let root = std::env::var("MIOS_ROOT").unwrap_or_else(|_| {
+        if std::path::Path::new("usr/share/mios/mios.toml").is_file() {
+            ".".to_string()
+        } else if std::path::Path::new("/usr/share/mios/mios.toml").is_file() {
+            "/".to_string()
+        } else {
+            ".".to_string()
+        }
+    });
     let mut renderer = None;
     for c in [
         "/usr/libexec/mios/mios-render-quadlets",

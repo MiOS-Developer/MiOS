@@ -506,7 +506,12 @@ def _verified_head_worktree(ui):
     return pane_path
 
 
-def _head_context(api):
+def _generation_head_id(base_head_id, generation):
+    tag = re.sub(r"[^a-z0-9]", "", str(generation).lower())[:8]
+    return f"{base_head_id}-{tag}" if tag else base_head_id
+
+
+def _head_context(api, *, require_worktree=True):
     ui = _ambient(api)
     if _tmux(ui, "display-message", "-p", "-t", ui["pane"], "#{@mios-workspace-head}|#{@mios-agent-role}") != ui["pane"] + "|head":
         raise Blocked("not_workspace_head")
@@ -514,12 +519,22 @@ def _head_context(api):
     receipt = api["_workspace_call"]("launch-context", ui)
     if not receipt.get("managed") or receipt.get("head") != ui["pane"] or receipt.get("window") != ui["window"]:
         raise Blocked("wrong_workspace")
-    # Derive the expected head identity through the existing SSOT brief helper.
+    # Derive a per-generation head identity from the SSOT prefix so a fresh
+    # workspace never collides with an expired offline head mailbox.
     _, env = api["_head_brief_args"]("", data["mcp"]["tmux"]["workspace"]["head"], ["context"])
-    return {"ui": ui, "generation": receipt["generation"], "head_id": env["MIOS_HEAD_RELAY_ID"],
+    head_id = _generation_head_id(env["MIOS_HEAD_RELAY_ID"], receipt["generation"])
+    head_worktree = None
+    worktree_blocker = None
+    try:
+        head_worktree = _verified_head_worktree(ui)
+    except Blocked as exc:
+        if require_worktree:
+            raise
+        worktree_blocker = exc.code
+    return {"ui": ui, "generation": receipt["generation"], "head_id": head_id,
             "head_pane": ui["pane"], "socket": ui["socket"], "window": ui["window"],
             "session": ui["session"], "visible": receipt["visible"], "profile": profile(),
-            "head_worktree": _verified_head_worktree(ui)}
+            "head_worktree": head_worktree, "worktree_blocker": worktree_blocker}
 
 
 def _matches_head(row, ctx):
@@ -633,7 +648,7 @@ def call(api, name, args):
             if binding is None:
                 raise Blocked("worker_context_unavailable")
             return public(binding[1])
-        ctx = _head_context(api)
+        ctx = _head_context(api, require_worktree=(name == LAUNCH))
         if name == CONTEXT:
             if args:
                 raise Blocked("invalid_context_arguments")
@@ -647,8 +662,12 @@ def call(api, name, args):
                 except Blocked:
                     continue
                 eligible.append(row["name"])
-            return {"generation": ctx["generation"], "head_id": ctx["head_id"],
-                    "visible": ctx["visible"], "eligible_harnesses": sorted(eligible)}
+            result = {"generation": ctx["generation"], "head_id": ctx["head_id"],
+                      "visible": ctx["visible"], "eligible_harnesses": sorted(eligible),
+                      "head_worktree": ctx["head_worktree"]}
+            if ctx["worktree_blocker"]:
+                result["worktree_blocker"] = ctx["worktree_blocker"]
+            return result
         if name == STATUS:
             if set(args) != {"launch_id"}:
                 raise Blocked("invalid_status_arguments")

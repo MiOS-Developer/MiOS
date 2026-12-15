@@ -229,9 +229,17 @@ if [[ -z "$_test_dir" ]]; then
 else
     _mios_runtime="$_test_real/runtime"
 fi
-# A new desktop/SSH session uses the deployed root. Existing tmux invocations
-# keep their pane's project directory; Windows entry passes its explicit cwd.
-cd -- "${MIOS_TERMINAL_DIRECTORY:-${_mios_terminal_config[7]}}"
+# Keep a caller-owned project directory (never a Windows /mnt/* shim); fall
+# back to $HOME when owned, or the deployed root when unset/unowned.
+if [[ -n "${MIOS_TERMINAL_DIRECTORY:-}" ]]; then
+    cd -- "$MIOS_TERMINAL_DIRECTORY"
+elif [[ "$PWD" != / && "$PWD" != /mnt/* && -O "$PWD" ]]; then
+    :
+elif [[ -n "${HOME:-}" && -d "$HOME" && -O "$HOME" ]]; then
+    cd -- "$HOME"
+else
+    cd -- "${_mios_terminal_config[7]}"
+fi
 (umask 077 && "$_libgen" render-tmux-theme --runtime "$_mios_runtime")
 export MIOS_OMP_THEME="$_mios_runtime/mios.omp.json"
 export MIOS_THEME_PROJECTED=1

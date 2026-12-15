@@ -44,5 +44,13 @@ class WorktreeWitnessTests(unittest.TestCase):
             with self.assertRaisesRegex(launcher.Blocked, "invalid_worktree"):
                 launcher._verified_head_worktree(self.ui)
 
+    def test_generation_head_id_is_unique_and_valid(self):
+        h1 = launcher._generation_head_id("head-mios-4ae60", "abcdef0123456789")
+        h2 = launcher._generation_head_id("head-mios-4ae60", "9876543210fedcba")
+        self.assertEqual(h1, "head-mios-4ae60-abcdef01")
+        self.assertNotEqual(h1, h2)
+        self.assertRegex(h1, launcher.ID)
+
+
 if __name__ == "__main__":
     unittest.main()
