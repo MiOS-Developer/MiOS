@@ -5949,6 +5949,9 @@ spiral_depth = 4                     # worker cells shown in the spiral (1-8, ca
 # (MiOS-MCP agent relay). Any catalogued CLI, or the local MIOS_AI_ENDPOINT via
 # a catalogued CLI, can be head: the chooser / head_agent launch sets
 # MIOS_AGENT_ROLE=head and `mios agent NAME` hands the brief below to the CLI.
+[mcp.tmux.workspace.worker_prompt_args]
+codex = ["--disable", "daemon_auto_start", "{prompt}"]
+
 [mcp.tmux.workspace.head]
 role = "orchestrator"
 prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
