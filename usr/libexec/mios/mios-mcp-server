@@ -3546,13 +3546,96 @@ def _publishable(frame):
     return out
 
 
+_AGENTS_SUFFIX_RE = re.compile(r"agents-(\d{1,10})-[0-9a-f]{16,64}\.json")
+
+
+def _is_squatted_target(path, uid):
+    """True when path already exists as another uid's entry or as a directory, so
+    replacing it would fail with EPERM/EACCES/EISDIR or erase squat evidence."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+    return info.st_uid != uid or stat.S_ISDIR(info.st_mode)
+
+
+def _own_suffixed_snapshots(directory, uid):
+    """This uid's existing regular suffixed snapshot files in directory, newest first."""
+    prefix = f"agents-{uid}-"
+    owned = []
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return []
+    for entry in entries:
+        name = entry.name
+        if not name.startswith(prefix) or not _AGENTS_SUFFIX_RE.fullmatch(name):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_uid == uid:
+            owned.append((info.st_mtime_ns, name, Path(entry.path)))
+    owned.sort(reverse=True)
+    return [path for _, _, path in owned]
+
+
+def _cleanup_superseded_snapshots(directory, uid, keep):
+    """Best-effort unlink of this uid's own superseded suffixed snapshot files."""
+    keep_name = keep.name
+    for path in _own_suffixed_snapshots(directory, uid):
+        if path.name == keep_name:
+            continue
+        try:
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode) and info.st_uid == uid:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _publish_to_suffixed(temporary, directory, uid):
+    """Publish temporary to an existing own suffixed file or a fresh unpredictable
+    agents-<uid>-<32hex>.json name that a squatter cannot predict."""
+    for existing in _own_suffixed_snapshots(directory, uid):
+        try:
+            os.replace(temporary, existing)
+            return existing
+        except OSError as error:
+            if error.errno in (errno.EPERM, errno.EACCES, errno.EISDIR, errno.ENOENT):
+                continue
+            raise
+    for _ in range(8):
+        candidate = directory / f"agents-{uid}-{secrets.token_hex(16)}.json"
+        try:
+            os.link(temporary, candidate)
+            temporary.unlink(missing_ok=True)
+            return candidate
+        except FileExistsError:
+            continue
+        except OSError as error:
+            if error.errno in (errno.EPERM, errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP):
+                os.replace(temporary, candidate)
+                return candidate
+            raise
+    raise OSError(errno.EEXIST, "could not allocate unique snapshot filename")
+
+
 def _publish_frame(frame, directory):
     """Write the publishable part of a frame to <directory>/agents-<uid>.json for the Portal
     status view: a random same-directory temporary file, fsync, rename, mode 0640 whatever
-    the umask (read through the directory's mios-ai group, bound to this uid). A failed
-    write raises OSError and leaves no partial file."""
-    target = directory / f"agents-{os.getuid()}.json"
-    fd, name = tempfile.mkstemp(dir=directory, prefix=f".agents-{os.getuid()}.", suffix=".tmp")
+    the umask (read through the directory's mios-ai group, bound to this uid). If the legacy
+    name is squatted (owned by another uid or a directory in sticky snapshot_dir), fall back
+    to an unpredictable per-uid agents-<uid>-<hex>.json file and clean up superseded own
+    files so a squatter cannot silence this uid. A failed write raises OSError and leaves no
+    partial file."""
+    directory = Path(directory)
+    uid = os.getuid()
+    legacy = directory / f"agents-{uid}.json"
+    fd, name = tempfile.mkstemp(dir=directory, prefix=f".agents-{uid}.", suffix=".tmp")
     temporary = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -3560,10 +3643,23 @@ def _publish_frame(frame, directory):
             json.dump(_publishable(frame), handle)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, target)
+        target = None
+        if not _is_squatted_target(legacy, uid):
+            try:
+                os.replace(temporary, legacy)
+                target = legacy
+            except OSError as error:
+                if error.errno in (errno.EPERM, errno.EISDIR) or (
+                        error.errno == errno.EACCES and _is_squatted_target(legacy, uid)):
+                    target = None
+                else:
+                    raise
+        if target is None:
+            target = _publish_to_suffixed(temporary, directory, uid)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+    _cleanup_superseded_snapshots(directory, uid, target)
     return target
 
 

@@ -41,6 +41,7 @@ _SPEC_UID = 0
 D_FRESH = "snapshot fresh"
 D_STALE = "snapshot stale"
 D_PARTIAL = "some snapshots refused or stale"
+D_SQUAT = "squatted snapshot refused; valid snapshot read"
 D_NO_SNAPSHOT = "no snapshot"
 D_UNREADABLE = "snapshot unreadable"
 D_OWNER = "snapshot owner mismatch"
@@ -62,7 +63,7 @@ D_NO_TOOL = "task tool unavailable"
 D_NO_SYSTEMCTL = "systemctl unavailable"
 DETAILS = frozenset(v for k, v in dict(globals()).items() if k.startswith("D_"))
 
-_AGENTS_FILE = re.compile(r"agents-(\d{1,10})\.json")
+_AGENTS_FILE = re.compile(r"agents-(\d{1,10})(?:-[0-9a-f]{16,64})?\.json")
 _HEX = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,95}")
@@ -98,8 +99,8 @@ def _node_name() -> str:
     except Exception:
         return "unknown"
 
-def _read_bounded(path, budget, expect_uid=None):
-    """(bytes, state, detail, mtime). Never follows a final symlink, never raises."""
+def _read_bounded_stat(path, budget, expect_uid=None):
+    """(bytes, state, detail, mtime_ns). Never follows a final symlink, never raises."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -107,6 +108,15 @@ def _read_bounded(path, budget, expect_uid=None):
     except OSError as error:
         if error.errno == errno.ELOOP:
             return None, "refused", D_NOT_FILE, None
+        if expect_uid is not None and error.errno in (errno.EACCES, errno.EPERM):
+            try:
+                info = os.lstat(path)
+            except OSError:
+                return None, "unavailable", D_UNREADABLE, None
+            if not stat.S_ISREG(info.st_mode):
+                return None, "refused", D_NOT_FILE, None
+            if info.st_uid != expect_uid:
+                return None, "refused", D_OWNER, None
         return None, "unavailable", D_UNREADABLE, None
     try:
         info = os.fstat(fd)
@@ -129,24 +139,34 @@ def _read_bounded(path, budget, expect_uid=None):
             size += len(chunk)
         if size > budget:
             return None, "refused", D_OVERSIZE, None
-        return b"".join(chunks), "ok", D_READ, int(info.st_mtime)
+        return b"".join(chunks), "ok", D_READ, info.st_mtime_ns
     except OSError:
         return None, "unavailable", D_UNREADABLE, None
     finally:
         os.close(fd)
 
-def _read_snapshot(path, expect_uid, budget):
-    """(dict, state, detail) for a producer snapshot bound to expect_uid."""
-    raw, state, detail, _ = _read_bounded(path, budget, expect_uid)
+def _read_bounded(path, budget, expect_uid=None):
+    """(bytes, state, detail, mtime). Never follows a final symlink, never raises."""
+    raw, state, detail, mtime_ns = _read_bounded_stat(path, budget, expect_uid)
+    return raw, state, detail, None if mtime_ns is None else mtime_ns // 1_000_000_000
+
+def _read_snapshot_mtime(path, expect_uid, budget):
+    """(dict, state, detail, mtime_ns) for a producer snapshot bound to expect_uid."""
+    raw, state, detail, mtime_ns = _read_bounded_stat(path, budget, expect_uid)
     if raw is None:
-        return None, state, detail
+        return None, state, detail, None
     try:
         doc = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
-        return None, "corrupt", D_UNREADABLE
+        return None, "corrupt", D_UNREADABLE, None
     if not isinstance(doc, dict) or type(doc.get("ts")) is not int:
-        return None, "corrupt", D_SCHEMA
-    return doc, "ok", D_FRESH
+        return None, "corrupt", D_SCHEMA, None
+    return doc, "ok", D_FRESH, mtime_ns
+
+def _read_snapshot(path, expect_uid, budget):
+    """(dict, state, detail) for a producer snapshot bound to expect_uid."""
+    doc, state, detail, _ = _read_snapshot_mtime(path, expect_uid, budget)
+    return doc, state, detail
 
 def _rank(states):
     for state in ("refused", "corrupt", "unavailable", "absent"):
@@ -256,30 +276,44 @@ def _agents(doc, cfg, now):
         return _empty_agents("absent"), "absent", D_NO_SNAPSHOT, None
     except OSError:
         return _empty_agents("unavailable"), "unavailable", D_DIR, None
-    frames, rejected = [], []
+    best, rejected = {}, []
     for name in names:
         match = _AGENTS_FILE.fullmatch(name)
         if not match:
             continue
         uid = int(match.group(1))
-        frame, state, detail = _read_snapshot(os.path.join(directory, name), uid, cfg["max_state_bytes"])
+        frame, state, detail, mtime_ns = _read_snapshot_mtime(
+            os.path.join(directory, name), uid, cfg["max_state_bytes"])
         if frame is not None and (frame.get("schema") != AGENTS_SCHEMA or not isinstance(frame.get("agents"), list)):
             frame, state, detail = None, "corrupt", D_SCHEMA
         if frame is None:
-            rejected.append((state, detail))
+            rejected.append((uid, state, detail))
         else:
-            frames.append((uid, frame))
-    if not frames:
-        state = _rank({s for s, _ in rejected})
-        detail = next((d for s, d in rejected if s == state), D_NO_SNAPSHOT)
+            rank = (frame["ts"], mtime_ns, name)
+            prev = best.get(uid)
+            if prev is None or rank > prev[0]:
+                best[uid] = (rank, frame)
+    if not best:
+        state = _rank({s for _, s, _ in rejected})
+        detail = next((d for _, s, d in rejected if s == state), D_NO_SNAPSHOT)
         return _empty_agents(state), state, detail, None
+    frames = [(uid, frame) for uid, (_, frame) in sorted(best.items())]
     # Per-frame staleness: a dead publisher's rows lose their online flag and the oldest frame sets the age.
     ages = [max(0, now - frame["ts"]) for _, frame in frames]
     stale = [age > cfg["stale_after_s"] for age in ages]
     rows, total, online, pending, sources, contributors = _project_agents(
         frames, min(cfg["agent_rows"], cfg["max_agents"]), stale, _trusted_uids(doc))
     age, state = max(ages), "stale" if any(stale) else "ok"
-    detail = D_PARTIAL if rejected or (any(stale) and not all(stale)) else (D_FRESH if state == "ok" else D_STALE)
+    squatted = any(
+        uid in best and rej_state == "refused" and rej_detail in (D_OWNER, D_NOT_FILE)
+        for uid, rej_state, rej_detail in rejected
+    )
+    if squatted:
+        detail = D_SQUAT
+    elif rejected or (any(stale) and not all(stale)):
+        detail = D_PARTIAL
+    else:
+        detail = D_FRESH if state == "ok" else D_STALE
     value = {"state": state, "age_s": age, "total": total, "online": online, "pending": pending,
              "rows": rows, "sources": sources, "_from": contributors}
     return value, state, detail, age
