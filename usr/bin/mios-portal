@@ -109,29 +109,39 @@ if [ -z "${MIOS_PORTAL_PREFIX:-}" ] && { [ ! -x "$portal_runner" ] || [ ! -f "$p
 fi
 
 # Fallback path: Host.qml in QtWebEngine runtime
-echo "mios-portal: Gecko build not found at '$gecko_bin', falling back to Host.qml" >&2
-[ -x "$portal_runner" ] || { echo "mios-portal: qml runtime $portal_runner is not installed" >&2; exit 1; }
-[ -f "$portal_host_qml" ] || { echo "mios-portal: Portal host $portal_host_qml is not installed" >&2; exit 1; }
+if [ -x "$portal_runner" ] && [ -f "$portal_host_qml" ] && [ -d /usr/lib64/qt6/qml/QtWebEngine ]; then
+    exe="$run_dir/$app_id"
+    exec 9>"$run_dir/lock"
+    if ! flock --nonblock 9; then
+        hyprctl eval "hl.dispatch(hl.dsp.focus({window='class:^($app_id)\$'}))" >/dev/null 2>&1 || true
+        exit 0
+    fi
+    if ! cmp -s "$portal_runner" "$exe"; then
+        cp -f "$portal_runner" "$exe.new"
+        chmod 0755 "$exe.new"
+        mv -f "$exe.new" "$exe"
+    fi
 
-exe="$run_dir/$app_id"
-exec 9>"$run_dir/lock"
-if ! flock --nonblock 9; then
-    hyprctl eval "hl.dispatch(hl.dsp.focus({window='class:^($app_id)\$'}))" >/dev/null 2>&1 || true
-    exit 0
-fi
-if ! cmp -s "$portal_runner" "$exe"; then
-    cp -f "$portal_runner" "$exe.new"
-    chmod 0755 "$exe.new"
-    mv -f "$exe.new" "$exe"
+    unset TMUX TMUX_PANE
+    QT_QPA_PLATFORM=wayland
+    export QT_QPA_PLATFORM
+    exec "$exe" "$portal_host_qml" -- \
+        "url=${target_url:-$default_url}" \
+        "title=$entry_title" \
+        "width=$portal_width" \
+        "height=$portal_height" \
+        "page_opacity_pct=$web_page_opacity_pct" \
+        "surface_opacity_pct=$portal_surface_opacity_pct"
 fi
 
-unset TMUX TMUX_PANE
-QT_QPA_PLATFORM=wayland
-export QT_QPA_PLATFORM
-exec "$exe" "$portal_host_qml" -- \
-    "url=${target_url:-$default_url}" \
-    "title=$entry_title" \
-    "width=$portal_width" \
-    "height=$portal_height" \
-    "page_opacity_pct=$web_page_opacity_pct" \
-    "surface_opacity_pct=$portal_surface_opacity_pct"
+# Fallback path: System browser (Zen / flatpak / xdg-open)
+if [ -x /usr/libexec/mios/mios-flatpak-run ] && command -v flatpak >/dev/null 2>&1 && flatpak info app.zen_browser.zen >/dev/null 2>&1; then
+    exec /usr/libexec/mios/mios-flatpak-run app.zen_browser.zen "$target_url" "$@"
+fi
+
+if command -v xdg-open >/dev/null 2>&1; then
+    exec xdg-open "$target_url"
+fi
+
+echo "mios-portal: No viable browser runtime found for '$target_url'" >&2
+exit 1
