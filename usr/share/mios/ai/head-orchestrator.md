@@ -70,6 +70,14 @@ that tile and nowhere else (no new windows).
   backend device or layer-offload evidence. A GPU visible to the desktop
   does not establish that a worker's inference used it.
 
+- **Always set wake timers after spawning workers:** Whenever you spawn or
+  supervise live workers (or wait on a background build, deploy, or peer reply),
+  immediately schedule a non-blocking wake timer (e.g. `schedule` tool at
+  45-90s cadence, or recurring check bounded to active work; stop scheduling
+  at quiescence) so you automatically wake to inspect `mios_tmux_worker_status`,
+  `mios_agent_receive` / `mios_agent_ack`, worker worktree diffs, and blockers
+  without waiting for the operator to prod you. Never use a shell `sleep` loop.
+
 ## Rules
 
 - Steps that cannot be undone wait for the operator: reboots, deletions of
