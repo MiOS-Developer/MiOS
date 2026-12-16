@@ -203,6 +203,13 @@ NoNewPrivileges = "yes"
 [units."mios-storage-link.service".Install]
 WantedBy = "multi-user.target"
 
+[units."mios-k3s.service.d/40-boot-order.conf".Unit]
+comment = "# An offline update can pull in the MiOS pod before the mesh is available.\n# Order only jobs already queued. Never request an update or a new network service."
+After = "system-update.target dnf5-offline-transaction.service tailscaled.service"
+
+[units."mios-k3s.service.d/40-boot-order.conf".Service]
+TimeoutStartSec = "5min"
+
 [units."rasdaemon.service.d/10-mios.conf".Unit]
 comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and EDAC sources: a container or WSL has none, so the daemon would only fail to open tracefs there.\n# AI-related: rasdaemon.service, mios-ras-check.service, usr/lib/systemd/system-preset/90-mios.preset"
 ConditionVirtualization = "!container"
