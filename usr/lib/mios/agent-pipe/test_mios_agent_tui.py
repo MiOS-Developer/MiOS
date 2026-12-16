@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "usr/lib/mios"))
-from mios_agent_tui import AgentView, InventoryDetails, SystemSummary, clean, peer_name, sync_rows
+from mios_agent_tui import monitor_services, service_strip, AgentView, InventoryDetails, SystemSummary, clean, peer_name, sync_rows
 from textual.app import App
 from textual.events import MouseScrollDown
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent
@@ -49,6 +49,17 @@ SNAPSHOT = {"agents": [{"agent_id": "agy:unique", "kind": "agy", "label": "Antig
 
 
 class TestAgentTui(unittest.IsolatedAsyncioTestCase):
+    def test_local_service_samples_handle_failed_and_unreachable_scopes(self):
+        output = "Id=mios-ai-pod.service\nActiveState=failed\n\nId=miosd.service\nActiveState=active\n"
+        with patch("mios_agent_tui.subprocess.run", side_effect=[SimpleNamespace(stdout=output), OSError()]) as run:
+            states = monitor_services()
+        self.assertEqual(states, {"Daemon": "unknown", "miosd": "active", "AI": "failed", "Pipe": "unknown", "Dispatch": "unknown"})
+        self.assertIn("--user", run.call_args_list[1].args[0])
+        palette = {"success": "green", "muted": "grey50", "error": "red", "warning": "yellow"}
+        self.assertIn("× AI failed", service_strip(states, 100, palette).plain)
+        self.assertEqual(service_strip({"miosd": "active"}, 17, palette).plain, "  ● miosd active")
+        self.assertEqual(service_strip(states, 3, palette).plain, "")
+
     async def test_keyed_rows_preserve_selection_top_anchor_and_horizontal_scroll(self):
         class TableApp(App):
             def compose(self):

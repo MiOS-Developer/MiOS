@@ -987,6 +987,7 @@ if TEXTUAL_AVAILABLE:
             self.client_chooser = client_chooser
             self.ui_mode = "clients" if client_chooser else ui_mode
             self.desktop_panel = desktop_panel
+            self.pane_fill = bool(os.environ.get("TMUX_PANE") and ui_mode in ("agents", "ai") and not desktop_panel and not client_chooser)
             self.panel_root = root
             self.panel_policy = desktop_panel_config() if desktop_panel else {}
             self._panel_logs_started = False
@@ -2125,15 +2126,26 @@ if TEXTUAL_AVAILABLE:
             if self.has_class("slim-system") and self._current_active_tab() == "tab-global":
                 mem = sample["memory"]
                 ram_text = f"{mem.used / 1024**3:.1f}/{mem.total / 1024**3:.1f}G" if mem else "-"
-                usb = get_usb_drive_info()
-                if usb == "No USB Drive Detected":
-                    usb = "none"
-                git = re.sub(r"\[(?:dim|green|yellow|red|bold|/)\]", "", get_git_tree_status())
-                git = git.removeprefix("Git state ")
-                lines = (
-                    f"CPU {cpu:.1f}%  Load {load}  RAM {ram_text}",
-                    f"USB: {usb}  |  Git: {git}",
-                )
+                if self.pane_fill:
+                    available = max(1, self.size.width - 2)
+                    bar_width = min(48, max(0, available - 14))
+                    lines = []
+                    for label, value in (("CPU", cpu), ("RAM", ram), ("Disk", root)):
+                        filled = max(0, min(bar_width, round(value * bar_width / 100)))
+                        lines.append(f"{label:<4} {value:5.1f}%  " + "━" * filled + "┄" * (bar_width - filled))
+                    history = [*self.cpu_history, cpu][-available:]
+                    if self.size.height >= 4:
+                        lines.insert(1, "".join("▁▂▃▄▅▆▇█"[max(0, min(7, int(v * 8 / 100)))] for v in history))
+                else:
+                    usb = get_usb_drive_info()
+                    if usb == "No USB Drive Detected":
+                        usb = "none"
+                    git = re.sub(r"\[(?:dim|green|yellow|red|bold|/)\]", "", get_git_tree_status())
+                    git = git.removeprefix("Git state ")
+                    lines = (
+                        f"CPU {cpu:.1f}%  Load {load}  RAM {ram_text}",
+                        f"USB: {usb}  |  Git: {git}",
+                    )
                 available = max(1, self.size.width - 2)
                 output = Text(no_wrap=True, overflow="ellipsis")
                 for i, value in enumerate(lines):
@@ -2392,12 +2404,21 @@ if TEXTUAL_AVAILABLE:
                 for status in self.query(".panel-status"):
                     status.display = height >= 5
                 return
+            if self.pane_fill:
+                for widget in self.query("Header, Footer, Tabs, ContentTabs, #monitor-title, #monitor-help, #ai-log-box"):
+                    widget.display = False
+                for widget in self.query("TabbedContent, ContentSwitcher, #tab-agents, #ai-container, AgentView"):
+                    widget.styles.padding = 0
+                    widget.styles.margin = 0
+                    widget.styles.height = "1fr"
+                    widget.styles.width = "100%"
             self.set_class(width < 95 or height < 28, "compact")
-            self.set_class(height <= 8, "slim-system")
+            slim = height <= 8 or (self.pane_fill and height < 16)
+            self.set_class(slim, "slim-system")
             try:
                 main_c = self.query_one("#main-container")
-                main_c.display = height > 8
-                self.query_one("#slim-system", Static).display = height <= 8
+                main_c.display = not slim
+                self.query_one("#slim-system", Static).display = slim
                 build_c = self.query_one("#build-container")
                 flash_c = self.query_one("#flash-container")
                 ai_c = self.query_one("#ai-container")
@@ -2450,7 +2471,7 @@ if TEXTUAL_AVAILABLE:
                 except Exception:
                     agent_view = None
 
-                if is_compact:
+                if is_compact or self.pane_fill:
                     if a_log:
                         a_log.styles.display = "none"
                     if agent_view:
@@ -2527,7 +2548,7 @@ if TEXTUAL_AVAILABLE:
                             lbox.styles.width = "1fr"
                             lbox.styles.height = "100%"
 
-                        if not is_compact:
+                        if not is_compact and not self.pane_fill:
                             if agent_view:
                                 agent_view.styles.width = 48 if width >= 120 else "1fr"
                                 agent_view.styles.height = "100%"
@@ -2592,6 +2613,149 @@ if TEXTUAL_AVAILABLE:
             for proc in list(getattr(self, "journal_procs", [])):
                 try: proc.terminate()
                 except OSError: pass
+
+def workspace_frame(snapshot, workers, titles):
+    """Only display-safe public metadata and selected local receipt fields cross the pipe."""
+    rows = []
+    online = 0
+    for row in snapshot.get("agents", []):
+        key = row.get("agent_id", "")
+        live = row.get("online") is True and not row.get("stale") and not snapshot.get("stale")
+        online += int(live)
+        label = clean(row.get("label") or row.get("session_name") or key)
+        item = dict(id=clean(key), name=label, state="online" if live else "offline", kind="Agent")
+        if live and key in workers:
+            meta = workers[key]
+            task = meta["task"]
+            item.update(meta)
+            item["task"] = titles.get(task, task)
+            if item["name"].startswith("task_"):
+                item["name"] = item["task"]
+        rows.append(item)
+    rows.sort(key=lambda r: (r["kind"] != "Worker", r["state"] == "offline", r["name"]))
+    for group in ("sessions", "subagents", "panes"):
+        for row in snapshot.get(group, []):
+            key = row.get("session_id") or row.get("agent_id") or row.get("pane") or row.get("id")
+            if not key or row.get("agent_id") in workers:
+                continue
+            label = row.get("label") or row.get("title") or row.get("session_name") or row.get("command") or key
+            rows.append(dict(id=clean(f"{group}:{row.get('source','')}:{key}"), name=clean(label),
+                             state="exited" if row.get("dead") else group[:-1], kind=group[:-1]))
+    return dict(rows=rows, online=online, workers=sum(r["kind"] == "Worker" for r in rows),
+                running=sum(r["state"] == "running" for r in rows),
+                queued=sum(m.get("status") == "queued" for m in snapshot.get("messages", [])),
+                stale=bool(snapshot.get("stale")))
+
+
+def workspace_jobs(app):
+    """Report activity metadata, never log bodies or command lines."""
+    def records(paths):
+        rows = []
+        for path in paths:
+            try:
+                info = os.stat(path)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                stamp = datetime.fromtimestamp(info.st_mtime).strftime("%b %d %H:%M")
+                rows.append(dict(id=clean(path, 240), name=clean(os.path.basename(path)),
+                                 task=f"{info.st_size // 1024} KiB", state=stamp, kind="Log"))
+            except OSError:
+                continue
+        return rows
+    builds = records([path for _, path in reversed(discover_build_logs())])
+    flash = records(app._find_flash_logs())
+    try:
+        units = subprocess.run(["systemctl", "list-units", "--state=running", "--type=service",
+                                "--no-legend", "--plain", "--no-pager", "mios-*"],
+                               capture_output=True, text=True, timeout=2).stdout
+        for line in units.splitlines():
+            unit = line.split()[0] if line.strip() else ""
+            if not unit.startswith("mios-"):
+                continue
+            if "flash" in unit or "build" in unit or unit.startswith("mios-ps5-"):
+                group = flash if "flash" in unit else builds
+                group.insert(0, dict(id=clean(unit), name=clean(unit), state="running", kind="Unit"))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return builds, flash
+
+
+async def run_workspace_monitor(request, binary):
+    """The Rust UI owns /dev/tty. Reuse the existing scoped MiOS observation process."""
+    import mios_mcp_federation
+    from mios_agent_tui import workspace_labels, monitor_services
+    from pathlib import Path
+    app = MiosMonitorApp(ui_request=request, ui_mode="agents", collectors=False)
+    cfg = request["observation_request"]
+    inventory = mios_mcp_federation.AgentObservationProcess(request["observation_command"], cfg["config"]["max_state_bytes"])
+    app.agent_inventory = inventory
+    child = await asyncio.create_subprocess_exec(binary, "--workspace-monitor", stdin=asyncio.subprocess.PIPE)
+    inventory.start_background()
+    latest = dict(rows=[], stale=True)
+    history = []
+    titles = {}
+    stamp = None
+
+    def observe():
+        nonlocal stamp, titles
+        workers = workspace_labels(request["state"])
+        try:
+            path = Path("tasks.jsonl")
+            stat = path.stat()
+            if stamp != stat.st_mtime_ns and stat.st_size < 67108864:
+                updated = {}
+                with path.open() as source:
+                    for line in source:
+                        task = json.loads(line)
+                        if isinstance(task, dict) and task.get("title"):
+                            updated[task.get("id")] = clean(f"#{task.get('number')} {task['title']}", 200)
+                stamp, titles = stat.st_mtime_ns, updated
+        except (OSError, ValueError, TypeError):
+            pass
+        return workspace_frame(app.observe_agents(), workers, titles)
+
+    async def inventory_loop():
+        nonlocal latest
+        while True:
+            try:
+                latest = await asyncio.to_thread(observe)
+            except Exception:
+                latest = {**latest, "stale": True}
+            await asyncio.sleep(max(1, cfg.get("observation", {}).get("refresh_s", 2)))
+
+    task = asyncio.create_task(inventory_loop())
+    try:
+        palette = dict(request.get("colors") or SSOT)
+        palette.setdefault("primary_surface", palette.get("success"))
+        clients = [dict(id=clean(a["name"]), name=clean(a["name"]), kind="Client",
+                        state="installed" if a.get("installed") else "missing",
+                        task="MCP" if a.get("mcp") else "") for a in request.get("agents", [])]
+        services, expiry = {}, 0
+        while child.returncode is None:
+            if time.monotonic() >= expiry:
+                services = await asyncio.to_thread(monitor_services)
+                builds, flash = await asyncio.to_thread(workspace_jobs, app)
+                expiry = time.monotonic() + 10
+            cpu, ram, disk, _, _ = get_telemetry()
+            history = [*history[-119:], round(cpu)]
+            frame = dict(latest, colors=palette, clients=clients, build=builds, flash=flash,
+                         services=services, cpu=round(cpu),
+                         ram=round(ram), disk=round(disk), history=history)
+            child.stdin.write((json.dumps(frame) + "\n").encode())
+            await child.stdin.drain()
+            try:
+                await asyncio.wait_for(child.wait(), 1)
+            except asyncio.TimeoutError:
+                pass
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await inventory.close()
+        child.stdin.close()
+    return await child.wait()
+
 
 def _run_monitor_app(**kwargs):
     # Textual installs process-wide handlers in the driver constructor. Restore
@@ -2703,6 +2867,18 @@ def main():
                 }
             except Exception:
                 request = {}
+    native = "/usr/libexec/mios/mios-controls"
+    if (args.ui_mode in ("agents", "ai") and not args.desktop_panel and not args.client_chooser
+            and os.environ.get("TMUX_PANE") and sys.stdout.isatty() and os.access(native, os.X_OK)
+            and request.get("observation_command") and request.get("observation_request")):
+        try:
+            rc = asyncio.run(run_workspace_monitor(request, native))
+            if rc == 0:
+                return
+            print(f"MiOS native monitor exited ({rc})", file=sys.stderr)
+            return
+        except (OSError, ImportError, ValueError, KeyError):
+            pass  # Keep the existing terminal frontend usable on mixed-version installs.
     while True:
         selected = _run_monitor_app(ui_request=request, ui_mode=args.ui_mode,
                                     desktop_panel=args.desktop_panel, client_chooser=args.client_chooser, root=args.root,

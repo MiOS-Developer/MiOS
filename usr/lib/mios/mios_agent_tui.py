@@ -3,6 +3,11 @@
 # AI-functions: clean, peer_name, sync_rows, set_table_header, ClientTable, ClientView, AgentView, SystemSummary
 
 import asyncio
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import time
 import re
 import unicodedata
 
@@ -268,6 +273,10 @@ class InventoryDetails(ModalScreen):
     InventoryDetails > Vertical { width: 90%; height: 80%; border: solid @MIOS:accent@; background: @MIOS:bg@; }
     InventoryDetails VerticalScroll { height: 1fr; padding: 1; }
     InventoryDetails Static { height: auto; }
+    InventoryControls > Vertical { width: 100%; height: 100%; border: round @MIOS:accent@; }
+    InventoryControls VerticalScroll { padding: 0 1; }
+    InventoryControls Input, InventoryControls .scope-picker, InventoryControls Button { height: 1; min-height: 1; border: none; padding: 0; }
+    InventoryControls Button { width: 1fr; min-width: 1; }
     InventoryDetails #close-inventory-detail { height: 1; min-height: 1; border: none; }
     """)
     def __init__(self, detail):
@@ -286,6 +295,114 @@ class InventoryDetails(ModalScreen):
     @on(Button.Pressed, "#close-inventory-detail")
     def close_pressed(self, event):
         self.dismiss()
+
+
+def workspace_labels(directory):
+    """Join visible worker panes to their own current launch receipts only."""
+    if not directory:
+        return {}
+    labels = {}
+    try:
+        rows = subprocess.run(["tmux", "list-panes", "-a", "-F",
+                               "#{pane_id}\t#{@mios-worker-launch-id}\t#{@mios-task-caption}\t#{pane_title}"],
+                              capture_output=True, text=True, timeout=1, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return labels
+    for line in rows.splitlines():
+        fields = line.split("\t", 3)
+        if len(fields) != 4 or not re.fullmatch("[0-9a-f]{64}", fields[1]):
+            continue
+        pane, launch, caption, title = fields
+        try:
+            path = Path(directory) / "worker-launches" / (launch + ".json")
+            if path.stat().st_size > 65536:
+                continue
+            receipt = json.loads(path.read_text())
+            if not isinstance(receipt, dict) or receipt.get("launch_id") != launch or receipt.get("pane") != pane:
+                continue
+            task = receipt.get("current_task_id") or receipt.get("task_id")
+            prefix = hashlib.sha256(f"{launch}:{task}".encode()).hexdigest()[:20] + ":"
+            label = caption[len(prefix):] if caption.startswith(prefix) else title
+            worker = receipt.get("worker_id")
+            if isinstance(worker, str) and label:
+                labels[worker] = dict(name=clean(label, 48), state=clean(receipt.get("headless_status") or "unknown", 18),
+                                      kind="Worker", task=clean(task), pane=pane, launch=launch,
+                                      goal=clean(receipt.get("native_goal") or "", 40),
+                                      checkout=clean(receipt.get("checkout_status") or "", 40),
+                                      checkpoint=clean(receipt.get("checkpoint_revision") or "", 16),
+                                      worktree=clean(receipt.get("worktree") or "", 180),
+                                      blocker=clean(receipt.get("blocker") or "", 160))
+        except (OSError, ValueError):
+            continue
+    return labels
+
+
+def monitor_services():
+    """Read local service manager state off the UI thread, without starting units."""
+    result = {}
+    for scope, units in (([], {"Daemon": "mios-daemon", "miosd": "miosd", "AI": "mios-ai-pod", "Pipe": "mios-agent-pipe"}),
+                         (["--user"], {"Dispatch": "mios-workspace-dispatch"})):
+        try:
+            output = subprocess.run(["systemctl", *scope, "show", "--no-pager", "-p", "Id,ActiveState",
+                                     *(unit + ".service" for unit in units.values())],
+                                    capture_output=True, text=True, timeout=1, check=False).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            output = ""
+        states = {}
+        for block in output.strip().split("\n\n"):
+            fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+            states[fields.get("Id")] = fields.get("ActiveState", "unknown")
+        for label, unit in units.items():
+            result[label] = states.get(unit + ".service", "unknown")
+    return result
+
+
+def service_strip(states, budget, palette):
+    """Only show complete labels, with text and distinct glyphs for non-color terminals."""
+    strip = Text()
+    for name, state in states.items():
+        symbol, color = {"active": ("●", "success"), "inactive": ("○", "muted"),
+                         "failed": ("×", "error"), "activating": ("◐", "warning"),
+                         "deactivating": ("◑", "warning")}.get(state, ("?", "warning"))
+        segment = f"  {symbol} {name} {state}"
+        if len(strip) + len(segment) <= budget:
+            strip.append(segment, style=palette[color])
+    return strip
+
+
+class InventoryControls(InventoryDetails):
+    """On-demand controls leave the entire workspace pane for inventory rows."""
+    def __init__(self, view):
+        super().__init__("")
+        self.view = view
+
+    def on_mount(self):
+        self.query_one("#filter-rows", Input).focus()
+
+    def compose(self):
+        view = self.view
+        with Vertical():
+            with VerticalScroll():
+                yield Input(value=view.query_one("#agent-search", Input).value,
+                            placeholder="Filter by task, agent or source", id="filter-rows")
+                with Horizontal(classes="scope-picker"):
+                    for key in ("all", "agents", "sessions", "subagents"):
+                        yield Button(key.capitalize(), id="pick-" + key)
+                for key in ("relay-count", "worker-count", "receipt", "agent-error"):
+                    yield Static(view.query_one("#" + key, Static).render(), markup=False)
+                yield Static("● Online   ○ Offline   ↳ Worker   ▶ Running   Ⅱ Waiting")
+                yield Static("F3 System   F6 Scope   F7 Refresh   Enter Details   Esc Close")
+
+    @on(Input.Submitted, "#filter-rows")
+    def apply_filter(self, event):
+        self.view.query_one("#agent-search", Input).value = event.value
+        self.dismiss()
+
+    @on(Button.Pressed)
+    def pick(self, event):
+        if (event.button.id or "").startswith("pick-"):
+            self.view.set_scope(event.button.id[5:])
+            self.dismiss()
 
 
 class AgentView(Vertical):
@@ -308,7 +425,8 @@ class AgentView(Vertical):
     AgentView #receipt { color: @MIOS:muted@; }
     AgentView #agent-error { color: @MIOS:warning@; }
     """)
-    BINDINGS = [("ctrl+f", "search", "Search"), ("f6", "next_scope", "Inventory scope")]
+    BINDINGS = [("ctrl+f", "search", "Search"), ("f6", "next_scope", "Inventory scope"),
+                ("f7", "refresh_inventory", "Refresh"), ("question_mark", "search", "Controls")]
 
     def __init__(self, observer, refresh_s=2, **kwargs):
         super().__init__(**kwargs)
@@ -318,6 +436,15 @@ class AgentView(Vertical):
         self.snapshot = {}
         self.scope = "all"
         self.inventory = {}
+        self.worker_labels = {}
+        self.service_states = {}
+        self.service_check = 0.0
+        self.palette = colors(data=load_merged())
+
+    def action_refresh_inventory(self):
+        if not self.refreshing and not self.refresh_paused:
+            self.service_check = 0.0
+            self.schedule_refresh()
 
     def compose(self):
         yield Static("Relay: loading", id="relay-count", markup=False)
@@ -355,6 +482,12 @@ class AgentView(Vertical):
             return
         self.refreshing = True
         try:
+            if time.monotonic() >= self.service_check:
+                self.service_states = await asyncio.to_thread(monitor_services)
+                if getattr(self.app, "pane_fill", False):
+                    directory = (self.app.ui_request or {}).get("state")
+                    self.worker_labels = await asyncio.to_thread(workspace_labels, directory)
+                self.service_check = time.monotonic() + 10
             self.render_snapshot(await asyncio.to_thread(self.observer))
         except Exception:
             # Never retain green live indicators when the source can no longer be read.
@@ -367,11 +500,7 @@ class AgentView(Vertical):
 
     def render_snapshot(self, snapshot):
         self.snapshot = snapshot
-        agents = snapshot.get("agents", [])
-        online = sum(row.get("online") is True and not row.get("stale") and not snapshot.get("stale") for row in agents)
-        self.query_one("#relay-count", Static).update(f"Relay: {online} online / {len(agents)} registered")
-        self.query_one("#worker-count", Static).update(
-            f"Sessions: {len(snapshot.get('sessions', []))} · Subagents: {len(snapshot.get('subagents', []))} · Panes: {len(snapshot.get('panes', []))}")
+        self.render_counts(self.size.width)
         messages = snapshot.get("messages", [])
         queued = sum(row.get("status") == "queued" for row in messages)
         read = sum(row.get("status") == "received" for row in messages)
@@ -384,6 +513,28 @@ class AgentView(Vertical):
             else f"Sources: {len(sources)} · F6 scope · Ctrl+F search")
         self.render_rows()
         self.adapt_columns(self.size.width)
+
+    def render_counts(self, width):
+        snapshot = self.snapshot
+        agents = snapshot.get("agents", [])
+        online = sum(row.get("online") is True and not row.get("stale") for row in agents)
+        presence = "unknown" if snapshot.get("stale") else f"{online} online"
+        title = Text(f"Relay: {presence} / {len(agents)} registered", style="bold")
+        if getattr(self.app, "pane_fill", False):
+            width = max(width, 180)
+        if self.service_states and width >= len(title) + 28:
+            title.append("  │ Local")
+            title.append_text(service_strip(self.service_states, width - len(title) - 2, self.palette))
+        self.query_one("#relay-count", Static).update(title)
+        sessions, children, panes = (len(snapshot.get(k, [])) for k in ("sessions", "subagents", "panes"))
+        counts = f"Sessions: {sessions} · Subagents: {children} · Panes: {panes}"
+        if len(counts) > width - 2:
+            counts = f"S {sessions} · Sub {children} · P {panes}"
+        queued = sum(row.get("status") == "queued" for row in snapshot.get("messages", []))
+        for extra in (f" · {queued} queued", " · F7 refresh"):
+            if len(counts + extra) <= width - 2:
+                counts += extra
+        self.query_one("#worker-count", Static).update(counts)
 
     def render_rows(self):
         query = self.query_one("#agent-search", Input).value.casefold().strip()
@@ -406,12 +557,29 @@ class AgentView(Vertical):
                 if child: scopes.add("subagents")
                 if row_key in rows: scopes |= rows[row_key]["scopes"]
                 detail = f"{identity} · source: {source} · parent: {parent} · Q:{row.get('pending', 0)} · {row.get('evidence', 'registration' if row.get('agent_id') else 'detected')}"
-                rows[row_key] = {"cells": (name, state, kind), "detail": detail, "scopes": scopes, "search": f"{name} {detail}".casefold()}
+                work = ""
+                if state == "Online" and row.get("agent_id") in self.worker_labels:
+                    detail += f" · registration: {name}"
+                    meta = self.worker_labels[row["agent_id"]]
+                    name, work = meta["name"], meta["state"]
+                    detail += f" · turn: {work}"
+                rows[row_key] = {"work": work, "cells": (name, state, kind), "detail": detail, "scopes": scopes, "search": f"{name} {detail}".casefold()}
         self.inventory = rows
         wanted = [(key, row["cells"]) for key, row in rows.items()
                   if (self.scope == "all" or self.scope in row["scopes"]) and (not query or query in row["search"])]
         wanted.sort(key=lambda item: (item[1][1] != "Online", item[1][1] == "Offline", str(item[1][0]).casefold(), item[0]))
         table = self.query_one("#peer-table", DataTable)
+        if getattr(self.app, "pane_fill", False):
+            styled = []
+            for key, (name, state, kind) in wanted:
+                glyph, tone = {"Online": ("●", "success"), "Offline": ("○", "muted"),
+                               "Detected": ("◆", "subtle"), "Exited": ("×", "error"),
+                               "Empty": ("◇", "muted"), "Ready": ("●", "success")}.get(state, ("?", "warning"))
+                role = {"Agent": "◉", "Subagent": "↳", "Pane": "▣", "Session": "▤", "Source": "◎"}.get(kind, "·")
+                work = rows[key]["work"]
+                activity = {"running": "▶", "waiting": "Ⅱ", "failed": "×", "completed": "✓"}.get(work, "")
+                styled.append((key, (Text(f"{glyph} {role}  {name}", style=self.palette[tone]), activity, "")))
+            wanted = styled
         sync_rows(table, wanted, ordered=True)
         self.show_detail()
 
@@ -433,6 +601,9 @@ class AgentView(Vertical):
         self.set_scope(scopes[(scopes.index(self.scope) + 1) % len(scopes)])
 
     def action_search(self):
+        if getattr(self.app, "pane_fill", False):
+            self.app.push_screen(InventoryControls(self))
+            return
         search = self.query_one("#agent-search", Input)
         if getattr(self.app, "desktop_panel", False):
             search.display = True
@@ -456,7 +627,7 @@ class AgentView(Vertical):
         event.stop()
         row = self.inventory.get(event.row_key.value)
         if row:
-            self.app.push_screen(InventoryDetails(row["detail"]))
+            self.app.push_screen(InventoryDetails(" · ".join(map(str, row["cells"])) + " · " + row["detail"]))
 
     def show_detail(self):
         table = self.query_one("#peer-table", DataTable)
@@ -468,6 +639,18 @@ class AgentView(Vertical):
 
     def adapt_columns(self, width):
         table = self.query_one("#peer-table", DataTable)
+        if getattr(self.app, "pane_fill", False):
+            self.styles.padding = 0
+            for selector in ("relay-count", "worker-count", "inventory-scopes", "agent-search",
+                             "agent-detail", "receipt", "agent-error"):
+                self.query_one("#" + selector).display = False
+            set_table_header(table, False)
+            widths = (max(1, width - 10), 2, 0)
+            for column, target in zip(table.columns.values(), widths):
+                if column.width != target:
+                    column.width = target
+                    table.refresh(layout=True)
+            return
         if table.columns:
             column = list(table.columns.values())[0]
             wanted = max(8, width - 25)
@@ -493,6 +676,8 @@ class AgentView(Vertical):
     def on_resize(self, event):
         if self.is_mounted:
             self.adapt_columns(event.size.width)
+            if self.snapshot:
+                self.render_counts(event.size.width)
 
 
 class SystemSummary(Vertical):
