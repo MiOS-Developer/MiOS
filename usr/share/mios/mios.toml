@@ -31404,6 +31404,23 @@ Unit = 'mios-wsl-flatpak-heal.service'
 [user_units."mios-wsl-flatpak-heal.timer".Install]
 WantedBy = 'timers.target'
 
+[user_units."mios-workspace-dispatch.service".Unit]
+comment = "# AI-hint: Deliver scoped relay notifications to verified MiOS AI Workspace chats.\n# AI-related: usr/libexec/mios/mios-workspace-dispatch, usr/share/mios/mios.toml"
+Description = "MiOS AI Workspace relay delivery and head journal"
+ConditionGroup = "mios-ai"
+
+[user_units."mios-workspace-dispatch.service".Service]
+Type = "simple"
+ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-dispatch"
+Restart = "on-failure"
+RestartSec = 20
+UMask = "0077"
+NoNewPrivileges = "yes"
+Nice = 10
+
+[user_units."mios-workspace-dispatch.service".Install]
+WantedBy = "default.target"
+
 [user_units."mios-workspace-wake.service".Unit]
 comment = "# AI-hint: Guarded native systemd user oneshot service that reconciles verified MiOS workspace tasks and queues at most one wake when the owned head is idle, stopping cleanly at quiescence.\n# AI-related: tools/native/mios-agent-relay/src/wake_subscriber.rs, tools/native/mios-agent-relay/src/supervision.rs, usr/lib/systemd/user/mios-workspace-wake.timer, usr/share/mios/mios.toml"
 Description = "MiOS durable workspace wake subscriber (guarded oneshot tick)"

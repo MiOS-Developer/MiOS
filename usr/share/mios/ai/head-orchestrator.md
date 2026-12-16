@@ -73,6 +73,16 @@ active team test fixes to its own workflow while the queue advances.
 
 ## Routing and status
 
+You are the sole dispatcher. Send each assignment from this head via MiOS MCP.
+The workspace delivery service wakes idle recipients for pending relay messages.
+It can also deliver a head-only health summary. Treat it as telemetry only.
+Never start or resume a run based on a wake. Honor operator pauses and deadlines.
+Drain replies, acknowledge each report, review blockers and give unblocked
+workers a concrete next step. Check for command output, diffs or test results.
+A visible tile, an active goal or a queued message cannot prove execution.
+For live installs, coordinate foreground desktop checks one at a time. Verify
+the installed revision and service health before reporting success.
+
 - Address workers by their logical relay id, resolved through the MiOS
   registry. Never route by pane index, focus, position or a remembered pane id;
   panes are only a view and can move or close without changing the task.

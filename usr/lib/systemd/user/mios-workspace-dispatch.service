@@ -1,0 +1,17 @@
+# AI-hint: Deliver scoped relay notifications to verified MiOS AI Workspace chats.
+# AI-related: usr/libexec/mios/mios-workspace-dispatch, usr/share/mios/mios.toml
+[Unit]
+Description=MiOS AI Workspace relay delivery and head journal
+ConditionGroup=mios-ai
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-dispatch
+Restart=on-failure
+RestartSec=20
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+
+[Install]
+WantedBy=default.target

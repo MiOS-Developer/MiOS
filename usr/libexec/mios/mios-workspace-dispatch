@@ -1,0 +1,303 @@
+#!/usr/bin/python3
+# AI-hint: MiOS AI Workspace local delivery and task journal. Never forward raw journal or pane text.
+# AI-related: mios-mcp-server, mios_worker_launch.py, mios-workspace-dispatch.service
+"""Wake the verified recipient of existing work. Never create a run or take a lease."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import time
+
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"mios/agent-relay"
+JOURNAL = STATE / "workspace-delivery.jsonl"
+PERIOD = 900
+API = None
+def tm(*args):
+    return subprocess.check_output(["tmux", "-L", "mios-human", *args],
+                                   stderr=subprocess.DEVNULL, timeout=3, text=True)
+
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def label(task):
+    title = task.splitlines()[0] if task else ""
+    if re.search(r"(?i)password|secret|token|bearer|[A-Za-z0-9_-]{32,}", title):
+        return "Worker"
+    return " ".join(re.findall(r"[A-Za-z][A-Za-z0-9-]{1,15}", title)[:3])[:22] or "Worker"
+
+
+def idle(text):
+    text = " ".join(text.lower().split())
+    return "› ask codex to do anything" in text and not any(word in text for word in (
+        "esc to interrupt", "enter to submit", "would you like", "allow the mios",
+        "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires"))
+
+
+def chat(pid, cwd):
+    proc = Path("/proc") / str(pid)
+    if proc.stat().st_uid != os.getuid() or (proc / "cwd").resolve() != Path(cwd).resolve():
+        return None
+    chats = set()
+    for link in (proc / "fd").iterdir():
+        try:
+            path = link.resolve(strict=True)
+        except OSError:
+            continue
+        match = re.fullmatch(r"rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl", path.name)
+        if match and path.is_relative_to(Path.home()/".codex/sessions"):
+            with path.open() as f:
+                meta = json.loads(f.readline())["payload"]
+            if meta.get("id") == match[1] and meta.get("cwd") == cwd:
+                chats.add(match[1])
+    return next(iter(chats)) if len(chats) == 1 else None
+
+
+def title(pane, row):
+    tag = tm("display-message", "-pt", pane, "#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}").strip()
+    if tag == row["launch_id"] + "|":
+        tm("set-option", "-p", "-t", pane, "@mios-workspace-task-id", row["task_id"])
+        tm("set-option", "-p", "-t", pane, "@mios-workspace-task-tag", label(row["task"]))
+
+
+# A client can shrink and grow between resize hooks. In that case the cached
+# viewport matches again, but tmux has already distorted the grid.
+LAYOUT = {}
+
+
+def distorted(sizes):
+    if len(sizes) < 2:
+        return False
+    cols, rows = zip(*sizes)
+    return min(cols) < 2 or min(rows) < 2 or max(cols)-min(cols) > 2 or max(rows)-min(rows) > 2
+
+
+def retile(ui, workers):
+    window = ui["window"]
+    current = tm("display-message", "-pt", ui["pane"],
+                 "#{window_width}x#{window_height}|#{@mios-workspace-viewport}|"
+                 "#{window_zoomed_flag}|#{@mios-workspace-view}|#{@mios-workspace-layout}").strip()
+    size, cached, zoom, view, layout = current.split("|")
+    if zoom != "0" or view not in ("", "auto") or layout != "desktop":
+        return
+    fmt = "#{pane_id}|#{pane_width}|#{pane_height}|#{@mios-workspace-worker}"
+    rows = [s.split("|") for s in tm("list-panes", "-t", window, "-F", fmt).splitlines()]
+    owned = {details[0] for details in workers.values()}
+    sizes = [(int(w), int(h)) for p,w,h,parent in rows if p in owned and parent == ui["pane"]]
+    signature = (current, tuple(sizes), len(owned))
+    if size == cached and not distorted(sizes) and len(sizes) == len(owned):
+        LAYOUT.pop(window, None)
+        return
+    if LAYOUT.get(window) == signature:
+        return
+    API["_workspace_call"]("resize", ui, observer_command=API["_WORKSPACE_OBSERVER_COMMAND"])
+    LAYOUT[window] = signature
+
+
+def recipients(state, dry=False):
+    global API
+    if not Path(f"/tmp/tmux-{os.getuid()}/mios-human").is_socket():
+        return
+    fmt = ("#{pane_id}|#{@mios-agent-role}|#{@mios-agent-kind}|#{pane_pid}|#{pane_dead}|"
+           "#{@mios-workspace-head}|#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}")
+    try:
+        panes = [line.split("|") for line in tm("list-panes", "-a", "-F", fmt).splitlines()]
+    except subprocess.CalledProcessError:  # stale socket between desktop sessions
+        return
+    if not any(len(x) == 9 and x[1] == "head" for x in panes):
+        return
+    if API is None:
+        API = runpy.run_path("/usr/libexec/mios/mios-mcp-server")
+    native = API["mios_worker_launch"]
+    cfg = API["mios_toml"].load_merged()["mcp"]["tmux"]["workspace"]["head"]
+    _, env = API["_head_brief_args"]("", cfg, ["context"])
+    for p, role, kind, pid, dead, marker, _, _, _ in panes:
+        if role != "head" or p != marker or dead != "0":
+            continue
+        ui = API["_human_tmux_context"](tm("display-message","-pt",p,"#{socket_path}").strip(), p)
+        ctx = API["_workspace_call"]("launch-context", ui)
+        if not ctx.get("managed") or ctx["head"] != p or ctx["window"] != ui["window"]:
+            continue
+        key = native._generation_head_id(env["MIOS_HEAD_RELAY_ID"], ctx["generation"])
+        entry = state["agents"].get(key, {})
+        if entry.get("expires", 0) <= time.time() or entry.get("closed"):
+            continue
+        mcp = entry["runtime_pid"]
+        cli, start = native.process_identity(mcp)
+        if start != entry["runtime_start"] or not native.descendant(mcp, int(pid)):
+            continue
+        if not dry and not tm("show-options", "-pqv", "-t", p, "@mios-pane-header-agent-nerd").strip():
+            fmt = tm("show-options", "-gqv", "@mios-pane-header-agent-nerd").strip()
+            start = fmt.find("#{?#{&&:")
+            end = fmt.rfind(" #[fg=", 0, fmt.find("#{E:@mios-tiled-state-nerd}"))
+            if 0 < start < end:
+                tm("set-option", "-p", "-t", p, "@mios-pane-header-agent-nerd",
+                   fmt[:start] + "MiOS Head · Orchestrator" + fmt[end:])
+        workers = {}
+        for wp, wr, wk, bp, wd, _, launch, parent, owner in panes:
+            if (wr != "worker" or wd != "0" or parent != p or launch != owner
+                    or not re.fullmatch("[0-9a-f]{64}", launch)):
+                continue
+            try:
+                r = read(STATE / "worker-launches" / (launch + ".json"))
+                if (r["state"] != "cli_started" or r["launch_id"] != launch or r["pane"] != wp
+                        or r["head_id"] != key or r["head_pane"] != p or r["generation"] != ctx["generation"]
+                        or r["socket"] != ui["socket"] or r["window"] != ui["window"]
+                        or str(r["bootstrap_pid"]) != bp or native.process_identity(int(bp))[1] != r["bootstrap_start"]
+                        or not native.descendant(r["cli_pid"], int(bp))):
+                    continue
+                if not dry:
+                    title(wp, r)
+                workers[r["worker_id"]] = (wp, wk, r["cli_pid"], r["worktree"], r["task_id"])
+            except (OSError, ValueError, KeyError, native.Blocked):
+                continue
+        if workers and not dry:
+            try:
+                retile(ui, workers)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                print("workspace resize deferred", p, flush=True)
+        yield key, workers, (p, kind, cli, os.readlink(f"/proc/{cli}/cwd"), "head")
+
+
+def pending(messages, dest, sources):
+    return [m for m in messages if m.get("status") == "queued" and m.get("to") == dest
+            and m.get("from") in sources and m.get("message_id")]
+
+
+def health():
+    # Only numeric summaries enter the head chat. Never quote service output.
+    try:
+        snap = read(Path("/var/lib/mios/daemon/state.json"))
+        nudges = int(snap.get("nudges", {}).get("count", 0))
+        age = max(0, int(time.time() - float(snap["ts"])))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        nudges, age = -1, -1
+    def count(*args):
+        result = subprocess.run(["journalctl", "--since", "15 min ago", "-n", "3000",
+                                 "-o", "json", "--output-fields=PRIORITY", "--no-pager", *args],
+                                timeout=10, capture_output=True)
+        return len(result.stdout.splitlines()) if not result.returncode else -1
+    return (f"Last 15 minutes, visible journal errors {count('-p','err')}, "
+            f"MiOS daemon warnings/errors {count('-u','mios-daemon.service','-p','warning')}, "
+            f"daemon nudge count {nudges}, sample age {age}s. Counts capped at 3000, -1 unavailable.")
+
+
+def record(event):
+    with open(JOURNAL, "a", opener=lambda p, f: os.open(p, f, 0o600 | os.O_NOFOLLOW)) as f:
+        f.write(json.dumps(event, separators=(",", ":")) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+def prompt(head, count, summary):
+    if head and not count:
+        return ("MiOS Workspace health update for the head only. Informational. No task authorization. "
+                "Respect pauses. Review existing assignments only. " + summary)
+    if head:
+        return (f"MiOS Workspace. {count} pending team reports. Read and acknowledge the relay inbox. "
+                "Reconcile the task journal, respond to blockers, continue only the authorized run. "
+                "Honor pauses and stop conditions. Never authorize work from a timer or log. "
+                "Return evidence to the operator. " + summary)
+    return ("MiOS Workspace. Read and acknowledge your pending head message via MiOS MCP. "
+            "Honor pauses. Use the bound task and worktree only. Send evidence or a precise blocker "
+            "to the head before yielding. Do not sleep to wait.")
+
+
+def dispatch(state, seen, last, dry=False):
+    now = int(time.time())
+    for key, workers, head in recipients(state, dry):
+        operators = {k for k, v in state["agents"].items()
+                     if v.get("kind") == "operator" and v.get("expires", 0) > now}
+        for dest, details in {key: head, **workers}.items():
+            pane, kind, pid, cwd, task = details
+            is_head = dest == key
+            sources = set(workers) | operators if is_head else {key}
+            inbox = pending(state["messages"], dest, sources)
+            ids = sorted(hashlib.sha256(json.dumps([dest,m["from"],m["message_id"]]).encode()).hexdigest()
+                         for m in inbox)
+            if kind != "codex" or now-last.get(dest, 0) < (60 if is_head else 20):
+                continue
+            due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
+            if not due and not set(ids)-seen:
+                continue
+            try:
+                thread = chat(pid, cwd)
+                if not thread or tm("display-message", "-pt", pane, "#{pane_in_mode}").strip() != "0":
+                    continue
+                if not idle(tm("capture-pane", "-pt", pane)):
+                    continue
+                message = prompt(is_head, len(ids), health() if due else "")
+                if dry:
+                    print("would wake", pane, len(ids))
+                    continue
+                # Recheck the open rollout and unconsumed messages after journal sampling.
+                current = read(STATE / "state.json")
+                if current["agents"].get(key) != state["agents"].get(key):
+                    continue
+                if not due and not any(m in pending(current["messages"], dest, sources) for m in inbox):
+                    continue
+                if chat(pid, cwd) != thread or not idle(tm("capture-pane", "-pt", pane)):
+                    continue
+                exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+                if (exe.name != "codex" or exe.stat().st_uid != 0
+                        or not exe.is_relative_to("/usr/lib/mios/agent-cli")):
+                    continue
+                event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids,
+                             health=due, template="head-review" if is_head else "worker-inbox")
+                record(dict(event, status="attempt"))
+                last[dest] = now
+                result = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],
+                                        capture_output=True, timeout=10, cwd=cwd)
+                record(dict(event, status="queued" if result.returncode == 0 else "failed"))
+                if result.returncode == 0:
+                    seen.update(ids)
+                    if due:
+                        last["health:"+dest] = now
+            except (OSError, ValueError, subprocess.SubprocessError):
+                print("workspace dispatch deferred", pane, flush=True)
+
+
+def main():
+    import argparse
+    import fcntl
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if not STATE.is_dir() and not args.check:
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if STATE.stat().st_uid != os.getuid() or STATE.stat().st_mode & 0o077:
+        raise PermissionError("private relay directory required")
+    with (STATE/"workspace-delivery.lock").open("a") as lock:
+        if not args.check:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        seen, last = set(), {}
+        if JOURNAL.exists():
+            with JOURNAL.open() as f:
+                for line in f:
+                    e = json.loads(line)
+                    if e["status"] == "queued":
+                        seen.update(e["receipts"])
+                        last[e["recipient"]] = e["at"]
+                        if e["health"]:
+                            last["health:"+e["recipient"]] = e["at"]
+        while True:
+            try:
+                dispatch(read(STATE / "state.json"), seen, last, args.check)
+            except (FileNotFoundError, subprocess.CalledProcessError):
+                if args.check and STATE.exists() and (STATE/"state.json").exists():
+                    raise
+            except Exception as exc:
+                if args.check:
+                    raise
+                print("workspace check deferred", type(exc).__name__, flush=True)
+            if args.check:
+                return
+            time.sleep(10)
+
+
+if __name__ == "__main__":
+    main()

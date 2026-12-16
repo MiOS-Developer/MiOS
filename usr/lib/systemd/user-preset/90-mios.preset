@@ -63,6 +63,7 @@ enable mios-launcher.service
 # /run/mios/status. ConditionGroup=mios-ai on the unit keeps it inert for every
 # login that is not in the Portal's reader group.
 enable mios-status-agents.service
+enable mios-workspace-dispatch.service
 
 # Portal home: the timer publishes the login's global session inventory (miosd
 # sessions --list) to /run/mios/status for the Terminals and Desktops sections.

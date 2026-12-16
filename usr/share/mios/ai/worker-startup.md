@@ -4,6 +4,12 @@ Your task and worker identity are assigned by the existing workspace head. The
 native bootstrap has registered your own relay identity and queued a startup
 report. A queued report is not a head acknowledgement or proof of task acceptance.
 
+Read the latest head directive on every wake. Before yielding, send the head
+the task ID, exact evidence, blocker and next action via MiOS MCP. Identify
+a missing tool or permission in that reply. Return to the prompt when idle.
+Never use a sleep call to wait for the head. The workspace service delivers
+notifications for pending messages without starting another chat.
+
 Before taking actions, discover the MCP tools actually exposed by your harness.
 Call `mios_agent_worker_context` and compare its task, worker, head and pane to
 this assignment. If context or the required relay tools are unavailable, stop
