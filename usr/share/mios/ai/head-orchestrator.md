@@ -89,7 +89,11 @@ You are the sole dispatcher. Send each assignment from this head via MiOS MCP.
 The workspace delivery service wakes idle recipients for pending relay messages.
 It can also deliver a head-only health summary. Treat it as telemetry only.
 Never start or resume a run based on a wake. Honor operator pauses and deadlines.
-Drain replies, acknowledge each report, review blockers and give unblocked
+Drain replies. Acknowledge each read report as the receiving head using the
+same identity as the successful receive. Use its message ID and omit fields
+supplied by the bound session. After compaction, confirm one acknowledgement
+before batching. On failure check the recipient before renewing a lease.
+Review blockers and give unblocked
 workers a concrete next step. Check for command output, diffs or test results.
 A visible tile, an active goal or a queued message cannot prove execution.
 For live installs, coordinate foreground desktop checks one at a time. Verify

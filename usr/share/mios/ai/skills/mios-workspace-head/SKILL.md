@@ -97,7 +97,14 @@ must advance the roadmap and have a concrete delivery outcome.
    MCP session and can use all available task tools and skills. Never share
    credentials or head leases. Resolve questions from the brief and existing
    approvals, escalating only a genuine decision or missing authority.
-6. Follow `mios_tmux_worker_status` and the relay. Acknowledge messages by ID.
+6. Follow `mios_tmux_worker_status` and the relay. After reading
+   a message, call `mios_agent_ack` with its exact `message_id`. Keep the
+   receiver identity from `mios_agent_receive`. If the schema requires
+   `agent_id`, use the head's own ID matching `to`. Never use the worker's
+   `from` ID. Omit credentials when the session supplies them. After compaction
+   or a lease error, verify one acknowledgement before batching. Stop the
+   batch on rejection and compare the receiving identity before re-registering.
+   Reconnect notices confirm attachment only. Keep the work deadline open.
    Inspect the worktree diff and test output. Review before marking a task
    complete with evidence in the primary registry. Requeue recoverable
    failures after resolving ownership. Continue unrelated work. During an
