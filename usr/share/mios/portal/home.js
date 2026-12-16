@@ -4252,7 +4252,13 @@ function bootPortalHome()       {
   status.src = "/portal/status.js";
   status.onload = mountStatus;
   document.body.appendChild(status);
-  document.addEventListener("visibilitychange", () => { watchDesks(s); if (!document.hidden) void tick(s); });
+  document.addEventListener("visibilitychange", () => {
+    watchDesks(s);
+    if (!document.hidden) {
+      void tick(s);
+      if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);
+    }
+  });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
   watchConnection(s);
   window.matchMedia("(prefers-color-scheme:light)").addEventListener?.("change", () => { if ((store("mode") || boot.mode) === "auto") setMode(boot); });

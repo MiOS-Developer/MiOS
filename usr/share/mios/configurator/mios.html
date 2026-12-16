@@ -3061,16 +3061,18 @@ path = ".codex/config.toml"
 format = "toml"
 provider_path = ["model_provider"]
 default_provider = "mios"
-[agent_cli.interaction.clients.codex.provider_values.mios]
-web_search = "disabled"
-model_context_window = 65536
-[agent_cli.interaction.clients.codex.provider_values.mios.agents]
-enabled = false
+[agent_cli.interaction.clients.codex.values]
+model_verbosity = "low"
 [agent_cli.interaction.clients.codex.values.tui]
 alternate_screen = "always"
 [agent_cli.interaction.clients.codex.values.mcp_servers.mios-control]
 required = true
 startup_timeout_sec = 10
+[agent_cli.interaction.clients.codex.provider_values.mios]
+web_search = "disabled"
+model_context_window = 65536
+[agent_cli.interaction.clients.codex.provider_values.mios.agents]
+enabled = false
 [agent_cli.interaction.clients.opencode]
 path = ".config/opencode/opencode.json"
 format = "json"

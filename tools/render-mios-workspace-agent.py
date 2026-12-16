@@ -70,7 +70,7 @@ def main():
         for path, text in entries.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists() or path.read_text(encoding="utf-8") != text:
-                path.write_text(text, encoding="utf-8")
+                path.write_text(text, encoding="utf-8", newline="\n")
     print(f"{len(entries)} MiOS Workspace assets {'verified' if args.check else 'projected'}")
 
 

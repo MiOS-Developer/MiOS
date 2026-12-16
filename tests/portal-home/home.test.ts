@@ -993,6 +993,24 @@ test("negative: no literal sample cap is left in the page or the Overview", () =
   }
 });
 
+test("the authenticated home checks for a fresh worker when it returns to foreground", () => {
+  const app = readFileSync(join(ROOT, "usr/lib/mios/ts/portal/app.ts"), "utf8");
+  const focus = app.match(/document\.addEventListener\("visibilitychange",\s*\(\)\s*=>\s*\{([\s\S]*?)\n  \}\);/);
+  assert.ok(focus, "the home has a visibility handler");
+  assert.match(focus![1], /if\s*\(!document\.hidden\)/,
+    "updates are checked only when the tab returns to foreground");
+  assert.match(focus![1], /void tick\(s\)/,
+    "returning to the tab refreshes live data");
+  assert.match(focus![1], /getRegistration\("\/"\)\.then\(\(r\)\s*=>\s*r\?\.update\(\)\)/,
+    "returning to the tab asks the current registration to check for a new worker");
+  assert.match(app, /serviceWorker\.register\("\/sw\.js",\s*\{\s*updateViaCache:\s*"none"\s*\}\)/,
+    "the existing same-origin worker registration is preserved");
+  assert.doesNotMatch(app, /serviceWorker\.addEventListener\(\s*["']controllerchange["']/,
+    "worker activation does not force a page reload that could disturb the signed-in session");
+  assert.match(app, /fetch\(url,\s*\{\s*credentials:\s*"same-origin",\s*cache:\s*"no-store"\s*\}\)/,
+    "authenticated Portal API reads retain same-origin credentials and no-store caching");
+});
+
 // ---------------------------------------------------------------- stale vendor mios.toml (build-time style snapshot)
 
 /** The MIOS_VENDOR_STYLE line of a bundle, parsed. */

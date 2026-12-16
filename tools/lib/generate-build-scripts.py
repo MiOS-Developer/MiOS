@@ -99,7 +99,7 @@ def main():
     lines.append("execution order, with complete source and no truncation. Each section")
     lines.append("header carries the file path; each fenced block carries the verbatim")
     lines.append("file contents. Use `Ctrl-F` against a path to find a script.\n")
-    ssot = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+    ssot = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
     native = [phase for phase in ssot["build"]["phases"]["list"] if phase.get("native")]
     if native:
         lines.append("\nNative phases retain their registry identities and execution order:")
@@ -155,7 +155,7 @@ def main():
     lines.append(f"\n**Bundle stats:** {total_files} files, "
                  f"{total_lines} source lines aggregated.\n")
 
-    OUT.write_text("\n".join(lines), encoding="utf-8")
+    OUT.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(f"Wrote {OUT}")
     print(f"  files: {total_files}")
     print(f"  source lines aggregated: {total_lines}")

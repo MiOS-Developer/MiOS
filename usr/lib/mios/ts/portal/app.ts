@@ -963,7 +963,13 @@ export function bootPortalHome(): void {
   status.src = "/portal/status.js";
   status.onload = mountStatus;
   document.body.appendChild(status);
-  document.addEventListener("visibilitychange", () => { watchDesks(s); if (!document.hidden) void tick(s); });
+  document.addEventListener("visibilitychange", () => {
+    watchDesks(s);
+    if (!document.hidden) {
+      void tick(s);
+      if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);
+    }
+  });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
   watchConnection(s);
   // "auto" follows the device as it switches between light and dark (sunset, a control centre toggle).
