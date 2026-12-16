@@ -15,6 +15,15 @@ loader.exec_module(VOLUME)
 
 
 class Volume(unittest.TestCase):
+    def test_cluster_boot_budget(self):
+        from configparser import ConfigParser
+        unit = ConfigParser(interpolation=None)
+        unit.read(path.parent.parent / "system/mios-k3s.service.d/40-boot-order.conf")
+        self.assertTrue({"system-update.target", "dnf5-offline-transaction.service",
+                         "tailscaled.service"}.issubset(unit["Unit"]["After"].split()))
+        self.assertFalse({"requires", "wants"} & set(unit["Unit"].keys()))
+        self.assertEqual(unit["Service"]["TimeoutStartSec"], "5min")
+
     def test_device_names(self):
         self.assertEqual(VOLUME.volume_device("fedora/k3s"), "/dev/fedora/k3s")
         self.assertEqual(VOLUME.volume_device("/dev/fedora/k3s"), "/dev/fedora/k3s")
