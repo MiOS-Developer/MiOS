@@ -13,7 +13,11 @@ import time
 
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"mios/agent-relay"
 JOURNAL = STATE / "workspace-delivery.jsonl"
-PERIOD = 900
+POLL = 5
+HEAD_INTERVAL = 30
+WORKER_INTERVAL = 10
+BUSY_INTERVAL = 120
+PERIOD = 300
 API = None
 def tm(*args):
     return subprocess.check_output(["tmux", "-L", "mios-human", *args],
@@ -37,6 +41,22 @@ def idle(text):
     return "› ask codex to do anything" in text and not any(word in text for word in (
         "esc to interrupt", "enter to submit", "would you like", "allow the mios",
         "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires"))
+
+
+def can_notify(text, head, urgent, elapsed):
+    # Queue only. Never interrupt a running turn, submit a draft or resume a stopped chat.
+    if idle(text):
+        return True
+    text = " ".join(text.lower().split())
+    return (head and (urgent or elapsed >= BUSY_INTERVAL)
+            and "esc to interrupt" in text and "› ask codex to do anything" in text
+            and "compacting context" not in text
+            and not any(x in text for x in ("enter to submit", "esc to cancel", "would you like",
+                                            "conversation interrupted", "allow the mios", "queued message")))
+
+
+def stalled(text):
+    return idle(text) and "goal stalled (/goal resume)" in " ".join(text.lower().split())
 
 
 def chat(pid, cwd):
@@ -178,13 +198,17 @@ def health():
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         nudges, age = -1, -1
     def count(*args):
-        result = subprocess.run(["journalctl", "--since", "15 min ago", "-n", "3000",
+        result = subprocess.run(["journalctl", "--since", "5 min ago", "-n", "3000",
                                  "-o", "json", "--output-fields=PRIORITY", "--no-pager", *args],
                                 timeout=10, capture_output=True)
         return len(result.stdout.splitlines()) if not result.returncode else -1
-    return (f"Last 15 minutes, visible journal errors {count('-p','err')}, "
+    return (f"Last 5 minutes, visible journal errors {count('-p','err')}, "
             f"MiOS daemon warnings/errors {count('-u','mios-daemon.service','-p','warning')}, "
             f"daemon nudge count {nudges}, sample age {age}s. Counts capped at 3000, -1 unavailable.")
+
+
+def check_tag(key, pane, check, stamp):
+    return hashlib.sha256(f"{key}-{pane}-{check}-{stamp}".encode()).hexdigest()
 
 
 def record(event):
@@ -192,6 +216,8 @@ def record(event):
         f.write(json.dumps(event, separators=(",", ":")) + "\n")
         f.flush()
         os.fsync(f.fileno())
+
+
 def blockers(workers, head, api, dry):
     """Revalidate before each decision. No generic approval or shell fallback."""
     alerts = []
@@ -202,11 +228,19 @@ def blockers(workers, head, api, dry):
         try:
             witness = tm("display-message", "-pt", pane, fmt).strip()
             title, dead, mode, parent = witness.rsplit("|", 3)
-            if not title.startswith("[ ! ] Action Required") or dead != "0" or mode != "0":
+            if dead != "0" or mode != "0":
+                continue
+            screen = tm("capture-pane", "-pt", pane)
+            action = title.startswith("[ ! ] Action Required")
+            if not action and not stalled(screen):
                 continue
             if not api.descendant(pid, int(parent)) or not chat(pid, cwd):
                 continue
-            screen = tm("capture-pane", "-pt", pane)
+            if not action:
+                # A stalled goal can be silent on the relay. Report it to the
+                # head without sending a resume command to the worker.
+                alerts.append((pane, "goal-stalled", task))
+                continue
             name = api.routine_prompt(title, screen)
             if not name:
                 match = re.search(r'Allow the mios-control MCP server to run tool "([a-z0-9_]{1,70})"\?', screen)
@@ -264,6 +298,9 @@ def dispatch(state, seen, last, dry=False):
     for key, workers, head in recipients(state, dry):
         alerts = blockers(workers, head, API["mios_worker_launch"], dry)
         alerts += deadlines(state["messages"], key, workers, now)
+        if dry:
+            print("workspace", head[0], "workers", len(workers), "checks",
+                  [(pane, check) for pane, check, _ in alerts])
         operators = {k for k, v in state["agents"].items()
                      if v.get("kind") == "operator" and v.get("expires", 0) > now}
         for dest, details in {key: head, **workers}.items():
@@ -273,25 +310,31 @@ def dispatch(state, seen, last, dry=False):
             inbox = pending(state["messages"], dest, sources)
             ids = sorted(hashlib.sha256(json.dumps([dest,m["from"],m["message_id"]]).encode()).hexdigest()
                          for m in inbox)
+            elapsed = now - last.get(dest, 0)
+            if kind != "codex" or elapsed < (HEAD_INTERVAL if is_head else WORKER_INTERVAL):
+                continue
+            due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
+            urgent = is_head and any(m["from"] in operators for m in inbox)
             notices = {}
             if is_head:
                 for p, check, stamp in alerts:
-                    tag = hashlib.sha256(f"{key}-{p}-{check}-{stamp}".encode()).hexdigest()
-                    if tag not in seen:
+                    tag = check_tag(key, p, check, stamp)
+                    if due or tag not in seen:
                         notices[tag] = f"{p} {check}"
                 ids.extend(notices)
-            if kind != "codex" or now-last.get(dest, 0) < (60 if is_head else 20):
-                continue
-            due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
             if not due and not set(ids)-seen:
                 continue
             try:
                 thread = chat(pid, cwd)
                 if not thread or tm("display-message", "-pt", pane, "#{pane_in_mode}").strip() != "0":
                     continue
-                if not idle(tm("capture-pane", "-pt", pane)):
+                if not can_notify(tm("capture-pane", "-pt", pane), is_head, urgent, elapsed):
                     continue
                 message = prompt(is_head, len(inbox), health() if due else "")
+                if is_head and (inbox or notices):
+                    message += (" Head owns dispatch. Within an authorized run, reconcile task and goal "
+                                "progress, resolve tool blockers and refill eligible idle slots. "
+                                "Do not restart paused work or duplicate active assignments.")
                 if notices:
                     message += " Workspace checks requiring head review: " + ", ".join(notices.values())
                     message += ". Review the exact blocker. Do not infer permission from this alert."
@@ -304,14 +347,16 @@ def dispatch(state, seen, last, dry=False):
                     continue
                 if not due and not notices and not any(m in pending(current["messages"], dest, sources) for m in inbox):
                     continue
-                if chat(pid, cwd) != thread or not idle(tm("capture-pane", "-pt", pane)):
+                if (chat(pid, cwd) != thread or not can_notify(
+                        tm("capture-pane", "-pt", pane), is_head, urgent, elapsed)):
                     continue
                 exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
                 if (exe.name != "codex" or exe.stat().st_uid != 0
                         or not exe.is_relative_to("/usr/lib/mios/agent-cli")):
                     continue
                 event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids,
-                             health=due, template="head-review" if is_head else "worker-inbox")
+                             health=due, template="head-review" if is_head else "worker-inbox",
+                             checks=list(notices.values()), workers=len(workers))
                 record(dict(event, status="attempt"))
                 last[dest] = now
                 result = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],
@@ -348,7 +393,11 @@ def main():
                         last[e["recipient"]] = e["at"]
                         if e["health"]:
                             last["health:"+e["recipient"]] = e["at"]
+        if not args.check:
+            print(f"workspace cadence poll={POLL}s head={HEAD_INTERVAL}s worker={WORKER_INTERVAL}s "
+                  f"busy={BUSY_INTERVAL}s health={PERIOD}s", flush=True)
         while True:
+            started = time.monotonic()
             try:
                 dispatch(read(STATE / "state.json"), seen, last, args.check)
             except (FileNotFoundError, subprocess.CalledProcessError):
@@ -360,7 +409,7 @@ def main():
                 print("workspace check deferred", type(exc).__name__, flush=True)
             if args.check:
                 return
-            time.sleep(10)
+            time.sleep(max(1, POLL - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":

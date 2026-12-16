@@ -1106,7 +1106,7 @@ def _fleet_refill(api, run, token, lock):
             if state:
                 status = {"state": state}
                 break
-            run["stop"].wait(60)
+            run["stop"].wait(30)
     except Exception as exc:
         status = {"state": "blocked", "blocker": exc.code if isinstance(exc, Blocked) else "fleet_refill_failed"}
     finally:

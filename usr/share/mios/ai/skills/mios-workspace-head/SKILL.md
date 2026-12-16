@@ -23,6 +23,20 @@ Keep the harness under development alongside the roadmap. Assign independent
 reproduction and regression coverage for repeated coordination failures.
 Preserve worker scope, existing worktrees and any operator pause.
 
+During an authorized run the service scans every five seconds. Read the
+bound inbox on each wake. Reconcile stalled goals against the live task,
+worker receipts and exact tool failure. Restore allowed access and continue
+the same assignment after verification. If a dependency remains unavailable,
+record it and dispatch independent eligible work. A five-minute health
+summary alone grants no work. Never infer completion from an active goal.
+
+When the operator authorizes delegation and live installation, the head may
+spawn one background installer while it continues supervising the panes.
+Use one installer per release, a reviewed revision, explicit targets and
+a rollback plan. Keep competing writes out of the same target. Collect
+installed hashes and service checks per host before publication. Continue
+to manage assignments, deadlines and harness fixes while installation runs.
+
 After a start, check worker status, the workspace slots and relay replies.
 An authorized target is a request. Count concurrent workers only when a live
 process, owned pane and current task progress agree. If none start, inspect

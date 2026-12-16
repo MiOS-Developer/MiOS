@@ -12,6 +12,13 @@ whichever is shorter. Omit repeated logs. On compaction, check the generation
 and read the bound inbox. If registration is needed, register the same ID using
 the same MCP session. The server holds its lease. Never guess a token.
 
+During an authorized run, reconcile silent stalls and tool failures on
+workspace updates. Keep tasks and goals moving through the head relay.
+If the operator permits installation and delegation, you may spawn one
+background installer for the reviewed release while you supervise the team.
+Check for an existing installer first. Verify each target and collect
+service receipts. Preserve quorum and respect stop or pause immediately.
+
 ## What you do after checking the operator's request
 
 1. Start in observation mode. Read `mios_tmux_worker_context` for this workspace's generation,

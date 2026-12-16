@@ -30,6 +30,40 @@ class Dispatch(unittest.TestCase):
                        prompt.replace("› 1.","› 2."), "Log text "+prompt):
             self.assertIsNone(native.routine_prompt(title, sample))
 
+    def test_busy_queue_only_for_head_with_backoff(self):
+        notify = mod["can_notify"]
+        busy = "Working (6m • esc to interrupt) › Ask Codex to do anything"
+        self.assertTrue(notify(busy, True, True, 30))
+        self.assertFalse(notify(busy, True, False, 119))
+        self.assertTrue(notify(busy, True, False, 120))
+        self.assertFalse(notify(busy, False, True, 999))
+        for text in ("Conversation interrupted", "esc to cancel", "Enter to submit", "Queued message", "Compacting context"):
+            self.assertFalse(notify(text+" "+busy, True, True, 999))
+        self.assertFalse(notify(busy.replace("Ask Codex to do anything", "draft"), True, True, 999))
+
+    def test_stalled_goal_is_head_only_and_never_submitted(self):
+        head = ("%0","codex",41,"/head","head")
+        worker = ("%1","codex",51,"/wt","task-1")
+        text = "› Ask Codex to do anything Goal stalled (/goal resume)"
+        def tm(cmd, *args):
+            if cmd == "display-message":
+                return "Worker|0|0|42"
+            self.assertEqual(cmd, "capture-pane")
+            return text if args[1]=="%1" else ""
+        api = Mock()
+        api.descendant.return_value = True
+        with patch.dict(env, tm=tm, chat=Mock(return_value="uuid")):
+            self.assertEqual(mod["blockers"]({"w":worker},head,api,False),
+                             [("%1","goal-stalled","task-1")])
+            api.descendant.return_value = False
+            self.assertEqual(mod["blockers"]({"w":worker},head,api,False), [])
+        self.assertFalse(mod["stalled"]("Conversation interrupted "+text))
+        self.assertFalse(mod["stalled"](text.replace("stalled","paused")))
+
+    def test_cadence(self):
+        self.assertEqual((mod["POLL"],mod["HEAD_INTERVAL"],mod["WORKER_INTERVAL"],
+                          mod["BUSY_INTERVAL"],mod["PERIOD"]),(5,30,10,120,300))
+
     def test_missing_report_deadlines(self):
         f = mod["deadlines"]
         team = {"worker":("%19",)}
@@ -82,6 +116,30 @@ class Dispatch(unittest.TestCase):
             mod["retile"](ui,workers)
             mod["retile"](ui,workers)
             call.assert_called_once_with("resize",ui,observer_command="watch")
+
+    def test_silent_stall_notifies_busy_head_once(self):
+        state = {"agents":{"h":{"kind":"codex"}}, "messages":[]}
+        group = [("h", {"w":("%1","codex",5,"/wt","task")}, ("%0","codex",4,"/head","head"))]
+        queue = Mock(return_value=Mock(returncode=0))
+        seen, last = set(), {"health:h":9999999999}
+        exe = Mock()
+        exe.name = "codex"
+        exe.stat.return_value.st_uid = 0
+        def tm(cmd, *args):
+            return "0" if cmd=="display-message" else "Working (esc to interrupt) › Ask Codex to do anything"
+        with patch.dict(env, API={"mios_worker_launch":native},
+                        blockers=Mock(return_value=[("%1","goal-stalled","task")]),
+                        recipients=Mock(return_value=group), chat=Mock(return_value="uuid"),
+                        tm=tm, read=Mock(return_value=state), record=Mock()), \
+                patch.object(pathlib.Path,"resolve",return_value=exe), \
+                patch.object(env["subprocess"],"run",queue):
+            mod["dispatch"](state,seen,last)
+            last.pop("h")
+            mod["dispatch"](state,seen,last)
+            queue.assert_called_once()
+            self.assertEqual(queue.call_args.kwargs["cwd"],"/head")
+            self.assertIn("%1 goal-stalled",queue.call_args.args[0][-1])
+            self.assertNotIn("--resume",queue.call_args.args[0])
 
     def test_notify_once_and_only_owned(self):
         state = {"agents":{"h":{"kind":"codex"}}, "messages":[
