@@ -4,7 +4,20 @@
 """Unit tests for mios_skills (refactor R7)."""
 
 import asyncio
+import json
 import sys
+import types
+from unittest.mock import patch
+
+# Keep these tests independent of the HTTP/A2A application and use deterministic
+# substitutes for the two small functions imported from those compatibility
+# modules by the skill executor.
+_a2a_fixture = types.ModuleType("mios_a2a")
+_a2a_fixture._a2a_now = lambda: "2026-01-02T03:04:05Z"
+_principal_fixture = types.ModuleType("mios_a2a_principal")
+_principal_fixture._passport_sign = lambda table, fields: None
+sys.modules["mios_a2a"] = _a2a_fixture
+sys.modules["mios_a2a_principal"] = _principal_fixture
 
 import mios_skills as s
 
@@ -124,6 +137,150 @@ def t_execute_skill():
           calls["dispatched"] == [("noop", {})], str(calls["dispatched"]))
     check("execute_skill one step recorded",
           len(out.get("steps") or []) == 1, str(out.get("steps")))
+
+def t_execute_skill_parity_golden():
+    catalog = {
+        "pipeline": {
+            "id": "skill:pipeline", "name": "pipeline",
+            "status": "promoted",
+            "body": {"steps": [
+                {"verb": "lookup", "args": {"query": "$topic"}},
+                {"verb": "record", "args": {"query": "$topic", "rank": 2}},
+            ]},
+        },
+        "draft": {
+            "id": "skill:draft", "name": "draft", "status": "candidate",
+            "body": {"steps": [{"verb": "lookup", "args": {}}]},
+        },
+        "empty": {
+            "id": "skill:empty", "name": "empty", "status": "promoted",
+            "body": {"steps": []},
+        },
+        "missing-param": {
+            "id": "skill:missing-param", "name": "missing-param",
+            "status": "promoted",
+            "body": {"steps": [{"verb": "lookup",
+                                 "args": {"query": "$required"}}]},
+        },
+        "fallback": {
+            "id": "skill:fallback", "name": "fallback", "status": "promoted",
+            "body": {"mode": "try-each", "steps": [
+                {"verb": "first", "args": {}},
+                {"verb": "second", "args": {}},
+            ]},
+        },
+    }
+
+    async def stub_db_read(sql, *args, **kwargs):
+        encoded_name = sql.split("WHERE name = ", 1)[1].split(" LIMIT", 1)[0]
+        row = catalog.get(json.loads(encoded_name))
+        return [{"result": [row] if row else []}]
+
+    async def stub_db_post(*args, **kwargs):
+        return []
+
+    async def stub_db_update(*args, **kwargs):
+        return None
+
+    def stub_db_write(*args, **kwargs):
+        return None
+
+    async def stub_dispatch(verb, args, *, session_id=None):
+        if verb == "lookup":
+            return {"success": True, "exit_code": 0,
+                    "output": "found:" + str(args.get("query", "")),
+                    "stderr": ""}
+        if verb == "record":
+            return {"success": True, "exit_code": 0,
+                    "output": "saved", "stderr": ""}
+        if verb == "first":
+            return {"success": False, "exit_code": 1,
+                    "output": "", "stderr": "try again"}
+        return {"success": True, "exit_code": 0,
+                "output": "fallback ok", "stderr": ""}
+
+    s.configure(db_read=stub_db_read, db_post=stub_db_post,
+                db_update=stub_db_update, db_write=stub_db_write,
+                dispatch_verb=stub_dispatch, skills_enabled=True)
+
+    async def run_catalog():
+        results = {}
+        for name, params in [
+            ("pipeline", {"topic": "router"}),
+            ("draft", {}), ("empty", {}), ("missing-param", {}),
+            ("fallback", {}),
+        ]:
+            results[name] = await s.execute_skill(name, params)
+        return results
+
+    actual = json.dumps(asyncio.run(run_catalog()), sort_keys=True,
+                        separators=(",", ":")).encode("utf-8")
+    expected = (b'{"draft":{"error":"not_promoted","failures":[],"skill":"draft",'
+                b'"status":"candidate","steps":[],"success":false},"empty":{"error":'
+                b'"empty_body","failures":[],"skill":"empty","steps":[],"success":false},'
+                b'"fallback":{"aborted":false,"failures":["step 0 (first): exit=1 stderr=try again"],'
+                b'"mode":"try-each","skill":"fallback","steps":[{"args":{},"exit_code":1,'
+                b'"firewall_blocked":false,"hitl_blocked":false,"output":"","stderr":"try again",'
+                b'"step":0,"success":false,"taint_reason":"","tainted":false,"verb":"first"},'
+                b'{"args":{},"exit_code":0,"firewall_blocked":false,"hitl_blocked":false,'
+                b'"output":"fallback ok","stderr":"","step":1,"success":true,"taint_reason":"",'
+                b'"tainted":false,"verb":"second"}],"success":true,"winning_step":1},'
+                b'"missing-param":{"aborted":true,"failures":["step 0 (lookup): missing params '
+                b'[\'$required\']"],"skill":"missing-param","steps":[{"error":"missing_params",'
+                b'"leftover":["$required"],"step":0,"success":false,"verb":"lookup"}],'
+                b'"success":false},"pipeline":{"aborted":false,"failures":[],"skill":"pipeline",'
+                b'"steps":[{"args":{"query":"router"},"exit_code":0,"firewall_blocked":false,'
+                b'"hitl_blocked":false,"output":"found:router","stderr":"","step":0,"success":true,'
+                b'"taint_reason":"","tainted":false,"verb":"lookup"},{"args":{"query":"router",'
+                b'"rank":2},"exit_code":0,"firewall_blocked":false,"hitl_blocked":false,'
+                b'"output":"saved","stderr":"","step":1,"success":true,"taint_reason":"",'
+                b'"tainted":false,"verb":"record"}],"success":true}}')
+    detail = (f"{len(actual)} bytes" if actual == expected else
+              f"expected {expected.decode('utf-8')}\nactual {actual.decode('utf-8')}")
+    check("execute_skill representative catalog is byte-identical",
+          actual == expected, detail)
+
+def t_legacy_shim_reexports_public_names():
+    import importlib
+
+    target = importlib.import_module("mios_pipe.routing.skills")
+    expected_public = {
+        "Optional", "SKILLS_ENABLED", "annotations", "configure",
+        "dispatch_mios_verb", "execute_skill", "json", "log", "logging",
+        "os", "re", "time", "uuid",
+    }
+    shim_public = {name for name in dir(s) if not name.startswith("_")}
+    target_public = {name for name in dir(target) if not name.startswith("_")}
+    check("legacy shim preserves the original public-name set",
+          shim_public == expected_public and target_public == expected_public,
+          f"shim-only={shim_public - expected_public}; missing={expected_public - shim_public}; "
+          f"target-only={target_public - expected_public}; target-missing={expected_public - target_public}")
+    check("legacy shim resolves every original public name to the target",
+          all(getattr(s, name) is getattr(target, name)
+              for name in expected_public))
+    wildcard_exports = {}
+    exec("from mios_skills import *", wildcard_exports)
+    check("legacy wildcard import preserves the original public-name set",
+          {name for name in wildcard_exports if name != "__builtins__"}
+          == expected_public)
+    check("legacy wildcard import exports execute_skill and configure",
+          wildcard_exports.get("execute_skill") is target.execute_skill
+          and wildcard_exports.get("configure") is target.configure)
+    check("skills import does not load the server monolith",
+          "server" not in sys.modules)
+    check("legacy shim re-exports execute_skill by identity",
+          s.execute_skill is target.execute_skill)
+    old = s.SKILLS_ENABLED
+    s.SKILLS_ENABLED = not old
+    check("legacy shim forwards public configuration assignment",
+          target.SKILLS_ENABLED is not old)
+    s.SKILLS_ENABLED = old
+    original = target.execute_skill
+    with patch.object(s, "execute_skill") as replacement:
+        check("patching the legacy module updates the implementation",
+              target.execute_skill is replacement)
+    check("restoring the legacy patch restores the implementation",
+          s.execute_skill is original and target.execute_skill is original)
 
 def t_skill_render_args():
     out = s._skill_render_args(
@@ -349,6 +506,8 @@ def main():
     t_make_schema_strict()
     t_skill_to_openai_tool()
     t_execute_skill()
+    t_execute_skill_parity_golden()
+    t_legacy_shim_reexports_public_names()
     t_skill_render_args()
     t_skill_invocation_lifecycle()
     t_skill_attribute_tool_call()
