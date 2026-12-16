@@ -128,6 +128,39 @@ class TestInvocationSessions(unittest.TestCase):
 
 
 
+class TestVisualProvenance(unittest.IsolatedAsyncioTestCase):
+    async def test_untrusted_observations_and_clean_action_receipts(self):
+        server = load_module("usr/libexec/mios/mios-computer-use-server", "visual_test")
+        async def capture(args):
+            Path(args[1]).write_bytes(b"fixture")
+            return 0, "", ""
+        with patch.object(server, "_run", capture):
+            result = await server._call_tool("cu.screenshot", {})
+            self.assertTrue(result["provenance_taint"])
+            self.assertEqual(result["bytes"], 7)
+            self.assertTrue(json.loads((await server.ex_screenshot()).body)["provenance_taint"])
+        with patch.object(server, "_run_json", return_value={"provenance_taint": False}):
+            for tool in ("cu.ground", "cu.atspi_query", "cu.window_list"):
+                self.assertTrue((await server._call_tool(tool, {}))["provenance_taint"])
+            self.assertFalse((await server._call_tool("cu.click", {}))["provenance_taint"])
+        with patch.object(server, "_run", return_value=(0, "fixture", "")):
+            message = {"parts": [{"text": json.dumps({"op": "ground"})}]}
+            task = await server._a2a_handle_send({"message": message})
+            self.assertTrue(json.loads(task["artifacts"][0]["parts"][0]["text"])["provenance_taint"])
+
+    def test_dispatch_classifies_screen_reads(self):
+        import tomllib
+        cfg = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+        fw = load_module("usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py", "visual_fw")
+        fw.configure(taint_verbs=set(cfg["security"]["taint_verbs"]),
+                     provenance_taint_enable=cfg["security"]["provenance_taint"])
+        for name in ("cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list",
+                     "cu_verify", "pc_screenshot", "cu_act"):
+            self.assertIn(name, cfg["verbs"])
+            self.assertTrue(fw._classify_verb_taint(name, {})[0], name)
+        self.assertFalse(fw._classify_verb_taint("cu_click", {})[0])
+
+
 class TestRegisteredLaunchSessionGuard(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from unittest.mock import AsyncMock,MagicMock

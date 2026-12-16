@@ -1594,8 +1594,11 @@ firewall_high_privilege_verbs = [
 # WS-A14: verbs whose OWN execution introduces session taint (downstream
 # high-privilege verbs then get firewall-checked). UNIONED with the built-in
 # external-fetch set (web_search/web_extract/crawl/web_scrape) by mios_secset --
-# add a verb here to taint on it without a code change. Empty by default.
-taint_verbs = []
+# desktop pixels, window titles and accessibility text can contain external instructions.
+taint_verbs = [
+    "cu_screenshot", "cu_verify", "cu_act", "cu_ground",
+    "cu_atspi_query", "cu_window_list", "pc_screenshot",
+]
 text_view_taint_prefixes = [
     "/etc/",
     "/usr/",
