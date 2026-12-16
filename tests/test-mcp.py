@@ -1638,6 +1638,61 @@ class TestLaunchAgentReadiness(unittest.TestCase):
         launch.assert_not_called()
 
 
+class TestLaunchAgentInspection(unittest.TestCase):
+    """Inspection requests bypass workspace tagging without flattening argv."""
+
+    def run_agent(self, arguments):
+        server = _load_mios_mcp_server_module()
+        row = {"name": "local-agent", "kind": "native", "runtime_backend": "native"}
+        cfg = {"tools": [row], "linux_prefix": "/fixture"}
+        exports = {"MIOS_AI_ENDPOINT": "http://localhost:8700/v1", "MIOS_AI_AGENT_MODEL": "brain"}
+        ui = {"socket": "/tmp/mios-inspect.sock", "pane": "%8"}
+        with mock.patch.object(server, "_agent_cli_config", return_value=cfg), \
+             mock.patch.object(server.mios_toml, "emit_exports", return_value=exports), \
+             mock.patch.object(server, "_agent_tmux_context", return_value=ui) as tmux_context, \
+             mock.patch.object(server, "_project_agent_clients") as project, \
+             mock.patch.object(server, "_resolve_native_agent_executable", return_value="/fixture/agent"), \
+             mock.patch.object(server.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as tmux, \
+             mock.patch.object(server.subprocess, "call", return_value=0) as launch, \
+             mock.patch.object(server.mios_worker_launch, "run_cli", return_value=17) as worker_launch, \
+             mock.patch.object(sys, "argv", ["server", "--launch-agent", "local-agent", *arguments]), \
+             mock.patch.dict(os.environ, {"MIOS_WORKER_LAUNCH_ID": "launch-id"}, clear=True):
+            result = server.main()
+            return result, tmux_context, tmux, project, launch, worker_launch
+
+    def test_top_level_help_and_version_are_inspections(self):
+        for args in (["--help"], ["-h"], ["--version"], ["-v"]):
+            with self.subTest(args=args):
+                result, tmux_context, tmux, project, launch, worker_launch = self.run_agent(args)
+                self.assertEqual(result, 0)
+                tmux_context.assert_not_called()
+                tmux.assert_not_called()
+                project.assert_not_called()
+                launch.assert_called_once_with(["/fixture/agent", *args])
+                worker_launch.assert_not_called()
+
+    def test_nested_app_server_help_is_an_inspection(self):
+        args = ["app-server", "--help"]
+        result, tmux_context, tmux, project, launch, worker_launch = self.run_agent(args)
+        self.assertEqual(result, 0)
+        tmux_context.assert_not_called()
+        tmux.assert_not_called()
+        project.assert_not_called()
+        launch.assert_called_once_with(["/fixture/agent", *args])
+        worker_launch.assert_not_called()
+
+    def test_option_looking_operand_after_delimiter_is_not_inspection(self):
+        args = ["--", "--help"]
+        result, tmux_context, tmux, project, launch, worker_launch = self.run_agent(args)
+        self.assertEqual(result, 17)
+        tmux_context.assert_called_once_with()
+        tmux.assert_any_call(["tmux", "-S", "/tmp/mios-inspect.sock", "set-option", "-p", "-t", "%8",
+                              "@mios-agent-kind", "local-agent"], check=True, timeout=3)
+        project.assert_called_once()
+        launch.assert_not_called()
+        worker_launch.assert_called_once_with(mock.ANY, ["/fixture/agent", *args])
+
+
 class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
     """Validates dynamic command resolution in nested_workflow from SSOT [agent_cli]."""
 
