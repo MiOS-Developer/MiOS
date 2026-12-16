@@ -209,9 +209,9 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
 # styles.ts ACCESS_CSS, character for character: the person's reduced-transparency (solid surfaces, no frost),
 # forced-colors (system colours, outlines) and reduced-motion settings, after the glass on every Portal page.
 ACCESS_CSS = (
-    "@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid)}\n"
+    "@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}\n"
     "*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}\n"
-    "@media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas}\n"
+    "@media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}\n"
     "*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}\n"
     ".mios-glass{border-color:CanvasText}:focus-visible{outline-color:Highlight}}\n"
     "@media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}\n")
@@ -233,8 +233,9 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     line_in = g.get("outline")
     if line_in is None and s:
         line_in = s.get("outline_opacity_pct", s.get("outline_pct"))
-    rad, inset = _bounded(rad_in, 0, 40, 20), _bounded(inset_in, 0, 24, 6)
+    rad, inset = _bounded(rad_in, 0, 4096, 20), _bounded(inset_in, 0, 24, 6)
     fill, line = _bounded(fill_in, 0, 100, 22), _bounded(line_in, 0, 100, 14)
+    page = _bounded(g.get("page"), 0, 100, 62)
     dark = g.get("dark")
     light = g.get("light") or dark
     desk = ""
@@ -242,12 +243,12 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
         desk = (f":root{{{glass_look(dark, g.get('edge_pass'), g.get('edge_width'))};\n"
                 "--mh-glass:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-fill-tint)}\n"
                 f":root[data-theme=light]{{{glass_look(light, g.get('edge_pass'), g.get('edge_width'))}}}\n"
-                ".mios-glass{box-shadow:var(--mh-g-edge)}\n"
+                ".mios-glass{box-shadow:var(--mh-g-edge),var(--mh-elevation)}\n"
                 "@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.mios-glass{-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}}\n")
     return (
         "\n"
-        f":root{{color-scheme:dark;--mh-rad:{rad}px;--mh-inset:{inset}px;--mh-fill:{fill}%;--mh-outline:{line}%;{style_vars(style)}\n"
-        "--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));\n"
+        f":root{{color-scheme:dark;{style_vars(style)}--mh-rad:{rad}px;--mh-inset:{inset}px;--mh-fill:{fill}%;--mh-outline:{line}%;--mh-page-alpha:{page}%;\n"
+        "--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));\n"
         "--c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));\n"
         "--c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));\n"
         "--c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}\n"
@@ -255,8 +256,8 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
         "--c-ok:color-mix(in srgb,var(--ok) var(--mh-light-ok-mix),var(--bg));--c-bad:color-mix(in srgb,var(--bad) var(--mh-light-bad-mix),var(--bg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-light-warn-mix),var(--bg));\n"
         "--c-glow:color-mix(in srgb,var(--info) var(--mh-light-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-light-shade-mix),transparent)}\n"
         "@supports (color:oklch(from currentColor l c h)){:root[data-theme=light]{--c-page:oklch(from var(--fg) var(--mh-light-page) calc(c * var(--mh-light-page-chroma)) h);--c-tint:oklch(from var(--fg) var(--mh-light-tint) calc(c * var(--mh-light-tint-chroma)) h)}}\n"
-        ":root{--mh-fill-tint:color-mix(in srgb,var(--c-tint) calc(var(--mh-fill) + var(--mh-fill-boost)),transparent);--mh-glass:var(--mh-fill-tint);\n"
-        "--mh-solid:color-mix(in srgb,var(--c-tint) var(--mh-solid-mix),var(--c-page));\n"
+        ":root{--mh-fill-tint:color-mix(in srgb,var(--c-tint) var(--mh-fill),transparent);--mh-glass:var(--mh-fill-tint);\n"
+        "--mh-solid:color-mix(in srgb,var(--c-tint) var(--mh-solid-mix),var(--c-page));--mh-page-tint:color-mix(in srgb,var(--c-page) var(--mh-page-alpha),transparent);--mh-raised:linear-gradient(var(--mh-page-tint),var(--mh-page-tint)),var(--mh-glass);--mh-backdrop:radial-gradient(var(--mh-backdrop-glows-1),var(--c-glow),transparent var(--mh-backdrop-fade)),radial-gradient(var(--mh-backdrop-glows-2),color-mix(in srgb,var(--panel) var(--mh-backdrop-panel-mix),transparent),transparent var(--mh-backdrop-fade)),radial-gradient(ellipse at right var(--mh-backdrop-fade),color-mix(in srgb,var(--ok2,var(--ok)) var(--mh-backdrop-panel-mix),transparent),transparent var(--mh-backdrop-fade)),radial-gradient(ellipse at left var(--mh-solid-mix),color-mix(in srgb,var(--accent) var(--mh-backdrop-panel-mix),transparent),transparent var(--mh-backdrop-fade)),radial-gradient(ellipse farthest-side at left bottom,transparent var(--mh-solid-mix),var(--c-glow) var(--mh-backdrop-fade),transparent calc(var(--mh-backdrop-fade) + var(--mh-inset))),var(--mh-page-tint);\n"
         "--mh-hover:color-mix(in srgb,var(--c-text) var(--mh-hover-mix),transparent);--mh-line:color-mix(in srgb,var(--c-text) var(--mh-outline),transparent);\n"
         "--mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);\n"
         "--mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}\n"

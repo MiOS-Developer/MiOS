@@ -219,10 +219,7 @@ _GUAC_JS = """function findGuac(w){
 # test_mios_portal_app.py scans this string, the OSK's CSS and the rendered page for literals.
 _PAGE_CSS = (
     ":root{color-scheme:dark}"
-    # Over a remote desktop the glass sits on whatever the desktop shows, a white page too, so every control must be
-    # read through it: the Portal glass (specular, tint, bevel, frost) is laid over the opaque menu tint (--mh-solid)
-    # instead of the translucent fill.
-    ":root{--mios-glass-solid:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid)}"
+    # Raised glass adds the web page tint over busy frames and keeps the stream itself unmodified.
     "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--fg);"
     "font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%;touch-action:none}"
     "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}"
@@ -231,7 +228,7 @@ _PAGE_CSS = (
     "body.osk-docked #view{height:calc(100lvh - var(--mios-osk-h))}}"
     "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:var(--bg)}"
     "#state{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 2 * var(--mh-sp-10));box-sizing:border-box;"
-    "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mios-glass-solid);box-shadow:var(--mh-g-edge);"
+    "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
     "color:var(--c-text);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     "#state[hidden]{display:none}#state p{margin:0 0 var(--mh-sp-5)}#state[data-fail=false] p{margin:0}"
     "#retry{all:unset;cursor:pointer;padding:var(--mh-sp-4) var(--mh-sp-9);border-radius:var(--mh-pill);background:var(--c-text);color:var(--c-page);font-weight:600}"
@@ -245,7 +242,7 @@ _PAGE_CSS = (
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}"
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}"
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;"
-    "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mios-glass-solid);box-shadow:var(--mh-g-edge);"
+    "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
     "color:var(--c-text);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     "@media (pointer: coarse){#bar a,#bar button{min-width:var(--mh-touch);height:var(--mh-touch)}}"
     "#bar [hidden]{display:none}#bar [aria-pressed=true],#bar [aria-expanded=true]:not(#handle){outline:var(--mh-focus) solid var(--c-link)}"
@@ -253,11 +250,11 @@ _PAGE_CSS = (
     ".grp{position:relative;display:flex}"
     ".menu{position:absolute;z-index:6;top:calc(100% + var(--mh-sp-3));left:0;display:flex;flex-direction:column;gap:var(--mh-sp-2);"
     "min-width:var(--mh-menu-width);max-height:var(--mh-popover-max);overflow:auto;box-sizing:border-box;padding:var(--mh-sp-3);border-radius:var(--mh-rad);"
-    "background:var(--mios-glass-solid);box-shadow:var(--mh-g-edge),var(--mh-elevation);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
+    "background:var(--mh-raised);box-shadow:var(--mh-g-edge),var(--mh-elevation);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     ".menu[hidden]{display:none}#bar .menu button{justify-content:flex-start;background:var(--mh-hover);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}"
     "#more{display:none}#more.open{display:flex}body[data-wide] #more{display:contents}body[data-wide] #morebtn{display:none}"
     # Unfolded into the bar on a wide screen, the More buttons are bar buttons again (the same glass capsule).
-    "body[data-wide] #bar #more button{background:var(--mios-glass-solid);box-shadow:var(--mh-g-edge);"
+    "body[data-wide] #bar #more button{background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     "#mic{color:var(--c-bad);align-self:center;padding:0 var(--mh-sp-4)}"
     "#kbd{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:var(--mh-fs-lg)}"
@@ -415,7 +412,7 @@ _OSK_CSS = (
     ".mios-osk{position:fixed;z-index:4;left:0;right:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;gap:var(--mh-sp-2);"
     "min-height:min-content;max-height:100vh;max-height:100dvh;"
     "padding:var(--mh-sp-1) calc(env(safe-area-inset-right) + var(--mh-sp-3)) calc(env(safe-area-inset-bottom) + var(--mh-sp-3)) calc(env(safe-area-inset-left) + var(--mh-sp-3));"
-    "border-radius:var(--mh-rad) var(--mh-rad) 0 0;background:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid);color:var(--c-text);box-shadow:var(--mh-g-edge),var(--mh-elevation);"
+    "border-radius:var(--mh-rad) var(--mh-rad) 0 0;background:var(--mh-raised);color:var(--c-text);box-shadow:var(--mh-g-edge),var(--mh-elevation);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter);font:var(--mh-fs-lg)/var(--mh-line-height-tight) var(--mh-font-sans);"
     "touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}"
     ".mios-osk[hidden]{display:none}"

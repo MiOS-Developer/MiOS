@@ -670,6 +670,7 @@ __GLASS__<style>
   #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: var(--mh-sp-5); gap: var(--mh-sp-5); min-height: 0; }
   #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--mh-sp-4); }
   .msg { padding: var(--mh-sp-4) var(--mh-sp-5); border-radius: var(--mh-rad-in); background: var(--mh-glass); box-shadow: var(--mh-g-edge); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg, #mios-chat-input, #mios-chat-send { -webkit-backdrop-filter: var(--mh-g-filter); backdrop-filter: var(--mh-g-filter); }
   .msg.user { background: color-mix(in srgb, var(--accent) var(--mh-active-mix), transparent); }
   .progress { padding: 0 var(--mh-sp-5); color: var(--mh-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #mios-chat-form { display: flex; gap: var(--mh-sp-3); }

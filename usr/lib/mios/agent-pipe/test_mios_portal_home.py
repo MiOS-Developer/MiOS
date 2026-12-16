@@ -212,7 +212,19 @@ class TestPortalHome(unittest.TestCase):
         shell = merged["theme"]["shell"]
         got = portal_home.glass_tokens(merged)
         self.assertEqual(got["inset"], shell["inset_px"])
-        self.assertEqual(got["radius"], min(merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"], shell["top_height_px"] // 2 + shell["inset_px"]))
+        decoration = merged["desktop"]["hyprland"]["config"]["decoration"]
+        self.assertEqual(got["radius"], decoration["rounding"])
+        self.assertEqual(got["page"], merged["theme"]["web"]["page_opacity_pct"])
+        decoration["rounding"] = 37
+        shell["glass_states"]["focused_pct"] = 19
+        merged["theme"]["portal_style"]["radius_px"] = 13
+        css = self._css(portal_home.glass_tokens(merged))
+        self.assertIn("--mh-rad:37px", css)
+        self.assertIn("--mh-fill:19%", css)
+        self.assertIn("visibility:hidden;background:var(--mh-raised)", css)
+        self.assertNotIn("background:var(--mh-solid)", css)
+        del decoration["rounding"]
+        self.assertEqual(portal_home.glass_tokens(merged)["radius"], 13)
         self.assertEqual(portal_home.glass_tokens({}), {})
 
     # ---------------------------------------------------------------- the desktop's glass on the page
@@ -498,9 +510,8 @@ class TestPortalHome(unittest.TestCase):
         for rule in ("#state{", "#bar a,#bar button{"):
             body = own.split(rule, 1)[1].split("}", 1)[0]
             self.assertIn("backdrop-filter:var(--mh-g-filter)", body, rule)
-            # Over a remote desktop the glass is laid on the opaque menu tint so it reads over a white page too.
-            self.assertIn("background:var(--mios-glass-solid)", body, rule)
-        self.assertIn("--mios-glass-solid:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid)}", own)
+            self.assertIn("background:var(--mh-raised)", body, rule)
+        self.assertIn("--mh-raised:linear-gradient(var(--mh-page-tint),var(--mh-page-tint)),var(--mh-glass)", head)
         self.assertEqual(self._literals(own), [], "the desktop page's own sizes are the SSOT tokens")
         self.assertNotRegex(own, r"blur\(\d|#f55", "no invented frost or colour")
         term = render_terminal_html(8310, "Terminal", {"bg": "#101010"}, head, portal_glass.style_tokens(merged)["terminal_font_px"])

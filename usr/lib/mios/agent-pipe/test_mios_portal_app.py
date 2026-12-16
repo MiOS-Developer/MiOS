@@ -773,11 +773,10 @@ class TestStreamPage(unittest.TestCase):
         self.assertIn(head, page)
         for rule in ("#bar a,#bar button{", ".menu{", "#state{"):
             body = page.split(rule, 1)[1].split("}", 1)[0]
-            # The Portal glass over the opaque menu tint: readable over a white remote page too.
-            self.assertRegex(body, r"background:var\(--mios-glass-solid\)", rule)
+            self.assertRegex(body, r"background:var\(--mh-raised\)", rule)
             self.assertIn("backdrop-filter:var(--mh-g-filter)", body, rule)
-        self.assertIn("--mios-glass-solid:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid)}", page)
-        self.assertIn("background:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid);",
+        self.assertIn("--mh-raised:linear-gradient(var(--mh-page-tint),var(--mh-page-tint)),var(--mh-glass)", head)
+        self.assertIn("background:var(--mh-raised);",
                       portal_app._OSK_CSS.split(".mios-osk{", 1)[1].split("}", 1)[0])
         for rule in (".mios-osk{", ".mios-osk button{"):
             self.assertIn("var(--mh-g-edge)", portal_app._OSK_CSS.split(rule, 1)[1].split("}", 1)[0], rule)
