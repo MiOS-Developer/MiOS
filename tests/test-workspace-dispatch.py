@@ -423,6 +423,31 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()),sample())
             self.assertIsNone(rows["next"]["owner"])
 
+    def test_completed_without_mail_refreshes_once_per_shortlist(self):
+        team = mod["Roster"]()
+        team["w"] = ("%3", "headless-waiting", 12, "/wt", "old")
+        team.launches["w"] = "launch"
+        team.activity["w"] = "done"
+        state = dict(agents={"h": {}, "w": {}}, messages=[])
+        row = dict(id="next", number=110, status="pending", title="private")
+        def hint(now):
+            snap = mod["review_snapshot"]("h", team, state, ([row], {"next":row}), now)
+            return mod["roadmap_hint"](snap)
+        tag, prompt = hint(30)
+        self.assertTrue(tag)
+        self.assertIn("110", prompt)
+        self.assertNotIn("private", prompt)
+        self.assertEqual(hint(60)[0], tag)
+        row["number"] = 120
+        self.assertNotEqual(hint(90)[0], tag)
+        state["agents"]["w"]["paused"] = True
+        self.assertEqual(hint(120), ("", ""))
+        state["agents"]["w"].clear()
+        row["owner"] = "peer"
+        self.assertEqual(hint(150), ("", ""))
+        row.update(owner=None, number="untrusted")
+        self.assertEqual(hint(180), ("", ""))
+
     def test_registry_outage_does_not_suppress_delivery(self):
         api = Mock(Blocked=native.Blocked)
         api._fleet_registry.side_effect = native.Blocked("fleet_registry_mismatch")

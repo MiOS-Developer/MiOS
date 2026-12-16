@@ -644,14 +644,18 @@ def review_snapshot(key, workers, relay, registry, now):
                 and msg["created"] >= sent.get(worker, 0)
                 and msg["created"] > workers.changed.get(worker, 0)):
             first[worker] = min(first.get(worker, msg["created"]), msg["created"])
-    waiting = []
+    waiting, completed = [], []
     for worker, (pane, kind, _, _, original) in workers.items():
         current = workers.current.get(worker, original)
         report = reports.get(worker)
         if (kind != "headless-waiting" or worker not in workers.launches or worker in pending_mail
                 or relay["agents"].get(worker, {}).get("paused") or relay["agents"][key].get("paused")
                 or tasks.get(current, {}).get("status") in ("paused", "suspended")
-                or not report or report["created"] <= workers.changed.get(worker, 0)
+                or workers.activity.get(worker) == "parked"):
+            continue
+        if workers.activity.get(worker) == "done":
+            completed.append((worker, current, workers.launches[worker]))
+        if (not report or report["created"] <= workers.changed.get(worker, 0)
                 or report["created"] < sent.get(worker, 0)):
             continue
         waiting.append(dict(pane=pane, worker_id=worker, launch_id=workers.launches[worker],
@@ -663,11 +667,25 @@ def review_snapshot(key, workers, relay, registry, now):
                   and t["id"] in tasks and tasks[t["id"]].get("status") == "pending"
                   and not tasks[t["id"]].get("owner")]
     # _fleet_registry_state already ranked the eligible roadmap work.
-    return dict(head=key, sampled=now, expires=now + PERIOD, waiting=waiting,
+    return dict(head=key, sampled=now, expires=now + PERIOD, waiting=waiting, completed=sorted(completed),
                 checks=[(pane, stage) for pane, stage, _ in deadlines(relay["messages"], key, workers, now)],
                 claims=claim_review(workers, registry),
                 candidates=[{k: t.get(k) for k in ("id","number","priority","size","workstream")}
-                            for t in candidates[:len(waiting)]])
+                            for t in candidates[:max(len(waiting), len(completed))]])
+
+
+def roadmap_hint(snapshot):
+    # Only numeric identifiers from the registry enter a head prompt.
+    numbers = [str(t["number"]) for t in snapshot["candidates"]
+               if type(t.get("number")) is int and t["number"] > 0][:24]
+    if not numbers:
+        return "", ""
+    hint = (" Roadmap shortlist " + ",".join(numbers) +
+            ". Recheck --worker-next, review and release before --worker-refill and MCP /goal.")
+    if not snapshot["completed"]:
+        return "", hint
+    payload = [snapshot["head"], snapshot["completed"], numbers]
+    return "rotation:" + hashlib.sha256(json.dumps(payload).encode()).hexdigest(), hint
 
 
 def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
@@ -692,6 +710,7 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
             tmp = Path(out.name)
             json.dump(snapshot, out, separators=(",", ":"))
         tmp.replace(target)
+        return snapshot
     except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked):
         print("workspace refill sample unavailable", flush=True)
     finally:
@@ -820,8 +839,11 @@ def dispatch(state, seen, last, dry=False):
     for key, workers, head in recipients(state, dry):
         if state["agents"].get(key, {}).get("paused"):
             continue
+        rotation, shortlist = "", ""
         if not dry:
-            refresh_review(key, workers, head[3], state, last, now, head[0])
+            snapshot = refresh_review(key, workers, head[3], state, last, now, head[0])
+            if snapshot:
+                rotation, shortlist = roadmap_hint(snapshot)
             wake_stalled(key, workers, head, state, last, now)
         alerts = blockers(workers, head, API["mios_worker_launch"], dry)
         alerts += deadlines(state["messages"], key, workers, now)
@@ -850,6 +872,8 @@ def dispatch(state, seen, last, dry=False):
                     tag = check_tag(key, p, check, stamp)
                     if tag not in seen:
                         notices[tag] = f"{p} {check}"
+                if rotation and rotation not in seen:
+                    notices[rotation] = "completion review"
                 ids.extend(notices)
             if is_head and isinstance(workers, Roster) and elapsed >= BUSY_INTERVAL:
                 ready = wake_candidates(key, workers, state, now)
@@ -886,6 +910,8 @@ def dispatch(state, seen, last, dry=False):
                     message += " " + compact_checks(notices.values())
                 if is_head and (ready or len(message) > 400 or not notices):
                     message = recovery_prompt(workers, ready, len(inbox), len(notices))
+                if is_head:
+                    message += shortlist
                 if is_head and due:
                     message += " " + health()
                 if dry:
