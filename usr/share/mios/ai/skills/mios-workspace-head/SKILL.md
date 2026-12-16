@@ -103,7 +103,11 @@ fields below to the same command with `--worker-refill`. It runs native
 `mios-task claim --exact` for free tasks and revalidates the worker before
 binding. If a claim succeeded but binding failed, reconcile the retained
 claim before retrying. Only send via MCP after confirmed binding, using the returned
-`dispatch.message_id` on the first send. `dispatch_attention` shows
+`dispatch.message_id` on the first send when `dispatch_mode=exact`. A
+`legacy` adapter still uses the current task and a unique MCP message ID,
+and cannot prove exact native-goal adoption. `readiness` separates running,
+unread, paused, unverified and unreported lanes without changing them.
+`dispatch_attention` shows
 bound assignments without a received witness, separately from new work.
 `unconfirmed` includes missing or expired evidence and does not permit replay.
 Reconcile the exact recipient and message ID first. Record
@@ -150,7 +154,9 @@ current task), `task_id` (the new claim), and `report_id` (the exact ID of
 the worker report you read and acknowledged). Select only approved transitions.
 Check each response independently. A blocker leaves that assignment unchanged.
 After a successful new transition, send the scoped task via bound MCP with
-the returned `dispatch.message_id`. Check existing receipts before retrying.
+the returned `dispatch.message_id` when present. For a legacy adapter, use
+a stable unique message ID for the same dispatch, and record its evidence
+as legacy. Check existing receipts before retrying.
 A relay receipt is not evidence of a running turn or a completed task. Never replay work
 on a duplicate response. Worker context exposes `current_task_id` for work
 and keeps `task_id` for launch identity. Preserve the same chat and worktree.

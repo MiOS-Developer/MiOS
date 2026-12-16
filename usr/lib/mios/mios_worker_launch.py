@@ -24,6 +24,7 @@ from pathlib import Path
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 PANE = re.compile(r"%[0-9]+\Z")
+GOAL_DISPATCH_PROTOCOL = "exact-goal-v1"
 PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                 "VIBE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_RUNTIME_DIR")
 PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
@@ -1066,6 +1067,52 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     return True
 
 
+def _goal_dispatch_mode(row):
+    pid = row.get("cli_pid")
+    protocol = row.get("goal_dispatch_protocol")
+    if type(pid) is not int or pid <= 0 or row.get("goal_dispatch_pid") != pid or not protocol:
+        return "legacy"
+    return "exact" if protocol == GOAL_DISPATCH_PROTOCOL else "unsupported"
+
+
+def _bind_dispatch_mode(row):
+    # A newly installed head can see receipts from still-running old adapters.
+    # Do not require exact-ID readback from an adapter that cannot produce it.
+    mode = _goal_dispatch_mode(row)
+    if mode == "unsupported":
+        raise Blocked("handoff_goal_protocol_unsupported")
+    if mode == "exact":
+        row["handoff_message_id"] = _handoff_message_id(row)
+    else:
+        row.pop("handoff_message_id", None)
+    return mode
+
+
+def _worker_refill_blocker(row, agent, task, inbox, now):
+    if agent.get("parent_agent_id") != row["head_id"] or agent.get("closed") or agent.get("expires", 0) <= now:
+        return "lease_unavailable"
+    if agent.get("paused") or row.get("paused") or task.get("status") in ("paused", "suspended"):
+        return "paused"
+    if row.get("state") != "cli_started":
+        return "adapter_not_started"
+    if (not row.get("mcp_verified") or type(row.get("cli_pid")) is not int
+            or row.get("handoff_capable_pid") != row.get("cli_pid")):
+        return "adapter_unverified"
+    if row.get("headless_status") == "running":
+        return "running"
+    if _goal_dispatch_mode(row) == "unsupported":
+        return "unsupported_goal_protocol"
+    if row.get("native_goal") in ("paused", "blocked", "usageLimited", "budgetLimited",
+                                 "goal_dispatch_deferred_paused", "goal_dispatch_deferred_blocked",
+                                 "goal_dispatch_deferred_usageLimited", "goal_dispatch_deferred_budgetLimited"):
+        return "native_goal_blocked"
+    if row.get("headless_status") != "waiting":
+        return "adapter_not_waiting"
+    if any(m.get("status") == "queued" for m in inbox):
+        return "unread_mail"
+    return None
+
+
 def _handoff_message_id(row):
     # Distinct from a worker's launch ID, and stable across head reconnects.
     return "dispatch-" + digest([row["generation"], row["head_id"], row["worker_id"],
@@ -1110,65 +1157,72 @@ def worker_next(api, *, brief=False):
     eligible, rows = _fleet_registry_state(root)
     workers = []
     dispatch_attention = []
-    messages_by_worker = {}
+    refill_blockers = []
+    blocker_counts = {}
+    now = time.time()
+    def note(worker_id, task_id, reason):
+        blocker_counts[reason] = blocker_counts.get(reason, 0) + 1
+        refill_blockers.append(dict(worker_id=worker_id, task_id=task_id, reason=reason))
+    messages_by_worker, replies_by_worker = {}, {}
     for message in state["messages"]:
         messages_by_worker.setdefault(message["to"], []).append(message)
+        if message["to"] == ctx["head_id"]:
+            replies_by_worker.setdefault(message["from"], []).append(message)
     for file in ledger.root.glob("*.json"):
         if not HEX.fullmatch(file.stem):
             continue
         row = ledger._read(file.stem)
-        if not row or not _matches_head(row,ctx) or row.get("state") != "cli_started":
+        if not row or not _matches_head(row,ctx):
             continue
         w = row["worker_id"]
-        agent = state["agents"].get(w,{})
-        if (agent.get("parent_agent_id") != ctx["head_id"] or agent.get("closed") or agent.get("paused")
-                or agent.get("expires",0) <= time.time() or row.get("paused")
-                or not row.get("mcp_verified")
-                or row.get("handoff_capable_pid") != row.get("cli_pid")):
-            continue
         active = row.get("current_task_id",row["task_id"])
-        if rows.get(active,{}).get("status") in ("paused","suspended"):
-            continue
         inbox = messages_by_worker.get(w, [])
+        blocker = _worker_refill_blocker(row, state["agents"].get(w, {}), rows.get(active, {}), inbox, now)
+        # Expose an exact pending receipt even if its unread mail also blocks refill.
         evidence = _handoff_delivery(row, inbox)
         if evidence and not _handoff_goal_verified(row, evidence):
             intent = row.get("goal_dispatch") or {}
             dispatch_attention.append(dict(worker_id=w, task_id=active, **evidence,
                 goal_state=intent.get("state") if intent.get("message_id") == evidence["message_id"] else None))
+            note(w, active, blocker or "exact_goal_unverified")
             continue
-        if row.get("headless_status") != "waiting":
-            continue
-        if any(m["status"] == "queued" for m in inbox):
+        if blocker:
+            note(w, active, blocker)
             continue
         since = max((m["created"] for m in inbox if m["from"] == ctx["head_id"]),default=0)
-        replies = [m for m in state["messages"] if m["from"] == w and m["to"] == ctx["head_id"]
-                   and not m["message_id"].startswith(("startup-","attached-"))
+        replies = [m for m in replies_by_worker.get(w, [])
+                   if not m["message_id"].startswith(("startup-","attached-"))
                    and m["created"] >= since and m["created"] > row.get("handoff_at",0)]
         if not replies:
+            note(w, active, "no_recent_worker_report")
             continue
         report = max(replies,key=lambda m:m["created"])
         workers.append(dict(launch_id=file.stem,worker_id=w,from_task_id=active,
                             report_id=report["message_id"],acknowledged=report["status"]=="received",
                             waiting_since=min(m["created"] for m in replies),
+                            dispatch_mode=_goal_dispatch_mode(row),
                             owned=[t["id"] for t in eligible if t.get("owner")==w and t["id"]!=active]))
     workers.sort(key=lambda r:r["waiting_since"])
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
     free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
     dispatch_attention.sort(key=lambda item: item["worker_id"])
+    refill_blockers.sort(key=lambda item: (item["reason"] == "running", item["worker_id"]))
+    readiness = dict(counts=blocker_counts, workers=refill_blockers[:32],
+                     truncated=len(refill_blockers)>32)
     if brief:
         # The short view is informational only. Bindings still require exact
         # IDs from a full, independently revalidated handoff.
         def number(key):
             return rows.get(key, {}).get("number")
         return dict(registry=str(root/"tasks.jsonl"), available=len(free),
-                    dispatch_attention=dispatch_attention,
+                    dispatch_attention=dispatch_attention, readiness=readiness,
                     columns=["worker_id","current_number","acknowledged","other_eligible_numbers"],
                     waiting=[[w["worker_id"],number(w["from_task_id"]),w["acknowledged"],
                               [number(k) for k in w["owned"]]] for w in workers],
                     candidates=[t.get("number") for t in free[:len(workers)]])
     return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
-                dispatch_attention=dispatch_attention,
+                dispatch_attention=dispatch_attention, readiness=readiness,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream")}
                             for t in free[:len(workers)]])
 
@@ -1212,12 +1266,13 @@ def handoff(api, items, *, claim=False):
                 if change and not needs_claim:
                     row.update(current_task_id=item["task_id"], handoff_at=now,
                                handoff_digest=digest(item), updated=time.time_ns())
-                    row["handoff_message_id"] = _handoff_message_id(row)
+                    _bind_dispatch_mode(row)
                     ledger._write(row)
                 if not needs_claim:
                     result = {"worker_id": row["worker_id"],
                               "current_task_id": row["current_task_id"],
-                              "duplicate": not change}
+                              "duplicate": not change,
+                              "dispatch_mode": "exact" if row.get("handoff_message_id") else "legacy"}
                     evidence = _handoff_delivery(row, state["messages"])
                     if evidence is not None:
                         result["dispatch"] = evidence
@@ -2368,6 +2423,7 @@ class PaneServer:
                       mcp_verified=True,headless_status="waiting",auto_update_pid=self.child.pid,
                       verified_reviewer=self.reviewer, verified_reviewer_pid=self.child.pid,
                       handoff_capable_pid=self.child.pid if getattr(self, "handoff_capable", False) else None,
+                      goal_dispatch_protocol=GOAL_DISPATCH_PROTOCOL, goal_dispatch_pid=self.child.pid,
                       blocker=None)
         receipt = self.tool("mios_agent_send",to=self.row["head_id"],
             message_id="attached-"+digest([launch,self.thread,self.child.pid])[:44],

@@ -89,6 +89,33 @@ class NativeGoalTests(unittest.TestCase):
         emit("turn/started", "current", "inProgress")
         self.assertFalse(self.pane.busy)
 
+    def test_only_witnessed_new_adapter_gets_exact_id(self):
+        row = dict(self.row)
+        self.assertEqual(worker._bind_dispatch_mode(row), "legacy")
+        self.assertNotIn("handoff_message_id", row)
+        row.update(goal_dispatch_protocol=worker.GOAL_DISPATCH_PROTOCOL,
+                   goal_dispatch_pid=123, cli_pid=456)
+        self.assertEqual(worker._bind_dispatch_mode(row), "legacy")
+        self.assertNotIn("handoff_message_id", row)
+        row["cli_pid"] = 123
+        self.assertEqual(worker._bind_dispatch_mode(row), "exact")
+        self.assertEqual(row["handoff_message_id"], self.mid)
+        row["goal_dispatch_protocol"] = "an-incompatible-protocol"
+        with self.assertRaisesRegex(worker.Blocked, "handoff_goal_protocol_unsupported"):
+            worker._bind_dispatch_mode(row)
+
+    def test_readiness_does_not_count_queued_or_blocked_as_idle(self):
+        wr = {**self.row, "mcp_verified": True, "headless_status": "waiting",
+              "handoff_capable_pid": 123, "cli_pid": 123}
+        agent = {"parent_agent_id": "head", "expires": 200}
+        queued = {"status": "queued", "message_id": "old", "message": "secret body"}
+        self.assertEqual(worker._worker_refill_blocker(wr, agent, {}, [queued], 100), "unread_mail")
+        self.assertEqual(worker._worker_refill_blocker(dict(wr, native_goal="blocked"), agent, {}, [], 100),
+                         "native_goal_blocked")
+        self.assertIsNone(worker._worker_refill_blocker(wr, agent, {}, [], 100))
+        self.assertEqual(worker._worker_refill_blocker(wr, dict(agent, expires=99), {}, [], 100),
+                         "lease_unavailable")
+
     def test_legacy_paused_goal_never_claims_new_task_installed(self):
         self.row.pop("handoff_message_id")
         self.row.update(goal_task_id="old", goal_message_id="old-message")
