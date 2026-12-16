@@ -3299,6 +3299,21 @@ def _install_zcode(cfg, input_cache=None):
     wrapper.chmod(0o755)
     return wrapper
 
+def _python_agent_packages(cfg):
+    """Install each Python payload required by the global wrapper projection."""
+    packages = []
+    for row in cfg["tools"]:
+        if row["kind"] != "python" or row.get("system_owned") is True:
+            continue
+        name = row["name"]
+        package = cfg.get(name + "_package") or row.get("package")
+        if not isinstance(package, str) or not package.strip() or package.startswith("-"):
+            raise ValueError(f"Missing or invalid agent package for {name}")
+        if package not in packages:
+            packages.append(package)
+    return packages
+
+
 def _install_agent_clis():
     """Global immutable Linux payload; runtime refreshes caller configuration only."""
     if os.geteuid() != 0:
@@ -3317,7 +3332,8 @@ def _install_agent_clis():
     subprocess.run([python, "-m", "venv", str(prefix / "uv")], check=True)
     subprocess.run([str(prefix / "uv/bin/python"), "-m", "pip", "install", cfg["uv_package"]], check=True)
     env = {**os.environ, "UV_TOOL_DIR": str(prefix / "tools"), "UV_TOOL_BIN_DIR": str(prefix / "bin"), "UV_CACHE_DIR": str(prefix / "cache")}
-    subprocess.run([str(prefix / "uv/bin/uv"), "tool", "install", "--python", python, cfg["aider_package"]], env=env, check=True)
+    for package in _python_agent_packages(cfg):
+        subprocess.run([str(prefix / "uv/bin/uv"), "tool", "install", "--python", python, package], env=env, check=True)
     native = prefix / "native"
     native.mkdir(exist_ok=True)
     if not (native / "agy").exists():
