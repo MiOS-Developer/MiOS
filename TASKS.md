@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1769 |
+| pending | 1774 |
 | in_progress | 78 |
 | completed | 1929 |
 | incomplete | 20 |
 | cancelled | 22 |
-| total | 3818 |
+| total | 3823 |
 
 48 record(s) carry at least one override.
 
@@ -552,6 +552,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3780` Expose all reported global agents, sessions and subagents in shared TUIs -- completed · owner mios-global-agent-inventory · P1 · size M
 - `task_3781` Preserve authenticated physical VT ownership and classify explicit console seats -- completed · owner mios-console-login-ownership · P1 · size M
 - `task_3782` Center global console surfaces and keep MiOS-Mons scene unobstructed -- completed · owner mios-popup-surfaces · P1 · size M
+- `task_3819` MiOS Workspace retains launch task after head-approved reassignment -- pending · owner fleet-w-b3edb944ed73c10ba377e88916bcafdf · P0 · size S
 
 ## WS-AIOS
 
@@ -1122,6 +1123,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3808` Harvest the operator-credential change's new comment blocks into the manual (docs ratchet) -- pending · P3 · size M
 - `task_3809` Gate agent-pipe's anonymous routes so the tailnet Portal front door can be published -- pending · P2 · size M
 - `task_3816` Local accounts cannot use the MiOS tools without a sign-in: MiOS-MCP, desktop control and agent-pipe check who owns the caller's socket -- in_progress · P0 · size M
+- `task_3820` Global miosd session selector + identity: every session the signed-in user may use, across Linux, Windows and WSL -- pending · owner codex · P1 · size L
 
 ## WS-D2
 
@@ -4182,6 +4184,14 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2291` Write the reader's entry point -- completed · P0 · size M · depends_on task_2257, task_2275
 - `task_2327` Write down what MiOS is, in the repository -- completed · P0 · size S
 - `task_3405` Remove seven proven-dead definitions -- completed · P2 · size S
+
+## WS-TUI
+
+### No epic
+
+- `task_3821` Adaptive MiOS System Monitor in the AI workspace top bar -- pending · P1 · size M
+- `task_3822` Add keyboard and mouse agent controls to the MiOS workspace monitor -- pending · P1 · size M
+- `task_3823` Align the MiOS TUI family with the current Tmux OS design system -- pending · P1 · size M
 
 ## WS-UNIFY
 
