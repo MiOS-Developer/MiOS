@@ -102,7 +102,11 @@ After accepting a handoff, select disjoint eligible work and pass the five
 fields below to the same command with `--worker-refill`. It runs native
 `mios-task claim --exact` for free tasks and revalidates the worker before
 binding. If a claim succeeded but binding failed, reconcile the retained
-claim before retrying. Only send via MCP after confirmed binding. Record
+claim before retrying. Only send via MCP after confirmed binding, using the returned
+`dispatch.message_id` on the first send. `dispatch_attention` shows
+bound assignments without a received witness, separately from new work.
+`unconfirmed` includes missing or expired evidence and does not permit replay.
+Reconcile the exact recipient and message ID first. Record
 completion with mios-task and verification evidence after review and live
 verification. Re-read the registry for the next batch.
 
@@ -145,8 +149,9 @@ Each object contains `launch_id`, `worker_id`, `from_task_id` (the previous
 current task), `task_id` (the new claim), and `report_id` (the exact ID of
 the worker report you read and acknowledged). Select only approved transitions.
 Check each response independently. A blocker leaves that assignment unchanged.
-After a successful transition, send the scoped task via bound MCP with a short
-unique message ID. Check existing receipts before retrying. Never replay work
+After a successful new transition, send the scoped task via bound MCP with
+the returned `dispatch.message_id`. Check existing receipts before retrying.
+A relay receipt is not evidence of a running turn or a completed task. Never replay work
 on a duplicate response. Worker context exposes `current_task_id` for work
 and keeps `task_id` for launch identity. Preserve the same chat and worktree.
 Pass receipt IDs directly from receive results to acknowledgement calls.

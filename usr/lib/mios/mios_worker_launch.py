@@ -1048,6 +1048,26 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     return True
 
 
+def _handoff_message_id(row):
+    # Distinct from a worker's launch ID, and stable across head reconnects.
+    return "dispatch-" + digest([row["generation"], row["head_id"], row["worker_id"],
+                                 row["launch_id"], row["current_task_id"],
+                                 row["handoff_digest"]])[:44]
+
+
+def _handoff_delivery(row, messages):
+    """Project exact mailbox evidence; absence cannot prove a send never ran."""
+    mid = row.get("handoff_message_id")
+    if not mid or mid != _handoff_message_id(row):
+        return None
+    matches = [m for m in messages if m.get("message_id") == mid
+               and m.get("from") == row["head_id"] and m.get("to") == row["worker_id"]
+               and m.get("created", 0) >= row["handoff_at"]]
+    status = matches[0].get("status") if len(matches) == 1 else None
+    return {"message_id": mid,
+            "state": status if status in {"queued", "received"} else "unconfirmed"}
+
+
 def worker_next(api, *, brief=False):
     """Return current canonical task options and head-owned worker identities, never saved mappings."""
     ctx = _head_context(api)
@@ -1062,6 +1082,10 @@ def worker_next(api, *, brief=False):
         raise Blocked("handoff_head_changed")
     eligible, rows = _fleet_registry_state(root)
     workers = []
+    dispatch_attention = []
+    messages_by_worker = {}
+    for message in state["messages"]:
+        messages_by_worker.setdefault(message["to"], []).append(message)
     for file in ledger.root.glob("*.json"):
         if not HEX.fullmatch(file.stem):
             continue
@@ -1072,13 +1096,18 @@ def worker_next(api, *, brief=False):
         agent = state["agents"].get(w,{})
         if (agent.get("parent_agent_id") != ctx["head_id"] or agent.get("closed") or agent.get("paused")
                 or agent.get("expires",0) <= time.time() or row.get("paused")
-                or row.get("headless_status") != "waiting" or not row.get("mcp_verified")
+                or not row.get("mcp_verified")
                 or row.get("handoff_capable_pid") != row.get("cli_pid")):
             continue
         active = row.get("current_task_id",row["task_id"])
         if rows.get(active,{}).get("status") in ("paused","suspended"):
             continue
-        inbox = [m for m in state["messages"] if m["to"] == w]
+        inbox = messages_by_worker.get(w, [])
+        evidence = _handoff_delivery(row, inbox)
+        if evidence and evidence["state"] != "received":
+            dispatch_attention.append(dict(worker_id=w, task_id=active, **evidence))
+        if row.get("headless_status") != "waiting":
+            continue
         if any(m["status"] == "queued" for m in inbox):
             continue
         since = max((m["created"] for m in inbox if m["from"] == ctx["head_id"]),default=0)
@@ -1096,17 +1125,20 @@ def worker_next(api, *, brief=False):
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
     free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
+    dispatch_attention.sort(key=lambda item: item["worker_id"])
     if brief:
         # The short view is informational only. Bindings still require exact
         # IDs from a full, independently revalidated handoff.
         def number(key):
             return rows.get(key, {}).get("number")
         return dict(registry=str(root/"tasks.jsonl"), available=len(free),
+                    dispatch_attention=dispatch_attention,
                     columns=["worker_id","current_number","acknowledged","other_eligible_numbers"],
                     waiting=[[w["worker_id"],number(w["from_task_id"]),w["acknowledged"],
                               [number(k) for k in w["owned"]]] for w in workers],
                     candidates=[t.get("number") for t in free[:len(workers)]])
     return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
+                dispatch_attention=dispatch_attention,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream")}
                             for t in free[:len(workers)]])
 
@@ -1150,10 +1182,16 @@ def handoff(api, items, *, claim=False):
                 if change and not needs_claim:
                     row.update(current_task_id=item["task_id"], handoff_at=now,
                                handoff_digest=digest(item), updated=time.time_ns())
+                    row["handoff_message_id"] = _handoff_message_id(row)
                     ledger._write(row)
                 if not needs_claim:
-                    results.append({"worker_id": row["worker_id"], "current_task_id": row["current_task_id"],
-                                    "duplicate": not change})
+                    result = {"worker_id": row["worker_id"],
+                              "current_task_id": row["current_task_id"],
+                              "duplicate": not change}
+                    evidence = _handoff_delivery(row, state["messages"])
+                    if evidence is not None:
+                        result["dispatch"] = evidence
+                    results.append(result)
                     continue
             # Run native compare-and-set outside the launch lock. Recheck the
             # entire live binding, owner and lease after each successful claim.
