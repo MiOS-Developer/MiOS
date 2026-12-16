@@ -2293,6 +2293,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-input-wire"
+version = "0.3.0"
+
+[[package]]
 name = "mios-inputd"
 version = "0.3.0"
 dependencies = [

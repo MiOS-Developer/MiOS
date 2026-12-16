@@ -1062,6 +1062,8 @@ pub fn controller_audit(
     let Some(ctl) = ctl.and_then(Value::as_table) else {
         return out;
     };
+    teleport_audit(ctl, &mut out);
+    clone_ff_audit(ctl, &mut out);
     let prefix_keys: BTreeSet<String> = ["actions"]
         .iter()
         .filter_map(|k| {
@@ -1517,6 +1519,71 @@ pub fn controller_audit(
     }
     app_audit(nav, &check_value, &mut out);
     out
+}
+
+/// The identity sources [keybindings.global.controller.teleport].identity_sources may name, in mios-inputd's spelling
+/// (config.rs IdentitySource; a mios-inputd test pins the two lists together).
+const IDENTITY_SOURCES: &[&str] = &["usb_serial", "uniq", "phys"];
+const TELEPORT_KEYS: &[&str] = &["enabled", "identity_sources"];
+/// mios-inputd config.rs FF_MAX_EFFECTS: the most effects [keybindings.global.controller].clone_ff_effects_max may
+/// offer (the kernel clamps every force-feedback device to it).
+const FF_MAX_EFFECTS: i64 = 96;
+
+/// [keybindings.global.controller].clone_ff_effects_max, as mios-inputd accepts it: a whole number of effects in
+/// 0..=FF_MAX_EFFECTS (0 turns rumble passthrough off). Absent: the daemon's default.
+fn clone_ff_audit(ctl: &toml::Table, out: &mut Vec<String>) {
+    if ctl.get("clone_ff_effects_max").is_some_and(|v| {
+        !v.as_integer()
+            .is_some_and(|n| (0..=FF_MAX_EFFECTS).contains(&n))
+    }) {
+        out.push(format!(
+            "controller.clone_ff_effects_max: a whole number of effects in 0..={FF_MAX_EFFECTS} (0 turns rumble passthrough off)"
+        ));
+    }
+}
+
+/// [keybindings.global.controller.teleport], as mios-inputd's TeleportConfig accepts it: a table of known keys,
+/// `enabled` a boolean and `identity_sources` one or more distinct known source names. The table is optional (absent:
+/// teleport off, the default source order).
+fn teleport_audit(ctl: &toml::Table, out: &mut Vec<String>) {
+    let Some(value) = ctl.get("teleport") else {
+        return;
+    };
+    let Some(t) = value.as_table() else {
+        out.push("controller.teleport: must be a table".into());
+        return;
+    };
+    for k in t.keys().filter(|k| !TELEPORT_KEYS.contains(&k.as_str())) {
+        out.push(format!(
+            "controller.teleport.{k}: unknown key ({})",
+            TELEPORT_KEYS.join(", ")
+        ));
+    }
+    if t.get("enabled").is_some_and(|v| v.as_bool().is_none()) {
+        out.push("controller.teleport.enabled: must be a boolean".into());
+    }
+    if let Some(v) = t.get("identity_sources") {
+        let names: Vec<&str> = v
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let shaped = v
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.len() == names.len());
+        let distinct: BTreeSet<&str> = names.iter().copied().collect();
+        if !shaped || distinct.len() != names.len() {
+            out.push(format!(
+                "controller.teleport.identity_sources: one or more distinct sources ({})",
+                IDENTITY_SOURCES.join(", ")
+            ));
+        }
+        for name in names.iter().filter(|n| !IDENTITY_SOURCES.contains(n)) {
+            out.push(format!(
+                "controller.teleport.identity_sources: unknown source {name:?} ({})",
+                IDENTITY_SOURCES.join(", ")
+            ));
+        }
+    }
 }
 
 /// mios-inputd's right-stick focus-gesture table (task3773, nav.rs): all seven fields
@@ -3048,6 +3115,82 @@ direction_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n";
                 .contains("nav.repeat.RS_UP: right-stick flicks repeat only inside a camera app")),
             "{f:#?}"
         );
+    }
+
+    /// [keybindings.global.controller.teleport] is audited as mios-inputd's TeleportConfig parses it: the shipped
+    /// source order and a reordering pass; a source name the daemon does not know, an empty or repeating list, a
+    /// non-boolean `enabled` and an unknown key are findings.
+    #[test]
+    fn the_teleport_table_accepts_known_identity_sources_and_refuses_the_rest() {
+        let with = |table: &str| {
+            audit(&format!(
+                "{NAV}\n[keybindings.global.controller.teleport]\n{table}\n"
+            ))
+        };
+        for ok in [
+            "enabled = false\nidentity_sources = [\"usb_serial\", \"uniq\", \"phys\"]",
+            "identity_sources = [\"uniq\"]",
+        ] {
+            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
+        }
+        for (table, why) in [
+            (
+                "identity_sources = [\"usb_serial\", \"serial\"]",
+                "unknown source \"serial\"",
+            ),
+            ("identity_sources = []", "one or more distinct sources"),
+            (
+                "identity_sources = [\"uniq\", \"uniq\"]",
+                "one or more distinct sources",
+            ),
+            (
+                "identity_sources = \"uniq\"",
+                "one or more distinct sources",
+            ),
+            (
+                "enabled = \"yes\"",
+                "controller.teleport.enabled: must be a boolean",
+            ),
+            ("relay = true", "controller.teleport.relay: unknown key"),
+        ] {
+            let f = with(table);
+            assert!(f.iter().any(|x| x.contains(why)), "{table}: {f:?}");
+        }
+        let f = audit(&NAV.replacen(
+            "[keybindings.global.controller]\n",
+            "[keybindings.global.controller]\nteleport = 1\n",
+            1,
+        ));
+        assert!(
+            f.iter()
+                .any(|x| x.contains("controller.teleport: must be a table")),
+            "{f:?}"
+        );
+    }
+
+    /// [keybindings.global.controller].clone_ff_effects_max is audited as mios-inputd accepts it: 0..=96 effects.
+    #[test]
+    fn clone_ff_effects_max_is_a_bounded_effect_count() {
+        let with = |value: &str| {
+            audit(&NAV.replacen(
+                "[keybindings.global.controller]\n",
+                &format!("[keybindings.global.controller]\nclone_ff_effects_max = {value}\n"),
+                1,
+            ))
+        };
+        for ok in ["0", "16", "96"] {
+            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
+        }
+        for bad in ["97", "-1", "\"16\"", "1.5"] {
+            assert!(
+                with(bad)
+                    .iter()
+                    .any(|x| x
+                        .contains("controller.clone_ff_effects_max: a whole number of effects")),
+                "{bad}: {:?}",
+                with(bad)
+            );
+        }
     }
 
     /// The staged all-steps SSOT (every "#@<STEP>" line enabled, every "@drop" line removed) passes the controller

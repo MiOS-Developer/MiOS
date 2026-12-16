@@ -1,5 +1,5 @@
 // AI-hint: Layered global input SSOT schema and canonical chord normalization.
-// AI-related: usr/share/mios/mios.toml [keybindings.global], tools/native/mios-resolver
+// AI-related: usr/share/mios/mios.toml [keybindings.global], tools/native/mios-resolver, src/mios-rs/mios-gate/src/keybinds.rs (IDENTITY_SOURCES mirrors IdentitySource; FF_MAX_EFFECTS mirrors the clone_ff_effects_max bound)
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,6 +147,14 @@ pub struct ControllerConfig {
     /// I4: the agent virtual controller (`mios-inputd vpad`): a per-session uinput pad driven with eased analog curves.
     #[serde(default)]
     pub agent_pad: AgentPadConfig,
+    /// [keybindings.global.controller.teleport]: what names a controller across replug and drivers, and whether the
+    /// input teleport is on.
+    #[serde(default)]
+    pub teleport: TeleportConfig,
+    /// The most force-feedback effects a virtual pad clone offers a game; the physical pad's own effect slots
+    /// (EVIOCGEFFECTS) cap it and 0 turns rumble passthrough off (the clone then has no EV_FF at all).
+    #[serde(default = "clone_ff_effects_max")]
+    pub clone_ff_effects_max: u32,
     /// Controllers assigned to explicit local or remote terminal panes.
     #[serde(default)]
     pub sessions: Vec<SessionRoute>,
@@ -351,6 +359,68 @@ impl AgentPadConfig {
         }
         Ok(())
     }
+}
+/// One source of a controller's stable identity, as named in [keybindings.global.controller.teleport]
+/// .identity_sources: the serial of the USB device the pad sits under (sysfs), the driver's unique id (EVIOCGUNIQ:
+/// a Bluetooth address, the xone serial) or the physical path (EVIOCGPHYS). Only `phys` is weak: it names a port, so
+/// the same pad in another port is another controller. The mios-gate keybinds audit mirrors these names
+/// (IDENTITY_SOURCES).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentitySource {
+    UsbSerial,
+    Uniq,
+    Phys,
+}
+impl IdentitySource {
+    pub const ALL: [IdentitySource; 3] = [Self::UsbSerial, Self::Uniq, Self::Phys];
+    /// The SSOT spelling, also reported as a device's `identity_source`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UsbSerial => "usb_serial",
+            Self::Uniq => "uniq",
+            Self::Phys => "phys",
+        }
+    }
+    /// A strong source names the pad itself; a weak one only where it is plugged in.
+    pub fn strong(self) -> bool {
+        self != Self::Phys
+    }
+}
+/// [keybindings.global.controller.teleport]: the input teleport (a controller held at one MiOS machine drives a
+/// session on another). P0 ships only what later phases build on inside mios-inputd; there is no network code here.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TeleportConfig {
+    /// Off until the P1 acceptance passes; nothing teleports while false.
+    pub enabled: bool,
+    /// The order in which a controller's identity sources are tried; the first with a non-blank value names it.
+    pub identity_sources: Vec<IdentitySource>,
+}
+impl Default for TeleportConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            identity_sources: IdentitySource::ALL.to_vec(),
+        }
+    }
+}
+impl TeleportConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let distinct: BTreeSet<_> = self.identity_sources.iter().collect();
+        if self.identity_sources.is_empty() || distinct.len() != self.identity_sources.len() {
+            return Err(
+                "controller.teleport.identity_sources: one or more distinct sources (usb_serial, uniq, phys)"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+/// The kernel's FF_MAX_EFFECTS: no force-feedback device holds more effects (input_ff_create clamps to it).
+pub const FF_MAX_EFFECTS: u32 = 96;
+fn clone_ff_effects_max() -> u32 {
+    16
 }
 /// [keybindings.global.controller.console] (I3, C-18). The console bridge wraps a VT tmux client in a pty and turns
 /// pointer events into mouse reports (SGR 1006, or the legacy encoding) only while the client has mouse mode on.
@@ -924,6 +994,12 @@ impl GlobalConfig {
         crate::sessions::validate(&c.sessions)?;
         c.console.validate()?;
         c.agent_pad.validate()?;
+        c.teleport.validate()?;
+        if c.clone_ff_effects_max > FF_MAX_EFFECTS {
+            return Err(format!(
+                "controller.clone_ff_effects_max: 0..={FF_MAX_EFFECTS} effects (the kernel's FF_MAX_EFFECTS; 0 turns rumble passthrough off)"
+            ));
+        }
         for (name, q) in &c.quirks {
             q.codes()
                 .map_err(|e| format!("controller.quirks.{name}: {e}"))?;
@@ -2132,6 +2208,99 @@ BTN_TR2 = [250, 90]
             ))
             .is_ok(),
             "a quirk without remap is inert, not an error"
+        );
+    }
+    /// [keybindings.global.controller.teleport]: teleport ships off with the documented source order, and a source
+    /// name the daemon does not know, an empty list, a repeated source or an unknown key refuses the whole policy (as
+    /// any config error does) instead of silently naming every pad by a fallback.
+    #[test]
+    fn the_teleport_table_ships_off_and_refuses_unknown_identity_sources() {
+        let vendor = serde_json::to_value(vendor_with(|_| {}).unwrap().0.controller).unwrap();
+        assert_eq!(vendor["teleport"]["enabled"], serde_json::json!(false));
+        assert_eq!(
+            vendor["teleport"]["identity_sources"],
+            serde_json::json!(["usb_serial", "uniq", "phys"])
+        );
+        let sources = |names: &[&str]| -> Box<dyn FnOnce(&mut toml::Value)> {
+            let names: Vec<toml::Value> = names.iter().map(|n| (*n).into()).collect();
+            Box::new(move |v: &mut toml::Value| {
+                controller(v)
+                    .entry("teleport")
+                    .or_insert_with(|| toml::Value::Table(Default::default()))
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("identity_sources".into(), toml::Value::Array(names));
+            })
+        };
+        assert!(vendor_with(sources(&["uniq", "usb_serial"])).is_ok());
+        for (edit, why) in [
+            (sources(&["usb_serial", "serial"]), "serial"),
+            (sources(&[]), "one or more distinct sources"),
+            (sources(&["uniq", "uniq"]), "one or more distinct sources"),
+        ] {
+            let e = vendor_with(edit)
+                .err()
+                .unwrap_or_else(|| panic!("accepted ({why})"));
+            assert!(e.contains(why), "{e}");
+        }
+        let e = vendor_with(|v| {
+            controller(v)
+                .entry("teleport")
+                .or_insert_with(|| toml::Value::Table(Default::default()))
+                .as_table_mut()
+                .unwrap()
+                .insert("relay".into(), true.into());
+        })
+        .err()
+        .unwrap_or_else(|| panic!("an unknown teleport key was accepted"));
+        assert!(e.contains("unknown field"), "{e}");
+    }
+    /// [keybindings.global.controller].clone_ff_effects_max: rumble passthrough ships on with 16 effects, a tier may
+    /// turn it off with 0, and more than the kernel's FF_MAX_EFFECTS (96) refuses the policy.
+    #[test]
+    fn clone_ff_effects_max_ships_at_16_and_is_bounded_by_the_kernel() {
+        let vendor = serde_json::to_value(vendor_with(|_| {}).unwrap().0.controller).unwrap();
+        assert_eq!(vendor["clone_ff_effects_max"], serde_json::json!(16));
+        let set = |n: i64| {
+            move |v: &mut toml::Value| {
+                controller(v).insert("clone_ff_effects_max".into(), n.into());
+            }
+        };
+        for ok in [0, 1, 96] {
+            assert!(vendor_with(set(ok)).is_ok(), "{ok}");
+        }
+        let e = vendor_with(set(97))
+            .err()
+            .unwrap_or_else(|| panic!("97 effects accepted"));
+        assert!(e.contains("clone_ff_effects_max"), "{e}");
+        assert!(vendor_with(set(-1)).is_err());
+    }
+    /// The mios-gate keybinds audit bounds clone_ff_effects_max by the same FF_MAX_EFFECTS the daemon does.
+    #[test]
+    fn the_gate_bounds_clone_ff_effects_max_like_the_daemon() {
+        let gate = include_str!("../../../../src/mios-rs/mios-gate/src/keybinds.rs");
+        assert!(
+            gate.lines()
+                .any(|l| l == format!("const FF_MAX_EFFECTS: i64 = {FF_MAX_EFFECTS};")),
+            "mios-gate keybinds.rs must declare const FF_MAX_EFFECTS: i64 = {FF_MAX_EFFECTS};"
+        );
+    }
+    /// The mios-gate keybinds audit refuses exactly the identity sources the daemon refuses: its IDENTITY_SOURCES list
+    /// is the daemon's IdentitySource names, in order.
+    #[test]
+    fn the_gate_names_the_same_identity_sources_as_the_daemon() {
+        let gate = include_str!("../../../../src/mios-rs/mios-gate/src/keybinds.rs");
+        let line = gate
+            .lines()
+            .find(|l| l.starts_with("const IDENTITY_SOURCES: &[&str] = &["))
+            .expect("mios-gate keybinds.rs declares IDENTITY_SOURCES");
+        let names: Vec<String> = IdentitySource::ALL
+            .iter()
+            .map(|s| format!("{:?}", s.name()))
+            .collect();
+        assert_eq!(
+            line,
+            format!("const IDENTITY_SOURCES: &[&str] = &[{}];", names.join(", "))
         );
     }
     #[test]
