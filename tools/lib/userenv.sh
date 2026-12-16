@@ -76,12 +76,22 @@ _mios_load_unified() {
     if [[ -n "$py_cmd" ]]; then
         local _py_exports=""
         local _py_path="usr/lib/mios/mios_toml.py"
+        local _py_native="${MIOS_RESOLVER_NATIVE:-}"
+        # A false Rust cutover toggle must reach the legacy Python resolver;
+        # mios_toml.py otherwise auto-discovers mios-resolver itself.
+        [[ "$_use_rust" -eq 1 ]] || _py_native=0
         if [[ ! -f "$_py_path" && -n "$MIOS_ROOT" && -f "$MIOS_ROOT/usr/lib/mios/mios_toml.py" ]]; then
             _py_path="$MIOS_ROOT/usr/lib/mios/mios_toml.py"
         fi
         if [[ -f "$_py_path" ]]; then
-            if ! _py_exports=$(PYTHONIOENCODING=utf-8 "$py_cmd" "$_py_path" --emit=shell); then
-                return 1
+            if [[ -n "$_py_native" ]]; then
+                if ! _py_exports=$(MIOS_RESOLVER_NATIVE="$_py_native" PYTHONIOENCODING=utf-8 "$py_cmd" "$_py_path" --emit=shell); then
+                    return 1
+                fi
+            else
+                if ! _py_exports=$(PYTHONIOENCODING=utf-8 "$py_cmd" "$_py_path" --emit=shell); then
+                    return 1
+                fi
             fi
             _py_exports="${_py_exports//$'\r'/}"
             if [[ -n "$_py_exports" ]]; then
