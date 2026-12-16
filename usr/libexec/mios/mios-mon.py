@@ -45,11 +45,13 @@ def _install_deps(pkgs=None):
         return False
 
 try:
+    from rich.color import Color
     from rich.console import Console, Group
     from rich.theme import Theme as RichTheme
     from rich.panel import Panel
     from rich.text import Text
     from rich.markup import escape
+    from rich.style import Style
     from rich.table import Table
     from rich.align import Align
     from rich.columns import Columns
@@ -59,10 +61,13 @@ except ImportError:
     RICH_AVAILABLE = False
     if _install_deps(["rich"]):
         try:
+            from rich.color import Color
             from rich.console import Console, Group
+            from rich.theme import Theme as RichTheme
             from rich.panel import Panel
             from rich.text import Text
             from rich.markup import escape
+            from rich.style import Style
             from rich.table import Table
             from rich.align import Align
             from rich.columns import Columns
@@ -89,12 +94,32 @@ except ImportError:
     TEXTUAL_AVAILABLE = False
 
 IS_WINDOWS = platform.system() == 'Windows'
+
+def _dashboard_muted_color(palette):
+    """Use the quietest readable text token on the configured terminal background."""
+    def luminance(color):
+        rgb = Color.parse(color).get_truecolor().normalized
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    background = luminance(palette["bg"])
+    for role in ("muted", "subtle"):
+        dark, light = sorted((background, luminance(palette[role])))
+        if (light + 0.05) / (dark + 0.05) >= 4.5:
+            return palette[role]
+    return palette["fg"]
+
+
 if RICH_AVAILABLE:
     _rich_palette = mios_colors(data=load_merged())
     _rich_theme = RichTheme({name: _rich_palette[key] for name, key in {
         "red": "error", "green": "success", "yellow": "warning",
         "blue": "accent", "cyan": "subtle", "magenta": "earth",
-        "white": "fg", "black": "bg"}.items()})
+        "white": "fg", "black": "bg"}.items()} | {
+        "dashboard.primary": _rich_palette["fg"],
+        "dashboard.heading": f"bold {_rich_palette['fg']}",
+        "dashboard.muted": _dashboard_muted_color(_rich_palette),
+    })
     console = Console(safe_box=False, theme=_rich_theme)
 else:
     class FallbackConsole:
@@ -678,7 +703,7 @@ def get_git_tree_status():
 def get_credentials_text():
     """Show the configured login identity without reading credential files."""
     username = monitor_config().get("identity", {}).get("username") or "unavailable"
-    return f"[dim]login[/] [cyan]{escape(str(username))}[/]"
+    return f"[dashboard.muted]login[/] [dashboard.primary]{escape(str(username))}[/]"
 
 def get_ascii_logo():
     p = "C:\\MiOS\\usr\\share\\mios\\branding\\mios.txt" if IS_WINDOWS else "/usr/share/mios/branding/mios.txt"
@@ -714,13 +739,15 @@ def run_fastfetch():
                 clean.append(f"\033[33mShell\033[0m  \033[36m{sh}\033[0m")
                 skip = True; continue
             clean.append(line)
-        return Text.from_ansi("\n".join(clean))
+        text = Text.from_ansi("\n".join(clean))
+        text.stylize(Style(color=_rich_palette["fg"], dim=False))
+        return text
     except Exception: return None
 
 def get_sys_info_table():
     sys_info, telem = get_sys_info(), get_telemetry()
     t = Table(box=box.ROUNDED, border_style="dim cyan", show_header=False, expand=True, padding=(0, 1))
-    for col, rat in [("yellow bold", 1), ("white", 3), ("yellow bold", 1), ("white", 3)]:
+    for col, rat in [("dashboard.muted", 1), ("dashboard.primary", 3)] * 2:
         t.add_column(style=col, ratio=rat)
     sh = os.path.basename(os.environ.get("SHELL", "bash"))
     ip = "127.0.0.1"
@@ -845,17 +872,19 @@ def create_dash_layout():
 
     is_portrait = term_cols < 75 or term_lines > term_cols
 
-    svcs = Table(box=box.SIMPLE, expand=True)
+    svcs = Table(box=box.SIMPLE, expand=True, header_style="dashboard.heading")
     if is_portrait:
-        svcs.add_column("Service", style="cyan")
-        svcs.add_column("Port", style="dim", justify="right")
+        svcs.add_column("Service", style="dashboard.primary")
+        svcs.add_column("Port", style="dashboard.muted", justify="right")
         svcs.add_column("Status", justify="center")
         for s in services:
             st = "[green bold]*[/]" if s[2] else "[red bold]x[/]"
             svcs.add_row(s[0], str(s[1]) if s[1] else "-", st)
     else:
         for _ in range(2):
-            svcs.add_column("Service", style="cyan"); svcs.add_column("Port", style="dim", justify="right"); svcs.add_column("Status", justify="center")
+            svcs.add_column("Service", style="dashboard.primary")
+            svcs.add_column("Port", style="dashboard.muted", justify="right")
+            svcs.add_column("Status", justify="center")
         for i in range(0, len(services), 2):
             s1 = services[i]
             st1 = "[green bold]*[/]" if s1[2] else "[red bold]x[/]"
@@ -865,47 +894,48 @@ def create_dash_layout():
                 s2_row = [s2[0], str(s2[1]) if s2[1] else "-", "[green bold]*[/]" if s2[2] else "[red bold]x[/]"]
             svcs.add_row(s1[0], str(s1[1]) if s1[1] else "-", st1, *s2_row)
 
-    footer = Align.center(f"{get_credentials_text()}\n\n[bold]Tree:[/] {get_git_tree_status()}")
+    git_status = get_git_tree_status().replace("[dim]", "[dashboard.muted]")
+    footer = Align.center(f"{get_credentials_text()}\n\n[dashboard.heading]Tree:[/] {git_status}")
     header_box = Panel(Group(logo, Text(""), Align.center(fetch) if fetch else get_sys_info_table()), box=box.SIMPLE, border_style="cyan")
     
     agent_panel = None
     try:
         agents, messages, slots = get_agent_and_mcp_data()
         online_count = sum(1 for a in agents if a.get("online"))
-        ag_table = Table(box=box.SIMPLE, expand=True)
-        ag_table.add_column("Agent / Session", style="cyan")
-        ag_table.add_column("Kind", style="dim")
+        ag_table = Table(box=box.SIMPLE, expand=True, header_style="dashboard.heading")
+        ag_table.add_column("Agent / Session", style="dashboard.primary")
+        ag_table.add_column("Kind", style="dashboard.muted")
         ag_table.add_column("Status", justify="center")
         ag_table.add_column("Pending", justify="right")
         for a in agents[:6]:
             st = "[green bold]ONLINE[/]" if a.get("online") else "[red]OFFLINE[/]"
             aid = a.get("id", "agent")
             aid_disp = aid if len(aid) <= 30 else (aid[:15] + ".." + aid[-12:])
-            p_str = f"[yellow]{a['pending']}[/]" if a.get("pending") else "[dim]0[/]"
+            p_str = f"[yellow]{a['pending']}[/]" if a.get("pending") else "[dashboard.muted]0[/]"
             ag_table.add_row(aid_disp, str(a.get("kind", "-")), st, p_str)
 
-        pane_table = Table(box=box.SIMPLE, expand=True)
-        pane_table.add_column("Slot / Pane", style="cyan")
-        pane_table.add_column("PID", style="dim", justify="right")
-        pane_table.add_column("Command", style="yellow")
+        pane_table = Table(box=box.SIMPLE, expand=True, header_style="dashboard.heading")
+        pane_table.add_column("Slot / Pane", style="dashboard.primary")
+        pane_table.add_column("PID", style="dashboard.muted", justify="right")
+        pane_table.add_column("Command", style="dashboard.primary")
         for sl in slots[:4]:
             pane_table.add_row(str(sl["pane"]), str(sl["pid"]), str(sl["cmd"]))
 
         agent_items = [
-            Text(f"Relay Participants: {len(agents)} registered ({online_count} online)", style="bold cyan"),
+            Text(f"Relay Participants: {len(agents)} registered ({online_count} online)", style="dashboard.heading"),
             ag_table,
-            Text(f"Tmux Automation Slots: {len(slots)} detected", style="bold yellow"),
-            pane_table if slots else Text("  No active tmux panes detected\n", style="dim"),
+            Text(f"Tmux Automation Slots: {len(slots)} detected", style="dashboard.heading"),
+            pane_table if slots else Text("  No active tmux panes detected\n", style="dashboard.muted"),
         ]
         if messages:
-            agent_items.append(Text(f"Message Receipts: {len(messages)} total", style="bold magenta"))
-            msg_table = Table(box=box.SIMPLE, expand=True)
+            agent_items.append(Text(f"Message Receipts: {len(messages)} total", style="dashboard.heading"))
+            msg_table = Table(box=box.SIMPLE, expand=True, header_style="dashboard.heading")
             msg_table.add_column("Status", justify="center")
-            msg_table.add_column("Message ID", style="cyan")
-            msg_table.add_column("Route", style="dim")
+            msg_table.add_column("Message ID", style="dashboard.primary")
+            msg_table.add_column("Route", style="dashboard.muted")
             for m in messages[-4:]:
                 st = m.get("status", "msg")
-                st_str = "[green]received[/]" if st == "received" else "[yellow]queued[/]" if st == "queued" else f"[dim]{st}[/]"
+                st_str = "[green]received[/]" if st == "received" else "[yellow]queued[/]" if st == "queued" else f"[dashboard.muted]{st}[/]"
                 mid = m.get("message_id", "")
                 mid_disp = mid if len(mid) <= 24 else (mid[:11] + ".." + mid[-10:])
                 frm = m.get("from", "?")
@@ -915,16 +945,17 @@ def create_dash_layout():
                 msg_table.add_row(st_str, mid_disp, f"{frm} ➔ {to}")
             agent_items.append(msg_table)
 
-        agent_panel = Panel(Group(*agent_items), title="[cyan]AGENT RELAY & AUTOMATION (MCP)[/]", border_style="cyan")
+        agent_panel = Panel(Group(*agent_items), title="[dashboard.heading]AGENT RELAY & AUTOMATION (MCP)[/]", border_style="cyan")
     except Exception:
         agent_panel = None
 
-    dash_panels = [header_box, Panel(svcs, title="[yellow]UNIFIED SYSTEM STACK & SERVICES[/]", border_style="cyan")]
+    dash_panels = [header_box, Panel(svcs, title="[dashboard.heading]UNIFIED SYSTEM STACK & SERVICES[/]", border_style="cyan")]
     if agent_panel:
         dash_panels.append(agent_panel)
     dash_panels.append(Panel(footer, box=box.SIMPLE, border_style="cyan"))
 
-    return Panel(Group(*dash_panels), border_style="blue", title="[bold cyan]MiOS Dashboard[/]", padding=(1, 1))
+    return Panel(Group(*dash_panels), style="dashboard.primary", border_style="blue",
+                 title="[dashboard.heading]MiOS Dashboard[/]", padding=(1, 1))
 
 if TEXTUAL_AVAILABLE:
     def load_ssot_colors():
