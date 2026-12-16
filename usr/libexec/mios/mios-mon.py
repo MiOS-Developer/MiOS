@@ -1241,6 +1241,10 @@ if TEXTUAL_AVAILABLE:
         DataTable > .datatable--cursor {{ background: {SSOT['accent']}; color: {SSOT['fg']}; }}
         .compact Header, .compact Footer, .compact Tabs, .compact ContentTabs, .compact #monitor-title, .compact #monitor-help {{ display: none; }}
         #system-summary {{ display: none; }}
+        #slim-system {{ display: none; }}
+        .slim-system #main-container {{ display: none; }}
+        .slim-system #slim-system {{ display: block; height: 1fr; width: 100%; padding: 0 1; overflow: hidden; }}
+
         .compact #ai-log-box {{ display: none; }}
         #ai-container > AgentView {{ width: 1fr; height: 100%; }}
         #ai-container > #ai-log-box {{ width: 1fr; height: 100%; border: round {SSOT['success']}; background: {PANEL_BACKGROUND}; }}
@@ -1415,6 +1419,7 @@ if TEXTUAL_AVAILABLE:
                         yield MonitorLog(id="ai-log-box", classes="box", markup=True, wrap=True)
                 with TabPane("System", id="tab-global"):
                     yield SystemSummary(get_telemetry, get_services, id="system-summary")
+                    yield Static(id="slim-system", markup=False)
                     with Horizontal(id="main-container"):
                         with Vertical(id="left-pane"):
                             yield Static(id="hw-box", classes="box")
@@ -2117,6 +2122,27 @@ if TEXTUAL_AVAILABLE:
         def apply_telemetry(self, sample):
             cpu, ram, root, m_disk, load = sample["telemetry"]
             sys_info = sample["system"]
+            if self.has_class("slim-system") and self._current_active_tab() == "tab-global":
+                mem = sample["memory"]
+                ram_text = f"{mem.used / 1024**3:.1f}/{mem.total / 1024**3:.1f}G" if mem else "-"
+                usb = get_usb_drive_info()
+                if usb == "No USB Drive Detected":
+                    usb = "none"
+                git = re.sub(r"\[(?:dim|green|yellow|red|bold|/)\]", "", get_git_tree_status())
+                git = git.removeprefix("Git state ")
+                lines = (
+                    f"CPU {cpu:.1f}%  Load {load}  RAM {ram_text}",
+                    f"USB: {usb}  |  Git: {git}",
+                )
+                available = max(1, self.size.width - 2)
+                output = Text(no_wrap=True, overflow="ellipsis")
+                for i, value in enumerate(lines):
+                    line = Text(" ".join(str(value).split()), style=SSOT["subtle"] if i == 0 else SSOT["warning"])
+                    line.truncate(available, overflow="ellipsis")
+                    if i:
+                        output.append("\n")
+                    output.append_text(line)
+                self.query_one("#slim-system", Static).update(output)
 
             self.cpu_history.append(float(cpu))
             if len(self.cpu_history) > 60: self.cpu_history.pop(0)
@@ -2124,13 +2150,16 @@ if TEXTUAL_AVAILABLE:
                 self.query_one("#spark-widget", Sparkline).data = list(self.cpu_history)
             except Exception: pass
 
-            if self.size.width < 95 or self.size.height < 28:
-                # 80x20 SSOT compact mode: 4 clean lines, max 36 chars wide, 0 line wraps
+            hw_box = self.query_one("#hw-box", Static)
+            card_width = hw_box.content_size.width or self.size.width
+            if card_width < 48 or self.size.height < 28:
+                # The card can be narrow even on a wide screen. Keep the
+                # numeric readings; use only the room left over for its bar.
                 mem, swap, net = sample["memory"], sample["swap"], sample["network"]
-
-                hw_lines = [
-                    f"[{SSOT['subtle']} bold]CPU:[/] {make_bar(cpu, 10)} [{SSOT['subtle']} bold]{cpu:4.1f}%[/] | [{SSOT['subtle']}]Ld {str(load)[:4]}[/]"
-                ]
+                cpu_stat = f"CPU {cpu:.1f}%  Load {load}"
+                bars = min(10, card_width - len(cpu_stat) - 1)
+                hw_lines = [f"[{SSOT['subtle']} bold]{cpu_stat}[/]" +
+                            (f" {make_bar(cpu, bars)}" if bars >= 3 else "")]
                 if mem:
                     hw_lines.append(f"[{SSOT['warning']} bold]RAM:[/] {make_bar(mem.percent, 10)} {mem.used/(1024**3):.1f}/{mem.total/(1024**3):.1f}G")
                 if swap:
@@ -2173,7 +2202,20 @@ if TEXTUAL_AVAILABLE:
                     else:
                         hw_lines.append(f"[{SSOT['success']} bold]Net Sent:[/] {net.bytes_sent/(1024**2):.1f} MB   |   [{SSOT['success']} bold]Net Recv:[/] {net.bytes_recv/(1024**2):.1f} MB")
 
-            self.query_one("#hw-box", Static).update("\n".join(hw_lines))
+            def card_text(lines, box):
+                # Rich uses terminal cells, not string length; this also
+                # handles account names with wide or combining Unicode.
+                available = max(1, box.content_size.width or self.size.width)
+                body = Text(no_wrap=True, overflow="ellipsis")
+                for n, raw in enumerate(lines):
+                    line = Text.from_markup(raw)
+                    line.truncate(available, overflow="ellipsis")
+                    if n:
+                        body.append("\n")
+                    body.append_text(line)
+                box.update(body)
+
+            card_text(hw_lines, hw_box)
 
             if self.size.width < 95 or self.size.height < 28:
                 t_lines = [
@@ -2186,7 +2228,7 @@ if TEXTUAL_AVAILABLE:
                     f"[black on {SSOT['success']}]  KERNEL [/] {sys_info['kernel']}",
                     f"[black on {SSOT['warning']}] ⏱ UPTIME [/] {sys_info['uptime']}"
                 ]
-            self.query_one("#sys-identity", Static).update("\n".join(t_lines))
+            card_text(t_lines, self.query_one("#sys-identity", Static))
 
             active_tab = self._current_active_tab()
             if active_tab == "tab-global":
@@ -2194,7 +2236,7 @@ if TEXTUAL_AVAILABLE:
                     f"[{SSOT['warning']} bold]USB:[/] {get_usb_drive_info()}",
                     f"[{SSOT['success']} bold]GIT:[/] {get_git_tree_status()}"
                 ]
-                self.query_one("#forge-box", Static).update("\n".join(u_lines))
+                card_text(u_lines, self.query_one("#forge-box", Static))
 
             if active_tab == "tab-flash":
                 try:
@@ -2351,8 +2393,11 @@ if TEXTUAL_AVAILABLE:
                     status.display = height >= 5
                 return
             self.set_class(width < 95 or height < 28, "compact")
+            self.set_class(height <= 8, "slim-system")
             try:
                 main_c = self.query_one("#main-container")
+                main_c.display = height > 8
+                self.query_one("#slim-system", Static).display = height <= 8
                 build_c = self.query_one("#build-container")
                 flash_c = self.query_one("#flash-container")
                 ai_c = self.query_one("#ai-container")
@@ -2375,6 +2420,30 @@ if TEXTUAL_AVAILABLE:
                 is_portrait = (height > width) or is_narrow
                 is_compact_height = (height < 28)
                 is_compact = is_narrow or is_compact_height or (width < 95)
+
+                layout = monitor_config()["mcp"]["tmux"]["workspace"]["layout"]
+                proportion = float(layout["column_share"])
+                # Use the same left-column weight as the workspace, then
+                # respect each card's minimum readable content budget.
+                left_width = min(width - 34, max(30, round((width - 1) * proportion)))
+                cards = self.query_one("#top-right-bar")
+                identity = self.query_one("#sys-identity")
+                forge = self.query_one("#forge-box")
+                stack_cards = is_portrait and height >= 24
+                card_height = 4 if is_compact else 5
+                cards.styles.layout = "vertical" if stack_cards else "horizontal"
+                cards.styles.height = card_height * (2 if stack_cards else 1)
+                for card in (identity, forge):
+                    card.styles.width = "100%" if stack_cards else "1fr"
+                    card.styles.height = card_height if stack_cards else "100%"
+                identity.styles.margin_right = 0 if stack_cards else 1
+
+                # The sidecar must keep the identity and device readings visible.
+                # Drop lower-priority boxes when they would show only borders;
+                # the full System view restores them on the next resize.
+                self.query_one("#spark-container").display = height >= (18 if is_portrait else 14)
+                self.query_one("#log-box").display = height >= (27 if is_portrait else 17)
+                self.query_one("#svc-table").display = height >= (16 if is_portrait else 15)
 
                 try:
                     agent_view = self.query_one(AgentView)
@@ -2424,7 +2493,7 @@ if TEXTUAL_AVAILABLE:
                     for c in (main_c, build_c, flash_c, ai_c):
                         c.styles.layout = "horizontal"
                     if is_compact_height:
-                        left_p.styles.width = 34 if width >= 90 else "1fr"
+                        left_p.styles.width = left_width
                         left_p.styles.height = "100%"
                         left_p.styles.margin_left = 0
                         left_p.styles.margin_top = 0
@@ -2441,7 +2510,7 @@ if TEXTUAL_AVAILABLE:
                             lbox.styles.width = "1fr"
                             lbox.styles.height = "100%"
                     else:
-                        left_p.styles.width = 48 if width >= 130 else 38
+                        left_p.styles.width = left_width
                         left_p.styles.height = "100%"
                         left_p.styles.margin_left = 0
                         left_p.styles.margin_top = 0

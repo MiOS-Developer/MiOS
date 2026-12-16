@@ -9,6 +9,7 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 import importlib.util
 
@@ -63,6 +64,39 @@ class TestM2AdversarialMonitorTui(unittest.IsolatedAsyncioTestCase):
         )
         app.cpu_history = []
         return app
+
+    async def test_system_cards_survive_shallow_layout_and_restore_on_resize(self):
+        # Use the real System tab, not desktop-panel mode or a mock summary.
+        app = self.make_app(mode="global")
+        with patch.object(monitor, "get_services", return_value=[]):
+            async with app.run_test(size=(133, 11)) as pilot:
+                await pilot.pause()
+                cards = ("#hw-box", "#sys-identity", "#forge-box")
+                details = ("#spark-container", "#svc-table", "#log-box")
+                for width, height, show_details in ((133, 11, False), (216, 50, True),
+                                                    (61, 70, True), (133, 11, False)):
+                    with self.subTest(width=width, height=height):
+                        await pilot.resize_terminal(width, height)
+                        await pilot.pause()
+                        self.assertEqual(app.query_one(TabbedContent).active, "tab-global")
+                        with patch.object(monitor, "get_usb_drive_info", return_value="No USB Drive Detected"), \
+                             patch.object(monitor, "get_git_tree_status", return_value="[dim]Git state unavailable[/]"):
+                            app.apply_telemetry({
+                                "telemetry": (31.5, 20, 30, 40, "1.0"),
+                                "system": {"user": "user", "host": "mios-test", "kernel": "test",
+                                           "uptime": "1h", "cpu_model": "Test CPU"},
+                                "memory": SimpleNamespace(percent=50, used=2**30, total=2**31),
+                                "swap": SimpleNamespace(percent=0, used=0, total=0),
+                                "network": None, "cores": [],
+                            })
+                        await pilot.pause()
+                        for selector in cards:
+                            card = app.query_one(selector)
+                            self.assertTrue(card.display, selector)
+                            self.assertGreaterEqual(card.content_size.height, 2, selector)
+                            self.assertLessEqual(card.region.right, width, selector)
+                        for selector in details:
+                            self.assertEqual(app.query_one(selector).display, show_details, selector)
 
     async def test_service_poll_keeps_scrolled_row_and_cursor(self):
         # Stub the compact summary's independent service collector too.
