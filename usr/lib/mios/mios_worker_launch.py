@@ -26,7 +26,7 @@ PANE = re.compile(r"%[0-9]+\Z")
 PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                 "VIBE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_RUNTIME_DIR")
 PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
-                 "task_id", "agent", "state", "blocker", "pane", "relay_status",
+                 "task_id", "current_task_id", "agent", "state", "blocker", "pane", "relay_status",
                  "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status",
                  "execution", "headless_status")
 
@@ -46,7 +46,10 @@ def digest(value):
 
 
 def public(record):
-    return {k: record[k] for k in PUBLIC_FIELDS if k in record}
+    result = {k: record[k] for k in PUBLIC_FIELDS if k in record}
+    if "task_id" in result:
+        result.setdefault("current_task_id", result["task_id"])
+    return result
 
 
 def profile(env=None):
@@ -610,7 +613,7 @@ def tool_rows():
             "head_token": "Existing private head relay lease, never persisted or echoed."}),
         row(STATUS, "Read a durable launch receipt from this head. Admission, relay queueing and process exit are not task completion.",
             {"launch_id": "Launch receipt ID."}),
-        row(SELF, "Read the current verified worker assignment and identity. No new registration or credential is returned.", {}),
+        row(SELF, "Read current_task_id for the head-approved assignment. task_id is immutable launch identity. No credentials.", {}),
     ]
 
 
@@ -927,6 +930,97 @@ def _fleet_plan(manifest, node):
                              "revision": release, "worktree": "auto"})
     return {"state": "ready", "run_id": run, "node": node,
             "release": release, "assignments": assigned}
+
+
+def _handoff_check(row, ctx, item, registry, relay, now):
+    """Validate one explicit, reviewed transition. A claim alone is not dispatch."""
+    fields = {"launch_id", "worker_id", "from_task_id", "task_id", "report_id"}
+    if (not isinstance(item, dict) or set(item) != fields
+            or not all(isinstance(v, str) and 0 < len(v) <= 256 for v in item.values())):
+        raise Blocked("invalid_handoff")
+    if (not row or not _matches_head(row, ctx) or row["launch_id"] != item["launch_id"]
+            or row["worker_id"] != item["worker_id"] or not ctx.get("visible")):
+        raise Blocked("handoff_workspace_changed")
+    head, worker = row["head_id"], row["worker_id"]
+    agents = relay["agents"]
+    for key in (head, worker):
+        agent = agents.get(key, {})
+        if agent.get("expires", 0) <= now or agent.get("closed") or agent.get("paused"):
+            raise Blocked("handoff_lease_unavailable")
+    if agents[worker].get("parent_agent_id") != head:
+        raise Blocked("handoff_parent_changed")
+    current = row.get("current_task_id", row["task_id"])
+    target = item["task_id"]
+    eligible, tasks = registry
+    task = tasks.get(target, {})
+    if (row.get("paused") or tasks.get(current, {}).get("status") in ("paused", "suspended")
+            or task.get("status") != "pending" or task.get("owner") != worker
+            or not any(t["id"] == target and t.get("owner") == worker for t in eligible)):
+        raise Blocked("handoff_claim_unavailable")
+    if row.get("handoff_digest") == digest(item) and current == target:
+        return False
+    if current != item["from_task_id"] or current == target:
+        raise Blocked("handoff_prior_changed")
+    if (row.get("state") != "cli_started" or row.get("headless_status") != "waiting"
+            or row.get("execution") != "headless" or not row.get("mcp_verified")
+            or row.get("verified_reviewer_pid") != row.get("cli_pid")
+            or row.get("handoff_capable_pid") != row.get("cli_pid")):
+        raise Blocked("handoff_worker_not_idle")
+    if any(m["to"] == worker and m["status"] == "queued" for m in relay["messages"]):
+        raise Blocked("handoff_mail_pending")
+    report = item["report_id"]
+    if (report.startswith(("attached-", "startup-")) or not any(
+            m["from"] == worker and m["to"] == head and m["message_id"] == report
+            and m["status"] == "received" and m["created"] > row.get("handoff_at", 0)
+            for m in relay["messages"])):
+        raise Blocked("handoff_report_required")
+    return True
+
+
+def handoff(api, items):
+    """Head-only local CLI. Never send a message or mutate launch identity."""
+    if not isinstance(items, list) or not items:
+        raise Blocked("invalid_handoff_batch")
+    ctx = _head_context(api)
+    root = _fleet_registry(ctx)
+    ledger = _ledger(api)
+    def revision():
+        return tuple((s.st_ino, s.st_mtime_ns) for s in
+                     ((root / name).stat() for name in ("tasks.jsonl", "TASKS.md")))
+    baseline = revision()
+    registry = _fleet_registry_state(root)
+    results = []
+    for item in items:
+        try:
+            if not isinstance(item, dict) or not isinstance(item.get("launch_id"), str):
+                raise Blocked("invalid_handoff")
+            with ledger.locked():
+                row = ledger._read(item["launch_id"])
+                state = json.loads((ledger.root.parent / "state.json").read_text())
+                now = int(time.time())
+                change = _handoff_check(row, ctx, item, registry, state, now)
+                head = state["agents"][ctx["head_id"]]
+                cli, start = process_identity(head["runtime_pid"])
+                if start != head["runtime_start"] or not descendant(os.getpid(), cli):
+                    raise Blocked("handoff_head_changed")
+                fmt = "#{pane_dead}|#{pane_pid}|#{@mios-workspace-worker}|#{@mios-worker-launch-id}|#{@mios-mcp-owner}"
+                expected = "0|{}|{}|{}|{}".format(row["bootstrap_pid"], ctx["head_pane"],
+                                                   row["launch_id"], row["launch_id"])
+                if (_tmux(ctx["ui"], "display-message", "-pt", row["pane"], fmt) != expected
+                        or process_identity(row["bootstrap_pid"])[1] != row["bootstrap_start"]
+                        or not descendant(row["cli_pid"], row["bootstrap_pid"])):
+                    raise Blocked("handoff_worker_changed")
+                if revision() != baseline:
+                    raise Blocked("handoff_registry_changed")
+                if change:
+                    row.update(current_task_id=item["task_id"], handoff_at=now,
+                               handoff_digest=digest(item), updated=time.time_ns())
+                    ledger._write(row)
+                results.append({"worker_id": row["worker_id"], "current_task_id": row["current_task_id"],
+                                "duplicate": not change})
+        except Blocked as exc:
+            results.append({"blocker": exc.code})
+    return results
 
 
 def _fleet_registry(ctx):
@@ -1658,6 +1752,8 @@ class PaneServer:
         evidence = self.tool(SELF)
         if any(evidence.get(k)!=self.row[k] for k in ("launch_id","task_id","worker_id","pane")):
             raise Blocked("headless_mcp_binding_mismatch")
+        self.handoff_capable = evidence.get("current_task_id") == self.row.get(
+            "current_task_id", self.row["task_id"])
         print("MiOS · Codex headless · MCP verified",flush=True)
 
     def turn(self, text):
@@ -1706,6 +1802,7 @@ class PaneServer:
         ledger.update(launch,{"cli_started"},execution="headless",resume_chat=self.thread,
                       mcp_verified=True,headless_status="waiting",
                       verified_reviewer=self.reviewer, verified_reviewer_pid=self.child.pid,
+                      handoff_capable_pid=self.child.pid if getattr(self, "handoff_capable", False) else None,
                       blocker=None)
         receipt = self.tool("mios_agent_send",to=self.row["head_id"],
             message_id="attached-"+digest([launch,self.thread,self.child.pid])[:44],
@@ -1750,7 +1847,8 @@ class PaneServer:
                     if ids - seen:
                         self.turn("Read the pending message from your bound head via MiOS MCP. "
                                   "Acknowledge it after reading. Respect checkpoint and pause instructions. "
-                                  "Use the current assignment and conversation context. Report results to the head.")
+                                  "Check mios_agent_worker_context.current_task_id for the active assignment. "
+                                  "task_id identifies the original launch. Report results to the head.")
                         seen.update(ids)
             try:
                 self.event(self.events.get(timeout=max(.05,next_check-time.monotonic())))

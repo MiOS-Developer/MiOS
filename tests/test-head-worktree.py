@@ -10,6 +10,73 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class HandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.ctx = dict(head_id="h", generation="g", window="@1", session="s", socket="sock",
+                        head_pane="%1", visible=True, ui={})
+        self.row = dict(self.ctx, worker_id="w", launch_id="a"*64, pane="%2", state="cli_started",
+                        task_id="old", worktree="/wt", resume_chat="chat", execution="headless",
+                        headless_status="waiting", mcp_verified=True, cli_pid=11, verified_reviewer_pid=11,
+                        handoff_capable_pid=11, bootstrap_pid=10, bootstrap_start=15)
+        self.item = dict(launch_id="a"*64, worker_id="w", from_task_id="old", task_id="new", report_id="r")
+        self.registry = ([dict(id="new", owner="w")], {"new": dict(owner="w", status="pending")})
+        self.state = {"agents": {"w": dict(parent_agent_id="h", expires=10**11),
+                                 "h": dict(runtime_pid=20, runtime_start=15, expires=10**11)},
+                      "messages": [{"from":"w", "to":"h", "message_id":"r", "created":10, "status":"received"}]}
+
+    def test_rejects_unowned_stale_paused_active_and_unread(self):
+        def check(**changes):
+            return launcher._handoff_check(dict(self.row, **changes), self.ctx, self.item,
+                                           self.registry, self.state, 20)
+        self.assertTrue(check())
+        for bad in (dict(head_id="other"), dict(generation="gone"), dict(paused=True),
+                    dict(headless_status="running"), dict(handoff_capable_pid=8),
+                    dict(current_task_id="different"), dict(worker_id="other"), dict(mcp_verified=False)):
+            with self.subTest(bad=bad), self.assertRaises(launcher.Blocked):
+                check(**bad)
+        for bad in (dict(owner="other"), dict(status="paused")):
+            with patch.dict(self.registry[1]["new"],bad), self.assertRaises(launcher.Blocked):
+                check()
+        with patch.dict(self.state["agents"]["w"],expires=10), self.assertRaises(launcher.Blocked):
+            check()
+        with patch.dict(self.state["messages"][0],status="queued"), self.assertRaises(launcher.Blocked):
+            check()
+        self.state["messages"].append({"to":"w", "status":"queued"})
+        with self.assertRaisesRegex(launcher.Blocked, "mail_pending"):
+            check()
+
+    def test_same_chat_reconnect_and_duplicate_handoff(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("TASKS.md", "tasks.jsonl"):
+                (root/name).write_text("fixture")
+            ledger = launcher.Ledger(root/"receipts", 2)
+            ledger._write(self.row)
+            (root/"state.json").write_text(json.dumps(self.state))
+            witness = "0|10|%1|" + "a"*64 + "|" + "a"*64
+            with patch.multiple(launcher, _head_context=lambda api:self.ctx, _fleet_registry=lambda ctx:root,
+                    _ledger=lambda api:ledger, _fleet_registry_state=lambda path:self.registry,
+                    process_identity=lambda pid:(9,15), descendant=lambda *args:True,
+                    _tmux=lambda *args:witness):
+                with patch.object(launcher, "descendant", return_value=False):
+                    self.assertEqual(launcher.handoff({}, [self.item]), [{"blocker":"handoff_head_changed"}])
+                self.assertEqual(ledger.get(self.row["launch_id"]), self.row)
+                one, two = launcher.handoff({}, [self.item, self.item])
+                self.assertFalse(one["duplicate"])
+                self.assertTrue(two["duplicate"])
+                ledger.update(self.row["launch_id"], {"cli_started"}, state="exited")
+                ledger.update(self.row["launch_id"], {"exited"}, state="cli_started", cli_pid=33)
+                saved = ledger.get(self.row["launch_id"])
+                for field in ("resume_chat", "worktree", "task_id", "launch_id"):
+                    self.assertEqual(saved[field], self.row[field])
+                with patch.object(launcher, "_find_worker", return_value=(ledger, saved)):
+                    result = launcher.call({}, launcher.SELF, {})
+                self.assertEqual(result["current_task_id"], "new")
+                self.assertEqual(result["task_id"], "old")
+                self.assertNotIn("handoff_digest", result)
+
+
 class WorkspaceRecoveryTests(unittest.TestCase):
     def test_busy_receipt_store_preserves_live_worker_and_rechecks_owner(self):
         from unittest.mock import MagicMock, Mock

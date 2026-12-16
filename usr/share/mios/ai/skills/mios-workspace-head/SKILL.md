@@ -63,6 +63,22 @@ Count waiting, blocked and actually working clients separately. Resume a
 checkpoint only within the operator's current scope. A newly assigned task
 must advance the roadmap and have a concrete delivery outcome.
 
+## Reassigning an existing worker
+
+After reviewing a handoff, confirm the operator run is active, the worker is
+idle and its new task is claimed under that worker ID in the shared registry.
+From the verified head pane, pipe a JSON array to
+`/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --worker-handoff`.
+Each object contains `launch_id`, `worker_id`, `from_task_id` (the previous
+current task), `task_id` (the new claim), and `report_id` (the exact ID of
+the worker report you read and acknowledged). Select only approved transitions.
+Check each response independently. A blocker leaves that assignment unchanged.
+After a successful transition, send the scoped task via bound MCP with a short
+unique message ID. Check existing receipts before retrying. Never replay work
+on a duplicate response. Worker context exposes `current_task_id` for work
+and keeps `task_id` for launch identity. Preserve the same chat and worktree.
+Pass receipt IDs directly from receive results to acknowledgement calls.
+
 ## Operating the development loop
 
 1. Read the operator's current message and separate the coding scope, desired
