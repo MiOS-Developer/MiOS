@@ -64,8 +64,10 @@ def make_schema_strict(schema: Optional[dict]) -> dict:
     s = dict(schema)
     stype = s.get("type")
 
-    if stype == "object" or ("properties" in s) or stype is None:
-        s["type"] = "object"
+    types = stype if isinstance(stype, list) else [stype]
+    if "object" in types or ("properties" in s) or stype is None:
+        if "object" not in types:
+            s["type"] = "object"
         properties = s.get("properties") or {}
         if not isinstance(properties, dict):
             properties = {}
@@ -84,12 +86,17 @@ def make_schema_strict(schema: Optional[dict]) -> dict:
                     new_required.append(prop_name)
                     t = prop_val.get("type")
                     if isinstance(t, str):
-                        prop_val["type"] = [t, "null"]
+                        if t != "null":
+                            prop_val["type"] = [t, "null"]
                     elif isinstance(t, list):
                         if "null" not in t:
                             prop_val["type"] = list(t) + ["null"]
                     else:
                         prop_val["type"] = ["object", "null"]
+                    enum = prop_val.get("enum")
+                    if isinstance(enum, list) and None not in enum:
+                        # A null type alone cannot admit null when enum is present.
+                        prop_val["enum"] = [*enum, None]
             else:
                 prop_val = {"type": ["string", "null"]}
                 s["properties"][prop_name] = prop_val
@@ -99,7 +106,7 @@ def make_schema_strict(schema: Optional[dict]) -> dict:
         s["required"] = new_required
         s["additionalProperties"] = False
 
-    elif stype == "array":
+    if "array" in types:
         items = s.get("items")
         if isinstance(items, dict):
             s["items"] = make_schema_strict(items)
