@@ -21,6 +21,38 @@ import mios_worker_launch as native
 
 
 class Dispatch(unittest.TestCase):
+    def test_missing_role_requires_live_bound_adapter_and_unchanged_pane(self):
+        r = dict(worker_id="w", execution="headless", mcp_verified=True, cli_pid=12,
+                 verified_reviewer_pid=12, pane="%2", launch_id="a", bootstrap_pid=9, head_pane="%1")
+        state = dict(agents={"w": dict(parent_agent_id="h", expires=10**11)})
+        witness = "0|9||a|a|%1"
+        with patch.dict(env, tm=Mock(return_value=witness)):
+            repair = mod["restore_role"]
+            self.assertTrue(repair(r, state, "h", True))
+            self.assertEqual(env["tm"].call_count, 1)
+            self.assertTrue(repair(r, state, "h", False))
+            env["tm"].assert_called_with("set-option", "-p", "-t", "%2", "@mios-agent-role", "worker")
+            for bad in ("0|9|head|a|a|%1", "0|10||a|a|%1", "0|9||a|b|%1"):
+                env["tm"].return_value = bad
+                self.assertFalse(repair(r, state, "h", False))
+            env["tm"].return_value = witness
+            self.assertFalse(repair(r, state, "other", False))
+            self.assertFalse(repair(dict(r, cli_pid=13), state, "h", False))
+            state["agents"]["w"]["expires"] = 0
+            self.assertFalse(repair(r, state, "h", False))
+
+    def test_refill_review_only_after_report_and_empty_mailbox(self):
+        workers = {"w": ("%2", "headless-waiting", 1, "/", "t")}
+        sent = {"from": "h", "to": "w", "created": 10, "status": "received"}
+        reply = {"from": "w", "to": "h", "created": 11, "message_id": "report"}
+        checks = mod["deadlines"]
+        self.assertEqual(checks([sent, reply], "h", workers, 15), [("%2", "refill-review", "w-10")])
+        self.assertFalse(checks([sent, dict(reply, message_id="startup-a")], "h", workers, 15))
+        self.assertFalse(checks([dict(sent, status="queued"), reply], "h", workers, 15))
+        self.assertFalse(checks([sent, reply, dict(sent, created=12)], "h", workers, 15))
+        workers["w"] = ("%2", "headless", 1, "/", "t")
+        self.assertFalse(checks([sent, reply], "h", workers, 15))
+
     def test_approval_reviewer_does_not_hide_the_main_chat(self):
         import os
         from contextlib import ExitStack

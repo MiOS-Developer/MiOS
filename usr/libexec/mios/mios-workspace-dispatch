@@ -178,6 +178,29 @@ def retile(ui, workers):
     LAYOUT[window] = signature
 
 
+def verified_adapter(r, state, key):
+    agent = state["agents"].get(r["worker_id"], {})
+    return (r.get("execution") == "headless" and r.get("mcp_verified") is True
+            and r.get("verified_reviewer_pid") == r["cli_pid"]
+            and agent.get("parent_agent_id") == key and not agent.get("closed")
+            and agent.get("expires", 0) > time.time())
+
+
+def restore_role(r, state, key, dry):
+    """Only after recipients has verified the workspace, generation and process tree."""
+    if not verified_adapter(r, state, key):
+        return False
+    pane, launch = r["pane"], r["launch_id"]
+    fmt = ("#{pane_dead}|#{pane_pid}|#{@mios-agent-role}|#{@mios-worker-launch-id}|"
+           "#{@mios-mcp-owner}|#{@mios-workspace-worker}")
+    expected = f'0|{r["bootstrap_pid"]}||{launch}|{launch}|{r["head_pane"]}'
+    if tm("display-message", "-pt", pane, fmt).strip() != expected:
+        return False
+    if not dry:
+        tm("set-option", "-p", "-t", pane, "@mios-agent-role", "worker")
+    return True
+
+
 def recipients(state, dry=False):
     global API
     if not (Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / SOCKET).is_socket():
@@ -217,7 +240,7 @@ def recipients(state, dry=False):
                    fmt[:start] + "MiOS Head · Orchestrator" + fmt[end:])
         workers = {}
         for wp, wr, wk, bp, wd, _, launch, parent, owner in panes:
-            if (wr != "worker" or wd != "0" or parent != p or launch != owner
+            if (wr not in ("worker", "") or wd != "0" or parent != p or launch != owner
                     or not re.fullmatch("[0-9a-f]{64}", launch)):
                 continue
             try:
@@ -228,11 +251,16 @@ def recipients(state, dry=False):
                         or str(r["bootstrap_pid"]) != bp or native.process_identity(int(bp))[1] != r["bootstrap_start"]
                         or not native.descendant(r["cli_pid"], int(bp))):
                     continue
+                if not wr and not restore_role(r, state, key, dry):
+                    continue
                 if not dry:
                     title(wp, r)
                 # The stdio adapter reads its own mailbox. Never queue a
                 # second turn or drive the visible output pane as a TUI.
                 kind_tag = "headless" if r.get("execution") == "headless" else wk
+                if (r.get("headless_status") == "waiting" and not r.get("paused")
+                        and verified_adapter(r, state, key)):
+                    kind_tag = "headless-waiting"
                 workers[r["worker_id"]] = (wp, kind_tag, r["cli_pid"], r["worktree"], r["task_id"])
             except (OSError, ValueError, KeyError, native.Blocked):
                 continue
@@ -349,17 +377,24 @@ def blockers(workers, head, api, dry):
 def deadlines(messages, key, workers, now):
     """Use relay time, not pane repaint time. Acknowledgement alone isn't a work report."""
     latest = {}
+    queued = set()
     replied = {}
     for m in messages:
         sender, dest = m.get("from"), m.get("to")
         stamp = m["created"]
         if sender == key and dest in workers:
+            if m.get("status") == "queued":
+                queued.add(dest)
             latest[dest] = max(latest.get(dest, 0), stamp)
         elif dest == key and sender in workers and not m.get("message_id", "").startswith("startup-"):
             replied[sender] = max(replied.get(sender, 0), stamp)
     result = []
     for worker, stamp in latest.items():
-        if replied.get(worker, -1) >= stamp or now-stamp < EVIDENCE:
+        if replied.get(worker, -1) >= stamp:
+            if workers[worker][1:2] == ("headless-waiting",) and worker not in queued:
+                result.append((workers[worker][0], "refill-review", f"{worker}-{stamp}"))
+            continue
+        if now-stamp < EVIDENCE:
             continue
         stage = time_label(DELIVERABLE if now-stamp >= DELIVERABLE else EVIDENCE) + "-no-report"
         result.append((workers[worker][0], stage, f"{worker}-{stamp}"))
@@ -435,7 +470,7 @@ def dispatch(state, seen, last, dry=False):
             if is_head:
                 for p, check, stamp in alerts:
                     tag = check_tag(key, p, check, stamp)
-                    if due or tag not in seen:
+                    if tag not in seen or (due and check != "refill-review"):
                         notices[tag] = f"{p} {check}"
                 ids.extend(notices)
             if not due and not set(ids)-seen:
@@ -465,7 +500,14 @@ def dispatch(state, seen, last, dry=False):
                                 "progress, resolve tool blockers and refill eligible idle slots. "
                                 "Do not restart paused work or duplicate active assignments.")
                 if notices:
-                    message += " Workspace checks requiring head review: " + ", ".join(notices.values())
+                    ready = [v.split()[0] for v in notices.values() if v.endswith(" refill-review")]
+                    other = [v for v in notices.values() if not v.endswith(" refill-review")]
+                    if ready:
+                        message += (" Waiting after report: " + " ".join(ready)
+                                    + ". Under an active operator goal, check claims and pauses, review "
+                                    "handoffs and batch the next scoped coding tasks via MiOS MCP now.")
+                    if other:
+                        message += " Workspace checks requiring head review: " + ", ".join(other)
                     message += ". Review the exact blocker. Do not infer permission from this alert."
                 if dry:
                     print("would wake", pane, len(ids))
