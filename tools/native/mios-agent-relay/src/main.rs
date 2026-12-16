@@ -2436,6 +2436,10 @@ fn workspace_grid_dimensions(
     if max_cols == 0 || max_rows == 0 {
         return None;
     }
+    // Prefer six rows of six workers when the minimum tile sizes fit.
+    if count == 36 && max_cols >= 6 && max_rows >= 6 {
+        return Some((6, 6, 36));
+    }
     let visible = count.min(max_cols * max_rows);
     let mut best: Option<(usize, usize, usize, usize)> = None;
     for cols in 1..=max_cols.min(visible) {
@@ -7553,5 +7557,42 @@ mod border_policy_tests {
         // Narrow viewport (72x22) cannot fit 12 readable 20x8 tiles: falls back honestly to scrollable subset (3x2 = 6).
         let (n_cols, n_rows, n_vis, n_head, _) = workspace_expanded_plan(&cfg, 72, 22, 12).unwrap();
         assert_eq!((n_cols, n_rows, n_vis, n_head), (3, 2, 6, false));
+    }
+
+    #[test]
+    fn expanded_workers_prefers_six_by_six_at_36_and_preserves_ids_when_constrained() {
+        let cfg = json!({
+            "worker_min_columns": 12,
+            "layout": {
+                "all_workers_min_columns": 20,
+                "all_workers_min_rows": 8,
+                "all_workers_head_columns": 34
+            }
+        });
+        let workers: Vec<String> = (1..=36).map(|i| format!("%{i}")).collect();
+        let (cols, rows, visible, head, head_width) =
+            workspace_expanded_plan(&cfg, 220, 96, workers.len()).unwrap();
+        assert_eq!((cols, rows, visible, head, head_width), (6, 6, 36, true, 34));
+        let layout =
+            workspace_expanded_layout(220, 96, "%0", &workers, cols, rows, head, head_width).unwrap();
+        let order = workspace_layout_order(&layout);
+        assert_eq!(order.len(), 37, "{layout}");
+        assert!(order.contains(&"%0".to_string()));
+        for pane in &workers {
+            assert!(order.contains(pane), "missing {pane} in {layout}");
+        }
+
+        let (cols, rows, visible, head, head_width) =
+            workspace_expanded_plan(&cfg, 100, 30, workers.len()).unwrap();
+        assert!(visible < workers.len(), "constrained viewport must keep readable overflow");
+        let layout =
+            workspace_expanded_layout(100, 30, "%0", &workers[..visible], cols, rows, head, head_width)
+                .unwrap();
+        let order = workspace_layout_order(&layout);
+        assert!(!head);
+        assert_eq!(order.len(), visible);
+        for pane in &workers[..visible] {
+            assert!(order.contains(pane), "missing {pane}");
+        }
     }
 }
