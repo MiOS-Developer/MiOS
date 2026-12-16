@@ -8,6 +8,7 @@
 
 pub mod cli;
 pub mod daemon;
+pub mod dotfiles;
 pub mod drift;
 pub mod fhs_sync;
 pub mod rde;
