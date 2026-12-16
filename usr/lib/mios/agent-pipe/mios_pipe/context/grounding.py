@@ -493,12 +493,14 @@ def _parse_principal_bind_mode(value) -> str:
 
 def _principal_bind_mode() -> str:
     """V2 verified-principal binding mode from SSOT [security].principal_bind_mode
-    (env MIOS_PRINCIPAL_BIND_MODE wins), parsed by _parse_principal_bind_mode.
-    An unknown value is rejected and FAILS CLOSED to 'enforce', logged once per
+    (canonical MIOS_SECURITY_PRINCIPAL_BIND_MODE wins; MIOS_PRINCIPAL_BIND_MODE
+    remains a compatibility alias), parsed by _parse_principal_bind_mode. An
+    unknown value is rejected and FAILS CLOSED to 'enforce', logged once per
     value: a misspelt mode never silently switches the binding off. Read per call
     so a live mios.toml edit takes effect, like the sibling rls_mode knob."""
     try:
-        raw = (os.environ.get("MIOS_PRINCIPAL_BIND_MODE")
+        raw = (os.environ.get("MIOS_SECURITY_PRINCIPAL_BIND_MODE")
+               or os.environ.get("MIOS_PRINCIPAL_BIND_MODE")
                or (_toml_section("security") or {}).get("principal_bind_mode"))
     except Exception:  # noqa: BLE001 -- degrade-open: an unreadable SSOT never breaks env assembly
         return "off"

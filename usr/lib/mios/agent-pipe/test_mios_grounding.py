@@ -195,6 +195,44 @@ def t_principal_bind_mode():
     _, logs = _bind_turn("verfy")
     check("bind unknown: the error is not repeated every turn",
           not [r for r in logs if r.levelno >= logging.ERROR])
+
+    # Offline synthetic configuration: canonical environment override first,
+    # legacy override second, and TOML last. No shared settings or live DB.
+    old_canonical = os.environ.get("MIOS_SECURITY_PRINCIPAL_BIND_MODE")
+    old_legacy = os.environ.get("MIOS_PRINCIPAL_BIND_MODE")
+    old_reader = g._toml_section
+    g._toml_section = lambda section: ({"principal_bind_mode": "audit"}
+                                      if section == "security" else {})
+
+    def _offline_bind_mode(canonical=None, legacy=None):
+        os.environ.pop("MIOS_SECURITY_PRINCIPAL_BIND_MODE", None)
+        os.environ.pop("MIOS_PRINCIPAL_BIND_MODE", None)
+        if canonical is not None:
+            os.environ["MIOS_SECURITY_PRINCIPAL_BIND_MODE"] = canonical
+        if legacy is not None:
+            os.environ["MIOS_PRINCIPAL_BIND_MODE"] = legacy
+        return g._principal_bind_mode()
+
+    try:
+        check("bind offline TOML fixture is used without overrides",
+              _offline_bind_mode() == "verify")
+        check("bind canonical env overrides TOML and legacy alias",
+              _offline_bind_mode("enforce", "off") == "enforce")
+        check("bind legacy env alias remains supported",
+              _offline_bind_mode(legacy="enforce") == "enforce")
+        check("bind empty canonical env falls back to legacy alias",
+              _offline_bind_mode("", "off") == "off")
+    finally:
+        g._toml_section = old_reader
+        if old_canonical is None:
+            os.environ.pop("MIOS_SECURITY_PRINCIPAL_BIND_MODE", None)
+        else:
+            os.environ["MIOS_SECURITY_PRINCIPAL_BIND_MODE"] = old_canonical
+        if old_legacy is None:
+            os.environ.pop("MIOS_PRINCIPAL_BIND_MODE", None)
+        else:
+            os.environ["MIOS_PRINCIPAL_BIND_MODE"] = old_legacy
+
     os.environ["MIOS_PRINCIPAL_BIND_MODE"] = "verfy"
     try:
         check("bind unknown: _principal_bind_mode reports enforce",
