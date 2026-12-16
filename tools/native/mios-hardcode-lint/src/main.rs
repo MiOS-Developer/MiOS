@@ -2,6 +2,7 @@
 // AI-related: usr/libexec/mios/mios-hardcode-lint, automation/98-drift-checks.sh, usr/share/mios/mios.toml
 
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -172,6 +173,59 @@ fn is_routable_ip(ip_str: &str) -> bool {
         return false;
     }
     true
+}
+
+fn is_tailnet_ip(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first == 100 && (64..=127).contains(&second)
+}
+
+fn tailnet_exception(root: &Path) -> Option<Ipv4Addr> {
+    let content = fs::read_to_string(root.join("usr/share/mios/mios.toml")).ok()?;
+    let vendor = content.parse::<toml::Value>().ok()?;
+    let value = vendor.get("network")?.get("win_tailscale_ip")?.as_str()?;
+    // The empty vendor default grants no exception. Read only this source root;
+    // a host overlay or another operand must not allow its address here.
+    if value.is_empty() {
+        return None;
+    }
+    value
+        .parse::<Ipv4Addr>()
+        .ok()
+        .filter(|ip| is_tailnet_ip(*ip))
+}
+
+fn tailnet_literals<'a>(
+    code: &'a str,
+    pattern: &'a Regex,
+    allowed: Option<Ipv4Addr>,
+) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+    pattern.find_iter(code).filter_map(move |found| {
+        let ip = found.as_str().parse::<Ipv4Addr>().ok()?;
+        if !is_tailnet_ip(ip) || allowed == Some(ip) {
+            return None;
+        }
+        let before = &code.as_bytes()[..found.start()];
+        let after = &code.as_bytes()[found.end()..];
+        // A substring of a longer dotted numeric token is not an IPv4 literal.
+        if (before.ends_with(b".") && before.iter().rev().nth(1).is_some_and(u8::is_ascii_digit))
+            || (after.starts_with(b".") && after.get(1).is_some_and(u8::is_ascii_digit))
+        {
+            return None;
+        }
+        // The protocol's full address range is a network classifier, not a host.
+        if found.as_str() == "100.64.0.0"
+            && after.strip_prefix(b"/10").is_some_and(|rest| {
+                !rest
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+            })
+        {
+            return None;
+        }
+        let line_offset = before.iter().filter(|&&c| c == b'\n').count();
+        Some((line_offset, found.as_str()))
+    })
 }
 
 fn header_risk(raw: &[u8], filename: &str) -> Option<&'static str> {
@@ -770,6 +824,7 @@ fn scan(roots: &[String]) -> Result<ScanOutput, String> {
 
     for root in roots {
         let root = Path::new(root);
+        let allowed_tailnet = tailnet_exception(root);
         for path in source_files(root, source_scope(root)?)? {
             let p = path.as_path();
             let rel = p.to_string_lossy().replace('\\', "/");
@@ -804,6 +859,47 @@ fn scan(roots: &[String]) -> Result<ScanOutput, String> {
             let lines: Vec<&str> = text.split('\n').collect();
 
             let is_file_exempt = allowlist.exempt_files.iter().any(|rx| rx.is_match(&rel));
+
+            let banner = lines.iter().take(4).copied().collect::<Vec<_>>().join("\n");
+            let is_generated = banner.contains("GENERATED") && banner.contains("DO NOT EDIT");
+            let under_root = p.strip_prefix(root).unwrap_or(p);
+            let is_ssot_globals = is_generated
+                && (under_root == Path::new("automation/lib/globals.sh")
+                    || under_root == Path::new("automation/lib/globals.ps1"));
+            // Fixture addresses model synthetic endpoints. Keep this separate
+            // from the old public-IP exemptions, which also cover runtime code.
+            let is_fixture = under_root.starts_with("tests")
+                || (fn_str.starts_with("test_") && fn_str.ends_with(".py"));
+            if PORT_IP_EXT.iter().any(|ext| fn_str.ends_with(ext))
+                && !is_fixture
+                && !is_ssot_globals
+                && text.contains("100.")
+            {
+                let mut check = |line: usize, code: &str| {
+                    for (offset, ip) in tailnet_literals(code, &ip_pattern, allowed_tailnet) {
+                        violations.push((
+                            p_str.clone(),
+                            line + offset,
+                            format!("HARDCODED-TAILNET-IP: {ip} (see [network].win_tailscale_ip)"),
+                        ));
+                    }
+                };
+                if fn_str.ends_with(".py") {
+                    for token in tokenize_python(&text) {
+                        if token.is_string && !token.is_docstring {
+                            check(token.start_line, &token.text);
+                        }
+                    }
+                } else {
+                    for (i, line) in lines.iter().enumerate() {
+                        if !line.trim_start().starts_with(['#', ';'])
+                            && !line.trim_start().starts_with("//")
+                        {
+                            check(i + 1, &line[..comment_start(line).unwrap_or(line.len())]);
+                        }
+                    }
+                }
+            }
 
             let is_unit = UNIT_EXT.iter().any(|ext| fn_str.ends_with(ext));
             if PORT_IP_EXT.iter().any(|ext| fn_str.ends_with(ext)) && !is_file_exempt {
@@ -847,9 +943,6 @@ fn scan(roots: &[String]) -> Result<ScanOutput, String> {
                     }
                 }
             }
-
-            let banner = lines.iter().take(4).cloned().collect::<Vec<_>>().join("\n");
-            let is_generated = banner.contains("GENERATED") && banner.contains("DO NOT EDIT");
 
             if !is_generated {
                 if fn_str.ends_with(".py") {
@@ -1292,6 +1385,82 @@ mod tests {
         assert!(!is_routable_ip("100.64.0.1"));
         assert!(!is_routable_ip("100.127.255.255"));
         assert!(is_routable_ip("100.128.0.1")); // Outside CGNAT
+    }
+
+    #[test]
+    fn configured_tailnet_host_passes_and_empty_default_grants_no_exception() {
+        let root = SourceFixture::new(false);
+        let ssot = root.file(
+            "usr/share/mios/mios.toml",
+            "[network]\nwin_tailscale_ip = \"100.64.0.118\"\n",
+        );
+        root.file("consumer.py", "target = 'http://100.64.0.118/api'\n");
+        root.file("consumer.ps1", "$Target = '100.64.0.118'\n");
+        let roots = [root.0.to_string_lossy().into_owned()];
+        let (violations, scanned) = scan(&roots).unwrap();
+        assert_eq!(scanned, 3);
+        assert!(violations.is_empty(), "{violations:?}");
+
+        fs::write(ssot, "[network]\nwin_tailscale_ip = \"\"\n").unwrap();
+        let (violations, _) = scan(&roots).unwrap();
+        assert_eq!(violations.len(), 2, "{violations:?}");
+        assert!(violations.iter().all(|(_, line, finding)| {
+            *line == 1 && finding.starts_with("HARDCODED-TAILNET-IP: 100.64.0.118")
+        }));
+    }
+
+    #[test]
+    fn tailnet_hosts_are_checked_inside_generally_exempt_runtime_code() {
+        let root = SourceFixture::new(false);
+        root.file(
+            "usr/share/mios/mios.toml",
+            r#"[network]
+win_tailscale_ip = "100.64.0.118"
+[security.nohc_allowlist]
+exempt_files = ['Setup-MiOSLanPortProxy\.ps1$']
+exempt_patterns = ["^host="]
+"#,
+        );
+        root.file(
+            "Setup-MiOSLanPortProxy.ps1",
+            "$Good = '100.64.0.118'\n$Bad = '100.127.255.255'\n",
+        );
+        root.file(
+            "client.sh",
+            "host='http://100.64.0.1:8700/api'\nrange='100.64.0.0/10'\n# previous address: 100.64.0.2\n",
+        );
+        root.file(
+            "consumer.py",
+            "\"\"\"100.64.0.2 is an example.\"\"\"\naddress = \"\"\"\nhttp://100.64.0.3/a\n\"\"\"\n",
+        );
+        root.file("tests/addresses.py", "target = '100.64.0.2'\n");
+        root.file(
+            "automation/lib/globals.sh",
+            "# GENERATED. DO NOT EDIT.\nDNS=100.100.100.100\n",
+        );
+        let (violations, _) = scan(&[root.0.to_string_lossy().into_owned()]).unwrap();
+        let mut actual: Vec<_> = violations
+            .iter()
+            .map(|(path, line, finding)| {
+                let filename = Path::new(path).file_name().unwrap().to_str().unwrap();
+                let ip = finding
+                    .strip_prefix("HARDCODED-TAILNET-IP: ")
+                    .unwrap_or_else(|| panic!("unexpected finding at {filename}:{line}: {finding}"))
+                    .split_whitespace()
+                    .next()
+                    .unwrap();
+                (filename, *line, ip)
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(
+            actual,
+            [
+                ("Setup-MiOSLanPortProxy.ps1", 2, "100.127.255.255"),
+                ("client.sh", 1, "100.64.0.1"),
+                ("consumer.py", 3, "100.64.0.3"),
+            ],
+        );
     }
 
     #[test]
