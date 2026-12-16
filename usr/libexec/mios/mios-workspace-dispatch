@@ -432,12 +432,44 @@ def task_progress(workers, state):
             f"{awaiting} missing evidence, {available} unowned candidates before scope checks.")
 
 
-def release_context(native, cwd, workers):
+def claim_review(workers, state):
+    """Compare the live roster with registry ownership. Never infer a reassignment."""
+    eligible, rows = state
+    available = {r["id"] for r in eligible}
+    extra = {}
+    for task_id, row in rows.items():
+        owner = row.get("owner")
+        if not owner or owner not in workers or task_id == workers[owner][4]:
+            continue
+        if row.get("status") in ("completed", "done", "cancelled", "canceled"):
+            continue
+        # Keep identifiers and registry flags in the private journal. No task
+        # prose, relay bodies or model-generated instructions enter the notice.
+        entry = extra.setdefault(owner, {"pane": workers[owner][0], "launch": workers[owner][4],
+                                         "claims": []})
+        entry["claims"].append({"id": task_id, "number": row.get("number"),
+                                "status": row.get("status"), "eligible": task_id in available})
+    return extra
+
+
+def release_context(native, cwd, workers, review=None):
     try:
         root = native._fleet_registry({"head_worktree": cwd})
-        return task_progress(workers, native._fleet_registry_state(root))
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        state = native._fleet_registry_state(root)
+        if review is not None:
+            review.update(claim_review(workers, state))
+        return task_progress(workers, state)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked):
         return "Task registry unavailable. Keep existing claims."
+
+
+def review_hint(review):
+    if not review:
+        return ""
+    count = sum(len(r["claims"]) for r in review.values())
+    ambiguous = sum(len(r["claims"]) > 1 for r in review.values())
+    return (f" {count} additional claims across {len(review)} workers ({ambiguous} with multiple). "
+            "Check claim_review in workspace-delivery.jsonl before reassignment.")
 
 
 def prompt(head, count, summary):
@@ -527,8 +559,11 @@ def dispatch(state, seen, last, dry=False):
                     # Repeated queue messages survive context compaction. Keep
                     # full details in the journal and send only actionable deltas.
                     sample = inventory(pane, workers)
-                    claims = release_context(API["mios_worker_launch"], cwd, workers) if workers else ""
+                    review = {}
+                    claims = release_context(API["mios_worker_launch"], cwd, workers, review) if workers else ""
                     message += " " + compact_sample(sample, claims)
+                    if due:
+                        message += review_hint(review)
                     if inbox or notices:
                         message += (" Active scope only. Review, install, verify, publish when authorized. "
                                     "Head claims next eligible task before MCP dispatch. No duplicates.")
@@ -556,7 +591,7 @@ def dispatch(state, seen, last, dry=False):
                              health=due, template="head-review" if is_head else "worker-inbox",
                              checks=list(notices.values()), workers=len(workers))
                 if is_head:
-                    event.update(inventory=sample, registry=claims)
+                    event.update(inventory=sample, registry=claims, claim_review=review)
                 record(dict(event, status="attempt"))
                 last[dest] = now
                 result = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],

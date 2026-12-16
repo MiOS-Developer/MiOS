@@ -192,6 +192,29 @@ class Dispatch(unittest.TestCase):
                                       "Task registry unavailable. Keep existing claims.")
         self.assertEqual(sample, "Bound 24/25. Task registry unavailable. Keep existing claims.")
 
+    def test_additional_claims_are_not_automatic_assignment_changes(self):
+        team = {"w": ("%3", "headless-waiting", 12, "/wt", "orig")}
+        rows = {k: dict(owner="w", status="pending", title="private text")
+                for k in ("orig", "next", "hold", "done", "foreign")}
+        rows["hold"]["status"] = "paused"
+        rows["done"]["status"] = "completed"
+        rows["foreign"]["owner"] = "other"
+        result = mod["claim_review"](team, ([{"id":"next"}], rows))
+        self.assertEqual(result["w"]["launch"], "orig")
+        self.assertEqual([(c["id"],c["eligible"]) for c in result["w"]["claims"]],
+                         [("next", True), ("hold", False)])
+        self.assertNotIn("private text", json.dumps(result))
+        self.assertIn("1 with multiple", mod["review_hint"](result))
+        self.assertEqual(team["w"][4], "orig")
+        self.assertEqual(mod["review_hint"]({}), "")
+
+    def test_registry_outage_does_not_suppress_delivery(self):
+        api = Mock(Blocked=native.Blocked)
+        api._fleet_registry.side_effect = native.Blocked("fleet_registry_mismatch")
+        review = {}
+        self.assertIn("unavailable", mod["release_context"](api, "/wt", {}, review))
+        self.assertFalse(review)
+
     def test_missing_report_deadlines(self):
         f = mod["deadlines"]
         team = {"worker":("%19",)}
