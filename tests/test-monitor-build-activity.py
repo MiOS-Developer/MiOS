@@ -20,6 +20,17 @@ class BuildActivity(unittest.TestCase):
         self.assertIn("44/84",snap[-1][-1])
         self.assertIsNone(activity.tab_snapshot(sample,snap[1],snap[2]))
 
+    def test_multistage_podman(self):
+        unit = "mios-ps5-abcdef1234-1797456833.service"
+        entry = "[1/3] STEP 3/19: COPY usr/ /ctx/usr/"
+        with patch.object(activity, "run", side_effect=[unit+" loaded active running", "active",
+                         "", "", "123 host podman[42]: " + entry]) as cmd:
+            sample = activity.local()
+        self.assertRegex(entry, cmd.call_args.args[-1])
+        self.assertEqual(sample["events"], [[123, "Image 1/3  step 3/19  COPY"]])
+        self.assertEqual(activity.event("[2/3] STEP 8/21: ARG PRIVATE=hidden"),"Image 2/3  step 8/21  ARG")
+        self.assertIsNone(activity.event("[2/3] stage unrelated"))
+
     def test_no_match_and_unknown_lines(self):
         with patch.object(activity,"run",side_effect=activity.subprocess.CalledProcessError(1,"journalctl")):
             self.assertEqual(activity.journal("unit","pattern",2),[])

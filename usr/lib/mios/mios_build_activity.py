@@ -11,6 +11,7 @@ EVENTS = (
     (r"^npm warn deprecated", "npm  dependency deprecation warning"),
     (r"^Successfully installed uv-([0-9.]+)", "Installed uv {}"),
     (r"^Progress: resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)", "Packages {} resolved {} reused {} downloaded {} added"),
+    (r"^\[(\d+/\d+)\] STEP (\d+/\d+): ([A-Z]+)(?: |$)", "Image {}  step {}  {}"),
     (r"^STEP (\d+/\d+): (RUN|COPY|FROM|ADD|ENV) ", "Container {}  {}"),
     (r"^\[zcode\] pnpm --filter @zcode/(cli|server|web)", "ZCode  {} build"),
     (r"^\[zcode\] sha256: ([a-f0-9]{12})", "ZCode  archive {}"),
@@ -60,7 +61,7 @@ def local():
         # Retain stage and retry context independently of noisy package logs.
         stage = journal(unit, r"^\[(RUN|PASS|FAIL)\] +\d+/\d+ ", 1)
         attempts = journal(unit, r"^(\[57-mios-sys-build\] (Attempt |WARNING: Build |ERROR: Persistent)|RuntimeError: Agent installer)", 6)
-        tail = journal(unit, r"^(\[zcode\]|STEP |npm warn deprecated|Successfully installed uv-|Progress: resolved )", 24)
+        tail = journal(unit, r"^(\[zcode\]|\[\d+/\d+\] STEP |STEP |npm warn deprecated|Successfully installed uv-|Progress: resolved )", 24)
         events = sorted(stage + attempts + tail, key=lambda e:e[0])
         return dict(unit=unit, status=status, events=events[-32:],node=socket.gethostname(), sampled=int(time.time()))
     except (ValueError, OSError, subprocess.SubprocessError):
