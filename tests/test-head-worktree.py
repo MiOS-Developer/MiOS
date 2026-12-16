@@ -18,6 +18,24 @@ class PeerCoordinationTests(unittest.TestCase):
         self.assertEqual(launcher.exclude_peer_claims(pool,rows,peers),[{"id":"c"}])
         self.assertEqual(len(pool),3)
 
+    def test_peer_handover_requires_complete_fresh_same_node_witness(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.time, "time", return_value=100):
+            def save(name, stamp, node, members, head="local"):
+                peer = "head-" + node + "-" + name
+                p = Path(tmp)/("peer-" + name + "-members.json")
+                p.write_text(json.dumps(dict(head=head, peer=peer, sampled=stamp,
+                    node=node, members={peer:"head", **members})))
+                p.chmod(0o600)
+            save("old", 1, "a", {"w":"prior", "z":"keep"})
+            for stamp,node,head,full in [(2,"a","local",True),(99,"b","local",True),
+                                         (99,"a","other",True),(99,"a","local",False),
+                                         (101,"a","local",True),(99,"a","local",True)]:
+                save("new", stamp, node, {"w":"next", **({"z":"keep"} if full else {})}, head)
+                tasks = [r["members"]["w"] for r in launcher.peer_rosters(tmp)]
+                self.assertIn("next", tasks)
+                self.assertEqual("prior" in tasks, (stamp,node,head,full) != (99,"a","local",True))
+
     def test_worker_peer_note_requires_current_roster(self):
         import json
         with tempfile.TemporaryDirectory() as tmp:

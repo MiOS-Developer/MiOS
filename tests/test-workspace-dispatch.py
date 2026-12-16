@@ -297,6 +297,8 @@ class Dispatch(unittest.TestCase):
         self.assertNotIn("%1,", text)
         self.assertIn("+6", text)
         self.assertIn("Honor pauses", text)
+        self.assertIn("If empty", text)
+        self.assertIn("Only reply with new resolutions", text)
         self.assertEqual(mod["activity"](dict(mcp_verified=True,
             native_goal="goal_dispatch_deferred_blocked")), "blocked")
 

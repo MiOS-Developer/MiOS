@@ -806,9 +806,10 @@ def recovery_prompt(workers, ready, inbox, checks):
     if len(blocked) > 12:
         panes += f" +{len(blocked)-12}"
     scope = f" Resolve {panes} first." if panes else ""
-    return (f"MiOS MCP: {inbox} mail, {checks} checks.{scope} Read reports, fix blockers, "
-            "reply to each affected worker. Run /usr/libexec/mios/mios-mcp-server --worker-recovery "
-            "and send eligible batches via mios_agent_plan. Verify edits. Honor pauses and current scope.")
+    return (f"MiOS MCP: {inbox} mail, {checks} checks.{scope} Run /usr/libexec/mios/mios-mcp-server "
+            "--worker-recovery. Send eligible batches via mios_agent_plan. If empty, review outputs, "
+            "coordinate peer ownership and split disjoint work. Only reply with new resolutions. "
+            "Verify edits. Honor pauses and current scope.")
 
 
 def dispatch(state, seen, last, dry=False):

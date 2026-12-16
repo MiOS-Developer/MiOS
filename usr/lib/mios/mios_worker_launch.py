@@ -934,6 +934,7 @@ def project_relay_rows(api, rows):
 
 
 def peer_rosters(directory, head=None):
+    records = []
     for path in Path(directory).glob("peer-*-members.json"):
         if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
             continue
@@ -941,7 +942,23 @@ def peer_rosters(directory, head=None):
         if head and record.get("head") != head:
             continue
         if record["members"].get(record["peer"]) == "head":
-            yield record
+            records.append(record)
+    # A previous head's final snapshot survives handover. Only supersede a
+    # stale roster when the same local head has a fresh, same-node witness
+    # containing every prior worker. Age or link loss alone releases nothing.
+    now = time.time()
+    for old in records:
+        workers = set(old["members"]) - {old["peer"]}
+        if workers and now - old["sampled"] > 60 and any(
+            new["head"] == old["head"] and new["peer"] != old["peer"]
+            and new.get("node") and old.get("node", new["node"]) == new["node"]
+            and all(r["peer"].startswith("head-" + new["node"] + "-") for r in (old, new))
+            and 0 <= now - new["sampled"] <= 60
+            and workers <= (set(new["members"]) - {new["peer"]})
+            for new in records
+        ):
+            continue
+        yield old
 
 
 def peer_note(directory, row, args, now):
