@@ -4204,7 +4204,7 @@ def main() -> int:
             backend, chosen_args = _codex_launch_policy(
                 name, sys.argv[3:], provider, exports["MIOS_AI_AGENT_MODEL"]
             )
-            if not inspection and os.environ.get("MIOS_AGENT_ROLE") in {"worker", "head"}:
+            if name == "codex" and not inspection and os.environ.get("MIOS_AGENT_ROLE") in {"worker", "head"}:
                 # Only session coordination. Leave shell, filesystem and
                 # unrelated tool approvals under the operator's own policy.
                 defaults = []
