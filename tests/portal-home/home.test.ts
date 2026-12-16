@@ -703,6 +703,8 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.match(phone, /\.mh-side\{position:fixed;[^}]*transform:translateX\(-100%\)/);
   assert.match(phone, /\.mh-shell\[data-nav-open="true"\] \.mh-side\{transform:none/);
   assert.match(phone, /\.mh-burger\{display:inline-flex\}/);
+  assert.ok(css.includes(".mh-burger::before{") && css.includes(".mh-caret{flex:none"), "menu icons need no special font");
+  assert.ok(phone.includes(':is(.mh-top,.mh-main){filter:blur(var(--mh-inset))}'), "no legible text through the open drawer");
   assert.match(phone, /min-height:var\(--mh-touch\)/, "touch targets are the SSOT touch size");
   assert.match(css, /--mh-touch:44px;/, "... which is at least 44px");
   assert.match(phone, /\.mh-grid\{grid-template-columns:minmax\(0,1fr\)\}/);

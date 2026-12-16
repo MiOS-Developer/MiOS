@@ -234,6 +234,10 @@ margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line)
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
 .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+.mh-burger::before{content:"";width:var(--mh-fs-icon);height:var(--mh-sp-7);border-block:var(--mh-focus) solid currentColor;
+background:linear-gradient(currentColor,currentColor) center/100% var(--mh-focus) no-repeat}
+.mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
+.mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
 .mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
 .mh-menu{position:relative;min-width:0}
 .mh-menu>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:var(--mh-touch);padding:0 var(--mh-sp-6);border-radius:var(--mh-pill)}
@@ -547,6 +551,8 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-side{position:fixed;top:0;bottom:0;left:0;z-index:80;margin:var(--mh-shell-gap);width:min(var(--mh-drawer-max),var(--mh-drawer-width));min-width:0;max-width:none;resize:none;padding-top:env(safe-area-inset-top);padding-left:var(--mh-safe-left);
 transform:translateX(-100%);visibility:hidden;background:var(--mh-raised);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-shell[data-nav-open="true"] .mh-side{transform:none;visibility:visible}
+.mh-shell[data-nav-open="true"] :is(.mh-top,.mh-main){filter:blur(var(--mh-inset))}
+@media (prefers-reduced-transparency:reduce),(forced-colors:active){.mh-shell[data-nav-open="true"] :is(.mh-top,.mh-main){filter:none}}
 .mh-shell[data-nav-open="true"] .mh-scrim{display:block;position:fixed;inset:0;z-index:75;background:color-mix(in srgb,var(--bg) var(--mh-scrim-mix),transparent)}
 .mh-main{--mh-pad-x:var(--mh-sp-7);--mh-pad-top:var(--mh-sp-8);--mh-pad-bottom:var(--mh-sp-10)}
 .mh-grid{grid-template-columns:minmax(0,1fr)}
