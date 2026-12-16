@@ -10,7 +10,66 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class PeerCoordinationTests(unittest.TestCase):
+    def test_peer_claims_apply_to_aliases_and_full_ids(self):
+        rows = {"a":{"number":11},"b":{"number":12},"c":{"number":13}}
+        pool = [{"id":k} for k in rows]
+        peers = [{"members":{"X":"task_11","Y":"b","Z":"head"}}]
+        self.assertEqual(launcher.exclude_peer_claims(pool,rows,peers),[{"id":"c"}])
+        self.assertEqual(len(pool),3)
+
+    def test_worker_peer_note_requires_current_roster(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp)/"peer-test-members.json"
+            f.write_text(json.dumps(dict(head="h",peer="p",sampled=10,members={"p":"head","w":"a"})))
+            f.chmod(0o600)
+            args = dict(to="w",message="owned paths")
+            row = dict(head_id="h")
+            self.assertEqual(launcher.peer_note(tmp,row,args,11),
+                             dict(to="h",message="@peer w owned paths"))
+            for now,head in [(90,"h"),(11,"wrong")]:
+                with self.assertRaises(launcher.Blocked):
+                    launcher.peer_note(tmp,dict(head_id=head),args,now)
+
+    def test_goal_events_do_not_publish_another_threads_state(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.thread,client.goal_ledger,client.record_status = "ours",1,Mock()
+        for thread in ("other","ours","ours"):
+            client.event(dict(method="thread/goal/updated",params=dict(threadId=thread,goal={"status":"complete"})))
+        client.record_status.assert_called_once_with(1,native_goal="complete")
+
+
 class NativeGoalTests(unittest.TestCase):
+    def test_directive_is_bound_fresh_and_not_replayed(self):
+        row = dict(worker_id="w",head_id="h",task_id="old",current_task_id="new",handoff_at=10)
+        m = {"from":"h","to":"w","status":"queued","message_id":"a",
+             "message":"/goal new implement", "created":12}
+        self.assertEqual(launcher.head_goal(row,[m]),("a","new","implement"))
+        for delta in [{"from":"peer"},{"to":"other"},{"created":9},{"message":"/goal old x"},
+                      {"status":"received"},{"message":"pause"}]:
+            self.assertIsNone(launcher.head_goal(row,[{**m,**delta}]))
+        self.assertIsNone(launcher.head_goal(row,[m,dict(m,message="pause")]))
+        self.assertIsNone(launcher.head_goal(dict(row,goal_message_id="a"),[m]))
+        self.assertIsNone(launcher.head_goal(dict(row,paused=True),[m]))
+
+    def test_rebind_updates_old_blocked_goal_without_overriding_limits(self):
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.thread = "t"
+        goal = dict(threadId="t",status="blocked",objective="prior task")
+        def rpc(method,**kw):
+            if method == "thread/goal/set":
+                goal.update(kw)
+            return {"goal":goal}
+        client.rpc = rpc
+        self.assertEqual(client.ensure_goal("new","implement",replace=True),"active")
+        self.assertIn("new",goal["objective"])
+        for status in ("paused","usageLimited","budgetLimited"):
+            goal["status"] = status
+            self.assertEqual(client.ensure_goal("later","next",replace=True),status)
+            self.assertNotIn("later",goal["objective"])
+
     def test_native_goal_and_paused_resume(self):
         client = launcher.PaneServer.__new__(launcher.PaneServer)
         client.thread = "thread"

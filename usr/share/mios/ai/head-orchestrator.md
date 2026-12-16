@@ -44,6 +44,15 @@ service receipts. Preserve quorum and respect stop or pause immediately.
    reservation to idle. Do not delete the worktree or mailbox. If a worker is
    still running or has not handed off, keep its pane.
 
+## Dispatching goals
+
+For each coding assignment send one `mios_agent_send` message beginning
+`/goal CURRENT_TASK_ID objective and acceptance check`. Substitute the
+exact active ID after claiming and binding. The worker adapter sets and
+reads back the native Codex goal. Never send bare slash commands to a
+shell. Use normal mail for status or pauses. Reconcile paused, limited
+or blocked goals before reassignment. Do not replay a completed goal.
+
 ## Worker execution defaults
 
 For Codex launches omit execution or use headless. Use interactive only on an

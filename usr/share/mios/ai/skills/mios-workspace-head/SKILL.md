@@ -11,6 +11,15 @@ description: Run or monitor operator-directed MiOS workspace teams from a verifi
 Use this skill whenever an admitted client occupies the top-left **head** pane
 of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
 
+## Dispatching goals
+
+For each coding assignment send one `mios_agent_send` message beginning
+`/goal CURRENT_TASK_ID objective and acceptance check`. Substitute the
+exact active ID after claiming and binding. The worker adapter sets and
+reads back the native Codex goal. Never send bare slash commands to a
+shell. Use normal mail for status or pauses. Reconcile paused, limited
+or blocked goals before reassignment. Do not replay a completed goal.
+
 ## Launch defaults
 
 Use headless Codex workers in visible managed panes unless the operator

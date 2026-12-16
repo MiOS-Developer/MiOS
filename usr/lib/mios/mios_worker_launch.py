@@ -882,13 +882,47 @@ def project_relay_rows(api, rows):
             schema["properties"] = {k: v for k, v in schema["properties"].items() if k in allowed}
             schema["required"] = [k for k in schema["required"] if k in allowed]
             if name == "mios_agent_send":
-                row["description"] = "Send to your assigned head. Omit message_id for a fresh update. Reuse an ID only for an identical retry."
+                row["description"] = "Send to your assigned head or a fresh roster peer for coordination only. Peer mail routes via your head. Omit message_id for a fresh update. Reuse an ID only for an identical retry."
             elif name == "mios_agent_ack":
                 row["description"] = "Acknowledge only an exact message_id from your own mios_agent_receive after reading. Never ack a sent ID. On mismatch, receive again."
             else:
                 row["description"] = "Read your own queued messages with no arguments. Empty messages means connected with no unread mail."
         result.append(row)
     return result
+
+
+def peer_rosters(directory, head=None):
+    for path in Path(directory).glob("peer-*-members.json"):
+        if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+            continue
+        record = json.loads(path.read_text())
+        if head and record.get("head") != head:
+            continue
+        if record["members"].get(record["peer"]) == "head":
+            yield record
+
+
+def peer_note(directory, row, args, now):
+    """Keep the bound head as recipient. The transport forwards only marked notes."""
+    target = args.get("to")
+    if target == row["head_id"]:
+        return args
+    for peer in peer_rosters(directory, row["head_id"]):
+        if 0 <= now - peer["sampled"] <= 60 and target in peer["members"]:
+            body = args.get("message")
+            if not isinstance(body,str) or not body.strip() or len(body.encode()) > 4096:
+                raise Blocked("invalid_peer_note")
+            return dict(args,to=row["head_id"],message=f"@peer {target} {body}")
+    raise Blocked("worker_recipient_not_head")
+
+
+def exclude_peer_claims(eligible, rows, rosters):
+    # Preserve reservations on a link outage. Consult the last witnessed roster
+    # until a fresh sample releases them. Never change the local task file.
+    reserved = {task for remote in rosters for task in remote["members"].values()
+                if task != "head"}
+    return [t for t in eligible if t["id"] not in reserved and
+            "task_" + str(rows.get(t["id"],{}).get("number")) not in reserved]
 
 
 def relay_call(api, name, args):
@@ -903,6 +937,8 @@ def relay_call(api, name, args):
     if name not in WORKER_MAIL:
         raise Blocked("worker_relay_action_not_allowed")
     token = ledger.read_lease(row["launch_id"])
+    if name == "mios_agent_send" and args.get("to") != row["head_id"]:
+        args = peer_note(ledger.root.parent, row, args, time.time())
     request = relay_args(row, name, args, token)
     try:
         return api["_agent_relay_call"](name, request)
@@ -1165,7 +1201,11 @@ def _fleet_registry_state(root):
             key = override.pop("id")
             row = rows[key] if key in rows else by_number[key]
             row.update(override)
-    return eligible, rows
+    import mios_toml
+    cfg = mios_toml.load_merged()["mcp"]["agents"]
+    directory = os.environ.get("MIOS_AGENT_RELAY_STATE") or (
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state") / cfg["state_directory"])
+    return exclude_peer_claims(eligible, rows, peer_rosters(directory)), rows
 
 
 def _fleet_window(plan, manifest, state):
@@ -1851,6 +1891,23 @@ def sync_checkpoint(directory, checkpoint, apply=False):
         return "updated", dest
 
 
+def head_goal(row, mail):
+    """Only the newest queued instruction from this binding may change its goal."""
+    messages = [m for m in mail if m.get("from") == row["head_id"] and
+                m.get("to") == row["worker_id"] and m.get("status") == "queued"]
+    if not messages or row.get("paused"):
+        return None
+    msg = messages[-1]
+    task = row.get("current_task_id") or row["task_id"]
+    prefix = "/goal " + task + " "
+    text = msg.get("message","")
+    if (not text.startswith(prefix) or not text[len(prefix):].strip() or
+            msg["message_id"] == row.get("goal_message_id") or
+            msg.get("created",0) < row.get("handoff_at",0)):
+        return None
+    return msg["message_id"], task, text[len(prefix):].strip()
+
+
 class PaneServer:
     """One persistent stdio client, one thread, one native worker. No shell interpolation."""
 
@@ -1882,7 +1939,12 @@ class PaneServer:
             self.send({"id":msg["id"],"error":{"code":-32601,"message":"operator input unavailable"}})
             print("Input required ·", name, flush=True)
         elif params.get("threadId") == self.thread:
-            if name in ("turn/started","turn/completed"):
+            if name in ("thread/goal/updated", "thread/goal/cleared"):
+                status = (params.get("goal") or {}).get("status","cleared")
+                if getattr(self, "goal_ledger", None) and getattr(self, "last_goal", None) != status:
+                    self.record_status(self.goal_ledger, native_goal=status)
+                    self.last_goal = status
+            elif name in ("turn/started","turn/completed"):
                 self.busy = name == "turn/started"
                 print("Turn",params.get("turn",{}).get("status","started"), flush=True)
             elif name in ("item/started","item/completed"):
@@ -1948,17 +2010,20 @@ class PaneServer:
             "current_task_id", self.row["task_id"])
         print("MiOS · Codex headless · MCP verified",flush=True)
 
-    def ensure_goal(self, task_id, brief):
+    def ensure_goal(self, task_id, brief, *, replace=False):
         """The native /goal equivalent. Preserve any existing goal and operator pause."""
         current = self.rpc("thread/goal/get", threadId=self.thread).get("goal")
         if current:
             if current.get("threadId") != self.thread:
                 raise Blocked("worker_goal_thread_mismatch")
-            return current["status"]
+            if not replace or current["status"] in ("paused","usageLimited","budgetLimited"):
+                return current["status"]
         objective = (f"Complete assigned MiOS task {task_id} in the bound worktree. "
                      "Follow the verified head, respect pauses and scope, implement and test, "
                      "then send evidence or a specific blocker via MiOS MCP. "
                      "Stop at handoff. Assignment: " + brief[:1500])
+        if current and current.get("objective") == objective and current["status"] == "active":
+            return "active"
         self.rpc("thread/goal/set", threadId=self.thread, objective=objective,
                  status="active", origin="user")
         actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
@@ -1966,6 +2031,22 @@ class PaneServer:
                 self.thread,objective,"active"):
             raise Blocked("worker_goal_unverified")
         return actual["status"]
+
+    def apply_assignment(self, ledger, mail):
+        row = ledger.get(self.row["launch_id"])
+        if not row or row.get("cli_pid") != self.child.pid or row.get("resume_chat") != self.thread:
+            return
+        goal = head_goal(row,mail)
+        if not goal:
+            return
+        mid, task, brief = goal
+        try:
+            status = self.ensure_goal(task,brief,replace=True)
+            self.record_status(ledger,native_goal=status,goal_message_id=mid,goal_task_id=task)
+            print("MiOS · /goal",task,status,flush=True)
+        except Blocked as exc:
+            self.record_status(ledger,native_goal=exc.code)
+            print("MiOS · /goal deferred",exc.code,flush=True)
 
     def turn(self, text):
         result = self.rpc("turn/start",threadId=self.thread,input=[{"type":"text","text":text}])
@@ -2038,6 +2119,7 @@ class PaneServer:
     def serve(self, ledger, cadence):
         import queue
         self.connect()
+        self.goal_ledger = ledger
         launch = self.row["launch_id"]
         ledger.update(launch,{"cli_started"},execution="headless",resume_chat=self.thread,
                       mcp_verified=True,headless_status="waiting",auto_update_pid=self.child.pid,
@@ -2065,6 +2147,7 @@ class PaneServer:
                 print("MiOS · goal unavailable",exc.code,flush=True)
         next_check, seen, prior = 0, set(), None
         next_refresh = 0
+        next_renew = time.monotonic() + max(cadence, 60)
         unavailable = False
         while True:
             if prior != self.busy:
@@ -2074,6 +2157,14 @@ class PaneServer:
                 print("MiOS ·",status if self.busy else "waiting for head",flush=True)
             if time.monotonic() >= next_check:
                 next_check = time.monotonic()+cadence
+                if self.busy and time.monotonic() >= next_renew:
+                    # Renew only via this worker's bound, non-acknowledging receive.
+                    # Drain events in rpc, never inject another turn while busy.
+                    next_renew = time.monotonic() + max(cadence, 60)
+                    try:
+                        self.tool("mios_agent_receive")
+                    except Blocked as exc:
+                        print("MiOS · lease check deferred",exc.code,flush=True)
                 if not self.busy:
                     try:
                         mail = self.poll_mail(cadence)
@@ -2102,6 +2193,8 @@ class PaneServer:
                                   "Acknowledge only the exact incoming message_id after reading. Omit message_id for fresh replies. Respect checkpoint and pause instructions. "
                                   "Check mios_agent_worker_context.current_task_id for the active assignment. "
                                   "task_id identifies the original launch. For coding, finish all assigned criteria before handoff unless blocked. Report results to the head.")
+                        if any(m.get("message","").startswith("/goal ") for m in mail):
+                            self.apply_assignment(ledger,mail)
                         seen.update(ids)
             try:
                 self.event(self.events.get(timeout=max(.05,next_check-time.monotonic())))
