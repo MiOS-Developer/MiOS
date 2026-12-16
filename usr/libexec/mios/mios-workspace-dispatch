@@ -377,22 +377,33 @@ def blockers(workers, head, api, dry):
 def deadlines(messages, key, workers, now):
     """Use relay time, not pane repaint time. Acknowledgement alone isn't a work report."""
     latest = {}
-    queued = set()
+    queued = {}
     replied = {}
     for m in messages:
         sender, dest = m.get("from"), m.get("to")
         stamp = m["created"]
         if sender == key and dest in workers:
             if m.get("status") == "queued":
-                queued.add(dest)
+                queued[dest] = min(stamp, queued.get(dest, stamp))
             latest[dest] = max(latest.get(dest, 0), stamp)
-        elif dest == key and sender in workers and not m.get("message_id", "").startswith("startup-"):
+        elif dest == key and sender in workers and not m.get("message_id", "").startswith(("startup-", "attached-")):
             replied[sender] = max(replied.get(sender, 0), stamp)
     result = []
     for worker, stamp in latest.items():
+        # A later correction or heartbeat must not mask an older unread delivery.
+        pane = workers[worker][0]
+        if worker in queued and now - queued[worker] >= EVIDENCE:
+            age = now - queued[worker]
+            stage = time_label(DELIVERABLE if age >= DELIVERABLE else EVIDENCE)
+            result.append((pane, stage + "-receipt-pending", f"{worker}-{queued[worker]}"))
         if replied.get(worker, -1) >= stamp:
             if workers[worker][1:2] == ("headless-waiting",) and worker not in queued:
                 result.append((workers[worker][0], "refill-review", f"{worker}-{stamp}"))
+            # Reports alone cannot prove a tested deliverable. Ask once per
+            # assignment, even if a worker sent an early progress update.
+            if now - stamp >= DELIVERABLE and workers[worker][1:2] in (
+                    ("headless",), ("headless-waiting",), ("codex",)):
+                result.append((pane, time_label(DELIVERABLE) + "-verify-delivery", f"{worker}-{stamp}"))
             continue
         if now-stamp < EVIDENCE:
             continue
@@ -470,7 +481,7 @@ def dispatch(state, seen, last, dry=False):
             if is_head:
                 for p, check, stamp in alerts:
                     tag = check_tag(key, p, check, stamp)
-                    if tag not in seen or (due and check != "refill-review"):
+                    if tag not in seen or (due and not check.endswith("-verify-delivery")):
                         notices[tag] = f"{p} {check}"
                 ids.extend(notices)
             if not due and not set(ids)-seen:
@@ -501,14 +512,23 @@ def dispatch(state, seen, last, dry=False):
                                 "Do not restart paused work or duplicate active assignments.")
                 if notices:
                     ready = [v.split()[0] for v in notices.values() if v.endswith(" refill-review")]
-                    other = [v for v in notices.values() if not v.endswith(" refill-review")]
+                    verify = [v.split()[0] for v in notices.values() if v.endswith("-verify-delivery")]
+                    other = [v for v in notices.values()
+                             if not v.endswith((" refill-review", "-verify-delivery"))]
+                    if verify:
+                        message += (f" {time_label(DELIVERABLE)} delivery review: " + " ".join(verify)
+                                    + ". Confirm tested output or a specific blocker against the live claim.")
                     if ready:
                         message += (" Waiting after report: " + " ".join(ready)
                                     + ". Under an active operator goal, check claims and pauses, review "
-                                    "handoffs and batch the next scoped coding tasks via MiOS MCP now.")
+                                    "handoffs, claim eligible next tasks in the shared registry and confirm "
+                                    "ownership before dispatch via MiOS MCP. Continue unrelated work.")
                     if other:
                         message += " Workspace checks requiring head review: " + ", ".join(other)
-                    message += ". Review the exact blocker. Do not infer permission from this alert."
+                    if any(v.endswith("-receipt-pending") for v in other):
+                        message += (". Check the oldest unacknowledged ID against the original recipient. "
+                                    "Do not replay work or acknowledge on another agent's behalf.")
+                    message += " Respect existing authorization."
                 if dry:
                     print("would wake", pane, len(ids))
                     continue

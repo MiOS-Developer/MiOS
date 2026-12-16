@@ -158,6 +158,27 @@ class Dispatch(unittest.TestCase):
         self.assertIn("0 attached tasks marked done",check())
         self.assertNotIn("%8",check())
 
+    def test_attachment_and_later_mail_cannot_hide_unread_assignment(self):
+        check = mod["deadlines"]
+        team = {"w": ("%5", "headless-waiting")}
+        send = {"from":"h", "to":"w", "created":10, "status":"queued"}
+        reconnect = {"from":"w", "to":"h", "created":15, "message_id":"attached-id"}
+        checks = check([send, reconnect], "h", team, 310)
+        self.assertEqual([v[1] for v in checks], ["5m-receipt-pending", "5m-no-report"])
+        later = dict(send, created=900, status="received")
+        reply = dict(reconnect, created=901, message_id="review")
+        self.assertEqual(check([send, later, reply], "h", team, 910),
+                         [("%5", "15m-receipt-pending", "w-10")])
+        self.assertEqual(check([dict(send, status="received"), later, reply], "h", team, 910),
+                         [("%5", "refill-review", "w-900")])
+
+    def test_progress_does_not_cancel_delivery_review(self):
+        team = {"w": ("%5", "headless")}
+        msgs = [{"from":"h","to":"w","created":10}, {"from":"w","to":"h","created":20}]
+        self.assertFalse(mod["deadlines"](msgs, "h", team, 909))
+        self.assertEqual(mod["deadlines"](msgs, "h", team, 910),
+                         [("%5", "15m-verify-delivery", "w-10")])
+
     def test_missing_report_deadlines(self):
         f = mod["deadlines"]
         team = {"worker":("%19",)}
