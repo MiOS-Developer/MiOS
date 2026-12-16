@@ -2074,6 +2074,8 @@ class PaneServer:
         self.child, self.row = child, row
         self.events = queue.Queue(maxsize=512)
         self.seq, self.busy = 0, False
+        self.active_turn_id = None
+        self.terminal_turn_ids = {}
         self.thread = row.get("resume_chat")
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -2103,8 +2105,20 @@ class PaneServer:
                     self.record_status(self.goal_ledger, native_goal=status)
                     self.last_goal = status
             elif name in ("turn/started","turn/completed"):
-                self.busy = name == "turn/started"
-                print("Turn",params.get("turn",{}).get("status","started"), flush=True)
+                turn = params.get("turn") or {}
+                turn_id, status = turn.get("id"), turn.get("status")
+                if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
+                    return
+                if name == "turn/started":
+                    if turn_id not in self.terminal_turn_ids and self.active_turn_id in (None, turn_id):
+                        self.active_turn_id, self.busy = turn_id, True
+                elif status in ("completed", "failed", "interrupted"):
+                    if len(self.terminal_turn_ids) >= 16:
+                        self.terminal_turn_ids.pop(next(iter(self.terminal_turn_ids)))
+                    self.terminal_turn_ids[turn_id] = status
+                    if self.active_turn_id == turn_id:
+                        self.active_turn_id, self.busy = None, False
+                print("Turn", status or "started", flush=True)
             elif name in ("item/started","item/completed"):
                 item = params.get("item",{})
                 label = item.get("tool") or item.get("type","")
@@ -2181,7 +2195,7 @@ class PaneServer:
         if current:
             if current.get("threadId") != self.thread:
                 raise Blocked("worker_goal_thread_mismatch")
-            if not replace or current["status"] in ("paused","usageLimited","budgetLimited"):
+            if not replace or current["status"] in ("paused","blocked","usageLimited","budgetLimited"):
                 return current["status"]
         objective = self.goal_objective(task_id, brief)
         if current and current.get("objective") == objective and current["status"] == "active":
@@ -2228,7 +2242,7 @@ class PaneServer:
         actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
         status = actual.get("status")
         if (actual.get("threadId") != self.thread or actual.get("objective") != objective
-                or status not in ("active", "complete", "completed")):
+                or status not in ("active", "complete")):
             raise Blocked("worker_goal_reconciliation_required")
 
         with ledger.locked():
@@ -2263,7 +2277,16 @@ class PaneServer:
 
     def turn(self, text):
         result = self.rpc("turn/start",threadId=self.thread,input=[{"type":"text","text":text}])
-        self.busy = result["turn"]["status"]=="inProgress"
+        turn = result["turn"]
+        turn_id, status = turn.get("id"), turn.get("status")
+        if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
+            raise Blocked("headless_turn_unverified")
+        # Completion may precede the matching RPC reply. A late reply must not
+        # clear a different native goal turn that already started.
+        if status == "inProgress" and turn_id not in self.terminal_turn_ids:
+            self.active_turn_id, self.busy = turn_id, True
+        elif self.active_turn_id == turn_id:
+            self.active_turn_id, self.busy = None, False
 
     def poll_mail(self, cadence):
         # A reflow can temporarily hide the worker witness. Retry only the

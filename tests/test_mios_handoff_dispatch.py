@@ -76,6 +76,19 @@ class NativeGoalTests(unittest.TestCase):
         self.ledger = SimpleNamespace(locked=contextlib.nullcontext, _read=lambda _: dict(self.row),
                                       _write=lambda row: self.row.update(row))
 
+    def test_late_turn_event_does_not_end_active_native_goal(self):
+        self.pane.busy, self.pane.active_turn_id, self.pane.terminal_turn_ids = False, None, {}
+        def emit(method, turn, status):
+            self.pane.event({"method": method, "params": {
+                "threadId": "thread", "turn": {"id": turn, "status": status}}})
+        emit("turn/started", "current", "inProgress")
+        emit("turn/completed", "old", "failed")
+        self.assertTrue(self.pane.busy)
+        self.assertEqual(self.pane.active_turn_id, "current")
+        emit("turn/completed", "current", "completed")
+        emit("turn/started", "current", "inProgress")
+        self.assertFalse(self.pane.busy)
+
     def test_exact_goal_wins_over_newer_unrelated_note(self):
         later = {**self.mail[0], "message_id": "other", "message": "/goal next wrong objective"}
         self.assertEqual(worker.head_goal(self.row, self.mail + [later]),
