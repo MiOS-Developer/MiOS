@@ -201,6 +201,19 @@ def restore_role(r, state, key, dry):
     return True
 
 
+class Roster(dict):
+    """Keep immutable slot tuples separate from witnessed task transitions."""
+    def __init__(self):
+        super().__init__()
+        self.current = {}
+
+    def bind(self, r, state, key):
+        task = r.get("current_task_id")
+        if (task and task != r["task_id"] and r.get("handoff_capable_pid") == r["cli_pid"]
+                and verified_adapter(r, state, key)):
+            self.current[r["worker_id"]] = task
+
+
 def recipients(state, dry=False):
     global API
     if not (Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / SOCKET).is_socket():
@@ -238,7 +251,7 @@ def recipients(state, dry=False):
             if 0 < start < end:
                 tm("set-option", "-p", "-t", p, "@mios-pane-header-agent-nerd",
                    fmt[:start] + "MiOS Head · Orchestrator" + fmt[end:])
-        workers = {}
+        workers = Roster()
         for wp, wr, wk, bp, wd, _, launch, parent, owner in panes:
             if (wr not in ("worker", "") or wd != "0" or parent != p or launch != owner
                     or not re.fullmatch("[0-9a-f]{64}", launch)):
@@ -262,6 +275,7 @@ def recipients(state, dry=False):
                         and verified_adapter(r, state, key)):
                     kind_tag = "headless-waiting"
                 workers[r["worker_id"]] = (wp, kind_tag, r["cli_pid"], r["worktree"], r["task_id"])
+                workers.bind(r, state, key)
             except (OSError, ValueError, KeyError, native.Blocked):
                 continue
         if workers and not dry:
@@ -418,8 +432,9 @@ def task_progress(workers, state):
     eligible, rows = state
     finished = awaiting = 0
     for owner, (_, _, _, _, task) in workers.items():
-        row = rows.get(task)
-        if not row or row.get("owner") not in (None, "", owner):
+        current = getattr(workers, "current", {}).get(owner)
+        row = rows.get(current or task)
+        if not row or (current and row.get("owner") != owner) or row.get("owner") not in (None, "", owner):
             continue
         if row.get("status") in {"completed", "done"}:
             if (row.get("verification_evidence") or "").strip():
@@ -447,6 +462,8 @@ def claim_review(workers, state):
         # prose, relay bodies or model-generated instructions enter the notice.
         entry = extra.setdefault(owner, {"pane": workers[owner][0], "launch": workers[owner][4],
                                          "claims": []})
+        if task_id == getattr(workers, "current", {}).get(owner):
+            entry["current"] = task_id
         entry["claims"].append({"id": task_id, "number": row.get("number"),
                                 "status": row.get("status"), "eligible": task_id in available})
     return extra
@@ -466,10 +483,11 @@ def release_context(native, cwd, workers, review=None):
 def review_hint(review):
     if not review:
         return ""
+    bound = sum("current" in r for r in review.values())
     count = sum(len(r["claims"]) for r in review.values())
     ambiguous = sum(len(r["claims"]) > 1 for r in review.values())
     return (f" {count} additional claims across {len(review)} workers ({ambiguous} with multiple). "
-            "Check claim_review in workspace-delivery.jsonl before reassignment.")
+            f"{bound} explicitly bound. Check claim_review in workspace-delivery.jsonl before reassignment.")
 
 
 def prompt(head, count, summary):

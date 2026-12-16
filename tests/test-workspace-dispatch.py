@@ -208,6 +208,31 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(team["w"][4], "orig")
         self.assertEqual(mod["review_hint"]({}), "")
 
+    def test_verified_handoff_tracks_progress_without_replacing_slot(self):
+        team = mod["Roster"]()
+        team["w"] = ("%3", "headless-waiting", 12, "/wt", "orig")
+        row = dict(worker_id="w", task_id="orig", current_task_id="next", cli_pid=12,
+                   execution="headless", mcp_verified=True, verified_reviewer_pid=12, handoff_capable_pid=11)
+        state = {"agents":{"w":dict(parent_agent_id="h", expires=10**11)}}
+        rows = {"orig":dict(owner="w", status="done", verification_evidence="prior"),
+                "next":dict(owner="w", status="pending")}
+        team.bind(row, state, "h")
+        self.assertFalse(team.current)
+        row["handoff_capable_pid"] = 12
+        team.bind(row, state, "wrong")
+        self.assertFalse(team.current)
+        team.bind(row, state, "h")
+        self.assertEqual(team["w"][4], "orig")
+        review = mod["claim_review"](team, ([],rows))
+        self.assertEqual(review["w"]["current"], "next")
+        self.assertIn("1 explicitly bound", mod["review_hint"](review))
+        progress = lambda: mod["task_progress"](team, ([],rows))
+        self.assertIn("0 attached tasks", progress())
+        rows["next"].update(status="done", verification_evidence="new")
+        self.assertIn("1 attached tasks", progress())
+        rows["next"]["owner"] = ""
+        self.assertIn("0 attached tasks", progress())
+
     def test_registry_outage_does_not_suppress_delivery(self):
         api = Mock(Blocked=native.Blocked)
         api._fleet_registry.side_effect = native.Blocked("fleet_registry_mismatch")
