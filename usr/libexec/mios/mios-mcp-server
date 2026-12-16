@@ -4056,6 +4056,13 @@ def _clear_mios_openai_override(env, endpoint):
 def main() -> int:
     from importlib.metadata import version
 
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print("MiOS MCP server (no arguments starts stdio). Verified head commands:")
+        print("--worker-next    Read tasks.jsonl via mios-task next and list waiting workers, oldest first.")
+        print("--worker-refill  Read approved JSON array from stdin. Claim eligible tasks and bind workers.")
+        print("--worker-handoff Bind existing claims only. Both accept exactly these string fields:")
+        print("launch_id, worker_id, from_task_id, task_id, report_id. Send assignments separately via MCP.")
+        return 0
     if sys.argv[1:] == ["--workspace-ensure"]:
         if not mios_toml.load_merged()["mcp"]["tmux"]["workspace"].get("global_sessions", False):
             return 0
