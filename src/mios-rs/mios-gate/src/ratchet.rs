@@ -8,6 +8,7 @@ use std::process::Command;
 
 const CHECK: &str = "ratchet-direction";
 const SSOT: &str = "usr/share/mios/mios.toml";
+const TOOLING_LINES: &str = "legibility.max_tooling_python_lines";
 
 /// Sections whose numeric keys are ratchets even when the key name only
 /// CONTAINS `max_`/`ceiling` rather than starting or ending with it.
@@ -198,6 +199,99 @@ fn describe_baseline(b: &str) -> String {
     }
 }
 
+fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|err| format!("git {args:?}: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn tooling_lines(
+    paths: Vec<u8>,
+    ai_prefixes: &[&str],
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<usize, String> {
+    let paths = String::from_utf8(paths)
+        .map_err(|_| "Git listed a path that is not valid UTF-8".to_string())?;
+    let mut lines = 0;
+    for path in paths.split_terminator('\0') {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        // Same subjects as the legibility census, including its test exclusion.
+        if !name.ends_with(".py")
+            || name.starts_with("test_")
+            || name.starts_with("test-")
+            || ai_prefixes.iter().any(|prefix| path.starts_with(prefix))
+        {
+            continue;
+        }
+        let bytes = read(path)?;
+        let header = String::from_utf8_lossy(&bytes[..bytes.len().min(600 * 4)]);
+        let header = header.chars().take(600).collect::<String>().to_uppercase();
+        if !(header.contains("GENERATED") && header.contains("DO NOT EDIT")) {
+            lines += bytes.iter().filter(|&&byte| byte == b'\n').count();
+        }
+    }
+    Ok(lines)
+}
+
+fn tooling_growth(
+    root: &Path,
+    baseline: &str,
+    legibility: &toml::Value,
+    cap: f64,
+) -> Result<Option<(usize, usize, f64)>, String> {
+    let prefixes: Vec<_> = legibility
+        .get("python_ai_plane_prefixes")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    let headroom = legibility
+        .get("ratchet_headroom_lines_pct")
+        .and_then(toml::Value::as_integer)
+        .unwrap_or(0);
+    let limit = cap + (cap * headroom.max(0) as f64 / 100.0).floor();
+    let current = tooling_lines(
+        git_bytes(root, &["ls-files", "--deduplicate", "-z"])?,
+        &prefixes,
+        |path| match std::fs::read(root.join(path)) {
+            Ok(bytes) => Ok(bytes),
+            // Git still lists a tracked worktree deletion until it is staged.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(format!("{path}: {err}")),
+        },
+    )?;
+    if current as f64 <= limit {
+        return Ok(None);
+    }
+    if baseline == "HEAD" {
+        return Err(format!(
+            "{current} tooling Python lines exceed {limit}, but no merge base is available to attribute the growth"
+        ));
+    }
+    // CI can supply an upstream tip that the branch has not merged. Credit
+    // only the upstream ancestry actually present in HEAD.
+    let inherited = git_bytes(root, &["merge-base", "HEAD", baseline])?;
+    let inherited = String::from_utf8_lossy(&inherited);
+    let inherited = inherited.trim();
+    let inherited_lines = tooling_lines(
+        git_bytes(root, &["ls-tree", "-r", "-z", "--name-only", inherited])?,
+        &prefixes,
+        |path| git_bytes(root, &["cat-file", "blob", &format!("{inherited}:{path}")]),
+    )?;
+    Ok(Some((current, inherited_lines, limit)))
+}
+
 pub fn check(root: &Path) -> Report {
     let rel = SSOT;
     let path = root.join(rel);
@@ -308,6 +402,27 @@ pub fn check(root: &Path) -> Report {
     let (bounded, policy_findings) = capacities(&work_val);
     let (old_bounded, _) = capacities(&head_val);
     findings.extend(policy_findings);
+    let mut tooling_note = String::new();
+    if let (Some(cap), Some(legibility)) = (work.get(TOOLING_LINES), work_val.get("legibility")) {
+        match tooling_growth(root, &baseline, legibility, *cap) {
+            Ok(Some((current, inherited, limit))) if current > inherited => {
+                findings.push(format!(
+                    "{TOOLING_LINES}: {current} tooling Python lines exceed the configured allowance {limit}; \
+                     {inherited} lines inherited from the merge base, {growth} added on this branch",
+                    growth = current - inherited
+                ));
+            }
+            Ok(Some((current, inherited, _))) => {
+                tooling_note = format!(
+                    ", {current} tooling Python lines within the {inherited} lines inherited from the merge base"
+                );
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return cannot_run(format!("cannot attribute tooling Python growth: {why}"))
+            }
+        }
+    }
     for (key, limit) in &bounded {
         if key == "legibility.max_tracked_files" || exempted.contains_key(key) {
             findings.push(format!(
@@ -419,7 +534,7 @@ pub fn check(root: &Path) -> Report {
     report(
         ok,
         format!(
-            "{} ceiling(s) checked against {}{note}{capacity_note}{baseline_note}",
+            "{} ceiling(s) checked against {}{note}{capacity_note}{baseline_note}{tooling_note}",
             work.len(),
             describe_baseline(&compared_to)
         ),

@@ -1,4 +1,4 @@
-// AI-hint: Integration tests for mios-gate's ratchet-direction check against throwaway git repos -- the HEAD comparison is the whole behaviour and cannot be unit-tested.
+// AI-hint: Integration tests for mios-gate's ratchet-direction check against temporary Git histories and worktrees.
 // AI-related: src/mios-rs/mios-gate/src/ratchet.rs, usr/share/mios/mios.toml
 
 use std::fs;
@@ -28,31 +28,136 @@ fn repo(dir: &Path, head_toml: &str, work_toml: &str) {
     fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
     let ssot = dir.join("usr/share/mios/mios.toml");
     fs::write(&ssot, head_toml).unwrap();
-    git(dir, &["init", "-q"]);
+    git(dir, &["init", "-q", "-b", "topic"]);
     git(dir, &["config", "user.email", "t@example.invalid"]);
     // A caller's global commit signing must not reach the fixture.
     git(dir, &["config", "commit.gpgsign", "false"]);
     git(dir, &["config", "user.name", "t"]);
-    git(dir, &["add", "-A"]);
+    git(dir, &["add", "--", "."]);
     git(dir, &["commit", "-qm", "base"]);
     fs::write(&ssot, work_toml).unwrap();
 }
 
 fn run(dir: &Path) -> (i32, String) {
-    // CI exports MIOS_RATCHET_BASE for the real repo; the fixture repo must use its own merge base.
-    let out = Command::new(bin())
-        .args(["ratchet-direction", "--root"])
-        .arg(dir)
-        // CI exports the PR base for the real repo; a throwaway repo must use its own HEAD.
-        .env_remove("MIOS_RATCHET_BASE")
-        .output()
-        .unwrap();
+    run_with_base(dir, None)
+}
+
+fn run_with_base(dir: &Path, baseline: Option<&str>) -> (i32, String) {
+    let mut command = Command::new(bin());
+    command.args(["ratchet-direction", "--root"]).arg(dir);
+    if let Some(base) = baseline {
+        command.env("MIOS_RATCHET_BASE", base);
+    } else {
+        command.env_remove("MIOS_RATCHET_BASE");
+    }
+    let out = command.output().unwrap();
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     (out.status.code().unwrap_or(-1), text)
 }
 
 const BASE: &str = "[docs]\nmax_a = 5\nmax_b = 9\n";
+const TOOLING: &str =
+    "[legibility]\nmax_tooling_python_lines = 1\npython_ai_plane_prefixes = [\"ai/\"]\n";
+
+fn tooling_history(dir: &Path) {
+    fs::write(dir.join("tool.py"), "one = 1\n").unwrap();
+    let ssot = format!("{BASE}{TOOLING}");
+    repo(dir, &ssot, &ssot);
+    git(dir, &["switch", "-qc", "main"]);
+    fs::write(dir.join("tool.py"), "one = 1\ntwo = 2\n").unwrap();
+    git(dir, &["commit", "-qam", "upstream adds one tooling line"]);
+    git(dir, &["switch", "-q", "topic"]);
+}
+
+#[test]
+fn base_merge_allows_inherited_lines_but_rejects_one_branch_line() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    tooling_history(root);
+    git(root, &["commit", "--allow-empty", "-qm", "topic work"]);
+    git(
+        root,
+        &["merge", "--no-ff", "-qm", "merge base growth", "main"],
+    );
+    fs::create_dir(root.join("ai")).unwrap();
+    for (file, text) in [
+        ("test_tool.py", "assert True\n"),
+        ("ai/agent.py", "agent = 1\n"),
+        ("projection.py", "# GENERATED. DO NOT EDIT.\ndata = 1\n"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+        git(root, &["add", "--", file]);
+    }
+    for base in [None, Some("main")] {
+        let (code, text) = run_with_base(root, base);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("2 lines inherited"), "{text}");
+    }
+    fs::write(root.join("tool.py"), "one = 1\ntwo = 2\nthree = 3\n").unwrap();
+    for base in [None, Some("main")] {
+        let (code, text) = run_with_base(root, base);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("3 tooling Python lines"), "{text}");
+        assert!(text.contains("2 lines inherited"), "{text}");
+        assert!(text.contains("1 added on this branch"), "{text}");
+    }
+}
+
+#[test]
+fn unmerged_upstream_lines_do_not_mask_a_branch_line() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    tooling_history(root);
+    fs::write(root.join("tool.py"), "one = 1\nbranch = 2\n").unwrap();
+    git(root, &["commit", "-qam", "topic adds one tooling line"]);
+    let (code, text) = run_with_base(root, Some("main"));
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("1 lines inherited"), "{text}");
+    assert!(text.contains("1 added on this branch"), "{text}");
+}
+
+#[test]
+fn overage_without_a_comparison_branch_has_unresolved_provenance() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::write(root.join("tool.py"), "one = 1\ntwo = 2\n").unwrap();
+    let ssot = format!("{BASE}{TOOLING}");
+    repo(root, &ssot, &ssot);
+    let (code, text) = run(root);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("no merge base is available"), "{text}");
+}
+
+#[test]
+fn an_earlier_committed_ceiling_raise_still_fails_after_base_merge() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    tooling_history(root);
+    fs::write(
+        root.join("usr/share/mios/mios.toml"),
+        format!("{}{TOOLING}", BASE.replace("max_a = 5", "max_a = 6")),
+    )
+    .unwrap();
+    git(root, &["commit", "-qam", "raise a branch ceiling"]);
+    git(
+        root,
+        &["merge", "--no-ff", "-qm", "merge base growth", "main"],
+    );
+    git(
+        root,
+        &["commit", "--allow-empty", "-qm", "later topic work"],
+    );
+    for base in [None, Some("main")] {
+        let (code, text) = run_with_base(root, base);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("'docs.max_a' INCREASED from 5 to 6"),
+            "{text}"
+        );
+        assert!(!text.contains("added on this branch"), "{text}");
+    }
+}
 
 #[test]
 fn total_file_migration_counts_the_immutable_tree_and_still_rejects_growth() {
