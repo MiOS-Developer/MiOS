@@ -1784,7 +1784,13 @@ fn run(directory: &Path, request: &Value) -> Result<Value, Box<dyn std::error::E
     .map_err(std::io::Error::other)?;
     if !matches!(action, "list" | "lease" | "status" | "probe" | "control_catalog") {
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(temporary.as_file_mut(), &state)?;
+        // Avoid a syscall per JSON fragment under the exclusive mailbox lock.
+        // Preserve lease renewal, fsync and atomic publication for every receive.
+        {
+            let mut writer = std::io::BufWriter::new(temporary.as_file_mut());
+            serde_json::to_writer(&mut writer, &state)?;
+            writer.flush()?;
+        }
         temporary.as_file_mut().sync_all()?;
         #[cfg(unix)]
         {
