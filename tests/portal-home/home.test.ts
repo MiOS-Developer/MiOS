@@ -20,10 +20,31 @@ import { glassCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { limitsOf, staleStyleNotice } from "../../usr/lib/mios/ts/portal/view.ts";
 import { parseToml } from "../../usr/lib/mios/ts/portal/toml.ts";
 import { buildBundle, vendorStyle, vendorStylePrelude } from "../../usr/lib/mios/ts/portal/bundle.ts";
+import { fetchLatestFeed } from "../../usr/lib/mios/ts/portal/app.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
 const FIX = join(ROOT, "tests/fixtures/portal-home");
+
+test("page feeds ignore stale successes and failures without affecting other endpoints", async () => {
+  const generations = new Map<string, number>();
+  const received: unknown[] = [];
+  const apply = (value: unknown) => { received.push(value); };
+  const staleSuccess = Promise.withResolvers<Record<string, unknown>>();
+  const staleFailure = Promise.withResolvers<Record<string, unknown>>();
+
+  const earlier = fetchLatestFeed(generations, "/portal/stats", () => staleSuccess.promise, apply);
+  const previous = fetchLatestFeed(generations, "/portal/stats", () => staleFailure.promise, apply);
+  await fetchLatestFeed(generations, "/portal/swarm", async () => ({ feed: "swarm" }), apply);
+  await fetchLatestFeed(generations, "/portal/stats", async () => ({ feed: "stats" }), apply);
+  staleSuccess.resolve({ feed: "stale" });
+  staleFailure.reject(new Error("outdated request failed"));
+  await Promise.all([earlier, previous]);
+  assert.deepEqual(received, [{ feed: "swarm" }, { feed: "stats" }]);
+
+  await fetchLatestFeed(generations, "/portal/stats", async () => { throw new Error("latest request failed"); }, apply);
+  assert.deepEqual(received, [{ feed: "swarm" }, { feed: "stats" }, null]);
+});
 /** The vendor [theme.portal_style]: every size of the stylesheet. */
 const VENDOR = parseToml(readFileSync(join(ROOT, "usr/share/mios/mios.toml"), "utf8")).root as Record<string, unknown>;
 const STYLE = styleOf(VENDOR);

@@ -1,6 +1,6 @@
 // AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the Overview of every machine (mesh.ts: each machine's quick stats from its own Portal, the mesh's figures, live view-only desktops connected only while on screen and visible), and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.
 // AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/mesh.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
-// AI-functions: bootPortalHome
+// AI-functions: bootPortalHome, fetchLatestFeed
 
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
@@ -40,6 +40,7 @@ interface HomeState {
   asking: boolean;
   live: boolean | null;
   tile: number;
+  feedGenerations: Map<string, number>;
 }
 
 const RENDERERS: Record<string, (v: View, s: Sample[]) => string> = {
@@ -529,10 +530,24 @@ function submitAsk(s: HomeState): void {
 
 // ---------------------------------------------------------------- pages with feeds of their own
 
+/** Apply a page feed response only if no newer request for that feed has started. */
+export async function fetchLatestFeed(
+  generations: Map<string, number>,
+  url: string,
+  read: typeof getJson,
+  apply: (value: Record<string, unknown> | null) => void,
+): Promise<void> {
+  const generation = (generations.get(url) ?? 0) + 1;
+  generations.set(url, generation);
+  const value = await read(url).catch(() => null);
+  if (generations.get(url) === generation) apply(value);
+}
+
 /** What a page needs beside the facts; fetched while it is open. */
 function loadFeeds(s: HomeState): void {
   const id = peerOf(s) ? "" : s.place.page;
-  const then = (url: string, done: (j: Record<string, unknown> | null) => void) => void getJson(url).then(done, () => done(null));
+  const then = (url: string, done: (j: Record<string, unknown> | null) => void) =>
+    void fetchLatestFeed(s.feedGenerations, url, getJson, done);
   if (id === "overview") void fetchMesh(s);
   if (id === "overview") then("/portal/config/status", (j) => { s.config = j || { error: true }; fillConfig(s); });
   if (id === "models") then("/portal/swarm", (j) => { s.swarm = j || { error: true }; fillSwarm(s); });
@@ -943,7 +958,7 @@ export function bootPortalHome(): void {
   const s: HomeState = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored<Recent>("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0,
+    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0, feedGenerations: new Map(),
   };
   const size = styleNum(s, "desk_tile_px") || 0, [low, high] = tileBounds(s);
   s.tile = Math.min(high, Math.max(low, Number(store("desk")) || size));

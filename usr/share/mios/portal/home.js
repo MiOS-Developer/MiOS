@@ -3838,9 +3838,22 @@ function submitAsk(s           )       {
   askChat(text, []);
 }
 
+async function fetchLatestFeed(
+  generations                     ,
+  url        ,
+  read                ,
+  apply                                                 ,
+)                {
+  const generation = (generations.get(url) ?? 0) + 1;
+  generations.set(url, generation);
+  const value = await read(url).catch(() => null);
+  if (generations.get(url) === generation) apply(value);
+}
+
 function loadFeeds(s           )       {
   const id = peerOf(s) ? "" : s.place.page;
-  const then = (url        , done                                             ) => void getJson(url).then(done, () => done(null));
+  const then = (url        , done                                             ) =>
+    void fetchLatestFeed(s.feedGenerations, url, getJson, done);
   if (id === "overview") void fetchMesh(s);
   if (id === "overview") then("/portal/config/status", (j) => { s.config = j || { error: true }; fillConfig(s); });
   if (id === "models") then("/portal/swarm", (j) => { s.swarm = j || { error: true }; fillSwarm(s); });
@@ -4240,7 +4253,7 @@ function bootPortalHome()       {
   const s            = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored        ("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0,
+    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0, feedGenerations: new Map(),
   };
   const size = styleNum(s, "desk_tile_px") || 0, [low, high] = tileBounds(s);
   s.tile = Math.min(high, Math.max(low, Number(store("desk")) || size));
