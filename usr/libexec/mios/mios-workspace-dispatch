@@ -64,6 +64,29 @@ def idle(text):
         "compacting context", "making room to continue"))
 
 
+def queue_busy(thread, home=None):
+    """Backpressure only. Never inspect message content or write to the provider queue."""
+    import sqlite3
+    import contextlib
+    home = Path(home or os.environ.get("CODEX_HOME") or Path.home()/".codex")
+    # Codex queue has no list subcommand. Unknown formats retain time-based throttling.
+    try:
+        files = sorted(home.glob("queue_*.sqlite"), key=lambda p:p.stat().st_mtime, reverse=True)
+        for db in files:
+            if db.is_symlink() or db.stat().st_uid != os.getuid() or not db.is_file():
+                continue
+            try:
+                with contextlib.closing(sqlite3.connect(db.absolute().as_uri()+"?mode=ro",
+                                                       uri=True, timeout=.1)) as con:
+                    return con.execute("SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1",
+                                       (thread,)).fetchone() is not None
+            except sqlite3.Error:
+                continue
+    except OSError:
+        pass
+    return False
+
+
 def can_notify(text, head, urgent, elapsed):
     # Queue only. Never interrupt a running turn, submit a draft or resume a stopped chat.
     if idle(text):
@@ -408,6 +431,10 @@ def dispatch(state, seen, last, dry=False):
                     continue
                 if not can_notify(tm("capture-pane", "-pt", pane), is_head, urgent, elapsed):
                     continue
+                # Leave every unsent receipt eligible. Recompute the current
+                # inbox after the existing notification has been consumed.
+                if is_head and queue_busy(thread):
+                    continue
                 message = prompt(is_head, len(inbox), health() if due else "")
                 if is_head and not dry:
                     message += " " + inventory(pane, workers)
@@ -440,6 +467,8 @@ def dispatch(state, seen, last, dry=False):
                 exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
                 if (exe.name != "codex" or exe.stat().st_uid != 0
                         or not exe.is_relative_to("/usr/lib/mios/agent-cli")):
+                    continue
+                if is_head and queue_busy(thread):
                     continue
                 event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids,
                              health=due, template="head-review" if is_head else "worker-inbox",

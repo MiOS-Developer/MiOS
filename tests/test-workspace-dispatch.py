@@ -112,6 +112,24 @@ class Dispatch(unittest.TestCase):
         messages.append({"from":"worker","to":"head","created":100})
         self.assertFalse(f(messages,"head",team,950))
 
+    def test_queue_backpressure_is_thread_specific_and_readonly(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.assertFalse(mod["queue_busy"]("a",root))
+            db = root/"queue_42.sqlite"
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE queued_items(thread_id TEXT)")
+            con.execute("INSERT INTO queued_items VALUES ('a')")
+            con.commit()
+            self.assertTrue(mod["queue_busy"]("a",root))
+            self.assertFalse(mod["queue_busy"]("b",root))
+            self.assertEqual(con.execute("SELECT * FROM queued_items").fetchall(),[("a",)])
+            con.execute("DELETE FROM queued_items")
+            con.commit()
+            self.assertFalse(mod["queue_busy"]("a",root))
+            con.close()
+
     def test_real_journal_permissions(self):
         with tempfile.TemporaryDirectory() as t:
             path = pathlib.Path(t)/"journal"
@@ -172,6 +190,10 @@ class Dispatch(unittest.TestCase):
                         tm=tm, read=Mock(return_value=state), record=Mock()), \
                 patch.object(pathlib.Path,"resolve",return_value=exe), \
                 patch.object(env["subprocess"],"run",queue):
+            with patch.dict(env, queue_busy=Mock(return_value=True)):
+                mod["dispatch"](state,seen,last)
+                queue.assert_not_called()
+                self.assertFalse(seen)
             mod["dispatch"](state,seen,last)
             last.pop("h")
             mod["dispatch"](state,seen,last)
