@@ -70,11 +70,14 @@ def sync_rows(table, rows, *, ordered=False):
             table.remove_row(key)
     columns = list(table.columns)
     for key, cells in rows:
-        values = [Text(clean(cell), style=cell.style) if isinstance(cell, Text)
+        values = [Text(clean(cell), style=cell.style, overflow=cell.overflow) if isinstance(cell, Text)
                   else Text(clean(cell)) for cell in cells]
         if key in table.rows:
             for column, value in zip(columns, values):
-                if table.get_cell(key, column) != value:
+                current = table.get_cell(key, column)
+                # Rich Text equality compares content and spans, so check the
+                # base style and overflow policy when switching row layouts.
+                if current != value or (current.style, current.overflow) != (value.style, value.overflow):
                     table.update_cell(key, column, value)
         else:
             table.add_row(*values, key=key)
@@ -439,6 +442,7 @@ class AgentView(Vertical):
         self.snapshot = {}
         self.scope = "all"
         self.inventory = {}
+        self.compact_rows = False
         self.worker_labels = {}
         self.service_states = {}
         self.service_check = 0.0
@@ -514,8 +518,8 @@ class AgentView(Vertical):
         self.query_one("#agent-error", Static).update(
             f"Coverage partial · {unavailable} pending/unavailable sources · {len(errors)} errors" if unavailable or errors
             else f"Sources: {len(sources)} · F6 scope · Ctrl+F search")
-        self.render_rows()
         self.adapt_columns(self.size.width)
+        self.render_rows()
 
     def render_counts(self, width):
         snapshot = self.snapshot
@@ -572,7 +576,7 @@ class AgentView(Vertical):
                   if (self.scope == "all" or self.scope in row["scopes"]) and (not query or query in row["search"])]
         wanted.sort(key=lambda item: (item[1][1] != "Online", item[1][1] == "Offline", str(item[1][0]).casefold(), item[0]))
         table = self.query_one("#peer-table", DataTable)
-        if getattr(self.app, "pane_fill", False):
+        if self.compact_rows:
             styled = []
             for key, (name, state, kind) in wanted:
                 glyph, tone = {"Online": ("●", "success"), "Offline": ("○", "muted"),
@@ -580,8 +584,11 @@ class AgentView(Vertical):
                                "Empty": ("◇", "muted"), "Ready": ("●", "success")}.get(state, ("?", "warning"))
                 role = {"Agent": "◉", "Subagent": "↳", "Pane": "▣", "Session": "▤", "Source": "◎"}.get(kind, "·")
                 work = rows[key]["work"]
-                activity = {"running": "▶", "waiting": "Ⅱ", "failed": "×", "completed": "✓"}.get(work, "")
-                styled.append((key, (Text(f"{glyph} {role}  {name}", style=self.palette[tone]), activity, "")))
+                activity = {"running": "▶", "waiting": "Ⅱ", "failed": "×", "completed": "✓",
+                            "blocked": "!", "paused": "⊘", "resuming": "↻",
+                            "interrupted": "↯"}.get(work, "?" if work else " ")
+                label = Text(str(name), style=self.palette[tone], overflow="ellipsis")
+                styled.append((key, (label, f" {glyph}{activity} ", role)))
             wanted = styled
         sync_rows(table, wanted, ordered=True)
         self.show_detail()
@@ -642,25 +649,34 @@ class AgentView(Vertical):
 
     def adapt_columns(self, width):
         table = self.query_one("#peer-table", DataTable)
-        if getattr(self.app, "pane_fill", False):
+        pane_fill = getattr(self.app, "pane_fill", False)
+        compact_rows = pane_fill or width < 40
+        mode_changed = compact_rows != self.compact_rows
+        self.compact_rows = compact_rows
+        if pane_fill:
             self.styles.padding = 0
             for selector in ("relay-count", "worker-count", "inventory-scopes", "agent-search",
                              "agent-detail", "receipt", "agent-error"):
                 self.query_one("#" + selector).display = False
-            set_table_header(table, False)
-            widths = (max(1, width - 10), 2, 0)
-            for column, target in zip(table.columns.values(), widths):
-                if column.width != target:
-                    column.width = target
-                    table.refresh(layout=True)
-            return
         if table.columns:
-            column = list(table.columns.values())[0]
-            wanted = max(8, width - 25)
-            if column.width != wanted:
-                column.width = wanted
+            # Reserve the scrollbar even before the row count is known.
+            available = max(1, width - self.styles.padding.width - 1)
+            padding = 0 if compact_rows else 1
+            widths = ((max(1, available - 5), 4, 1) if compact_rows else
+                      (max(8, available - 22), 8, 8))
+            columns = list(table.columns.values())
+            if table.cell_padding != padding or any(c.width != w for c, w in zip(columns, widths)):
+                # The padding watcher scrolls to the cursor. Resize without
+                # disturbing an independently scrolled inventory.
+                table.set_reactive(DataTable.cell_padding, padding)
+                for column, target in zip(columns, widths):
+                    column.width = target
+                table.virtual_size = Size(sum(widths) + 2 * padding * len(columns), table.virtual_size.height)
+                table._clear_caches()
                 table.refresh(layout=True)
-        if getattr(self.app, "desktop_panel", False):
+        if pane_fill:
+            set_table_header(table, False)
+        elif getattr(self.app, "desktop_panel", False):
             height = self.size.height
             self.query_one("#relay-count").display = height >= 8
             self.query_one("#worker-count").display = height >= 10
@@ -670,15 +686,17 @@ class AgentView(Vertical):
             self.query_one("#agent-detail").display = height >= 14
             self.query_one("#receipt").display = height >= 16
             self.query_one("#agent-error").display = height >= 6
-            set_table_header(table, height >= 5)
-            return
-        compact = self.size.height < 12
-        self.query_one("#receipt").display = not compact
-        self.query_one("#agent-detail").display = self.size.height >= 8
+            set_table_header(table, height >= 5 and not compact_rows)
+        else:
+            set_table_header(table, not compact_rows)
+            self.query_one("#receipt").display = self.size.height >= 12
+            self.query_one("#agent-detail").display = self.size.height >= 8
+        return mode_changed
 
     def on_resize(self, event):
         if self.is_mounted:
-            self.adapt_columns(event.size.width)
+            if self.adapt_columns(event.size.width):
+                self.render_rows()
             if self.snapshot:
                 self.render_counts(event.size.width)
 
