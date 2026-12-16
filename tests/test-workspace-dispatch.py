@@ -113,6 +113,15 @@ class Dispatch(unittest.TestCase):
             {"to":"overdue","from":"h","status":"received","created":1}])
         self.assertEqual(mod["wake_candidates"]("h",team,state,10000),{"overdue"})
 
+    def test_busy_head_with_stale_queue_and_no_persistent_footer(self):
+        screen = ("Reviewing (5m • esc to interrupt)\n• Queued follow-up inputs\n"
+                  "shift+← edit last queued message\n› Ask Codex to do anything\n"
+                  "GPT medium · ~/work · Investigate worker\nleases\n← for agents · ? for shortcuts")
+        self.assertTrue(mod["wake_screen"](screen))
+        self.assertFalse(mod["wake_screen"](screen.replace("esc to interrupt","finished")))
+        self.assertFalse(mod["wake_screen"](screen.replace("Ask Codex to do anything","my pending edit")))
+        self.assertFalse(mod["wake_screen"]("Approval request\n" + screen))
+
     def test_stale_wake_only_for_verified_empty_active_head(self):
         screen = "› Ask Codex to do anything\nPursuing goal"
         draft = screen.replace("Ask Codex to do anything",mod["REFILL_WAKE"])
