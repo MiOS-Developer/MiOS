@@ -178,7 +178,8 @@ class Dispatch(unittest.TestCase):
         ui = dict(window="@3", pane="%1")
         states = ["59x33|59x33|0|auto|portrait", "274x62|59x33|1|auto|portrait",
                   "274x62|59x33|0|compact|compact", "274x62|59x33|0|workers|compact",
-                  "274x62|59x33|0|auto|portrait", "180x110|90x30|0|auto|compact"]
+                  "274x62|59x33|0|auto|portrait", "180x110|90x30|0|auto|compact",
+                  "274x62|152x46|0|auto|workers_expanded"]
         with patch.dict(env, API={"_workspace_call":call, "_WORKSPACE_OBSERVER_COMMAND":"watch"},
                         LAYOUT={}, tm=Mock(side_effect=states)):
             for index in range(len(states)):

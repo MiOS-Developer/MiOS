@@ -746,7 +746,7 @@ class TestMiosTerminalFlags(unittest.TestCase):
                     tm("set-option", "-p", "-t", target, "@mios-workspace-"+key, value)
                 for key, value in (("head",head), ("observer",observer), ("view","auto")):
                     tm("set-option", "-w", "-t", window, "@mios-workspace-"+key, value)
-                for w,h,visible in [(59,33,False),(274,62,True),(85,36,False),(180,110,True)]:
+                for w,h,visible in [(59,33,False),(274,62,True),(152,46,True),(85,36,False),(180,110,True)]:
                     # Keep the test in control of the event sequence.
                     tm("set-hook", "-wu", "-t", window, "window-resized[100]")
                     tm("resize-window", "-t", window, "-x", str(w), "-y", str(h))
@@ -754,6 +754,10 @@ class TestMiosTerminalFlags(unittest.TestCase):
                     self.assertEqual(read(head, "#{@mios-workspace-viewport}"), read(head, "#{window_width}x#{window_height}"))
                     self.assertEqual(read(worker, "#{window_id}") == window, visible)
                     self.assertEqual(read(worker, "#{pane_pid}"), pid)
+                    self.assertEqual(read(head, "#{@mios-workspace-view}"), "auto")
+                    if (w, h) == (152, 46):
+                        self.assertEqual(read(head, "#{@mios-workspace-layout}"), "workers_expanded")
+                        self.assertEqual(read(head, "#{window_id}"), window)
                 hook(bare, "ensure")
                 self.assertEqual(read(bare, "#{window_panes}"), "1")
                 self.assertEqual(read(bare, "#{@mios-workspace-head}"), "")

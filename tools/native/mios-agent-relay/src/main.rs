@@ -2485,6 +2485,19 @@ fn workspace_expanded_plan(
     Ok((1, 1, 1.min(workers_len), false, 0))
 }
 
+fn workspace_auto_grid_fits(
+    config: &Value,
+    w: usize,
+    h: usize,
+    count: usize,
+) -> Result<bool, String> {
+    if count == 0 || h < workspace_number(config, "desktop_min_rows", 12, 200)? {
+        return Ok(false);
+    }
+    let (_, _, visible, include_head, _) = workspace_expanded_plan(config, w, h, count)?;
+    Ok(include_head && visible == count)
+}
+
 fn workspace_checksum(layout: &str) -> String {
     let checksum = layout.bytes().fold(0_u16, |sum, byte| {
         sum.rotate_right(1).wrapping_add(byte as u16)
@@ -4136,20 +4149,6 @@ fn workspace(request: &Value) -> Result<Value, String> {
             &view,
         ])?;
     }
-    let expanded_workers = view == "workers" && !workers.is_empty();
-    let left_width = workspace_left_width(config, w)?;
-    let compact = !expanded_workers
-        && (view == "compact"
-            || (config["remote_compact"] == true
-                && workspace_remote_viewer(socket, fields[0], w)?)
-            || workspace_compact(config, w, h)?
-            || left_width < workspace_number(config, "resource_min_columns", 20, 200)?
-            || h < workspace_number(config, "minimum_head_rows", 3, 40)?
-                + workspace_number(config, "resource_min_rows", 3, 40)?
-                + 1);
-    let borders = workspace_borders(config, compact)?;
-    let portrait =
-        compact && w * 100 < h * workspace_number(config, "portrait_ratio_percent", 50, 400)?;
     let mut active = tmux(&[
         "display-message",
         "-p",
@@ -4404,6 +4403,24 @@ fn workspace(request: &Value) -> Result<Value, String> {
     if real_worker_exists && idle_reservations.contains(&active) {
         active = head.clone();
     }
+    let forced_compact = view == "compact"
+        || (view != "workers" && config["remote_compact"] == true
+            && workspace_remote_viewer(socket, fields[0], w)?);
+    let tight = workspace_compact(config, w, h)?
+        || workspace_left_width(config, w)? < workspace_number(config, "resource_min_columns", 20, 200)?
+        || h < workspace_number(config, "minimum_head_rows", 3, 40)?
+            + workspace_number(config, "resource_min_rows", 3, 40)? + 1;
+    // A client can fit the head and the full worker grid even when there
+    // isn't room for metrics and the monitor. Keep the requested view auto
+    // so the next larger client restores all four regions automatically.
+    let auto_grid = matches!(view.as_str(), "" | "auto")
+        && tight && !forced_compact && real_worker_exists
+        && workspace_auto_grid_fits(config, w, h, display_workers.len())?;
+    let expanded_workers = auto_grid || (view == "workers" && !display_workers.is_empty());
+    let compact = !expanded_workers && (forced_compact || tight);
+    let borders = workspace_borders(config, compact)?;
+    let portrait =
+        compact && w * 100 < h * workspace_number(config, "portrait_ratio_percent", 50, 400)?;
     let (grid_cols, grid_rows, capacity, expanded_include_head, expanded_head_w) =
         if expanded_workers {
             workspace_expanded_plan(config, w, h, display_workers.len())?
@@ -7388,6 +7405,16 @@ mod border_policy_tests {
                 "unexpected expanded cwd in pane: {row}"
             );
         }
+    }
+
+    #[test]
+    fn auto_grid_requires_room_for_the_head_and_every_worker() {
+        let cfg = json!({"desktop_min_rows": 40, "worker_min_columns": 12});
+        assert!(workspace_auto_grid_fits(&cfg, 152, 46, 25).unwrap());
+        assert!(!workspace_auto_grid_fits(&cfg, 152, 46, 26).unwrap());
+        assert!(!workspace_auto_grid_fits(&cfg, 152, 39, 1).unwrap());
+        assert!(!workspace_auto_grid_fits(&cfg, 100, 46, 20).unwrap());
+        assert!(!workspace_auto_grid_fits(&cfg, 152, 46, 0).unwrap());
     }
 
     #[test]
