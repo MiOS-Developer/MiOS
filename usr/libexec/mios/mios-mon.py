@@ -2724,6 +2724,18 @@ def workspace_jobs(app):
                 group.insert(0, dict(id=clean(unit), name=clean(unit), state="running", kind="Unit"))
     except (OSError, subprocess.TimeoutExpired):
         pass
+    if not IS_WINDOWS:
+        import mios_build_activity as activity
+        for item in activity.samples():
+            prefix = "PS5 · " + item["node"]
+            events = activity.rows(item)
+            builds = [row for row in builds if row["id"] != item["unit"]]
+            builds[:0] = [dict(id=item["unit"], name=prefix, kind="Build",
+                               state="running" if item["status"] == "active" else item["status"],
+                               task=events[-1] if events else "")] + [
+                dict(id=f"{item['unit']}/{i}", name=line, kind="Event",
+                     state="failed" if "FAIL" in line or "ERROR" in line else "")
+                for i, line in enumerate(reversed(events))]
     return builds, flash
 
 

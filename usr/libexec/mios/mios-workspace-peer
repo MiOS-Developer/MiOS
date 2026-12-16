@@ -12,11 +12,24 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
 NAME = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 LIMIT = 1024 * 1024
+
+
+_build = {}
+
+
+def sample_builds():
+    # Never block relay delivery on systemd or journal queries.
+    sample = runpy.run_path(str(HERE.parents[1]/"lib/mios/mios_build_activity.py"))["local"]
+    global _build
+    while True:
+        _build = sample()
+        time.sleep(5)
 
 
 def write_private(path, data):
@@ -151,7 +164,7 @@ class Endpoint:
                                    self.route["since"], self.route["sent"]))[:32]
         self.turns = public_turns(self.members, launches)
         return dict(head=self.head, peer=self.peer, members=self.members, notes=self.notes, accepted=self.confirm,
-                    turns=self.turns, node=socket.gethostname())
+                    turns=self.turns, node=socket.gethostname(), build=_build)
 
     def ingest(self, packet):
         if (packet["head"], packet["peer"]) != (self.peer, self.head):
@@ -162,7 +175,7 @@ class Endpoint:
             return
         now = int(time.time())
         write_private(self.meta, dict(head=self.head, peer=self.peer, gateway=self.address,
-                                      sampled=now, members=remote, turns=packet.get("turns", {}),
+                                      sampled=now, members=remote, turns=packet.get("turns", {}), build=packet.get("build", {}),
                                       node=packet.get("node", ""), local_members=self.members, local_turns=self.turns))
         self.confirm = []
         for note in packet["notes"]:
@@ -204,6 +217,7 @@ def main():
             raise ValueError("invalid workspace identity")
         print(resolve(sys.argv[2]))
         return
+    threading.Thread(target=sample_builds, daemon=True).start()
     ap = argparse.ArgumentParser()
     ap.add_argument("head")
     ap.add_argument("peer")
