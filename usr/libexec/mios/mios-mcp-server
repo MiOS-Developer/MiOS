@@ -117,6 +117,7 @@ _WORKSPACE_SCOPES = {
         "mios_tmux_worker_context",
         "mios_tmux_worker_launch",
         "mios_tmux_worker_status",
+        "mios_tmux_worker_stop",
         "mios_workspace_release_slot",
         "mios_workspace_slots",
     }),

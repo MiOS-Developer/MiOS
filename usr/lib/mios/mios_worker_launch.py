@@ -10,6 +10,7 @@ import json
 import os
 import pwd
 import secrets
+import signal
 import sys
 import re
 import stat
@@ -549,9 +550,10 @@ CONTEXT = "mios_tmux_worker_context"
 LAUNCH = "mios_tmux_worker_launch"
 STATUS = "mios_tmux_worker_status"
 SELF = "mios_agent_worker_context"
+STOP_WORKER = "mios_tmux_worker_stop"
 START = "mios_tmux_fleet_start"
 STOP = "mios_tmux_fleet_stop"
-TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP))
+TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP, STOP_WORKER))
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
 
@@ -590,6 +592,14 @@ def tool_rows():
             result["inputSchema"]["properties"]["execution"] = {
                 "type":"string","enum":["interactive","headless"],
                 "description":"For Codex omit this field or choose headless. Use interactive only if the operator explicitly requests it. Headless streams a native goal in the visible worker pane."}
+        if name == STOP_WORKER:
+            result["outputSchema"] = {"type": "object", "properties": {
+                "state": {"type": "string", "enum": ["blocked", "stop_outcome_unknown",
+                    "target_exited_before_signal", "signal_failed", "signal_requested"]},
+                "blocker": {"type": "string"}, "launch_id": {"type": "string"},
+                "request_id": {"type": "string"}, "requested_ns": {"type": "integer"},
+                "resolved_ns": {"type": "integer"}, "duplicate": {"type": "boolean"},
+            }, "required": ["state"], "additionalProperties": False}
         if name in {LAUNCH, STATUS}:
             result["outputSchema"] = worker_receipt_schema()
         return result
@@ -601,6 +611,11 @@ def tool_rows():
             "target": "Requested concurrency."}),
         row(STOP, "Stop rolling admission for this head's current run. Existing workers remain attached.", {
             "run_id": "Run ID from fleet_workflow.", "generation": "Witnessed head generation.", "head_token": "Private head lease."}),
+        row(STOP_WORKER, "Request SIGTERM for one exact currently owned worker after explicit operator approval. Repeated requests never signal again. Signal delivery does not prove exit; check worker status.", {
+            "request_id": "Unique stop-request identifier.",
+            "launch_id": "Exact launch receipt identifier.",
+            "generation": "Expected generation from worker_context.",
+            "head_token": "Private head lease."}),
         row(CONTEXT, "Read the witnessed native head workspace generation and interactive harness catalogue. No worker is launched.", {}),
         row(LAUNCH, "Admit one visible CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.", {
             "request_id": "Stable idempotency key, unique for this head.",
@@ -1529,6 +1544,83 @@ def _fleet_workflow(api, ctx, args=None):
         return {"state": "waiting", "blocker": code}
 
 
+def _stop_pane_witness(row, ctx):
+    fields = _tmux(ctx["ui"], "display-message", "-p", "-t", row["pane"],
+                   "#{pane_id}|#{session_name}|#{window_id}|#{pane_pid}|"
+                   "#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}").split("|")
+    if len(fields) != 7 or fields[3:] != [str(row["bootstrap_pid"]), row["launch_id"],
+                                           ctx["head_pane"], row["launch_id"]]:
+        raise Blocked("worker_binding_unverified")
+    pane, session, window = fields[:3]
+    if pane != row["pane"] or not _worker_window_allowed({"session": session, "window": window}, row):
+        raise Blocked("worker_wrong_workspace")
+
+
+def _stop_worker(api, ctx, args):
+    if (set(args) != {"request_id", "launch_id", "generation", "head_token"}
+            or any(not isinstance(v, str) for v in args.values())
+            or not ID.fullmatch(args["request_id"]) or not HEX.fullmatch(args["launch_id"])
+            or not 32 <= len(args["head_token"]) <= 256):
+        raise Blocked("invalid_worker_stop_arguments")
+    if api.get("_VERIFIED_WORKSPACE") != "workspace_head" or not ctx["visible"]:
+        raise Blocked("not_workspace_head")
+    if ctx["generation"] != args["generation"]:
+        raise Blocked("stale_generation")
+    _fleet_lease(api, ctx, args["head_token"])
+    ledger = _ledger(api)
+    with ledger.locked():
+        row = ledger._read(args["launch_id"])
+        if not row or not _matches_head(row, ctx):
+            raise Blocked("receipt_not_in_workspace")
+        if prior := row.get("stop"):
+            if prior["request_id"] != args["request_id"]:
+                raise Blocked("stop_already_recorded")
+            return {"launch_id": row["launch_id"], **prior, "duplicate": True}
+        if row["state"] != "cli_started" or type(row.get("cli_start")) is not int:
+            raise Blocked("worker_stop_identity_unverified")
+        if (not callable(getattr(os, "pidfd_open", None))
+                or not callable(getattr(signal, "pidfd_send_signal", None))):
+            raise Blocked("pidfd_unavailable")
+        pid, bootstrap = row["cli_pid"], row["bootstrap_pid"]
+        if (type(pid) is not int or pid <= 1 or type(bootstrap) is not int or bootstrap <= 1
+                or pid == bootstrap or not PANE.fullmatch(row.get("pane", ""))):
+            raise Blocked("worker_stop_identity_unverified")
+        _stop_pane_witness(row, ctx)
+        expected = (bootstrap, row["cli_start"])
+        try:
+            if process_identity(pid) != expected or process_identity(bootstrap)[1] != row["bootstrap_start"]:
+                raise Blocked("worker_stop_identity_unverified")
+            fd = os.pidfd_open(pid)
+        except OSError as exc:
+            raise Blocked("pidfd_open_failed") from exc
+        try:
+            # Re-read ownership after opening the stable handle; never signal a PID.
+            if process_identity(pid) != expected or process_identity(bootstrap)[1] != row["bootstrap_start"]:
+                raise Blocked("worker_stop_identity_unverified")
+            fresh = _head_context(api, require_worktree=False)
+            if not fresh["visible"] or not _matches_head(row, fresh):
+                raise Blocked("stale_generation")
+            _stop_pane_witness(row, fresh)
+            _fleet_lease(api, fresh, args["head_token"])
+            prior = {"request_id": args["request_id"], "state": "stop_outcome_unknown",
+                     "requested_ns": time.time_ns()}
+            row["stop"] = prior
+            ledger._write(row)
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                prior["state"] = "target_exited_before_signal"
+            except OSError:
+                prior["state"] = "signal_failed"
+            else:
+                prior["state"] = "signal_requested"
+            prior["resolved_ns"] = time.time_ns()
+            ledger._write(row)
+            return {"launch_id": row["launch_id"], **prior}
+        finally:
+            os.close(fd)
+
+
 def call(api, name, args):
     try:
         if name == SELF:
@@ -1577,6 +1669,8 @@ def call(api, name, args):
             if workflow is not None:
                 result["fleet_workflow"] = workflow
             return result
+        if name == STOP_WORKER:
+            return _stop_worker(api, ctx, args)
         if name == STATUS:
             if set(args) != {"launch_id"}:
                 raise Blocked("invalid_status_arguments")
@@ -1821,8 +1915,15 @@ def run_cli(api, argv):
         raise Blocked("invalid_headless_command")
     child = subprocess.Popen(argv, **({"stdin":subprocess.PIPE,"stdout":subprocess.PIPE,
                                       "text":True,"bufsize":1} if headless else {}))
+    cli_start = {}
     try:
-        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid)
+        if (identity := process_identity(child.pid))[0] == os.getpid():
+            cli_start["cli_start"] = identity[1]
+    except (OSError, ValueError, IndexError):
+        # A very short-lived process still gets the original start/exit lifecycle.
+        pass
+    try:
+        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid, **cli_start)
     except Exception:
         # The child is already started: don't replay or kill it on a receipt error.
         print("[mios-worker] cli_start_receipt_unverified", file=sys.stderr)
