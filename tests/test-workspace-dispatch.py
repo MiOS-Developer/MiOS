@@ -160,10 +160,13 @@ class Dispatch(unittest.TestCase):
             state["messages"] = [dict(to="w",status="queued")]
             tick()
             self.assertFalse(keys)
-            state["messages"] = []
+            team["busy"] = ("%4","headless",13,"/other","another")
+            state["messages"] = [dict(to="busy",status="received",created=9999,**{"from":"h"})]
             tick()
             tick()
             self.assertEqual(keys,[("-t","%1","-l",mod["REFILL_WAKE"]),("-t","%1","Enter")])
+            state["messages"] = []
+            del team["busy"]
             keys.clear()
             last.clear()
             for suffix in ("", " edited"):

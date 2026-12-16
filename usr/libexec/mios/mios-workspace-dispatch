@@ -749,11 +749,8 @@ def wake_stalled(key, workers, head, state, last, now):
             or (not pending and now - last.get(tag, 0) < BUSY_INTERVAL) or state["agents"][key].get("paused")):
         return
     waiting = wake_candidates(key, workers, state, now)
-    # A busy head may already be answering workers. Nudge only after a
-    # full cadence without outbound worker mail, even after daemon restart.
-    if not pending and any(m.get("from") == key and m.get("to") in workers
-                           and now - m.get("created", 0) < BUSY_INTERVAL for m in state["messages"]):
-        return
+    # wake_candidates already excludes recently contacted recipients.
+    # A single active lane must not starve unrelated waiting workers.
     if not waiting:
         return
     try:
