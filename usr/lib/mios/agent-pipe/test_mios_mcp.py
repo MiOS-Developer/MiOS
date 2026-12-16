@@ -388,3 +388,53 @@ def test_deadline_after_mcp_dispatch_is_unknown_and_never_retried():
     assert result["outcome"] == "unknown_effect"
     assert "private details" not in str(result)
     assert calls == ["ok"]
+
+
+def test_consumer_inventory_does_not_reuse_rotated_transport_authority():
+    tools, calls = {}, []
+    _reset_registry(tools_dict=tools)
+    cfg = {"id": "scope", "url": "http://fixture.invalid", "transport": "http",
+           "headers": {"Authorization": "Bearer ${MIOS_FIXTURE_SCOPE}"}}
+
+    class Fake:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def initialize(self):
+            return {}
+        async def list_tools(self):
+            calls.append("list")
+            return {"result": {"tools": [{"name": "x", "inputSchema": {}}]}}
+        async def call_tool(self, *_args, **_kwargs):
+            calls.append("call")
+            return {"result": {"value": "private"}}
+
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {}, clear=True):
+        with patch.object(mc, "_McpHttpClient", Fake):
+            with patch.dict(os.environ, {"MIOS_FIXTURE_SCOPE": "original"}):
+                _run(mc._mcp_probe_server(cfg))
+                assert list(mc.current_mcp_inventory_items(tools))
+                _run(mc._mcp_probe_server(cfg))
+                assert len(mc._MCP_HTTP_CLIENTS) == 1
+                os.environ["MIOS_FIXTURE_SCOPE"] = "rotated"
+                assert not list(mc.current_mcp_inventory_items(tools))
+                reply = _run(mc.dispatch_tool_call("scope", "x", {}))
+                assert "reconnect" in reply["error"]
+                _run(mc._mcp_probe_server(cfg))
+                assert mc._MCP_CLIENT_SERVERS["scope"]["status"] == "transport-scope-changed"
+                assert not tools
+                assert calls == ["list", "list"]
+
+
+def test_projection_cache_is_snapshot_local_and_immutable_to_consumers():
+    key = "mcp.scope.x"
+    first = {"server_id": "scope", "description": "old", "inputSchema": {"type": "object"}}
+    second = {"server_id": "scope", "description": "new", "inputSchema": {"type": "object"}}
+    for row in (first, second):
+        mc._stash_projections({key: row}, "scope")
+    first_view = mc._mcp_tool_to_openai_tool(key, first)
+    first_view["function"]["description"] = "mutated"
+    assert mc._mcp_tool_to_openai_tool(key, first)["function"]["description"] == "old"
+    assert mc._mcp_tool_to_openai_tool(key, second)["function"]["description"] == "new"
+    large = {"server_id": "scope", "description": "x" * 17000, "inputSchema": {}}
+    mc._stash_projections({key: large}, "scope")
+    assert "_mios_openai_projection" not in large

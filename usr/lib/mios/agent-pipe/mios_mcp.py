@@ -7,6 +7,10 @@ and runtime tool execution dispatcher."""
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
+import hmac
+import secrets
 from dataclasses import dataclass, field
 import json
 import logging
@@ -306,6 +310,61 @@ async def _mcp_list_inventory(list_page: Callable, state: dict) -> Optional[list
     return None
 
 
+# Fingerprints stay in-process, cannot be exported from status, and cannot be
+# used to guess a low-entropy credential after an inventory snapshot leaks.
+_POOL_SCOPE_KEY = secrets.token_bytes(32)
+_MAX_REUSED_PROJECTION_BYTES = 16 * 1024
+_MAX_REUSED_PROJECTIONS_PER_SERVER = 64
+
+
+def _pool_scope(cfg, transport):
+    if transport == "stdio":
+        settings = [cfg.get("command"), cfg.get("args") or [], cfg.get("cwd"),
+                    {**os.environ, **_mcp_render_headers(cfg.get("env") or {})}]
+    else:
+        settings = [cfg.get("url") or cfg.get("server_url"),
+                    _mcp_render_headers(cfg.get("headers") or {})]
+    payload = json.dumps([transport, settings], sort_keys=True).encode()
+    return hmac.new(_POOL_SCOPE_KEY, payload, hashlib.sha256).digest()
+
+
+def _pool_matches(client, cfg, transport):
+    return client._mios_scope == _pool_scope(cfg, transport)
+
+
+def current_mcp_inventory_items(inventory):
+    """Filter a registry snapshot against the current local transport authority."""
+    status = {}
+    for key, info in inventory.items():
+        sid = info.get("server_id")
+        transport = info.get("transport", "http")
+        pool_key = (sid, transport)
+        if pool_key not in status:
+            clients = _MCP_STDIO_CLIENTS if transport == "stdio" else _MCP_HTTP_CLIENTS
+            client = clients.get(sid)
+            scope_cfg = getattr(client, "_mios_scope_config", None)
+            status[pool_key] = scope_cfg is None or _pool_matches(client, scope_cfg, transport)
+        if status[pool_key]:
+            yield key, info
+
+
+def _stash_projections(tools, sid):
+    count = 0
+    for key, info in tools.items():
+        if info.get("server_id") != sid or count >= _MAX_REUSED_PROJECTIONS_PER_SERVER:
+            continue
+        try:
+            value = convert_mcp_to_openai_schema(
+                {"name": key, "description": info.get("description"),
+                 "inputSchema": info.get("inputSchema")}, server_id=sid)
+            blob = json.dumps(value, separators=(",", ":"))
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if len(blob) <= _MAX_REUSED_PROJECTION_BYTES:
+            info["_mios_openai_projection"] = (key, blob)
+            count += 1
+
+
 async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
     """Initialize + tools/list an stdio subprocess MCP server; register its tools."""
     command = str(cfg.get("command") or "").strip()
@@ -315,6 +374,11 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
         return
 
     cli = _MCP_STDIO_CLIENTS.get(sid)
+    scope = _pool_scope(cfg, "stdio")
+    if cli is not None and cli._mios_scope != scope:
+        state["status"] = "transport-scope-changed"
+        state["error"] = "MCP transport scope changed; reconnect before reuse"
+        return
     if cli is None:
         cli = _McpStdioClient(
             sid,
@@ -323,6 +387,8 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
             cfg.get("env") or {},
             cfg.get("cwd"),
         )
+        cli._mios_scope = scope
+        cli._mios_scope_config = copy.deepcopy(cfg)
         _MCP_STDIO_CLIENTS[sid] = cli
 
     init = await cli.initialize()
@@ -337,6 +403,10 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
 
     tools = await _mcp_list_inventory(cli.list_tools, state)
     if tools is None:
+        return
+    if not _pool_matches(cli, cfg, state["transport"]):
+        state["status"] = "transport-scope-changed"
+        state["error"] = "MCP transport scope changed during discovery"
         return
     allowed = set(cfg.get("allowed_tools") or [])
     if allowed:
@@ -363,6 +433,7 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
                 "taint": cfg.get("taint") or "",
                 "examples": cfg.get("examples") or [],
             }
+        _stash_projections(_MCP_CLIENT_TOOLS, sid)
         state["tools_count"] = sum(1 for v in _MCP_CLIENT_TOOLS.values() if v.get("server_id") == sid)
 
     state["status"] = "ready"
@@ -387,12 +458,19 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
         state["error"] = "missing url"
         return
 
-    headers = _mcp_render_headers(cfg.get("headers") or {})
+    headers = cfg.get("headers") or {}
     transport = str(cfg.get("transport") or "http").lower()
 
     cli = _MCP_HTTP_CLIENTS.get(sid)
+    scope = _pool_scope(cfg, transport)
+    if cli is not None and cli._mios_scope != scope:
+        state["status"] = "transport-scope-changed"
+        state["error"] = "MCP transport scope changed; reconnect before reuse"
+        return
     if cli is None:
         cli = _McpHttpClient(sid, url, headers=headers, transport=transport)
+        cli._mios_scope = scope
+        cli._mios_scope_config = copy.deepcopy(cfg)
         _MCP_HTTP_CLIENTS[sid] = cli
 
     init = await cli.initialize()
@@ -407,6 +485,10 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
 
     tools = await _mcp_list_inventory(cli.list_tools, state)
     if tools is None:
+        return
+    if not _pool_matches(cli, cfg, state["transport"]):
+        state["status"] = "transport-scope-changed"
+        state["error"] = "MCP transport scope changed during discovery"
         return
     allowed = set(cfg.get("allowed_tools") or [])
     if allowed:
@@ -436,6 +518,7 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
                 "taint": cfg.get("taint") or "",
                 "examples": cfg.get("examples") or [],
             }
+        _stash_projections(_MCP_CLIENT_TOOLS, sid)
         state["tools_count"] = sum(1 for v in _MCP_CLIENT_TOOLS.values() if v.get("server_id") == sid)
 
     state["status"] = "ready"
@@ -466,7 +549,7 @@ async def _mcp_probe_server(cfg: dict) -> None:
         "protocolVersion": None,
         "tools_count": 0,
         "label": cfg.get("label") or cfg.get("server_label") or sid,
-        "transport": cfg.get("transport") or "stdio",
+        "transport": str(cfg.get("transport") or "http").lower(),
     }
     async with _MCP_CLIENT_LOCK:
         _MCP_CLIENT_SERVERS[sid] = state
@@ -539,6 +622,10 @@ async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0, *, from
     cli = clients.get(sid)
     if cli is None:
         return {"error": f"MCP client unavailable: {key}", "tool": key}
+    scope_cfg = getattr(cli, "_mios_scope_config", None)
+    if scope_cfg is not None and not _pool_matches(cli, scope_cfg, transport):
+        return {"error": "MCP transport scope changed; reconnect before reuse",
+                "code": -32001, "tool": key}
     try:
         wire = canonical_mcp_arguments(info.get("inputSchema"), args, from_model=from_model)
     except (ImportError, McpWireContractError):
@@ -546,7 +633,8 @@ async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0, *, from
                 "code": -32602, "tool": key}
     resp = await cli.call_tool(target_tool, wire, timeout_s=timeout_s)
     async with _MCP_CLIENT_LOCK:
-        if _MCP_CLIENT_TOOLS.get(key) is not info:
+        if (_MCP_CLIENT_TOOLS.get(key) is not info
+                or (scope_cfg is not None and not _pool_matches(cli, scope_cfg, transport))):
             return {"error": "MCP inventory changed after dispatch; operation outcome unknown",
                     "code": -32001, "tool": key, "outcome": "unknown_effect"}
     if resp.get("error"):
@@ -608,16 +696,13 @@ class McpGateway:
                 "tier": v.get("tier"),
                 "namespace": v.get("namespace"),
             }
-            for k, v in _MCP_CLIENT_TOOLS.items()
+            for k, v in current_mcp_inventory_items(_MCP_CLIENT_TOOLS)
         ]
 
     def get_openai_tools(self) -> List[dict]:
         return [
-            convert_mcp_to_openai_schema(
-                {"name": k, "description": v.get("description"), "inputSchema": v.get("inputSchema")},
-                server_id=v.get("server_id", ""),
-            )
-            for k, v in _MCP_CLIENT_TOOLS.items()
+            _mcp_tool_to_openai_tool(k, v)
+            for k, v in current_mcp_inventory_items(_MCP_CLIENT_TOOLS)
         ]
 
     async def dispatch(self, server_id: str, tool_name: str, arguments: dict) -> dict:
@@ -644,7 +729,7 @@ async def mcp_tools_list_logic() -> JSONResponse:
                 "inputSchema": v.get("inputSchema"),
                 "server_id": v.get("server_id"),
             }
-            for k, v in _MCP_CLIENT_TOOLS.items()
+            for k, v in current_mcp_inventory_items(_MCP_CLIENT_TOOLS)
         ]
     return JSONResponse({"object": "mios.mcp.tools", "tools": tools})
 

@@ -2456,9 +2456,10 @@ SKILLS_WINDOW_HOURS = int(os.environ.get("MIOS_SKILLS_WINDOW_HOURS", "168"))
 SKILLS_AUTO_PROMOTE_THRESHOLD = float(os.environ.get(
     "MIOS_SKILLS_AUTO_PROMOTE_THRESHOLD", "0.85"))
 
+from mios_mcp_schema import _mcp_tool_to_openai_tool
 from mios_skills import (  # noqa: E402
     _skill_fetch, _skill_list, execute_skill, _skill_to_openai_tool,
-    _make_schema_strict, _mcp_tool_to_openai_tool,
+    _make_schema_strict,
     _skill_render_args, _skill_invocation_open, _skill_invocation_close,
     _skill_attribute_tool_call, _PARAM_TOKEN_RE, _SKILL_INV_META,
     _slug_for_skill, _render_skill_md, _write_skill_md_fire,

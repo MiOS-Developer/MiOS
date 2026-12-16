@@ -195,10 +195,14 @@ def convert_mcp_to_openai_schema(mcp_tool: dict, server_id: str = "") -> dict:
     return schema
 
 # Alias for backward compatibility with existing agent-pipe modules
-_mcp_tool_to_openai_tool = lambda key, info: convert_mcp_to_openai_schema(
-    {"name": key, "description": info.get("description"), "inputSchema": info.get("inputSchema")},
-    server_id=info.get("server_id", ""),
-)
+def _mcp_tool_to_openai_tool(key, info):
+    cached = info.get("_mios_openai_projection")
+    if isinstance(cached, tuple) and cached[0] == key:
+        return json.loads(cached[1])
+    return convert_mcp_to_openai_schema(
+        {"name": key, "description": info.get("description"), "inputSchema": info.get("inputSchema")},
+        server_id=info.get("server_id", ""),
+    )
 
 
 
