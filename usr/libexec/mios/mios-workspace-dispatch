@@ -638,6 +638,17 @@ def wake_screen(screen, draft=False):
                 "goal stalled", "allow the mios", "remote control requires", "ctrl+c to")))
 
 
+def wake_candidates(key, workers, state, now):
+    # Backpressure belongs to the recipient, never the entire workspace.
+    waiting = {w for w, slot in workers.items() if slot[1] == "headless-waiting"
+               and w in workers.launches and not state["agents"].get(w, {}).get("paused")}
+    for m in state["messages"]:
+        if m["to"] in waiting and (m["status"] == "queued" or
+                (m["from"] == key and now - m["created"] < BUSY_INTERVAL)):
+            waiting.discard(m["to"])
+    return waiting
+
+
 def wake_stalled(key, workers, head, state, last, now):
     """A standalone TUI may leave a native queued notice unconsumed for an entire turn."""
     pane, kind, pid, cwd, _ = head
@@ -647,16 +658,14 @@ def wake_stalled(key, workers, head, state, last, now):
     if pending and (pending[:2] != (pane, pid) or now - last.get(tag, 0) >= EVIDENCE):
         return
     if (kind != "codex" or not isinstance(workers, Roster) or not workers
-            or (not pending and now - last.get(tag, 0) < EVIDENCE) or state["agents"][key].get("paused")):
+            or (not pending and now - last.get(tag, 0) < BUSY_INTERVAL) or state["agents"][key].get("paused")):
         return
-    waiting = {w for w, slot in workers.items() if slot[1] == "headless-waiting"
-               and w in workers.launches and not state["agents"].get(w, {}).get("paused")}
-    if not waiting or (not pending and any(m["to"] in workers and (m["status"] == "queued" or
-            (m["from"] == key and now - m["created"] < BUSY_INTERVAL)) for m in state["messages"])):
+    waiting = wake_candidates(key, workers, state, now)
+    if not waiting:
         return
     try:
         thread = chat(pid, cwd)
-        if not thread or not queue_busy(thread, stale_before=now-EVIDENCE):
+        if not thread or not queue_busy(thread, stale_before=now-BUSY_INTERVAL):
             return
         exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
         if exe.name != "codex" or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):

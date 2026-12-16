@@ -102,6 +102,17 @@ class Dispatch(unittest.TestCase):
                 self.assertFalse(mod["queue_busy"]("h",root,stale_before=2))
                 self.assertFalse(mod["queue_busy"]("x",root,stale_before=2))
 
+    def test_one_busy_mailbox_does_not_starve_other_waiting_workers(self):
+        team = mod["Roster"]()
+        for w in ("fresh","queued","paused","overdue","busy"):
+            team[w] = ("%3","headless-running" if w == "busy" else "headless-waiting")
+            team.launches[w] = w
+        state = dict(agents={"paused":{"paused":True}},messages=[
+            {"to":"fresh","from":"h","status":"received","created":9999},
+            {"to":"queued","from":"h","status":"queued","created":1},
+            {"to":"overdue","from":"h","status":"received","created":1}])
+        self.assertEqual(mod["wake_candidates"]("h",team,state,10000),{"overdue"})
+
     def test_stale_wake_only_for_verified_empty_active_head(self):
         screen = "› Ask Codex to do anything\nPursuing goal"
         draft = screen.replace("Ask Codex to do anything",mod["REFILL_WAKE"])
