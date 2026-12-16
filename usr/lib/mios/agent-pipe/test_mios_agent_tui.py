@@ -49,6 +49,31 @@ SNAPSHOT = {"agents": [{"agent_id": "agy:unique", "kind": "agy", "label": "Antig
 
 
 class TestAgentTui(unittest.IsolatedAsyncioTestCase):
+    def test_preset_and_protocol_evidence(self):
+        for state, preset, expected in (("inactive","disabled","disabled by preset"),
+                                         ("inactive","enabled","disabled"),("failed","disabled","failed")):
+            text = f"Id=miosd.service\nActiveState={state}\nUnitFileState=disabled\nUnitFilePreset={preset}"
+            with patch("mios_agent_tui.subprocess.run",return_value=SimpleNamespace(stdout=text)):
+                self.assertEqual(monitor_services()["miosd"],expected)
+        with tempfile.NamedTemporaryFile(mode="w") as f:
+            f.write("header\n1: 00000000:21CA 00000000:0000 07\n")
+            f.flush()
+            with patch.object(monitor, "registry_responding", return_value=True) as probe:
+                lines = monitor.listener_rows([("node",8650,False),("registry",8420,False),
+                        ("pgvector_internal",5432,False),("other",8650,False)], [f.name])
+                probe.assert_called_once_with(8420)
+            self.assertIn("UDP bound",lines[0])
+            self.assertIn("registry API",lines[1])
+            self.assertIn("container port",lines[2])
+            self.assertIn("no local TCP",lines[3])
+        with patch("http.client.HTTPConnection") as conn:
+            response=conn.return_value.getresponse.return_value
+            response.status=200
+            response.getheader.return_value=None
+            self.assertFalse(monitor.registry_responding(8420))
+            response.getheader.return_value="registry/2.0"
+            self.assertTrue(monitor.registry_responding(8420))
+
     def test_local_service_samples_handle_failed_and_unreachable_scopes(self):
         output = "Id=mios-ai-pod.service\nActiveState=failed\n\nId=miosd.service\nActiveState=active\n"
         with patch("mios_agent_tui.subprocess.run", side_effect=[SimpleNamespace(stdout=output), OSError()]) as run:

@@ -2727,13 +2727,57 @@ def workspace_jobs(app):
     return builds, flash
 
 
+def registry_responding(port):
+    """Rootful Podman can publish a registry via NAT without a host socket."""
+    from http.client import HTTPConnection, HTTPException
+    if type(port) is not int or not 0 < port < 65536:
+        return False
+    conn = HTTPConnection("127.0.0.1", port, timeout=0.4)
+    try:
+        conn.request("HEAD", "/v2/")
+        reply = conn.getresponse()
+        return (reply.status in (200, 401) and
+                reply.getheader("Docker-Distribution-Api-Version") == "registry/2.0")
+    except (OSError, HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def listener_rows(rows, udp_paths=("/proc/net/udp", "/proc/net/udp6")):
+    """Report local observations, not health conclusions for remote services."""
+    udp = set()
+    for path in udp_paths:
+        try:
+            with open(path, encoding="ascii") as fh:
+                next(fh, None)
+                for line in fh:
+                    fields = line.split()
+                    if len(fields) > 3 and fields[3] == "07":
+                        udp.add(int(fields[1].rsplit(":", 1)[1], 16))
+        except (OSError, ValueError, IndexError):
+            continue
+    lines = []
+    for name, port, up in rows:
+        if not port:
+            label = "online" if up else "offline"
+        elif name.endswith("_internal"):
+            label, up = "container port", False
+        elif name == "node" and port in udp:
+            label, up = "UDP bound", True
+        elif name == "registry" and not up and registry_responding(port):
+            label, up = "registry API", True
+        else:
+            label = "TCP listen" if up else "no local TCP"
+        lines.append(f"{'●' if up else '○'} {name}  {port or 'engine'}  {label}")
+    return lines
+
+
 def native_system_sample():
     """Local display data only. Never put journal lines on the observer or relay."""
     info = get_sys_info()
     rows = sorted(get_services(), key=lambda r: (bool(r[1]), not r[2], r[0]))
-    listeners = [f"{'●' if up else '○'} {name}  {port or 'engine'}  "
-                 f"{('listen' if port else 'online') if up else ('closed' if port else 'offline')}"
-                 for name, port, up in rows]
+    listeners = listener_rows(rows)
     return dict(identity=clean(f"{info['user']}@{info['host']}  ·  up {info['uptime']}"),
                 git=clean(re.sub(r"\[/?(?:green|dim|yellow)?\]", "", _resolve_git_status() or ""), 180),
                 listeners=listeners)
@@ -2808,6 +2852,11 @@ async def run_workspace_monitor(request, binary, system=False):
         while child.returncode is None:
             if time.monotonic() >= expiry:
                 services = await asyncio.to_thread(monitor_services)
+                # Keep the native renderer’s enum stable and explain policy in the full view.
+                for label, value in list(services.items()):
+                    if value == "disabled by preset":
+                        del services[label]
+                        services[label + " (preset)" if system else label] = "disabled"
                 builds, flash = await asyncio.to_thread(workspace_jobs, app)
                 details = await asyncio.to_thread(native_system_sample)
                 expiry = time.monotonic() + 10
