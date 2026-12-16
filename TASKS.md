@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1768 |
+| pending | 1769 |
 | in_progress | 78 |
 | completed | 1929 |
 | incomplete | 20 |
 | cancelled | 22 |
-| total | 3817 |
+| total | 3818 |
 
 48 record(s) carry at least one override.
 
@@ -4599,6 +4599,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3731` Verify Inputd controller isolation across concurrent nested seats -- in_progress · owner mios-tamagotchi-live-coordinator · P1
+- `task_3818` B550 Xbox controller stops responding after a few inputs in MiOS Portal -- pending · P1 · size M
 
 ## inputd
 
