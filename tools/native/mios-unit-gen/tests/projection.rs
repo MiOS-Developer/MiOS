@@ -1663,3 +1663,45 @@ fn operator_units_require_the_identity_projection_and_are_ordered_after_it() {
         .collect();
     assert_eq!(projected, selected);
 }
+
+#[test]
+fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
+    let temp = tempfile::tempdir().unwrap();
+    let ssot = "[units.\"line-ending.service\".Unit]\nDescription = \"Offline line-ending fixture\"\n\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
+    write_fixture(
+        temp.path(),
+        "usr/share/mios/mios.toml",
+        &ssot.replace('\n', "\r\n"),
+    );
+
+    let binary = env!("CARGO_BIN_EXE_mios-unit-gen");
+    let rendered = std::process::Command::new(binary)
+        .args(["--root"])
+        .arg(temp.path())
+        .args(["--render", "line-ending.service"])
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "render failed: {}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    assert!(rendered.stdout.contains(&b'\n'));
+    assert!(
+        !rendered.stdout.contains(&b'\r'),
+        "--render emitted carriage-return bytes: {:?}",
+        rendered.stdout
+    );
+    assert!(rendered.stdout.ends_with(b"ExecStart=/usr/bin/true\n"));
+
+    let invalid = std::process::Command::new(binary)
+        .args(["--root"])
+        .arg(temp.path())
+        .args(["--render", "missing.service"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr)
+        .contains("[units.\"missing.service\"] is not declared in the SSOT"));
+    assert!(invalid.stdout.is_empty());
+}
