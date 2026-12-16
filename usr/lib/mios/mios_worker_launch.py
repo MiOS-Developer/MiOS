@@ -1208,8 +1208,15 @@ def worker_next(api, *, brief=False):
     free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
     dispatch_attention.sort(key=lambda item: item["worker_id"])
     refill_blockers.sort(key=lambda item: (item["reason"] == "running", item["worker_id"]))
+    running_reported = blocker_counts.get("running", 0)
+    reports_acknowledged = sum(w["acknowledged"] for w in workers)
+    summary = dict(tracked_launches=len(refill_blockers) + len(workers),
+                   running_reported=running_reported,
+                   blocked=len(refill_blockers) - running_reported,
+                   reports_to_review=len(workers) - reports_acknowledged,
+                   reports_acknowledged=reports_acknowledged)
     readiness = dict(counts=blocker_counts, workers=refill_blockers[:32],
-                     truncated=len(refill_blockers)>32)
+                     truncated=len(refill_blockers)>32, summary=summary)
     if brief:
         # The short view is informational only. Bindings still require exact
         # IDs from a full, independently revalidated handoff.

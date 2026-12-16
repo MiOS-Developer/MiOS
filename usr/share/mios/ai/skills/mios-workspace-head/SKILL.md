@@ -107,6 +107,10 @@ claim before retrying. Only send via MCP after confirmed binding, using the retu
 `legacy` adapter still uses the current task and a unique MCP message ID,
 and cannot prove exact native-goal adoption. `readiness` separates running,
 unread, paused, unverified and unreported lanes without changing them.
+Its summary covers the full snapshot, even if the blocker list is truncated.
+Treat `running_reported` as recorded adapter activity, not proof of a current
+model turn. Review `reports_to_review` first; `reports_acknowledged` does not
+prove completion or authorize a new claim.
 `dispatch_attention` shows
 bound assignments without a received witness, separately from new work.
 `unconfirmed` includes missing or expired evidence and does not permit replay.

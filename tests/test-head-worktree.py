@@ -54,10 +54,10 @@ class NativeGoalTests(unittest.TestCase):
         self.assertIsNone(launcher.head_goal(dict(row,goal_message_id="a"),[m]))
         self.assertIsNone(launcher.head_goal(dict(row,paused=True),[m]))
 
-    def test_rebind_updates_old_blocked_goal_without_overriding_limits(self):
+    def test_rebind_updates_completed_goal_without_overriding_blocks(self):
         client = launcher.PaneServer.__new__(launcher.PaneServer)
         client.thread = "t"
-        goal = dict(threadId="t",status="blocked",objective="prior task")
+        goal = dict(threadId="t",status="complete",objective="prior task")
         def rpc(method,**kw):
             if method == "thread/goal/set":
                 goal.update(kw)
@@ -65,7 +65,7 @@ class NativeGoalTests(unittest.TestCase):
         client.rpc = rpc
         self.assertEqual(client.ensure_goal("new","implement",replace=True),"active")
         self.assertIn("new",goal["objective"])
-        for status in ("paused","usageLimited","budgetLimited"):
+        for status in ("paused","blocked","usageLimited","budgetLimited"):
             goal["status"] = status
             self.assertEqual(client.ensure_goal("later","next",replace=True),status)
             self.assertNotIn("later",goal["objective"])
@@ -282,6 +282,30 @@ class HandoffTests(unittest.TestCase):
                 brief = launcher.worker_next({}, brief=True)
                 self.assertEqual(brief["waiting"],[["w",None,True,[]]])
                 self.assertEqual(brief["candidates"],[1])
+                self.assertEqual(brief["readiness"]["summary"], {
+                    "tracked_launches": 1, "running_reported": 0, "blocked": 0,
+                    "reports_to_review": 0, "reports_acknowledged": 1,
+                })
+                self.assertEqual(result["readiness"]["summary"], brief["readiness"]["summary"])
+                with patch.dict(self.state["messages"][0], status="queued"):
+                    (root/"state.json").write_text(json.dumps(self.state))
+                pending = launcher.worker_next({}, brief=True)
+                self.assertEqual(pending["readiness"]["summary"]["reports_to_review"], 1)
+                self.assertEqual(pending["readiness"]["summary"]["reports_acknowledged"], 0)
+                (root/"state.json").write_text(json.dumps(self.state))
+
+                ledger._write(dict(self.row, headless_status="running"))
+                active = launcher.worker_next({}, brief=True)
+                self.assertEqual(active["readiness"]["summary"], {
+                    "tracked_launches": 1, "running_reported": 1, "blocked": 0,
+                    "reports_to_review": 0, "reports_acknowledged": 0,
+                })
+                self.assertEqual(active["waiting"], [])
+                ledger._write(dict(self.row, paused=True))
+                blocked = launcher.worker_next({}, brief=True)
+                self.assertEqual(blocked["readiness"]["summary"]["blocked"], 1)
+                self.assertEqual(blocked["readiness"]["summary"]["running_reported"], 0)
+                ledger._write(self.row)
                 self.assertNotIn(self.row["launch_id"],json.dumps(brief))
                 self.assertIn("blocker",launcher.handoff({},[self.item])[0])
                 self.assertIn("blocker",launcher.handoff({},[dict(self.item,report_id="bad")],claim=True)[0])
