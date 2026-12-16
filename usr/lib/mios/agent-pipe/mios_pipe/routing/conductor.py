@@ -52,6 +52,8 @@ class StepSpec(BaseModel):
         if self.action == "exec":
             if not self.argv:
                 raise ValueError("exec action requires a non-empty argv")
+            if any("\x00" in argument for argument in self.argv):
+                raise ValueError("argv entries must not contain NUL characters")
             if self.verb:
                 raise ValueError("exec action must not define verb")
         elif not self.verb:
