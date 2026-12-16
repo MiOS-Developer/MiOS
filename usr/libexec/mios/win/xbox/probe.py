@@ -249,7 +249,7 @@ def evaluate(items: List[Dict[str, Any]], probe: Dict[str, Any], host: Optional[
                         findings.append(Finding("users.autologon", "Winlogon does not sign the desktop account in automatically"))
                     if it.get("persistent") and al.get("logon_count") not in (None, ""):
                         findings.append(Finding("users.autologon-persistent", "AutoLogonCount is set (autologon expires)"))
-                    # A one-off build password is replaced by the owner's own on join (owner_password.py): only a
+                    # A one-off build password is replaced on join (owner_password.py: a device-local LSA secret): only a
                     # spec that names an SSOT password can say what Winlogon must hold.
                     if (not it.get("one_off") and al.get("password_sha256")
                             and al["password_sha256"] != it["password_sha256"]):

@@ -18610,7 +18610,7 @@ service_account_ref = "autounattend.service.svc_user"   # the RID-500 service pl
 
 [windows.xbox.users.desktop]
 name_ref         = "identity.username"           # standard gaming account name
-password_ref     = "@one_off"   # images bake no password (Kabu, 12 Dec): a random one for this build only; the owner sets the real one on join (owner_password.py)
+password_ref     = "@one_off"   # images bake no password (Kabu, 12 Dec): random for this build only; on join owner_password.py gives this AutoLogon account a new random one made on the device (LSA secret only), never the owner's
 display_name_ref = "identity.fullname"           # FullName / DisplayName
 groups           = ["Users", "Remote Desktop Users"]   # standard non-admin gaming account
 autologon        = true                          # AutoLogon into the desktop account
