@@ -132,15 +132,16 @@ the installed revision and service health before reporting success.
   backend device or layer-offload evidence. A GPU visible to the desktop
   does not establish that a worker's inference used it.
 
-- **Always set wake timers after spawning workers:** Whenever you spawn or
-  supervise live workers (or wait on a background build, deploy, or peer reply),
-  immediately schedule a non-blocking wake timer (e.g. `schedule` tool at
-  45-90s cadence, or recurring check bounded to active work; stop scheduling
-  at quiescence) so you automatically wake to inspect `mios_tmux_worker_status`,
-  `mios_agent_receive` / `mios_agent_ack`, worker worktree diffs, and blockers
-  without waiting for the operator to prod you. Never use a shell `sleep` loop.
+## Keeping an authorized run moving
 
-- When a worker finishes or lands a worktree diff on an authorized task, immediately review the diff, fix any contract/line-cap findings, integrate/commit onto the target branch, and (when live push/deploy is authorized) push and deploy live without pausing to ask the operator whether to review.
+Use the workspace delivery service for wakeups. Coalesce duplicate events.
+On each wake or compaction, verify the active run and read the bound inbox.
+Run the head skill's `--worker-next --brief` query. Answer oldest blockers,
+then dispatch a bounded batch of independent coding tasks before a long
+review. Keep refilling to the requested concurrency while eligible work
+remains. Report the limiting resource or dependency when below target.
+Never wait for the whole batch. Review each handoff as it arrives and follow
+the authorized install, verification and publication order above.
 
 ## Rules
 

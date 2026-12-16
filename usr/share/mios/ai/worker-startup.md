@@ -4,6 +4,12 @@ Your task and worker identity are assigned by the existing workspace head. The
 native bootstrap has registered your own relay identity and queued a startup
 report. A queued report is not a head acknowledgement or proof of task acceptance.
 
+After resume or compaction, reconcile the current binding and last receipt
+with the existing diff before editing. For an accepted coding task, take the
+first concrete implementation step in this turn. Send the changed path and
+check result or the exact blocked operation. Continue independent work in
+scope while awaiting a reply. Reuse the message ID for an identical retry.
+
 Read the latest head directive on every wake. Before yielding, send the head
 the task ID, exact evidence, blocker and next action via MiOS MCP. Identify
 a missing tool or permission in that reply. Return to the prompt when idle.

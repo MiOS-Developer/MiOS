@@ -11,6 +11,17 @@ Read the repository's AGENTS.md, canonical configuration, architecture decisions
 and owned task brief. Verify the node, account, repository, revision, worktree,
 workspace and pane. A label or visible shell is not proof of a working agent.
 
+## Continuing an authorized run
+
+Read the nearest applicable AGENTS.md before editing. Reconcile the current
+assignment, branch, existing changes and last receipt after every resume.
+Only the verified head dispatches. Give each worker a self-contained brief
+with the task ID, base revision, exclusive paths, constraints, acceptance
+check and return destination. Refill eligible slots before a long review.
+Workers return a small diff or revision, check result and next action.
+Separate delivery, active execution, tested work and verified installation.
+A timeout has an unknown outcome. Check the original receipt before retrying.
+
 ## Worker role
 
 Use the named native harness and assigned MiOS tools. Work only on the assigned

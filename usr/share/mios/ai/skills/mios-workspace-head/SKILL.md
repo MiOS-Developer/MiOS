@@ -66,7 +66,7 @@ must advance the roadmap and have a concrete delivery outcome.
 ## Native dev-loop refill
 
 At each refill and after compaction, run
-`/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --worker-next`
+`/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --worker-next --brief`
 from the verified head. It reads the primary tasks.jsonl, TASKS.md overrides
 and mios-task next. Answer oldest reports first. Review the worker evidence,
 resolve blockers, and continue unfinished work in place. Use the returned
@@ -78,6 +78,24 @@ binding. If a claim succeeded but binding failed, reconcile the retained
 claim before retrying. Only send via MCP after confirmed binding. Record
 completion with mios-task and verification evidence after review and live
 verification. Re-read the registry for the next batch.
+
+## Bounded dispatch and recovery
+
+Use the compact result first. Filter full tracker output locally to the
+candidate IDs. Never paste an entire task registry into the conversation.
+Answer the oldest actionable reports and refill independent slots before
+deep review. Rotate past blocked claims, recording the next dependency.
+Pass enough context for a fresh worker to act without the parent transcript.
+Serialize overlapping writes. Keep one owner for integration and release.
+
+On a timeout, inspect the original message ID and recipient before retrying.
+After reconnect, match the same chat, worktree and live turn. For Codex App
+Server integrations, use `turn/steer` with the matching `expectedTurnId` for
+active work and `turn/start` only for a verified idle thread with pending
+authorized work. Refresh state on mismatch. Use the bound MiOS MCP adapter
+for delivery. Never inject keystrokes or replay a completed assignment.
+Separate waiting, sent, acknowledged, executing, changed, tested and installed
+in compact reports. Count a running turn separately from a verified edit.
 
 ## Reassigning an existing worker
 
