@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Launch an explicitly selected Windows program on the MiOS desktop."""
+import argparse
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+import re
+import shutil
+import sys
+
+
+def linux_menu(raw):
+    """Keep the native menu, skip the extra Win7 taskbar owner window."""
+    encoding = "utf-16" if raw.startswith(b"\xff\xfe") else "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "latin1"
+    text = raw.decode(encoding)
+    nl = "\r\n" if "\r\n" in text or not text else "\n"
+    lines = text.splitlines(keepends=True)
+    section = None
+    active = found = False
+    setting = "Windows7TaskbarIcon=False"
+    for i, line in enumerate(lines):
+        if line.strip().startswith("["):
+            active = line.strip().casefold() == "[displayoptions]"
+            if active:
+                section = i
+        elif active and re.match(r"(?i)^\s*Windows7TaskbarIcon\s*=", line):
+            lines[i] = setting + line[len(line.rstrip("\r\n")):]
+            found = True
+    if section is None:
+        lines.insert(0, "[DisplayOptions]" + nl + setting + nl)
+    elif not found:
+        if not lines[section].endswith("\n"):
+            lines[section] += nl
+        lines.insert(section + 1, setting + nl)
+    return "".join(lines).encode(encoding)
+
+
+def field_profile(exe, data):
+    """Use private menu preferences on shared Field media."""
+    if exe.name.casefold() != "portableappsplatform.exe":
+        return []
+    source = exe.parent/"Data"
+    profile = source
+    wrapper = []
+    local = data/"mios/field-desktop/PortableApps/PortableApps.com"
+    if exe.parent != local or source.is_symlink():
+        bwrap = shutil.which("bwrap")
+        if not bwrap or source.is_symlink() or not source.is_dir():
+            sys.exit("Shared Field needs bubblewrap and a real PortableApps.com/Data directory.")
+        key = hashlib.sha256(os.fsencode(exe.parent)).hexdigest()
+        profile = data/"mios/field-profiles"/key
+        wrapper = [bwrap, "--bind", "/", "/", "--bind", str(profile), str(source), "--"]
+    profile.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ini = profile/"PortableAppsMenu.ini"
+    seed = ini if ini.exists() else source/ini.name
+    raw = seed.read_bytes() if seed.is_file() and not seed.is_symlink() else b""
+    updated = linux_menu(raw)
+    if updated != raw or not ini.exists():
+        with tempfile.NamedTemporaryFile(dir=profile, delete=False) as tmp:
+            tmp.write(updated)
+        os.replace(tmp.name, ini)
+    return wrapper
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", choices=("auto", "valve", "ge", "wine"), default="auto")
+    parser.add_argument("--field", action="store_true", help="open Field root or local PortableApps")
+    parser.add_argument("--check", action="store_true", help="resolve only, without executing")
+    parser.add_argument("file", nargs="?", type=Path)
+    parser.add_argument("args", nargs=argparse.REMAINDER)
+    opts = parser.parse_args()
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home()/".local/share"))
+    steam = Path(os.environ.get("STEAM_COMPAT_CLIENT_INSTALL_PATH", data/"Steam"))
+    root = opts.file
+    if opts.field:
+        root = root or data/"mios/field-desktop"
+        root = root/"PortableApps/PortableApps.com/PortableAppsPlatform.exe"
+    if not root or not root.is_file() or root.suffix.lower() not in (".exe", ".msi"):
+        parser.error("select an existing .exe or .msi, or use --field [mount directory]")
+    exe = root.resolve()
+    if exe.suffix.lower() not in (".exe", ".msi"):
+        parser.error("unexpected file target")
+    with exe.open("rb") as stream:
+        signature = stream.read(8)
+    msi = exe.suffix.lower() == ".msi"
+    if not (signature == bytes.fromhex("d0cf11e0a1b11ae1") if msi else signature.startswith(b"MZ")):
+        parser.error("invalid executable or installer header")
+    field = opts.field or any(d.name.casefold() == "portableapps" for d in exe.parents)
+    valve = steam/"steamapps/common/Proton - Experimental/proton"
+    ge = sorted((steam/"compatibilitytools.d").glob("GE-Proton*/proton"),
+                key=lambda item: tuple(map(int, re.findall(r"\d+", item.parent.name.split("-x86")[0]))),
+                reverse=True)
+    runners = [("valve", valve)] + [("ge", p) for p in ge]
+    wine = shutil.which("wine")
+    if wine:
+        runners.append(("wine", Path(wine)))
+    for kind, program in runners:
+        if opts.runtime in ("auto", kind) and program.is_file() and os.access(program, os.X_OK):
+            break
+    else:
+        parser.error("requested runtime unavailable. Install Proton through Steam or Fedora Wine.")
+    if opts.check:
+        print(kind, program, exe)
+        return
+    if os.geteuid() == 0:
+        sys.exit("Run Windows apps as the signed-in desktop user.")
+    env = os.environ.copy()
+    group = "field" if field else "windows"
+    env.setdefault("WINEDEBUG", "-all")
+    if kind == "wine":
+        env["WINEPREFIX"] = str(data/"mios"/(group+"-wine"))
+        command = [str(program)]
+    else:
+        runtime = "proton" if kind == "valve" else "ge-proton"
+        compat = data/"mios"/(group+"-"+runtime)
+        compat.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env.pop("WINEPREFIX", None)
+        env.update(STEAM_COMPAT_DATA_PATH=str(compat), STEAM_COMPAT_CLIENT_INSTALL_PATH=str(steam))
+        if field:
+            env.setdefault("PROTON_USE_WINED3D", "1")
+            env.setdefault("PROTON_USE_XALIA", "0")
+        command = [str(program), "run"]
+    if msi:
+        command.extend(["msiexec.exe", "/i", "Z:" + str(exe).replace("/", chr(92))])
+    else:
+        command.append(str(exe))
+    if field:
+        command = field_profile(exe, data) + command
+    os.chdir(exe.parent)
+    os.execve(command[0], command + opts.args, env)
+
+
+if __name__ == "__main__":
+    main()

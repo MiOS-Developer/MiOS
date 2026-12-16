@@ -517,6 +517,7 @@ etc/sysctl.d/*
 !/usr/bin/mios-chrome
 !/usr/bin/mios-deploy
 !/usr/bin/mios-portal
+!/usr/bin/mios-winapp
 !/usr/bin/mios-shaderglass
 !/usr/bin/mios-pull
 !/usr/bin/mios-rebuild

@@ -46,6 +46,8 @@ class DefaultApps(unittest.TestCase):
     def test_hyprland_opens_files_with_the_role_app(self):
         want = {mime: f"{flatpak(SSOT['mios-find']['aliases'][role])}.desktop"
                 for role, types in ROLES.items() for mime in types}
+        want.update(dict.fromkeys(("application/vnd.microsoft.portable-executable", "application/x-ms-dos-executable",
+                                   "application/x-msdownload", "application/x-msi"), "mios-winapp.desktop"))
         # Zen exports these types too, and sorts first without a default list.
         entries = {"app.zen_browser.zen.desktop": sorted(want)}
         # No file role: the list leaves these with the file manager.

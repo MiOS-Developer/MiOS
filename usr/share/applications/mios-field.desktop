@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=MiOS Field PortableApps
+Exec=/usr/bin/mios-winapp --field
+Icon=/usr/share/mios/ventoy/autorun/glass/field.png
+Terminal=false
+Categories=Utility;

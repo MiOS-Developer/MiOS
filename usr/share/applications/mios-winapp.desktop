@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MiOS Windows App Launcher
+Exec=/usr/bin/mios-winapp -- %f
+Icon=/usr/share/mios/branding/icon.png
+NoDisplay=true
+Terminal=false
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-msi;
