@@ -115,6 +115,12 @@ async def _transport_request(client, operation, invoke):
             return {"result": mapped}
         except Exception as error:
             outcome = "rpc_error" if depth == "sdk_roundtrip" else "mapping_error"
+            if operation == "call":
+                # Once invoked, a transport exception or an undecodable reply
+                # cannot tell us whether the server performed the operation.
+                outcome = "unknown_effect"
+                return {"error": {"code": -32001, "outcome": "unknown_effect",
+                                  "message": "MCP call outcome unknown; reconcile before retrying"}}
             return _failure(error)
     except asyncio.CancelledError:
         outcome = "cancelled_wait"

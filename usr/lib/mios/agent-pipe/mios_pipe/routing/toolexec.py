@@ -473,6 +473,9 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
                     res = await asyncio.wait_for(
                         _mcp_call_tool(vname, args, from_model=True),
                         timeout=READ_TOOL_ENRICH_TIMEOUT * 2)
+            except asyncio.TimeoutError:
+                res = {"error": "MCP call outcome unknown; reconcile before retrying",
+                       "code": -32001, "outcome": "unknown_effect"}
             except Exception as e:  # noqa: BLE001
                 res = {"error": str(e)}
             out = (json.dumps(res, ensure_ascii=False)

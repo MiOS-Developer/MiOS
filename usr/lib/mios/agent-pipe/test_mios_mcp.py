@@ -362,3 +362,29 @@ def test_canonical_args_validate_and_only_model_omits_optional_null():
         entry["inputSchema"] = {"$ref": "https://example.invalid/blocked.json"}
         assert _run(mc.dispatch_tool_call("probe", "ok", {}))["code"] == -32602
         assert len(calls) == 1
+
+
+def test_deadline_after_mcp_dispatch_is_unknown_and_never_retried():
+    calls = []
+    tools = {"mcp.probe.ok": {"server_id": "probe", "tool": "ok", "inputSchema": {}}}
+    _reset_registry(tools_dict=tools)
+
+    class Fake:
+        _inited = True
+        transport = "http"
+
+        async def initialize(self):
+            return {}
+
+        async def call_tool(self, name, arguments, timeout_s):
+            async def invoke():
+                calls.append(name)
+                raise TimeoutError("private details must not leak")
+            from mios_mcp_transport import _transport_request
+            return await _transport_request(self, "call", invoke)
+
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
+        result = _run(mc.dispatch_tool_call("probe", "ok", {}))
+    assert result["outcome"] == "unknown_effect"
+    assert "private details" not in str(result)
+    assert calls == ["ok"]

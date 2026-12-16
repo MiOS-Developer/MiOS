@@ -550,7 +550,11 @@ async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0, *, from
             return {"error": "MCP inventory changed after dispatch; operation outcome unknown",
                     "code": -32001, "tool": key, "outcome": "unknown_effect"}
     if resp.get("error"):
-        return {"error": resp["error"].get("message"), "code": resp["error"].get("code"), "tool": key}
+        error = resp["error"]
+        result = {"error": error.get("message"), "code": error.get("code"), "tool": key}
+        if error.get("outcome") == "unknown_effect":
+            result["outcome"] = "unknown_effect"
+        return result
     return resp.get("result") or {}
 
 # ---------------------------------------------------------------------------
