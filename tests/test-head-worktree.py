@@ -808,6 +808,14 @@ class WorktreeWitnessTests(unittest.TestCase):
             with self.assertRaisesRegex(launcher.Blocked, "invalid_worktree"):
                 launcher._verified_head_worktree(self.ui)
 
+    def test_startup_receipt_scoped_to_resumed_head(self):
+        key = "a" * 64
+        receipt = launcher._startup_message_id
+        self.assertEqual(receipt(key, "old", False), "startup-" + key[:48])
+        self.assertEqual(receipt(key, "new", True), receipt(key, "new", True))
+        self.assertNotEqual(receipt(key, "old", True), receipt(key, "new", True))
+        self.assertNotEqual(receipt(key, "old", False), receipt(key, "new", True))
+
     def test_generation_head_id_is_unique_and_valid(self):
         h1 = launcher._generation_head_id("head-mios-4ae60", "abcdef0123456789")
         h2 = launcher._generation_head_id("head-mios-4ae60", "9876543210fedcba")

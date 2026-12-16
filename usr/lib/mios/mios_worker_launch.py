@@ -682,6 +682,13 @@ def _verified_head_worktree(ui):
     return pane_path
 
 
+def _startup_message_id(launch_id, generation, reconnect):
+    # A relay message ID binds both sender and recipient. On head replacement
+    # retain the worker identity, but address a fresh receipt to that generation.
+    key = digest([launch_id, generation]) if reconnect else launch_id
+    return "startup-" + key[:48]
+
+
 def _generation_head_id(base_head_id, generation):
     tag = re.sub(r"[^a-z0-9]", "", str(generation).lower())[:8]
     return f"{base_head_id}-{tag}" if tag else base_head_id
@@ -2023,7 +2030,7 @@ def bootstrap(api, argv):
             raise Blocked("worker_registration_unverified")
         if not reconnect:
             ledger.write_lease(launch_id, token)
-        message_id = "startup-" + launch_id[:48]
+        message_id = _startup_message_id(launch_id, row["generation"], reconnect)
         ledger.update(launch_id, {"bootstrapping"}, relay_status="outcome_unknown", startup_message_id=message_id)
         sent = api["_agent_relay_call"]("mios_agent_send", {"agent_id": row["worker_id"], "token": token,
             "to": row["head_id"], "message_id": message_id,
