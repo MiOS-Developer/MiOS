@@ -131,31 +131,51 @@ def chat(pid, cwd):
     return next(iter(chats)) if len(chats) == 1 else None
 
 
+def callsign(launch, task, used):
+    """Generate a pronounceable display name for this assignment only."""
+    nonce = 0
+    while True:
+        seed = json.dumps([launch, task, nonce]).encode()
+        bits = hashlib.blake2s(seed).digest()
+        alphabet = ("bcdfghjklmnprstvwz", "aeiou")
+        name = "".join(alphabet[i % 2][b % len(alphabet[i % 2])]
+                       for i, b in enumerate(bits[:6])).capitalize()
+        if name not in used:
+            used.add(name)
+            return name
+        nonce += 1
+
+
 def sync_titles(head, workers, rows):
     """Use canonical titles, keeping interactive approval titles visible."""
-    panes = {head: ("", "MiOS Head · Orchestrator", "")}
+    used = set()
+    panes = {head: ("", "MiOS Head · Orchestrator", "", "")}
     by_number = {f"task_{r.get('number')}": r for r in rows.values() if r.get("number")}
     for owner, (pane, _, _, _, initial) in workers.items():
         task = workers.current.get(owner, initial)
         row = rows.get(task) or by_number.get(task, {})
-        if row.get("owner") not in (None, "", owner):
+        launch = workers.launches.get(owner, "")
+        if not launch:
             continue
-        tag = label(row.get("title", "")) if row else ""
-        panes[pane] = (task, tag, workers.launches.get(owner, ""))
-    fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}|#{pane_title}"
+        alias = callsign(launch, task, used)
+        # Do not attribute another owner's task or leak raw prompts to tmux.
+        title = row.get("title", "") if row.get("owner") in (None, "", owner) else ""
+        topic = label(re.sub(r"^Recovery review of #[0-9]+ +", "", title, count=1))
+        panes[pane] = (task, alias + " · " + topic, launch, alias)
+    fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}|#{@mios-workspace-short-name}|#{pane_title}"
     for line in tm("list-panes", "-a", "-F", fmt).splitlines():
-        fields = line.split("|", 4)
-        if len(fields) != 5 or fields[0] not in panes:
+        fields = line.split("|", 5)
+        if len(fields) != 6 or fields[0] not in panes:
             continue
-        pane, role, launch, old, current = fields
-        task, name, expected = panes[pane]
+        pane, role, launch, old, short, current = fields
+        task, name, expected, alias = panes[pane]
         if (pane == head and role != "head") or (pane != head and
                 (role != "worker" or not expected or launch != expected)):
             continue
         if current.startswith("[ ! ]"):
             continue
-        if not name:
-            name = label(old or task)
+        if alias and short != alias:
+            tm("set-option", "-p", "-t", pane, "@mios-workspace-short-name", alias)
         if old != name:
             tm("set-option", "-p", "-t", pane, "@mios-workspace-task-tag", name)
         if current != name:
