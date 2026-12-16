@@ -22,6 +22,38 @@ Only file changes and completed deliverables count as productive work.
 Use this skill whenever an admitted client occupies the top-left **head** pane
 of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
 
+## Recover current work without replaying completed goals
+
+Run these commands in the verified head pane on an operator request. Read
+`mios_agent_receive`, `mios_tmux_worker_context` and `mios_workspace_slots` first.
+Respect pauses. Compare exclusive paths with the other head before dispatch.
+
+```sh
+umask 077
+run=$(mktemp -d "${XDG_RUNTIME_DIR:?}/mios-recover.XXXXXXXX") || exit 1
+/usr/libexec/mios/mios-mcp-server --worker-recovery > "$run/plan.json" || exit 1
+jq -c '.batches[]' "$run/plan.json"
+jq -c '.review[] | select(.reason!="running")' "$run/plan.json"
+jq -c '.dispatch_attention[]' "$run/plan.json"
+```
+
+1. Submit each nonempty batch once as the arguments of `mios_agent_plan`.
+   Use the head's authenticated MCP connection. Keep receipt IDs on retry.
+2. Read `mios_agent_receive` and acknowledge reviewed reports with
+   `mios_agent_ack`. Match unconfirmed handoffs by exact message ID.
+   Never reissue uncertain deliveries. Resolve blocked dependencies with
+   the worker before resuming. Escalate approval, budget and scope holds.
+3. For checkout review use `git -C "$worktree" status --short`,
+   `git -C "$worktree" diff --stat` and `git -C "$worktree" diff --cached --stat`
+   on the witnessed path. Preserve partial edits and resolve conflicts in
+   the same worktree. Check task ownership with `mios-task next --json --limit 5000`
+   and the active registry before binding any independent child assignment.
+4. Use `mios_tmux_worker_status` for each launch, read native goal status
+   and check changed files or delivered commits at five and fifteen minutes.
+   A plan, running process or refresh never counts as a completed task.
+   Integrate reviewed commits serially, install on one authorized node,
+   check its service and digest, then repeat on the other and publish to main.
+
 ## Dispatching goals
 
 For each coding assignment send one `mios_agent_send` message beginning

@@ -958,6 +958,47 @@ def exclude_peer_claims(eligible, rows, rosters):
             "task_" + str(rows.get(t["id"],{}).get("number")) not in reserved]
 
 
+def _claim_index(rows):
+    """Resolve numeric task aliases only when they identify one canonical claim."""
+    result = dict(rows)
+    for claim in rows.values():
+        number = claim.get("number")
+        if type(number) is int:
+            key = f"task_{number}"
+            if key in result and result[key] != claim:
+                raise Blocked("ambiguous_task_alias")
+            result[key] = claim
+    return result
+
+
+def _recovery_entry(row, claim, reason, inbox):
+    """Plan only. The verified MCP head rechecks every row at dispatch."""
+    worker = row["worker_id"]
+    task = row.get("current_task_id") or row["task_id"]
+    goal = row.get("native_goal")
+    status = row.get("checkout_status")
+    if not reason:
+        if goal == "complete":
+            reason = "review_completion"
+        elif goal not in (None, "active"):
+            reason = "review_goal"
+        elif claim.get("owner") != worker or claim.get("status") not in ("pending", "in_progress"):
+            reason = "review_claim"
+        elif status not in ("current", "updated"):
+            reason = "review_checkout"
+    if reason:
+        return dict(worker=worker, task=task, reason=reason, checkout=status, goal=goal)
+    # A repeat of the same snapshot must produce the same receipt, even after compaction.
+    receipt = digest([row["launch_id"], task, row.get("resume_chat"),
+                      row.get("goal_message_id"), row.get("checkpoint_revision"),
+                      sorted(m["message_id"] for m in inbox if m.get("status") == "received"
+                             and not m["message_id"].startswith("recover-"))])
+    return dict(worker=worker, task=task, id="recover-" + receipt[:40],
+                objective="Continue your current owned implementation in this worktree. "
+                "Preserve edits, finish the missing acceptance criteria, run a focused check "
+                "and send changed paths, commit or exact blocker to your head over MCP.")
+
+
 def head_plan(api, args):
     """Execute independent continuations under the current head lease only."""
     binding = _bound_head(api)
@@ -978,6 +1019,7 @@ def head_plan(api, args):
     ledger = _ledger(api)
     root = _fleet_registry(ctx)
     _, tasks = _fleet_registry_state(root)
+    tasks = _claim_index(tasks)
     launches = {}
     for file in ledger.root.glob("*.json"):
         if HEX.fullmatch(file.stem):
@@ -1237,7 +1279,7 @@ def _handoff_goal_verified(row, evidence):
             and intent.get("state") == "verified")
 
 
-def worker_next(api, *, brief=False):
+def worker_next(api, *, brief=False, recovery=False):
     """Return current canonical task options and head-owned worker identities, never saved mappings."""
     ctx = _head_context(api)
     root = _fleet_registry(ctx)
@@ -1250,6 +1292,10 @@ def worker_next(api, *, brief=False):
     if start != head["runtime_start"] or not descendant(os.getpid(),cli):
         raise Blocked("handoff_head_changed")
     eligible, rows = _fleet_registry_state(root)
+    rows = _claim_index(rows)
+    recovery_rows = []
+    peer_tasks = {task for peer in peer_rosters(ledger.root.parent, ctx["head_id"])
+                  for task in peer["members"].values()} if recovery else set()
     workers = []
     continuations = []
     dispatch_attention = []
@@ -1276,6 +1322,14 @@ def worker_next(api, *, brief=False):
         blocker = _worker_refill_blocker(row, state["agents"].get(w, {}), rows.get(active, {}), inbox, now)
         # Expose an exact pending receipt even if its unread mail also blocks refill.
         evidence = _handoff_delivery(row, inbox)
+        if recovery:
+            why = blocker
+            claim = rows.get(active, {})
+            if {active, claim.get("id"), "task_" + str(claim.get("number"))} & peer_tasks:
+                why = "peer_claim"
+            if evidence and not _handoff_goal_verified(row, evidence):
+                why = "review_handoff"
+            recovery_rows.append(_recovery_entry(row, rows.get(active, {}), why, inbox))
         if evidence and not _handoff_goal_verified(row, evidence):
             intent = row.get("goal_dispatch") or {}
             dispatch_attention.append(dict(worker_id=w, task_id=active, **evidence,
@@ -1302,6 +1356,18 @@ def worker_next(api, *, brief=False):
                             waiting_since=min(m["created"] for m in replies),
                             dispatch_mode=_goal_dispatch_mode(row),
                             owned=[t["id"] for t in eligible if t.get("owner")==w and t["id"]!=active]))
+    if recovery:
+        batches, issues, seen = [], [], set()
+        for item in sorted(recovery_rows, key=lambda r: r["worker"]):
+            if "reason" in item:
+                issues.append(item)
+            elif item["worker"] not in seen:
+                seen.add(item["worker"])
+                if not batches or len(batches[-1]["plan"]) == 64:
+                    batches.append({"plan": []})
+                batches[-1]["plan"].append(item)
+        return {"head": ctx["head_id"], "batches": batches, "review": issues,
+                "dispatch_attention": dispatch_attention}
     workers.sort(key=lambda r:r["waiting_since"])
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
@@ -2146,7 +2212,8 @@ def sync_checkpoint(directory, checkpoint, apply=False):
     if out("config","--local","--bool","--get","mios.workspaceAutoUpdate",check=False) != "true":
         return "disabled", old
     target = out("rev-parse","--verify","refs/remotes/origin/main^{commit}")
-    if target != out("rev-parse","--verify","refs/heads/main^{commit}"):
+    local = out("rev-parse","--verify","refs/heads/main^{commit}")
+    if local != target and git("merge-base","--is-ancestor",local,target,check=False).returncode:
         return "unpublished", old
     if old == target or git("merge-base","--is-ancestor",target,old,check=False).returncode == 0:
         return "current", old
@@ -2193,7 +2260,7 @@ def sync_checkpoint(directory, checkpoint, apply=False):
             return "edit-conflict", old
         if not apply:
             return "ready", dest
-        if target != out("rev-parse","refs/remotes/origin/main") or target != out("rev-parse","refs/heads/main"):
+        if target != out("rev-parse","refs/remotes/origin/main") or local != out("rev-parse","refs/heads/main"):
             return "unpublished", old
         if (out("rev-parse","HEAD") != old or git("symbolic-ref","-q","HEAD",check=False).returncode != 1
                 or git("diff","--cached","--quiet",old,check=False).returncode
@@ -2517,14 +2584,29 @@ class PaneServer:
                     return
             if relay["agents"][row["worker_id"]].get("parent_agent_id") != row["head_id"]:
                 return
-            status, rev = sync_checkpoint(row["worktree"], row.get("checkpoint_revision", row["revision"]), True)
+            if any(m.get("to") == row["worker_id"] and m.get("status") == "queued"
+                   for m in relay.get("messages", [])):
+                return
+            # Never queue a fleet of index scans ahead of mailbox polling.
+            with (ledger.root / ".refresh.lock").open("a") as slot:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return
+                status, rev = sync_checkpoint(row["worktree"], row.get("checkpoint_revision", row["revision"]), True)
+            self.refresh_failures = 0
+            self.refresh_reason = None
             if status == "changed":
                 return
             if status == "updated" or status != row.get("checkout_status"):
                 self.record_status(ledger, checkpoint_revision=rev, checkout_status=status)
                 print("MiOS · worktree", status, rev[:10], flush=True)
-        except (Blocked, OSError, KeyError, ValueError, subprocess.SubprocessError):
-            print("MiOS · worktree refresh deferred", flush=True)
+        except (Blocked, OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+            reason = exc.code if isinstance(exc, Blocked) else type(exc).__name__
+            self.refresh_failures = min(4, getattr(self, "refresh_failures", 0) + 1)
+            if reason != getattr(self, "refresh_reason", None):
+                print("MiOS · checkout retry", reason, flush=True)
+                self.refresh_reason = reason
 
     def serve(self, ledger, cadence):
         import queue
@@ -2597,8 +2679,10 @@ class PaneServer:
                     ids = {m["message_id"] for m in mail if m.get("from")==self.row["head_id"]
                            and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}
                     if not mail and time.monotonic() >= next_refresh:
-                        next_refresh = time.monotonic() + max(cadence, 30)
                         self.refresh_checkout(ledger)
+                        # Stagger by launch to avoid simultaneous retries after a main update.
+                        jitter = int(digest(launch)[:4], 16) % 17
+                        next_refresh = time.monotonic() + max(cadence, 30) * (2 ** getattr(self, "refresh_failures", 0)) + jitter
                     row = ledger.get(launch) if ids else None
                     typed = (row or {}).get("handoff_message_id")
                     if typed in ids:

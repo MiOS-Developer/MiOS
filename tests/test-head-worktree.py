@@ -108,6 +108,41 @@ class HeadInboxTests(unittest.TestCase):
         self.assertEqual(launcher.head_inbox_page({"messages":[]}),{"messages":[]})
 
 
+class RecoveryPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(worker_id="w", task_id="task_7", launch_id="launch",
+                        checkout_status="current", native_goal="active")
+        self.claim = dict(id="canonical", owner="w", number=7, status="in_progress")
+
+    def test_alias_and_collision(self):
+        self.assertIs(launcher._claim_index({"canonical": self.claim})["task_7"], self.claim)
+        with self.assertRaises(launcher.Blocked):
+            launcher._claim_index({"canonical": self.claim, "other": dict(self.claim, id="other")})
+
+    def test_stable_receipt_and_guarded_review(self):
+        plan = launcher._recovery_entry(self.row, self.claim, None, [])
+        self.assertEqual(set(plan), {"worker", "task", "objective", "id"})
+        self.assertEqual(plan, launcher._recovery_entry(self.row, self.claim, None, []))
+        for reason in ("paused", "running", "unread_mail", "native_goal_blocked", "review_handoff"):
+            self.assertEqual(launcher._recovery_entry(self.row, self.claim, reason, [])["reason"], reason)
+        for key, value in (("checkout_status","staged"), ("native_goal","complete")):
+            self.assertNotIn("objective", launcher._recovery_entry(dict(self.row, **{key:value}), self.claim, None, []))
+        self.assertNotIn("objective", launcher._recovery_entry(self.row, {}, None, []))
+
+    def test_retry_is_bounded_and_no_busy_loop(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.busy = False
+        client.row = dict(self.row, worktree="/fixture")
+        ledger = Mock()
+        ledger.locked.side_effect = subprocess.TimeoutExpired(["git"], 20)
+        with patch("builtins.print") as report:
+            for _ in range(8):
+                client.refresh_checkout(ledger)
+            report.assert_called_once_with("MiOS · checkout retry", "TimeoutExpired", flush=True)
+        self.assertEqual(client.refresh_failures, 4)
+
+
 class AutoUpdateTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -152,6 +187,11 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(self.sync(),("staged",self.old))
         self.assertEqual((self.wt/"a").read_text(),content)
         self.assertEqual(self.git(self.wt,"rev-parse","HEAD"),self.old)
+
+    def test_local_main_can_lag_published_tip(self):
+        self.git(self.main, "update-ref", "refs/heads/main", self.old)
+        self.assertEqual(self.sync(), ("updated", self.new))
+        self.assertEqual(self.git(self.main, "rev-parse", "main"), self.old)
 
     def test_unpublished_and_disabled_updates_are_skipped(self):
         self.git(self.main,"update-ref","refs/remotes/origin/main",self.old)
@@ -276,6 +316,27 @@ class HandoffTests(unittest.TestCase):
         with patch.dict(self.state["agents"]["h"], paused=True):
             with self.assertRaisesRegex(launcher.Blocked, "handoff_lease_unavailable"):
                 check()
+
+    def test_recovery_rejects_peer_and_held_goals(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = launcher.Ledger(root/"receipts", 2)
+            (root/"state.json").write_text(json.dumps(self.state))
+            task = dict(id="old", owner="w", status="in_progress", number=7)
+            with patch.multiple(launcher, _head_context=lambda api:self.ctx,
+                    _fleet_registry=lambda ctx:root, _ledger=lambda api:ledger,
+                    _fleet_registry_state=lambda path:([], {"old":task}),
+                    process_identity=lambda pid:(9,15), descendant=lambda *args:True):
+                for status in ("active", "blocked", "paused", "worker_goal_dispatch_invalid"):
+                    ledger._write(dict(self.row, native_goal=status, checkout_status="current"))
+                    result = launcher.worker_next({}, recovery=True)
+                    self.assertEqual(bool(result["batches"]), status == "active")
+                ledger._write(dict(self.row, native_goal="active", checkout_status="current"))
+                with patch.object(launcher, "peer_rosters", return_value=[{"members":{"remote":"task_7"}}]):
+                    result = launcher.worker_next({}, recovery=True)
+                    self.assertFalse(result["batches"])
+                    self.assertEqual(result["review"][0]["reason"], "peer_claim")
 
     def test_native_refill_reads_current_registry_and_rechecks_after_claim(self):
         import json
