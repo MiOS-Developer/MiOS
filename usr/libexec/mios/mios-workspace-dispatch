@@ -505,7 +505,7 @@ def review_hint(review):
 def prompt(head, count, summary):
     if head:
         inbox = f"Read and ack {count} reports as recipient. " if count else ""
-        return f"MiOS head. {inbox}No new authority. Honor pauses. {summary}".rstrip()
+        return f"MiOS head. {inbox}No new authority. Honor pauses. For eligible coding refills send /goal <current_task_id> <objective> via MCP. Verify native_goal and goal_task_id. {summary}".rstrip()
     return ("MiOS Workspace. Read and acknowledge your pending head message via MiOS MCP. "
             "Honor pauses. Use the bound task and worktree only. Send evidence or a precise blocker "
             "to the head before yielding. Do not sleep to wait.")
@@ -616,7 +616,7 @@ def refresh_review(key, workers, cwd, state, last, now):
             tmp.unlink(missing_ok=True)
 
 
-REFILL_WAKE = "MiOS: refill idle workers through task acceptance via MCP. Honor pauses."
+REFILL_WAKE = "MiOS: MCP refill /goal <current_task_id> <objective>. Honor pauses."
 
 
 def wake_screen(screen, draft=False):

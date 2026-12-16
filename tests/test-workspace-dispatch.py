@@ -271,6 +271,12 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(mod["deadlines"](msgs, "h", team, 910),
                          [("%5", "15m-verify-delivery", "w-10")])
 
+    def test_head_refills_use_native_goal_format(self):
+        for msg in (mod["REFILL_WAKE"], mod["prompt"](True, 1, "review")):
+            self.assertIn("/goal <current_task_id> <objective>", msg)
+            self.assertIn("Honor pauses", msg)
+        self.assertNotIn("/goal", mod["prompt"](False, 0, ""))
+
     def test_compact_review_retains_each_pane_and_receipt_guard(self):
         checks = [f"%{n} refill-review" for n in range(25)] + ["%3 5m-receipt-pending"]
         text = mod["compact_checks"](checks)
