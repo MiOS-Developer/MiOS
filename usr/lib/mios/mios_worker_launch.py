@@ -27,7 +27,8 @@ PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                 "VIBE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_RUNTIME_DIR")
 PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
                  "task_id", "agent", "state", "blocker", "pane", "relay_status",
-                 "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status")
+                 "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status",
+                 "execution", "headless_status")
 
 
 class Blocked(ValueError):
@@ -416,6 +417,11 @@ def interactive_args(row, templates):
 
 def validate_shape(args):
     required = {"request_id", "generation", "worker_id", "task_id", "agent", "worktree", "revision", "task", "head_token"}
+    if "execution" in args:
+        if args["execution"] not in ("interactive","headless") or (
+                args["execution"]=="headless" and args.get("agent")!="codex"):
+            raise Blocked("unsupported_worker_execution")
+        required.add("execution")
     if set(args) != required or any(not isinstance(v, str) for v in args.values()):
         raise Blocked("invalid_launch_arguments")
     if any(not ID.fullmatch(args[key]) for key in ("request_id", "worker_id", "task_id", "agent")):
@@ -575,6 +581,10 @@ def tool_rows():
         if name == START:
             result["inputSchema"]["properties"]["target"] = {"type": "integer", "minimum": 1, "maximum": 64,
                 "description": "Concurrent workers this operator asked this head to supervise, within native capacity."}
+        if name == LAUNCH:
+            result["inputSchema"]["properties"]["execution"] = {
+                "type":"string","enum":["interactive","headless"],
+                "description":"Visible native pane. Codex headless streams a supervised App Server session."}
         if name in {LAUNCH, STATUS}:
             result["outputSchema"] = worker_receipt_schema()
         return result
@@ -587,7 +597,7 @@ def tool_rows():
         row(STOP, "Stop rolling admission for this head's current run. Existing workers remain attached.", {
             "run_id": "Run ID from fleet_workflow.", "generation": "Witnessed head generation.", "head_token": "Private head lease."}),
         row(CONTEXT, "Read the witnessed native head workspace generation and interactive harness catalogue. No worker is launched.", {}),
-        row(LAUNCH, "Admit one exact interactive CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.", {
+        row(LAUNCH, "Admit one visible CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.", {
             "request_id": "Stable idempotency key, unique for this head.",
             "generation": "Generation from worker_context.",
             "worker_id": "Unique assigned relay identity; not the head.",
@@ -1106,7 +1116,10 @@ def _fleet_refill(api, run, token, lock):
             if state:
                 status = {"state": state}
                 break
-            run["stop"].wait(30)
+            interval = _config(api)["mcp"]["tmux"]["workspace"]["dispatch"]["head_interval_s"]
+            if type(interval) is not int or interval <= 0:
+                raise Blocked("invalid_fleet_refill_interval")
+            run["stop"].wait(interval)
     except Exception as exc:
         status = {"state": "blocked", "blocker": exc.code if isinstance(exc, Blocked) else "fleet_refill_failed"}
     finally:
@@ -1398,10 +1411,25 @@ def bootstrap(api, argv):
     claimed = False
     try:
         ui, head_ui = _startup_witness(api, row, launch_id)
-        row = ledger.claim_bootstrap(launch_id, ui["pane"], os.getpid())
+        reconnect = row.get("resume_chat") and row.get("execution") == "headless"
+        if reconnect:
+            if (row.get("state") != "exited" or row.get("pane") != ui["pane"]
+                    or row.get("agent") != "codex" or not row.get("checkpoint_revision")
+                    or ledger.root.resolve() != _ledger(api).root.resolve()):
+                raise Blocked("resume_checkpoint_invalid")
+            with ledger.locked():
+                row = ledger._read(launch_id)
+                if row["state"] != "exited":
+                    raise Blocked("resume_checkpoint_already_claimed")
+                row.update(state="bootstrapping",bootstrap_pid=os.getpid(),
+                           bootstrap_start=process_identity(os.getpid())[1],mcp_verified=False,
+                           headless_status="resuming",updated=time.time_ns())
+                ledger._write(row)
+        else:
+            row = ledger.claim_bootstrap(launch_id, ui["pane"], os.getpid())
         claimed = True
         check_profile(row["profile"], profile(), pwd.getpwuid(os.getuid()).pw_dir)
-        if Path.cwd().resolve() != Path(row["worktree"]) or worktree_identity(row["worktree"])[0] != row["revision"]:
+        if Path.cwd().resolve() != Path(row["worktree"]) or worktree_identity(row["worktree"])[0] != row.get("checkpoint_revision", row["revision"]):
             raise Blocked("worktree_revision_or_ownership_mismatch")
         config = _config(api)
         catalog = api["_agent_cli_config"]()["tools"]
@@ -1426,12 +1454,21 @@ def bootstrap(api, argv):
         peers = api["_agent_relay_call"]("mios_agent_list", {})["agents"]
         if not any(p["agent_id"] == row["head_id"] and p.get("online") is True for p in peers):
             raise Blocked("expected_head_not_online")
-        token = secrets.token_hex(32)
+        # A restart reopens only this exact worker's own private lease.
+        if reconnect:
+            pending = ledger.root / (launch_id + ".handoff")
+            if pending.exists():
+                os.link(pending, ledger.root / (launch_id + ".lease"), follow_symlinks=False)
+                pending.unlink()
+            token = ledger.read_lease(launch_id)
+        else:
+            token = secrets.token_hex(32)
         registered = api["_agent_relay_call"]("mios_agent_register", {"agent_id": row["worker_id"],
             "kind": row["agent"], "parent_agent_id": row["head_id"], "label": row["task_id"], "token": token})
         if registered.get("agent_id") != row["worker_id"]:
             raise Blocked("worker_registration_unverified")
-        ledger.write_lease(launch_id, token)
+        if not reconnect:
+            ledger.write_lease(launch_id, token)
         message_id = "startup-" + launch_id[:48]
         ledger.update(launch_id, {"bootstrapping"}, relay_status="outcome_unknown", startup_message_id=message_id)
         sent = api["_agent_relay_call"]("mios_agent_send", {"agent_id": row["worker_id"], "token": token,
@@ -1451,7 +1488,13 @@ def bootstrap(api, argv):
         brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
         # The existing launcher projects MCP settings and starts the exact
         # catalog executable. No login material is read/copied by this adapter.
-        result = subprocess.call([sys.executable, os.path.abspath(api["__file__"]), "--launch-agent", row["agent"], *worker_prompt(row, brief)])
+        policy = config["mcp"]["tmux"]["workspace"].get("dispatch", {})
+        execution = row.get("execution") or policy.get("execution", {}).get(row["agent"], "interactive")
+        if execution not in ("interactive","headless") or (execution=="headless" and row["agent"]!="codex"):
+            raise Blocked("unsupported_worker_execution")
+        ledger.update(launch_id, {"bootstrap_registered"}, execution=execution)
+        args = ["app-server","--listen","stdio://"] if execution=="headless" else worker_prompt(row, brief)
+        result = subprocess.call([sys.executable, os.path.abspath(api["__file__"]), "--launch-agent", row["agent"], *args])
         ledger.update(launch_id, {"bootstrap_registered", "cli_started"}, state="exited", exit_code=result)
         return result
     except Blocked as error:
@@ -1471,7 +1514,12 @@ def bootstrap(api, argv):
                 api["_agent_relay_call"]("mios_agent_unregister", {"agent_id": row["worker_id"], "token": token})
             except Exception:
                 pass
-            ledger.remove_lease(launch_id)
+            if not (ledger.get(launch_id) or {}).get("resume_chat"):
+                ledger.remove_lease(launch_id)
+            elif (ledger.root / (launch_id + ".handoff")).exists():
+                # The original interactive bootstrap may predate this adapter.
+                # Keep a single private inode for the same worker across exit.
+                ledger.remove_lease(launch_id)
 
 
 def run_cli(api, argv):
@@ -1483,10 +1531,160 @@ def run_cli(api, argv):
             r for r in api["_agent_cli_config"]()["tools"] if r["name"] == row["agent"])):
         raise Blocked("worker_cli_mismatch")
     # Do not mark provider authentication or model readiness from Popen.
-    child = subprocess.Popen(argv)
+    headless = row.get("execution") == "headless"
+    if headless and argv[-3:] != ["app-server","--listen","stdio://"]:
+        raise Blocked("invalid_headless_command")
+    child = subprocess.Popen(argv, **({"stdin":subprocess.PIPE,"stdout":subprocess.PIPE,
+                                      "text":True,"bufsize":1} if headless else {}))
     try:
         ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid)
     except Exception:
         # The child is already started: don't replay or kill it on a receipt error.
         print("[mios-worker] cli_start_receipt_unverified", file=sys.stderr)
-    return child.wait()
+    if not headless:
+        return child.wait()
+    try:
+        policy = _config(api)["mcp"]["tmux"]["workspace"]["dispatch"]
+        PaneServer(child,row).serve(ledger,policy["poll_s"])
+    except Exception as exc:
+        reason = exc.code if isinstance(exc,Blocked) else type(exc).__name__
+        print("Headless adapter stopped",reason,flush=True)
+        ledger.update(row["launch_id"],{"cli_started"},headless_status="blocked",
+                      blocker=reason,mcp_verified=False)
+    finally:
+        child.stdin.close()
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            child.wait(timeout=10)
+    return 2
+
+
+class PaneServer:
+    """One persistent stdio client, one thread, one native worker. No shell interpolation."""
+
+    def __init__(self, child, row):
+        import queue
+        self.child, self.row = child, row
+        self.events = queue.Queue(maxsize=512)
+        self.seq, self.busy = 0, False
+        self.thread = row.get("resume_chat")
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for line in self.child.stdout:
+                self.events.put(json.loads(line))
+        finally:
+            self.events.put(None)
+
+    def send(self, msg):
+        self.child.stdin.write(json.dumps(msg, separators=(",", ":"))+"\n")
+        self.child.stdin.flush()
+
+    def event(self, msg):
+        if msg is None:
+            raise Blocked("headless_server_exited")
+        name, params = msg.get("method"), msg.get("params", {})
+        if name and "id" in msg:
+            # No fabricated approval decisions, interactive secrets or tool responses.
+            self.send({"id":msg["id"],"error":{"code":-32601,"message":"operator input unavailable"}})
+            print("Input required ·", name, flush=True)
+        elif params.get("threadId") == self.thread:
+            if name in ("turn/started","turn/completed"):
+                self.busy = name == "turn/started"
+                print("Turn",params.get("turn",{}).get("status","started"), flush=True)
+            elif name in ("item/started","item/completed"):
+                item = params.get("item",{})
+                label = item.get("tool") or item.get("type","")
+                print("›" if name.endswith("started") else "·",re.sub(r"[^\w.-]","",label)[:55],
+                      item.get("status",""),flush=True)
+
+    def rpc(self, method, **args):
+        import queue
+        self.seq += 1
+        self.send({"method":method,"id":self.seq,"params":args})
+        end = time.monotonic()+90
+        while time.monotonic() < end:
+            try:
+                msg = self.events.get(timeout=max(.01,end-time.monotonic()))
+            except queue.Empty:
+                break
+            if msg and not msg.get("method") and msg.get("id")==self.seq:
+                if "error" in msg:
+                    error = msg["error"]
+                    print("RPC rejected", method, error.get("code"), flush=True)
+                    raise Blocked("headless_rpc_failed")
+                return msg.get("result",{})
+            self.event(msg)
+        raise Blocked("headless_server_timeout")
+
+    def tool(self, tool, **args):
+        result = self.rpc("mcpServer/tool/call",threadId=self.thread,server="mios-control",
+                          tool=tool,arguments=args)
+        if result.get("isError"):
+            raise Blocked("headless_mcp_rejected")
+        return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+    def connect(self):
+        self.rpc("initialize", clientInfo={"name":"mios_workspace","version":"1"},
+                 capabilities={"experimentalApi":True})
+        self.send({"method":"initialized"})
+        opts = {"cwd":self.row["worktree"],"approvalPolicy":"never","sandbox":"workspace-write"}
+        if self.thread:
+            reply = self.rpc("thread/resume",threadId=self.thread,excludeTurns=True,**opts)
+        else:
+            reply = self.rpc("thread/start",**opts)
+        actual = reply["thread"]["id"]
+        if (not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",actual)
+                or (self.thread and self.thread != actual) or reply["cwd"] != self.row["worktree"]):
+            raise Blocked("headless_resume_mismatch")
+        self.thread = actual
+        evidence = self.tool(SELF)
+        if any(evidence.get(k)!=self.row[k] for k in ("launch_id","task_id","worker_id","pane")):
+            raise Blocked("headless_mcp_binding_mismatch")
+        print("MiOS · Codex headless · MCP verified",flush=True)
+
+    def turn(self, text):
+        result = self.rpc("turn/start",threadId=self.thread,input=[{"type":"text","text":text}])
+        self.busy = result["turn"]["status"]=="inProgress"
+
+    def serve(self, ledger, cadence):
+        import queue
+        self.connect()
+        launch = self.row["launch_id"]
+        ledger.update(launch,{"cli_started"},execution="headless",resume_chat=self.thread,
+                      mcp_verified=True,headless_status="waiting")
+        receipt = self.tool("mios_agent_send",to=self.row["head_id"],
+            message_id="attached-"+digest([launch,self.thread,self.child.pid])[:44],
+            message=canonical({"event":"headless_attached","task_id":self.row["task_id"],
+                "resumed":bool(self.row.get("resume_chat")),"mcp_verified":True}))
+        if receipt.get("status") not in ("queued","received"):
+            raise Blocked("headless_relay_unverified")
+        print("Relay connected ·",self.row["task_id"],flush=True)
+        if not self.row.get("resume_chat"):
+            brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
+            self.turn(worker_prompt(dict(self.row,prompt_template=["{prompt}"]),brief)[0])
+        next_check, seen, prior = 0, set(), None
+        while True:
+            if prior != self.busy:
+                prior = self.busy
+                status = "running" if self.busy else "waiting"
+                ledger.update(launch,{"cli_started"},headless_status=status)
+                print("MiOS ·",status if self.busy else "waiting for head",flush=True)
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic()+cadence
+                if not self.busy:
+                    mail = self.tool("mios_agent_receive").get("messages",[])
+                    ids = {m["message_id"] for m in mail if m.get("from")==self.row["head_id"]
+                           and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}
+                    if ids - seen:
+                        self.turn("Read the pending message from your bound head via MiOS MCP. "
+                                  "Acknowledge it after reading. Respect checkpoint and pause instructions. "
+                                  "Use the current assignment and conversation context. Report results to the head.")
+                        seen.update(ids)
+            try:
+                self.event(self.events.get(timeout=max(.05,next_check-time.monotonic())))
+            except queue.Empty:
+                continue

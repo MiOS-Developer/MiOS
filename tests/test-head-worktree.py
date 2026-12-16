@@ -11,6 +11,35 @@ import mios_worker_launch as launcher
 
 
 class WorkspaceRecoveryTests(unittest.TestCase):
+    def test_headless_resume_never_starts_a_replacement(self):
+        from unittest.mock import Mock
+        row = dict(resume_chat="01234567-1234-4321-a123-abcdef012345",
+                   worktree="/repo",launch_id="launch",worker_id="w",task_id="task",pane="%2")
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row,client.thread = row,row["resume_chat"]
+        client.send=Mock()
+        client.rpc=Mock(side_effect=[{},dict(thread=dict(id=row["resume_chat"]),cwd="/repo")])
+        client.tool=Mock(return_value=row)
+        client.connect()
+        self.assertEqual(client.rpc.call_args.args[0],"thread/resume")
+        self.assertEqual(client.rpc.call_args.kwargs["threadId"],row["resume_chat"])
+        for changed in (dict(thread=dict(id="new"),cwd="/repo"),
+                        dict(thread=dict(id=row["resume_chat"]),cwd="/other")):
+            client.rpc=Mock(side_effect=[{},changed])
+            with self.assertRaisesRegex(launcher.Blocked,"resume_mismatch"):
+                client.connect()
+        client.rpc=Mock(side_effect=[{},dict(thread=dict(id=row["resume_chat"]),cwd="/repo")])
+        client.tool=Mock(return_value=dict(row,pane="%3"))
+        with self.assertRaisesRegex(launcher.Blocked,"binding_mismatch"):
+            client.connect()
+
+    def test_visible_headless_launch_is_catalogued_and_optional(self):
+        schema = next(t for t in launcher.tool_rows() if t["name"]==launcher.LAUNCH)["inputSchema"]
+        self.assertNotIn("execution",schema["required"])
+        self.assertIn("headless",schema["properties"]["execution"]["enum"])
+        with self.assertRaisesRegex(launcher.Blocked,"unsupported_worker_execution"):
+            launcher.validate_shape({"execution":"shell"})
+
     def test_bound_head_survives_context_loss_without_exporting_lease(self):
         key = ("head-test", "g", "/socket", "%1")
         calls = []

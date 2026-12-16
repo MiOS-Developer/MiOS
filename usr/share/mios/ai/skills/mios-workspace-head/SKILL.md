@@ -23,7 +23,7 @@ Keep the harness under development alongside the roadmap. Assign independent
 reproduction and regression coverage for repeated coordination failures.
 Preserve worker scope, existing worktrees and any operator pause.
 
-During an authorized run the service scans every five seconds. Read the
+During an authorized run the service follows the configured dispatch cadence. Read the
 bound inbox on each wake. Reconcile stalled goals against the live task,
 worker receipts and exact tool failure. Restore allowed access and continue
 the same assignment after verification. If a dependency remains unavailable,
@@ -51,6 +51,17 @@ to reproduce the workflow failure and another to verify the remedy. Scope
 their edits separately. Test a successful launch and a rejected invalid one,
 then check real worker replies after deployment. Keep the head and working
 panes attached. Report the live count, remaining gap and next recovery action.
+
+## Visible headless work
+
+Codex can use a supervised App Server in a visible worker pane. Select
+`execution=headless` on an individual launch or use the configured default.
+The pane displays events. Use the authenticated relay to dispatch work.
+On migration, preserve the current chat and worktree. Verify the resumed
+chat identity, MCP binding and relay receipt before sending more work.
+Count waiting, blocked and actually working clients separately. Resume a
+checkpoint only within the operator's current scope. A newly assigned task
+must advance the roadmap and have a concrete delivery outcome.
 
 ## Operating the development loop
 
@@ -93,12 +104,18 @@ panes attached. Report the live count, remaining gap and next recovery action.
    authorized run refill available slots, respecting dependencies, capacity,
    and machine load. A timer may observe an active run but cannot start one.
 7. When authorized to publish, integrate reviewed commits in dependency order.
-   Check upstream, run the required positive and negative controls, and use
-   a normal push to the requested branch or its protected merge path. Verify
-   the remote revision. Never force-push. When live installation is authorized,
-   preview drift, preserve newer node changes and rollback copies, install the
-   tested revision, then read back the deployed hash and service health on
-   each target. Keep quorum intact. Failed checks block the affected release.
+   Check upstream and run positive and negative controls. For a live release,
+   preserve newer changes and rollback copies. Install the reviewed revision,
+   verify each target and check service health before a normal push. Keep
+   quorum intact. Verify the requested remote branch contains the release.
+   Record the tested revision, installation receipts and remote confirmation
+   in the task history before closure. Never force-push. When a task closes,
+   select the next eligible task from the current authorized context, claim
+   it atomically, update the goal and dispatch immediately. Do not repeat a
+   successful test on unchanged work as a substitute for delivery. A blocked
+   release stays open while unrelated eligible work proceeds. Reconcile from
+   the conversation, live ownership and existing receipts after compaction.
+   Never infer task identity from tile order or saved pane numbers.
 8. On stop or scope exhaustion call `mios_tmux_fleet_stop` for the active
    run_id and generation. Stop refill and wake checks. Preserve
    attached workers, task IDs, worktrees and receipts across lease loss or

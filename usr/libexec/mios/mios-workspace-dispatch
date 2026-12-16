@@ -12,16 +12,35 @@ import runpy
 import subprocess
 import time
 
-STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"mios/agent-relay"
-JOURNAL = STATE / "workspace-delivery.jsonl"
-POLL = 5
-HEAD_INTERVAL = 30
-WORKER_INTERVAL = 10
-BUSY_INTERVAL = 120
-PERIOD = 300
 API = None
+
+
+def configure(data):
+    global STATE, JOURNAL, SOCKET, POLL, HEAD_INTERVAL, WORKER_INTERVAL
+    global BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE
+    policy = data["mcp"]["tmux"]["workspace"]["dispatch"]
+    values = [policy[k] for k in ("poll_s", "head_interval_s", "worker_interval_s",
+                                  "busy_interval_s", "health_interval_s", "evidence_s", "deliverable_s")]
+    if any(type(v) is not int or v <= 0 for v in values) or values[-1] <= values[-2]:
+        raise ValueError("invalid workspace dispatch intervals")
+    socket = data["keybindings"]["socket_name"]
+    relative = Path(data["mcp"]["agents"]["state_directory"])
+    if (not re.fullmatch(r"[A-Za-z0-9_-]+", socket) or relative.is_absolute()
+            or not relative.parts or ".." in relative.parts):
+        raise ValueError("invalid workspace socket or relay directory")
+    POLL, HEAD_INTERVAL, WORKER_INTERVAL, BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE = values
+    SOCKET = socket
+    STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state") / relative
+    JOURNAL = STATE / "workspace-delivery.jsonl"
+
+
+def time_label(seconds):
+    return f"{seconds//60}m" if seconds % 60 == 0 else f"{seconds}s"
+
+
+
 def tm(*args):
-    return subprocess.check_output(["tmux", "-L", "mios-human", *args],
+    return subprocess.check_output(["tmux", "-L", SOCKET, *args],
                                    stderr=subprocess.DEVNULL, timeout=3, text=True)
 
 
@@ -123,7 +142,7 @@ def retile(ui, workers):
 
 def recipients(state, dry=False):
     global API
-    if not Path(f"/tmp/tmux-{os.getuid()}/mios-human").is_socket():
+    if not (Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / SOCKET).is_socket():
         return
     fmt = ("#{pane_id}|#{@mios-agent-role}|#{@mios-agent-kind}|#{pane_pid}|#{pane_dead}|"
            "#{@mios-workspace-head}|#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}")
@@ -133,8 +152,6 @@ def recipients(state, dry=False):
         return
     if not any(len(x) == 9 and x[1] == "head" for x in panes):
         return
-    if API is None:
-        API = runpy.run_path("/usr/libexec/mios/mios-mcp-server")
     native = API["mios_worker_launch"]
     cfg = API["mios_toml"].load_merged()["mcp"]["tmux"]["workspace"]["head"]
     _, env = API["_head_brief_args"]("", cfg, ["context"])
@@ -175,7 +192,10 @@ def recipients(state, dry=False):
                     continue
                 if not dry:
                     title(wp, r)
-                workers[r["worker_id"]] = (wp, wk, r["cli_pid"], r["worktree"], r["task_id"])
+                # The stdio adapter reads its own mailbox. Never queue a
+                # second turn or drive the visible output pane as a TUI.
+                kind_tag = "headless" if r.get("execution") == "headless" else wk
+                workers[r["worker_id"]] = (wp, kind_tag, r["cli_pid"], r["worktree"], r["task_id"])
             except (OSError, ValueError, KeyError, native.Blocked):
                 continue
         if workers and not dry:
@@ -228,11 +248,11 @@ def health():
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         nudges, age = -1, -1
     def count(*args):
-        result = subprocess.run(["journalctl", "--since", "5 min ago", "-n", "3000",
+        result = subprocess.run(["journalctl", "--since", f"{PERIOD} seconds ago", "-n", "3000",
                                  "-o", "json", "--output-fields=PRIORITY", "--no-pager", *args],
                                 timeout=10, capture_output=True)
         return len(result.stdout.splitlines()) if not result.returncode else -1
-    return (f"Last 5 minutes, visible journal errors {count('-p','err')}, "
+    return (f"Last {time_label(PERIOD)}, visible journal errors {count('-p','err')}, "
             f"MiOS daemon warnings/errors {count('-u','mios-daemon.service','-p','warning')}, "
             f"daemon nudge count {nudges}, sample age {age}s. Counts capped at 3000, -1 unavailable.")
 
@@ -301,18 +321,45 @@ def deadlines(messages, key, workers, now):
             replied[sender] = max(replied.get(sender, 0), stamp)
     result = []
     for worker, stamp in latest.items():
-        if replied.get(worker, 0) >= stamp or now-stamp < 300:
+        if replied.get(worker, -1) >= stamp or now-stamp < EVIDENCE:
             continue
-        stage = "15m-no-report" if now-stamp >= 900 else "5m-no-report"
+        stage = time_label(DELIVERABLE if now-stamp >= DELIVERABLE else EVIDENCE) + "-no-report"
         result.append((workers[worker][0], stage, f"{worker}-{stamp}"))
     return result
 
 
 
+def task_progress(workers, state):
+    """Derive handoff needs from existing claims and evidence, never a saved pane roster."""
+    eligible, rows = state
+    finished = awaiting = 0
+    for owner, (_, _, _, _, task) in workers.items():
+        row = rows.get(task)
+        if not row or row.get("owner") not in (None, "", owner):
+            continue
+        if row.get("status") in {"completed", "done"}:
+            if (row.get("verification_evidence") or "").strip():
+                finished += 1
+            else:
+                awaiting += 1
+    available = sum(not row.get("owner") and not rows.get(row["id"], {}).get("owner")
+                    for row in eligible if row["id"] in rows)
+    return (f"Registry sample: {finished} attached tasks marked done with evidence, "
+            f"{awaiting} missing evidence, {available} unowned candidates before scope checks.")
+
+
+def release_context(native, cwd, workers):
+    try:
+        root = native._fleet_registry({"head_worktree": cwd})
+        return task_progress(workers, native._fleet_registry_state(root))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return "Task registry unavailable. Keep existing claims."
+
+
 def prompt(head, count, summary):
     if head and not count:
         return ("MiOS Workspace health update for the head only. Informational. No task authorization. "
-                "Respect pauses. Review existing assignments only. " + summary)
+                "Respect pauses and the current operator scope. " + summary)
     if head:
         return (f"MiOS Workspace. {count} pending team reports. Read and acknowledge the relay inbox. "
                 "Reconcile the task journal, respond to blockers, continue only the authorized run. "
@@ -364,6 +411,13 @@ def dispatch(state, seen, last, dry=False):
                 message = prompt(is_head, len(inbox), health() if due else "")
                 if is_head and not dry:
                     message += " " + inventory(pane, workers)
+                    if workers and (inbox or notices or due):
+                        message += " " + release_context(API["mios_worker_launch"], cwd, workers)
+                        message += (" In an authorized live release, advance each tested change through "
+                                    "review, installation, service checks, push and remote verification. "
+                                    "Record the evidence, then claim and dispatch the next eligible task "
+                                    "in scope. Reuse current context. Skip repeat tests without a change "
+                                    "or new evidence. A health check alone never starts work.")
                 if is_head and (inbox or notices):
                     message += (" Head owns dispatch. Within an authorized run, reconcile task and goal "
                                 "progress, resolve tool blockers and refill eligible idle slots. "
@@ -409,6 +463,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    global API
+    API = runpy.run_path(str(Path(__file__).resolve().with_name("mios-mcp-server")))
+    configure(API["mios_toml"].load_merged())
     if not STATE.is_dir() and not args.check:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if STATE.stat().st_uid != os.getuid() or STATE.stat().st_mode & 0o077:

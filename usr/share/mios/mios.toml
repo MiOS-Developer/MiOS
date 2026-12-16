@@ -6064,6 +6064,20 @@ codex = ["--disable", "daemon_auto_start", "{prompt}"]
 agy = ["-i", "{prompt}"]
 vibe = ["{prompt}"]
 
+# Operator-adjustable workspace cadence. Intervals never authorize an assignment.
+[mcp.tmux.workspace.dispatch]
+poll_s = 5
+head_interval_s = 30
+worker_interval_s = 10
+busy_interval_s = 120
+health_interval_s = 300
+evidence_s = 300
+deliverable_s = 900
+
+# A visible native pane can own a noninteractive, resumable client.
+[mcp.tmux.workspace.dispatch.execution]
+codex = "headless"
+
 [mcp.tmux.workspace.head]
 role = "orchestrator"
 prompt_file = "/usr/share/mios/ai/head-orchestrator.md"

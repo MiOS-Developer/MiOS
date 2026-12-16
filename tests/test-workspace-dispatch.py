@@ -6,11 +6,14 @@ import runpy
 import sys
 import tempfile
 import unittest
+import tomllib
 from unittest.mock import Mock, patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 mod = runpy.run_path(str(ROOT/"usr/libexec/mios/mios-workspace-dispatch"))
 env = mod["dispatch"].__globals__
+cfg = tomllib.loads((ROOT/"usr/share/mios/mios.toml").read_text(encoding="utf-8"))
+mod["configure"](cfg)
 
 
 sys.path.insert(0, str(ROOT/"usr/lib/mios"))
@@ -73,8 +76,31 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(mod["idle"]("Making room to continue. › Ask Codex to do anything"))
 
     def test_cadence(self):
-        self.assertEqual((mod["POLL"],mod["HEAD_INTERVAL"],mod["WORKER_INTERVAL"],
-                          mod["BUSY_INTERVAL"],mod["PERIOD"]),(5,30,10,120,300))
+        import copy
+        changed = copy.deepcopy(cfg)
+        policy = changed["mcp"]["tmux"]["workspace"]["dispatch"]
+        with patch.dict(env):
+            policy.update(poll_s=7, busy_interval_s=65, evidence_s=65, deliverable_s=111)
+            mod["configure"](changed)
+            self.assertEqual(env["POLL"],7)
+            self.assertEqual(env["BUSY_INTERVAL"],65)
+            messages = [{"from":"h","to":"w","created":0}]
+            self.assertEqual(mod["deadlines"](messages,"h",{"w":("%1",)},66)[0][1],"65s-no-report")
+            policy["poll_s"] = 0
+            with self.assertRaises(ValueError):
+                mod["configure"](changed)
+
+    def test_handoff_uses_live_claims_and_evidence_only(self):
+        team = {"one":("%8","codex",10,"/wt","a"), "two":("%7","codex",11,"/wt2","b")}
+        rows = {"a":dict(status="done",owner="one"),"b":dict(status="pending",owner="two"),
+                "c":dict(status="pending"),"d":dict(status="pending",owner="other")}
+        check = lambda: mod["task_progress"](team,([{"id":"c"},{"id":"d"}],rows))
+        self.assertIn("1 missing evidence, 1 unowned",check())
+        rows["a"].update(verification_evidence="tests and release receipts")
+        self.assertIn("1 attached tasks marked done",check())
+        rows["a"]["owner"]="other"
+        self.assertIn("0 attached tasks marked done",check())
+        self.assertNotIn("%8",check())
 
     def test_missing_report_deadlines(self):
         f = mod["deadlines"]
@@ -141,7 +167,7 @@ class Dispatch(unittest.TestCase):
             return "0" if cmd=="display-message" else "Working (esc to interrupt) › Ask Codex to do anything"
         with patch.dict(env, API={"mios_worker_launch":native},
                         blockers=Mock(return_value=[("%1","goal-stalled","task")]),
-                        inventory=Mock(return_value="verified sample"),
+                        inventory=Mock(return_value="verified sample"), release_context=Mock(return_value="live claims"),
                         recipients=Mock(return_value=group), chat=Mock(return_value="uuid"),
                         tm=tm, read=Mock(return_value=state), record=Mock()), \
                 patch.object(pathlib.Path,"resolve",return_value=exe), \
@@ -153,6 +179,8 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(queue.call_args.kwargs["cwd"],"/head")
             self.assertIn("%1 goal-stalled",queue.call_args.args[0][-1])
             self.assertIn("verified sample",queue.call_args.args[0][-1])
+            self.assertIn("live claims",queue.call_args.args[0][-1])
+            self.assertIn("next eligible task",queue.call_args.args[0][-1])
             self.assertNotIn("--resume",queue.call_args.args[0])
 
     def test_notify_once_and_only_owned(self):

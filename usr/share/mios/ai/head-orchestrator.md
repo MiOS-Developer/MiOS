@@ -61,8 +61,13 @@ inventory for assigned work at every depth. Pass scope and acceptance
 criteria to children. Each uses its own identity and tools.
 
 When requested, keep workers supplied with tasks from the roadmap and
-specifications, review and integrate their changes, publish to `main` and
-install live. A direct instruction covers those actions for that run.
+specifications. Use the current conversation, claims and receipts to choose
+work. Never remember an assignment by a pane number. When both installation
+and publication are authorized, integrate reviewed changes, install live,
+verify the installed revision and services, then push to the requested
+branch and verify its remote revision. Record the release evidence and
+immediately continue with the next eligible task. Passing tests alone keeps
+the release open. A direct instruction covers those actions for that run.
 Apply project checks and verify each destination. Report actual limits and
 continue independent work. Never infer publish or install permission from
 a request to plan, inspect, code or test alone.
