@@ -1485,6 +1485,36 @@ fn dispatch(state: &mut Value, request: &Value, now: u64) -> Result<Value, Strin
     dispatch_relay(state, request, now, &[])
 }
 
+// A compacted head can request a fresh lease only through the original live
+// stdio MCP process. Never accept a PID from the request as proof of origin.
+#[cfg(target_os = "linux")]
+fn same_head_runtime(prior: &Value, request: &Value) -> bool {
+    let Some(pid) = prior["runtime_pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else { return false };
+    let Some(start) = prior["runtime_start"].as_u64() else { return false };
+    let Some(id) = request["agent_id"].as_str() else { return false };
+    let Some(generation) = request["workspace_id"].as_str() else { return false };
+    if prior["closed"] == true || request["role"] != "head" || prior["kind"] != request["kind"]
+        || !id.starts_with("head-") || generation.len() < 8 || !generation.is_ascii()
+        || !id.ends_with(&format!("-{}", &generation[..8]))
+        || request["runtime_pid"] != pid.to_string() || request["runtime_start"] != start.to_string()
+        || prior.get("parent_agent_id").is_some() || request.get("parent_agent_id").is_some()
+        || workspace_process_start(pid).ok() != Some(start) {
+        return false;
+    }
+    let Ok(record) = fs::read_to_string("/proc/self/stat") else { return false };
+    let parent = record.rsplit_once(") ").and_then(|(_, fields)| fields.split_whitespace().nth(1))
+        .and_then(|v| v.parse::<u32>().ok());
+    if parent != Some(pid) { return false; }
+    let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+    let Ok(env) = fs::read(format!("/proc/{pid}/environ")) else { return false };
+    cmd.split(|b| *b == 0).nth(1) == Some(b"/usr/libexec/mios/mios-mcp-server".as_slice())
+        && env.split(|b| *b == 0).any(|v| v == b"MIOS_AGENT_ROLE=head")
+        && workspace_process_start(pid).ok() == Some(start)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_head_runtime(_: &Value, _: &Value) -> bool { false }
+
 /// The relay's mailbox actions. `held` names identities a persisted
 /// coordinator lease references; registration cleanup never retires them.
 fn dispatch_relay(
@@ -1571,7 +1601,7 @@ fn dispatch_relay(
         });
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
-            if prior["token_hash"] != digest(token) {
+            if prior["token_hash"] != digest(token) && !same_head_runtime(prior, request) {
                 return Err("agent identifier already registered by another lease".into());
             }
         } else if agents.len() as u64 >= max_agents {
@@ -2229,7 +2259,16 @@ fn workspace_nested(
         Some(value) if value.as_str() == Some("balanced") => {
             let min_width = workspace_number(config, "worker_min_columns", 3, 100)?;
             let min_height = workspace_number(config, "worker_min_rows", 3, 80)?;
-            return workspace_worker_grid(rect, panes, min_width, min_height);
+            // Prefer configured tile sizes. Reclaim a border row at density
+            // boundaries, then scale both axes by the same fraction. The
+            // terminal dimensions, not an arbitrary worker count, bound zoom.
+            for step in (1..=min_height).rev() {
+                let width = (min_width * step / min_height).max(3);
+                if let Ok(grid) = workspace_worker_grid(rect, panes, width, step.max(3)) {
+                    return Ok(grid);
+                }
+            }
+            return Err("worker grid exceeds terminal dimensions".into());
         }
         Some(_) => return Err("invalid [mcp.tmux.workspace].worker_layout".into()),
     }
@@ -2511,7 +2550,12 @@ fn workspace_worker_capacity(
     let Ok((_, rect)) = workspace_monitor_split(config, &policy, right) else {
         return Ok(0);
     };
-    let limit = policy.depth.unwrap_or(workers.len()).min(workers.len());
+    // Spiral depth is a recursion guard, never a grid ceiling.
+    let limit = if config["worker_layout"] == "balanced" {
+        workers.len().min(((rect.w + 1) / 4) * ((rect.h + 1) / 4))
+    } else {
+        policy.depth.unwrap_or(workers.len()).min(workers.len())
+    };
     for count in (1..=limit).rev() {
         if workspace_nested(rect, &workers[..count], policy.turn(policy.start), config).is_ok() {
             return Ok(count);
@@ -5151,6 +5195,20 @@ mod tests {
     fn request(action: &str, id: &str) -> Value {
         json!({"action":action,"agent_id":id,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"codex","config":{"lease_s":60,"mailbox_retention_s":120,"queue_offline":true,"max_agents":2,"max_pending":2,"max_message_bytes":256,"max_receipts":2}})
     }
+    #[test]
+    fn forged_head_runtime_cannot_rotate_mailbox() {
+        let mut state = json!({"agents":{},"messages":[]});
+        let mut r = request("register", "head-example-12345678");
+        r["role"] = json!("head");
+        r["workspace_id"] = json!("12345678");
+        r["runtime_pid"] = json!(std::process::id().to_string());
+        r["runtime_start"] = json!("1");
+        dispatch(&mut state, &r, 10).unwrap();
+        let before = state.clone();
+        r["token"] = json!("b".repeat(64));
+        assert!(dispatch(&mut state, &r, 12).is_err());
+        assert_eq!(state, before);
+    }
     fn observer_request() -> Value {
         json!({"action":"observe","observation":{"max_rows":32,"human_socket":"mios-human",
             "socket_roots":[],"colors":{"fg":"#E7DFD3"}}})
@@ -6218,6 +6276,19 @@ mod succession {
 mod responsive_workspace {
     use super::*;
 
+    #[test]
+    fn balanced_grid_scales_with_terminal_in_both_axes() {
+        let mut cfg = config();
+        cfg["worker_layout"] = json!("balanced");
+        cfg["worker_min_columns"] = json!(36);
+        cfg["worker_min_rows"] = json!(8);
+        cfg["layout"]["monitor_share"] = json!(0.2360679774997897);
+        cfg["layout"]["spiral_depth"] = json!(4);
+        for (w, h, count) in [(252,45,16), (480,120,64), (640,180,128)] {
+            let panes: Vec<_> = (1..=count).map(|n| format!("%{n}")).collect();
+            assert_eq!(workspace_worker_capacity(&cfg, w, h, &panes, false).unwrap(), count);
+        }
+    }
     fn config() -> Value {
         json!({"head_percent":38,"desktop_head_percent":38,"desktop_min_columns":160,
             "desktop_min_rows":40,"portrait_ratio_percent":200,"minimum_head_rows":16,
