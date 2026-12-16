@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from math import isfinite
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 import re
 from typing import Optional
@@ -62,17 +63,37 @@ def extract_code(args: dict) -> str:
     return ""
 
 def validate_request(args: dict) -> tuple:
+    a = args if isinstance(args, dict) else {}
+    for field in ("lang", "language"):
+        if a.get(field) is not None and not isinstance(a[field], str):
+            return False, {"error": f"invalid language ({field}): expected a string"}
+    requested_lang = a.get("lang") or a.get("language")
+
+    timeout = a.get("timeout", a.get("timeout_s", 60))
+    if timeout is not None:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float, str)):
+            return False, {"error": "invalid timeout: expected a number or numeric string"}
+        try:
+            int(timeout)
+        except (TypeError, ValueError, OverflowError):
+            return False, {"error": "invalid timeout: expected a number or numeric string"}
+
+    requested_net = a.get("net") if a.get("net") is not None else a.get("network")
+    if requested_net is not None and not isinstance(requested_net, (bool, int, float, str)):
+        return False, {"error": "invalid network flag: expected a boolean, number, or string"}
+    if isinstance(requested_net, float) and not isfinite(requested_net):
+        return False, {"error": "invalid network flag: expected a finite number"}
+
     code = extract_code(args)
     if not code:
         return False, {"error": "no code provided (expected `code`/`source`)"}
     if len(code) > MAX_CODE_CHARS:
         return False, {"error": f"code too large ({len(code)} > {MAX_CODE_CHARS} chars)"}
-    a = args if isinstance(args, dict) else {}
     return True, {
         "code": code,
-        "lang": normalize_lang(a.get("lang") or a.get("language")),
-        "timeout": clamp_timeout(a.get("timeout", a.get("timeout_s", 60))),
-        "net": _truthy(a.get("net") if a.get("net") is not None else a.get("network")),
+        "lang": normalize_lang(requested_lang),
+        "timeout": clamp_timeout(timeout),
+        "net": _truthy(requested_net),
     }
 
 def _truthy(v) -> bool:

@@ -81,6 +81,29 @@ def t_validate_request() -> None:
     ok4, p4 = cm.validate_request({"code": "ls", "net": "yes"})
     _check("validate: net truthy parsed", ok4 and p4.get("net") is True)
 
+    for field, value, label in (
+            ("lang", [], "language list"),
+            ("timeout", {}, "timeout object"),
+            ("network", [], "network list"),
+            ("net", float("nan"), "network nonfinite number")):
+        ok_bad, result = cm.validate_request({"code": "print('offline')", field: value})
+        _check(f"validate: rejects malformed {label}",
+               ok_bad is False and label.split()[0] in result.get("error", ""),
+               str(result))
+
+    ok_alias, alias_payload = cm.validate_request(
+        {"code": "print(1)", "language": "python3", "timeout_s": "7", "network": "false"})
+    _check("validate: aliases and inert network string preserved",
+           ok_alias and alias_payload["lang"] == "python" and
+           alias_payload["timeout"] == 7 and alias_payload["net"] is False,
+           str(alias_payload))
+
+    ok_default, default_payload = cm.validate_request({"code": "print(1)"})
+    _check("validate: valid defaults retained",
+           ok_default and default_payload["lang"] == cm.DEFAULT_LANG and
+           default_payload["timeout"] == 60 and default_payload["net"] is False,
+           str(default_payload))
+
 def t_gating() -> None:
     _check("enable: missing -> off", cm.is_enabled({}) is False)
     _check("enable: None -> off", cm.is_enabled(None) is False)
