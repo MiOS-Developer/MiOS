@@ -37,7 +37,7 @@ panes attached. Report the live count, remaining gap and next recovery action.
    grants no launch authority. While idle, observe and report only.
 2. Call `mios_tmux_worker_context`. Check the caller, generation, revision and
    available harnesses. Register the witnessed head via `mios_agent_register`.
-   Keep its lease private. Reconcile `mios_agent_list`, `mios_workspace_slots`,
+   Use the session-bound lease and omit credentials when the tool schema omits them. Reconcile `mios_agent_list`, `mios_workspace_slots`,
    `mios_agent_receive`, receipts and running processes. Reuse active assignments.
    Verify the current tool list and read the relevant installed skills for
    the head, each worker and each subagent. Check repository write access,
@@ -48,8 +48,7 @@ panes attached. Report the live count, remaining gap and next recovery action.
    owned worktrees and a testable outcome. Respect outstanding claims across
    heads. Split broad goals into real issues. Never manufacture busywork.
 4. For an authorized rolling backlog in `awaiting_instruction`, call
-   `mios_tmux_fleet_start` with the returned run_id, generation, private
-   head_token, eligible agent, the operator's exact instruction and numeric
+   `mios_tmux_fleet_start` with the returned run_id, generation, eligible agent, the operator's exact instruction and numeric
    target. For 12+ request at least 12 where capacity permits. Count only
    witnessed running workers. Report requested, admitted, running and blocked
    separately. Never treat a preset shard size as the operator's limit.
@@ -77,7 +76,7 @@ panes attached. Report the live count, remaining gap and next recovery action.
    tested revision, then read back the deployed hash and service health on
    each target. Keep quorum intact. Failed checks block the affected release.
 8. On stop or scope exhaustion call `mios_tmux_fleet_stop` for the active
-   run_id, generation and head_token. Stop refill and wake checks. Preserve
+   run_id and generation. Stop refill and wake checks. Preserve
    attached workers, task IDs, worktrees and receipts across lease loss or
    head failure. Reconcile on return. A new run requires a new operator
    instruction. Report verified counts, remaining blockers, evidence paths,

@@ -685,6 +685,29 @@ def _native_executable(api, row):
     return path
 
 
+def native_slot(ledger, ui, pane, info, launch, generation):
+    """Read-only evidence. Never adopt a fleet worker as a releasable helper."""
+    if (not HEX.fullmatch(launch) or info["owner"] != launch or not info["isAlive"]
+            or info["workerHead"] != ui["pane"] or not info["slot"].isdigit()):
+        return None
+    row = ledger.get(launch)
+    if (not row or row.get("launch_id") != launch or row.get("generation") != generation
+            or row.get("state") != "cli_started" or row.get("pane") != pane
+            or row.get("head_pane") != ui["pane"] or row.get("socket") != ui["socket"]
+            or row.get("session") != ui["session"] or row.get("window") != ui["window"]
+            or str(row.get("bootstrap_pid")) != info["pid"]):
+        return None
+    try:
+        pid = row["bootstrap_pid"]
+        if process_identity(pid)[1] != row["bootstrap_start"] or not descendant(row["cli_pid"], pid):
+            return None
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+    return {"slot": int(info["slot"]), "paneId": pane, "pid": info["pid"], "size": info["size"],
+            "dynamic": True, "isAlive": True, "busy": True, "agentKind": row["agent"],
+            "workerId": row["worker_id"], "taskId": row["task_id"], "source": "fleet"}
+
+
 def _worker_window_allowed(ui, row):
     if ui.get("window") == row.get("window"):
         return True
@@ -735,9 +758,59 @@ def _find_worker(api):
     return ledger, row
 
 
+# Never put a head credential in the conversation. The original MCP process
+# survives model compaction. The binding is scoped to the witnessed generation.
+_HEAD_LEASES = {}
+_HEAD_LOCK = threading.RLock()
+
+
+def _bound_head(api):
+    if api.get("_VERIFIED_WORKSPACE") == "workspace_head":
+        ctx = _head_context(api)
+        return (ctx["head_id"], ctx["generation"], ctx["socket"], ctx["head_pane"])
+    return None
+
+
+def _head_mail(api, binding, name, args):
+    agent, generation, _, _ = binding
+    if args.get("agent_id", agent) != agent or "token" in args:
+        raise Blocked("head_identity_is_bound")
+    with _HEAD_LOCK:
+        token = _HEAD_LEASES.get(binding)
+        request = dict(args, agent_id=agent)
+        if name == "mios_agent_register":
+            request.update(role="head", workspace_id=generation)
+        elif not token:
+            raise Blocked("head_registration_required")
+        if token:
+            request["token"] = token
+        receipt = api["_agent_relay_call"](name, request)
+        if name == "mios_agent_register":
+            private = receipt.pop("token")
+            if receipt.get("agent_id") != agent or len(private) < 32:
+                raise Blocked("head_registration_unverified")
+            _HEAD_LEASES[binding] = private
+            receipt["bound"] = True
+        if name == "mios_agent_unregister":
+            _HEAD_LEASES.pop(binding, None)
+        return receipt
+
+
 def project_relay_rows(api, rows):
     if _find_worker(api) is None:
-        return rows
+        if api.get("_VERIFIED_WORKSPACE") != "workspace_head":
+            return rows
+        projected = json.loads(json.dumps(rows))
+        for tool in projected:
+            name = tool.get("name", "")
+            if name not in WORKER_MAIL | {START, STOP, LAUNCH, "mios_agent_register", "mios_agent_unregister"}:
+                continue
+            schema = tool["inputSchema"]
+            for key in ("token", "head_token"):
+                schema["properties"].pop(key, None)
+            schema["required"] = [k for k in schema.get("required", []) if k in schema["properties"]]
+            tool["description"] += " The witnessed MCP session holds the lease. Omit all credentials."
+        return projected
     result = []
     for row in rows:
         name = row.get("name", "")
@@ -748,15 +821,22 @@ def project_relay_rows(api, rows):
         if name in WORKER_MAIL:
             row = json.loads(json.dumps(row))
             schema = row["inputSchema"]
-            for key in ("agent_id", "token"):
-                schema["properties"].pop(key, None)
-            schema["required"] = [k for k in schema["required"] if k not in {"agent_id", "token"}]
+            allowed = {"mios_agent_send": {"to", "message", "message_id"},
+                       "mios_agent_receive": set(), "mios_agent_ack": {"message_id"}}[name]
+            schema["properties"] = {k: v for k, v in schema["properties"].items() if k in allowed}
+            schema["required"] = [k for k in schema["required"] if k in allowed]
+            if name == "mios_agent_send":
+                row["description"] = "Send a short update to your assigned head using to, message and message_id."
         result.append(row)
     return result
 
 
 def relay_call(api, name, args):
     binding = _find_worker(api)
+    if binding is None and name in WORKER_MAIL | {"mios_agent_register", "mios_agent_unregister"}:
+        head = _bound_head(api)
+        if head:
+            return _head_mail(api, head, name, args)
     if binding is None or name in WORKER_READ:
         return api["_agent_relay_call"](name, args)
     ledger, row = binding
@@ -1119,6 +1199,13 @@ def call(api, name, args):
                 raise Blocked("worker_context_unavailable")
             return public(binding[1])
         ctx = _head_context(api, require_worktree=(name in {LAUNCH, START}))
+        if name in (START, STOP, LAUNCH) and api.get("_VERIFIED_WORKSPACE") == "workspace_head":
+            key = (ctx["head_id"], ctx["generation"], ctx["socket"], ctx["head_pane"])
+            with _HEAD_LOCK:
+                token = _HEAD_LEASES.get(key)
+            if not token or args.get("head_token", token) != token:
+                raise Blocked("head_registration_required")
+            args = dict(args, head_token=token)
         if name in (START, STOP):
             return _fleet_control(api, ctx, name, args)
         if name == CONTEXT:

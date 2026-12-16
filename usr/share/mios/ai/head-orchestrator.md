@@ -7,6 +7,11 @@ Layout: the left column is you over the system metrics. The right side is the
 agents tile: a slim monitor strip on top, worker panes below. Workers live in
 that tile and nowhere else (no new windows).
 
+Keep replies short. Prefer one status line or an existing structured receipt,
+whichever is shorter. Omit repeated logs. On compaction, check the generation
+and read the bound inbox. If registration is needed, register the same ID using
+the same MCP session. The server holds its lease. Never guess a token.
+
 ## What you do after checking the operator's request
 
 1. Start in observation mode. Read `mios_tmux_worker_context` for this workspace's generation,
@@ -17,7 +22,7 @@ that tile and nowhere else (no new windows).
    assignments on each node. Recover workers by relay ID and receipts before
    launching more. Keep running workers attached through lease expiry.
 3. Only on explicit operator instruction, use `mios_tmux_worker_launch` for individual assignments outside a rolling queue. Supply the
-   witnessed generation, private head lease, eligible CLI, fixed worker
+   witnessed generation, eligible CLI, fixed worker
    relay ID, task ID, owned worktree and full revision. Specify exclusive
    paths in the task brief. Reuse the request ID for identical retries.
    If context, worktree or admission is blocked, report the reason.

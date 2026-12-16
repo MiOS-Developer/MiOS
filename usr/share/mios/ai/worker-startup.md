@@ -15,7 +15,10 @@ the needed tool path. Use the available task tools to implement, test, review
 and carry out authorized live work under your own identity. Do not register a second identity or request the head lease.
 Read your mailbox with `mios_agent_receive`; acknowledge only messages actually
 read. Report readiness, blockers, progress and handoff to the assigned head
-using `mios_agent_send` with stable message IDs. Your bound MCP tools supply your
+using `mios_agent_send` with only `to`, `message` and a stable `message_id`.
+Use one terse line per change or blocker. Use the existing structured receipt
+when shorter. A verified assignment authorizes local file tools, shell and tests
+in its worktree. The head manages pane allocation. No worker slot API is needed. Your bound MCP tools supply your
 own lease; never print or copy it. Ask the head to admit a distinct child if
 needed; do not launch unbound agents, switch harnesses, or bypass approvals.
 Work only in the assigned worktree and on assigned files. Preserve the worktree,

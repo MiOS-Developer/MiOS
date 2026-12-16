@@ -10,6 +10,54 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class WorkspaceRecoveryTests(unittest.TestCase):
+    def test_bound_head_survives_context_loss_without_exporting_lease(self):
+        key = ("head-test", "g", "/socket", "%1")
+        calls = []
+        def api_call(name, args):
+            calls.append(args)
+            return {"agent_id": "head-test", "token": "x"*64} if name.endswith("register") else {"messages": []}
+        api = {"_agent_relay_call": api_call}
+        with patch.object(launcher, "_HEAD_LEASES", {}):
+            result = launcher._head_mail(api, key, "mios_agent_register", {"kind":"codex"})
+            self.assertNotIn("token", result)
+            self.assertTrue(result["bound"])
+            launcher._head_mail(api, key, "mios_agent_receive", {})
+            self.assertEqual(calls[-1]["token"], "x"*64)
+            with self.assertRaisesRegex(launcher.Blocked, "head_registration_required"):
+                launcher._head_mail(api, ("head-test","new","/socket","%1"), "mios_agent_receive", {})
+            with self.assertRaisesRegex(launcher.Blocked, "head_identity_is_bound"):
+                launcher._head_mail(api, key, "mios_agent_receive", {"agent_id":"other"})
+
+    def test_bound_worker_schema_matches_dispatch(self):
+        fields = dict.fromkeys(("to", "message", "message_id", "agent_id", "token", "kind", "workspace_id"), {})
+        tool = {"name":"mios_agent_send", "inputSchema":{"properties":fields, "required":list(fields)}}
+        with patch.object(launcher, "_find_worker", return_value=object()):
+            schema = launcher.project_relay_rows({}, [tool])[0]["inputSchema"]
+        self.assertEqual(set(schema["properties"]), {"to", "message", "message_id"})
+        self.assertIn("token", fields)
+        with self.assertRaises(launcher.Blocked):
+            launcher.relay_args({"head_id":"head"}, "mios_agent_send", {"to":"stranger"}, "x"*64)
+
+    def test_fleet_slots_require_live_matching_process_and_generation(self):
+        from unittest.mock import Mock
+        ledger = Mock()
+        ui = dict(socket="/s",session="main",window="@1",pane="%1")
+        info = dict(owner="a"*64,isAlive=True,workerHead="%1",slot="2",pid="9",size="40x10")
+        row = dict(launch_id="a"*64,generation="g",state="cli_started",pane="%2",head_pane="%1",
+                   socket="/s",session="main",window="@1",bootstrap_pid=9,bootstrap_start=11,
+                   cli_pid=15,agent="codex",task_id="task",worker_id="worker")
+        ledger.get.return_value = row
+        with patch.object(launcher, "process_identity", return_value=(1,11)), patch.object(launcher, "descendant", return_value=True):
+            result = launcher.native_slot(ledger, ui, "%2", info, "a"*64, "g")
+            self.assertEqual(result["workerId"], "worker")
+            for change in ({"owner":"b"*64},{"isAlive":False},{"pid":"8"},{"workerHead":"%3"}):
+                self.assertIsNone(launcher.native_slot(ledger, ui, "%2", {**info,**change}, "a"*64, "g"))
+            self.assertIsNone(launcher.native_slot(ledger, ui, "%2", info, "a"*64, "new"))
+            with patch.object(launcher, "descendant", return_value=False):
+                self.assertIsNone(launcher.native_slot(ledger, ui, "%2", info, "a"*64, "g"))
+
+
 class RuntimeProfileTests(unittest.TestCase):
     def test_filtered_runtime_requires_private_owned_directory(self):
         import stat

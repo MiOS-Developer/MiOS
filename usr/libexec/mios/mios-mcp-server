@@ -2142,7 +2142,7 @@ class _TmuxBridge:
                 "slots": [],
                 "reservedEmptySlots": [],
             }
-        fmt = "#{pane_id}|#{@mios-mcp-owner}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-workspace-reserved}|#{@mios-agent-kind}|#{pane_dead}|#{pane_pid}|#{pane_width}x#{pane_height}"
+        fmt = "#{pane_id}|#{@mios-mcp-owner}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-workspace-reserved}|#{@mios-agent-kind}|#{pane_dead}|#{pane_pid}|#{pane_width}x#{pane_height}|#{@mios-worker-launch-id}"
         result = await asyncio.to_thread(
             subprocess.run,
             ["tmux", "-u", "-S", ui["socket"], "list-panes", "-t", ui["window"], "-F", fmt],
@@ -2152,11 +2152,11 @@ class _TmuxBridge:
         reserved_empty = []
         for line in result.stdout.splitlines():
             parts = line.split("|")
-            if len(parts) != 9:
+            if len(parts) != 10:
                 continue
-            pane_id, owner, worker_head, slot_str, reserved_pid, agent_kind, dead, pid, size = parts
+            pane_id, owner, worker_head, slot_str, reserved_pid, agent_kind, dead, pid, size, launch = parts
             live_by_pane[pane_id] = {
-                "owner": owner, "workerHead": worker_head, "slot": slot_str,
+                "owner": owner, "workerHead": worker_head, "slot": slot_str, "launch": launch,
                 "reservedPid": reserved_pid, "agentKind": agent_kind or None,
                 "isAlive": dead == "0", "pid": pid, "size": size,
             }
@@ -2168,6 +2168,16 @@ class _TmuxBridge:
                     "empty": True,
                 })
         slots = []
+        if self.desktop and any(info["launch"] for info in live_by_pane.values()):
+            def fleet_slots():
+                ctx = _workspace_call("launch-context", ui)
+                if not ctx.get("managed") or ctx.get("head") != ui["pane"] or ctx.get("window") != ui["window"]:
+                    return []
+                ledger = mios_worker_launch._ledger(globals())
+                return [slot for pane, info in live_by_pane.items()
+                        if (slot := mios_worker_launch.native_slot(
+                            ledger, ui, pane, info, info["launch"], ctx["generation"]))]
+            slots.extend(await asyncio.to_thread(fleet_slots))
         for slot_num, record in sorted(self.visible_slots.items()):
             info = live_by_pane.get(record["pane"])
             if info and info["owner"] == self.owner_id and info["pid"] == record.get("pid"):
@@ -4141,6 +4151,15 @@ def main() -> int:
             backend, chosen_args = _codex_launch_policy(
                 name, sys.argv[3:], provider, exports["MIOS_AI_AGENT_MODEL"]
             )
+            if not inspection and os.environ.get("MIOS_AGENT_ROLE") in {"worker", "head"}:
+                # Only session coordination. Leave shell, filesystem and
+                # unrelated tool approvals under the operator's own policy.
+                defaults = []
+                for tool in ("mios_agent_worker_context", "mios_agent_receive", "mios_agent_ack",
+                             "mios_agent_send", "mios_agent_list", "mios_agent_register",
+                             "mios_tmux_worker_context", "mios_tmux_worker_status", "mios_workspace_slots"):
+                    defaults.extend(["-c", f'mcp_servers.mios-control.tools.{tool}.approval_mode="approve"'])
+                chosen_args = defaults + chosen_args
             sys.argv[3:] = chosen_args
         if backend in {"native", "cloud"}:
             _clear_mios_openai_override(os.environ, endpoint)

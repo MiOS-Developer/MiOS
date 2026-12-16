@@ -1539,6 +1539,7 @@ class TestManagedMcpClientStartup(unittest.TestCase):
                         self.assertEqual(owned["required"], required)
                         self.assertEqual(owned["startup_timeout_sec"], timeout)
                         self.assertTrue(owned["enabled"])
+                        self.assertEqual(data["model_verbosity"], "low")
                         self.assertIn("TMUX", owned["env_vars"])
                         self.assertIn("TMUX_PANE", owned["env_vars"])
                         self.assertIn("/usr/libexec/mios/mios-mcp-server", owned["args"])
@@ -1557,7 +1558,7 @@ class TestManagedMcpClientStartup(unittest.TestCase):
 class TestLaunchAgentReadiness(unittest.TestCase):
     """A real launch must prove inference; local metadata needs no backend."""
 
-    def run_launch(self, arguments, *, ready=True, timeout=3, backend=None, kind="native", environment=None):
+    def run_launch(self, arguments, *, ready=True, timeout=3, backend="local", kind="native", environment=None):
         server = _load_mios_mcp_server_module()
         row = {"name": "local-agent", "kind": kind}
         if backend is not None:
@@ -1568,6 +1569,7 @@ class TestLaunchAgentReadiness(unittest.TestCase):
              mock.patch.object(server.mios_toml, "emit_exports", return_value=exports), \
              mock.patch.object(server.mios_toml, "load_merged", return_value={"mcp": {"tmux": {"timeout_s": timeout}}}), \
              mock.patch.object(server, "_project_agent_clients") as project, \
+             mock.patch.object(server, "_resolve_native_agent_executable", return_value="/fixture/native/local-agent"), \
              mock.patch.object(server.os, "access", return_value=True), \
              mock.patch.object(server.subprocess, "run", return_value=types.SimpleNamespace(returncode=0 if ready else 2, stderr="inference unavailable")) as probe, \
              mock.patch.object(server.subprocess, "call", return_value=0) as launch, \
