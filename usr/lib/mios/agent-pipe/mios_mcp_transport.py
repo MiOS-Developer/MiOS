@@ -8,9 +8,11 @@ mcp.Client. MiOS only owns registry policy, sandbox policy and result mapping.
 from __future__ import annotations
 
 import asyncio
+from bisect import bisect_left
 import logging
 import os
 import re
+import time
 from typing import Optional
 
 try:
@@ -66,6 +68,70 @@ def _connected_info(client: Client) -> dict:
     }
 
 
+_PHASE_METRICS_ENABLED = (_toml_section("mcp") or {}).get("phase_metrics") is True
+_PHASE_BUCKETS_NS = (100_000, 500_000, 1_000_000, 5_000_000, 10_000_000,
+                     50_000_000, 100_000_000, 500_000_000, 1_000_000_000,
+                     5_000_000_000, 30_000_000_000)
+# Process-local only. Keys come from this adapter, never from a peer.
+_PHASE_METRICS: dict[tuple[str, str, str, str, str], list[int]] = {}
+
+
+def _phase_metrics_snapshot() -> dict:
+    """Return an in-process copy, with no export or tool surface."""
+    return {"buckets_ns": _PHASE_BUCKETS_NS,
+            "histograms": {key: tuple(value) for key, value in _PHASE_METRICS.items()}}
+
+
+async def _transport_request(client, operation, invoke):
+    # Baseline path intentionally reads no clock while disabled.
+    enabled = _PHASE_METRICS_ENABLED
+    if enabled:
+        transport = ("stdio" if isinstance(client, _McpStdioClient)
+                     else "sse" if client.transport == "sse" else "http")
+        warmth = "warm" if client._inited else "cold"
+        started = time.monotonic_ns()
+        phases = []
+    outcome = "aborted"
+    try:
+        depth = "initialize"
+        init = await client.initialize()
+        if enabled:
+            phase_end = time.monotonic_ns()
+            phases.append(("initialize", phase_end - started))
+        if not client._inited:
+            outcome = "init_error"
+            return init
+        try:
+            depth = "sdk_roundtrip"
+            result = await invoke()
+            if enabled:
+                roundtrip_end = time.monotonic_ns()
+                phases.append(("sdk_roundtrip", roundtrip_end - phase_end))
+            depth = "mapping"
+            mapped = result.model_dump(by_alias=True, exclude_none=True)
+            if enabled:
+                phases.append(("mapping", time.monotonic_ns() - roundtrip_end))
+            outcome = "tool_error" if operation == "call" and mapped.get("isError") is True else "returned"
+            return {"result": mapped}
+        except Exception as error:
+            outcome = "rpc_error" if depth == "sdk_roundtrip" else "mapping_error"
+            return _failure(error)
+    except asyncio.CancelledError:
+        outcome = "cancelled_wait"
+        raise
+    finally:
+        if enabled:
+            phases.append(("total", time.monotonic_ns() - started))
+            for phase, elapsed in phases:
+                key = (transport, operation, warmth, outcome, phase)
+                bins = _PHASE_METRICS.get(key)
+                if bins is None:
+                    bins = _PHASE_METRICS[key] = [0] * (len(_PHASE_BUCKETS_NS) + 1)
+                i = bisect_left(_PHASE_BUCKETS_NS, elapsed)
+                if bins[i] < (1 << 63) - 1:
+                    bins[i] += 1
+
+
 class _McpHttpClient:
     """Long-lived SDK client for Streamable HTTP or legacy SSE."""
 
@@ -112,27 +178,13 @@ class _McpHttpClient:
                 return _failure(error)
 
     async def list_tools(self, cursor: Optional[str] = None) -> dict:
-        init = await self.initialize()
-        if not self._inited:
-            return init
-        try:
-            result = await self._sdk.list_tools(cursor=cursor)
-            return {"result": result.model_dump(by_alias=True, exclude_none=True)}
-        except Exception as error:
-            return _failure(error)
+        return await _transport_request(self, "list", lambda: self._sdk.list_tools(cursor=cursor))
 
     async def call_tool(self, name: str, arguments: dict,
                         timeout_s: float = 120.0) -> dict:
-        init = await self.initialize()
-        if not self._inited:
-            return init
-        try:
-            result = await self._sdk.call_tool(
-                name, arguments or {}, read_timeout_seconds=timeout_s,
-            )
-            return {"result": result.model_dump(by_alias=True, exclude_none=True)}
-        except Exception as error:
-            return _failure(error)
+        return await _transport_request(self, "call", lambda: self._sdk.call_tool(
+            name, arguments or {}, read_timeout_seconds=timeout_s,
+        ))
 
     async def _close_unlocked(self) -> None:
         if self._sdk is not None:
@@ -208,27 +260,13 @@ class _McpStdioClient:
         return {"error": {"code": -32601, "message": f"unsupported MCP method: {method}"}}
 
     async def list_tools(self, cursor: Optional[str] = None) -> dict:
-        init = await self.initialize()
-        if not self._inited:
-            return init
-        try:
-            result = await self._sdk.list_tools(cursor=cursor)
-            return {"result": result.model_dump(by_alias=True, exclude_none=True)}
-        except Exception as error:
-            return _failure(error)
+        return await _transport_request(self, "list", lambda: self._sdk.list_tools(cursor=cursor))
 
     async def call_tool(self, name: str, arguments: dict,
                         timeout_s: float = 120.0) -> dict:
-        init = await self.initialize()
-        if not self._inited:
-            return init
-        try:
-            result = await self._sdk.call_tool(
-                name, arguments or {}, read_timeout_seconds=timeout_s,
-            )
-            return {"result": result.model_dump(by_alias=True, exclude_none=True)}
-        except Exception as error:
-            return _failure(error)
+        return await _transport_request(self, "call", lambda: self._sdk.call_tool(
+            name, arguments or {}, read_timeout_seconds=timeout_s,
+        ))
 
     async def _close_unlocked(self) -> None:
         if self._sdk is not None:

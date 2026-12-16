@@ -5724,6 +5724,8 @@ mdns_advertise     = false              # announce THIS node's A2A endpoint via 
 mdns_refresh_sec   = 300                # minimum seconds between live mDNS browses (throttle floor)
 
 [mcp]
+# Process-local MCP client latency histograms; no payloads or automatic export.
+phase_metrics = false
 protocol_version = "2026-07-28"
 python = "/usr/lib/mios/mcp/.venv/bin/python3"
 wheelhouse = "usr/share/mios/vendored/wheels"
