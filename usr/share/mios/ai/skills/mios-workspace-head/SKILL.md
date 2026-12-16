@@ -171,6 +171,10 @@ from the verified head. It reads the primary tasks.jsonl, TASKS.md overrides
 and mios-task next. Answer oldest reports first. Review the worker evidence,
 resolve blockers, and continue unfinished work in place. Use the returned
 IDs and current ownership. Never substitute a saved assignment map.
+Use full `--worker-next` to get `proposed_refill` pairs for completed,
+acknowledged clean workers. Review goal scope, dependency and peer path
+ownership before submitting the array to `--worker-refill`. When a prior
+goal is unresolved, resolve it in its original chat before claiming again.
 After accepting a handoff, select disjoint eligible work and pass the five
 fields below to the same command with `--worker-refill`. It runs native
 `mios-task claim --exact` for free tasks and revalidates the worker before

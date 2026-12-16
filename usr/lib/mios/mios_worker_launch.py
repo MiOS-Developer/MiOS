@@ -1387,6 +1387,9 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
         raise Blocked("handoff_claim_unavailable")
     if task.get("owner") == worker and row.get("handoff_digest") == digest(item) and current == target:
         return False
+    # Check before native claim. The adapter cannot replace a held goal.
+    if row.get("native_goal") not in (None, "complete"):
+        raise Blocked("handoff_prior_goal_unresolved")
     if current != item["from_task_id"] or current == target:
         raise Blocked("handoff_prior_changed")
     if (row.get("state") != "cli_started" or row.get("headless_status") != "waiting"
@@ -1498,6 +1501,7 @@ def worker_next(api, *, brief=False, recovery=False):
     eligible, rows = _fleet_registry_state(root)
     rows = _claim_index(rows)
     recovery_rows = []
+    released = set()
     peer_tasks = {task for peer in peer_rosters(ledger.root.parent, ctx["head_id"])
                   for task in peer["members"].values()} if recovery else set()
     workers = []
@@ -1555,6 +1559,10 @@ def worker_next(api, *, brief=False, recovery=False):
             note(w, active, "no_recent_worker_report")
             continue
         report = max(replies,key=lambda m:m["created"])
+        if (row.get("native_goal") == "complete" and report["status"] == "received"
+                and claim.get("status") == "completed" and row.get("checkout_status") in ("current","updated")
+                and row.get("verified_reviewer_pid") == row.get("cli_pid")):
+            released.add(w)
         workers.append(dict(launch_id=file.stem,worker_id=w,from_task_id=active,
                             report_id=report["message_id"],acknowledged=report["status"]=="received",
                             waiting_since=min(m["created"] for m in replies),
@@ -1572,7 +1580,7 @@ def worker_next(api, *, brief=False, recovery=False):
                 batches[-1]["plan"].append(item)
         return {"head": ctx["head_id"], "batches": batches, "review": issues,
                 "dispatch_attention": dispatch_attention}
-    workers.sort(key=lambda r:r["waiting_since"])
+    workers.sort(key=lambda r:(r["waiting_since"],r["worker_id"]))
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
     # Preserve the shared roadmap order used by the daemon.
@@ -1604,9 +1612,19 @@ def worker_next(api, *, brief=False, recovery=False):
                               [number(k) for k in w["owned"]]] for w in workers],
                     candidates=[t.get("number") for t in free[:len(workers)]])
     return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
+                proposed_refill=_propose_refill(workers, released, free),
                 dispatch_attention=dispatch_attention, readiness=readiness,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream","goal","epic")}
                             for t in free[:len(workers)]])
+
+
+def _propose_refill(workers, released, free):
+    """Review-only rows for --worker-refill. Never claim a task in a read."""
+    ready = (w for w in workers if w["worker_id"] in released and not w["owned"])
+    jobs = (t for t in free if not _roadmap_cost(t)[0])
+    return [dict(worker_id=w["worker_id"], launch_id=w["launch_id"],
+                 from_task_id=w["from_task_id"], report_id=w["report_id"], task_id=t["id"])
+            for w, t in zip(ready, jobs)]
 
 
 def handoff(api, items, *, claim=False):

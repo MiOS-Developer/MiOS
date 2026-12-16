@@ -350,6 +350,22 @@ class HandoffTests(unittest.TestCase):
                                  "h": dict(runtime_pid=20, runtime_start=15, expires=10**11)},
                       "messages": [{"from":"w", "to":"h", "message_id":"r", "created":10, "status":"received"}]}
 
+    def test_refill_proposal_only_for_released_workers_and_linked_tasks(self):
+        rows = [dict(self.item, worker_id=k, owned=owned) for k,owned in
+                [("busy", []), ("held", ["mine"]), ("w", []), ("next", [])]]
+        jobs = [dict(id="other"), dict(id="new", goal="roadmap"), dict(id="second", epic="group")]
+        plan = launcher._propose_refill(rows, {"w","held","next"}, jobs)
+        self.assertEqual(plan,[self.item,dict(self.item,worker_id="next",task_id="second")])
+
+    def test_no_claim_against_unresolved_native_goal(self):
+        for status in ("active","blocked","paused","usageLimited","budgetLimited",
+                       "goal_dispatch_deferred_blocked","worker_goal_reconciliation_required"):
+            with self.subTest(status=status), self.assertRaisesRegex(launcher.Blocked, "handoff_prior_goal_unresolved"):
+                launcher._handoff_check(dict(self.row,native_goal=status), self.ctx, self.item,
+                                        self.registry,self.state,20,allow_claim=True)
+        self.assertTrue(launcher._handoff_check(dict(self.row,native_goal="complete"),
+                         self.ctx,self.item,self.registry,self.state,20,allow_claim=True))
+
     def test_rejects_unowned_stale_paused_active_and_unread(self):
         def check(**changes):
             return launcher._handoff_check(dict(self.row, **changes), self.ctx, self.item,
