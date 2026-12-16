@@ -148,13 +148,15 @@ mod cli {
         std::fs::create_dir_all(vendor.parent().unwrap()).unwrap();
         std::fs::write(&vendor, "[ai]\nendpoint = 'http://vendor:1/v1'\n").unwrap();
 
-        let user = root.join("user.toml");
-        std::fs::write(&user, "[ai]\nendpoint = ''\n").unwrap();
+        let user = root.join(".config/mios/mios.toml");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "[ai]\nendpoint = ''\nmodel = 'user-model'\n").unwrap();
 
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mios-resolver"));
         command.env_clear().arg("--emit=json");
         command.env("MIOS_VENDOR_TOML", &vendor);
-        command.env("MIOS_USER_TOML", &user);
+        command.env("HOME", root);
+        command.env("XDG_CONFIG_HOME", "");
         command.env("MIOS_HOST_TOML", root.join("absent-host.toml"));
 
         let output = command.output().unwrap();
@@ -163,12 +165,17 @@ mod cli {
         assert_eq!(
             json["merged"]["ai"]["endpoint"].as_str(),
             Some("http://vendor:1/v1"),
-            "merged.ai.endpoint must retain vendor URL when user sets empty string"
+            "MIOS_AI_ENDPOINT must retain the vendor URL when the user sets an empty string"
         );
         assert_eq!(
             json["exports"]["MIOS_AI_ENDPOINT"].as_str(),
             Some("http://vendor:1/v1"),
             "exports.MIOS_AI_ENDPOINT must be emitted with vendor URL"
+        );
+        assert_eq!(
+            json["merged"]["ai"]["model"].as_str(),
+            Some("user-model"),
+            "empty XDG_CONFIG_HOME must load the user tier from HOME/.config/mios"
         );
     }
 
