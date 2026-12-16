@@ -471,7 +471,7 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
             try:
                 with _tool_span(vname, _sess):
                     res = await asyncio.wait_for(
-                        _mcp_call_tool(vname, args),
+                        _mcp_call_tool(vname, args, from_model=True),
                         timeout=READ_TOOL_ENRICH_TIMEOUT * 2)
             except Exception as e:  # noqa: BLE001
                 res = {"error": str(e)}

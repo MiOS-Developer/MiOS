@@ -319,7 +319,7 @@ def test_inventory_rejects_late_failure_duplicates_and_cursor_loop():
 
 def test_dispatch_uses_inventory_and_drops_stale_result_without_retry():
     calls = []
-    tools = {"mcp.probe.ok": {"server_id": "probe", "tool": "ok"}}
+    tools = {"mcp.probe.ok": {"server_id": "probe", "tool": "ok", "inputSchema": {}}}
     _reset_registry(tools_dict=tools)
     class Fake:
         async def call_tool(self, name, arguments, timeout_s):
@@ -334,3 +334,31 @@ def test_dispatch_uses_inventory_and_drops_stale_result_without_retry():
         assert result["outcome"] == "unknown_effect"
         assert "content" not in result
         assert calls == [("ok", 2.0)]
+
+def test_canonical_args_validate_and_only_model_omits_optional_null():
+    calls = []
+    schema = {"type": "object", "properties": {
+        "choice": {"type": "string", "enum": ["a"]},
+        "nullable": {"type": ["string", "null"]},
+        "needed": {"type": "string"},
+    }, "required": ["needed"], "additionalProperties": False}
+    entry = {"server_id": "probe", "tool": "ok", "inputSchema": schema}
+    _reset_registry(tools_dict={"mcp.probe.ok": entry})
+
+    class Fake:
+        async def call_tool(self, name, arguments, timeout_s):
+            calls.append(arguments)
+            return {"result": {"content": ["accepted"]}}
+
+    args = {"choice": None, "nullable": None, "needed": "ok"}
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
+        assert _run(mc.dispatch_tool_call("probe", "ok", args))["code"] == -32602
+        assert _run(mc.dispatch_tool_call("probe", "ok", {"choice": "b", "needed": "ok"}))["code"] == -32602
+        assert _run(mc.dispatch_tool_call("probe", "ok", {"needed": None}))["code"] == -32602
+        assert calls == []
+        assert _run(mc._mcp_call_tool("mcp.probe.ok", args, from_model=True))["content"] == ["accepted"]
+        assert calls == [{"nullable": None, "needed": "ok"}]
+        assert args["choice"] is None
+        entry["inputSchema"] = {"$ref": "https://example.invalid/blocked.json"}
+        assert _run(mc.dispatch_tool_call("probe", "ok", {}))["code"] == -32602
+        assert len(calls) == 1

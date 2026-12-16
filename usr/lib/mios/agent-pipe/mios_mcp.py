@@ -21,6 +21,8 @@ from fastapi.responses import JSONResponse
 from mios_config import _toml_section
 from mios_mcp_schema import (          # noqa: F401 -- re-exported: importers and tests use mios_mcp
     convert_mcp_to_openai_schema,
+    canonical_mcp_arguments,
+    McpWireContractError,
     make_schema_strict,
     _mcp_tool_to_openai_tool,
 )
@@ -522,7 +524,7 @@ async def dispatch_tool_call(server_id: str, tool_name: str, arguments: dict, ti
                 "tool": tn, "server_id": sid}
     return await _mcp_call_tool(key, arguments, timeout_s=timeout_s)
 
-async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0) -> dict:
+async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0, *, from_model: bool = False) -> dict:
     """Forward a tools/call to the MCP server that owns this namespaced tool."""
     async with _MCP_CLIENT_LOCK:
         info = _MCP_CLIENT_TOOLS.get(key)
@@ -537,7 +539,12 @@ async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0) -> dict
     cli = clients.get(sid)
     if cli is None:
         return {"error": f"MCP client unavailable: {key}", "tool": key}
-    resp = await cli.call_tool(target_tool, args or {}, timeout_s=timeout_s)
+    try:
+        wire = canonical_mcp_arguments(info.get("inputSchema"), args, from_model=from_model)
+    except (ImportError, McpWireContractError):
+        return {"error": "MCP arguments or admitted input schema failed validation",
+                "code": -32602, "tool": key}
+    resp = await cli.call_tool(target_tool, wire, timeout_s=timeout_s)
     async with _MCP_CLIENT_LOCK:
         if _MCP_CLIENT_TOOLS.get(key) is not info:
             return {"error": "MCP inventory changed after dispatch; operation outcome unknown",
@@ -644,8 +651,10 @@ async def mcp_dispatch_logic(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "invalid json"}, status_code=400)
 
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "request must be an object"}, status_code=400)
     tool = str(body.get("tool") or body.get("name") or "").strip()
-    args = body.get("args") or body.get("arguments") or {}
+    args = body.get("args", body.get("arguments", {}))
     if not tool:
         return JSONResponse({"error": "missing 'tool'"}, status_code=400)
 
