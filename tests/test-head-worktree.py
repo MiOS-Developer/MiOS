@@ -70,6 +70,48 @@ class NativeGoalTests(unittest.TestCase):
             self.assertEqual(client.ensure_goal("later","next",replace=True),status)
             self.assertNotIn("later",goal["objective"])
 
+    def test_exact_goal_distinguishes_no_write_from_uncertain_write(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        for initial in ("paused", "blocked", "usageLimited", "budgetLimited", "complete"):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as tmp:
+                ledger = launcher.Ledger(Path(tmp)/"receipts", 2)
+                row = dict(launch_id="a"*64, generation="g", state="cli_started",
+                           cli_pid=11, resume_chat="t", head_id="h", worker_id="w",
+                           task_id="old", current_task_id="new", handoff_at=10,
+                           handoff_message_id="exact")
+                ledger._write(row)
+                client = launcher.PaneServer.__new__(launcher.PaneServer)
+                client.thread, client.row, client.child = "t", row, SimpleNamespace(pid=11)
+                client.tool = Mock(return_value={"status":"received","message_id":"exact"})
+                native = dict(threadId="t", status=initial, objective="incumbent")
+                writes = []
+                def rpc(method, **kwargs):
+                    if method == "thread/goal/set":
+                        writes.append(kwargs)
+                        raise launcher.Blocked("headless_server_timeout")
+                    return {"goal": dict(native)}
+                client.rpc = rpc
+                mail = [dict(message_id="exact", message="/goal new implement", created=11,
+                             status="queued", **{"from":"h","to":"w"})]
+                known = initial != "complete"
+                code = "goal_dispatch_deferred_" + initial if known else "headless_server_timeout"
+                with self.assertRaisesRegex(launcher.Blocked, code):
+                    client.apply_bound_goal(ledger, mail)
+                self.assertEqual(ledger._read(row["launch_id"])["goal_dispatch"]["state"],
+                                 "deferred_no_write" if known else "unconfirmed")
+                client.tool.assert_not_called()
+                native["status"] = "complete"
+                retry = code if known else "worker_goal_reconciliation_required"
+                with self.assertRaisesRegex(launcher.Blocked, retry):
+                    client.apply_bound_goal(ledger, mail)
+                self.assertEqual(len(writes), 0 if known else 1)
+                client.tool.assert_not_called()
+                native.update(status="active", objective=client.goal_objective("new","implement"))
+                client.apply_bound_goal(ledger, mail)
+                client.tool.assert_called_once_with("mios_agent_ack", message_id="exact")
+                self.assertEqual(len(writes), 0 if known else 1)
+
     def test_native_goal_and_paused_resume(self):
         client = launcher.PaneServer.__new__(launcher.PaneServer)
         client.thread = "thread"

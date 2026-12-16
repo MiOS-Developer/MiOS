@@ -114,6 +114,9 @@ prove completion or authorize a new claim.
 `dispatch_attention` shows
 bound assignments without a received witness, separately from new work.
 `unconfirmed` includes missing or expired evidence and does not permit replay.
+A `deferred_no_write` goal state means the incumbent native goal was protected
+and no replacement write was attempted. The exact receipt stays queued; this
+evidence is not authorization to retry or acknowledge it.
 Reconcile the exact recipient and message ID first. Record
 completion with mios-task and verification evidence after review and live
 verification. Re-read the registry for the next batch.
