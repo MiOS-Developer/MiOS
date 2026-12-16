@@ -81,6 +81,12 @@ verification. Re-read the registry for the next batch.
 
 ## Bounded dispatch and recovery
 
+Read inbox pages in order. If `remaining` is positive, acknowledge only
+messages actually read and receive again. Act on each page before fetching
+more. In code mode, extract only needed fields from structuredContent or
+parse text once. Avoid printing both copies or the entire agent list.
+After compaction resume from the last confirmed ID and current ownership.
+
 Use the compact result first. Filter full tracker output locally to the
 candidate IDs. Never paste an entire task registry into the conversation.
 Answer the oldest actionable reports and refill independent slots before

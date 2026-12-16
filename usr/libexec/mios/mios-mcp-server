@@ -2789,7 +2789,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                 inventory = getattr(_ctx.lifespan_context, "agent_inventory", None)
                 if params.name == "mios_agent_observe" and (params.arguments or {}).get("scope", "global") == "global" and inventory is not None:
                     data = inventory.snapshot(data)
-                return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(data))], structuredContent=data)
+                return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, separators=(",", ":")))], structuredContent=data)
             except Exception as error:
                 return types.CallToolResult(content=[types.TextContent(type="text", text=str(error))], isError=True)
         if params.name.startswith(_TmuxBridge.prefix) or params.name in {"mios_workspace_slots", "mios_workspace_release_slot"}:

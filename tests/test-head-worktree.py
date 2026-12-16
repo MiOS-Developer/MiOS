@@ -10,6 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class HeadInboxTests(unittest.TestCase):
+    def test_page_keeps_exact_messages_and_requires_ack_to_advance(self):
+        rows = [dict(message_id=str(i),message="λ"*1400) for i in range(3)]
+        receipt = dict(messages=rows,agent_id="head")
+        page = launcher.head_inbox_page(receipt)
+        self.assertEqual(page,dict(messages=rows[:1],remaining=2,agent_id="head"))
+        self.assertEqual(launcher.head_inbox_page(receipt),page)
+        self.assertEqual(len(receipt["messages"]),3)
+        self.assertEqual(launcher.head_inbox_page(receipt,1),page)
+        self.assertIs(launcher.head_inbox_page(receipt,10000),receipt)
+        self.assertEqual(launcher.head_inbox_page({"messages":[]}),{"messages":[]})
+
+
 class AutoUpdateTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

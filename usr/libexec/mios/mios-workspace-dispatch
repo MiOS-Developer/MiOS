@@ -344,9 +344,9 @@ def health():
                                  "-o", "json", "--output-fields=PRIORITY", "--no-pager", *args],
                                 timeout=10, capture_output=True)
         return len(result.stdout.splitlines()) if not result.returncode else -1
-    return (f"Last {time_label(PERIOD)}, visible journal errors {count('-p','err')}, "
-            f"MiOS daemon warnings/errors {count('-u','mios-daemon.service','-p','warning')}, "
-            f"daemon nudge count {nudges}, sample age {age}s. Counts capped at 3000, -1 unavailable.")
+    return (f"{time_label(PERIOD)} journal errors={count('-p','err')} "
+            f"daemon warnings+={count('-u','mios-daemon.service','-p','warning')} "
+            f"nudges={nudges} age={age}s (cap 3000, -1 unknown).")
 
 
 def check_tag(key, pane, check, stamp):
@@ -762,14 +762,8 @@ def dispatch(state, seen, last, dry=False):
                     review = {}
                     claims = release_context(API["mios_worker_launch"], cwd, workers, review) if workers else ""
                     message += " " + compact_sample(sample, claims)
-                    if due:
-                        message += review_hint(review)
-                        if isinstance(workers, Roster) and workers:
-                            message += (" Review private refill-" + hashlib.sha256(key.encode()).hexdigest()
-                                        + ".json in relay state. Verify head, expiry, scope and ownership before claiming.")
                     if inbox or notices:
-                        message += (" Active scope only. Review, install, verify, publish when authorized. "
-                                    "Answer oldest waiting reports first. Head claims next eligible task before MCP dispatch. No duplicates.")
+                        message += " Review oldest, claim next eligible task before dispatch."
                 if notices:
                     message += " " + compact_checks(notices.values())
                 if dry:
@@ -794,7 +788,7 @@ def dispatch(state, seen, last, dry=False):
                              health=due, template="head-review" if is_head else "worker-inbox",
                              checks=list(notices.values()), workers=len(workers))
                 if is_head:
-                    event.update(inventory=sample, registry=claims, claim_review=review)
+                    event.update(inventory=sample, registry=claims, claim_review=review, summary=review_hint(review))
                 record(dict(event, status="attempt"))
                 last[dest] = now
                 result = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],
