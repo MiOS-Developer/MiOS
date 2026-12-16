@@ -33,6 +33,50 @@ class WorkspaceRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(launcher.Blocked,"binding_mismatch"):
             client.connect()
 
+    def test_automatic_review_is_verified_on_new_and_resumed_workers(self):
+        from unittest.mock import Mock
+        thread = "01234567-1234-4321-a123-abcdef012345"
+        row = dict(worktree="/repo", launch_id="launch", worker_id="w", task_id="task", pane="%2")
+        reply = dict(thread=dict(id=thread), cwd="/repo", approvalPolicy="on-request",
+                     approvalsReviewer="auto_review", sandbox=dict(type="workspaceWrite"))
+
+        def connect(saved, auto, **overrides):
+            client = launcher.PaneServer.__new__(launcher.PaneServer)
+            client.row, client.thread = dict(row), saved
+            if auto:
+                client.row["approval_reviewer"] = "auto_review"
+            client.send = Mock()
+            client.rpc = Mock(side_effect=[{}, dict(reply, **overrides)])
+            client.tool = Mock(return_value=row)
+            client.connect()
+            return client
+
+        for saved in (None, thread):
+            client = connect(saved, True)
+            args = client.rpc.call_args.kwargs
+            self.assertEqual(args["approvalPolicy"], "on-request")
+            self.assertEqual(args["approvalsReviewer"], "auto_review")
+            self.assertEqual(args["sandbox"], "workspace-write")
+            self.assertEqual(client.reviewer, "auto_review")
+            default = connect(saved, False)
+            self.assertEqual(default.rpc.call_args.kwargs["approvalPolicy"], "never")
+            self.assertNotIn("approvalsReviewer", default.rpc.call_args.kwargs)
+            for invalid in (dict(approvalPolicy="never"), dict(approvalsReviewer="user"),
+                            dict(sandbox=dict(type="dangerFullAccess"))):
+                with self.assertRaisesRegex(launcher.Blocked, "review_unverified"):
+                    connect(saved, True, **invalid)
+
+    def test_read_published_receipt_while_a_writer_holds_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = launcher.Ledger(Path(tmp)/"receipts", 2)
+            launch = "a" * 64
+            with ledger.locked():
+                ledger._write(dict(launch_id=launch, state="cli_started"))
+                with patch.object(ledger, "locked", side_effect=AssertionError("reader blocked")):
+                    self.assertEqual(ledger.get(launch)["state"], "cli_started")
+            ledger.update(launch, {"cli_started"}, state="exited")
+            self.assertEqual(ledger.get(launch)["state"], "exited")
+
     def test_visible_headless_launch_is_catalogued_and_optional(self):
         schema = next(t for t in launcher.tool_rows() if t["name"]==launcher.LAUNCH)["inputSchema"]
         self.assertNotIn("execution",schema["required"])

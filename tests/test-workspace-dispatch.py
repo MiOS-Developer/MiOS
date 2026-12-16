@@ -21,6 +21,30 @@ import mios_worker_launch as native
 
 
 class Dispatch(unittest.TestCase):
+    def test_approval_reviewer_does_not_hide_the_main_chat(self):
+        import os
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+            sessions = pathlib.Path(root)/".codex/sessions"
+            sessions.mkdir(parents=True)
+            stack.enter_context(patch.object(pathlib.Path, "home", return_value=pathlib.Path(root)))
+            def add(n, reviewer=False):
+                tid = f"01234567-1234-4321-a123-{n:012d}"
+                path = sessions/f"rollout-test-{tid}.jsonl"
+                payload = dict(id=tid, cwd=os.getcwd(), thread_source="user", source="cli")
+                if reviewer:
+                    payload.update(thread_source="guardian_review",
+                                   source={"subagent":{"other":"guardian"}})
+                path.write_text(json.dumps(dict(payload=payload))+"\n")
+                stack.enter_context(path.open())
+                return tid
+            add(1, True)
+            self.assertIsNone(mod["chat"](os.getpid(),os.getcwd()))
+            user = add(2)
+            self.assertEqual(mod["chat"](os.getpid(),os.getcwd()),user)
+            add(3)
+            self.assertIsNone(mod["chat"](os.getpid(),os.getcwd()))
+
     def test_only_verified_tool_dialog(self):
         title = "[ ! ] Action Required | Worker"
         prompt = ('Field 1/1 Allow the mios-control MCP server to run tool "system_status"? '

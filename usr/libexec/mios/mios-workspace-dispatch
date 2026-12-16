@@ -117,6 +117,11 @@ def chat(pid, cwd):
         if match and path.is_relative_to(Path.home()/".codex/sessions"):
             with path.open() as f:
                 meta = json.loads(f.readline())["payload"]
+            # Approve for me keeps a guardian rollout open in the same
+            # process and directory. It cannot receive workspace messages.
+            if (meta.get("thread_source") == "guardian_review" and
+                    meta.get("source") == {"subagent": {"other": "guardian"}}):
+                continue
             if meta.get("id") == match[1] and meta.get("cwd") == cwd:
                 chats.add(match[1])
     return next(iter(chats)) if len(chats) == 1 else None

@@ -140,7 +140,7 @@ class Ledger:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise Blocked("unsafe_receipt_lock")
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 30
             while True:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -191,8 +191,10 @@ class Ledger:
                 os.unlink(tmp)
 
     def get(self, launch_id):
-        with self.locked():
-            return self._read(launch_id)
+        # _write publishes a complete private inode with os.replace. Readers
+        # see one whole version even while another worker fsyncs a receipt.
+        # All read/modify/write decisions still re-read under locked().
+        return self._read(launch_id)
 
     def retry(self, head_id, args):
         launch_id = digest([head_id, args["request_id"]])
@@ -1404,7 +1406,9 @@ def bootstrap(api, argv):
         raise Blocked("invalid_bootstrap_arguments")
     launch_id, directory = argv
     ledger = _ledger(api, directory)
-    row = ledger.get(launch_id)
+    # Wait for the controller to finish publishing this pane's binding.
+    with ledger.locked():
+        row = ledger._read(launch_id)
     if row is None:
         raise Blocked("receipt_not_found")
     token = None
@@ -1631,7 +1635,12 @@ class PaneServer:
         self.rpc("initialize", clientInfo={"name":"mios_workspace","version":"1"},
                  capabilities={"experimentalApi":True})
         self.send({"method":"initialized"})
+        # Automatic review is selected per admitted worker by the operator.
+        # Keep the workspace sandbox, including across checkpoint resumes.
+        auto = self.row.get("approval_reviewer") == "auto_review"
         opts = {"cwd":self.row["worktree"],"approvalPolicy":"never","sandbox":"workspace-write"}
+        if auto:
+            opts.update(approvalPolicy="on-request", approvalsReviewer="auto_review")
         if self.thread:
             reply = self.rpc("thread/resume",threadId=self.thread,excludeTurns=True,**opts)
         else:
@@ -1640,7 +1649,12 @@ class PaneServer:
         if (not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",actual)
                 or (self.thread and self.thread != actual) or reply["cwd"] != self.row["worktree"]):
             raise Blocked("headless_resume_mismatch")
+        if auto and (reply.get("approvalPolicy") != "on-request"
+                     or reply.get("approvalsReviewer") != "auto_review"
+                     or (reply.get("sandbox") or {}).get("type") != "workspaceWrite"):
+            raise Blocked("headless_review_unverified")
         self.thread = actual
+        self.reviewer = reply.get("approvalsReviewer") if auto else None
         evidence = self.tool(SELF)
         if any(evidence.get(k)!=self.row[k] for k in ("launch_id","task_id","worker_id","pane")):
             raise Blocked("headless_mcp_binding_mismatch")
@@ -1655,7 +1669,9 @@ class PaneServer:
         self.connect()
         launch = self.row["launch_id"]
         ledger.update(launch,{"cli_started"},execution="headless",resume_chat=self.thread,
-                      mcp_verified=True,headless_status="waiting")
+                      mcp_verified=True,headless_status="waiting",
+                      verified_reviewer=self.reviewer, verified_reviewer_pid=self.child.pid,
+                      blocker=None)
         receipt = self.tool("mios_agent_send",to=self.row["head_id"],
             message_id="attached-"+digest([launch,self.thread,self.child.pid])[:44],
             message=canonical({"event":"headless_attached","task_id":self.row["task_id"],
