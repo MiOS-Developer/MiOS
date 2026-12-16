@@ -10,6 +10,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class RuntimeProfileTests(unittest.TestCase):
+    def test_filtered_runtime_requires_private_owned_directory(self):
+        import stat
+        from types import SimpleNamespace
+        expected = launcher.profile({"HOME": "/home/test"})
+        uid = os.getuid()
+        actual = dict(expected, XDG_RUNTIME_DIR=f"/run/user/{uid}")
+        real_lstat = os.lstat
+        for owner, mode, allowed in [(uid, stat.S_IFDIR | 0o700, True),
+                                     (uid + 1, stat.S_IFDIR | 0o700, False),
+                                     (uid, stat.S_IFDIR | 0o755, False),
+                                     (uid, stat.S_IFLNK | 0o700, False)]:
+            def lookup(path, *args, **kwargs):
+                if str(path) == actual["XDG_RUNTIME_DIR"]:
+                    return SimpleNamespace(st_uid=owner, st_mode=mode)
+                return real_lstat(path, *args, **kwargs)
+            with patch.object(launcher.os, "lstat", side_effect=lookup):
+                if allowed:
+                    launcher.check_profile(expected, actual, "/home/test")
+                else:
+                    with self.assertRaisesRegex(launcher.Blocked, "account_context_mismatch"):
+                        launcher.check_profile(expected, actual, "/home/test")
+        self.assertEqual(expected["XDG_RUNTIME_DIR"], "")
+        self.assertEqual(actual["XDG_RUNTIME_DIR"], f"/run/user/{uid}")
+
+    def test_changed_profiles_stay_blocked(self):
+        expected = launcher.profile({"HOME": "/home/test"})
+        for key in launcher.PROFILE_KEYS:
+            with self.assertRaisesRegex(launcher.Blocked, "account_context_mismatch"):
+                launcher.check_profile(expected, {**expected, key: "/tmp/other"}, "/home/test")
+
+
 class FleetHandoffTests(unittest.TestCase):
     def setUp(self):
         self.nodes = ["node-a", "node-b"]

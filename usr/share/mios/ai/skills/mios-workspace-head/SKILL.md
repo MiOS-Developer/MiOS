@@ -11,6 +11,23 @@ description: Run or monitor operator-directed MiOS workspace teams from a verifi
 Use this skill whenever an admitted client occupies the top-left **head** pane
 of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
 
+## Recovering a stalled team
+
+After a start, check worker status, the workspace slots and relay replies.
+An authorized target is a request. Count concurrent workers only when a live
+process, owned pane and current task progress agree. If none start, inspect
+the earliest failed bootstrap as well as the last dispatch. Compare the
+account environment, monitor geometry, and generation without revealing secrets.
+Keep uncertain receipts and claims intact. Never replay a possibly dispatched task.
+After a verified repair, recheck ownership and resume the authorized rolling queue
+on fresh eligible work. Keep independent tasks running during diagnosis.
+
+When the operator requests continuous improvement, assign an active worker
+to reproduce the workflow failure and another to verify the remedy. Scope
+their edits separately. Test a successful launch and a rejected invalid one,
+then check real worker replies after deployment. Keep the head and working
+panes attached. Report the live count, remaining gap and next recovery action.
+
 ## Operating the development loop
 
 1. Read the operator's current message and separate the coding scope, desired

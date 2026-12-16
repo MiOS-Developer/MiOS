@@ -53,7 +53,25 @@ def profile(env=None):
     return {key: env.get(key, "") for key in PROFILE_KEYS}
 
 
+def _local_runtime(path):
+    """Only logind's private directory for the effective account can fill a missing MCP field."""
+    uid = os.getuid()
+    if path != f"/run/user/{uid}":
+        return False
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == uid
+            and stat.S_IMODE(info.st_mode) == 0o700)
+
+
 def check_profile(expected, actual, account_home):
+    # The MCP client can filter XDG_RUNTIME_DIR while the human tmux server
+    # retains it. Compare without changing the worker environment or receipt.
+    runtime = actual.get("XDG_RUNTIME_DIR")
+    if expected.get("XDG_RUNTIME_DIR") == "" and runtime and _local_runtime(runtime):
+        actual = {**actual, "XDG_RUNTIME_DIR": ""}
     # An inherited login context is an account boundary, not an API-key probe.
     # Never copy a provider secret or promote a private helper to the real HOME.
     if (not expected.get("HOME") or Path(expected["HOME"]).resolve() != Path(account_home).resolve()
@@ -940,6 +958,16 @@ def _fleet_tick(api, run, token):
         if run["stop"].is_set():
             return "stopped"
         reply = call(api, LAUNCH, dict(task, head_token=token, agent=run["agent"], generation=run["generation"]))
+        if reply.get("state") in {"admitted", "bootstrapping"} and reply.get("launch_id"):
+            # The child verifies its binding before resizing. Never race the
+            # next split against an incomplete or failed bootstrap.
+            deadline = time.monotonic() + 30
+            while reply["state"] in {"admitted", "bootstrapping"}:
+                if run["stop"].wait(0.2):
+                    return "stopped"
+                if time.monotonic() >= deadline:
+                    raise Blocked("worker_bootstrap_timeout")
+                reply = public(_ledger(api).get(reply["launch_id"]))
         if reply.get("state") in {"blocked", "outcome_unknown"}:
             raise Blocked(reply.get("blocker") or "fleet_admission_uncertain")
     return None
@@ -1186,6 +1214,12 @@ def call(api, name, args):
                     return {"managed": False, "blocker": "fleet_claim_failed"}
             return native_launch(row)
         def native_launch(row):
+            # A failed bootstrap can leave the monitor one row high. Reflow
+            # the witnessed workspace before splitting it for another worker.
+            layout = api["_workspace_call"]("resize", ctx["ui"],
+                                             observer_command=api["_WORKSPACE_OBSERVER_COMMAND"])
+            if not layout.get("managed"):
+                return {"managed": False, "blocker": "workspace_not_visible"}
             return api["_workspace_call"](
                 "launch-worker", ctx["ui"], generation=row["generation"], launch_id=row["launch_id"],
                 ledger=str(ledger.root), directory=row["worktree"], max_slots=cfg["mcp"]["tmux"]["max_slots"])

@@ -61,6 +61,11 @@ existing receipts before retrying. Use `mios_tmux_fleet_stop` to stop
 refills while keeping attached workers. The launch steps above apply
 only inside the operator's scope. Ask for missing authority once.
 
+If admission stalls, follow the head skill recovery procedure in the same
+turn. Preserve uncertain launches, investigate the earliest failed worker,
+and continue independent work. On an authorized improvement run, have the
+active team test fixes to its own workflow while the queue advances.
+
 ## Routing and status
 
 - Address workers by their logical relay id, resolved through the MiOS
