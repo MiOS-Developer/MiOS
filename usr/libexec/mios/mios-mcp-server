@@ -4203,7 +4203,9 @@ def main() -> int:
         # own environment still wins.
         for key, value in row.get("env", {}).items():
             os.environ.setdefault(key, value)
-        inspection = len(sys.argv[3:]) == 1 and sys.argv[3] in {"--version", "-v", "--help", "-h"}
+        launch_args = sys.argv[3:]
+        options = launch_args[:launch_args.index("--")] if "--" in launch_args else launch_args
+        inspection = bool({"--help", "-h", "--version"}.intersection(options)) or options == ["-v"]
         # A locally installed CLI is not necessarily a local inference client.
         # Native clients keep their own model selection and credentials unless
         # the deployment explicitly opts a harness into the MiOS local route.
@@ -4241,7 +4243,7 @@ def main() -> int:
         if backend == "local":
             os.environ.setdefault("OPENAI_BASE_URL", endpoint)
             os.environ.setdefault("OPENAI_API_BASE", endpoint)
-        ui = _agent_tmux_context()
+        ui = None if inspection else _agent_tmux_context()
         if ui:
             os.environ["MIOS_TMUX_UI_SOCKET"] = ui["socket"]
             os.environ["MIOS_TMUX_UI_PANE"] = ui["pane"]
@@ -4297,7 +4299,7 @@ def main() -> int:
                     raise RuntimeError(f"{name} is not installed; run sudo mios agents --install")
                 executable = str(native)
             argv = [executable, *sys.argv[3:], *head_args]
-            if os.environ.get("MIOS_WORKER_LAUNCH_ID"):
+            if not inspection and os.environ.get("MIOS_WORKER_LAUNCH_ID"):
                 return mios_worker_launch.run_cli(globals(), argv)
             return subprocess.call(argv)
         finally:
