@@ -231,9 +231,10 @@ export function renderSection(title: string, body: string, doc = ""): string {
 // ---------------------------------------------------------------- home: web search and AI chat
 
 const HOME = '<div class="mh-home"><h1 tabindex="-1">Search the web or ask MiOS AI</h1>' +
-  '<form class="mh-ask" data-act="ask" role="search"><div class="mh-seg" role="radiogroup" aria-label="Search the web or ask MiOS AI">' +
-  '<label><input type="radio" name="mode" value="web" checked><span>Web search</span></label><label><input type="radio" name="mode" value="ai"><span>MiOS AI</span></label></div>' +
-  '<div class="mh-ask-row"><input name="q" type="text" enterkeyhint="search" autocomplete="off" aria-label="Search the web"><button class="mh-btn primary" type="submit">Search</button></div></form>' +
+  '<form class="mh-ask" data-act="ask" data-mode="web" role="search"><div class="mh-ask-row">' +
+  '<input name="q" type="text" enterkeyhint="go" autocomplete="off" aria-label="Search the web or ask MiOS AI">' +
+  '<button class="mh-btn primary" type="submit" name="mode" value="web">Search</button>' +
+  '<button class="mh-btn" type="submit" name="mode" value="ai">Chat</button></div></form>' +
   '<div data-home-note role="status"></div><div data-home-out hidden></div><div class="mh-frame" data-home-chat hidden></div><div data-home-more></div></div>';
 
 /** Why the AI chat page has no chat to show; "" while its service answers. */
