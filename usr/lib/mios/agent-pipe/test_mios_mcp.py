@@ -136,7 +136,7 @@ def test_probe_server_projection():
         async def list_tools(self):
             return {"result": {"tools": [
                 {"name": "query", "description": "run SQL", "inputSchema": {"type": "object"}},
-                {"name": "ping", "description": "ping"},
+                {"name": "ping", "description": "ping", "inputSchema": {"type": "object"}},
             ]}}
         async def close(self):
             pass
@@ -216,7 +216,7 @@ def test_back_compat_negotiation_accepts_older_revision():
         async def initialize(self):
             return {"protocolVersion": "2025-06-18", "serverInfo": {"name": "old"}}
         async def list_tools(self):
-            return {"result": {"tools": [{"name": "t", "description": "d"}]}}
+            return {"result": {"tools": [{"name": "t", "description": "d", "inputSchema": {"type": "object"}}]}}
         async def close(self):
             pass
 
@@ -288,3 +288,49 @@ if __name__ == "__main__":
         fn()
         print("ok", fn.__name__)
     print(f"all {len(fns)} tests passed")
+
+def test_inventory_paginates_and_preserves_output_schema():
+    seen = []
+    async def list_page(cursor=None):
+        seen.append(cursor)
+        if cursor is None:
+            return {"result": {"tools": [{"name": "a", "inputSchema": {}}], "nextCursor": "opaque"}}
+        return {"result": {"tools": [{"name": "b", "inputSchema": {}, "outputSchema": {"type": "object"}}]}}
+    state = {}
+    items = _run(mc._mcp_list_inventory(list_page, state))
+    assert seen == [None, "opaque"]
+    assert [item["name"] for item in items] == ["a", "b"]
+    assert items[1]["outputSchema"] == {"type": "object"}
+
+
+def test_inventory_rejects_late_failure_duplicates_and_cursor_loop():
+    first = {"result": {"tools": [{"name": "a", "inputSchema": {}}], "nextCursor": "opaque"}}
+    for page in (
+        {"error": {"message": "failed"}},
+        {"result": {"tools": [{"name": "a", "inputSchema": {}}]}},
+        {"result": {"tools": [], "nextCursor": "opaque"}},
+    ):
+        async def list_page(cursor=None):
+            return first if cursor is None else page
+        state = {}
+        assert _run(mc._mcp_list_inventory(list_page, state)) is None
+        assert state["status"] == "tools-list-failed"
+
+
+def test_dispatch_uses_inventory_and_drops_stale_result_without_retry():
+    calls = []
+    tools = {"mcp.probe.ok": {"server_id": "probe", "tool": "ok"}}
+    _reset_registry(tools_dict=tools)
+    class Fake:
+        async def call_tool(self, name, arguments, timeout_s):
+            calls.append((name, timeout_s))
+            tools.clear()
+            return {"result": {"content": ["stale"]}}
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
+        result = _run(mc.dispatch_tool_call("probe", "hidden", {}))
+        assert result["code"] == -32601
+        assert calls == []
+        result = _run(mc.dispatch_tool_call("probe", "ok", {}, timeout_s=2.0))
+        assert result["outcome"] == "unknown_effect"
+        assert "content" not in result
+        assert calls == [("ok", 2.0)]

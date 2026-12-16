@@ -263,6 +263,47 @@ def _mcp_load_registry() -> list:
 # Server Probing & Tool Registration
 # ---------------------------------------------------------------------------
 
+# Bound discovery before publishing any part of an inventory.
+_MCP_MAX_TOOL_PAGES = 32
+_MCP_MAX_INVENTORY_TOOLS = 2048
+_MCP_MAX_CURSOR_LENGTH = 4096
+
+
+async def _mcp_list_inventory(list_page: Callable, state: dict) -> Optional[list]:
+    tools: list = []
+    names: set = set()
+    cursors: set = set()
+    cursor = None
+    for _ in range(_MCP_MAX_TOOL_PAGES):
+        page = await list_page() if cursor is None else await list_page(cursor)
+        result = page.get("result") if isinstance(page, dict) and not page.get("error") else None
+        batch = result.get("tools") if isinstance(result, dict) else None
+        if not isinstance(batch, list) or len(tools) + len(batch) > _MCP_MAX_INVENTORY_TOOLS:
+            break
+        for tool in batch:
+            name = tool.get("name") if isinstance(tool, dict) else None
+            if not isinstance(name, str) or not name or name != name.strip() or name in names:
+                break
+            if not isinstance(tool.get("inputSchema"), dict):
+                break
+            if "outputSchema" in tool and not isinstance(tool["outputSchema"], dict):
+                break
+            names.add(name)
+            tools.append(tool)
+        else:
+            cursor = result.get("nextCursor")
+            if cursor is None:
+                return tools
+            if isinstance(cursor, str) and 0 < len(cursor) <= _MCP_MAX_CURSOR_LENGTH and cursor not in cursors:
+                cursors.add(cursor)
+                continue
+        break
+
+    state["status"] = "tools-list-failed"
+    state["error"] = "MCP tool inventory invalid, incomplete or exceeds discovery limits"
+    return None
+
+
 async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
     """Initialize + tools/list an stdio subprocess MCP server; register its tools."""
     command = str(cfg.get("command") or "").strip()
@@ -292,18 +333,16 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
     state["protocolVersion"] = (init or {}).get("protocolVersion")
     state["serverInfo"] = (init or {}).get("serverInfo")
 
-    tl = await cli._rpc("tools/list")
-    if tl.get("error"):
-        state["status"] = "tools-list-failed"
-        state["error"] = tl["error"].get("message")
+    tools = await _mcp_list_inventory(cli.list_tools, state)
+    if tools is None:
         return
-
-    tools = (tl.get("result") or {}).get("tools") or []
     allowed = set(cfg.get("allowed_tools") or [])
     if allowed:
         tools = [t for t in tools if t.get("name") in allowed]
 
     async with _MCP_CLIENT_LOCK:
+        if _MCP_CLIENT_SERVERS.get(sid) is not state:
+            return  # A newer probe displaced this snapshot.
         for k in [k for k, v in _MCP_CLIENT_TOOLS.items() if v.get("server_id") == sid]:
             _MCP_CLIENT_TOOLS.pop(k, None)
         for t in tools:
@@ -315,6 +354,7 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
                 "tool": tn,
                 "description": t.get("description"),
                 "inputSchema": t.get("inputSchema"),
+                **({"outputSchema": t["outputSchema"]} if "outputSchema" in t else {}),
                 "transport": "stdio",
                 "namespace": cfg.get("namespace") or "",
                 "tier": cfg.get("tier") or "common",
@@ -363,18 +403,16 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
     state["protocolVersion"] = init.get("protocolVersion")
     state["serverInfo"] = init.get("serverInfo")
 
-    tl = await cli.list_tools()
-    if tl.get("error"):
-        state["status"] = "tools-list-failed"
-        state["error"] = tl["error"].get("message")
+    tools = await _mcp_list_inventory(cli.list_tools, state)
+    if tools is None:
         return
-
-    tools = (tl.get("result") or {}).get("tools") or []
     allowed = set(cfg.get("allowed_tools") or [])
     if allowed:
         tools = [t for t in tools if t.get("name") in allowed]
 
     async with _MCP_CLIENT_LOCK:
+        if _MCP_CLIENT_SERVERS.get(sid) is not state:
+            return  # A newer probe displaced this snapshot.
         for k in [k for k, v in _MCP_CLIENT_TOOLS.items() if v.get("server_id") == sid]:
             _MCP_CLIENT_TOOLS.pop(k, None)
         for t in tools:
@@ -387,6 +425,7 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
                 "tool": tn,
                 "description": t.get("description"),
                 "inputSchema": t.get("inputSchema"),
+                **({"outputSchema": t["outputSchema"]} if "outputSchema" in t else {}),
                 "url": url,
                 "headers_template": cfg.get("headers") or {},
                 "transport": transport,
@@ -429,6 +468,9 @@ async def _mcp_probe_server(cfg: dict) -> None:
     }
     async with _MCP_CLIENT_LOCK:
         _MCP_CLIENT_SERVERS[sid] = state
+        for key in [key for key, info in _MCP_CLIENT_TOOLS.items() if info.get("server_id") == sid]:
+            del _MCP_CLIENT_TOOLS[key]
+    _invalidate_worker_cache()
 
     if not cfg.get("enabled", True):
         state["status"] = "disabled"
@@ -472,33 +514,15 @@ async def dispatch_tool_call(server_id: str, tool_name: str, arguments: dict, ti
             sid = parts[1]
             tn = parts[2]
 
-    # Check stdio client
-    cli_stdio = _MCP_STDIO_CLIENTS.get(sid)
-    if cli_stdio is not None:
-        resp = await cli_stdio.call_tool(tn, arguments or {}, timeout_s=timeout_s)
-        if resp.get("error"):
-            return {"error": resp["error"].get("message"), "code": resp["error"].get("code"), "tool": tn, "server_id": sid}
-        return resp.get("result") or resp
-
-    # Check HTTP/SSE client
-    cli_http = _MCP_HTTP_CLIENTS.get(sid)
-    if cli_http is not None:
-        resp = await cli_http.call_tool(tn, arguments or {}, timeout_s=timeout_s)
-        if resp.get("error"):
-            return {"error": resp["error"].get("message"), "code": resp["error"].get("code"), "tool": tn, "server_id": sid}
-        return resp.get("result") or resp
-
-    # Fallback to key lookup in tool catalog
     key = f"mcp.{sid}.{tn}" if sid else tn
     async with _MCP_CLIENT_LOCK:
         info = _MCP_CLIENT_TOOLS.get(key)
+    if not info:
+        return {"error": f"unknown MCP server or tool: {sid}.{tn}", "code": -32601,
+                "tool": tn, "server_id": sid}
+    return await _mcp_call_tool(key, arguments, timeout_s=timeout_s)
 
-    if info:
-        return await _mcp_call_tool(key, arguments)
-
-    return {"error": f"unknown MCP server or tool: {sid}.{tn}", "code": -32601, "tool": tn, "server_id": sid}
-
-async def _mcp_call_tool(key: str, args: dict) -> dict:
+async def _mcp_call_tool(key: str, args: dict, timeout_s: float = 120.0) -> dict:
     """Forward a tools/call to the MCP server that owns this namespaced tool."""
     async with _MCP_CLIENT_LOCK:
         info = _MCP_CLIENT_TOOLS.get(key)
@@ -509,24 +533,15 @@ async def _mcp_call_tool(key: str, args: dict) -> dict:
     sid = info.get("server_id", "")
     target_tool = info.get("tool", key)
 
-    if transport == "stdio":
-        cli = _MCP_STDIO_CLIENTS.get(sid)
-        if cli is None:
-            return {"error": f"stdio client unavailable: {key}", "tool": key}
-        resp = await cli._rpc(
-            "tools/call",
-            params={"name": target_tool, "arguments": args or {}},
-            timeout_s=120.0,
-        )
-        if resp.get("error"):
-            return {"error": resp["error"].get("message"), "code": resp["error"].get("code"), "tool": key}
-        return resp.get("result") or {}
-
-    # HTTP / SSE transport
-    cli = _MCP_HTTP_CLIENTS.get(sid)
+    clients = _MCP_STDIO_CLIENTS if transport == "stdio" else _MCP_HTTP_CLIENTS
+    cli = clients.get(sid)
     if cli is None:
-        return {"error": f"HTTP client unavailable: {key}", "tool": key}
-    resp = await cli.call_tool(target_tool, args or {}, timeout_s=120.0)
+        return {"error": f"MCP client unavailable: {key}", "tool": key}
+    resp = await cli.call_tool(target_tool, args or {}, timeout_s=timeout_s)
+    async with _MCP_CLIENT_LOCK:
+        if _MCP_CLIENT_TOOLS.get(key) is not info:
+            return {"error": "MCP inventory changed after dispatch; operation outcome unknown",
+                    "code": -32001, "tool": key, "outcome": "unknown_effect"}
     if resp.get("error"):
         return {"error": resp["error"].get("message"), "code": resp["error"].get("code"), "tool": key}
     return resp.get("result") or {}
