@@ -1676,6 +1676,89 @@ def run_cli(api, argv):
     return 2
 
 
+def sync_checkpoint(directory, checkpoint, apply=False):
+    """Preview and advance only detached, opted-in worker worktrees. Preserve local edits."""
+    path = Path(directory)
+    old, common = worktree_identity(str(path))
+    if old != checkpoint or not (path / ".git").is_file():
+        return "changed", old
+    def git(*args, index=None, check=True):
+        env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        if index:
+            env["GIT_INDEX_FILE"] = str(index)
+        return subprocess.run(["git", "-C", str(path), *args], env=env, check=check,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    def out(*args, **kw):
+        return git(*args, **kw).stdout.decode().strip()
+    if out("config","--local","--bool","--get","mios.workspaceAutoUpdate",check=False) != "true":
+        return "disabled", old
+    target = out("rev-parse","--verify","refs/remotes/origin/main^{commit}")
+    if target != out("rev-parse","--verify","refs/heads/main^{commit}"):
+        return "unpublished", old
+    if old == target or git("merge-base","--is-ancestor",target,old,check=False).returncode == 0:
+        return "current", old
+    if git("symbolic-ref","-q","HEAD",check=False).returncode != 1:
+        return "branch", old
+    gd = Path(out("rev-parse","--absolute-git-dir"))
+    if any((gd / name).exists() for name in ("index.lock","MERGE_HEAD","CHERRY_PICK_HEAD",
+            "REVERT_HEAD","rebase-apply","rebase-merge","sequencer","BISECT_START")):
+        return "operation", old
+    if git("diff","--cached","--quiet",old,check=False).returncode:
+        return "staged", old
+    def merged(a,b):
+        proc = git("merge-tree","--write-tree",a,b,check=False)
+        return proc.stdout.splitlines()[0].decode() if not proc.returncode else None
+    dest = target
+    if git("merge-base","--is-ancestor",old,target,check=False).returncode:
+        tree = merged(old,target)
+        if not tree:
+            return "history-conflict", old
+        dest = out("commit-tree",tree,"-p",old,"-p",target,"-m","Integrate published main into detached MiOS worker")
+    # Use a disposable index. No stash, reset, branch switch or tracked checkpoint files.
+    with tempfile.TemporaryDirectory(dir=gd) as temp:
+        idx = Path(temp) / "index"
+        import shutil
+        shutil.copyfile(gd / "index", idx)
+        paths = git("diff","--name-only","--no-renames","-z").stdout.split(b"\0")
+        if paths[0]:
+            git("--literal-pathspecs","add","-u","--",*(os.fsdecode(p) for p in paths if p),index=idx)
+        added = git("diff","--name-only","--diff-filter=A","--no-renames","-z",old,dest).stdout
+        for raw in added.split(b"\0"):
+            if not raw:
+                continue
+            rel = os.fsdecode(raw)
+            if os.path.lexists(path / rel):
+                if (path / rel).is_symlink() or not (path / rel).is_file():
+                    return "untracked-conflict", old
+                if out("hash-object","--",rel) != out("rev-parse",dest+":"+rel):
+                    return "untracked-conflict", old
+                git("--literal-pathspecs","add","-f","--",rel,index=idx)
+        dirty = out("write-tree",index=idx)
+        snap = out("commit-tree",dirty,"-p",old,"-m","Private MiOS pre-update checkpoint")
+        combined = merged(snap,dest)
+        if not combined:
+            return "edit-conflict", old
+        if not apply:
+            return "ready", dest
+        if target != out("rev-parse","refs/remotes/origin/main") or target != out("rev-parse","refs/heads/main"):
+            return "unpublished", old
+        if (out("rev-parse","HEAD") != old or git("symbolic-ref","-q","HEAD",check=False).returncode != 1
+                or git("diff","--cached","--quiet",old,check=False).returncode
+                or git("diff","--quiet",index=idx,check=False).returncode):
+            return "changed", old
+        git("update-ref","refs/mios/checkpoints/"+snap,snap)
+        git("read-tree","-m","-u",dirty,combined,index=idx)
+        try:
+            git("read-tree",dest)
+            git("update-ref","--no-deref","-m","MiOS worker checkpoint refresh","HEAD",dest,old)
+        except (OSError, subprocess.SubprocessError):
+            if out("rev-parse","HEAD") == old:
+                git("read-tree",old)
+                git("read-tree","-m","-u",combined,dirty,index=idx)
+            raise
+        return "updated", dest
+
+
 class PaneServer:
     """One persistent stdio client, one thread, one native worker. No shell interpolation."""
 
@@ -1812,12 +1895,41 @@ class PaneServer:
                 continue
             return
 
+    def refresh_checkout(self, ledger):
+        # This adapter is the sole turn starter. Never sync a running turn or
+        # replace a thread. A pending relay message stays queued until we return.
+        if self.busy or not self.row.get("worktree"):
+            return
+        try:
+            with ledger.locked():
+                row = ledger._read(self.row["launch_id"])
+            if (not row or row.get("paused") or row.get("state") != "cli_started"
+                    or row.get("headless_status") != "waiting" or not row.get("mcp_verified")
+                    or row.get("cli_pid") != self.child.pid or row.get("resume_chat") != self.thread
+                    or row.get("worktree") != self.row["worktree"]):
+                return
+            relay = json.loads((ledger.root.parent / "state.json").read_text())
+            for key in (row["head_id"], row["worker_id"]):
+                agent = relay["agents"][key]
+                if agent.get("paused") or agent.get("closed") or agent["expires"] <= time.time():
+                    return
+            if relay["agents"][row["worker_id"]].get("parent_agent_id") != row["head_id"]:
+                return
+            status, rev = sync_checkpoint(row["worktree"], row.get("checkpoint_revision", row["revision"]), True)
+            if status == "changed":
+                return
+            if status == "updated" or status != row.get("checkout_status"):
+                self.record_status(ledger, checkpoint_revision=rev, checkout_status=status)
+                print("MiOS · worktree", status, rev[:10], flush=True)
+        except (Blocked, OSError, KeyError, ValueError, subprocess.SubprocessError):
+            print("MiOS · worktree refresh deferred", flush=True)
+
     def serve(self, ledger, cadence):
         import queue
         self.connect()
         launch = self.row["launch_id"]
         ledger.update(launch,{"cli_started"},execution="headless",resume_chat=self.thread,
-                      mcp_verified=True,headless_status="waiting",
+                      mcp_verified=True,headless_status="waiting",auto_update_pid=self.child.pid,
                       verified_reviewer=self.reviewer, verified_reviewer_pid=self.child.pid,
                       handoff_capable_pid=self.child.pid if getattr(self, "handoff_capable", False) else None,
                       blocker=None)
@@ -1832,6 +1944,7 @@ class PaneServer:
             brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
             self.turn(worker_prompt(dict(self.row,prompt_template=["{prompt}"]),brief)[0])
         next_check, seen, prior = 0, set(), None
+        next_refresh = 0
         unavailable = False
         while True:
             if prior != self.busy:
@@ -1861,6 +1974,9 @@ class PaneServer:
                         unavailable = False
                     ids = {m["message_id"] for m in mail if m.get("from")==self.row["head_id"]
                            and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}
+                    if not mail and time.monotonic() >= next_refresh:
+                        next_refresh = time.monotonic() + max(cadence, 30)
+                        self.refresh_checkout(ledger)
                     if ids - seen:
                         self.turn("Read the pending message from your bound head via MiOS MCP. "
                                   "Acknowledge only the exact incoming message_id after reading. Omit message_id for fresh replies. Respect checkpoint and pause instructions. "

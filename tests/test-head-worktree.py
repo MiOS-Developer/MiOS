@@ -10,6 +10,85 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class AutoUpdateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.main = Path(tmp.name).resolve() / "main"
+        self.wt = self.main.parent / "worker"
+        self.main.mkdir()
+        self.git(self.main,"init","-b","main")
+        for key,val in (("user.name","test"),("user.email","test@example.com"),("mios.workspaceAutoUpdate","true")):
+            self.git(self.main,"config",key,val)
+        (self.main/"a").write_text("base\n" + "line\n"*10 + "old\n")
+        self.git(self.main,"add","a")
+        self.git(self.main,"commit","-m","base")
+        self.old = self.git(self.main,"rev-parse","HEAD")
+        self.git(self.main,"worktree","add","--detach",str(self.wt))
+        (self.main/"a").write_text((self.main/"a").read_text().replace("old","published"))
+        self.git(self.main,"commit","-am","release")
+        self.new = self.git(self.main,"rev-parse","HEAD")
+        self.git(self.main,"update-ref","refs/remotes/origin/main",self.new)
+
+    def git(self,path,*args):
+        return subprocess.check_output(["git","-C",str(path),*args],stderr=subprocess.PIPE,text=True).strip()
+
+    def sync(self):
+        return launcher.sync_checkpoint(str(self.wt),self.old,True)
+
+    def test_three_way_update_preserves_untracked_and_unstaged(self):
+        (self.wt/"a").write_text((self.wt/"a").read_text().replace("base","local"))
+        (self.wt/"private").write_text("keep")
+        self.assertEqual(self.sync(),("updated",self.new))
+        self.assertEqual((self.wt/"a").read_text(),(self.main/"a").read_text().replace("base","local"))
+        self.assertEqual((self.wt/"private").read_text(),"keep")
+        self.assertEqual(self.git(self.wt,"diff","--cached"),"")
+        self.assertEqual(launcher.sync_checkpoint(str(self.wt),self.new,True),("current",self.new))
+        self.assertTrue(self.git(self.wt,"for-each-ref","refs/mios/checkpoints"))
+
+    def test_conflicted_or_staged_edit_is_untouched(self):
+        content = (self.wt/"a").read_text().replace("old","mine")
+        (self.wt/"a").write_text(content)
+        self.assertEqual(self.sync(),("edit-conflict",self.old))
+        self.git(self.wt,"add","a")
+        self.assertEqual(self.sync(),("staged",self.old))
+        self.assertEqual((self.wt/"a").read_text(),content)
+        self.assertEqual(self.git(self.wt,"rev-parse","HEAD"),self.old)
+
+    def test_unpublished_and_disabled_updates_are_skipped(self):
+        self.git(self.main,"update-ref","refs/remotes/origin/main",self.old)
+        self.assertEqual(self.sync(),("unpublished",self.old))
+        self.git(self.main,"config","mios.workspaceAutoUpdate","false")
+        self.assertEqual(self.sync(),("disabled",self.old))
+
+    def test_untracked_collision_never_overwritten(self):
+        (self.main/"extra").write_text("published")
+        self.git(self.main,"add","extra")
+        self.git(self.main,"commit","-m","new file")
+        self.git(self.main,"update-ref","refs/remotes/origin/main","HEAD")
+        (self.wt/"extra").write_text("local")
+        self.assertEqual(self.sync(),("untracked-conflict",self.old))
+        self.assertEqual((self.wt/"extra").read_text(),"local")
+
+    def test_busy_worker_never_refreshes(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.busy = True
+        ledger = Mock()
+        client.refresh_checkout(ledger)
+        ledger.locked.assert_not_called()
+
+    def test_detached_private_commit_is_retained(self):
+        (self.wt/"local").write_text("local")
+        self.git(self.wt,"add","local")
+        self.git(self.wt,"commit","-m","local")
+        self.old = self.git(self.wt,"rev-parse","HEAD")
+        status, new = self.sync()
+        self.assertEqual(status,"updated")
+        self.assertEqual(self.git(self.wt,"show","-s","--format=%P",new), self.old+" "+self.new)
+        self.assertEqual((self.wt/"local").read_text(),"local")
+
+
 class MailReadTests(unittest.TestCase):
     def test_bound_read_retries_once_without_replaying_writes(self):
         from unittest.mock import Mock
