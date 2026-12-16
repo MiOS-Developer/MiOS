@@ -40,15 +40,21 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 ### Honest state, measured rather than asserted
 
 <!-- ROADMAP_METRICS_START -->
-| | Measured | Note |
+| | Measured | Source and scope |
 |---|---:|---|
-| Runs on | MiOS-DEV VM / WSL | Bare metal is **untried**; blade/mesh/vfio behaviour is design, not observation. |
-| Tracked files | 4,593 | The reading surface. |
-| Tracked size | 450 MB | Two vendored assets are most of it. |
-| Shell / Python / PowerShell / Rust | 77k / 423k / 46k / 417k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
-| Drift checks | 251 | Falsifiability audited per check, not assumed. |
-| Units reproducing from SSOT | 363 faithful of 363 | Every shipped unit and drop-in, system and session, renders from [units.*] / [user_units.*]; `mios-unit-gen --check` fails a hand edit. |
+| Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |
+| Tracked files | 4,669 | Git index entries. |
+| Tracked size | 451 MiB | Indexed Git blob sizes, rounded to MiB. |
+| Shell / Python / PowerShell / Rust | 77k / 427k / 46k / 420k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
+| Drift checks | 250 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
+| Units reproducing from SSOT | 363 faithful of 363 | System and session units and drop-ins compared by `mios-unit-gen`. 0 drifted, 0 undeclared, 0 declared but missing. |
 <!-- ROADMAP_METRICS_END -->
+
+The [sync-generated plan](usr/share/mios/mios.toml) runs
+`mios-gen roadmap-index`. The [roadmap drift check](automation/98-drift-checks.sh)
+runs the same renderer with `--check`. The repository census and the legibility
+ratchet have separate scopes. Unit fidelity uses the system and session
+comparisons behind `mios-unit-gen --check` and `mios-unit-gen --check --user`.
 
 ### The four open campaigns
 

@@ -1309,79 +1309,68 @@ pub mod roadmap_index {
         let ps_l = counted[".ps1"];
         let rs_l = counted[".rs"];
 
-        let size_mb = ((total_bytes as f64) / (1024.0 * 1024.0)).round() as u64;
+        let size_mib = ((total_bytes as f64) / (1024.0 * 1024.0)).round() as u64;
         let sh_k = (sh_l as f64 / 1000.0).round() as u64;
         let py_k = (py_l as f64 / 1000.0).round() as u64;
         let ps_k = (ps_l as f64 / 1000.0).round() as u64;
         let rs_k = (rs_l as f64 / 1000.0).round() as u64;
-        let ratio = if rs_l > 0 {
-            (ps_l as f64) / (rs_l as f64)
-        } else {
-            0.0
-        };
-
-        // 5. Drift checks count from automation/98-drift-checks.sh
-        let mut drift_count = 0;
+        // Match the dispatch boundary used by gate-index. A mention in a
+        // helper or a quoted command does not register a drift check.
         let gate_sh = root.join("automation/98-drift-checks.sh");
-        if let Ok(txt) = fs::read_to_string(&gate_sh) {
-            if let Some(m_pos) = txt.find("main() {") {
-                let rest = &txt[m_pos..];
-                let re_check = Regex::new(r"^\s*(check_[a-z0-9_]+)\s*$").unwrap();
-                for line in rest.lines() {
-                    if re_check.is_match(line) {
-                        drift_count += 1;
+        let drift_dispatches = fs::read_to_string(gate_sh)
+            .ok()
+            .and_then(|script| {
+                let mut lines = script.lines();
+                lines.find(|line| *line == "main() {")?;
+                let check = Regex::new(r"^\s*check_[a-z0-9_]+\s*$").unwrap();
+                let mut count = 0;
+                for line in lines {
+                    if line == "}" {
+                        return (count > 0).then(|| count.to_string());
                     }
+                    count += usize::from(check.is_match(line));
                 }
-            }
-        }
+                None
+            })
+            .unwrap_or_else(|| "**Unmeasured**".to_owned());
 
-        // 6. Units: MEASURED by the projection itself (render and compare),
-        // over the same inventory the gate uses -- top-level units plus their
-        // `<unit>.d/*.conf` drop-ins, system and session. Counting every file
-        // under the unit dir (enablement symlinks included) and subtracting the
-        // register from the declarations reported a number nothing measured.
-        let mut drift_units_cnt = 0;
-        if let Ok(txt) = fs::read_to_string(root.join("usr/share/mios/mios.toml")) {
-            drift_units_cnt = mios_unit_gen::drift_register(&txt)
-                .map(|d| d.len())
-                .unwrap_or(0);
-        }
-        let (mut faithful_cnt, mut shipped_cnt, mut undeclared_cnt) = (0, 0, 0);
-        for p in [
+        // Require both projection checks before reporting a combined count.
+        let (units, units_note) = match (
             mios_unit_gen::project(root),
             mios_unit_gen::project_user(root),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            faithful_cnt += p.faithful.len();
-            undeclared_cnt += p.undeclared.len();
-            shipped_cnt += p.faithful.len() + p.drifted.len() + p.undeclared.len();
-        }
-        // A drained register over a fully faithful tree is not "the largest
-        // hole": the note states what the measurement found.
-        let units_note = if drift_units_cnt == 0 && faithful_cnt == shipped_cnt {
-            "Every shipped unit and drop-in, system and session, renders from [units.*] / [user_units.*]; `mios-unit-gen --check` fails a hand edit.".to_owned()
-        } else {
-            format!("{drift_units_cnt} registered as drifting, {undeclared_cnt} not projected at all: the largest hole in part 1 of the thesis.")
+        ) {
+            (Ok(system), Ok(session)) => {
+                let faithful = system.faithful.len() + session.faithful.len();
+                let drifted = system.drifted.len() + session.drifted.len();
+                let undeclared = system.undeclared.len() + session.undeclared.len();
+                let missing = system.missing.len() + session.missing.len();
+                let shipped = faithful + drifted + undeclared;
+                let value = if shipped == 0 {
+                    "**Unmeasured**".to_owned()
+                } else {
+                    format!("{faithful} faithful of {shipped}")
+                };
+                (
+                    value,
+                    format!("System and session units and drop-ins compared by `mios-unit-gen`. {drifted} drifted, {undeclared} undeclared, {missing} declared but missing."),
+                )
+            }
+            _ => (
+                "**Unmeasured**".to_owned(),
+                "The system and session projection comparisons did not both complete.".to_owned(),
+            ),
         };
 
         let table_lines = [
-        "| | Measured | Note |",
-        "|---|---:|---|",
-        "| Runs on | MiOS-DEV VM / WSL | Bare metal is **untried**; blade/mesh/vfio behaviour is design, not observation. |",
-        &format!("| Tracked files | {} | The reading surface. |", format_comma(file_count)),
-        &format!("| Tracked size | {} MB | Two vendored assets are most of it. |", size_mb),
-        &format!(
-            "| Shell / Python / PowerShell / Rust | {}k / {}k / {}k / {}k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it {:.1}x. |",
-            sh_k, py_k, ps_k, rs_k, ratio
-        ),
-        &format!("| Drift checks | {} | Falsifiability audited per check, not assumed. |", drift_count),
-        &format!(
-            "| Units reproducing from SSOT | {} faithful of {} | {} |",
-            faithful_cnt, shipped_cnt, units_note
-        ),
-    ];
+            "| | Measured | Source and scope |",
+            "|---|---:|---|",
+            "| Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |",
+            &format!("| Tracked files | {} | Git index entries. |", format_comma(file_count)),
+            &format!("| Tracked size | {size_mib} MiB | Indexed Git blob sizes, rounded to MiB. |"),
+            &format!("| Shell / Python / PowerShell / Rust | {sh_k}k / {py_k}k / {ps_k}k / {rs_k}k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |"),
+            &format!("| Drift checks | {drift_dispatches} | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |"),
+            &format!("| Units reproducing from SSOT | {units} | {units_note} |"),
+        ];
         Ok(format!("{}\n", table_lines.join("\n")))
     }
 
@@ -1828,6 +1817,18 @@ pub mod roadmap_index {
                 .expect("metrics table must not hang")
                 .unwrap();
             assert!(!table.is_empty());
+            assert!(table.contains("| Drift checks | **Unmeasured** |"));
+            assert!(table.contains("| Units reproducing from SSOT | **Unmeasured** |"));
+
+            // Quoted mentions and helper calls do not add scheduled checks.
+            fs::create_dir(repo.path().join("automation")).unwrap();
+            fs::write(
+                repo.path().join("automation/98-drift-checks.sh"),
+                "echo 'main() {'\nmain() {\n    check_scheduled\n}\nhelper() {\n    check_helper\n}\n",
+            )
+            .unwrap();
+            let table = generate_metrics_table(repo.path()).unwrap();
+            assert!(table.contains("| Drift checks | 1 |"), "{table}");
             // Both pipes must overflow for the deadlock: many small requests (input > 64 KiB) whose answers
             // (> 64 KiB) git cannot write while nobody reads.
             let oid = Command::new("git")
