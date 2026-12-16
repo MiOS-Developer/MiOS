@@ -195,17 +195,26 @@ mod tests {
             root.join(rel),
             "#!/bin/sh\n\
              if [ \"$#\" -ne 4 ] || [ \"$1\" != render-globals ] || [ \"$2\" != --check ] || [ \"$3\" != --root ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
-             : > \"$4/.fake-ran\"\n\
+             printf '%s\\n' \"$0\" > \"$4/.fake-ran\"\n\
              if [ -e \"$4/globals-drifted\" ]; then echo 'globals.ps1: MIOS_PORTS_X 1 != SSOT 2'; exit 1; fi\n\
              echo 'globals.ps1 up to date'\n",
         )
         .unwrap();
-        fs::set_permissions(root.join(rel), fs::Permissions::from_mode(0o755)).unwrap();
-        let ctx = DriftCtx::new(root.into(), false);
+        let fixture_binary = root.join(rel);
+        fs::set_permissions(&fixture_binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut ctx = DriftCtx::new(root.into(), false);
+        ctx.tool_dir = Some(root.join("tools/native/target/release"));
         let verdict = check.run(&ctx);
-        assert!(
-            root.join(".fake-ran").exists(),
-            "fixture tool shadowed (MIOS_GEN_BIN / MIOS_NATIVE_BIN_DIR or a built tool?): {verdict:?}"
+        let selected = fs::read_to_string(root.join(".fake-ran")).unwrap_or_else(|error| {
+            panic!(
+                "fixture tool {} did not run: {verdict:?}: {error}",
+                fixture_binary.display()
+            )
+        });
+        assert_eq!(
+            selected.trim(),
+            fixture_binary.to_string_lossy(),
+            "check must execute the exact fixture tool path"
         );
         assert!(
             matches!(verdict, Verdict::Pass(ref t) if t.contains("globals.ps1 up to date")),
