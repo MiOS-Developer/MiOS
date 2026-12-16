@@ -26,11 +26,29 @@
 
 import QtQuick
 import Quickshell
+import Quickshell.Io
 
 QtObject {
     id: portal
 
-    property string baseUrl: "http://127.0.0.1:" + (Quickshell.env("MIOS_PORTS_AGENT_PIPE") || "8700")
+    // Session exports and the layered resolver both project [ports].agent_pipe.
+    // Validate the port before constructing a URL that may carry a login or token.
+    readonly property string exportedPort: Quickshell.env("MIOS_PORTS_AGENT_PIPE") || ""
+    property string resolvedPort: ""
+    readonly property string baseUrl: {
+        const port = (exportedPort || resolvedPort).trim()
+        return /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535
+            ? "http://127.0.0.1:" + port : ""
+    }
+    property Process portReader: Process {
+        command: [Quickshell.env("MIOS_TOML_GET") || "/usr/bin/mios-toml-get", "ports", "agent_pipe"]
+        stdout: StdioCollector { id: portOutput }
+        onExited: (code, status) => {
+            if (code === 0 && status === 0) portal.resolvedPort = portOutput.text
+        }
+    }
+    Component.onCompleted: if (!exportedPort) portReader.running = true
+
     property string token: ""
     property bool authed: false
     property bool loading: false
@@ -51,6 +69,10 @@ QtObject {
     }
 
     function _request(method, path, body, onOk) {
+        if (!portal.baseUrl) {
+            portal.lastError = "Portal port unavailable. Check [ports].agent_pipe."
+            return
+        }
         const xhr = new XMLHttpRequest()
         xhr.open(method, portal.baseUrl + path)
         if (body !== undefined) {

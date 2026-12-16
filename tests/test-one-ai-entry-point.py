@@ -110,6 +110,10 @@ def second_addresses(data, root=ROOT, read=lambda p: p.read_text(encoding="utf-8
     manifests = [p for p in sorted((root / "usr/share/mios/ai/v1").glob("*.json")) if p.name != "metadata.json"]
     for path in [*manifests, *(root / c for c in CLIENTS)]:
         text = read(path)
+        if path.name == "PortalData.qml":
+            # A copied default also drifts when an operator moves the listener.
+            if re.search(r"""(?:127\.0\.0\.1:|localhost:)\d+|["']\d{1,5}["']|\|\|\s*\d+\b""", text):
+                out.append(f"{path.relative_to(root)}: literal Portal port")
         wrong = {a for a in re.findall(r"(?:localhost|127\.0\.0\.1):(\d{4,5})/v1", text) if f"localhost:{a}" != here}
         wrong |= {k for k in re.findall(r"MIOS_PORTS_([A-Z0-9_]+)(?::-\d+)?\}/v1", text) if k != "AGENT_PIPE"}
         out += [f"{path.relative_to(root)}: {w}" for w in sorted(wrong)]
@@ -125,6 +129,16 @@ class OneEntryPoint(unittest.TestCase):
 
     def test_people_see_one_address(self):
         self.assertEqual(second_addresses(DATA), [])
+
+    def test_portal_rejects_a_copied_port_even_when_it_matches_the_vendor(self):
+        def plant(path):
+            text = path.read_text(encoding="utf-8-sig")
+            if path.name == "PortalData.qml":
+                text += f'\nproperty string fallback: "{DATA["ports"]["agent_pipe"]}"'
+            return text
+
+        self.assertIn("usr/share/mios/quickshell/PortalData.qml: literal Portal port",
+                      second_addresses(DATA, read=plant))
 
     def test_the_entry_point_is_agent_pipe_with_the_lanes_behind_it(self):
         self.assertEqual(DATA["ai"]["endpoint"], "http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1")
