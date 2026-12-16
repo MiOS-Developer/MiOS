@@ -996,7 +996,7 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     return True
 
 
-def worker_next(api):
+def worker_next(api, *, brief=False):
     """Return current canonical task options and head-owned worker identities, never saved mappings."""
     ctx = _head_context(api)
     root = _fleet_registry(ctx)
@@ -1044,6 +1044,16 @@ def worker_next(api):
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
     free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
+    if brief:
+        # The short view is informational only. Bindings still require exact
+        # IDs from a full, independently revalidated handoff.
+        def number(key):
+            return rows.get(key, {}).get("number")
+        return dict(registry=str(root/"tasks.jsonl"), available=len(free),
+                    columns=["worker_id","current_number","acknowledged","other_eligible_numbers"],
+                    waiting=[[w["worker_id"],number(w["from_task_id"]),w["acknowledged"],
+                              [number(k) for k in w["owned"]]] for w in workers],
+                    candidates=[t.get("number") for t in free[:len(workers)]])
     return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream")}
                             for t in free[:len(workers)]])

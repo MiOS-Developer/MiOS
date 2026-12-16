@@ -4058,7 +4058,7 @@ def main() -> int:
 
     if sys.argv[1:] in (["--help"], ["-h"]):
         print("MiOS MCP server (no arguments starts stdio). Verified head commands:")
-        print("--worker-next    Read tasks.jsonl via mios-task next and list waiting workers, oldest first.")
+        print("--worker-next [--brief]  Read tasks.jsonl via mios-task next and list waiting workers, oldest first.")
         print("--worker-refill  Read approved JSON array from stdin. Claim eligible tasks and bind workers.")
         print("--worker-handoff Bind existing claims only. Both accept exactly these string fields:")
         print("launch_id, worker_id, from_task_id, task_id, report_id. Send assignments separately via MCP.")
@@ -4152,11 +4152,11 @@ def main() -> int:
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == "--agent-cli":
         return _agent_cli_main(sys.argv[2:])
-    if sys.argv[1:] in (["--worker-handoff"], ["--worker-next"], ["--worker-refill"]):
+    if sys.argv[1:] in (["--worker-handoff"], ["--worker-next"], ["--worker-next","--brief"], ["--worker-refill"]):
         # Only the verified head can select and claim. Dispatch remains a separate MCP send.
         try:
             if sys.argv[1] == "--worker-next":
-                print(json.dumps(mios_worker_launch.worker_next(globals()), separators=(",", ":")))
+                print(json.dumps(mios_worker_launch.worker_next(globals(), brief="--brief" in sys.argv[2:]), separators=(",", ":")))
                 return 0
             items = json.load(sys.stdin)
             results = mios_worker_launch.handoff(globals(), items, claim=sys.argv[1] == "--worker-refill")
