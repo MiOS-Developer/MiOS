@@ -337,7 +337,7 @@ linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
 audit_scopes = ["usr/lib/mios/portal", "usr/libexec/mios/rdp-native", "usr/libexec/mios"]
 exceptions = [
-{ scope = "usr/lib/mios/portal", owner = "desktop.portal.gecko", reason = "MiOS-Portal is upstream Gecko (Firefox via Surfer, MPL-2.0): libxul and its helpers link glibc, GTK, Wayland and the NSS/NSPR libraries dynamically by design, and the artifact lane ships Mozilla's own compiled libxul. Rebuilding Gecko statically is not supported upstream.", binaries = ["mios-portal", "mios-portal-bin", "gfxtest", "pingsender", "firefox", "firefox-bin", "crashreporter", "crashhelper", "libxul.so", "libmozgtk.so", "libmozwayland.so", "libmozsandbox.so", "libmozsqlite3.so", "liblgpllibs.so", "libgkcodecs.so", "libmozavutil.so", "libmozavcodec.so", "libmozinference.so", "libnspr4.so", "libplc4.so", "libplds4.so", "libnss3.so", "libnssutil3.so", "libsmime3.so", "libssl3.so", "libsoftokn3.so", "libfreeblpriv3.so", "libclearkey.so", "libonnxruntime.so"] },
+{ scope = "usr/lib/mios/portal", owner = "desktop.portal.gecko", reason = "MiOS-Portal is upstream Gecko (Firefox via Surfer, MPL-2.0): libxul and its helpers link glibc, GTK, Wayland and the NSS/NSPR libraries dynamically by design, and the artifact lane ships Mozilla's own compiled libxul. Rebuilding Gecko statically is not supported upstream.", binaries = ["mios-portal", "mios-portal-bin", "gfxtest", "pingsender", "firefox", "firefox-bin", "crashreporter", "crashhelper", "libxul.so", "libmozgtk.so", "libmozwayland.so", "libmozsandbox.so", "libmozsqlite3.so", "liblgpllibs.so", "libgkcodecs.so", "libmozavutil.so", "libmozavcodec.so", "libmozinference.so", "libnspr4.so", "libplc4.so", "libplds4.so", "libnss3.so", "libnssutil3.so", "libsmime3.so", "libssl3.so", "libsoftokn3.so", "libfreeblpriv3.so", "libclearkey.so", "libonnxruntime.so", "plugin-container"] },
 { scope = "usr/libexec/mios/rdp-native", owner = "remote.rdp.native", reason = "Native RDP server components mios-rdp-server (E1: Mesa EGL/GBM, libxkbcommon, libz, dlopen OpenH264) and mios-rdp-priv (E2: Linux PAM) are approved glibc-dynamic exceptions per desk-051.", binaries = ["mios-rdp-server", "mios-rdp-priv"], allowed_needed = { mios-rdp-server = ["libxkbcommon.so.0", "libEGL.so.1", "libgbm.so.1", "libz.so.1", "libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64.so.2"], mios-rdp-priv = ["libpam.so.0", "libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64.so.2"] } },
 { scope = "usr/libexec/mios", owner = "keybindings.tmux.desktop.source", reason = "Accepted C95 upstream tmux C backend (the newest release, resolved and digest-verified at bake) plus the MiOS desktop patch, outside the MiOS Rust workspaces. This exact runtime-accepted build uses Fedora libevent, terminfo and libc. Upstream supports static builds; sealed musl libevent and ncurses archives plus static-PIE validation remain a follow-up target. This exception does not apply to MiOS native Rust binaries.", binaries = ["mios-tmux"], allowed_needed = { mios-tmux = ["libtinfo.so.6", "libevent_core-2.1.so.7", "libm.so.6", "libresolv.so.2", "libc.so.6"] } },
 { scope = "usr/libexec/mios", owner = "terminal.remote_login", reason = "Accepted private R2 upstream greetd backend plus the pinned MiOS remote PAM patch, outside the MiOS Rust workspaces. Linux PAM and pam_misc intentionally use the host PAM module ABI and dynamically loaded authentication modules. Only the exact private backend name in this canonical directory is exempt; the MiOS Rust frontend remains fully static.", binaries = ["greetd-remote"], allowed_needed = { greetd-remote = ["libpam.so.0", "libpam_misc.so.0", "libgcc_s.so.1", "libc.so.6"] } },
@@ -877,7 +877,6 @@ compact_monitor_share = 0.2360679774997897
 spiral_share = 0.6180339887498949
 spiral_start = "down"
 spiral_turn = "clockwise"
-spiral_depth = 4
 [mcp.tmux.workspace.worker_prompt_args]
 codex = ["--disable", "daemon_auto_start", "{prompt}"]
 agy = ["-i", "{prompt}"]
@@ -888,6 +887,7 @@ prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
 skill_file = "/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md"
 relay_id_prefix = "head-"
 [mcp.tmux.workspace.head.prompt_args]
+agy = ["-i", "{prompt}"]
 codex = ["--disable", "daemon_auto_start", "{prompt}"]
 claude = ["{prompt}"]
 gemini = ["-i", "{prompt}"]
@@ -5304,10 +5304,9 @@ unified_radix_tree = true
 runtime_installs = true
 session = "gnome"
 color_scheme = "prefer-dark"
-flatpaks = ["org.gtk.Gtk3theme.adw-gtk3-dark", "org.gtk.Gtk3theme.adw-gtk3", "app.devsuite.Ptyxis", "gnome-nightly:org.gnome.Nautilus.Devel", "fedora:org.gnome.Epiphany", "flathub:app.zen_browser.zen", "com.github.tchx84.Flatseal", "com.mattjakeman.ExtensionManager", "com.google.ChromeDev", "org.gnome.TextEditor", "org.gnome.Loupe", "org.gnome.Papers", "org.gnome.Showtime", "org.gnome.Decibels"]
+flatpaks = ["org.gtk.Gtk3theme.adw-gtk3-dark", "org.gtk.Gtk3theme.adw-gtk3", "app.devsuite.Ptyxis", "gnome-nightly:org.gnome.Nautilus.Devel", "fedora:org.gnome.Epiphany", "com.github.tchx84.Flatseal", "com.mattjakeman.ExtensionManager", "com.google.ChromeDev", "org.gnome.TextEditor", "org.gnome.Loupe", "org.gnome.Papers", "org.gnome.Showtime", "org.gnome.Decibels"]
 apps = [
 { id = "org.gnome.Epiphany", remote = "flathub", role = "browser", default = false, description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark, WSLg-compatible with the split-renderer override below).", overrides = { GDK_BACKEND = "x11", WEBKIT_DISABLE_COMPOSITING_MODE = 1, WEBKIT_DISABLE_DMABUF_RENDERER = 1 } },
-{ id = "app.zen_browser.zen", remote = "flathub", role = "browser", default = false, desktop = "mios-zen", description = "Zen -- secondary MiOS flatpak browser; SSOT web/chrome CSS and prefs from [browser.zen] via mios-theme-render --web; launched through mios-flatpak-run." },
 { id = "org.gnome.Nautilus.Devel", remote = "gnome-nightly", role = "file-manager", default = true, description = "GNOME Files (Nautilus). Devel build because Flathub stable is EOL on GNOME 3.28 runtime." },
 { id = "app.devsuite.Ptyxis", remote = "flathub", role = "terminal", default = true, description = "Ptyxis -- GNOME 47-era libadwaita terminal (the rename of org.gnome.Ptyxis)." },
 { id = "com.google.ChromeDev", remote = "flathub", role = "browser", default = false, launcher = "mios-chrome", description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run.", com = { google = { ChromeDev = { overrides = { GDK_BACKEND = "wayland", CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1" } } } } },
@@ -6423,23 +6422,6 @@ startup_notify = false
 no_display = false
 ai_hint = "App-drawer entry for the ShaderGlass overlay: mios-shaderglass toggle attaches a ShaderGlass pane (Wine, RetroArch shaders, Hyprglass glass) to the active window, or removes it. No StartupWMClass: the pane must never be taken for this entry's window."
 ai_related = "/usr/bin/mios-shaderglass, src/mios-rs/miosd/src/shaderglass.rs, usr/share/mios/mios.toml [desktop.shaderglass]"
-[desktop.launchers.mios-zen]
-flatpak_app_id = "app.zen_browser.zen"
-exec_cmd = "/usr/libexec/mios/mios-flatpak-run --branch=stable --arch=x86_64 --command=launch-script.sh --file-forwarding app.zen_browser.zen @@u %u @@"
-title = "Zen Browser"
-generic_name = "Web Browser"
-comment = "Secondary MiOS web browser with SSOT theme and window glass"
-icon = "app.zen_browser.zen"
-categories = "Network;WebBrowser;"
-keywords = "web;browser;internet;zen;"
-startup_wm_class = "zen"
-mime_type = "text/xml;application/xml;application/rss+xml;application/rdf+xml;application/pdf;x-scheme-handler/mailto;"
-actions = [
-{ id = "new-window", name = "New Window", exec = "/usr/libexec/mios/mios-flatpak-run --branch=stable --arch=x86_64 --command=launch-script.sh app.zen_browser.zen --new-window" },
-{ id = "new-private-window", name = "New Private Window", exec = "/usr/libexec/mios/mios-flatpak-run --branch=stable --arch=x86_64 --command=launch-script.sh app.zen_browser.zen --private-window" },
-]
-ai_hint = "Zen, a secondary MiOS browser (mios.toml [browser.zen]). Launches through mios-flatpak-run so terminals, keybinds and other apps carrying the full MIOS_* session environment can open it."
-ai_related = "/usr/libexec/mios/mios-flatpak-run, /usr/libexec/mios/mios-theme-render (apply_web)"
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"
 scheme = "https"
@@ -8493,7 +8475,7 @@ drawer_width_fraction = 0.72
 drawer_height_fraction = 0.6
 app_tile_px = 88
 app_icon_px = 32
-dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "mios-zen", "org.gnome.Nautilus.Devel", "org.gnome.Software"]
+dock_pinned = ["mios-terminal", "mios-portal", "mios-ai", "org.gnome.Nautilus.Devel", "org.gnome.Software"]
 notification_width_px = 310
 notification_opacity_pct = 92
 hover_opacity_pct = 50
@@ -11112,15 +11094,15 @@ a:hover{text-decoration:underline}
 h1:focus,main:focus{outline:none}
 [hidden]{display:none!important}
 code,pre{font-family:var(--mh-font-mono);font-size:var(--mh-fs-sm);overflow-wrap:anywhere}
-.mh-shell{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);
+.mh-shell{--mh-shell-gap:var(--mh-sp-4);display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);
 grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
-.mh-shell[data-embed="true"]{grid-template-rows:0 minmax(0,1fr)}
+.mh-shell[data-embed="true"]{--mh-shell-gap:0px;grid-template-rows:0 minmax(0,1fr)}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--c-page);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
 .mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
-border-bottom:1px solid var(--mh-line);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
+margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line);border-radius:var(--mh-rad);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
@@ -11144,7 +11126,8 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-host-item:hover{background:var(--mh-hover);text-decoration:none}
 .mh-host-item[aria-current]{background:var(--mh-hover);font-weight:600}
 .mh-host-item small{margin-left:auto;font-weight:400}
-.mh-side{grid-area:side;display:flex;flex-direction:column;min-height:0;overflow-y:auto;border-right:1px solid var(--mh-line);background:var(--mh-glass);padding-bottom:env(safe-area-inset-bottom);
+.mh-side{grid-area:side;display:flex;flex-direction:column;min-height:0;overflow-y:auto;
+margin:var(--mh-shell-gap) 0 var(--mh-shell-gap) var(--mh-shell-gap);border:1px solid var(--mh-line);border-radius:var(--mh-rad);background:var(--mh-glass);padding-bottom:env(safe-area-inset-bottom);
 width:var(--mh-side-width);min-width:var(--mh-side-min);max-width:var(--mh-side-max);resize:horizontal}
 .mh-filter{padding:var(--mh-sp-7) var(--mh-sp-6) var(--mh-sp-3);position:sticky;top:0}
 .mh-filter input,.mh-form input,.mh-form select{width:100%;min-height:var(--mh-field);background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:0 var(--mh-sp-8);font:inherit;font-size:var(--mh-fs-md)}
@@ -11263,9 +11246,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-hostcard>summary{cursor:pointer;list-style:none}
 .mh-frame{border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden;background:var(--mh-glass)}
 .mh-frame iframe{display:block;width:100%;height:min(var(--mh-frame),var(--mh-frame-max));border:0}
-.mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
+.mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
-.mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-framed-chrome))}
+.mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--c-page);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
@@ -11430,10 +11413,11 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-top{padding-left:calc(var(--mh-sp-2) + var(--mh-safe-left));padding-right:calc(var(--mh-sp-3) + var(--mh-safe-right));gap:var(--mh-sp-1)}
 .mh-burger{display:inline-flex}
 .mh-brand{display:none}
-.mh-hostswitch{flex:1}
+.mh-hostswitch{flex:1;position:static}
+.mh-hostswitch .mh-drop{max-width:100%}
 .mh-top>.mh-spacer{display:none}
 .mh-user>summary{max-width:var(--mh-label-width)}
-.mh-side{position:fixed;top:0;bottom:0;left:0;z-index:80;width:min(var(--mh-drawer-max),var(--mh-drawer-width));min-width:0;max-width:none;resize:none;padding-top:env(safe-area-inset-top);padding-left:var(--mh-safe-left);
+.mh-side{position:fixed;top:0;bottom:0;left:0;z-index:80;margin:var(--mh-shell-gap);width:min(var(--mh-drawer-max),var(--mh-drawer-width));min-width:0;max-width:none;resize:none;padding-top:env(safe-area-inset-top);padding-left:var(--mh-safe-left);
 transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-shadow:var(--mh-elevation)}
 .mh-shell[data-nav-open="true"] .mh-side{transform:none;visibility:visible}
 .mh-shell[data-nav-open="true"] .mh-scrim{display:block;position:fixed;inset:0;z-index:75;background:color-mix(in srgb,var(--bg) var(--mh-scrim-mix),transparent)}

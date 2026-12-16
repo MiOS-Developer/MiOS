@@ -41,6 +41,22 @@ test("installed Portal expands its common canvas, not the web or embedded viewpo
   assert.match(css, /\.mh-shell\{[^}]*height:var\(--mh-viewport\)\}/);
 });
 
+test("header and sidebar float separately on the shared glass, including the phone drawer", () => {
+  const css = homeCss(760, { radius: 24, inset: 6, fill: 22, outline: 14 }, STYLE);
+  const top = css.match(/\.mh-top\{([^}]+)\}/)?.[1] ?? "";
+  const side = css.match(/\.mh-side\{([^}]+)\}/)?.[1] ?? "";
+  for (const panel of [top, side]) {
+    assert.match(panel, /border:1px solid var\(--mh-line\);border-radius:var\(--mh-rad\)/);
+    assert.match(panel, /background:var\(--mh-glass\)/);
+  }
+  assert.match(top, /margin:var\(--mh-shell-gap\) var\(--mh-shell-gap\) 0/);
+  assert.doesNotMatch(top, /overflow:(hidden|clip)/, "session and machine menus can extend below the bar");
+  assert.match(side, /margin:var\(--mh-shell-gap\) 0 var\(--mh-shell-gap\) var\(--mh-shell-gap\)/);
+  assert.match(css, /\.mh-shell\[data-embed="true"\]\{--mh-shell-gap:0px;grid-template-rows:0 minmax\(0,1fr\)/);
+  assert.match(css, /\.mh-side\{position:fixed;[^}]*margin:var\(--mh-shell-gap\);/);
+  assert.match(css, /\.mh-page\[data-framed\] iframe\{height:calc\([^}]* - var\(--mh-shell-gap\)/);
+});
+
 test("long pages can scroll to controls above the bottom and landscape safe areas", () => {
   const css = homeCss(760, undefined, STYLE);
   assert.match(css, /\.mh-main\{[^}]*overflow:auto;[^}]*padding:[^}]*var\(--mh-safe-right\)[^}]*var\(--mh-safe-bottom\)[^}]*var\(--mh-safe-left\)/);
