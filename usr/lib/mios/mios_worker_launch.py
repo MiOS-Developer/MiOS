@@ -2269,6 +2269,13 @@ class PaneServer:
         mid, task, brief = goal
         try:
             status = self.ensure_goal(task,brief,replace=True)
+            # ensure_goal preserves an existing paused/budget-limited goal.
+            # That status describes the incumbent, not evidence for this task.
+            if status != "active":
+                preserved = status if status in (
+                    "paused", "blocked", "usageLimited", "budgetLimited") else "unverified"
+                self.record_status(ledger, native_goal="goal_dispatch_deferred_" + preserved)
+                return
             self.record_status(ledger,native_goal=status,goal_message_id=mid,goal_task_id=task)
             print("MiOS · /goal",task,status,flush=True)
         except Blocked as exc:

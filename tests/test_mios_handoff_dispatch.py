@@ -89,6 +89,22 @@ class NativeGoalTests(unittest.TestCase):
         emit("turn/started", "current", "inProgress")
         self.assertFalse(self.pane.busy)
 
+    def test_legacy_paused_goal_never_claims_new_task_installed(self):
+        self.row.pop("handoff_message_id")
+        self.row.update(goal_task_id="old", goal_message_id="old-message")
+        ledger = SimpleNamespace(get=lambda _: dict(self.row))
+        self.pane.record_status = lambda _, **fields: self.row.update(fields)
+        calls = []
+        def rpc(method, **kwargs):
+            calls.append(method)
+            return {"goal": {"threadId": "thread", "objective": "existing task A", "status": "paused"}}
+        self.pane.rpc = rpc
+        self.pane.apply_assignment(ledger, self.mail)
+        self.assertEqual(calls, ["thread/goal/get"])
+        self.assertEqual(self.row["goal_task_id"], "old")
+        self.assertEqual(self.row["goal_message_id"], "old-message")
+        self.assertEqual(self.row["native_goal"], "goal_dispatch_deferred_paused")
+
     def test_exact_goal_wins_over_newer_unrelated_note(self):
         later = {**self.mail[0], "message_id": "other", "message": "/goal next wrong objective"}
         self.assertEqual(worker.head_goal(self.row, self.mail + [later]),
