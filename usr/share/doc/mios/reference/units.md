@@ -267,6 +267,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-webtools-redis.container` | `usr/share/containers/systemd` | MiOS' web-tools redis (firecrawl queue + ratelimit store) |
 | `mios-whisper.container` | `usr/share/containers/systemd` | MiOS' Whisper Streaming STT Engine (whisper.cpp) |
 | `mios-wol-proxy.service` | `usr/lib/systemd/system` | MiOS Signed Proxy Wake-on-LAN Daemon with SecureON Payload |
+| `mios-workspace-dispatch.service` | `usr/lib/systemd/user` | MiOS AI Workspace relay delivery and head journal |
+| `mios-workspace-peer.service` | `usr/lib/systemd/user` | MiOS workspace peer mail over authenticated SSH |
 | `mios-workspace-wake.service` | `usr/lib/systemd/user` | MiOS durable workspace wake subscriber (guarded oneshot tick) |
 | `mios-workspace-wake.timer` | `usr/lib/systemd/user` | MiOS durable workspace wake subscriber cadence |
 | `mios-wsl-desktop.service` | `usr/lib/systemd/user` | MiOS desktop (Hyprland + Quickshell) headless on the WSL guest's vkms device ([wsl2.kernel]) |
@@ -295,5 +297,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (287 unit(s)) -->
+<!-- derived from tracked unit files (289 unit(s)) -->
 <!-- /MIOS-GEN:units -->

@@ -37,6 +37,7 @@ class TestBundle(unittest.TestCase):
         old = "P = Path('/workspace/mios-inplace-dev')"
         self.assertIn(old, text)
         script = Path(directory)/'manage.py'
+        text = text.replace("R = Path('/workspace/MiOS')", f"R = Path({str(B.parents[2])!r})")
         script.write_text(text.replace(old, f'P = Path({str(prefix)!r})'))
         return prefix, script
 

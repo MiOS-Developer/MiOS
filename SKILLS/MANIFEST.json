@@ -239,15 +239,15 @@
     {
       "path": "definitions/dev-loop/SKILL.md",
       "source": "/.agents/skills/dev-loop/SKILL.md",
-      "sha256": "29464335ab3c60aaad2ab2b272f5203a04d628f069dd37d3aa32f8f9747caca5",
-      "bytes": 40618,
+      "sha256": "9780834f0a3a3d553bdf4f28c154923071d1aefbad01e35e985f5bb675dbe9b4",
+      "bytes": 27639,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/dev-loop.md",
       "source": "/.agents/skills/dev-loop/commands/codex/dev-loop.md",
-      "sha256": "bf7784de3f8e15d296709b48843f6492db8d569db3278aa5ce76176d7852366c",
-      "bytes": 798,
+      "sha256": "3aad7147a08565f5a744a3a332373480bd8b532d3705417db2a990d0074e1e92",
+      "bytes": 477,
       "kind": "instruction-skill"
     },
     {
@@ -316,8 +316,8 @@
     {
       "path": "definitions/dev-loop/commands/spark/dev-loop.md",
       "source": "/.agents/skills/dev-loop/commands/spark/dev-loop.md",
-      "sha256": "15ddbc8cde92aa68abc66fe78bf2ce6f625b9bbfab691cf989d67caa4964a664",
-      "bytes": 2422,
+      "sha256": "b5053af96bae37260c782a2e6b035e7f2dbacfc6314c0a4189d6897e8addd886",
+      "bytes": 574,
       "kind": "instruction-skill"
     },
     {
@@ -820,15 +820,15 @@
     {
       "path": "context/AGENTS.md",
       "source": "/AGENTS.md",
-      "sha256": "963691801ff076bf7c63a2b29073335cad3af37b3fc8ec6ccf2531c938f6f59b",
-      "bytes": 24735,
+      "sha256": "1680b9c5d796b0c65b79244c10e73c7a03b42197ecf9ea2b57fd79b466be2f6c",
+      "bytes": 26053,
       "kind": "context"
     },
     {
       "path": "context/.agents/COORDINATION.md",
       "source": "/.agents/COORDINATION.md",
-      "sha256": "7e8bd30f391a8cf47d65328c1a99b7410c4884588e55ab1cfb9fd6f0127f934e",
-      "bytes": 8485,
+      "sha256": "c7b36e7b6a4ba7036d310314bbb8c1e7bf0904df3dd6d23fb599332f0792ab05",
+      "bytes": 9236,
       "kind": "context"
     },
     {

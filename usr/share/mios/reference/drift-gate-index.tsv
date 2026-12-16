@@ -223,28 +223,29 @@
 222	check_signature_policy	usr/lib/containers/policy.json regenerates byte-identically from [security.sigstore]
 223	check_keybind_collisions	every effective keybinding is collision-free in its contexts ([keybindings.global])
 224	check_phase_registry	every automation/NN-*.sh on disk is a phase build.sh actually runs
-225	check_drift_stubs	no miosd drift Check claims a verdict about a tree it never reads
-226	check_negatives_are_effective	negative-test effectiveness check
-227	check_pipefail_grep_lint	pipefail grep lint check
-228	check_skip_list_covered	checking the agent-pipe skip list lives in the SSOT
-229	check_ai_manifests_fresh	checking AI manifest freshness
-230	check_ai_metadata_fresh	usr/share/mios/ai/v1/metadata.json regenerates byte-identically from the tracked AI headers
-231	check_sync_copies	the [generation.sync] copy stages hold their sources' bytes (sync.rs's own projection)
-232	check_ports_category_schema	checking port category schema (allocation + collisions)
-233	check_globals_generated	checking generated globals resolvers match SSOT
-234	check_ci_suite_coverage	all workflow CI jobs cover the required test matrix without gaps
-235	check_manpages	generated manual pages compile cleanly and match CLI help surfaces
-236	check_rust_test_coverage	Rust crate test coverage meets or exceeds minimum threshold
-237	check_rust_categories	[rust.categories] registry: owners, binaries, scopes and the unowned ceiling all hold
-238	check_header_comment_syntax	file header comments strictly conform to comment parser syntax
-239	check_variant_registry	every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist
-240	check_deploy_formats	deployment artifact target formats comply with bootc/BIB spec
-241	check_verify_images	container image verification signatures and digests are valid
-242	check_temp_fixture_cleanup	test suite cleans up all temporary fixtures and directories
-243	check_negatives_registered	every drift check has a corresponding negative test registered
-244	check_tracked_readable	every tracked file is present and readable, so no corpus-scanning gate drops one in silence
-245	check_leaked_fixtures	no transient test fixtures or dump files are committed in git
-246	check_native_twinless	every native miosd drift Check with no bash twin in main() runs in this gate
-247	check_portal_product	MiOS-Portal spec, rendered product tree, scoped Gecko linkage exception and phase header verified
-248	check_portal_home_bundle	Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal
-249	check_llms_txt	llms.txt follows the llms.txt format (llmstxt.org)
+225	check_phase_apply_class	every phase script's MIOS_APPLY_CLASS header matches [build.phases].list
+226	check_drift_stubs	no miosd drift Check claims a verdict about a tree it never reads
+227	check_negatives_are_effective	negative-test effectiveness check
+228	check_pipefail_grep_lint	pipefail grep lint check
+229	check_skip_list_covered	checking the agent-pipe skip list lives in the SSOT
+230	check_ai_manifests_fresh	checking AI manifest freshness
+231	check_ai_metadata_fresh	usr/share/mios/ai/v1/metadata.json regenerates byte-identically from the tracked AI headers
+232	check_sync_copies	the [generation.sync] copy stages hold their sources' bytes (sync.rs's own projection)
+233	check_ports_category_schema	checking port category schema (allocation + collisions)
+234	check_globals_generated	checking generated globals resolvers match SSOT
+235	check_ci_suite_coverage	all workflow CI jobs cover the required test matrix without gaps
+236	check_manpages	generated manual pages compile cleanly and match CLI help surfaces
+237	check_rust_test_coverage	Rust crate test coverage meets or exceeds minimum threshold
+238	check_rust_categories	[rust.categories] registry: owners, binaries, scopes and the unowned ceiling all hold
+239	check_header_comment_syntax	file header comments strictly conform to comment parser syntax
+240	check_variant_registry	every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist
+241	check_deploy_formats	deployment artifact target formats comply with bootc/BIB spec
+242	check_verify_images	container image verification signatures and digests are valid
+243	check_temp_fixture_cleanup	test suite cleans up all temporary fixtures and directories
+244	check_negatives_registered	every drift check has a corresponding negative test registered
+245	check_tracked_readable	every tracked file is present and readable, so no corpus-scanning gate drops one in silence
+246	check_leaked_fixtures	no transient test fixtures or dump files are committed in git
+247	check_native_twinless	every native miosd drift Check with no bash twin in main() runs in this gate
+248	check_portal_product	MiOS-Portal spec, rendered product tree, scoped Gecko linkage exception and phase header verified
+249	check_portal_home_bundle	Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal
+250	check_llms_txt	llms.txt follows the llms.txt format (llmstxt.org)

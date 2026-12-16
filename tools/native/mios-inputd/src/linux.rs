@@ -3052,7 +3052,7 @@ mod ff_tests {
         // reported for the journal and changes nothing else.
         assert_eq!(
             clone.service_ff(false),
-            ["moving rumble effects with the pad (held: false): Not a tty (os error 25)"]
+            [format!("moving rumble effects with the pad (held: false): {}", std::io::Error::from_raw_os_error(libc::ENOTTY))]
         );
         assert_eq!(
             acceptance_events(&node).unwrap()[2..],

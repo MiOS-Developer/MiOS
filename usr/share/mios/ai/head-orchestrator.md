@@ -49,13 +49,13 @@ service receipts. Preserve quorum and respect stop or pause immediately.
 For each coding assignment send one `mios_agent_send` message beginning
 `/goal CURRENT_TASK_ID objective and acceptance check`. Substitute the
 exact active ID after claiming and binding. The worker adapter sets and
-reads back the native Codex goal. Never send bare slash commands to a
+reads back the native thread goal. Never send bare slash commands to a
 shell. Use normal mail for status or pauses. Reconcile paused, limited
 or blocked goals before reassignment. Do not replay a completed goal.
 
 ## Worker execution defaults
 
-For Codex launches omit execution or use headless. Use interactive only on an
+For headless-capable clients omit execution or use headless. Use interactive only on an
 explicit operator request. The head stays interactive. Each new headless
 worker receives a native /goal for its assigned scope. Verify goal status
 and task evidence separately. Never type a slash command into a shell.

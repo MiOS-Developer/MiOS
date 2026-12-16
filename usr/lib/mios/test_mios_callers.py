@@ -228,7 +228,7 @@ class TestWhoIsAllowed(unittest.TestCase):
     def test_a_database_that_is_down_gives_no_answer(self):
         with socket.create_server(("127.0.0.1", 0)) as closed:
             port = closed.getsockname()[1]
-        with mock.patch.dict(os.environ, MIOS_PORTS_PGVECTOR=str(port)), mock.patch.object(callers._pg().mios_db_login, "FOLDER", "/none"):
+        with mock.patch.object(callers, "_policy", return_value={"shared": False}), mock.patch.dict(os.environ, MIOS_PORTS_PGVECTOR=str(port)), mock.patch.object(callers._pg().mios_db_login, "FOLDER", "/none"):
             self.assertIsNone(callers._administrator(1000))
 
     def test_once_the_machines_share_their_people_the_portal_is_asked(self):
@@ -282,8 +282,11 @@ class TestWhoIsAllowed(unittest.TestCase):
 class TestServers(unittest.TestCase):
     def mcp_server(self):
         """What mios-mcp-server starts for HTTP, with a small MCP server behind it."""
-        async def app(scope, receive, send):
+        from starlette.applications import Starlette
+        from starlette.routing import Mount
+        async def handler(scope, receive, send):
             await JSONResponse({"served": scope["path"]}, headers={"Mcp-Session-Id": "s1"})(scope, receive, send)
+        app = Starlette(routes=[Mount("/", app=handler)])
         started = {}
         with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
             load("mios-mcp-server")._serve_http(mock.Mock(streamable_http_app=lambda **_: app), 1)

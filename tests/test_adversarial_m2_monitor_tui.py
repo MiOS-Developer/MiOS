@@ -134,17 +134,22 @@ class TestM2AdversarialMonitorTui(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("test did not release collector")
             return [], [], []
 
+        # A mounted AgentView supplies its own snapshot. Exercise the fallback
+        # collector directly while navigating away from the clients tab.
+        def request():
+            return app._start_snapshot("agent-events", monitor.get_agent_and_mcp_data, app.apply_agent_events)
+
         with patch.object(monitor, "get_agent_and_mcp_data", side_effect=slow_observer):
             async with app.run_test(size=(100, 30)) as pilot:
                 try:
-                    self.assertTrue(app.update_agent_events())
+                    self.assertTrue(request())
                     for _ in range(100):
                         await pilot.pause(.01)
                         if entered.is_set():
                             break
                     self.assertTrue(entered.is_set())
                     for _ in range(50):
-                        self.assertFalse(app.update_agent_events())
+                        self.assertFalse(request())
                     await pilot.press("f2", "ctrl+f")
                     await pilot.pause()
                     self.assertEqual(app.query_one(TabbedContent).active, "tab-agents")
@@ -160,7 +165,7 @@ class TestM2AdversarialMonitorTui(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app._snapshot_jobs)
                 # Repeated samples reuse the same actual Thread object; CPU
                 # percentages must not lose psutil's thread-local baselines.
-                self.assertTrue(app.update_agent_events())
+                self.assertTrue(request())
                 for _ in range(100):
                     await pilot.pause(.01)
                     if not app._snapshot_jobs:

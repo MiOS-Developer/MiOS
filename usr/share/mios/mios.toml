@@ -5822,7 +5822,7 @@ tools = [
   { name = "codex-cloud", header_glyph = "", header_ascii = "[cx]", package = "@openai/codex", kind = "cloud", mcp = true, experimental = true, launch_template = "codex cloud exec --env {env_id} {task}", status_template = "codex cloud list --json", result_template = "codex apply {task_id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["OPENAI_API_KEY"] },
   { name = "gemini", header_glyph = "󰊭", header_ascii = "[gm]", package = "@google/gemini-cli", kind = "npm", mcp = true, experimental = false, launch_template = "gemini -p {task} -o json --approval-mode default", required_credentials = ["GEMINI_API_KEY"] },
   { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
-  { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli@latest", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
+  { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
   { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
   { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
   { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
@@ -24453,7 +24453,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 449
+max_tracked_mb    = 451
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -31523,6 +31523,21 @@ Unit = 'mios-wsl-flatpak-heal.service'
 
 [user_units."mios-wsl-flatpak-heal.timer".Install]
 WantedBy = 'timers.target'
+
+[user_units."mios-workspace-peer.service".Unit]
+Description = "MiOS workspace peer mail over authenticated SSH"
+After = "mios-workspace-dispatch.service"
+ConditionPathExists = "%h/.config/mios/workspace-peer.env"
+
+[user_units."mios-workspace-peer.service".Service]
+EnvironmentFile = "%h/.config/mios/workspace-peer.env"
+ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
+Restart = "on-failure"
+RestartSec = "15"
+UMask = "0077"
+
+[user_units."mios-workspace-peer.service".Install]
+WantedBy = "default.target"
 
 [user_units."mios-workspace-dispatch.service".Unit]
 comment = "# AI-hint: Deliver scoped relay notifications to verified MiOS AI Workspace chats.\n# AI-related: usr/libexec/mios/mios-workspace-dispatch, usr/share/mios/mios.toml"

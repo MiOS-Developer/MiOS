@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4543,
-  "total_metadata_entries": 3856,
-  "total_hints": 3848,
-  "total_functions_indexed": 3228,
-  "total_related_links": 8448,
+  "total_files_scanned": 4593,
+  "total_metadata_entries": 3865,
+  "total_hints": 3857,
+  "total_functions_indexed": 3238,
+  "total_related_links": 8492,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -865,6 +865,21 @@
       "path": "Containerfile.hummingbird",
       "hint": "Agent-pipe container inheriting the mandatory native MiOS tmux/MCP interface.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "Containerfile.ps5",
+      "hint": "MiOS-PS5 variant: layers the PS5 kernel (bootc-ready RPMs from [ps5].kernel_image), a busybox+kexec stage-1 initramfs and the stock-loader boot units over the locally built MiOS image, so the core pipeline stays untouched.",
+      "related": [
+        "Containerfile",
+        "usr/libexec/mios/ps5/mios-ps5",
+        "usr/share/mios/mios.toml",
+        "usr/share/doc/mios/ps5.md",
+        "Justfile"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -7561,6 +7576,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-agent-pipe-lane-hint-render.py",
+      "hint": "Proves mios-agent-pipe's llama.cpp no-tool-choice lane hint follows the derived iGPU port at the default and through a layered override during stage-34 rendering.",
+      "related": [
+        "usr/lib/systemd/system/mios-agent-pipe.service",
+        "usr/share/mios/mios.toml",
+        "automation/34-render-quadlets.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-agent-pipe-scheduling.py",
       "hint": "Consolidated unit test suite for MiOS Agent Pipe Scheduling domain: continuous batch preemption, quantum slicing, token-bucket quotas, and engine-level priority routing (task_3353 / GATECAT-01).",
       "related": [
@@ -10737,9 +10765,10 @@
     },
     {
       "path": "tests/test-mios-xbox-owner-password.py",
-      "hint": "Tests for the MiOS-Xbox no-bake join step (owner_password.py) and the probe's handling of one-off build passwords: only the build's own spec signs in, the desktop account is changed before the admin that is signed in, AutoLogon's password follows only when Winlogon signs the desktop account in, the password never appears in argv or output, and success needs a sign-in with the NEW password.",
+      "hint": "Tests for the MiOS-Xbox no-bake join step (owner_password.py): the owner's password goes to the admin only and only over stdin (never in script text, argv or output); the non-admin desktop account that AutoLogon signs in gets a guest-made password kept as the LSA secret with no DefaultPassword registry value; success needs the admin sign-in AND the guest's proof that AutoLogon's secret signs the desktop in; a run that stopped halfway is repaired by running again. The probe ignores a one-off password replaced on join.",
       "related": [
         "usr/libexec/mios/win/xbox/owner_password.py",
+        "usr/libexec/mios/win/xbox/owner_password_canary.py",
         "usr/libexec/mios/win/xbox/render_spec.py",
         "usr/libexec/mios/win/xbox/probe.py"
       ],
@@ -13578,6 +13607,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test_mios_portal.py",
+      "hint": "Portal web rounded glass SSOT conformance test suite (task mp-20).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test_native_static_hardening_e2e.py",
       "hint": "Comprehensive E2E test suite for MiOS Native Static Binaries Hardening and Consolidation (task_3441, task_3454, task_3455).",
       "related": [
@@ -16003,6 +16041,32 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-input-wire/Cargo.toml",
+      "hint": "Cargo manifest for mios-input-wire -- the versioned input-teleport wire format (pad descriptor, full-state frame, force feedback, lease control) that mios-inputd, the per-user input relays and the Portal bridge share; std only, no dependencies, no unsafe.",
+      "related": [
+        "tools/native/Cargo.toml",
+        "tools/native/mios-input-wire/src/lib.rs",
+        "tools/native/mios-inputd/src/linux.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-input-wire/src/lib.rs",
+      "hint": "Input teleport wire format v1 (std only, no unsafe, no dependencies): byte layout and strict canonical encode/decode of the pad descriptor, full-state frame, force-feedback and lease-control messages that mios-inputd, the per-user input relays and the Portal bridge exchange; the decoder never panics and allocates only within the stated limits.",
+      "related": [
+        "tools/native/mios-input-wire/Cargo.toml",
+        "tools/native/mios-inputd/src/linux.rs",
+        "tools/native/Cargo.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-inputd/Cargo.toml",
       "hint": "Native global input policy, controller routing and evdev/uinput bridge.",
       "related": [
@@ -16019,7 +16083,8 @@
       "hint": "Layered global input SSOT schema and canonical chord normalization.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.global]",
-        "tools/native/mios-resolver"
+        "tools/native/mios-resolver",
+        "src/mios-rs/mios-gate/src/keybinds.rs (IDENTITY_SOURCES mirrors IdentitySource; FF_MAX_EFFECTS mirrors the clone_ff_effects_max bound)"
       ],
       "functions": [],
       "doc": null,
@@ -16060,11 +16125,14 @@
     },
     {
       "path": "tools/native/mios-inputd/src/linux.rs",
-      "hint": "Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), capability cloning, the virtual pointer and keyboard, and private fixture gates.",
+      "hint": "Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), each controller's stable identity (EVIOCGUNIQ/EVIOCGPHYS and the sysfs USB serial -> controller_identity), capability cloning, rumble through the clone (EV_FF bits, uinput UI_FF_UPLOAD/UI_FF_ERASE replayed on the grabbed pad through FfLink), the virtual pointer and keyboard, and private fixture gates.",
       "related": [
         "https://docs.kernel.org/input/uinput.html",
         "https://docs.kernel.org/input/event-codes.html",
-        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)"
+        "https://docs.kernel.org/input/ff.html",
+        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)",
+        "usr/share/mios/mios.toml [keybindings.global.controller] (clone_ff_effects_max)",
+        "[keybindings.global.controller.teleport]"
       ],
       "functions": [],
       "doc": null,
@@ -16102,34 +16170,12 @@
       "has_shebang": false
     },
     {
-      "path": "tools/native/mios-inputd/src/mios-controller-late-job-acceptance.rs",
-      "hint": "Additional cfg(test) late-job coverage; no hardware or live login operations.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/native/mios-inputd/src/mios-controller-legacy-client-acceptance.rs",
       "hint": "Private actual-worker client identity and remaining IPC deadline regressions; no hardware or live session access.",
       "related": [
         "runtime::TmuxClient",
         "runtime::ActionWorker",
         "tmux_capture::observe"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-inputd/src/mios-controller-legacy-job-acceptance.rs",
-      "hint": "Actual worker revocation and positive controls on private C95 clients and owned compositor sockets.",
-      "related": [
-        "runtime::ActionScope",
-        "runtime::ActionWorker",
-        "mios-controller-runtime-acceptance.rs"
       ],
       "functions": [],
       "doc": null,
@@ -16225,9 +16271,10 @@
     },
     {
       "path": "tools/native/mios-inputd/src/runtime.rs",
-      "hint": "Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections and /proc tmux client discovery (focused terminal or active VT).",
+      "hint": "Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections, /proc tmux client discovery (focused terminal or active VT), and device records (observe, grab journal, active manifest) that name each controller by its stable controller_id, and rumble servicing (service_force_feedback answers each clone's force-feedback requests every serve pass; stopped while suspended).",
       "related": [
         "keybindings.global",
+        "keybindings.global.controller.teleport",
         "desktop.hyprland.hypr3d.controller",
         "mios-inputd.service"
       ],
@@ -24922,6 +24969,8 @@
       ],
       "functions": [
         "owner",
+        "_diag_owner",
+        "_proc_owner",
         "acts_for_people",
         "may_use_tools",
         "counted_as",
@@ -25962,6 +26011,24 @@
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system-generators/mios-k3s-volume",
+      "hint": "systemd generator for K3s's own volume (ADR-0032 D1.5): when mios.toml [k3s].volume names an LVM volume, writes var-lib-rancher.mount for it, a bind var-lib-kubelet.mount from /var/lib/rancher/kubelet, and a mios-k3s.service drop-in that needs both. While the key is empty it writes nothing.",
+      "related": [
+        "usr/share/mios/mios.toml [k3s].volume",
+        "usr/lib/systemd/system/mios-k3s.service",
+        "usr/share/mios/k3s/README.md",
+        "tests/test-k3s-volume.py"
+      ],
+      "functions": [
+        "volume_device",
+        "render",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/systemd/system-generators/mios-wsl-journald",
@@ -29426,6 +29493,18 @@
       "path": "usr/lib/systemd/user/mios-wakeword.service",
       "hint": "Systemd user service running the Three-Stage Acoustic Wake-Word filter chain (RNNoise, Silero VAD, OpenWakeWord) for hands-free system activation.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-workspace-dispatch.service",
+      "hint": "Deliver scoped relay notifications to verified MiOS AI Workspace chats.",
+      "related": [
+        "usr/libexec/mios/mios-workspace-dispatch",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -35977,6 +36056,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-workspace-dispatch",
+      "hint": "MiOS AI Workspace local delivery and task journal. Never forward raw journal or pane text.",
+      "related": [
+        "mios-mcp-server",
+        "mios_worker_launch.py",
+        "mios-workspace-dispatch.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-workspace-guard",
       "hint": "Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision.",
       "related": [
@@ -36399,6 +36491,21 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/ps5/mios-ps5",
+      "hint": "MiOS-PS5 tool: builds the PS5 layer of the image (kernel swap, stage-1, units, kargs), writes the USB stick the stock PS5 loader reads, partitions and installs the M.2 SSD with bootc, and stages Wi-Fi/tailnet enrollment onto a target root. Reads SSOT [ps5].",
+      "related": [
+        "Containerfile.ps5",
+        "usr/share/mios/mios.toml",
+        "usr/share/doc/mios/ps5.md",
+        "/usr/libexec/mios/mios-toml-get",
+        "/usr/libexec/mios/mios-tailscale-sync"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/ps5.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -38408,21 +38515,42 @@
     },
     {
       "path": "usr/libexec/mios/win/xbox/owner_password.py",
-      "hint": "MiOS-Xbox join step for images that bake no password: the owner types their real password once at a MiOS host, and this signs in to the guest over WinRM with the build's one-off admin password (from that build's 0600 xbox-spec.json) and gives the desktop and admin accounts the owner's password, plus Winlogon's AutoLogon password when AutoLogon signs the desktop account in; then it proves the new password by signing in with it. The password is typed twice at a terminal, never an argument, never printed or logged.",
+      "hint": "MiOS-Xbox join step for images that bake no password. The owner types their real password once at a MiOS host; it goes to the ADMIN account only, over the WinRM command's stdin (never in script text, arguments or output). The non-admin desktop account that AutoLogon signs in gets its own random password made on the guest itself, kept only as Winlogon's LSA secret (no DefaultPassword registry value), so the unattended credential is device-local and never the owner's. Success needs both: the admin signs in with the new password, and the guest proves AutoLogon's LSA secret signs the desktop account in. A run that stopped halfway is repaired by running it again.",
       "related": [
+        "usr/libexec/mios/win/xbox/owner_password_canary.py",
         "usr/libexec/mios/win/xbox/render_spec.py (ONE_OFF_REF)",
         "usr/libexec/mios/win/xbox/probe.py (WinRM settings",
         "credentials)",
         "usr/share/mios/mios.toml [windows.xbox.users]",
         "[windows.xbox.probe]",
-        "[accounts].owner_password_min_length"
+        "[accounts].owner_password_min_length",
+        "tests/test-mios-xbox-owner-password.py"
       ],
       "functions": [
         "accounts_to_set",
         "guest_script",
+        "verify_script",
+        "run_ps_input",
+        "connect",
         "set_password",
         "verify",
         "ask",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/win/xbox/owner_password_canary.py",
+      "hint": "Synthetic canary for the MiOS-Xbox join step (owner_password.py), for a DISPOSABLE guest only: a made-up owner password (never a real one, never printed) goes through a run stopped after the desktop step, a full run, a re-run, and a reboot, and each stage must prove the admin sign-in and AutoLogon's LSA secret; after the reboot the desktop account must actually be signed in by AutoLogon (its explorer.exe). It refuses unless --disposable names the guest's own computer name.",
+      "related": [
+        "usr/libexec/mios/win/xbox/owner_password.py",
+        "usr/libexec/mios/win/xbox/probe.py",
+        "tests/test-mios-xbox-owner-password.py"
+      ],
+      "functions": [
+        "run",
         "main"
       ],
       "doc": null,
@@ -38846,18 +38974,6 @@
         "/usr/libexec/mios/vfio/setup-looking-glass.py",
         "mios.toml [vm.looking_glass]",
         "[desktop.hyprland].window_rules mios-looking-glass"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/applications/mios-zen.desktop",
-      "hint": "Zen, a secondary MiOS browser (mios.toml [browser.zen]). Launches through mios-flatpak-run so terminals, keybinds and other apps carrying the full MIOS_* session environment can open it.",
-      "related": [
-        "/usr/libexec/mios/mios-flatpak-run",
-        "/usr/libexec/mios/mios-theme-render (apply_web)"
       ],
       "functions": [],
       "doc": null,
@@ -43485,6 +43601,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/ps5.md",
+      "hint": "Operator guide for MiOS-PS5: building the PS5 variant over the local MiOS image, writing the USB stick the stock ps5-linux-loader boots (stage-1 kexec into bootc's BLS entry), partitioning and installing the M.2 SSD, and joining a Windows Mobile Hotspot and the tailnet.",
+      "related": [
+        "Containerfile.ps5",
+        "usr/libexec/mios/ps5/mios-ps5",
+        "usr/share/mios/mios.toml",
+        "Justfile",
+        "usr/libexec/mios/mios-tailscale-sync"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/quickshell-candidate.md",
       "hint": "Staged Quickshell 0.3.2 candidate that fixes the shell's Qt update-group freeze and Hyprland event-socket deafness: how it is built against the host Qt, how it was validated in an owned nested session, and the lead's install / rollback plan for the live desktop.",
       "related": [
@@ -44989,6 +45120,21 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ai/skills/mios-workspace-head/SKILL.md",
+      "hint": "Canonical provider-neutral skill for the active head pane in a MiOS AI Tmux-OS workspace. Extends usr/share/mios/ai/head-orchestrator.md and reuses MiOS MCP stdio + mios-agent-relay without parallel provider-specific logic.",
+      "related": [
+        "usr/share/mios/ai/head-orchestrator.md",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-mcp-server",
+        "tools/native/mios-agent-relay/src/main.rs",
+        "docs/design/doc-tmux-os-integration.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
       "has_shebang": false
     },
     {
