@@ -32,6 +32,8 @@ import json
 import os
 import re
 import sys
+from functools import cache
+from pathlib import Path, PurePosixPath
 
 DEFAULT_ROOTS = [
     "/usr/lib/mios", "/usr/libexec/mios", "/usr/share/mios", "/etc/mios",
@@ -59,6 +61,7 @@ def _load_tagger(explicit: str | None = None):
 _tagger = _load_tagger()
 
 AI_HINT_RE = re.compile(r"AI-hint:\s*(.+)", re.I)
+METADATA_CATALOG = "usr/share/mios/ai/v1/metadata.json"
 
 
 def _clean(s: str, n: int = 200) -> str:
@@ -133,6 +136,45 @@ def walk(roots: list[str]):
     yield from _tagger.walk(roots)
 
 
+def compiled_hints(roots: list[str]) -> dict[str, str]:
+    """Find catalog hints for binaries below each requested root."""
+    @cache
+    def read_entries(overlay: Path) -> list | None:
+        try:
+            with (overlay / METADATA_CATALOG).open(encoding="utf-8") as stream:
+                catalog = json.load(stream)
+        except (OSError, ValueError):
+            return None
+        if isinstance(catalog, dict) and isinstance(catalog.get("entries"), list):
+            return catalog["entries"]
+        return None
+
+    hints = {}
+    for supplied_root in roots:
+        root = Path(supplied_root).resolve()
+        for overlay in (root, *root.parents):
+            entries = read_entries(overlay)
+            if entries is not None:
+                break
+        if entries is None:
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name, hint = entry.get("path"), entry.get("hint")
+            if not isinstance(name, str) or not isinstance(hint, str) or not hint.strip():
+                continue
+            relative = PurePosixPath(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                continue
+            target = overlay / relative
+            if (target.is_relative_to(root) and target.is_file()
+                    and target.resolve().is_relative_to(root)
+                    and os.access(target, os.X_OK) and not _tagger.is_text(target)):
+                hints[str(target)] = _clean(hint)
+    return hints
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="mios-codebase-index")
     ap.add_argument("--grep")
@@ -143,9 +185,12 @@ def main() -> int:
     a = ap.parse_args()
     roots = a.root or DEFAULT_ROOTS
     rows = []
-    for p in sorted(walk(roots)):
+    for p in walk(roots):
         desc, via = describe(p)
         rows.append({"path": p, "desc": desc, "via": via})
+    for path, hint in compiled_hints(roots).items():
+        rows.append({"path": path, "desc": hint, "via": "catalog"})
+    rows.sort(key=lambda row: row["path"])
 
     if a.json:
         print(json.dumps(rows, indent=2))
