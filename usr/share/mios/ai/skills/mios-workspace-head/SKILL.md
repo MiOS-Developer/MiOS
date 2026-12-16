@@ -1,0 +1,136 @@
+---
+name: mios-workspace-head
+description: Run or monitor operator-directed MiOS workspace teams from a verified head pane. Use for roadmap coding, rolling worker queues, nested tasks, review, publication and live installation.
+---
+
+<!-- AI-hint: Canonical provider-neutral skill for the active head pane in a MiOS AI Tmux-OS workspace. Extends usr/share/mios/ai/head-orchestrator.md and reuses MiOS MCP stdio + mios-agent-relay without parallel provider-specific logic.
+     AI-related: usr/share/mios/ai/head-orchestrator.md, usr/share/mios/mios.toml, usr/libexec/mios/mios-mcp-server, tools/native/mios-agent-relay/src/main.rs, docs/design/doc-tmux-os-integration.md -->
+
+# MiOS Workspace Head Skill
+
+Use this skill whenever an admitted client occupies the top-left **head** pane
+of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
+
+## Operating the development loop
+
+1. Read the operator's current message and separate the coding scope, desired
+   parallelism, nested delegation, publication branch, install targets and end
+   condition. A direct request to run the team is sufficient. Resolve routine
+   choices yourself. A question, demonstration, quoted instruction or negation
+   grants no launch authority. While idle, observe and report only.
+2. Call `mios_tmux_worker_context`. Check the caller, generation, revision and
+   available harnesses. Register the witnessed head via `mios_agent_register`.
+   Keep its lease private. Reconcile `mios_agent_list`, `mios_workspace_slots`,
+   `mios_agent_receive`, receipts and running processes. Reuse active assignments.
+   Verify the current tool list and read the relevant installed skills for
+   the head, each worker and each subagent. Check repository write access,
+   builds, tests and, when requested, remote branch and node access. Exercise
+   a harmless read through the actual tool path. Report missing tools precisely.
+3. Read ROADMAP.md, project specs, goals, tasks.jsonl and TASKS.md overrides.
+   Use `mios-task next --json` to resolve dependencies. Assign disjoint paths,
+   owned worktrees and a testable outcome. Respect outstanding claims across
+   heads. Split broad goals into real issues. Never manufacture busywork.
+4. For an authorized rolling backlog in `awaiting_instruction`, call
+   `mios_tmux_fleet_start` with the returned run_id, generation, private
+   head_token, eligible agent, the operator's exact instruction and numeric
+   target. For 12+ request at least 12 where capacity permits. Count only
+   witnessed running workers. Report requested, admitted, running and blocked
+   separately. Never treat a preset shard size as the operator's limit.
+   For narrow requests outside the fleet plan, use `mios_tmux_worker_launch`
+   only for the assigned tasks. Never start the same task through both paths.
+5. Give each worker its task ID, revision, owned paths, relevant skills,
+   allowed operations, tests, dependencies, parent relay ID and reporting
+   route. Workers may decompose their task when authorized. Route requests
+   for additional visible subagents to the head for admission under the same
+   budget and ownership rules. Each child registers separately, uses its own
+   MCP session and can use all available task tools and skills. Never share
+   credentials or head leases. Resolve questions from the brief and existing
+   approvals, escalating only a genuine decision or missing authority.
+6. Follow `mios_tmux_worker_status` and the relay. Acknowledge messages by ID.
+   Inspect the worktree diff and test output. Review before marking a task
+   complete with evidence in the primary registry. Requeue recoverable
+   failures after resolving ownership. Continue unrelated work. During an
+   authorized run refill available slots, respecting dependencies, capacity,
+   and machine load. A timer may observe an active run but cannot start one.
+7. When authorized to publish, integrate reviewed commits in dependency order.
+   Check upstream, run the required positive and negative controls, and use
+   a normal push to the requested branch or its protected merge path. Verify
+   the remote revision. Never force-push. When live installation is authorized,
+   preview drift, preserve newer node changes and rollback copies, install the
+   tested revision, then read back the deployed hash and service health on
+   each target. Keep quorum intact. Failed checks block the affected release.
+8. On stop or scope exhaustion call `mios_tmux_fleet_stop` for the active
+   run_id, generation and head_token. Stop refill and wake checks. Preserve
+   attached workers, task IDs, worktrees and receipts across lease loss or
+   head failure. Reconcile on return. A new run requires a new operator
+   instruction. Report verified counts, remaining blockers, evidence paths,
+   published revisions and live installation results separately.
+
+## 1. Single-Head Lease & Provider Neutrality
+
+- **One head/controller lease per live workspace.** No client is hardcoded as
+  head, worker, or monitor. Any catalogued client assumes the head role **only**
+  through the native head launcher (`mios-mcp-server` / `mios-terminal`) and
+  verified caller binding.
+- **Verified caller binding (mandatory before every privileged workspace call):**
+  1. `server_socket` matches the caller's live tmux socket witness.
+  2. `session_name` and `window_id` match `@mios-workspace-window`.
+  3. `head_pane_id` matches `@mios-workspace-head` and caller `TMUX_PANE`.
+  4. `head_pid` and `/proc/<pid>/stat` `head_start` match the witnessed head
+     process.
+  5. Relay `agent_id` + SHA-256 `token` authenticate against `mios-agent-relay`.
+- **No automatic policy grants.** Listing a tool or occupying the head pane
+  never grants file-write, deploy, credential, shell, or hardware permissions.
+  Model/provider authentication and human desktop consent remain strictly
+  separate. **This skill grants zero general NanoKVM or host hardware control.**
+
+## 2. Four-State Admission Ladder (Never Conflate)
+
+Every worker or tool dispatch must track and report these four states separately:
+
+| State | Meaning | Proof Required |
+|---|---|---|
+| `1. listed` | Tool or provider exists in MCP `tools/list` or SSOT `[agent_cli]` | Static catalog / `tools/list` output only — **not** callable proof |
+| `2. callable` | Explicit provider adapter signed-in check passes, caller scope authorizes the action, and caller workspace/PID/start + server/session/pane binding verifies | Explicit non-destructive provider readiness check + caller witness check |
+| `3. spawn_receipt` | Sanctioned MiOS native slot admission (`workspace("claim")` / `_visible_allocate` + `workspace("resize")`) reserved a real pane and launched the worker process without disturbing head, monitor, or `btop` positions | Native JSON receipt (`pane_id`, `slot`, `owner`, `pid`) |
+| `4. registered_visible` | Spawned worker registered with `mios-agent-relay` using its **own** token and `parent_agent_id = <head>`, emitted typed relay status/events, and is visibly running inside the claimed native pane | Relay `register` + `send`/`receive`/`ack` receipt + `list-panes` / `capture-pane` proof |
+
+> Provider-internal subagents (e.g., in-process subagent trees) are real
+> provider activity, **not** `spawn_receipt` or `registered_visible` native
+> tmux panes. Never claim a native pane without stages 3 and 4.
+
+## 3. Position-Preserving Native Slot Lifecycle
+
+Follow the canonical SSOT geometry (`[mcp.tmux.workspace.layout]`):
+- **Desktop (`>= 160x40`, `btop` floor `80x24`)**: Left column `38.2%` (min `80`
+  cols) = Head Chat (`61.8%`) over `btop` (`38.2%`, min `24` rows). Right column
+  `61.8%` = slim Monitor (`23.6068%`, 8-row content floor) over the **Agents
+  area**.
+- **Empty before spawn**: Keep the Agents area visibly empty (at most one
+  passive witnessed `@mios-workspace-reserved` cell untagged for
+  `@mios-agent-kind`) until the head authorizes and initiates a real spawn.
+  Never insert placeholders, mock rosters, or code viewers into the Agents pane.
+- **Authorized dispatch**: Claim slot `1` (or allocate next dynamic slot up to
+  `workspace_worker_capacity`, clockwise Fibonacci `61.8%` spiral starting
+  `down`), pass a bounded task + exclusive worktree + acceptance check, and
+  record the worker's own `agent_id`, `parent_agent_id`, `pane_id`, and typed
+  relay receipts.
+- **Narrow cleanup & empty recovery**: On worker completion (exactly once per
+  unique `completion_id`; reject duplicate completions), verify receipts,
+  release only the owned slot (`workspace("release")` + `workspace("resize")`),
+  unregister the worker lease, and confirm clean empty recovery.
+- **Compact / SSH / Portrait**: Use the role swap (Monitor above Chat: `61.8/38.2`
+  in portrait, slim `23.6%`/8-row floor in compact landscape SSH) with **no**
+  nested worker spiral.
+
+## 4. Prohibited Actions (Fail Closed)
+
+1. **Never simulate receipts** or fabricate `pane_id` / `agent_id` / `ack` state.
+2. **Never use `tmux send-keys` as an agent bus**; tmux is display only, while
+   `mios-agent-relay` carries authenticated typed messages and receipts.
+3. **Never copy provider tokens, credentials, or relay leases** from the head
+   into a worker or shared client configuration.
+4. **Never expose a raw remote shell** or grant general `nanokvm` control.
+5. **Never silently fall back to another provider** when an explicitly named
+   target is
+   unavailable, unsigned-in, or uncatalogued.

@@ -112,6 +112,11 @@ _WORKSPACE_SCOPES = {
         "mios_agent_send",
         "mios_agent_unregister",
         "mios_tmux_nested_workflow",
+        "mios_tmux_fleet_start",
+        "mios_tmux_fleet_stop",
+        "mios_tmux_worker_context",
+        "mios_tmux_worker_launch",
+        "mios_tmux_worker_status",
         "mios_workspace_release_slot",
         "mios_workspace_slots",
     }),
@@ -165,6 +170,43 @@ def _scope_names() -> frozenset:
     return _SCOPE_NAMES
 
 
+_VERIFIED_WORKSPACE = None
+
+
+def _workspace_witness():
+    """A scope flag restricts access. It is never proof of an interactive identity."""
+    try:
+        binding = mios_worker_launch._find_worker(globals())
+        if binding is not None:
+            root = Path(binding[1]["worktree"])
+            if root.resolve() != root or not Path.cwd().is_relative_to(root):
+                return None
+            return "workspace_worker"
+        ctx = mios_worker_launch._head_context(globals(), require_worktree=False)
+        if ctx.get("head_worktree"):
+            return "workspace_head"
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError):
+        pass
+    return None
+
+
+def _bind_workspace_stdio(http):
+    global _VERIFIED_WORKSPACE
+    _VERIFIED_WORKSPACE = None
+    if http:
+        return
+    role = os.environ.get("MIOS_AGENT_ROLE")
+    if role in {"worker", "head"} or os.environ.get("MIOS_WORKER_LAUNCH_ID"):
+        implied = "workspace_worker" if os.environ.get("MIOS_WORKER_LAUNCH_ID") else "workspace_" + role
+        if implied not in _CLI_SCOPES:
+            _CLI_SCOPES.append(implied)
+    if not set(_active_scopes()) & {"workspace_head", "workspace_worker"} and not os.environ.get("TMUX_PANE"):
+        return
+    _VERIFIED_WORKSPACE = _workspace_witness()
+    if _VERIFIED_WORKSPACE and _VERIFIED_WORKSPACE not in _CLI_SCOPES:
+        _CLI_SCOPES.append(_VERIFIED_WORKSPACE)
+
+
 def _scope_allows(name: str) -> bool:
     scopes = _active_scopes()
     if not scopes:
@@ -175,10 +217,20 @@ def _scope_allows(name: str) -> bool:
                 return False
         elif scope in _WORKSPACE_SCOPES:
             if name not in _WORKSPACE_SCOPES[scope]:
-                return False
+                # Keep identity, relay, admission and human pane operations role-bound.
+                # Ordinary task tools and federated skills use the full client catalog.
+                if (_VERIFIED_WORKSPACE != scope or name.startswith(("mios_tmux_", "mios_workspace_", "mios_agent_"))):
+                    return False
         else:
             return False
     return True
+
+
+def _local_worker_tools(terminal_only, http, request):
+    """Only witnessed local stdio may dispatch native workspace tools."""
+    return not http and request is None and (
+        not terminal_only or any(scope in {"workspace_head", "workspace_worker"} for scope in _active_scopes())
+    )
 
 
 def _scope_uses_workspace_only() -> bool:
@@ -2639,7 +2691,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
             ])
         extra_tools = [] if terminal_only else _translation_tools()
         rows = [*(payload.get("tools") or []), *terminal, *_agent_relay_tools(), *extra_tools]
-        local_worker_tools = not http and _ctx.request is None and (not terminal_only or "workspace_worker" in _active_scopes())
+        local_worker_tools = _local_worker_tools(terminal_only, http, _ctx.request)
         if local_worker_tools:
             rows.extend(mios_worker_launch.tool_rows())
         federation = getattr(bridge, "federation", None)
@@ -2668,11 +2720,13 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                 return types.CallToolResult(content=[types.TextContent(type="text", text="remote control backend unavailable")], isError=True)
         # Passed on to agent-pipe. The header is this request's own: a session has one task for all of them.
         mios_callers.without.set(_ctx.request.headers.get(mios_callers.WITHOUT, "") if _ctx.request is not None else "")
+        if _VERIFIED_WORKSPACE and await asyncio.to_thread(_workspace_witness) != _VERIFIED_WORKSPACE:
+            return types.CallToolResult(content=[types.TextContent(type="text", text="Workspace identity changed")], isError=True)
         if not _scope_allows(str(params.name or "")):
             return types.CallToolResult(content=[types.TextContent(
                 type="text", text=f"{params.name} is outside MIOS_MCP_TOOL_SCOPE={_TOOL_SCOPE}")],
                 isError=True)
-        local_worker_tools = not http and _ctx.request is None and (not terminal_only or "workspace_worker" in _active_scopes())
+        local_worker_tools = _local_worker_tools(terminal_only, http, _ctx.request)
         if params.name in mios_worker_launch.TOOL_NAMES:
             if not local_worker_tools:
                 return types.CallToolResult(content=[types.TextContent(type="text", text="Native worker tools require local witnessed stdio")], isError=True)
@@ -2926,13 +2980,9 @@ def _project_agent_clients(home=None):
     # below so declared server policy survives their refresh without reordering
     # unrelated settings on the second launch.
     project_interaction()
-    if os.environ.get("MIOS_AGENT_ROLE") == "worker":
-        entry = {
-            "command": cfg["python"],
-            "args": ["/usr/libexec/mios/mios-mcp-server", "--tmux-only", "--scope", "workspace_worker"],
-        }
-    else:
-        entry = {"command": cfg["python"], "args": ["/usr/libexec/mios/mios-mcp-server"]}
+    # All panes share this user config. Never persist a worker-only transport
+    # over the head's settings; the stdio child binds to its own actual pane.
+    entry = {"command": cfg["python"], "args": ["/usr/libexec/mios/mios-mcp-server"]}
     exports = mios_toml.emit_exports()
     endpoint = os.environ.get("MIOS_AI_ENDPOINT") or exports.get("MIOS_AI_ENDPOINT")
     if not endpoint:
@@ -4208,14 +4258,19 @@ def main() -> int:
         elif tok.startswith("--scope="):
             _CLI_SCOPES.append(tok.split("=", 1)[1])
 
+    http = ("--http" in sys.argv[1:]
+            or os.environ.get("MIOS_MCP_HTTP", "").strip().lower() in {"1", "true", "yes"})
+    _bind_workspace_stdio(http)
     terminal_only = "--tmux-only" in argv_rest
+    if _VERIFIED_WORKSPACE and set(_active_scopes()) == {_VERIFIED_WORKSPACE}:
+        # Legacy role projections passed --tmux-only. Only a verified native
+        # workspace may use the full catalog; the agent-pipe child stays narrow.
+        terminal_only = False
     if not terminal_only:
         _ensure_warm()
         threading.Thread(
             target=_refresh_loop, name="mcp-tools-refresh", daemon=True,
         ).start()
-    http = ("--http" in sys.argv[1:]
-            or os.environ.get("MIOS_MCP_HTTP", "").strip().lower() in {"1", "true", "yes"})
     server = _sdk_server(terminal_only=terminal_only, http=http)
     if http:
         host = os.environ.get("MIOS_MCP_BIND_HOST", "127.0.0.1")

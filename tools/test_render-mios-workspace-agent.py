@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/render-myos-workspace-agent.py."""
+"""Unit tests for tools/render-mios-workspace-agent.py."""
 import importlib.util
 import pathlib
 import unittest
 
-_MOD_PATH = pathlib.Path(__file__).resolve().parent / "render-myos-workspace-agent.py"
-_SPEC = importlib.util.spec_from_file_location("render_myos_workspace_agent", _MOD_PATH)
+_MOD_PATH = pathlib.Path(__file__).resolve().parent / "render-mios-workspace-agent.py"
+_SPEC = importlib.util.spec_from_file_location("render_mios_workspace_agent", _MOD_PATH)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 
 
-class TestRenderMyosWorkspaceAgent(unittest.TestCase):
+class TestRenderMiosWorkspaceAgent(unittest.TestCase):
     def test_render_outputs_expected_targets(self):
         out = _MOD.render("Body text.\n")
         self.assertIsInstance(out, dict)

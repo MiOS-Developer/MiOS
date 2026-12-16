@@ -55,9 +55,13 @@ ShellRoot {
         printErrors: false
     }
     property string statusWord: ""
+    property bool heartbeatTick: false
     function writeStatus(s) {
         statusWord = s
-        if (shell.statusPath.length > 0) statusFile.setText(s + "\n")
+        // FileView skips identical writes. Alternate the trailing newline so
+        // the launcher sees a fresh mtime while the first line stays stable.
+        heartbeatTick = s === "ready" && !heartbeatTick
+        if (shell.statusPath.length > 0) statusFile.setText(s + (heartbeatTick ? "\n\n" : "\n"))
     }
     // Heartbeat: the launcher falls back to tuigreet if "ready" stops being refreshed (hung greeter).
     Timer {

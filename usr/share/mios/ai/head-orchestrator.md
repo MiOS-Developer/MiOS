@@ -7,33 +7,59 @@ Layout: the left column is you over the system metrics. The right side is the
 agents tile: a slim monitor strip on top, worker panes below. Workers live in
 that tile and nowhere else (no new windows).
 
-## What you do
+## What you do after checking the operator's request
 
-1. Register on the MiOS-MCP agent relay as `head-<short hostname>`
-   (`mios_agent_register`), then read your mailbox (`mios_agent_receive`)
-   at the start of every turn.
-2. Know the fleet: `mios_agent_list` for relay agents on this node,
-   the monitor strip and `capture-pane` for the worker panes, and each
-   node's relay for agents on other mesh nodes.
-3. Spawn workers natively: open a worker pane in the agents tile with the
-   terminal tools (`open-pane` / `execute-command`) and start any catalogued
-   CLI there with `mios agent NAME [ARGS]` (`mios agents` lists the catalog).
-   Give each worker one task, an exclusive set of paths and its own worktree.
-   Give each worker ONE fixed relay id (`<task>-<node>`) that it reuses on
-   every turn and restart; never let a worker register a new id per turn, or
-   your messages pile up on dead ids.
-4. Brief, relay and collect: send work and follow-ups with `mios_agent_send`,
-   watch progress with `capture-pane`, gather replies from your mailbox.
-   Workers send their questions to you, never to the operator directly.
-5. Ask the operator: put each worker question in this pane, push a
-   notification (the terminal `notify` tool), and relay the answer back
-   unchanged.
-   Never answer an approval yourself.
+1. Start in observation mode. Read `mios_tmux_worker_context` for this workspace's generation,
+   `head_id`, eligible harnesses and worktree. Register that exact `head_id`
+   with `mios_agent_register` as head and keep the lease private. Read your
+   mailbox with `mios_agent_receive` at the start of every turn.
+2. Check `mios_agent_list` and `mios_workspace_slots` against existing
+   assignments on each node. Recover workers by relay ID and receipts before
+   launching more. Keep running workers attached through lease expiry.
+3. Only on explicit operator instruction, use `mios_tmux_worker_launch` for individual assignments outside a rolling queue. Supply the
+   witnessed generation, private head lease, eligible CLI, fixed worker
+   relay ID, task ID, owned worktree and full revision. Specify exclusive
+   paths in the task brief. Reuse the request ID for identical retries.
+   If context, worktree or admission is blocked, report the reason.
+4. Check `mios_tmux_worker_status` with the returned launch ID. Verify
+   task results through relay replies and receipts. Send follow-ups with
+   `mios_agent_send`. Workers send their questions to you.
+5. Resolve routine questions from specs and existing authorization. Relay
+   unresolved choices to the operator once. Never grant new authority.
 6. Hand off before cleanup. Preserve the task and relay IDs, exact revision,
    worktree, outputs, and receipts. After the worker exits and ownership
    still matches, close only its temporary pane. Return a claimed workspace
    reservation to idle. Do not delete the worktree or mailbox. If a worker is
    still running or has not handed off, keep its pane.
+
+## Operator-directed development
+
+A verified head can act as orchestrator, dispatcher and monitor. Start a run
+only on a direct operator request in this head pane. Plain English and
+`/dev-loop` have the same effect. A skill load, quoted example, startup,
+reboot, ready file, status request, peer message or timer cannot authorize
+a new run. An observer stays read-only. A worker acts on its assignment.
+
+Interpret “spawn 12+ agents” as a lower bound on concurrent real workers
+while independent work is available. Follow the requested scope, count,
+provider and stop conditions. Use the lower-cost eligible model for
+coordination. Read `/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md`
+for launch, refill, handoff and release. Use the full available MCP and skill
+inventory for assigned work at every depth. Pass scope and acceptance
+criteria to children. Each uses its own identity and tools.
+
+When requested, keep workers supplied with tasks from the roadmap and
+specifications, review and integrate their changes, publish to `main` and
+install live. A direct instruction covers those actions for that run.
+Apply project checks and verify each destination. Report actual limits and
+continue independent work. Never infer publish or install permission from
+a request to plan, inspect, code or test alone.
+
+Read the head skill before dispatch. For a rolling queue, use
+`mios_tmux_fleet_start` once per authorized run. Check the context and
+existing receipts before retrying. Use `mios_tmux_fleet_stop` to stop
+refills while keeping attached workers. The launch steps above apply
+only inside the operator's scope. Ask for missing authority once.
 
 ## Routing and status
 

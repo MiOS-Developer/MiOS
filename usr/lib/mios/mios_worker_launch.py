@@ -16,6 +16,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import threading
 from pathlib import Path
 
 
@@ -448,7 +449,7 @@ def admit(ledger, payload, dispatch):
     try:
         result = dispatch(row)
         if result.get("managed") is False and result.get("blocker") in {
-                "stale_generation", "workspace_not_visible", "workspace_capacity"}:
+                "stale_generation", "workspace_not_visible", "workspace_capacity", "fleet_claim_failed"}:
             fields = {"state": "blocked", "blocker": result["blocker"]}
         elif result.get("managed") is True and PANE.fullmatch(str(result.get("pane", ""))):
             fields = {"state": "admitted", "pane": result["pane"]}
@@ -494,7 +495,9 @@ CONTEXT = "mios_tmux_worker_context"
 LAUNCH = "mios_tmux_worker_launch"
 STATUS = "mios_tmux_worker_status"
 SELF = "mios_agent_worker_context"
-TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF))
+START = "mios_tmux_fleet_start"
+STOP = "mios_tmux_fleet_stop"
+TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP))
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
 
@@ -526,17 +529,27 @@ def tool_rows():
             "type": "object", "properties": {k: {"type": "string", "description": v}
                                              for k, v in properties.items()},
             "required": list(properties), "additionalProperties": False}}
+        if name == START:
+            result["inputSchema"]["properties"]["target"] = {"type": "integer", "minimum": 1, "maximum": 64,
+                "description": "Concurrent workers this operator asked this head to supervise, within native capacity."}
         if name in {LAUNCH, STATUS}:
             result["outputSchema"] = worker_receipt_schema()
         return result
     return [
+        row(START, "Start bounded rolling worker admission only on an explicit current human instruction to this authenticated head. Never call on startup, schedule, a relay message, or context discovery.", {
+            "run_id": "Run ID from fleet_workflow.", "generation": "Witnessed head generation.",
+            "head_token": "Private head lease.", "agent": "Signed-in interactive harness from context.",
+            "instruction": "Exact human instruction authorizing this run, never a system prompt or task description.",
+            "target": "Requested concurrency."}),
+        row(STOP, "Stop rolling admission for this head's current run. Existing workers remain attached.", {
+            "run_id": "Run ID from fleet_workflow.", "generation": "Witnessed head generation.", "head_token": "Private head lease."}),
         row(CONTEXT, "Read the witnessed native head workspace generation and interactive harness catalogue. No worker is launched.", {}),
         row(LAUNCH, "Admit one exact interactive CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.", {
             "request_id": "Stable idempotency key, unique for this head.",
             "generation": "Generation from worker_context.",
             "worker_id": "Unique assigned relay identity; not the head.",
             "task_id": "Distinct assigned task.", "agent": "Exact SSOT CLI name.",
-            "worktree": "Existing absolute owned isolated worktree root.",
+            "worktree": "Existing absolute owned isolated worktree root or auto for a new sibling worktree.",
             "revision": "Expected full worktree HEAD object ID.",
             "task": "Bounded task brief, without credentials.",
             "head_token": "Existing private head relay lease, never persisted or echoed."}),
@@ -710,7 +723,7 @@ def project_relay_rows(api, rows):
     result = []
     for row in rows:
         name = row.get("name", "")
-        if name in (CONTEXT, LAUNCH, STATUS):
+        if name in (CONTEXT, LAUNCH, STATUS, START, STOP):
             continue
         if name.startswith("mios_agent_") and name not in WORKER_MAIL | WORKER_READ | {SELF}:
             continue
@@ -735,6 +748,339 @@ def relay_call(api, name, args):
     return api["_agent_relay_call"](name, relay_args(row, name, args, token))
 
 
+FLEET_DIR = Path("/var/lib/mios/fleet-workflow")
+
+
+def _fleet_document(path):
+    # The release coordinator publishes root-owned regular files by atomic rename.
+    info = path.parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise Blocked("fleet_directory_unsafe")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise Blocked("fleet_document_unsafe")
+        limit = 64 * 1024 * 1024 if path.name == 'tasks.json' else 1048576
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise Blocked("fleet_document_too_large")
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def _fleet_plan(manifest, node):
+    """Project one authenticated head's shard without any boot dependency."""
+    run, nodes, tasks, release = (manifest[k] for k in ("run_id", "head_nodes", "tasks", "release"))
+    if (not ID.fullmatch(run) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", release)
+            or not isinstance(nodes, list) or node not in nodes or len(set(nodes)) != len(nodes)
+            or any(not ID.fullmatch(name) for name in nodes)
+            or not isinstance(tasks, list) or not tasks
+            or len({t["id"] for t in tasks}) != len(tasks)):
+        raise Blocked("fleet_manifest_mismatch")
+    assigned = []
+    for task in tasks:
+        if (not ID.fullmatch(task["id"]) or task["node"] not in nodes
+                or not all(isinstance(task[k], str) and task[k].strip() and "\0" not in task[k]
+                           for k in ("title", "scope", "task"))):
+            raise Blocked("fleet_task_invalid")
+        brief = f'{task["title"]}\nOwned scope: {task["scope"]}\n{task["task"]}'
+        if len(brief.encode()) > 16384:
+            raise Blocked("fleet_brief_too_long")
+        if task["node"] == node:
+            key = digest([run, task["id"]])[:32]
+            assigned.append({"task_id": task["id"], "request_id": "fleet-r-" + key,
+                             "worker_id": "fleet-w-" + key, "task": brief,
+                             "revision": release, "worktree": "auto"})
+    return {"state": "ready", "run_id": run, "node": node,
+            "release": release, "assignments": assigned}
+
+
+def _fleet_registry(ctx):
+    """Use the authenticated head's primary checkout, shared by its worktrees."""
+    root = Path(pwd.getpwuid(os.getuid()).pw_dir) / "Projects" / "MiOS"
+    if worktree_identity(str(root))[1] != worktree_identity(ctx["head_worktree"])[1]:
+        raise Blocked("fleet_registry_mismatch")
+    return root
+
+
+def _fleet_task(root, *args):
+    try:
+        return subprocess.run(["/usr/bin/mios-task", *args, "--root", str(root)], check=True,
+                              capture_output=True, text=True, timeout=30).stdout
+    except (subprocess.SubprocessError, OSError):
+        raise Blocked("fleet_task_store_unavailable") from None
+
+
+def _fleet_registry_state(root):
+    # mios-task applies overrides, dependency edges, priority and non-epic filtering.
+    eligible = json.loads(_fleet_task(root, "next", "--json", "--limit", "5000"))
+    # next intentionally omits completed and claimed-in-progress records. Read
+    # the same canonical evidence and operator overrides for receipt reconciliation.
+    with (root / "tasks.jsonl").open(encoding="utf-8") as stream:
+        rows = {row["id"]: row for line in stream if line.strip() for row in [json.loads(line)]}
+    by_number = {f'task_{r["number"]}': r for r in rows.values()}
+    doc = (root / "TASKS.md").read_text(encoding="utf-8")
+    section = doc.split("<!-- overrides:begin -->", 1)[1].split("<!-- overrides:end -->", 1)[0]
+    for line in section.splitlines():
+        line = line.strip().removeprefix("- ").lstrip()
+        if line.startswith("{"):
+            override = json.loads(line)
+            key = override.pop("id")
+            row = rows[key] if key in rows else by_number[key]
+            row.update(override)
+    return eligible, rows
+
+
+def _fleet_window(plan, manifest, state):
+    """Bound each page by the head's free slots and the MCP context budget."""
+    eligible, rows = state
+    quota = plan["target"]
+    if type(quota) is not int or not 1 <= quota <= 64:
+        raise Blocked("fleet_target_out_of_range")
+    active, recovery, pending = [], [], []
+    local = {a["task_id"]: a for a in plan.pop("assignments")}
+    scopes = {t["id"]: t["scope"].strip().casefold() for t in manifest["tasks"]}
+    occupied = set()
+    done = 0
+    for key, assignment in local.items():
+        row, receipt = rows[key], assignment.get("receipt")
+        if row["status"] in {"completed", "done"} and (row.get("verification_evidence") or "").strip():
+            done += 1
+        elif receipt:
+            entry = {"task_id": key, "receipt": receipt}
+            occupied.add(scopes[key])
+            if receipt["state"] in {"exited", "blocked", "outcome_unknown"}:
+                recovery.append(entry)
+            else:
+                active.append(entry)
+        elif row.get("owner") == assignment["worker_id"]:
+            recovery.append({"task_id": key, "blocker": "claim_without_receipt"})
+            occupied.add(scopes[key])
+    for row in eligible:
+        key = row["id"]
+        if key in local and not row.get("owner") and not rows[key].get("owner") and "receipt" not in local[key]:
+            pending.append(local[key])
+    offered, budget = [], 24576
+    for assignment in pending:
+        if len(offered) >= quota - len(active):
+            break
+        scope = scopes[assignment["task_id"]]
+        if scope in occupied:
+            continue
+        cost = len(canonical(assignment).encode())
+        if cost > budget and offered:
+            continue
+        offered.append(assignment)
+        occupied.add(scope)
+        budget -= cost
+    plan.update(target=quota, active_count=len(active), recovery_count=len(recovery),
+                eligible_count=len(pending), verified_count=done, assignments=offered,
+                active=active[:12], recovery=recovery[:12])
+    return plan
+
+
+_FLEET_LOCK = threading.RLock()
+_FLEET_RUN = None
+_FLEET_LAST = {}
+
+
+def _fleet_revision(ctx, baseline):
+    """Permit local integrations descending from the witnessed source, never a divergent branch."""
+    revision = worktree_identity(ctx["head_worktree"])[0]
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", baseline):
+        raise Blocked("fleet_manifest_mismatch")
+    if revision != baseline:
+        result = subprocess.run(["git", "--no-replace-objects", "-C", ctx["head_worktree"],
+                                 "merge-base", "--is-ancestor", baseline, revision],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        if result.returncode:
+            raise Blocked("fleet_head_revision_or_visibility")
+    return revision
+
+
+def _fleet_identity(api, ctx, manifest):
+    node = _config(api)["shared_login"]["machine"]
+    heads = manifest.get("head_nodes", [])
+    if not isinstance(heads, list) or node not in heads or set(heads) != {t["node"] for t in manifest["tasks"]}:
+        raise Blocked("fleet_head_node_unverified")
+    if not ctx.get("visible") or not ctx.get("head_worktree"):
+        raise Blocked("fleet_head_revision_or_visibility")
+    _fleet_registry(ctx)
+    return node
+
+
+def _fleet_authorized(ctx, checksum, agent=None):
+    run = _FLEET_RUN
+    if (not run or run["stop"].is_set() or run["checksum"] != checksum
+            or ctx["generation"] != run["generation"] or ctx["head_id"] != run["head_id"]
+            or (agent is not None and agent != run["agent"])):
+        raise Blocked("fleet_explicit_start_required")
+    return run
+
+
+def _fleet_lease(api, ctx, token):
+    try:
+        reply = api["_agent_relay_call"]("mios_agent_receive", {"agent_id": ctx["head_id"], "token": token})
+        if reply.get("agent_id") != ctx["head_id"]:
+            raise Blocked("head_relay_auth_required")
+    except Exception:
+        raise Blocked("head_relay_auth_required") from None
+
+
+def _fleet_tick(api, run, token):
+    ctx = _head_context(api)
+    if ctx["head_id"] != run["head_id"] or ctx["generation"] != run["generation"]:
+        raise Blocked("stale_generation")
+    _fleet_lease(api, ctx, token)
+    page = _fleet_workflow(api, ctx)
+    if not page or page["state"] != "ready":
+        raise Blocked((page or {}).get("blocker", "fleet_explicit_start_required"))
+    if not page["assignments"] and not page["active_count"]:
+        return "recovery_required" if page["recovery_count"] else "quiescent"
+    for task in page["assignments"]:
+        if run["stop"].is_set():
+            return "stopped"
+        reply = call(api, LAUNCH, dict(task, head_token=token, agent=run["agent"], generation=run["generation"]))
+        if reply.get("state") in {"blocked", "outcome_unknown"}:
+            raise Blocked(reply.get("blocker") or "fleet_admission_uncertain")
+    return None
+
+
+def _fleet_refill(api, run, token, lock):
+    global _FLEET_RUN, _FLEET_LAST
+    status = {"state": "stopped"}
+    try:
+        while not run["stop"].is_set():
+            state = _fleet_tick(api, run, token)
+            if state:
+                status = {"state": state}
+                break
+            run["stop"].wait(60)
+    except Exception as exc:
+        status = {"state": "blocked", "blocker": exc.code if isinstance(exc, Blocked) else "fleet_refill_failed"}
+    finally:
+        with _FLEET_LOCK:
+            if _FLEET_RUN is run:
+                _FLEET_LAST = {**status, "run_id": run["run_id"], "head_id": run["head_id"]}
+                _FLEET_RUN = None
+            lock.close()
+
+
+def _fleet_control(api, ctx, name, args):
+    global _FLEET_RUN
+    fields = {"generation", "run_id", "head_token"}
+    if name == START:
+        fields.update({"agent", "target", "instruction"})
+    if set(args) != fields or not all(isinstance(args[k], str) for k in fields - {"target"}):
+        raise Blocked("invalid_fleet_arguments")
+    if not 32 <= len(args["head_token"]) <= 256 or ctx["generation"] != args["generation"]:
+        raise Blocked("fleet_lease_or_generation_invalid")
+    if _find_worker(api) is not None:
+        raise Blocked("not_workspace_head")
+    _fleet_lease(api, ctx, args["head_token"])
+    with _FLEET_LOCK:
+        if name == STOP:
+            run = _FLEET_RUN
+            if not run or run["run_id"] != args["run_id"] or run["head_id"] != ctx["head_id"] or run["generation"] != ctx["generation"]:
+                raise Blocked("fleet_run_not_owned")
+            run["stop"].set()
+            return {"state": "stopping", "run_id": run["run_id"], "workers_detached": False}
+        # Natural-language intent belongs to the head's human conversation. A
+        # manifest, boot, relay registration, context read or timer is never consent.
+        if not 1 <= len(args["instruction"].strip().encode()) <= 4096 or "\0" in args["instruction"]:
+            raise Blocked("fleet_human_instruction_required")
+        cfg = _config(api)
+        if type(args["target"]) is not int or not 1 <= args["target"] <= min(64, cfg["mcp"]["tmux"]["max_slots"]):
+            raise Blocked("fleet_target_out_of_range")
+        manifest, checksum = _fleet_document(FLEET_DIR / "tasks.json")
+        if manifest["run_id"] != args["run_id"]:
+            raise Blocked("fleet_manifest_mismatch")
+        node = _fleet_identity(api, ctx, manifest)
+        _fleet_plan(manifest, node)
+        revision = _fleet_revision(ctx, manifest["release"])
+        row = next((r for r in api["_agent_cli_config"]()["tools"] if r["name"] == args["agent"]), None)
+        if not row:
+            raise Blocked("harness_not_catalogued")
+        interactive_args(row, worker_prompt_templates(cfg))
+        _native_executable(api, row)
+        if _provider_preflight(row) == "login_required":
+            raise Blocked("login_required")
+        if _FLEET_RUN:
+            raise Blocked("fleet_run_already_active")
+        root = _ledger(api).root
+        lock = os.fdopen(os.open(root / ".fleet.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            raise Blocked("fleet_run_already_active") from None
+        run = {k: args[k] for k in ("run_id", "generation", "target", "agent")}
+        run.update(head_id=ctx["head_id"], node=node, checksum=checksum, baseline=revision, stop=threading.Event())
+        _FLEET_RUN = run
+        try:
+            threading.Thread(target=_fleet_refill, args=(api, run, args["head_token"], lock), daemon=True).start()
+        except Exception:
+            _FLEET_RUN = None
+            lock.close()
+            raise
+        return {"state": "authorized", "run_id": run["run_id"], "node": node, "target": run["target"]}
+
+
+
+def _fleet_workflow(api, ctx, args=None):
+    """Read-only until the current authenticated head explicitly starts this run."""
+    reserved = args and (args["request_id"].startswith("fleet-r-") or args["worker_id"].startswith("fleet-w-"))
+    try:
+        try:
+            manifest, checksum = _fleet_document(FLEET_DIR / "tasks.json")
+        except FileNotFoundError:
+            if reserved:
+                raise Blocked("fleet_manifest_missing")
+            return None
+        if args and not reserved and all(t["id"] != args["task_id"] for t in manifest["tasks"]):
+            return None
+        node = _config(api)["shared_login"]["machine"]
+        if node not in manifest["head_nodes"]:
+            raise Blocked("fleet_head_node_unverified")
+        with _FLEET_LOCK:
+            if _FLEET_RUN is None and not args:
+                idle = {"state": "awaiting_instruction", "run_id": manifest["run_id"], "node": node,
+                        "target": None, "max_slots": _config(api)["mcp"]["tmux"]["max_slots"]}
+                if _FLEET_LAST.get("head_id") == ctx.get("head_id"):
+                    idle["last_run"] = dict(_FLEET_LAST)
+                return idle
+            run = _fleet_authorized(ctx, checksum, args.get("agent") if args else None)
+        if _fleet_identity(api, ctx, manifest) != run["node"]:
+            raise Blocked("fleet_head_node_unverified")
+        plan = _fleet_plan(manifest, node)
+        revision = _fleet_revision(ctx, run["baseline"])
+        for task in plan["assignments"]:
+            task["revision"] = revision
+        plan.update(target=run["target"], agent=run["agent"], head_revision=revision)
+        if args:
+            if not any(all(args[k] == v for k, v in task.items()) for task in plan["assignments"]):
+                raise Blocked("fleet_assignment_mismatch")
+        # Reconcile across head generations by stable worker ID. Never replay
+        # dispatching, uncertain, failed, or exited launches as new requests.
+        ledger = _ledger(api)
+        assignments = {t["worker_id"]: t for t in plan["assignments"]}
+        with ledger.locked():
+            for path in ledger.root.glob("*.json"):
+                row = ledger._read(path.stem)
+                if row and row["worker_id"] in assignments:
+                    if args and row["worker_id"] == args["worker_id"]:
+                        raise Blocked("fleet_assignment_already_reserved")
+                    assignments[row["worker_id"]]["receipt"] = public(row)
+        plan = _fleet_window(plan, manifest, _fleet_registry_state(_fleet_registry(ctx)))
+        if args and not any(a["task_id"] == args["task_id"] for a in plan["assignments"]):
+            raise Blocked("fleet_task_unavailable")
+        return plan
+    except (Blocked, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as error:
+        code = error.code if isinstance(error, Blocked) else "fleet_manifest_invalid"
+        if args:
+            raise Blocked(code) from None
+        return {"state": "waiting", "blocker": code}
+
+
 def call(api, name, args):
     try:
         if name == SELF:
@@ -744,7 +1090,9 @@ def call(api, name, args):
             if binding is None:
                 raise Blocked("worker_context_unavailable")
             return public(binding[1])
-        ctx = _head_context(api, require_worktree=(name == LAUNCH))
+        ctx = _head_context(api, require_worktree=(name in {LAUNCH, START}))
+        if name in (START, STOP):
+            return _fleet_control(api, ctx, name, args)
         if name == CONTEXT:
             if args:
                 raise Blocked("invalid_context_arguments")
@@ -770,6 +1118,9 @@ def call(api, name, args):
                       "auto_worktree": True}
             if ctx["worktree_blocker"]:
                 result["worktree_blocker"] = ctx["worktree_blocker"]
+            workflow = _fleet_workflow(api, ctx)
+            if workflow is not None:
+                result["fleet_workflow"] = workflow
             return result
         if name == STATUS:
             if set(args) != {"launch_id"}:
@@ -783,12 +1134,7 @@ def call(api, name, args):
         validate_shape(args)
         # The native pane witness alone is not a relay identity. Verify the
         # existing head lease; do not acknowledge any inbox item or save token.
-        try:
-            reply = api["_agent_relay_call"]("mios_agent_receive", {"agent_id": ctx["head_id"], "token": args["head_token"]})
-            if reply.get("agent_id") != ctx["head_id"]:
-                raise Blocked("head_relay_auth_required")
-        except Exception:
-            raise Blocked("head_relay_auth_required") from None
+        _fleet_lease(api, ctx, args["head_token"])
         ledger = _ledger(api)
         prior = ledger.retry(ctx["head_id"], args)
         if prior is not None:
@@ -800,6 +1146,7 @@ def call(api, name, args):
         cfg = _config(api)
         catalog = api["_agent_cli_config"]()["tools"]
         templates = worker_prompt_templates(cfg)
+        fleet = _fleet_workflow(api, ctx, args)
         launch_args = dict(args)
         if launch_args.get("worktree") == "auto":
             launch_args["worktree"] = ensure_worker_worktree(
@@ -809,9 +1156,40 @@ def call(api, name, args):
         payload = validate_request(launch_args, ctx, catalog, templates, cfg["mcp"]["agents"]["max_message_bytes"],
                                    pwd.getpwuid(os.getuid()).pw_dir, auth_check=_provider_preflight)
         _native_executable(api, next(r for r in catalog if r["name"] == payload["agent"]))
-        return admit(ledger, payload, lambda row: api["_workspace_call"](
-            "launch-worker", ctx["ui"], generation=row["generation"], launch_id=row["launch_id"],
-            ledger=str(ledger.root), directory=row["worktree"], max_slots=cfg["mcp"]["tmux"]["max_slots"]))
+        # Compare retries against the original request, including "auto", not
+        # the new worktree path picked by the first successful admission.
+        payload["request_fingerprint"] = digest({k: v for k, v in args.items() if k != "head_token"})
+        if fleet:
+            _fleet_workflow(api, ctx, args)
+        def dispatch(row):
+            if fleet:
+                try:
+                    root = _fleet_registry(ctx)
+                    with _FLEET_LOCK:
+                        _, checksum = _fleet_document(FLEET_DIR / "tasks.json")
+                        run = _fleet_authorized(ctx, checksum, row["agent"])
+                        if _fleet_revision(ctx, run["baseline"]) != row["revision"]:
+                            raise Blocked("fleet_revision_changed")
+                        _fleet_task(root, "claim", row["task_id"], row["worker_id"], "--exact")
+                    eligible = json.loads(_fleet_task(root, "next", "--json", "--limit", "5000"))
+                    if not any(t["id"] == row["task_id"] and t["owner"] == row["worker_id"] for t in eligible):
+                        return {"managed": False, "blocker": "fleet_claim_failed"}
+                    # Recheck explicit ownership after the canonical claim.
+                    with _FLEET_LOCK:
+                        manifest, checksum = _fleet_document(FLEET_DIR / "tasks.json")
+                        run = _fleet_authorized(ctx, checksum, row["agent"])
+                        if (manifest["run_id"] != fleet["run_id"] or run["node"] != fleet["node"]
+                                or _fleet_revision(ctx, run["baseline"]) != row["revision"]):
+                            return {"managed": False, "blocker": "fleet_claim_failed"}
+                        return native_launch(row)
+                except (Blocked, OSError, ValueError, KeyError, TypeError):
+                    return {"managed": False, "blocker": "fleet_claim_failed"}
+            return native_launch(row)
+        def native_launch(row):
+            return api["_workspace_call"](
+                "launch-worker", ctx["ui"], generation=row["generation"], launch_id=row["launch_id"],
+                ledger=str(ledger.root), directory=row["worktree"], max_slots=cfg["mcp"]["tmux"]["max_slots"])
+        return admit(ledger, payload, dispatch)
     except Blocked as error:
         return {"state": "blocked", "blocker": error.code}
     except Exception:
@@ -900,7 +1278,10 @@ def bootstrap(api, argv):
         ledger.update(launch_id, {"bootstrapping"}, state="bootstrap_registered", relay_status=sent["status"])
         for key in ("MIOS_HEAD_BRIEF_FILE", "MIOS_HEAD_RELAY_ID", "MIOS_HEAD_ROLE", "TMUXOS_HELPER", "MIOS_TMUX_PRIVATE_SOCKET"):
             os.environ.pop(key, None)
+        for key in ("MIOS_WORKSPACE_HEAD_SKILL", "MIOS_HEAD_WORKTREE", "MIOS_HEAD_REVISION"):
+            os.environ.pop(key, None)
         os.environ.update(MIOS_AGENT_ROLE="worker", MIOS_WORKER_LAUNCH_ID=launch_id,
+                          MIOS_WORKER_WORKTREE=row["worktree"],
                           MIOS_TMUX_UI_SOCKET=ui["socket"], MIOS_TMUX_UI_PANE=ui["pane"])
         brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
         # The existing launcher projects MCP settings and starts the exact

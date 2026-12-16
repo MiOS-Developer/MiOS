@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace role projection, pre-tool workspace-only guard, and native Rust daemon typed supervision.
-# AI-related: tools/native/mios-agent-relay/src/supervision.rs, usr/libexec/mios/mios-workspace-guard, tools/render-myos-workspace-agent.py
+# AI-related: tools/native/mios-agent-relay/src/supervision.rs, usr/libexec/mios/mios-workspace-guard, tools/render-mios-workspace-agent.py
 import importlib.machinery
 import importlib.util
 import json
@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD_PATH = ROOT / "usr/libexec/mios/mios-workspace-guard"
-RENDER_PATH = ROOT / "tools/render-myos-workspace-agent.py"
+RENDER_PATH = ROOT / "tools/render-mios-workspace-agent.py"
 RELAY_MANIFEST = ROOT / "tools/native/mios-agent-relay/Cargo.toml"
 RELAY_CANDIDATES = [
     ROOT / "tools/native/target/x86_64-unknown-linux-musl/release/mios-agent-relay",
@@ -46,18 +46,18 @@ class TestWorkspaceProfilesAndInventory(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("9 MiOS Workspace assets verified", proc.stdout)
 
-        agy_role = ROOT / ".agents/agents/myos-workspace/agent.md"
+        agy_role = ROOT / ".agents/agents/mios-workspace/agent.md"
         text = agy_role.read_text(encoding="utf-8")
-        self.assertIn('name: "myos-workspace"', text)
+        self.assertIn('name: "mios-workspace"', text)
         self.assertIn("subagent: true", text)
         self.assertIn("mainAgent: true", text)
         self.assertIn("## Worker role", text)
         self.assertIn("## Head role (only when explicitly assigned)", text)
-        self.assertNotIn("MyOS Workspace", text)
+        self.assertIn("# MiOS Workspace agent", text)
 
-        for toml_rel in (".codex/agents/myos-workspace.toml", ".vibe/agents/myos-workspace.toml"):
+        for toml_rel in (".codex/agents/mios-workspace.toml", ".vibe/agents/mios-workspace.toml"):
             parsed = tomllib.loads((ROOT / toml_rel).read_text(encoding="utf-8"))
-            self.assertEqual(parsed["name"], "myos-workspace")
+            self.assertEqual(parsed["name"], "mios-workspace")
 
     def test_harness_inventory_covers_all_mios_harnesses_and_marks_unsupported_honestly(self):
         inv = guard.HARNESS_CAPABILITIES
@@ -94,6 +94,16 @@ class TestPreToolWorkspaceOnlyGuard(unittest.TestCase):
             "open_url", {"url": url}, observed_auth_urls=[url]
         )
         self.assertTrue(ok_auth["allow"], ok_auth)
+
+    def test_mios_task_tools_and_head_controls(self):
+        for prefix in ("mios-control:", "mcp__mios_control__", "mcp__mios-control__"):
+            for tool in ("file_edit", "run_in_shell", "skill_lookup", "mios_agent_worker_context",
+                         "mios_tmux_worker_context", "mios_tmux_fleet_start", "mios_tmux_fleet_stop"):
+                self.assertTrue(guard.evaluate_tool_call(prefix + tool, {})["allow"])
+        for name in ("run_in_shell", "untrusted:run_in_shell", "mcp__other__file_edit"):
+            self.assertFalse(guard.evaluate_tool_call(name, {})["allow"])
+        self.assertFalse(guard.evaluate_tool_call("mcp__mios_control__mios_tmux_send_keys",
+                                                  {"slot": 3}, owned_slots=[4])["allow"])
 
     def test_negative_hidden_shells_headless_subagents_and_destructive_ops_denied(self):
         cases = [

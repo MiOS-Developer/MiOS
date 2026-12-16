@@ -3,3 +3,5 @@
 
 [command]
 name = "dev-loop"
+description = "Coordinate the requested coding team and keep the authorized backlog moving through review, publication and installation."
+workflow = ".agents/workflows/dev-loop.md"

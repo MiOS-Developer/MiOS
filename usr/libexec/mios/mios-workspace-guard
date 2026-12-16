@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision.
-# AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/render-myos-workspace-agent.py, usr/share/mios/ai/myos-workspace-agent.md, tests/test-workspace-supervision.py
+# AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/render-mios-workspace-agent.py, usr/share/mios/ai/mios-workspace-agent.md, tests/test-workspace-supervision.py
 """
 MiOS Pre-Tool Workspace-Only Execution Guard & Harness Capability Contract.
 
@@ -69,6 +69,10 @@ ALLOWED_VISIBLE_PANE_TOOLS = frozenset({
     "mios_tmux_watch_pane",
     "mios_tmux_start_and_watch",
     "mios_tmux_nested_workflow",
+    "mios_tmux_worker_launch",
+    "mios_tmux_fleet_start",
+    "mios_tmux_fleet_stop",
+    "mios_workspace_release_slot",
     "mios_tmux_screenshot_pane",
     "mios_tmux_notify",
 })
@@ -88,6 +92,11 @@ ALLOWED_READONLY_AND_RELAY_TOOLS = frozenset({
     "mios_agent_ack",
     "mios_agent_lease",
     "mios_workspace_slots",
+    "mios_tmux_worker_context",
+    "mios_tmux_worker_status",
+    "mios_agent_worker_context",
+    "mios_agent_probe",
+    "mios_agent_unregister",
     "list_windows",
     "update_steps",
     "manage_task",
@@ -121,7 +130,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "agy": {
         "display_name": "Antigravity CLI",
         "binary_hint": "/usr/lib/mios/agent-cli/native/agy",
-        "projected_role_asset": ".agents/agents/myos-workspace/agent.md",
+        "projected_role_asset": ".agents/agents/mios-workspace/agent.md",
         "native_agent_selector": "/agents",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": True,
@@ -138,7 +147,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "claude": {
         "display_name": "Claude Code",
         "binary_hint": "/usr/local/bin/claude",
-        "projected_role_asset": ".claude/agents/myos-workspace.md",
+        "projected_role_asset": ".claude/agents/mios-workspace.md",
         "native_agent_selector": "/agents",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": True,
@@ -153,7 +162,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "codex": {
         "display_name": "OpenAI Codex CLI",
         "binary_hint": "/usr/bin/codex",
-        "projected_role_asset": ".codex/agents/myos-workspace.toml",
+        "projected_role_asset": ".codex/agents/mios-workspace.toml",
         "native_agent_selector": "app-server / config.toml agents",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": True,
@@ -169,7 +178,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "gemini": {
         "display_name": "Gemini CLI",
         "binary_hint": "/usr/lib/mios/agent-cli/npm/bin/gemini",
-        "projected_role_asset": ".gemini/agents/myos-workspace.md",
+        "projected_role_asset": ".gemini/agents/mios-workspace.md",
         "native_agent_selector": "agents + custom commands (.gemini/commands)",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": True,
@@ -184,7 +193,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "opencode": {
         "display_name": "OpenCode CLI",
         "binary_hint": "/usr/local/bin/opencode",
-        "projected_role_asset": ".opencode/agents/myos-workspace.md",
+        "projected_role_asset": ".opencode/agents/mios-workspace.md",
         "projected_command_assets": [".opencode/commands/agent.md", ".opencode/commands/agents.md"],
         "native_agent_selector": "/agent, /agents (project command shims)",
         "preserves_builtin_selectors": True,
@@ -199,7 +208,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "copilot": {
         "display_name": "GitHub Copilot CLI",
         "binary_hint": "/usr/bin/copilot",
-        "projected_role_asset": ".github/agents/myos-workspace.agent.md",
+        "projected_role_asset": ".github/agents/mios-workspace.agent.md",
         "native_agent_selector": "agent profile (.github/agents/*.agent.md)",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": False,
@@ -214,7 +223,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     "vibe": {
         "display_name": "Mistral Vibe CLI",
         "binary_hint": "/usr/lib/mios/agent-cli/bin/vibe",
-        "projected_role_asset": ".vibe/agents/myos-workspace.toml",
+        "projected_role_asset": ".vibe/agents/mios-workspace.toml",
         "native_agent_selector": "native agent profile (.vibe/agents/*.toml)",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": False,
@@ -247,7 +256,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     },
     "claude-cloud": {
         "display_name": "Claude Cloud",
-        "projected_role_asset": ".claude/agents/myos-workspace.md",
+        "projected_role_asset": ".claude/agents/mios-workspace.md",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": False,
         "native_custom_slash_agent_override": False,
@@ -257,7 +266,7 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
     },
     "codex-cloud": {
         "display_name": "Codex Cloud",
-        "projected_role_asset": ".codex/agents/myos-workspace.toml",
+        "projected_role_asset": ".codex/agents/mios-workspace.toml",
         "preserves_builtin_selectors": True,
         "native_custom_subagents": False,
         "native_custom_slash_agent_override": False,
@@ -307,6 +316,18 @@ def evaluate_tool_call(
 
     # Normalize MCP-prefixed names (e.g. mios-control:mios_tmux_execute_command).
     short = normalized.split(":")[-1]
+    # The MiOS server authenticates the real pane at stdio startup. Pass
+    # its client-qualified task calls through to that role-aware server.
+    # Unqualified shell tools and all pane controls retain the checks below.
+    qualified = normalized.startswith(("mios-control:", "mcp__mios_control__", "mcp__mios-control__"))
+    for prefix in ("mcp__mios_control__", "mcp__mios-control__"):
+        if short.startswith(prefix):
+            short = short[len(prefix):]
+            break
+    if qualified and short in {"file_edit", "create_file", "read_file", "run_in_shell",
+                               "web_search", "web_extract", "skill_lookup", "list_skills",
+                               "list_directory", "find_local_file", "find_file_fast"}:
+        return {"allow": True, "code": "mios_task_tool", "reason": "MiOS MCP enforces the caller role"}
 
     if short in DENIED_HIDDEN_EXEC_TOOLS:
         return {

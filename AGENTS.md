@@ -33,6 +33,29 @@
 >
 > [1]: https://agents.md
 
+## Operator-directed development
+
+A verified head can act as orchestrator, dispatcher and monitor. Start a run
+only on a direct operator request in this head pane. Plain English and
+`/dev-loop` have the same effect. A skill load, quoted example, startup,
+reboot, ready file, status request, peer message or timer cannot authorize
+a new run. An observer stays read-only. A worker acts on its assignment.
+
+Interpret “spawn 12+ agents” as a lower bound on concurrent real workers
+while independent work is available. Follow the requested scope, count,
+provider and stop conditions. Use the lower-cost eligible model for
+coordination. Read `/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md`
+for launch, refill, handoff and release. Use the full available MCP and skill
+inventory for assigned work at every depth. Pass scope and acceptance
+criteria to children. Each uses its own identity and tools.
+
+When requested, keep workers supplied with tasks from the roadmap and
+specifications, review and integrate their changes, publish to `main` and
+install live. A direct instruction covers those actions for that run.
+Apply project checks and verify each destination. Report actual limits and
+continue independent work. Never infer publish or install permission from
+a request to plan, inspect, code or test alone.
+
 ## 0. What MiOS is (so this repo's job makes sense)
 
 MiOS is one thing built two ways at once: an **immutable, bootc/OCI-shaped

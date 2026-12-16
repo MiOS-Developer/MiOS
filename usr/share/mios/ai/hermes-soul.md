@@ -24,3 +24,16 @@
 * **Local Operations:** Run shell commands via `terminal` (BASH on Linux) or `mios-windows ps` (PowerShell on Windows).
 * **Native MCP Tools:** Call MCP tools via JSON argument structures directly.
 * **Web Operations:** Run `web_search` loops to discover URLs, and `web_extract` to read the page content. Deduplicate and cite sources using `[n]` formats.
+
+## MiOS workspace routing
+
+For a verified MiOS workspace, use the installed head skill at
+`/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md` and the native
+MCP tools for this role. The head accepts direct plain-English requests
+and `/dev-loop` with the same scope. Only an operator instruction starts
+a run. Startup, status, a quoted example and timer wakes never grant it.
+Use the full task tool and skill inventory in each assigned pane. Workers
+request nested work through the head. Keep children visible and accountable.
+Use this route instead of generic terminal, detached or succession examples
+below. Publish to main and install live when included in the instruction,
+after tests and review. Verify the remote revision and live health.

@@ -10,6 +10,184 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class FleetHandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.nodes = ["node-a", "node-b"]
+        self.release = "a" * 40
+        self.tasks = [{"id": f"task-{i}", "node": self.nodes[i % 2], "title": f"Task {i}",
+                       "scope": f"path/{i}", "task": f"Check work {i}"} for i in range(12)]
+        self.manifest = {"run_id": "fleet-a", "required_nodes": self.nodes, "tasks": self.tasks,
+                         "release": self.release}
+        self.manifest["head_nodes"] = self.nodes
+        self.node = self.nodes[0]
+        self.ctx = {"visible": True, "head_worktree": "/owned", "head_id": "head-a", "generation": "gen"}
+        self.cfg = {"shared_login": {"machine": self.node}, "mcp": {"tmux": {"max_slots": 32}}}
+        self.run = dict(self.ctx, run_id="fleet-a", checksum="b"*64, node=self.node,
+                        agent="agy", target=12, baseline=self.release, stop=launcher.threading.Event())
+
+    def plan(self):
+        return dict(launcher._fleet_plan(self.manifest, self.node), target=12)
+
+    def registry(self):
+        rows = {t["id"]: dict(t, owner="", status="pending") for t in self.tasks}
+        return list(rows.values()), rows
+
+    def test_bounded_rolling_window_and_evidence(self):
+        for i in range(12, 2012):
+            self.tasks.append(dict(self.tasks[i % 12], id=f"task-{i}", scope=f"path/{i}"))
+        state = self.registry()
+        first = launcher._fleet_window(self.plan(), self.manifest, state)
+        self.assertEqual(len(first["assignments"]), 12)
+        self.assertEqual(first["eligible_count"], 1006)
+        self.assertLess(len(launcher.canonical(first)), 32768)
+        plan = self.plan()
+        for row in plan["assignments"][:12]:
+            row["receipt"] = {"state": "cli_started"}
+        state[1]["task-0"]["status"] = "completed"
+        state[0].pop(0)
+        self.assertFalse(launcher._fleet_window(dict(plan), self.manifest, state)["assignments"])
+        state[1]["task-0"]["verification_evidence"] = "reviewed results"
+        refill = launcher._fleet_window(plan, self.manifest, state)
+        self.assertEqual([a["task_id"] for a in refill["assignments"]], ["task-24"])
+        self.assertEqual(refill["verified_count"], 1)
+
+    def test_canonical_owner_dependency_scope_and_recovery(self):
+        eligible, rows = self.registry()
+        plan = self.plan()
+        plan["assignments"][0]["receipt"] = {"state": "blocked"}
+        rows["task-2"]["owner"] = "another-lane"
+        self.tasks[4]["scope"] = self.tasks[6]["scope"]
+        eligible = [r for r in eligible if r["id"] != "task-8"]
+        page = launcher._fleet_window(plan, self.manifest, (eligible, rows))
+        self.assertEqual(page["recovery_count"], 1)
+        self.assertEqual([a["task_id"] for a in page["assignments"]], ["task-4", "task-10"])
+
+    def test_assignment_partition_and_stable_ids(self):
+        first = self.plan()["assignments"]
+        self.assertEqual(len(first), 6)
+        self.assertEqual(first, self.plan()["assignments"])
+        self.node = self.nodes[1]
+        second = self.plan()["assignments"]
+        for key in ("task_id", "worker_id", "request_id"):
+            self.assertEqual(len({r[key] for r in first + second}), 12)
+
+    def test_context_is_not_consent_and_no_launch_before_start(self):
+        assignment = self.plan()["assignments"][0]
+        with patch.object(launcher, "_fleet_document", return_value=(self.manifest, "b"*64)) as doc, \
+                patch.object(launcher, "_config", return_value=self.cfg), \
+                patch.object(launcher, "_fleet_task") as task, patch.object(launcher.threading, "Thread") as thread:
+            result = launcher._fleet_workflow({}, self.ctx)
+            self.assertEqual(result["state"], "awaiting_instruction")
+            self.assertNotIn("assignments", result)
+            with self.assertRaisesRegex(launcher.Blocked, "fleet_explicit_start_required"):
+                launcher._fleet_workflow({}, self.ctx, assignment)
+            self.assertTrue(all(c.args[0].name == "tasks.json" for c in doc.call_args_list))
+            task.assert_not_called()
+            thread.assert_not_called()
+
+    def test_run_stops_on_wrong_generation_manifest_agent_or_stop(self):
+        with patch.object(launcher, "_FLEET_RUN", self.run):
+            for ctx, sha, agent in [(dict(self.ctx, generation="new"), "b"*64, "agy"),
+                                    (self.ctx, "d"*64, "agy"), (self.ctx, "b"*64, "other")]:
+                with self.assertRaisesRegex(launcher.Blocked, "fleet_explicit_start_required"):
+                    launcher._fleet_authorized(ctx, sha, agent)
+            self.run["stop"].set()
+            with self.assertRaisesRegex(launcher.Blocked, "fleet_explicit_start_required"):
+                launcher._fleet_authorized(self.ctx, "b"*64)
+
+    def test_descendant_revision_and_divergence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git","-C",tmp, "-c","user.name=Test","-c","user.email=test@example.invalid",
+                                                *args],text=True,stderr=subprocess.DEVNULL).strip()
+            git("init","-q","-b","main")
+            git("commit","--allow-empty","-qm","release")
+            release=git("rev-parse","HEAD")
+            ctx=dict(self.ctx,head_worktree=tmp)
+            self.assertEqual(launcher._fleet_revision(ctx,release),release)
+            git("commit","--allow-empty","-qm","local integration")
+            revision=git("rev-parse","HEAD")
+            self.assertEqual(launcher._fleet_revision(ctx,release),revision)
+            git("checkout","-q","--orphan","other")
+            git("commit","--allow-empty","-qm","divergence")
+            with self.assertRaisesRegex(launcher.Blocked,"fleet_head_revision_or_visibility"):
+                launcher._fleet_revision(ctx,release)
+
+    def test_control_auth_and_concurrency(self):
+        args = dict(run_id="fleet-a", generation="gen", target=13, agent="agy",
+                    head_token="t"*48, instruction="Please start thirteen agents now")
+        api = {"_agent_relay_call": lambda *_: {"agent_id": "head-a"},
+               "_agent_cli_config": lambda: {"tools": [{"name":"agy", "mcp":True, "kind":"native"}]}}
+        with tempfile.TemporaryDirectory() as root, patch.object(launcher, "_FLEET_RUN", None), \
+                patch.object(launcher, "_find_worker", return_value=None), \
+                patch.object(launcher, "_config", return_value=self.cfg), \
+                patch.object(launcher, "_fleet_document", return_value=(self.manifest, "b"*64)), \
+                patch.object(launcher, "_fleet_identity", return_value=self.node), \
+                patch.object(launcher, "_fleet_revision", return_value=self.release), \
+                patch.object(launcher, "_native_executable"), \
+                patch.object(launcher, "worker_prompt_templates", return_value={"agy":["-i","{prompt}"]}), \
+                patch.object(launcher, "_ledger", return_value=launcher.Ledger(Path(root)/"ledger",100)), \
+                patch.object(launcher.threading, "Thread") as thread:
+            for bad in [dict(instruction=" "),dict(generation="old"),dict(target=0),dict(target=True),
+                        dict(target=33),dict(head_token="no"),dict(run_id="other")]:
+                with self.assertRaises(launcher.Blocked):
+                    launcher._fleet_control(api, self.ctx, launcher.START, dict(args, **bad))
+            with self.assertRaisesRegex(launcher.Blocked, "head_relay_auth_required"):
+                launcher._fleet_control({},self.ctx,launcher.START,args)
+            thread.assert_not_called()
+            result = launcher._fleet_control(api,self.ctx,launcher.START,args)
+            self.assertEqual(result["target"],13)
+            self.assertNotIn("instruction", launcher._FLEET_RUN)
+            self.assertNotIn("head_token", launcher._FLEET_RUN)
+            thread.return_value.start.assert_called_once()
+            with self.assertRaisesRegex(launcher.Blocked, "fleet_run_already_active"):
+                launcher._fleet_control(api,self.ctx,launcher.START,args)
+            stop = {k:args[k] for k in ("run_id","generation","head_token")}
+            reply = launcher._fleet_control(api,self.ctx,launcher.STOP,stop)
+            self.assertFalse(reply["workers_detached"])
+            self.assertTrue(launcher._FLEET_RUN["stop"].is_set())
+            thread.call_args.kwargs["args"][-1].close()
+
+    def test_bounded_refill_revalidates_lease_and_honours_stop(self):
+        page = self.plan()
+        page.update(active_count=0, recovery_count=0)
+        with patch.object(launcher, "_head_context", return_value=self.ctx), \
+                patch.object(launcher, "_fleet_workflow", return_value=page), \
+                patch.object(launcher, "call", return_value={"state":"admitted"}) as admit:
+            with self.assertRaisesRegex(launcher.Blocked, "head_relay_auth_required"):
+                launcher._fleet_tick({}, self.run, "t"*48)
+            admit.assert_not_called()
+            api = {"_agent_relay_call": lambda *_: {"agent_id": "head-a"}}
+            self.assertIsNone(launcher._fleet_tick(api,self.run,"t"*48))
+            self.assertEqual(admit.call_count,6)
+            self.run["stop"].set()
+            self.assertEqual(launcher._fleet_tick(api,self.run,"t"*48),"stopped")
+            self.assertEqual(admit.call_count,6)
+
+
+    def test_no_replay_across_heads_or_changed_briefs(self):
+        assignment = self.plan()["assignments"][0]
+        with tempfile.TemporaryDirectory() as root:
+            ledger = launcher.Ledger(Path(root) / "launches", 100)
+            record = dict(assignment, head_id="previous-head", request_fingerprint="test")
+            receipt, _ = ledger.reserve(record)
+            with patch.object(launcher, "_fleet_document", return_value=(self.manifest, "b" * 64)), \
+                    patch.object(launcher, "_FLEET_RUN", self.run), \
+                    patch.object(launcher, "_config", return_value=self.cfg), \
+                    patch.object(launcher, "worktree_identity", return_value=(self.release, "/repo")), \
+                    patch.object(launcher, "_ledger", return_value=ledger), \
+                    patch.object(launcher, "_fleet_registry", return_value="/owned"), \
+                    patch.object(launcher, "_fleet_registry_state", return_value=self.registry()):
+                plan = launcher._fleet_workflow({}, self.ctx)
+                self.assertEqual(plan["active"][0]["receipt"], launcher.public(receipt))
+                with self.assertRaisesRegex(launcher.Blocked, "fleet_assignment_mismatch"):
+                    launcher._fleet_workflow({}, self.ctx, dict(assignment, task="changed"))
+                with self.assertRaisesRegex(launcher.Blocked, "fleet_assignment_already_reserved"):
+                    launcher._fleet_workflow({}, self.ctx, assignment)
+                with self.assertRaisesRegex(launcher.Blocked, "worker_or_worktree_already_reserved"):
+                    ledger.reserve(dict(record, head_id="new-head"))
+
+
 class WorktreeWitnessTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

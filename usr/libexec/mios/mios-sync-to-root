@@ -33,28 +33,88 @@ DEST_ABS="$(cd "$DEST" 2>/dev/null && pwd -P)" || die "Target root '$DEST' does 
 
 if [ -r "$DEST_ABS/usr/lib/os-release" ]; then _osr="$DEST_ABS/usr/lib/os-release";
 elif [ -r "$DEST_ABS/etc/os-release" ]; then _osr="$DEST_ABS/etc/os-release"; else _osr=""; fi
-[ -n "$_osr" ] && grep -qiE '^(VARIANT_ID=mios|NAME="?MiOS)' "$_osr" \
-    || die "Target root '$DEST_ABS' is not a MiOS deploy"
+if [[ -z "$_osr" ]] || ! grep -qiE '^(VARIANT_ID=mios|NAME="?MiOS)' "$_osr"; then
+    die "Target root '$DEST_ABS' is not a MiOS deploy"
+fi
 
 if [ -e /run/ostree-booted ] && [ ! -w "$DEST_ABS/usr" ]; then
     die "Immutable bootc/ostree root"
 fi
 [ -w "$DEST_ABS/usr" ] || die "$DEST_ABS/usr is not writable"
 
-git config --global --add safe.directory "$SRC" 2>/dev/null || true
-mapfile -d '' -t FILES < <(git -C "$SRC" ls-files -z -c -o --exclude-standard)
+mapfile -d '' -t FILES < <(git -c safe.directory="$SRC" -C "$SRC" ls-files -z -c -o --exclude-standard)
 [ "${#FILES[@]}" -gt 0 ] || die "Git ls-files produced no files in $SRC"
 
-RSYNC=(rsync -a --from0 --files-from=- )
+# Git tracks files, not the ownership or modes of their parent directories.
+# Never project the checkout user's UID or directory metadata onto a running OS.
+RSYNC=(rsync -a --no-implied-dirs --from0 --files-from=-)
+if (( EUID == 0 )); then
+    RSYNC+=(--chown=0:0)
+elif [[ "$DEST_ABS" == / && "$MODE" == apply ]]; then
+    die "Applying the system overlay requires root ownership"
+fi
 [ "$MODE" = apply ] || RSYNC+=(--dry-run --itemize-changes)
 if [ "$PRUNE" = 1 ]; then
     RSYNC+=(--delete-missing-args)
     log "PRUNE=1: files absent from SRC's git-visible set will be removed from DEST"
 fi
 
+# systemd does not expand shell defaults. Run the same native renderer as
+# stage 34 on private copies, before any writes, including during preview.
+# Only source units in the sync set may be rendered, never host overrides.
+# Stage 01 protects installed binaries and compatibility links, including
+# the native TOML getter whose source tree also ships a bootstrap script.
+declare -A protected_paths=()
+if [[ -x "$DEST_ABS/usr/bin/miosd" && -f "$SRC/usr/share/mios/mios.toml" ]]; then
+    native_paths=$(/usr/bin/miosd native-overlay-paths --root "$SRC" --installed-root "$DEST_ABS") ||
+        die "Native catalog verification failed before sync"
+    while IFS= read -r entry; do
+        [[ "$entry" == ./* ]] || die "Invalid native overlay path"
+        protected_paths["usr/${entry#./}"]=1
+    done <<< "$native_paths"
+fi
+PLAIN=()
+UNITS=()
+PRIVATE=()
+for rel in "${FILES[@]}"; do
+    [[ -z "${protected_paths[$rel]:-}" ]] || continue
+    case "$rel" in
+        etc/usbguard/rules.conf|etc/usbguard/usbguard-daemon.conf|usr/lib/usbguard/usbguard-daemon.conf)
+            PRIVATE+=("$rel")
+            continue ;;
+        usr/share/containers/systemd/*|etc/containers/systemd/*|usr/lib/systemd/system/*|usr/lib/systemd/user/*|etc/systemd/system/*|etc/systemd/user/*)
+            if [[ -f "$SRC/$rel" && ! -L "$SRC/$rel" ]] && grep -qF "\${MIOS_" "$SRC/$rel"; then
+                UNITS+=("$rel")
+                continue
+            fi ;;
+    esac
+    PLAIN+=("$rel")
+done
+if (( ${#UNITS[@]} )); then
+    renderer=/usr/libexec/mios/mios-render-quadlets
+    [[ -x "$renderer" ]] || die "Missing native Quadlet renderer"
+    stage=$(mktemp -d) || die "Cannot stage unit rendering"
+    trap 'rm -rf -- "$stage"' EXIT
+    vendor=usr/share/mios/mios.toml
+    [[ -f "$SRC/$vendor" && ! -L "$SRC/$vendor" ]] || die "Missing vendor SSOT"
+    printf '%s\0' "$vendor" "${UNITS[@]}" | rsync -a --no-implied-dirs --no-owner --no-group --from0 --files-from=- "$SRC"/ "$stage"/ || die "Cannot stage units"
+    MIOS_HOST_TOML="$DEST_ABS/etc/mios/mios.toml" MIOS_VENDOR_TOML_D="$DEST_ABS/usr/lib/mios/mios.d" \
+        "$renderer" --root "$stage" || die "Rendering failed before sync"
+fi
+
 log "Mode=$MODE  src=$SRC  dest=$DEST_ABS  files=${#FILES[@]}  prune=$PRUNE"
-printf '%s\0' "${FILES[@]}" | "${RSYNC[@]}" "$SRC"/ "$DEST_ABS"/ 2>&1 | sed 's/^/[sync-to-root] /'
-rc="${PIPESTATUS[1]}"
+sync_files() {
+    local base=$1
+    shift
+    (( $# )) || return 0
+    printf '%s\0' "$@" | "${RSYNC[@]}" "$base"/ "$DEST_ABS"/ 2>&1 | sed 's/^/[sync-to-root] /'
+}
+# Git has no mode for 0600. Apply the same USBGuard policy as stages 51-52
+# during transfer, so there is no world-readable interval on a live system.
+sync_files "$SRC" "${PLAIN[@]}" &&
+    { (( ! ${#UNITS[@]} )) || sync_files "$stage" "${UNITS[@]}"; } &&
+    { RSYNC+=(--chmod=F600); sync_files "$SRC" "${PRIVATE[@]}"; }
+rc=$?
 
 if [ "$rc" -eq 0 ]; then
     if [ "$MODE" = apply ]; then

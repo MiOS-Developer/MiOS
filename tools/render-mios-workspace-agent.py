@@ -4,9 +4,9 @@ import argparse
 import json
 from pathlib import Path
 
-AGENT = "myos-workspace"
-DESC = "MiOS AI Workspace task worker with verified local routing and evidence-based handoff."
-ROLE = Path("usr/share/mios/ai/myos-workspace-agent.md")
+AGENT = "mios-workspace"
+DESC = "MiOS AI Workspace head or assigned worker with native MCP tools and verified task handoff."
+ROLE = Path("usr/share/mios/ai/mios-workspace-agent.md")
 MARK = "Generated from " + ROLE.as_posix() + "; do not edit."
 
 
@@ -30,14 +30,14 @@ def render(body):
         "or change the selected provider. Report unsupported local routing and quota limits."
     )
     return {
-        ".agents/agents/myos-workspace/agent.md": md(body, {
+        ".agents/agents/mios-workspace/agent.md": md(body, {
             "subagent": True, "mainAgent": True, "model": "inherit", "commandExecutionPolicy": "sandbox"}),
-        ".claude/agents/myos-workspace.md": md(body, {"model": "inherit"}),
-        ".codex/agents/myos-workspace.toml": toml + f"developer_instructions = {quote(body)}\n",
-        ".gemini/agents/myos-workspace.md": md(body, {}),
-        ".opencode/agents/myos-workspace.md": md(body, {"mode": "subagent"}),
-        ".github/agents/myos-workspace.agent.md": md(body, {}),
-        ".vibe/agents/myos-workspace.toml": toml + 'agent_type = "agent"\ndisplay_name = "MiOS Workspace"\n'
+        ".claude/agents/mios-workspace.md": md(body, {"model": "inherit"}),
+        ".codex/agents/mios-workspace.toml": toml + f"developer_instructions = {quote(body)}\n",
+        ".gemini/agents/mios-workspace.md": md(body, {}),
+        ".opencode/agents/mios-workspace.md": md(body, {"mode": "subagent"}),
+        ".github/agents/mios-workspace.agent.md": md(body, {}),
+        ".vibe/agents/mios-workspace.toml": toml + 'agent_type = "agent"\ndisplay_name = "MiOS Workspace"\n'
             + f"instructions = {quote(body)}\n",
         ".opencode/commands/agent.md":
             f'---\ndescription: {quote(DESC)}\nagent: "{AGENT}"\n---\n<!-- {MARK} -->\n\n{command}\n',

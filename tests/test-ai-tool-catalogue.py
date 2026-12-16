@@ -169,6 +169,40 @@ class TestMcpScope(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("MIOS_MCP_TOOL_SCOPE", None)
 
+    def test_native_worker_tools_follow_workspace_role_and_transport(self):
+        mod = _load_mcp("mios_mcp_server_workspace", "workspace_head")
+        tools = {row["name"] for row in mod.mios_worker_launch.tool_rows()}
+        head = {"mios_tmux_fleet_start", "mios_tmux_fleet_stop", "mios_tmux_worker_context", "mios_tmux_worker_launch", "mios_tmux_worker_status"}
+        for scope, expected in (("workspace_head", head), ("workspace_worker", {"mios_agent_worker_context"}),
+                                ("workspace_operator", set()), ("workspace_head,workspace_worker", set()),
+                                ("workspace_head,unknown", set())):
+            with self.subTest(scope=scope):
+                os.environ["MIOS_MCP_TOOL_SCOPE"] = scope
+                self.assertEqual({name for name in tools if mod._scope_allows(name)}, expected)
+                if expected:
+                    self.assertTrue(mod._local_worker_tools(True, False, None))
+                    self.assertFalse(mod._local_worker_tools(True, True, None))
+                    self.assertFalse(mod._local_worker_tools(False, False, object()))
+        os.environ["MIOS_MCP_TOOL_SCOPE"] = ""
+        self.assertFalse(mod._local_worker_tools(True, False, None))
+
+    def test_verified_stdio_task_tools_and_identity_boundaries(self):
+        from unittest.mock import patch
+        for role in ("workspace_head", "workspace_worker"):
+            mod = _load_mcp("mios_mcp_server_" + role, role)
+            with patch.object(mod, "_workspace_witness", return_value=role):
+                mod._bind_workspace_stdio(True)
+                self.assertFalse(mod._scope_allows("file_edit"))
+                mod._bind_workspace_stdio(False)
+                for name in ("file_edit", "run_in_shell", "web_search", "skill_lookup"):
+                    self.assertTrue(mod._scope_allows(name), (role, name))
+                for name in ("mios_tmux_fleet_start", "mios_tmux_fleet_stop", "mios_tmux_worker_launch",
+                             "mios_workspace_release_slot"):
+                    self.assertEqual(mod._scope_allows(name), role == "workspace_head")
+                self.assertFalse(mod._scope_allows("mios_tmux_send_keys"))
+                os.environ["MIOS_MCP_TOOL_SCOPE"] = role + ",unknown"
+                self.assertFalse(mod._scope_allows("file_edit"))
+
     def test_catalogue_scope_admits_exactly_the_catalogue_and_terminal(self):
         mod = _load_mcp("mios_mcp_server_scoped", "catalogue")
         for name in ("launch_windows_app", "windows_desktop_type_text", "windows_desktop_press_key",

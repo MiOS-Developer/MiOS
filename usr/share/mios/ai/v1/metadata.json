@@ -13382,7 +13382,7 @@
       "related": [
         "tools/native/mios-agent-relay/src/supervision.rs",
         "usr/libexec/mios/mios-workspace-guard",
-        "tools/render-myos-workspace-agent.py"
+        "tools/render-mios-workspace-agent.py"
       ],
       "functions": [],
       "doc": null,
@@ -35981,8 +35981,8 @@
       "hint": "Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision.",
       "related": [
         "tools/native/mios-agent-relay/src/supervision.rs",
-        "tools/render-myos-workspace-agent.py",
-        "usr/share/mios/ai/myos-workspace-agent.md",
+        "tools/render-mios-workspace-agent.py",
+        "usr/share/mios/ai/mios-workspace-agent.md",
         "tests/test-workspace-supervision.py"
       ],
       "functions": [],

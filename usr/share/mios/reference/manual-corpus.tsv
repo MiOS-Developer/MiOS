@@ -27079,8 +27079,8 @@ tools/render-globals.py	4	19	15	107	a14177eaae8b	MIGRATE	narrative-history		0	us
 tools/render-globals.py	235	242	8	53	e7e3421e3913	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tools.md	mios-src:e7e3421e3913	53	1
 tools/render-manpages.py	4	13	9	83	ebc40a5a8371	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tools.md	mios-src:ebc40a5a8371	83	1
 tools/render-manpages.py	182	183	2	26	0842226a2209	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/tools.md	mios-src:0842226a2209	26	1
-tools/render-myos-workspace-agent.py	1	1	1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-tools/render-myos-workspace-agent.py	2	2	1	10	b42d52312e3e	STAY	local-scoped		0				0
+tools/render-mios-workspace-agent.py	1	1	1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
+tools/render-mios-workspace-agent.py	2	2	1	10	b42d52312e3e	STAY	local-scoped		0				0
 tools/render-ports.py	4	17	13	73	11affdf550ad	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tools.md	mios-src:11affdf550ad	73	1
 tools/render-ports.py	39	44	6	37	8f8b661954a5	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tools.md	mios-src:8f8b661954a5	37	1
 tools/rtx4090-vfio-configurator.sh	1	3	3	23	358de1637a3d	STAY	ai-header		0				0
@@ -27373,8 +27373,8 @@ tools/test_read-ssot-key.py	4	10	6	64	5aad93f50747	DROP	generated-artifact		0			
 tools/test_read-ssot-key.py	35	35	1	9	38346accf9ef	DROP	generated-artifact		0				0
 tools/test_read-ssot-key.py	42	42	1	12	02636556a8b7	DROP	generated-artifact		0				0
 tools/test_read-ssot-key.py	49	54	6	44	62afc37ed321	DROP	generated-artifact		0				0
-tools/test_render-myos-workspace-agent.py	1	1	1	2	c8a5e92d1c7b	DROP	generated-artifact		0				0
-tools/test_render-myos-workspace-agent.py	2	2	1	4	d0390e2b9c7b	DROP	generated-artifact		0				0
+tools/test_render-mios-workspace-agent.py	1	1	1	2	c8a5e92d1c7b	DROP	generated-artifact		0				0
+tools/test_render-mios-workspace-agent.py	2	2	1	4	d0390e2b9c7b	DROP	generated-artifact		0				0
 tools/test_routing_security.py	1	3	3	38	bfbbe6f298be	DROP	generated-artifact		0				0
 tools/test_routing_security.py	23	23	1	10	dd2b1808bcbd	DROP	generated-artifact		0				0
 tools/test_routing_security.py	43	44	2	19	a287cfb00920	DROP	generated-artifact		0				0

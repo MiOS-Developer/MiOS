@@ -3,5 +3,5 @@
 
 [command]
 name = "dev-loop"
-description = "Autonomous engineering loop for MiOS core development, Rust binaries, and standing gates."
+description = "Coordinate the requested coding team and keep the authorized backlog moving through review, publication and installation."
 workflow = ".agents/workflows/dev-loop.md"

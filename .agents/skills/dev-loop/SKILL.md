@@ -1,52 +1,42 @@
 ---
 name: dev-loop
-description: Multi-harness engineering loop, terminal worker orchestrator, and autonomous research engine. Coordinates concurrent git worktrees, automated two-sided verification, phantom-failure triage, upstream research, project-native planning, and operator disambiguation across Gemini Spark, OpenAI Codex, Claude Code, Gemini CLI, Antigravity, OpenCode, and local terminal harnesses.
+description: Coordinate coding teams from a roadmap or backlog, keep workers supplied, verify changes and ship authorized releases. Use for /dev-loop or a plain-English team request.
 ---
 
-# Dev Loop: Universal Multi-Harness Engineering Framework & Terminal Worker Orchestrator
+# MiOS development loop
+
+Use `/dev-loop` or a direct instruction to the MiOS head. Load
+`/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md` for the full workflow.
+The head chooses workers from verified capabilities and capacity. The
+operator's requested concurrency and authority apply for this run.
+A monitor reports evidence. Workers and their children use the full task
+toolset and skills under their own identities in the assigned worktree.
+
+## MiOS workspace routing
+
+For a verified MiOS workspace, use the installed head skill at
+`/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md` and the native
+MCP tools for this role. The head accepts direct plain-English requests
+and `/dev-loop` with the same scope. Only an operator instruction starts
+a run. Startup, status, a quoted example and timer wakes never grant it.
+Use the full task tool and skill inventory in each assigned pane. Workers
+request nested work through the head. Keep children visible and accountable.
+Use this route instead of generic terminal, detached or succession examples
+below. Publish to main and install live when included in the instruction,
+after tests and review. Verify the remote revision and live health.
+
 
 A unified execution framework and orchestrator for multi-harness, multi-agent, and multi-turn engineering workflows. Combines structured git worktree isolation with rigorous verification discipline, upstream truth-finding, phantom-failure triage, cross-platform runtime drivers, native slash-command integrations, project-native contract templates, artifact manifest hashing, and operator disambiguation.
 
 ---
 
-## 1. Role and Topology
-
-Dev Loop enforces strict separation of concerns across three structural tiers:
-
-```
-                  +-----------------------------------+
-                  |         L0 Orchestrator            |
-                  | Global Architecture & Worktrees   |
-                  +-----------------+-----------------+
-                                    |
-          +-------------------------+-------------------------+
-          |                                                   |
-+---------v---------+                               +---------v---------+
-|   L1 Supervisor   |                               |   L1 Supervisor   |
-| Backend / Storage |                               | Frontend / UI / QA|
-+---------+---------+                               +---------+---------+
-          |                                                   |
-    +-----+-----+                                       +-----+-----+
-    |           |                                       |           |
-+---v---+   +---v---+                               +---v---+   +---v---+
-|  L2   |   |  L2   |                               |  L2   |   |  L2   |
-|Worker |   |Worker |                               |Worker |   |Worker |
-+-------+   +-------+                               +-------+   +-------+
-```
-
-- **L0 Orchestrator:** Global architecture, task decomposition, git worktree lifecycle management, dependency DAG coordination, merge gate validation, and cross-lane dependency reconciliation.
-- **L1 Supervisors:** Domain context tracking (Backend, Frontend, QA, Security, Infrastructure), contract enforcement, interface synchronization, and sub-tree test verification.
-- **L2 Workers:** Terminal agents running in visible or headless sessions (Windows Terminal, PowerShell, tmux, background subshells, or Python daemon) executing precision edits, unit/integration test suites, diff audits, and security scans.
-
----
-
-## 2. Core Iteration Lifecycle
+## 1. Core Iteration Lifecycle
 
 Execute these nine stages sequentially on every iteration:
 
 1. **Research Upstream:** Check canonical vendor documentation, release notes, and active proposals before committing to architectural decisions or choosing replacements for deprecated APIs.
-2. **Sync Project Plan and Contracts:** Update repository-native tracking files (`TODO.md`, `ROADMAP.md`, `TASKS.md`, `DOD.md`, `GOALS.md`) and agent guidelines (`AGENTS.md`, `CLAUDE.md`).
-3. **Provision and Isolate:** Create dedicated git worktrees per concurrent lane (under `.worktrees/<worker_id>`) to prevent file collisions, index contention, and uncommitted state pollution.
+2. **Sync Project Plan and Contracts:** Update repository-native tracking files (`TODO.md`, `ROADMAP.md`, `TASKS.md`, `DOD.md`, `GOALS.md`) and agent guidelines (`AGENTS.md`).
+3. **Provision and Isolate:** Use dedicated Git worktrees assigned by the head to prevent file collisions, index contention, and uncommitted state pollution.
 4. **Implement with Precision & Atomicity:** Apply targeted, minimal edits addressing root causes rather than symptoms. Use atomic writes (`.tmp` -> rename) to avoid mid-write read corruption.
 5. **Verify Hard (Two-Sided Validation):** Execute two-sided validation (positive control passes expected inputs, negative control fails strictly for the expected reason). Verify non-zero item counts processed.
 6. **Triage Phantoms:** Differentiate environment, cache, and path artifacts from true code regressions before changing application code.
@@ -56,112 +46,12 @@ Execute these nine stages sequentially on every iteration:
 
 ---
 
-## 3. Tool Specification (`dev_loop`)
-
-The `dev_loop` tool coordinates multi-lane terminal execution. Schema definition:
-
-```json
-{
-  "name": "dev_loop",
-  "description": "Spawns and coordinates concurrent terminal worker agents in isolated git worktrees across multiple harnesses (OpenAI, Claude Code, Gemini/Cloud Code, Copilot, Antigravity, OpenCode, Cursor) to execute planning, editing, testing, and validation.",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "objective": { "type": "string", "description": "High-level engineering task or goal to implement." },
-      "base_branch": { "type": "string", "default": "main", "description": "Base git branch to branch worktrees from and reconcile into." },
-      "worktree_dir": { "type": "string", "default": ".worktrees", "description": "Root directory under which worktrees are provisioned (must be in .gitignore)." },
-      "terminal_layout": { 
-        "type": "string", 
-        "enum": ["wt_grid", "detached_ps", "tmux_grid", "detached_sh", "headless_py"], 
-        "default": "wt_grid", 
-        "description": "Terminal session layout manager to launch." 
-      },
-      "timeout_seconds": { "type": "integer", "default": 3600, "description": "Per-lane timeout in seconds." },
-      "lanes": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "domain": { "type": "string", "description": "Subsystem domain (e.g., backend, frontend, qa, security)." },
-            "worker_id": { "type": "string", "description": "Unique worker identifier (alphanumeric, hyphens, underscores)." },
-            "harness": { 
-              "type": "string", 
-              "enum": ["spark", "gemini-spark", "openai", "claude", "cloudcode", "gemini", "codex", "copilot", "antigravity", "opencode", "cursor", "custom"], 
-              "description": "Agent harness CLI or native subagent driving the lane." 
-            },
-            "worktree": { "type": "string", "description": "Relative worktree path (e.g., .worktrees/lane-backend)." },
-            "command": { "type": "string", "description": "Primary task command or prompt passed to the harness." },
-            "test_cmd": { "type": "string", "description": "Optional validation or test command executed after task completion." },
-            "env": { "type": "object", "description": "Optional environment variables injected into the worker process." }
-          },
-          "required": ["domain", "worker_id", "harness", "worktree", "command"]
-        }
-      },
-      "reconcile_and_clean": { "type": "boolean", "default": false, "description": "Perform pre-merge verification, atomic merge, and cleanup." }
-    },
-    "required": ["objective", "lanes"]
-  }
-}
-```
-
-*See `reference/lane-schema.json` for the complete JSON Schema, and `reference/lanes.example.json` for full configuration examples.*
-
----
-
-## 4. Universal Cross-Harness Command Matrix
-
-| Intent | Gemini Spark (Native) | OpenAI / Codex | Claude Code CLI | Gemini / Cloud Code / Antigravity | GitHub Copilot / Cursor |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Pre-flight Check** | `/doctor`, `vm_shell:execute_bash` | `/skill:doctor` | `/doctor` | `/doctor` | `gh copilot --doctor`, `doctor` |
-| **Project Indexing** | `/init`, `/audit`, `context_service_agent:get_context` | `/skill:register` | `/init`, `/memory` | `/init`, `agent-pipe:index` | `.cursor/rules`, workspace index |
-| **Architecture Plan**| `/plan <task>`, `reference/lifecycle.py set refinement` | `/skill:plan <goal>` | `/plan <task>` | `/workflows:plan <task>` | `plan: <task>` |
-| **Execute Workflow** | `/dev-loop <objective>`, `invoke_subagent` / `vm_shell` | `/skill:call <fn> <json>`| `claude -w <wt> -p <cmd>` | `/workflows:run <name>` | `gh copilot run`, `cursor-cli` |
-| **Code Refactoring** | `/refactor <target>`, atomic `.tmp` edit loop | `/skill:call refactor` | `/simplify <target>` | `/workflows:simplify` | Refactor inline prompt |
-| **Diff & Staging**   | `git diff --staged`, explicit `git add <file>` | `/skill:diff` | `/diff` | `/diff` | `git diff --staged` |
-| **Test & Auto-Repair**| `python3 reference/triage.py`, `reference/goal.py eval` | `/skill:verify test`| `/debug <context>` | `/workflows:test-repair` | Test runner integration |
-| **Security Review**  | `python3 reference/review.py HEAD` | `/skill:verify security`| `/security-review` | `/workflows:security-harden` | Security scan prompt |
-| **Context Compact**  | `python3 reference/sync.py`, context compaction | `/compact` | `/compact <focus>` | `/compact` | Session log compaction |
-| **Telemetry / Cost** | Read `.devloop_reports/*.json`, export to Drive | `/usage` | `/cost` | `/cost`, `agent-pipe:metrics` | Read `.devloop_reports/*.json` |
-
----
-
-## 5. Universal Slash Commands & Installation Suite
-
-Dev Loop provides native custom slash commands and prompt configurations pre-built for every major agent environment under `commands/`:
-
-- **Google Gemini Spark (Native):** `commands/spark/*.md` (`skills/dev-loop/commands/spark/*.md`)
-- **Anthropic Claude Code:** `../../workflows/dev-loop.md` (`~/.claude/commands/dev-loop.md`)
-- **OpenAI Codex:** `commands/codex/dev-loop.md` (`~/.codex/prompts/dev-loop.md`)
-- **Google Gemini CLI / AGY:** `commands/gemini/dev-loop.toml` (`~/.gemini/commands/dev-loop.toml`)
-- **Google Antigravity:** `commands/antigravity/dev-loop.md` (`~/.antigravity/workflows/dev-loop.md`)
-- **GitHub Copilot (Prompts):** `commands/copilot/dev-loop.prompt.md` (`.github/prompts/dev-loop.prompt.md`)
-- **GitHub Copilot (Agents):** `commands/copilot/dev-loop.agent.md` (`.github/agents/dev-loop.agent.md`)
-- **OpenCode:** `commands/opencode/dev-loop.md` (`~/.opencode/commands/dev-loop.md`)
-- **Cursor (Rules & MDC):** `commands/cursor/dev-loop.mdc` & `commands/cursor/dev-loop.md` (`.cursor/rules/dev-loop.mdc`)
-
-### Automated Installation Drivers
-
-- **Linux / macOS:**
-  ```bash
-  ./reference/install.sh --global    # Install globally into ~/.claude, ~/.gemini, etc.
-  ./reference/install.sh --project   # Install project-locally into .github, .cursor, etc.
-  ```
-- **Windows (PowerShell):**
-  ```powershell
-  .
-eference\install.ps1 -Scope Global    # Install globally
-  .
-eference\install.ps1 -Scope Project   # Install project-locally
-  ```
-
----
-
-## 6. Worktree Concurrency and Tree Hygiene Laws
+## 2. Worktree Concurrency and Tree Hygiene Laws
 
 Multi-agent concurrent execution requires uncompromising git hygiene:
 
 1. **Dedicated Worktree Hierarchy:**
-   - Store all worktrees inside `.worktrees/<worker_id>` (never flat in the parent project tree).
+   - Use the worktree admitted by the native workspace. When operating outside MiOS, use the project worktree policy.
    - Ensure `.worktrees/` is present in `.gitignore` before creating any worktree to prevent repo index pollution.
 2. **Branch Collision Defense:**
    - Always verify if a branch exists (`git show-ref --verify refs/heads/<branch>`) before creating.
@@ -187,7 +77,7 @@ Multi-agent concurrent execution requires uncompromising git hygiene:
 
 ---
 
-## 7. Hardened Verification Discipline ("Verify, Do Not Believe")
+## 3. Hardened Verification Discipline ("Verify, Do Not Believe")
 
 An exit code of `0` is not proof of success. Silent pipelines, empty globs, and swallowed exceptions can return `0` while leaving the task broken.
 
@@ -222,7 +112,7 @@ An exit code of `0` is not proof of success. Silent pipelines, empty globs, and 
 
 ---
 
-## 8. Phantom-Failure Triage Runbook
+## 4. Phantom-Failure Triage Runbook
 
 When a test or build fails, execute this 5-step triage before modifying code:
 
@@ -260,7 +150,7 @@ When a test or build fails, execute this 5-step triage before modifying code:
 
 ---
 
-## 9. Safe Reconciliation & Merge Gate Protocol
+## 5. Safe Reconciliation & Merge Gate Protocol
 
 Reconciling concurrent lanes into the base branch must be atomic and verified:
 
@@ -295,7 +185,7 @@ Reconciling concurrent lanes into the base branch must be atomic and verified:
 
 ---
 
-## 10. Operator Disambiguation Protocol
+## 6. Operator Disambiguation Protocol
 
 When encountering ambiguous requirements, breaking schema migrations, or irreversible operational blast radii:
 
@@ -321,7 +211,7 @@ When encountering ambiguous requirements, breaking schema migrations, or irrever
 
 ---
 
-## 11. Artifacts Lifecycle & Cryptographic Manifest Management
+## 7. Artifacts Lifecycle & Cryptographic Manifest Management
 
 All verified outputs produced during an iteration must be registered, hashed, and tracked to eliminate silent regressions and truncated files:
 
@@ -336,7 +226,7 @@ All verified outputs produced during an iteration must be registered, hashed, an
 
 ---
 
-## 12. Project-Native House Schema & Repository Contract Templates
+## 8. Project-Native House Schema & Repository Contract Templates
 
 Dev Loop provides standard templates under `reference/templates/` to synchronize contracts between operators and agents:
 
@@ -352,7 +242,7 @@ Dev Loop provides standard templates under `reference/templates/` to synchronize
 
 ---
 
-## 13. Goal-Driven Development Engine (`/goal` & `/goal dev`)
+## 9. Goal-Driven Development Engine (`/goal` & `/goal dev`)
 
 The Dev Loop Goal Engine couples autonomous execution loops with explicit, testable **stopping conditions**:
 
@@ -394,7 +284,7 @@ python3 reference/goal.py status    # Displays progress and active blockers
 
 ---
 
-## 14. The 7-Phase Deterministic Dev-Loop State Machine
+## 10. The 7-Phase Deterministic Dev-Loop State Machine
 
 Operational reliability in autonomous software engineering is governed by the outer harness rather than stochastic prompt instructions. When an agent decides its own state through natural language prompts, it frequently skips verification gates, hallucinates completion, or fails to recover from tool errors. 
 
@@ -425,7 +315,7 @@ Production engineering requires the **separation of state from context**: the ro
 
 ---
 
-## 15. The Two-Clock Execution Pipeline & The Ratchet Routine
+## 11. The Two-Clock Execution Pipeline & The Ratchet Routine
 
 ```
 +---------------------------------------------------------------------------------------------------------+
@@ -451,7 +341,7 @@ Agent mistakes are not treated as stochastic anomalies to be addressed by prompt
 
 ---
 
-## 16. Structural Repository Intelligence & Role-Based MCP Profiling
+## 12. Structural Repository Intelligence & Role-Based MCP Profiling
 
 General-purpose MCP tool injection floods the context window with massive JSON schemas. Dev Loop implements **Role-Based Capability Profiling** (`reference/mcp_profiles.json`), dynamically activating only the MCP servers required for the active phase:
 
@@ -465,40 +355,7 @@ General-purpose MCP tool injection floods the context window with massive JSON s
 
 ---
 
-## 17. Complete Reference Drivers and Contract Templates
-
-All automation engines, adapters, schemas, and commands are indexed below:
-
-- **`reference/lifecycle.py`**: Deterministic 7-Phase Dev-Loop State Machine Engine.
-- **`reference/lifecycle.md`**: Specification of the 7-Phase Dev-Loop State Machine.
-- **`reference/ratchet.py`**: Two-Clock Execution Pipeline and Ratchet Routine Engine.
-- **`reference/ratchet.md`**: Specification of Fast-Clock and Slow-Clock Ratchet protocols.
-- **`reference/critic.py`**: Multi-Perspective Maker-Checker Critic Panel Engine (DRY, KISS, SRP, Security).
-- **`reference/critic.md`**: Specification of the Multi-Perspective Critic Panel.
-- **`reference/provenance.py`**: Value Provenance Engine enforcing the "Decision-Owed" gate before building.
-- **`reference/provenance.md`**: Specification of the Value Provenance Protocol.
-- **`reference/audit.py`**: Brownfield repository inspector and hierarchical `AGENTS.md` context generator.
-- **`reference/audit.md`**: Specification of the Brownfield Repository Audit Protocol.
-- **`reference/sync.py`**: State and documentation reconciler keeping context files aligned with git commits.
-- **`reference/sync.md`**: Specification of the State Synchronization Protocol.
-- **`reference/mcp.py`**: Role-based MCP capability profiler.
-- **`reference/mcp_profiles.json`**: Role-to-server capability mapping definitions.
-- **`reference/research.py`**: Upstream research engine, repository tag/SHA differ, doc search, and template scaffolder.
-- **`reference/goal.py`**: Automated Goal Engine and stopping-condition evaluator.
-- **`reference/triage.py`**: Automated Phantom-Failure Triage Engine, flaky test detector, and repro generator.
-- **`reference/review.py`**: SCOPE Staged Code Review Engine with multi-model independent evaluation support.
-- **`reference/ship.py`**: Safe Trunk-Based Shipping Engine, worktree reconciler, and changelog updater.
-- **`reference/DevLoop.ps1`**: Hardened PowerShell runtime for Windows environments.
-- **`reference/devloop.sh`**: Hardened POSIX Bash runtime for Linux / macOS.
-- **`reference/devloop_worker.py`**: Cross-platform concurrent Python worker orchestrator.
-- **`reference/templates/`**: 17 repository-native contract templates:
-  `HARNESS.md`, `progress.md`, `adr.md`, `GOALS.md`, `DOD.md`, `AGENTS.md`, `SPIKE.md`, `UPSTREAM_AUDIT.md`, `TECH_EVAL.md`, `TRIAGE_INCIDENT.md`, `REVIEW_RUBRIC.md`, `RELEASE_CHECKLIST.md`, `ROADMAP.md`, `tasks.jsonl`, `LEDGER.md`, `CHECKLISTS.md`, `CHANGELOG.md`.
-- **`commands/`**: Slash commands and prompt templates across Claude Code, Gemini CLI, OpenAI Codex, GitHub Copilot, Google Antigravity, OpenCode, and Cursor:
-  `/dev-loop`, `/goal`, `/loop-grill`, `/loop-review`, `/research` (`/rs`), `/websearch` (`/s`), `/audit`, `/sync`, `/triage` (`/tr`), `/review` (`/rv`), `/ship` (`/sh`).
-
----
-
-## 18. MiOS & Upstream Systems Conformance Invariants
+## 13. MiOS & Upstream Systems Conformance Invariants
 
 Engineering workflows targeting the MiOS operating system (`mios-dev/MiOS`) and host ignition layer (`mios-dev/mios-bootstrap`) must strictly enforce upstream kernel, container, and immutability invariants:
 
@@ -532,35 +389,3 @@ Every pull request or release branch in `MiOS` must pass all five conformance ga
 - **Vector Memory (pgvector 0.8.2):** In-place HNSW parallel index build overflow mitigation (CVE-2026-3172).
 
 ---
-
-## 19. Gemini Spark Native Agent & Subagent Orchestration Workflow
-
-Gemini Spark functions as a native, tool-calling autonomous research and engineering orchestrator. It bridges terminal execution in sandbox containers with persistent Workspace delivery:
-
-```
-+---------------------------------------------------------------------------------------------------------+
-|                                  Gemini Spark Dev-Loop Execution Architecture                           |
-|                                                                                                         |
-|  [Orchestration Tier]     --> Gemini Spark evaluates contracts (GOALS.md, AGENTS.md, progress.md)        |
-|  [Subagent Concurrency]   --> Spawns parallel worker instances via default_api:invoke_subagent          |
-|  [Terminal Execution]     --> Runs precision edits, compilers, & tests via vm_shell:execute_bash        |
-|  [Upstream Truth-Finding] --> Ingests context via context_service_agent:get_context, google:search      |
-|  [Deliverable Delivery]   --> Exports briefs, proofs, & manifests to Google Drive (e.g. MiOS-RnD)       |
-+---------------------------------------------------------------------------------------------------------+
-```
-
-### 1. Native Execution Rules for Gemini Spark
-1. **Direct Terminal Loop (`vm_shell:execute_bash`):**
-   - Execute shell scripts, compilers, and test suites directly in the workspace environment.
-   - Assert non-zero outputs and validate syntax (`python3 -m py_compile`, `bash -n`) before committing.
-   - Use temporary sibling files (`<file>.tmp`) and atomic renames (`mv <file>.tmp <file>`).
-2. **Subagent Parallelization (`default_api:invoke_subagent`):**
-   - When handling multi-domain tasks (e.g. backend refactoring + frontend updates + test harness repairs), decompose the objective into disjoint worktrees (`.worktrees/lane-<domain>`) and invoke subagents concurrently.
-   - Subagents execute bounded, isolated tasks and return verified diffs and test logs to the L0 Orchestrator.
-3. **Upstream Research & Grounding:**
-   - Execute `/research` and `/websearch` using `google:search`, `google:browse`, and `context_service_agent:get_context`.
-   - Never guess API signatures or migration paths. Cross-reference repository commit SHAs and upstream release notes.
-4. **Persistent Workspace Delivery (`drive:*`):**
-   - Files generated inside the ephemeral VM sandbox are not permanently accessible to the operator once the session terminates.
-   - All critical deliverables (research briefs, architecture evaluation reports, test verification telemetry, and artifact manifests) must be exported to Google Drive (such as the `MiOS-RnD` project folder) using `drive:create_file` or `drive:update_file`. Include clickable Drive URLs in the final response.
-

@@ -363,7 +363,11 @@ class Glass(unittest.TestCase):
     def test_negative_control_healthy_greeter_does_not_fall_back(self):
         r = self.rig()
         r.wait_ready()
-        time.sleep(8)  # longer than one heartbeat period
+        status, = glob.glob(os.path.join(r.rt, "mios-greeter.*/status"))
+        first = os.stat(status).st_mtime_ns
+        self.assertTrue(wait_for(lambda: os.stat(status).st_mtime_ns > first, 9),
+                        "greeter did not refresh its heartbeat")
+        self.assertEqual(r.status(), "ready")
         self.assertIsNone(r.proc.poll(), r.output())
         self.assertIsNone(r.stub_result())
 
