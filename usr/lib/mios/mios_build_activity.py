@@ -28,6 +28,27 @@ def event(line):
 def run(*args):
     return subprocess.check_output(args, timeout=4, text=True, errors="replace", stderr=subprocess.DEVNULL)
 
+def journal(unit, pattern, count):
+    # With --grep and -n, journalctl returns newest first and exits 1 on no matches.
+    try:
+        data = run("journalctl", "-b", "-u", unit, "-n", str(count), "-o", "short-unix",
+                   "--no-pager", "--grep", pattern)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            return []
+        raise
+    events = []
+    for line in reversed(data.splitlines()):
+        part = line.split(": ", 1)
+        if len(part) != 2 or not (msg := event(part[1])):
+            continue
+        try:
+            events.append([int(float(part[0].split()[0])), msg])
+        except (IndexError, ValueError, OverflowError):
+            continue
+    return events
+
+
 def local():
     try:
         units = run("systemctl","list-units","--all","--type=service","--plain","--no-legend","--no-pager","mios-ps5-*")
@@ -36,17 +57,11 @@ def local():
             return {}
         unit = max(names,key=lambda s:int(UNIT.fullmatch(s)[2]))
         status = run("systemctl","show",unit,"-p","ActiveState","--value").strip()
-        rows = run("journalctl","-b","-u",unit,"-n","500","-o","short-unix","--no-pager",
-                   "--grep",r"^(\[(RUN|PASS|FAIL|57-mios-sys-build|zcode)\]|STEP |RuntimeError: Agent installer|npm warn deprecated|Successfully installed uv-|Progress: resolved )")
-        events = []
-        for line in rows.splitlines():
-            part = line.split(": ",1)
-            if len(part)==2 and (msg:=event(part[1])):
-                events.append([int(float(line.split()[0])),msg])
-        # Keep outer progress and retry context even during a long dependency install.
-        events.sort(key=lambda e: e[0])
-        important = [e for e in events if e[1].startswith(("RUN ", "PASS ", "FAIL", "ERROR", "Attempt "))]
-        events = sorted([e for e in important if e[1].startswith("RUN ")][-1:] + important[-6:] + [e for e in events[-24:] if e not in important], key=lambda e:e[0])
+        # Retain stage and retry context independently of noisy package logs.
+        stage = journal(unit, r"^\[(RUN|PASS|FAIL)\] +\d+/\d+ ", 1)
+        attempts = journal(unit, r"^(\[57-mios-sys-build\] (Attempt |WARNING: Build |ERROR: Persistent)|RuntimeError: Agent installer)", 6)
+        tail = journal(unit, r"^(\[zcode\]|STEP |npm warn deprecated|Successfully installed uv-|Progress: resolved )", 24)
+        events = sorted(stage + attempts + tail, key=lambda e:e[0])
         return dict(unit=unit, status=status, events=events[-32:],node=socket.gethostname(), sampled=int(time.time()))
     except (ValueError, OSError, subprocess.SubprocessError):
         return {}
@@ -78,6 +93,9 @@ def rows(item):
 def tab_snapshot(item, previous, offset):
     path = "PS5-" + item["node"] + "-" + UNIT.fullmatch(item["unit"])[1] + ".journal"
     history = rows(item)
+    stage = next((msg for _, msg in item["events"] if msg.startswith(("RUN ", "PASS ", "FAIL "))), "")
+    if stage and history:
+        history[-1] = history[-1][:10] + stage + " / " + history[-1][10:] if not history[-1].endswith(stage) else history[-1]
     identity = (item["unit"], item["node"], item["status"])
     replaced = previous != identity
     cursor = tuple(history)
