@@ -1676,6 +1676,24 @@ class PaneServer:
                 print("Mailbox unavailable; retrying verified read", flush=True)
                 time.sleep(cadence * (attempt + 1))
 
+    def record_status(self, ledger, **fields):
+        # The fleet lock also covers unrelated workers. A temporarily busy
+        # receipt store must not take down the live child or replay a turn.
+        while True:
+            try:
+                with ledger.locked():
+                    row = ledger._read(self.row["launch_id"])
+                    if not row or row["state"] != "cli_started" or row.get("cli_pid") != self.child.pid:
+                        raise Blocked("worker_process_changed")
+                    row.update(fields, updated=time.time_ns())
+                    ledger._write(row)
+            except Blocked as exc:
+                if exc.code != "receipt_store_busy" or self.child.poll() is not None:
+                    raise
+                print("Waiting for receipt store", flush=True)
+                continue
+            return
+
     def serve(self, ledger, cadence):
         import queue
         self.connect()
@@ -1695,16 +1713,32 @@ class PaneServer:
             brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
             self.turn(worker_prompt(dict(self.row,prompt_template=["{prompt}"]),brief)[0])
         next_check, seen, prior = 0, set(), None
+        unavailable = False
         while True:
             if prior != self.busy:
                 prior = self.busy
                 status = "running" if self.busy else "waiting"
-                ledger.update(launch,{"cli_started"},headless_status=status)
+                self.record_status(ledger, headless_status=status)
                 print("MiOS ·",status if self.busy else "waiting for head",flush=True)
             if time.monotonic() >= next_check:
                 next_check = time.monotonic()+cadence
                 if not self.busy:
-                    mail = self.poll_mail(cadence)
+                    try:
+                        mail = self.poll_mail(cadence)
+                    except Blocked as exc:
+                        if exc.code != "headless_mcp_rejected":
+                            raise
+                        if not unavailable:
+                            self.record_status(ledger, headless_status="blocked",
+                                               blocker=exc.code, mcp_verified=False)
+                            unavailable = True
+                        # Stay attached but never dispatch from stale mail.
+                        next_check = time.monotonic() + cadence
+                        continue
+                    if unavailable:
+                        self.record_status(ledger, headless_status="waiting",
+                                           blocker=None, mcp_verified=True)
+                        unavailable = False
                     ids = {m["message_id"] for m in mail if m.get("from")==self.row["head_id"]
                            and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}
                     if ids - seen:

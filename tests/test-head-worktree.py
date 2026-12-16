@@ -11,6 +11,44 @@ import mios_worker_launch as launcher
 
 
 class WorkspaceRecoveryTests(unittest.TestCase):
+    def test_busy_receipt_store_preserves_live_worker_and_rechecks_owner(self):
+        from unittest.mock import MagicMock, Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = {"launch_id": "key"}
+        client.child = Mock(pid=12)
+        client.child.poll.return_value = None
+        ledger = MagicMock()
+        ledger.locked.side_effect = [launcher.Blocked("receipt_store_busy"), MagicMock(), MagicMock()]
+        ledger._read.side_effect = [{"state": "cli_started", "cli_pid": 12},
+                                    {"state": "cli_started", "cli_pid": 13}]
+        client.record_status(ledger, headless_status="waiting")
+        self.assertEqual(ledger._write.call_args.args[0]["headless_status"], "waiting")
+        with self.assertRaisesRegex(launcher.Blocked, "worker_process_changed"):
+            client.record_status(ledger, headless_status="running")
+        ledger._write.assert_called_once()
+
+    def test_poll_outage_does_not_replay_or_disconnect(self):
+        from unittest.mock import MagicMock, Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="worker",
+                          head_id="head", task_id="task")
+        client.thread, client.reviewer, client.busy = "chat", "auto_review", False
+        client.child = Mock(pid=12)
+        client.connect, client.record_status, client.turn = Mock(), Mock(), Mock()
+        client.tool = Mock(return_value={"status":"queued"})
+        client.poll_mail = Mock(side_effect=[launcher.Blocked("headless_mcp_rejected"),
+            [{"from":"head","to":"worker","status":"queued","message_id":"new"}]])
+        client.events = Mock()
+        client.events.get.side_effect = StopIteration
+        with self.assertRaises(StopIteration):
+            client.serve(MagicMock(), 0)
+        states = [c.kwargs for c in client.record_status.call_args_list]
+        self.assertEqual([s["headless_status"] for s in states], ["waiting","blocked","waiting"])
+        self.assertFalse(states[1]["mcp_verified"])
+        self.assertTrue(states[2]["mcp_verified"])
+        client.turn.assert_called_once()
+        client.connect.assert_called_once()
+
     def test_idle_poll_recovers_without_starting_or_sending(self):
         from unittest.mock import Mock, call
         client = launcher.PaneServer.__new__(launcher.PaneServer)
