@@ -1,64 +1,38 @@
 #!/usr/bin/env python3
-# AI-hint: Generates the MiOS XDG icon theme index.theme and SVG icon stubs
-# AI-related: usr/libexec/mios/mios-sync-theme, usr/share/mios/mios.toml [colors]
+# AI-hint: Generates the MiOS XDG icon theme index.theme and SVG icon stubs from mios-sync-theme's shared-resolver palette projection.
+# AI-related: usr/libexec/mios/mios-sync-theme, /etc/mios/theme/theme.json
 
 import os
 import sys
 import json
-import re
 
 
 THEME_JSON = os.environ.get("MIOS_THEME_JSON", "/etc/mios/theme/theme.json")
-MIOS_TOML   = os.environ.get("MIOS_TOML",      "/usr/share/mios/mios.toml")
-
-_TOML_COLOR_KEYS = ["bg","fg","accent","cursor","success","warning","error","muted","subtle"]
+_ICON_COLOR_KEYS = ("bg", "fg", "accent", "cursor", "success", "warning", "error", "muted", "subtle")
 
 
 def _load_theme_json(path):
-    """Load palette from /etc/mios/theme/theme.json (written by mios-sync-theme)."""
+    """Load and validate the palette projected by mios-sync-theme."""
     try:
-        with open(path) as f:
-            t = json.load(f)
-        return {k: t[k] for k in _TOML_COLOR_KEYS if k in t}
-    except Exception:
-        return {}
-
-
-def _load_mios_toml(path):
-    """Fallback: extract [colors] keys from mios.toml via simple regex (no third-party lib)."""
-    palette = {}
-    try:
-        in_colors = False
-        with open(path) as f:
-            for line in f:
-                stripped = line.strip()
-                if stripped == "[colors]":
-                    in_colors = True
-                    continue
-                if in_colors and stripped.startswith("["):
-                    break  # left the [colors] section
-                if in_colors:
-                    m = re.match(r'^(\w+)\s*=\s*"(#[0-9A-Fa-f]{6})"', stripped)
-                    if m and m.group(1) in _TOML_COLOR_KEYS:
-                        palette[m.group(1)] = m.group(2)
-    except Exception as e:
-        print(f"[mios-generate-icons] WARNING: could not read {path}: {e}", file=sys.stderr)
+        with open(path, encoding="utf-8") as f:
+            theme = json.load(f)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"[mios-generate-icons] ERROR: cannot load resolved palette {path}: {error}") from None
+    if not isinstance(theme, dict):
+        raise SystemExit(f"[mios-generate-icons] ERROR: resolved palette {path} is not a JSON object")
+    palette = {key: theme.get(key) for key in _ICON_COLOR_KEYS}
+    missing = [key for key, value in palette.items() if not isinstance(value, str)]
+    invalid = [key for key, value in palette.items()
+               if isinstance(value, str) and (len(value) != 7 or value[0] != "#"
+                                              or any(char not in "0123456789abcdefABCDEF" for char in value[1:]))]
+    if missing or invalid:
+        raise SystemExit(f"[mios-generate-icons] ERROR: resolved palette lacks valid icon colors: {missing + invalid}")
     return palette
 
 
 def load_palette():
-    """Return palette dict, always sourced from SSOT (theme.json or mios.toml)."""
+    """Return the icon palette already resolved and projected by mios-sync-theme."""
     p = _load_theme_json(THEME_JSON)
-    if len(p) >= len(_TOML_COLOR_KEYS):
-        pass  # full palette from theme.json
-    else:
-        p2 = _load_mios_toml(MIOS_TOML)
-        p.update(p2)  # toml wins for any missing keys
-    if not p:
-        sys.exit(f"[mios-generate-icons] ERROR: could not read palette from {THEME_JSON} or {MIOS_TOML}")
-    missing = [k for k in _TOML_COLOR_KEYS if k not in p]
-    if missing:
-        print(f"[mios-generate-icons] WARNING: palette missing keys: {missing} -- icons may render incorrectly", file=sys.stderr)
 
     def _darken(hex_color, factor=0.45):
         h = hex_color.lstrip('#')

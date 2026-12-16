@@ -219,7 +219,7 @@ fi
 if [[ "$CHECK_ONLY" != "1" ]]; then
     _icons="$(dirname "$0")/mios-generate-icons"
     if [[ -f "$_icons" ]] && command -v python3 >/dev/null 2>&1; then
-        python3 "$_icons" || echo "[mios-sync-theme] WARNING: mios-generate-icons reported errors" >&2
+        MIOS_THEME_JSON="${OUT_DIR}/theme.json" python3 "$_icons" || echo "[mios-sync-theme] WARNING: mios-generate-icons reported errors" >&2
         if command -v gtk-update-icon-cache >/dev/null 2>&1; then
             gtk-update-icon-cache -f -t /usr/share/icons/MiOS 2>/dev/null || true
         fi
