@@ -131,11 +131,35 @@ def chat(pid, cwd):
     return next(iter(chats)) if len(chats) == 1 else None
 
 
-def title(pane, row):
-    tag = tm("display-message", "-pt", pane, "#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}").strip()
-    if tag == row["launch_id"] + "|":
-        tm("set-option", "-p", "-t", pane, "@mios-workspace-task-id", row["task_id"])
-        tm("set-option", "-p", "-t", pane, "@mios-workspace-task-tag", label(row["task"]))
+def sync_titles(head, workers, rows):
+    """Use canonical titles, keeping interactive approval titles visible."""
+    panes = {head: ("", "MiOS Head · Orchestrator", "")}
+    by_number = {f"task_{r.get('number')}": r for r in rows.values() if r.get("number")}
+    for owner, (pane, _, _, _, initial) in workers.items():
+        task = workers.current.get(owner, initial)
+        row = rows.get(task) or by_number.get(task, {})
+        if row.get("owner") not in (None, "", owner):
+            continue
+        tag = label(row.get("title", "")) if row else ""
+        panes[pane] = (task, tag, workers.launches.get(owner, ""))
+    fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}|#{pane_title}"
+    for line in tm("list-panes", "-a", "-F", fmt).splitlines():
+        fields = line.split("|", 4)
+        if len(fields) != 5 or fields[0] not in panes:
+            continue
+        pane, role, launch, old, current = fields
+        task, name, expected = panes[pane]
+        if (pane == head and role != "head") or (pane != head and
+                (role != "worker" or not expected or launch != expected)):
+            continue
+        if current.startswith("[ ! ]"):
+            continue
+        if not name:
+            name = label(old or task)
+        if old != name:
+            tm("set-option", "-p", "-t", pane, "@mios-workspace-task-tag", name)
+        if current != name:
+            tm("select-pane", "-t", pane, "-T", name)
 
 
 # A client can shrink and grow between resize hooks. In that case the cached
@@ -278,8 +302,6 @@ def recipients(state, dry=False):
                     continue
                 if not wr and not restore_role(r, state, key, dry):
                     continue
-                if not dry:
-                    title(wp, r)
                 # The stdio adapter reads its own mailbox. Never queue a
                 # second turn or drive the visible output pane as a TUI.
                 kind_tag = "headless" if r.get("execution") == "headless" else wk
@@ -591,7 +613,7 @@ def review_snapshot(key, workers, relay, registry, now):
                             for t in candidates[:len(waiting)]])
 
 
-def refresh_review(key, workers, cwd, state, last, now):
+def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
     # Refresh during compaction and backpressure. No queue mutation or extra prompts.
     import tempfile
     tag = "sample:" + key
@@ -604,6 +626,10 @@ def refresh_review(key, workers, cwd, state, last, now):
         root = native._fleet_registry({"head_worktree": cwd})
         registry = native._fleet_registry_state(root)
         snapshot = review_snapshot(key, workers, state, registry, now)
+        try:
+            sync_titles(head_pane, workers, registry[1])
+        except (OSError, subprocess.SubprocessError):
+            pass
         target = STATE / ("refill-" + hashlib.sha256(key.encode()).hexdigest() + ".json")
         with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as out:
             tmp = Path(out.name)
@@ -713,7 +739,7 @@ def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
         if not dry:
-            refresh_review(key, workers, head[3], state, last, now)
+            refresh_review(key, workers, head[3], state, last, now, head[0])
             wake_stalled(key, workers, head, state, last, now)
         alerts = blockers(workers, head, API["mios_worker_launch"], dry)
         alerts += deadlines(state["messages"], key, workers, now)
@@ -739,7 +765,7 @@ def dispatch(state, seen, last, dry=False):
             if is_head:
                 for p, check, stamp in alerts:
                     tag = check_tag(key, p, check, stamp)
-                    if tag not in seen or (due and not check.endswith("-verify-delivery")):
+                    if tag not in seen:
                         notices[tag] = f"{p} {check}"
                 ids.extend(notices)
             if not due and not set(ids)-seen:
@@ -748,13 +774,16 @@ def dispatch(state, seen, last, dry=False):
                 thread = chat(pid, cwd)
                 if not thread or tm("display-message", "-pt", pane, "#{pane_in_mode}").strip() != "0":
                     continue
-                if not can_notify(tm("capture-pane", "-pt", pane), is_head, urgent, elapsed):
+                screen = tm("capture-pane", "-pt", pane)
+                if is_head and not urgent and not set(ids)-seen and not idle(screen):
+                    continue
+                if not can_notify(screen, is_head, urgent, elapsed):
                     continue
                 # Leave every unsent receipt eligible. Recompute the current
                 # inbox after the existing notification has been consumed.
                 if is_head and queue_busy(thread):
                     continue
-                message = prompt(is_head, len(inbox), health() if due else "")
+                message = prompt(is_head, len(inbox), "")
                 if is_head and not dry:
                     # Repeated queue messages survive context compaction. Keep
                     # full details in the journal and send only actionable deltas.
@@ -766,6 +795,10 @@ def dispatch(state, seen, last, dry=False):
                         message += " Review oldest, claim next eligible task before dispatch."
                 if notices:
                     message += " " + compact_checks(notices.values())
+                if is_head and (len(message) > 400 or not notices):
+                    message = f"MiOS MCP: {len(inbox)} mail, {len(notices)} checks. Read, batch goals, verify. Honor pauses."
+                if is_head and due:
+                    message += " " + health()
                 if dry:
                     print("would wake", pane, len(ids))
                     continue

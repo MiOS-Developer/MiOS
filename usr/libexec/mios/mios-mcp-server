@@ -104,6 +104,8 @@ _CLI_SCOPES: list[str] = []
 _SCOPE_NAMES = None
 _WORKSPACE_SCOPES = {
     "workspace_head": frozenset({
+        "mios_agent_next",
+        "mios_agent_plan",
         "mios_agent_ack",
         "mios_agent_list",
         "mios_agent_observe",
@@ -4169,8 +4171,13 @@ def main() -> int:
         except mios_worker_launch.Blocked as exc:
             print(json.dumps({"blocker": exc.code}))
             return 2
-        except (OSError, ValueError, subprocess.SubprocessError):
-            print(json.dumps({"blocker": "worker_registry_or_context_unavailable"}))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            import traceback
+            frames = traceback.extract_tb(exc.__traceback__)
+            frame = next((f for f in reversed(frames) if Path(f.filename).name in
+                          {"mios_worker_launch.py", "mios-mcp-server"}), frames[-1])
+            print(json.dumps({"blocker": "worker_registry_or_context_unavailable",
+                              "reason": type(exc).__name__, "stage": frame.name, "line": frame.lineno}))
             return 2
         print(json.dumps(results, separators=(",", ":")))
         return 2 if any("blocker" in r for r in results) else 0
