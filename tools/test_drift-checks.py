@@ -1121,6 +1121,26 @@ class TestFileBudgetFailsClosed(unittest.TestCase):
         r = self._run(_BUDGET_TOML)
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
 
+    def test_missing_measured_ceilings_fail_naming_each_key(self):
+        keys = ("max_tracked_files", "max_bootstrap_files", "max_tracked_mb",
+                "max_shell_lines", "max_ps_lines", "max_libexec_verbs",
+                "max_tooling_python_lines")
+        for missing in (*((key,) for key in keys), keys):
+            with self.subTest(missing=missing):
+                toml = re.sub(r"^(?:" + "|".join(missing) + r") = .*\n", "",
+                              _BUDGET_TOML, flags=re.MULTILINE)
+                r = self._run(toml)
+                self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+                self.assertCountEqual(
+                    [f"[legibility].{key} is absent" for key in missing],
+                    re.findall(r"^\[legibility\]\.\w+ is absent", r.stdout, flags=re.MULTILINE))
+
+    def test_phase_ceiling_requires_the_build_ratchet_key(self):
+        toml = _BUDGET_TOML.replace("max_phase_scripts = 10\n", "")
+        r = self._run(self._with(toml, max_automation_phases=10))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("[build.ratchet].max_phase_scripts must be a nonnegative integer", r.stdout)
+
     # Headroom (operator ruling, 12-12 census): fail only past ceiling + allowance.
     @staticmethod
     def _with(toml, **keys):

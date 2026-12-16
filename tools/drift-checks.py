@@ -170,10 +170,6 @@ def check_legibility_ratchet() -> int:
         print("mios.toml [build.ratchet].max_phase_scripts must be a nonnegative integer")
         sys.exit(1)
     lim["max_automation_phases"] = phase_cap
-    if not lim:
-        print("mios.toml [legibility] is absent -- the size of the deliverable is "
-              "then bounded by nothing")
-        sys.exit(1)
 
     # "not a work tree; skipping" also answered a git that REFUSED, and every
     # ratchet below is computed from this listing.
@@ -321,8 +317,6 @@ def check_legibility_ratchet() -> int:
         v = budget.get(key)
         if budget and (type(v) is not int or v <= 0):
             viol.append("[legibility.file_budget].%s must be a positive integer (got %r)" % (key, v))
-    if "max_bootstrap_files" not in lim:
-        viol.append("[legibility].max_bootstrap_files is absent -- the sister repo's ceiling is then bounded by nothing")
     order, domains = budget.get("order"), budget.get("domains")
     if budget and (not isinstance(order, list) or not order or not isinstance(domains, dict) or not domains):
         viol.append("[legibility.file_budget] needs a non-empty order list and domains table")
@@ -368,10 +362,15 @@ def check_legibility_ratchet() -> int:
         if type(target) is int and planned > target:
             viol.append("[legibility.file_budget] domain targets sum to %d, over target_tracked_files = %d"
                         % (planned, target))
-    for k, got in sorted(measured.items()):
+    # The sister repo's ceiling is required even if its checkout was unavailable.
+    for k in sorted(measured.keys() | {"max_bootstrap_files"}):
         cap = lim.get(k)
         if cap is None:
+            viol.append(f"[legibility].{k} is absent -- no ceiling is configured")
             continue
+        if k not in measured:
+            continue
+        got = measured[k]
         allow = _allow(k, cap) if type(cap) is int else 0
         if got > cap + allow:
             viol.append("%s = %d, %s. This ratchet only comes DOWN: "
