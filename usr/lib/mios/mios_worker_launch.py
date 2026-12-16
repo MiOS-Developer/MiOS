@@ -1664,6 +1664,18 @@ class PaneServer:
         result = self.rpc("turn/start",threadId=self.thread,input=[{"type":"text","text":text}])
         self.busy = result["turn"]["status"]=="inProgress"
 
+    def poll_mail(self, cadence):
+        # A reflow can temporarily hide the worker witness. Retry only the
+        # non-acknowledging read. Each attempt must pass MCP binding checks.
+        for attempt in range(3):
+            try:
+                return self.tool("mios_agent_receive").get("messages", [])
+            except Blocked as exc:
+                if exc.code != "headless_mcp_rejected" or attempt == 2:
+                    raise
+                print("Mailbox unavailable; retrying verified read", flush=True)
+                time.sleep(cadence * (attempt + 1))
+
     def serve(self, ledger, cadence):
         import queue
         self.connect()
@@ -1692,7 +1704,7 @@ class PaneServer:
             if time.monotonic() >= next_check:
                 next_check = time.monotonic()+cadence
                 if not self.busy:
-                    mail = self.tool("mios_agent_receive").get("messages",[])
+                    mail = self.poll_mail(cadence)
                     ids = {m["message_id"] for m in mail if m.get("from")==self.row["head_id"]
                            and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}
                     if ids - seen:

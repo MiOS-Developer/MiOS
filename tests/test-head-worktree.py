@@ -11,6 +11,25 @@ import mios_worker_launch as launcher
 
 
 class WorkspaceRecoveryTests(unittest.TestCase):
+    def test_idle_poll_recovers_without_starting_or_sending(self):
+        from unittest.mock import Mock, call
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.tool = Mock(side_effect=[launcher.Blocked("headless_mcp_rejected"),
+                                        {"messages": [{"message_id": "work"}]}])
+        with patch.object(launcher.time, "sleep") as wait:
+            self.assertEqual(client.poll_mail(5), [{"message_id": "work"}])
+            wait.assert_called_once()
+        self.assertEqual(client.tool.call_args_list, [call("mios_agent_receive")] * 2)
+
+    def test_idle_poll_never_ignores_a_lost_binding_or_retries_forever(self):
+        from unittest.mock import Mock
+        for code, attempts in (("worker_binding_changed", 1), ("headless_mcp_rejected", 3)):
+            client = launcher.PaneServer.__new__(launcher.PaneServer)
+            client.tool = Mock(side_effect=launcher.Blocked(code))
+            with patch.object(launcher.time, "sleep"), self.assertRaisesRegex(launcher.Blocked, code):
+                client.poll_mail(5)
+            self.assertEqual(client.tool.call_count, attempts)
+
     def test_headless_resume_never_starts_a_replacement(self):
         from unittest.mock import Mock
         row = dict(resume_chat="01234567-1234-4321-a123-abcdef012345",

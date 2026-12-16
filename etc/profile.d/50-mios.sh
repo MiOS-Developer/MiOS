@@ -211,7 +211,7 @@ _mios_profile_step() {
 # exported "unix://" -- an empty socket path a docker client fails on instead
 # of falling back to its own default.
 if command -v podman >/dev/null 2>&1; then
-    _mios_sock=$(podman info -f '{{.Host.RemoteSocket.Path}}' 2>/dev/null) || _mios_sock=""
+    _mios_sock=$(timeout -k 1s 3s podman info -f '{{.Host.RemoteSocket.Path}}' 2>/dev/null) || _mios_sock=""
     [ -n "$_mios_sock" ] && export DOCKER_HOST="unix://$_mios_sock"
     unset _mios_sock
 fi
