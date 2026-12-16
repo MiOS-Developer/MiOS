@@ -22,6 +22,28 @@ Only file changes and completed deliverables count as productive work.
 Use this skill whenever an admitted client occupies the top-left **head** pane
 of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
 
+## One confirmation for the whole run
+
+When the operator requests plan mode, call `mios_agent_plan` once with
+`{"prepare":[{"action":"continue","worker":"WORKER","task":"CURRENT_TASK_ID","id":"RECEIPT","objective":"Finish the current acceptance check"}]}`.
+Fill the array with all reviewed, disjoint jobs using real IDs. Use `continue`
+for eligible idle work, `answer` for a specific resolution of a blocked goal,
+and `launch` for a newly claimed, named headless worker. Launch assigns the
+brief as the initial native goal. Preview does not send or spawn anything.
+
+Show the ordered preview. With operator confirmation call the same tool
+once with `{"confirm":"RETURNED_ID"}` in the same head session. It consumes
+the plan once, checks live ownership and dispatches sequentially. Review
+each receipt, including skipped rows. Expired previews require a new plan.
+Never convert a failure or pending receipt into a successful delivery.
+
+For a rejected exact handoff with a mistyped task ID, run
+`/usr/libexec/mios/mios-mcp-server --worker-repair ORIGINAL_MESSAGE_ID`.
+Review the returned `send` arguments and use them unchanged with
+`mios_agent_send`. Repeat the repair command to bind the correction.
+Verify goal readback and have the worker review the superseded message.
+Never acknowledge on its behalf.
+
 ## Recover current work without replaying completed goals
 
 Run these commands in the verified head pane on an operator request. Read

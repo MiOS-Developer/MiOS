@@ -899,6 +899,15 @@ def project_relay_rows(api, rows):
                 "required":["worker","task","objective","id"],"additionalProperties":False,
                 "properties":{k:{"type":"string","minLength":1,"maxLength":512}
                               for k in ("worker","task","objective","id")}}}}}))
+        tool = projected[-1]
+        tool["description"] += " Or prepare a list of continue, answer or launch jobs, then confirm its returned ID once for serial dispatch."
+        schema = tool["inputSchema"]
+        schema.pop("required")
+        schema["oneOf"] = [{"required":[name]} for name in ("plan","prepare","confirm")]
+        jobs = json.loads(json.dumps(schema["properties"]["plan"]))
+        jobs["items"]["required"].append("action")
+        jobs["items"]["properties"]["action"] = {"type":"string","enum":["continue","answer","launch"]}
+        schema["properties"].update(prepare=jobs, confirm={"type":"string","pattern":"^[0-9a-f]{32}$"})
         return projected
     result = []
     for row in rows:
@@ -999,6 +1008,184 @@ def _recovery_entry(row, claim, reason, inbox):
                 "and send changed paths, commit or exact blocker to your head over MCP.")
 
 
+_PENDING_RUNS = {}
+
+
+def dispatch_run(api, args):
+    """Preview once, consume confirmation once, dispatch serially using the bound lease."""
+    binding = _bound_head(api)
+    if not binding:
+        raise Blocked("verified_head_required")
+    if set(args) == {"prepare"}:
+        jobs = args["prepare"]
+        if not isinstance(jobs, list) or not 1 <= len(jobs) <= 64:
+            raise Blocked("invalid_plan")
+        workers, tasks, ids = set(), set(), set()
+        for job in jobs:
+            if (not isinstance(job, dict) or set(job) != {"worker","task","id","objective","action"}
+                    or job["action"] not in ("continue", "launch", "answer")
+                    or any(not isinstance(v, str) or not v.strip() or len(v)>512 for v in job.values())
+                    or any(not ID.fullmatch(job[k]) for k in ("worker","task","id"))
+                    or job["worker"] in workers or job["task"] in tasks or job["id"] in ids
+                    or job["objective"].lstrip().startswith("/")):
+                raise Blocked("invalid_plan_item")
+            workers.add(job["worker"])
+            tasks.add(job["task"])
+            ids.add(job["id"])
+        ctx = _head_context(api)
+        revision = worktree_identity(ctx["head_worktree"])[0]
+        snapshot = json.loads(json.dumps(jobs))
+        nonce = secrets.token_hex(16)
+        with _HEAD_LOCK:
+            _PENDING_RUNS[binding] = (nonce, time.monotonic(), revision, snapshot)
+        return {"confirm":nonce, "revision":revision, "jobs":snapshot}
+    if set(args) != {"confirm"}:
+        raise Blocked("invalid_confirmation")
+    with _HEAD_LOCK:
+        saved = _PENDING_RUNS.get(binding)
+        if not saved or saved[0] != args["confirm"] or time.monotonic()-saved[1] > 600:
+            raise Blocked("stale_confirmation")
+        del _PENDING_RUNS[binding]
+    _, _, revision, jobs = saved
+    receipts = []
+    for job in jobs:
+        try:
+            if _bound_head(api) != binding:
+                raise Blocked("head_changed")
+            result = _dispatch_one(api, binding, revision, job)
+        except Blocked as exc:
+            result = exc.code
+        except (KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            result = "check_receipt"
+        receipts.append([job["id"], result])
+    return {"receipts":receipts}
+
+
+def _dispatch_one(api, binding, revision, job):
+    ctx = _head_context(api)
+    ledger = _ledger(api)
+    w, key = job["worker"], job["task"]
+    root = _fleet_registry(ctx)
+    _, tasks = _fleet_registry_state(root)
+    task = _claim_index(tasks).get(key, {})
+    if task.get("owner") != w or task.get("status") not in ("pending", "in_progress"):
+        raise Blocked("claim_changed")
+    if not exclude_peer_claims([task], tasks, peer_rosters(ledger.root.parent, ctx["head_id"])):
+        raise Blocked("peer_claim")
+    state = json.loads((ledger.root.parent / "state.json").read_text())
+    head = state["agents"].get(ctx["head_id"], {})
+    if not ctx.get("visible") or head.get("closed") or head.get("paused") or head.get("expires",0) <= time.time():
+        raise Blocked("head_changed")
+    if any(m["message_id"] == job["id"] for m in state["messages"]):
+        raise Blocked("existing_receipt")
+    if job["action"] == "continue":
+        row = {k:v for k,v in job.items() if k != "action"}
+        return head_plan(api, {"plan":[row]})["receipts"][0][1]
+    rows = []
+    for path in ledger.root.glob("*.json"):
+        if HEX.fullmatch(path.stem):
+            row = ledger._read(path.stem)
+            if row and row.get("worker_id") == w and row.get("state") == "cli_started":
+                rows.append(row)
+    if job["action"] == "launch":
+        if rows or w in state["agents"] or worktree_identity(ctx["head_worktree"])[0] != revision:
+            raise Blocked("launch_binding_changed")
+        result = call(api, LAUNCH, dict(request_id=job["id"], generation=ctx["generation"],
+                      worker_id=w, task_id=key, agent="codex", worktree="auto", revision=revision,
+                      execution="headless", task=job["objective"]))
+        return {k:result[k] for k in ("state","launch_id","blocker") if k in result}
+    if len(rows) != 1 or not _matches_head(rows[0], ctx):
+        raise Blocked("ambiguous_launch")
+    row = rows[0]
+    if (row.get("current_task_id") or row["task_id"]) != key or row.get("native_goal") not in (
+            "blocked","goal_dispatch_deferred_blocked"):
+        raise Blocked("binding_changed")
+    inbox = [m for m in state["messages"] if m["to"] == w]
+    blocker = _worker_refill_blocker(row, state["agents"].get(w, {}), task, inbox, time.time())
+    if blocker != "native_goal_blocked" or row.get("headless_status") != "waiting" or any(
+            m["status"] == "queued" for m in inbox):
+        raise Blocked("review_inbox_or_hold")
+    # Resolution notes do not rewrite native goals or clear a pause.
+    receipt = _head_mail(api, binding, "mios_agent_send", dict(to=w,message_id=job["id"],
+                         message="For " + key + ": " + job["objective"]))
+    return receipt["status"]
+
+
+def _repair_proposal(row, inbox, old):
+    """Correct a malformed goal token only. Never mutate or acknowledge either message."""
+    task = row["current_task_id"]
+    if (row.get("native_goal") != "worker_goal_dispatch_invalid"
+            or row.get("handoff_message_id") != old or old != _handoff_message_id(row)
+            or row.get("goal_message_id") == old
+            or (row.get("goal_dispatch") or {}).get("message_id") == old
+            or _goal_dispatch_mode(row) != "exact"):
+        raise Blocked("repair_requires_rejected_dispatch")
+    messages = [m for m in inbox if m["message_id"] == old]
+    if len(messages) != 1 or _handoff_delivery(row, messages)["state"] != "queued":
+        raise Blocked("repair_requires_queued_original")
+    tokens = messages[0]["message"].split(" ", 2)
+    if (len(tokens) != 3 or tokens[0] != "/goal" or not ID.fullmatch(tokens[1])
+            or tokens[1] == task or not tokens[2].strip() or len(tokens[2]) > 1500):
+        raise Blocked("repair_requires_wrong_task_token")
+    amended = dict(row, handoff_digest=digest(["correct-task", old, task]))
+    mid = _handoff_message_id(amended)
+    amended["handoff_message_id"] = mid
+    args = dict(to=row["worker_id"], message_id=mid, message="/goal " + task + " " + tokens[2])
+    if any(m["status"] == "queued" and m["message_id"] not in (old, mid) for m in inbox):
+        raise Blocked("repair_other_pending_mail")
+    replacement = [m for m in inbox if m["message_id"] == mid]
+    if not replacement:
+        return {"send": args}, None
+    if (len(replacement) != 1 or replacement[0].get("message") != args["message"]
+            or head_goal(amended, replacement) is None
+            or replacement[0]["created"] < messages[0]["created"]):
+        raise Blocked("repair_message_changed")
+    amended.update(superseded_dispatch_id=old, updated=time.time_ns())
+    return {"bound": mid, "verify_native_goal": task, "superseded": old}, amended
+
+
+def repair_dispatch(api, old):
+    """Verified sender previews a replacement, then binds it after MCP delivery."""
+    ctx = _head_context(api)
+    root = _fleet_registry(ctx)
+    ledger = _ledger(api)
+    tasks = _claim_index(_fleet_registry_state(root)[1])
+    matches = []
+    for path in ledger.root.glob("*.json"):
+        if HEX.fullmatch(path.stem):
+            r = ledger._read(path.stem)
+            if r and _matches_head(r, ctx) and r.get("handoff_message_id") == old:
+                matches.append(path.stem)
+    if len(matches) != 1 or not ctx.get("visible"):
+        raise Blocked("repair_ambiguous_binding")
+    with ledger.locked():
+        row = ledger._read(matches[0])
+        state = json.loads((ledger.root.parent / "state.json").read_text())
+        if not row or not _matches_head(row, ctx):
+            raise Blocked("repair_binding_changed")
+        head = state["agents"][ctx["head_id"]]
+        worker = row["worker_id"]
+        task = tasks.get(row["current_task_id"], {})
+        cli, start = process_identity(head["runtime_pid"])
+        now = time.time()
+        if (start != head["runtime_start"] or not descendant(os.getpid(), cli)
+                or head.get("closed") or head.get("paused") or head.get("expires", 0) <= now
+                or task.get("owner") != worker or task.get("status") not in ("pending", "in_progress")
+                or _worker_refill_blocker(row, state["agents"].get(worker, {}), task, [], now)
+                or process_identity(row["bootstrap_pid"])[1] != row["bootstrap_start"]
+                or not descendant(row["cli_pid"], row["bootstrap_pid"])):
+            raise Blocked("repair_inactive_binding")
+        fmt = "#{pane_dead}|#{pane_pid}|#{@mios-workspace-worker}|#{@mios-worker-launch-id}|#{@mios-mcp-owner}"
+        expected = "0|{}|{}|{}|{}".format(row["bootstrap_pid"], ctx["head_pane"],
+                                          row["launch_id"], row["launch_id"])
+        if _tmux(ctx["ui"], "display-message", "-pt", row["pane"], fmt) != expected:
+            raise Blocked("repair_worker_changed")
+        result, amended = _repair_proposal(row, [m for m in state["messages"] if m["to"] == worker], old)
+        if amended:
+            ledger._write(amended)
+        return result
+
+
 def head_plan(api, args):
     """Execute independent continuations under the current head lease only."""
     binding = _bound_head(api)
@@ -1072,7 +1259,7 @@ def relay_call(api, name, args):
             raise Blocked("verified_head_required")
         return worker_next(api, brief=True)
     if name == "mios_agent_plan":
-        return head_plan(api, args)
+        return head_plan(api, args) if set(args) == {"plan"} else dispatch_run(api, args)
     binding = _find_worker(api)
     if binding is None and name in WORKER_MAIL | {"mios_agent_register", "mios_agent_unregister"}:
         head = _bound_head(api)

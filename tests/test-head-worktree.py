@@ -108,6 +108,53 @@ class HeadInboxTests(unittest.TestCase):
         self.assertEqual(launcher.head_inbox_page({"messages":[]}),{"messages":[]})
 
 
+class ConfirmedDispatchTests(unittest.TestCase):
+    def test_confirmation_runs_in_order_and_cannot_replay(self):
+        from unittest.mock import Mock
+        jobs = [dict(worker=f"w{i}", task=f"task_{i}", id=f"m{i}", objective="Finish scope",
+                     action=action) for i, action in enumerate(("answer","continue","launch"))]
+        run = Mock(side_effect=["queued",launcher.Blocked("claim_changed"),"started"])
+        with patch.multiple(launcher, _bound_head=lambda api:("h","g","s","p"),
+                 _head_context=lambda api:dict(head_worktree="wt"),
+                 worktree_identity=lambda p:("rev","common"), _dispatch_one=run):
+            plan = launcher.dispatch_run({}, {"prepare":jobs})
+            run.assert_not_called()
+            jobs[0]["task"] = "other"
+            token = dict(confirm=plan["confirm"])
+            with self.assertRaises(launcher.Blocked):
+                launcher.dispatch_run({}, {"confirm":"wrong"})
+            self.assertEqual(launcher.dispatch_run({}, token)["receipts"],
+                             [["m0","queued"],["m1","claim_changed"],["m2","started"]])
+            self.assertEqual(run.call_args_list[0].args[-1]["task"], "task_0")
+            with self.assertRaises(launcher.Blocked):
+                launcher.dispatch_run({}, token)
+            self.assertEqual(run.call_count, 3)
+            with self.assertRaises(launcher.Blocked):
+                launcher.dispatch_run({}, dict(prepare=[jobs[0],jobs[0]]))
+
+    def test_repair_requires_exact_new_sender_receipt(self):
+        row = dict(head_id="h", worker_id="w", generation="g", launch_id="l",
+                   current_task_id="task_123", handoff_digest="d", handoff_at=1,
+                   native_goal="worker_goal_dispatch_invalid", cli_pid=7,
+                   goal_dispatch_pid=7, goal_dispatch_protocol=launcher.GOAL_DISPATCH_PROTOCOL)
+        old = row["handoff_message_id"] = launcher._handoff_message_id(row)
+        msg = dict(message_id=old,to="w",message="/goal task_12 implement",created=2,status="queued")
+        msg["from"]="h"
+        preview, update = launcher._repair_proposal(row, [msg], old)
+        self.assertIsNone(update)
+        self.assertEqual(preview["send"]["message"], "/goal task_123 implement")
+        sent = dict(msg, **preview["send"])
+        result, updated = launcher._repair_proposal(row, [msg,sent], old)
+        self.assertEqual(launcher.head_goal(updated,[msg,sent]), (result["bound"],"task_123","implement"))
+        self.assertEqual(row["handoff_message_id"], old)
+        for bad in [dict(sent,message="/goal task_123 changed"),dict(sent,status="received"),
+                    {**sent,"from":"other"}]:
+            with self.assertRaises(launcher.Blocked):
+                launcher._repair_proposal(row, [msg,bad], old)
+        with self.assertRaises(launcher.Blocked):
+            launcher._repair_proposal(dict(row,goal_dispatch={"message_id":old}), [msg], old)
+
+
 class RecoveryPlanTests(unittest.TestCase):
     def setUp(self):
         self.row = dict(worker_id="w", task_id="task_7", launch_id="launch",

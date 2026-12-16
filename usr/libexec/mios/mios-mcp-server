@@ -4075,6 +4075,7 @@ def main() -> int:
 
     if sys.argv[1:] in (["--help"], ["-h"]):
         print("MiOS MCP server (no arguments starts stdio). Verified head commands:")
+        print("--worker-repair ID  Preview or bind an exact corrected head dispatch after a rejected task token.")
         print("--worker-recovery  Verified head only. Print current-task MCP batches and review reasons without sending.")
         print("--worker-next [--brief]  Read tasks.jsonl via mios-task next and list waiting workers, oldest first.")
         print("--worker-refill  Read approved JSON array from stdin. Claim eligible tasks and bind workers.")
@@ -4170,6 +4171,14 @@ def main() -> int:
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == "--agent-cli":
         return _agent_cli_main(sys.argv[2:])
+    if len(sys.argv) == 3 and sys.argv[1] == "--worker-repair":
+        try:
+            result = mios_worker_launch.repair_dispatch(globals(), sys.argv[2])
+        except mios_worker_launch.Blocked as exc:
+            print(json.dumps({"blocker": exc.code}))
+            return 2
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
     if sys.argv[1:] in (["--worker-recovery"], ["--worker-handoff"], ["--worker-next"], ["--worker-next","--brief"], ["--worker-refill"]):
         # Only the verified head can select and claim. Dispatch remains a separate MCP send.
         try:
