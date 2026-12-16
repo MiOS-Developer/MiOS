@@ -60,6 +60,7 @@ struct Ui {
 impl Ui {
     fn page(&mut self, page: u8) {
         self.page = page;
+        self.scroll = 0;
         self.system = page == 3;
         self.detail = false;
         self.editing = false;
@@ -122,6 +123,14 @@ impl Ui {
         rows
     }
     fn step(&mut self, d: isize) {
+        if self.system {
+            let max = self.data["listeners"]
+                .as_array()
+                .map_or(0, Vec::len)
+                .saturating_sub(self.rect.height as usize);
+            self.scroll = (self.scroll as usize).saturating_add_signed(d).min(max) as u16;
+            return;
+        }
         if self.detail {
             self.scroll = (isize::from(self.scroll as i16).saturating_add(d)).clamp(0, 200) as u16;
             return;
@@ -244,7 +253,8 @@ impl Ui {
         } else {
             0
         };
-        let side = Rect::new(0, 0, split, a.height);
+        let expanded = self.system && a.height >= 28;
+        let side = Rect::new(0, 0, split, if expanded { 12 } else { a.height });
         self.sidebar = side;
         if split > 0 {
             let b = panel("◈ Local system", soft, bg);
@@ -271,7 +281,7 @@ impl Ui {
                 f.render_widget(line, Rect::new(r.x, y, r.width, 1));
                 y += 1;
             }
-            if y < r.bottom() && r.height >= 5 {
+            if !expanded && y < r.bottom() && r.height >= 5 {
                 let h = (r.bottom() - y)
                     .saturating_sub(if self.system { 6 } else { 3 })
                     .clamp(1, 6);
@@ -344,6 +354,81 @@ impl Ui {
                     }
                 }
             }
+        }
+        if expanded {
+            let lower = Rect::new(0, side.bottom(), a.width, a.height - side.height);
+            let [tcp, identity, git, history, stream] = Layout::vertical([
+                Constraint::Length((lower.height / 3).clamp(3, 16).min(lower.height - 13)),
+                Constraint::Length(3),
+                Constraint::Length(4),
+                Constraint::Length(3),
+                Constraint::Min(3),
+            ])
+            .areas(lower);
+            let list = |key: &str| {
+                v[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+            };
+            let ports = list("listeners");
+            let block = panel("TCP listeners / engines", hi, bg);
+            self.rect = block.inner(tcp);
+            let start =
+                (self.scroll as usize).min(ports.len().saturating_sub(self.rect.height as usize));
+            f.render_widget(block, tcp);
+            for (i, line) in ports
+                .iter()
+                .skip(start)
+                .take(self.rect.height as usize)
+                .enumerate()
+            {
+                f.render_widget(
+                    Line::from(*line).fg(if line.starts_with('●') { good } else { soft }),
+                    Rect::new(self.rect.x, self.rect.y + i as u16, self.rect.width, 1),
+                );
+            }
+            for (area, title, key, col) in [
+                (identity, "Identity", "identity", soft),
+                (git, "Forge / Git", "git", warn),
+            ] {
+                f.render_widget(
+                    Paragraph::new(s(v, key))
+                        .wrap(Wrap { trim: true })
+                        .fg(fg)
+                        .block(panel(title, col, bg)),
+                    area,
+                );
+            }
+            let data: Vec<u64> = v["history"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .take(history.width.saturating_sub(2) as usize)
+                .filter_map(Value::as_u64)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            f.render_widget(
+                Sparkline::default()
+                    .data(&data)
+                    .max(100)
+                    .fg(good)
+                    .block(panel("CPU History", soft, bg)),
+                history,
+            );
+            let events = list("stream").join("\n");
+            f.render_widget(
+                Paragraph::new(events)
+                    .wrap(Wrap { trim: true })
+                    .fg(fg)
+                    .block(panel("Live System Stream", hi, bg)),
+                stream,
+            );
         }
         if self.system {
             return;
@@ -598,6 +683,10 @@ pub fn run() -> io::Result<u8> {
         }
     });
     let mut ui = Ui::default();
+    let standalone = std::env::var("MIOS_MONITOR_START").as_deref() == Ok("system");
+    if standalone {
+        ui.page(3);
+    }
     let mut dirty = true;
     loop {
         match rx.try_recv() {
@@ -639,6 +728,9 @@ pub fn run() -> io::Result<u8> {
                 match k.code {
                     K::Char('q') => return Ok(0),
                     K::Esc => {
+                        if standalone && ui.system {
+                            return Ok(0);
+                        }
                         if ui.detail {
                             ui.detail = false;
                             continue;
@@ -706,6 +798,50 @@ mod tests {
         assert_eq!((ui.page, ui.scope), (2, 1));
     }
     #[test]
+    fn phone_panels_have_content_and_distinct_rows() {
+        for (w, h) in [(59, 56), (38, 36), (40, 28)] {
+            let mut ui = Ui {
+                data: serde_json::json!({"listeners":["listener-a","listener-b","listener-c","listener-d","listener-e","listener-f"],"identity":"user@node","git":"Branch: live","stream":["sample-log"],"history":[70]}),
+                ..Default::default()
+            };
+            ui.page(3);
+            let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| ui.draw(f)).unwrap();
+            let rows: Vec<String> = t
+                .backend()
+                .buffer()
+                .content()
+                .chunks(w as usize)
+                .map(|row| row.iter().map(|c| c.symbol()).collect())
+                .collect();
+            let mut after = 0;
+            for marker in [
+                "TCP listeners / engines",
+                "listener-a",
+                "Identity",
+                "user@node",
+                "Forge / Git",
+                "Branch: live",
+                "CPU History",
+                "Live System Stream",
+                "sample-log",
+            ] {
+                let idx = rows
+                    .iter()
+                    .position(|row| row.contains(marker))
+                    .unwrap_or_else(|| panic!("{w}x{h}: {marker} missing"));
+                assert!(idx > after);
+                after = idx;
+            }
+            ui.step(isize::MAX);
+            assert_eq!(
+                ui.scroll as usize,
+                6usize.saturating_sub(ui.rect.height as usize)
+            );
+        }
+    }
+
+    #[test]
     fn responsive() {
         let mut ui = Ui {
             data: serde_json::json!({"rows":[{"id":"one","name":"Build","state":"running","kind":"Worker"},{"id":"two","name":"Check","state":"waiting"}]}),
@@ -719,6 +855,7 @@ mod tests {
                 t.draw(|f| ui.draw(f)).unwrap();
             }
         }
+        ui.page(2);
         ui.step(1);
         assert_eq!(ui.selected, "two");
         ui.scope = 2;

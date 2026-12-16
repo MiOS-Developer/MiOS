@@ -355,3 +355,128 @@ mod tests {
         assert!(launcher(&d).unwrap_err().contains("app_target"));
     }
 }
+
+/// Runtime discovery only. Image generation and SSOT validation must remain host independent.
+pub fn runtime_catalog(merged: &Value) -> Result<Vec<Tui>, String> {
+    let mut rows = catalog(merged)?;
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        })
+    {
+        dirs.push(home);
+    }
+    let system = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    dirs.extend(std::env::split_paths(&system));
+    add_terminal_apps(&mut rows, &dirs);
+    Ok(rows)
+}
+
+fn add_terminal_apps(rows: &mut Vec<Tui>, dirs: &[std::path::PathBuf]) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut seen = BTreeSet::new();
+    for dir in dirs.iter().filter(|d| d.is_absolute()) {
+        let Ok(entries) = std::fs::read_dir(dir.join("applications")) else {
+            continue;
+        };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            let Some(file) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !file.ends_with(".desktop")
+                || !seen.insert(file.to_owned())
+                || !path
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() <= 262144)
+            {
+                continue;
+            }
+            let Ok(data) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let fields: BTreeMap<_, _> = data
+                .lines()
+                .map(str::trim)
+                .skip_while(|l| *l != "[Desktop Entry]")
+                .skip(1)
+                .take_while(|l| !l.starts_with('['))
+                .filter_map(|l| l.split_once('='))
+                .collect();
+            let get = |k| fields.get(k).copied().unwrap_or("");
+            if get("Type") != "Application"
+                || get("Terminal") != "true"
+                || get("Hidden") == "true"
+                || get("NoDisplay") == "true"
+                || !plain(get("Name"))
+                || (!get("TryExec").is_empty() && !is_installed(get("TryExec")))
+            {
+                continue;
+            }
+            // Parse argv without a shell. No file or URL selection is supplied by the launcher.
+            let Some(mut argv) = shlex::split(get("Exec")) else {
+                continue;
+            };
+            argv.retain(|a| !matches!(a.as_str(), "%f" | "%F" | "%u" | "%U" | "%i"));
+            if !argv_ok(&argv) || argv.iter().any(|a| a.contains('%')) || !is_installed(&argv[0]) {
+                continue;
+            }
+            let exe = std::path::Path::new(&argv[0]).file_name();
+            if rows.iter().any(|r| {
+                r.argv == argv
+                    || (argv.len() == 1 && std::path::Path::new(&r.argv[0]).file_name() == exe)
+            }) {
+                continue;
+            }
+            let key = file.bytes().fold(0xcbf29ce484222325u64, |x, b| {
+                (x ^ u64::from(b)).wrapping_mul(0x100000001b3)
+            });
+            let id = format!("xdg-{key:016x}");
+            if rows.iter().any(|r| r.id == id) {
+                continue;
+            }
+            rows.push(Tui {
+                id,
+                label: get("Name").into(),
+                section: "system".into(),
+                mode: Mode::Window,
+                vt_ok: true,
+                hold: false,
+                argv,
+                argv_vt: None,
+            });
+        }
+    }
+}
+
+#[test]
+fn terminal_apps_follow_install_remove_and_user_masks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = [tmp.path().join("user"), tmp.path().join("system")];
+    for d in &dirs {
+        std::fs::create_dir_all(d.join("applications")).unwrap();
+    }
+    let path = dirs[1].join("applications/demo.desktop");
+    let scan = || {
+        let mut rows = vec![];
+        add_terminal_apps(&mut rows, &dirs);
+        rows
+    };
+    let app="[Desktop Entry]\nType=Application\nTerminal=true\nName=Demo\nExec=/bin/echo \"two words\" %F\n";
+    std::fs::write(&path, app).unwrap();
+    assert_eq!(scan()[0].argv, ["/bin/echo", "two words"]);
+    let mask = dirs[0].join("applications/demo.desktop");
+    std::fs::write(&mask, "[Desktop Entry]\nHidden=true\n").unwrap();
+    assert!(scan().is_empty());
+    std::fs::remove_file(mask).unwrap();
+    std::fs::write(&path, app.replace("Terminal=true", "Terminal=false")).unwrap();
+    assert!(scan().is_empty());
+    std::fs::remove_file(path).unwrap();
+    assert!(scan().is_empty());
+}

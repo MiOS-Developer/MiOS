@@ -1305,6 +1305,7 @@ dependencies = [
  "mios-ssot-walk",
  "serde",
  "serde_json",
+ "shlex 2.0.1",
  "thiserror 1.0.69",
  "toml",
 ]

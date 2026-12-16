@@ -520,7 +520,7 @@ def _should_poll_git():
 
 def _resolve_git_dir():
     for c in [os.environ.get("MIOS_ROOT"), os.getcwd(), "/workspaces/MiOS", "/", "/mnt/m", "C:\\MiOS", "C:\\mios-bootstrap"]:
-        if c and os.path.isdir(os.path.join(c, ".git")): return c
+        if c and os.path.exists(os.path.join(c, ".git")): return c
     return None
 
 def _monitor_interval(key, default):
@@ -2696,7 +2696,31 @@ def workspace_jobs(app):
     return builds, flash
 
 
-async def run_workspace_monitor(request, binary):
+def native_system_sample():
+    """Local display data only. Never put journal lines on the observer or relay."""
+    info = get_sys_info()
+    rows = sorted(get_services(), key=lambda r: (bool(r[1]), not r[2], r[0]))
+    listeners = [f"{'●' if up else '○'} {name}  {port or 'engine'}  "
+                 f"{('listen' if port else 'online') if up else ('closed' if port else 'offline')}"
+                 for name, port, up in rows]
+    return dict(identity=clean(f"{info['user']}@{info['host']}  ·  up {info['uptime']}"),
+                git=clean(re.sub(r"\[/?(?:green|dim|yellow)?\]", "", _resolve_git_status() or ""), 180),
+                listeners=listeners)
+
+
+def native_stream():
+    try:
+        proc = subprocess.run(["journalctl", "-q", "--no-pager", "-n", "24", "-o", "short-iso"],
+                              capture_output=True, text=True, errors="replace", timeout=1)
+        if not proc.returncode:
+            return [clean(line[11:19] + " " + line.split(" ", 2)[-1], 300)
+                    for line in proc.stdout.splitlines() if line.strip()][::-1] or ["No recent journal entries"]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ["Journal unavailable"]
+
+
+async def run_workspace_monitor(request, binary, system=False):
     """The Rust UI owns /dev/tty. Reuse the existing scoped MiOS observation process."""
     import mios_mcp_federation
     from mios_agent_tui import workspace_labels, monitor_services
@@ -2705,7 +2729,8 @@ async def run_workspace_monitor(request, binary):
     cfg = request["observation_request"]
     inventory = mios_mcp_federation.AgentObservationProcess(request["observation_command"], cfg["config"]["max_state_bytes"])
     app.agent_inventory = inventory
-    child = await asyncio.create_subprocess_exec(binary, "--workspace-monitor", stdin=asyncio.subprocess.PIPE)
+    child = await asyncio.create_subprocess_exec(binary, "--workspace-monitor",
+        env=dict(os.environ, MIOS_MONITOR_START="system" if system else "agents"), stdin=asyncio.subprocess.PIPE)
     inventory.start_background()
     latest = dict(rows=[], stale=True)
     history = []
@@ -2748,14 +2773,19 @@ async def run_workspace_monitor(request, binary):
                         state="installed" if a.get("installed") else "missing",
                         task="MCP" if a.get("mcp") else "") for a in request.get("agents", [])]
         services, expiry = {}, 0
+        details, stream, next_stream = {}, [], 0
         while child.returncode is None:
             if time.monotonic() >= expiry:
                 services = await asyncio.to_thread(monitor_services)
                 builds, flash = await asyncio.to_thread(workspace_jobs, app)
+                details = await asyncio.to_thread(native_system_sample)
                 expiry = time.monotonic() + 10
             cpu, ram, disk, _, _ = get_telemetry()
             history = [*history[-119:], round(cpu)]
-            frame = dict(latest, colors=palette, clients=clients, build=builds, flash=flash,
+            if time.monotonic() >= next_stream:
+                stream = await asyncio.to_thread(native_stream)
+                next_stream = time.monotonic() + 3
+            frame = dict(latest, **details, stream=stream, colors=palette, clients=clients, build=builds, flash=flash,
                          services=services, cpu=round(cpu),
                          ram=round(ram), disk=round(disk), history=history)
             child.stdin.write((json.dumps(frame) + "\n").encode())
@@ -2885,11 +2915,12 @@ def main():
             except Exception:
                 request = {}
     native = "/usr/libexec/mios/mios-controls"
-    if (args.ui_mode in ("agents", "ai") and not args.desktop_panel and not args.client_chooser
+    system = args.ui_mode is None and not AI_MODE and not PIPELINE_MODE and args.tab in (None, "global")
+    if ((system or args.ui_mode in ("agents", "ai")) and not args.desktop_panel and not args.client_chooser
             and os.environ.get("TMUX_PANE") and sys.stdout.isatty() and os.access(native, os.X_OK)
             and request.get("observation_command") and request.get("observation_request")):
         try:
-            rc = asyncio.run(run_workspace_monitor(request, native))
+            rc = asyncio.run(run_workspace_monitor(request, native, system))
             if rc == 0:
                 return
             print(f"MiOS native monitor exited ({rc})", file=sys.stderr)

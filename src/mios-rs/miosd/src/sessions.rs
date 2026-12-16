@@ -360,7 +360,7 @@ fn config(root: &Path) -> Result<Config, String> {
         ssh,
     )?;
     let launcher = mios_resolver::terminal_tuis::launcher(&v)?;
-    let catalog = mios_resolver::terminal_tuis::catalog(&v)?;
+    let catalog = mios_resolver::terminal_tuis::runtime_catalog(&v)?;
     let apps = if launcher.enabled {
         mios_resolver::terminal_tuis::visible(
             &catalog,
@@ -2848,7 +2848,9 @@ fn paint_selector(
     }
 }
 
-fn pick(c: &Config) -> Result<(Choice, Vec<Node>), String> {
+fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
+    let mut current = initial.clone();
+    let c = &mut current;
     let guard = TermGuard::arm();
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
@@ -3035,6 +3037,7 @@ fn pick(c: &Config) -> Result<(Choice, Vec<Node>), String> {
                 }
                 KeyCode::Char('n') | KeyCode::Tab => break Ok(Choice::New { node: 0 }),
                 KeyCode::Char('r') => {
+                    c.apps = config(&c.root)?.apps;
                     nodes[0] = local_node(c);
                     nested = discover_nested(c);
                     if menu_pending.is_none() {

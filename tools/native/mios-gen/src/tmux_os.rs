@@ -196,7 +196,7 @@ fn menu_page_argv(
         return Ok(None);
     }
     let l = terminal_tuis::launcher(merged)?;
-    let cat = terminal_tuis::catalog(merged)?;
+    let cat = terminal_tuis::runtime_catalog(merged)?;
     let tuis = if l.enabled {
         terminal_tuis::visible(&cat, console, &is_exec)
     } else {
@@ -426,7 +426,7 @@ pub fn tui_spec(
     if !l.enabled {
         return Ok(None);
     }
-    let cat = terminal_tuis::catalog(merged)?;
+    let cat = terminal_tuis::runtime_catalog(merged)?;
     let Some(t) = terminal_tuis::visible(&cat, console, is_exec)
         .into_iter()
         .find(|t| t.id == id)
@@ -1057,7 +1057,7 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
     let client = need_client(a)?;
     let pane = pane_env()?;
     let id = a.sub.clone().ok_or("app needs a TUI id")?;
-    let cat = terminal_tuis::catalog(merged)?;
+    let cat = terminal_tuis::runtime_catalog(merged)?;
     let l = terminal_tuis::launcher(merged)?;
     let visible = if l.enabled {
         terminal_tuis::visible(&cat, a.console, terminal_tuis::is_installed)

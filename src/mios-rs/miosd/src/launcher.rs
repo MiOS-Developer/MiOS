@@ -645,7 +645,7 @@ pub fn app_sections(
     if !l.enabled {
         return Ok(Vec::new());
     }
-    let cat = terminal_tuis::catalog(v)?;
+    let cat = terminal_tuis::runtime_catalog(v)?;
     let tuis = terminal_tuis::visible(&cat, cfg.console, is_exec);
     Ok(l.sections
         .iter()
@@ -2373,7 +2373,7 @@ fn app_argv_fn<'v>(
     console: bool,
 ) -> impl Fn(&str) -> Option<(String, Vec<String>)> + 'v {
     move |id: &str| {
-        let cat = terminal_tuis::catalog(v).ok()?;
+        let cat = terminal_tuis::runtime_catalog(v).ok()?;
         let t = terminal_tuis::visible(&cat, console, terminal_tuis::is_installed)
             .into_iter()
             .find(|t| t.id == id)?;
