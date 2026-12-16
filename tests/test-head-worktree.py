@@ -256,6 +256,27 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(launcher.Blocked, "mail_pending"):
             check()
 
+    def test_handoff_requires_fresh_acknowledged_report_and_bound_parent(self):
+        row = dict(self.row, handoff_at=15)
+        report = self.state["messages"][0]
+        report["created"] = 15
+
+        def check():
+            return launcher._handoff_check(row, self.ctx, self.item,
+                                           self.registry, self.state, 20)
+
+        with self.assertRaisesRegex(launcher.Blocked, "handoff_report_required"):
+            check()
+        report["created"] = 16
+        self.assertTrue(check())
+
+        with patch.dict(self.state["agents"]["w"], parent_agent_id="other-head"):
+            with self.assertRaisesRegex(launcher.Blocked, "handoff_parent_changed"):
+                check()
+        with patch.dict(self.state["agents"]["h"], paused=True):
+            with self.assertRaisesRegex(launcher.Blocked, "handoff_lease_unavailable"):
+                check()
+
     def test_native_refill_reads_current_registry_and_rechecks_after_claim(self):
         import json
         from unittest.mock import Mock
