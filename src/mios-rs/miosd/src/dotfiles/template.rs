@@ -142,7 +142,7 @@ pub fn render_text(
     let mut cursor = 0;
     while let Some((span, token)) = next_sentinel(template, cursor) {
         rendered.push_str(&template[cursor..span.start]);
-        let value = resolve_token(&token, &span, resolved, merged, style)?;
+        let value = resolve_token(token, &span, resolved, merged, style)?;
         rendered.push_str(&value);
         cursor = span.end;
     }
