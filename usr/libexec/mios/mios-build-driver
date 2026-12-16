@@ -205,8 +205,8 @@ if [[ -x /usr/libexec/mios/mios-bake-plan ]]; then
 elif [[ -x "$MIOS_REPO/tools/native/target/release/mios-bake-plan" ]]; then
     "$MIOS_REPO/tools/native/target/release/mios-bake-plan" 2>&1 | tee -a "$LOG_FILE"
 fi
-if [[ -f "$MIOS_REPO/tools/generate-names-registry.py" ]]; then
-    python3 "$MIOS_REPO/tools/generate-names-registry.py" 2>&1 | tee -a "$LOG_FILE" || true
+if command -v mios-gen >/dev/null 2>&1; then
+    mios-gen names-registry --root "$MIOS_REPO" 2>&1 | tee -a "$LOG_FILE" || true
 fi
 if [[ -f "$MIOS_REPO/automation/98-drift-checks.sh" ]]; then
     bash "$MIOS_REPO/automation/98-drift-checks.sh" 2>&1 | tee -a "$LOG_FILE" || _log "WARN: drift check reported minor drift; proceeding with auto-aligned SSOT"
