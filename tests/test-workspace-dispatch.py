@@ -283,6 +283,23 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(mod["deadlines"](msgs, "h", team, 910),
                          [("%5", "15m-verify-delivery", "w-10")])
 
+    def test_recovery_wake_only_names_ready_blockers(self):
+        team = mod["Roster"]()
+        for n in range(20):
+            team[str(n)] = (f"%{n}", "headless-waiting")
+            team.activity[str(n)] = "blocked"
+        team.activity["0"] = "running"
+        text = mod["recovery_prompt"](team, set(team)-{"1"}, 2, 4)
+        self.assertLess(len(text), 400)
+        self.assertIn("--worker-recovery", text)
+        self.assertIn("mios_agent_plan", text)
+        self.assertNotIn("%0,", text)
+        self.assertNotIn("%1,", text)
+        self.assertIn("+6", text)
+        self.assertIn("Honor pauses", text)
+        self.assertEqual(mod["activity"](dict(mcp_verified=True,
+            native_goal="goal_dispatch_deferred_blocked")), "blocked")
+
     def test_head_refills_use_native_goal_format(self):
         for msg in (mod["REFILL_WAKE"], mod["prompt"](True, 1, "review")):
             self.assertIn("/goal <current_task_id> <objective>", msg)

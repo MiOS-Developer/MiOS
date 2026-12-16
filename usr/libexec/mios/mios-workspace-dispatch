@@ -147,7 +147,7 @@ def activity(r):
         return "error"
     if r.get("headless_status") == "running":
         return "running"
-    if r.get("native_goal") in ("blocked", "usageLimited", "budgetLimited"):
+    if r.get("native_goal") in ("blocked", "goal_dispatch_deferred_blocked", "usageLimited", "budgetLimited"):
         return "blocked"
     if r.get("native_goal") == "complete":
         return "done"
@@ -799,6 +799,18 @@ def wake_stalled(key, workers, head, state, last, now):
         print("workspace wake deferred", pane, flush=True)
 
 
+def recovery_prompt(workers, ready, inbox, checks):
+    """Wake only the bound head. Give it the precise blocked panes, never tool output."""
+    blocked = sorted(workers[w][0] for w in ready if workers.activity.get(w) == "blocked")
+    panes = ",".join(blocked[:12])
+    if len(blocked) > 12:
+        panes += f" +{len(blocked)-12}"
+    scope = f" Resolve {panes} first." if panes else ""
+    return (f"MiOS MCP: {inbox} mail, {checks} checks.{scope} Read reports, fix blockers, "
+            "reply to each affected worker. Run /usr/libexec/mios/mios-mcp-server --worker-recovery "
+            "and send eligible batches via mios_agent_plan. Verify edits. Honor pauses and current scope.")
+
+
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
@@ -828,6 +840,7 @@ def dispatch(state, seen, last, dry=False):
             due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
             urgent = is_head and any(m["from"] in operators for m in inbox)
             notices = {}
+            ready = set()
             if is_head:
                 for p, check, stamp in alerts:
                     tag = check_tag(key, p, check, stamp)
@@ -864,11 +877,11 @@ def dispatch(state, seen, last, dry=False):
                     claims = release_context(API["mios_worker_launch"], cwd, workers, review) if workers else ""
                     message += " " + compact_sample(sample, claims)
                     if inbox or notices:
-                        message += " Review oldest, claim next eligible task before dispatch."
+                        message += " Resolve blockers first. Claim the next eligible task only within operator scope."
                 if notices:
                     message += " " + compact_checks(notices.values())
-                if is_head and (len(message) > 400 or not notices):
-                    message = f"MiOS MCP: {len(inbox)} mail, {len(notices)} checks. Read, batch goals, verify. Honor pauses."
+                if is_head and (ready or len(message) > 400 or not notices):
+                    message = recovery_prompt(workers, ready, len(inbox), len(notices))
                 if is_head and due:
                     message += " " + health()
                 if dry:
