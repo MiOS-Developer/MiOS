@@ -1,5 +1,7 @@
 """Focused tests of post-bind dispatch evidence from the native relay ledger."""
+import contextlib
 import importlib.util
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
@@ -56,6 +58,69 @@ class HandoffDispatchTests(unittest.TestCase):
                          "unconfirmed")
         self.row["handoff_message_id"] = "stale-id"
         self.assertIsNone(self.delivery(self.message()))
+
+
+class NativeGoalTests(unittest.TestCase):
+    def setUp(self):
+        self.pane = worker.PaneServer.__new__(worker.PaneServer)
+        self.pane.thread = "thread"
+        self.pane.child = SimpleNamespace(pid=123)
+        self.row = {"head_id": "head", "worker_id": "worker", "launch_id": "launch",
+                    "generation": "generation", "task_id": "original", "current_task_id": "next",
+                    "handoff_at": 100, "handoff_digest": "fingerprint", "state": "cli_started",
+                    "cli_pid": 123, "resume_chat": "thread"}
+        self.row["handoff_message_id"] = self.mid = worker._handoff_message_id(self.row)
+        self.pane.row = dict(self.row)
+        self.mail = [{"message_id": self.mid, "from": "head", "to": "worker",
+                      "message": "/goal next Do the work", "status": "queued", "created": 100}]
+        self.ledger = SimpleNamespace(locked=contextlib.nullcontext, _read=lambda _: dict(self.row),
+                                      _write=lambda row: self.row.update(row))
+
+    def test_exact_goal_wins_over_newer_unrelated_note(self):
+        later = {**self.mail[0], "message_id": "other", "message": "/goal next wrong objective"}
+        self.assertEqual(worker.head_goal(self.row, self.mail + [later]),
+                         (self.mid, "next", "Do the work"))
+        self.assertIsNone(worker.head_goal(self.row, [later]))
+
+    def test_lost_native_reply_reconciles_without_replaying_set(self):
+        current = {}
+        calls = []
+        def rpc(method, **kwargs):
+            calls.append(method)
+            if method == "thread/goal/set":
+                self.assertEqual(self.row["goal_dispatch"]["state"], "unconfirmed")
+                current.update(threadId="thread", objective=kwargs["objective"], status="active")
+                raise worker.Blocked("headless_server_timeout")
+            return {"goal": dict(current)}
+        self.pane.rpc = rpc
+        self.pane.tool = lambda name, **kwargs: (calls.append(name) or
+                            {"status": "received", "message_id": kwargs["message_id"]})
+        with self.assertRaisesRegex(worker.Blocked, "headless_server_timeout"):
+            self.pane.apply_bound_goal(self.ledger, self.mail)
+        self.assertNotIn("mios_agent_ack", calls)
+        self.pane.apply_bound_goal(self.ledger, self.mail)
+        self.assertEqual(calls.count("thread/goal/set"), 1)
+        self.assertEqual(self.row["goal_task_id"], "next")
+        self.assertTrue(worker._handoff_goal_verified(
+            self.row, {"state": "received", "message_id": self.mid}))
+
+    def test_ack_does_not_prove_goal_and_paused_binding_does_not_write(self):
+        self.assertFalse(worker._handoff_goal_verified(
+            self.row, {"state": "received", "message_id": self.mid}))
+        self.row["paused"] = True
+        self.pane.rpc = lambda *a, **k: self.fail("unexpected goal write")
+        with self.assertRaisesRegex(worker.Blocked, "worker_goal_binding_changed"):
+            self.pane.apply_bound_goal(self.ledger, self.mail)
+
+    def test_unconfirmed_intent_never_overwrites_a_different_goal(self):
+        self.pane.ensure_goal = lambda *a, **k: (_ for _ in ()).throw(worker.Blocked("headless_server_timeout"))
+        with self.assertRaisesRegex(worker.Blocked, "headless_server_timeout"):
+            self.pane.apply_bound_goal(self.ledger, self.mail)
+        self.pane.ensure_goal = lambda *a, **k: self.fail("must not call set twice")
+        self.pane.rpc = lambda *a, **k: {"goal": {"threadId": "thread", "status": "active",
+                                                 "objective": "some other active objective"}}
+        with self.assertRaisesRegex(worker.Blocked, "worker_goal_reconciliation_required"):
+            self.pane.apply_bound_goal(self.ledger, self.mail)
 
 
 if __name__ == "__main__":
