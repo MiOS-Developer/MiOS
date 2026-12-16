@@ -756,6 +756,7 @@ class TestMcpToolResults(unittest.IsolatedAsyncioTestCase):
         bridge = object.__new__(relay._TmuxBridge)
         bridge.visible = None
         bridge.visible_slots = {}
+        bridge.desktop = True
         bridge.owner_id = "mios-result-test"
         bridge.config = {"timeout_s": 5}
         bridge.retirement_tasks = {}
@@ -775,13 +776,53 @@ class TestMcpToolResults(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire.get("structuredContent"), expected if isinstance(expected, dict) else None)
         types.CallToolResult.model_validate(wire)
 
+    async def test_workspace_slots_requires_current_owner_record(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        async def inline_to_thread(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        rows = "%2|current-owner|%1|7|||0|4201|80x24|\n"
+        with patch.object(relay.subprocess, "run", return_value=SimpleNamespace(stdout=rows)), \
+                patch.object(relay.asyncio, "to_thread", new=inline_to_thread):
+            valid = self.bridge()
+            valid.owner_id = "current-owner"
+            valid.visible = {"socket": "/mios-private-result-test", "pane": "%1", "window": "@1"}
+            valid.visible_slots = {7: {"pane": "%2", "pid": "4201", "dynamic": True}}
+            valid.slot_locks = {7: __import__("asyncio").Lock()}
+            result = await valid.workspace_slots()
+            self.assertEqual([row["slot"] for row in result["slots"]], [7])
+
+            for invalid in (rows.replace("|%1|", "|%8|"), rows.replace("|7|", "|9|"),
+                            rows.replace("|0|4201|", "|1|4201|"), rows.replace("|4201|", "|4202|")):
+                relay.subprocess.run.return_value.stdout = invalid
+                self.assertEqual((await valid.workspace_slots())["slots"], [])
+            relay.subprocess.run.return_value.stdout = rows
+            foreign = self.bridge()
+            foreign.owner_id = "different-owner"
+            foreign.visible = valid.visible
+            foreign.visible_slots = valid.visible_slots
+            foreign.slot_locks = valid.slot_locks
+            result = await foreign.workspace_slots()
+            self.assertEqual(result["slots"], [])
+
+            # Restart loses the bridge's owner record; a stale pane tag cannot
+            # be adopted solely because it names this head and slot.
+            restarted = self.bridge()
+            restarted.visible = valid.visible
+            restarted.visible_slots = {}
+            restarted.slot_locks = {}
+            result = await restarted.workspace_slots()
+            self.assertEqual(result["slots"], [])
+
     async def test_visible_list_slots_preserves_array_as_json_text(self):
         from types import SimpleNamespace
         from unittest.mock import patch
         bridge = self.bridge()
         bridge.visible = {"socket": "/mios-private-result-test"}
-        bridge.visible_slots = {2: {"pane": "%7", "upstream": 9}}
-        with patch.object(relay.subprocess, "run", return_value=SimpleNamespace(stdout="%7|mios-result-test|0\n%8|another-owner|0\n")):
+        bridge.visible_slots = {2: {"pane": "%7", "upstream": 9, "pid": "4201"}}
+        with patch.object(relay.subprocess, "run", return_value=SimpleNamespace(stdout="%7|mios-result-test|0|4201\n%8|another-owner|0|4202\n")):
             result = await bridge._upstream_call("list-slots", {})
         self.assert_wire(result, [{"slot": 2, "paneId": "%7", "isolated": False, "origin": "created", "isAlive": True}])
 

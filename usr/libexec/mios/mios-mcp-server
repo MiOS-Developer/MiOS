@@ -2180,7 +2180,9 @@ class _TmuxBridge:
             slots.extend(await asyncio.to_thread(fleet_slots))
         for slot_num, record in sorted(self.visible_slots.items()):
             info = live_by_pane.get(record["pane"])
-            if info and info["owner"] == self.owner_id and info["pid"] == record.get("pid"):
+            if (info and info["owner"] == self.owner_id and info["pid"] == record.get("pid")
+                    and info["workerHead"] == ui["pane"] and info["slot"] == str(slot_num)
+                    and info["isAlive"] and not info["launch"]):
                 slots.append({
                     "slot": slot_num,
                     "paneId": record["pane"],
@@ -4155,9 +4157,7 @@ def main() -> int:
                 # Only session coordination. Leave shell, filesystem and
                 # unrelated tool approvals under the operator's own policy.
                 defaults = []
-                for tool in ("mios_agent_worker_context", "mios_agent_receive", "mios_agent_ack",
-                             "mios_agent_send", "mios_agent_list", "mios_agent_register",
-                             "mios_tmux_worker_context", "mios_tmux_worker_status", "mios_workspace_slots"):
+                for tool in sorted(mios_worker_launch.WORKSPACE_AUTO_TOOLS):
                     defaults.extend(["-c", f'mcp_servers.mios-control.tools.{tool}.approval_mode="approve"'])
                 chosen_args = defaults + chosen_args
             sys.argv[3:] = chosen_args

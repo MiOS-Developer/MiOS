@@ -192,6 +192,58 @@ def record(event):
         f.write(json.dumps(event, separators=(",", ":")) + "\n")
         f.flush()
         os.fsync(f.fileno())
+def blockers(workers, head, api, dry):
+    """Revalidate before each decision. No generic approval or shell fallback."""
+    alerts = []
+    for pane, kind, pid, cwd, task in [head, *workers.values()]:
+        if kind != "codex":
+            continue
+        fmt = "#{pane_title}|#{pane_dead}|#{pane_in_mode}|#{pane_pid}"
+        try:
+            witness = tm("display-message", "-pt", pane, fmt).strip()
+            title, dead, mode, parent = witness.rsplit("|", 3)
+            if not title.startswith("[ ! ] Action Required") or dead != "0" or mode != "0":
+                continue
+            if not api.descendant(pid, int(parent)) or not chat(pid, cwd):
+                continue
+            screen = tm("capture-pane", "-pt", pane)
+            name = api.routine_prompt(title, screen)
+            if not name:
+                match = re.search(r'Allow the mios-control MCP server to run tool "([a-z0-9_]{1,70})"\?', screen)
+                alerts.append((pane, match[1] if match else "review", hashlib.sha256(screen.encode()).hexdigest()))
+                continue
+            if dry:
+                print("eligible check", pane, name)
+                continue
+            if (tm("display-message", "-pt", pane, fmt).strip() == witness
+                    and tm("capture-pane", "-pt", pane) == screen and api.descendant(pid, int(parent))):
+                tm("send-keys", "-t", pane, "Enter")
+                record(dict(at=int(time.time()), pane=pane, task=task, status="routine-tool", tool=name))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return alerts
+
+
+def deadlines(messages, key, workers, now):
+    """Use relay time, not pane repaint time. Acknowledgement alone isn't a work report."""
+    latest = {}
+    replied = {}
+    for m in messages:
+        sender, dest = m.get("from"), m.get("to")
+        stamp = m["created"]
+        if sender == key and dest in workers:
+            latest[dest] = max(latest.get(dest, 0), stamp)
+        elif dest == key and sender in workers and not m.get("message_id", "").startswith("startup-"):
+            replied[sender] = max(replied.get(sender, 0), stamp)
+    result = []
+    for worker, stamp in latest.items():
+        if replied.get(worker, 0) >= stamp or now-stamp < 300:
+            continue
+        stage = "15m-no-report" if now-stamp >= 900 else "5m-no-report"
+        result.append((workers[worker][0], stage, f"{worker}-{stamp}"))
+    return result
+
+
 
 def prompt(head, count, summary):
     if head and not count:
@@ -210,6 +262,8 @@ def prompt(head, count, summary):
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
+        alerts = blockers(workers, head, API["mios_worker_launch"], dry)
+        alerts += deadlines(state["messages"], key, workers, now)
         operators = {k for k, v in state["agents"].items()
                      if v.get("kind") == "operator" and v.get("expires", 0) > now}
         for dest, details in {key: head, **workers}.items():
@@ -219,6 +273,13 @@ def dispatch(state, seen, last, dry=False):
             inbox = pending(state["messages"], dest, sources)
             ids = sorted(hashlib.sha256(json.dumps([dest,m["from"],m["message_id"]]).encode()).hexdigest()
                          for m in inbox)
+            notices = {}
+            if is_head:
+                for p, check, stamp in alerts:
+                    tag = hashlib.sha256(f"{key}-{p}-{check}-{stamp}".encode()).hexdigest()
+                    if tag not in seen:
+                        notices[tag] = f"{p} {check}"
+                ids.extend(notices)
             if kind != "codex" or now-last.get(dest, 0) < (60 if is_head else 20):
                 continue
             due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
@@ -230,7 +291,10 @@ def dispatch(state, seen, last, dry=False):
                     continue
                 if not idle(tm("capture-pane", "-pt", pane)):
                     continue
-                message = prompt(is_head, len(ids), health() if due else "")
+                message = prompt(is_head, len(inbox), health() if due else "")
+                if notices:
+                    message += " Workspace checks requiring head review: " + ", ".join(notices.values())
+                    message += ". Review the exact blocker. Do not infer permission from this alert."
                 if dry:
                     print("would wake", pane, len(ids))
                     continue
@@ -238,7 +302,7 @@ def dispatch(state, seen, last, dry=False):
                 current = read(STATE / "state.json")
                 if current["agents"].get(key) != state["agents"].get(key):
                     continue
-                if not due and not any(m in pending(current["messages"], dest, sources) for m in inbox):
+                if not due and not notices and not any(m in pending(current["messages"], dest, sources) for m in inbox):
                     continue
                 if chat(pid, cwd) != thread or not idle(tm("capture-pane", "-pt", pane)):
                     continue

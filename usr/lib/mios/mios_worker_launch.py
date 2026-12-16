@@ -483,6 +483,31 @@ def admit(ledger, payload, dispatch):
     return {**public(row), "duplicate": False}
 
 
+# Session coordination and inspection only. Shell tools and arbitrary writes
+# require their own decision, even when the client is awaiting confirmation.
+WORKSPACE_AUTO_TOOLS = frozenset({
+    "mios_agent_worker_context", "mios_agent_receive", "mios_agent_ack", "mios_agent_send",
+    "mios_agent_list", "mios_agent_register", "mios_agent_observe", "mios_workspace_slots",
+    "mios_tmux_worker_context", "mios_tmux_worker_status", "tool_search", "system_status",
+    "service_status", "mios_recipe__service_status", "mios_recipe__os_control_health",
+    "linux_desktop_window_list", "linux_desktop_find_element_by_name", "list_installed_apps",
+    "sys_env_snapshot",
+})
+
+
+def routine_prompt(title, screen):
+    if not title.startswith("[ ! ] Action Required"):
+        return None
+    text = " ".join(screen.split())
+    match = re.fullmatch(
+        r'Field 1/1 Allow the mios-control MCP server to run tool "([a-z0-9_]+)"\? '
+        r'(?:[^›]{0,350} )?› 1\. Allow Run the tool and continue .{0,360}enter to submit.*',
+        text)
+    if match and match[1] in WORKSPACE_AUTO_TOOLS:
+        return match[1]
+    return None
+
+
 def worker_prompt(row, brief):
     # Exactly one initial prompt from the existing interactive argv template.
     assignment = {k: row[k] for k in ("head_id", "worker_id", "task_id", "agent", "revision", "worktree", "task")}
@@ -957,6 +982,18 @@ def _fleet_window(plan, manifest, state):
         key = row["id"]
         if key in local and not row.get("owner") and not rows[key].get("owner") and "receipt" not in local[key]:
             pending.append(local[key])
+    # Within the signed, eligible shard reserve at most one free position
+    # for developing the harness its workers actually use. Keep sibling
+    # assignments in original priority order and respect existing scope locks.
+    harness = {t["id"] for t in manifest["tasks"] if re.search(
+        r"mios[-_](?:agent[-_]relay|worker[-_]launch|mcp[-_]server|workspace)|tmux[-_]mcp|"
+        r"workspace (?:dispatch|supervision)|agent harness|head pane",
+        t.get("title", "") + " " + t["scope"], re.I)}
+    if quota > 1 and not any(r["task_id"] in harness for r in active):
+        for i, candidate in enumerate(pending):
+            if candidate["task_id"] in harness and scopes[candidate["task_id"]] not in occupied:
+                pending.insert(0, pending.pop(i))
+                break
     offered, budget = [], 24576
     for assignment in pending:
         if len(offered) >= quota - len(active):
@@ -1028,6 +1065,13 @@ def _fleet_tick(api, run, token):
     ctx = _head_context(api)
     if ctx["head_id"] != run["head_id"] or ctx["generation"] != run["generation"]:
         raise Blocked("stale_generation")
+    # Compaction may have renewed this exact head's lease since refill started.
+    if api.get("_VERIFIED_WORKSPACE") == "workspace_head":
+        binding = (ctx["head_id"], ctx["generation"], ctx["socket"], ctx["head_pane"])
+        with _HEAD_LOCK:
+            token = _HEAD_LEASES.get(binding)
+        if not token:
+            raise Blocked("head_registration_required")
     _fleet_lease(api, ctx, token)
     page = _fleet_workflow(api, ctx)
     if not page or page["state"] != "ready":

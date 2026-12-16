@@ -13,6 +13,16 @@ of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
 
 ## Recovering a stalled team
 
+The head owns dispatch. The MiOS workspace service delivers pending relay
+messages, handles permitted MCP checks and flags approvals or overdue replies
+to the head. Check the user unit `mios-workspace-dispatch.service` and the
+private `workspace-delivery.jsonl` journal in the relay directory. Distinguish
+queued notifications from received messages and tested work. Review blockers
+at five minutes and require a tested result or named dependency at fifteen.
+Keep the harness under development alongside the roadmap. Assign independent
+reproduction and regression coverage for repeated coordination failures.
+Preserve worker scope, existing worktrees and any operator pause.
+
 After a start, check worker status, the workspace slots and relay replies.
 An authorized target is a request. Count concurrent workers only when a live
 process, owned pane and current task progress agree. If none start, inspect

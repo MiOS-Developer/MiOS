@@ -131,6 +131,30 @@ class FleetHandoffTests(unittest.TestCase):
         self.assertEqual([a["task_id"] for a in refill["assignments"]], ["task-24"])
         self.assertEqual(refill["verified_count"], 1)
 
+    def test_harness_lane_respects_eligibility_and_capacity(self):
+        self.tasks[10]["title"] = "Improve mios-agent-relay worker recovery"
+        page = launcher._fleet_window(dict(self.plan(), target=2), self.manifest, self.registry())
+        self.assertEqual([a["task_id"] for a in page["assignments"]], ["task-10","task-0"])
+        eligible, rows = self.registry()
+        rows["task-10"]["owner"] = "another-owner"
+        page = launcher._fleet_window(dict(self.plan(), target=2), self.manifest, (eligible, rows))
+        self.assertEqual([a["task_id"] for a in page["assignments"]], ["task-0","task-2"])
+
+    def test_refill_revalidates_only_same_generation_lease(self):
+        ctx = dict(self.ctx, socket="/private", head_pane="%8")
+        api = {"_VERIFIED_WORKSPACE":"workspace_head"}
+        key = (ctx["head_id"],ctx["generation"],ctx["socket"],ctx["head_pane"])
+        page = dict(state="ready", assignments=[], active_count=0, recovery_count=0)
+        with patch.object(launcher, "_head_context", return_value=ctx), \
+             patch.object(launcher, "_fleet_lease") as check, \
+             patch.object(launcher, "_fleet_workflow", return_value=page), \
+             patch.dict(launcher._HEAD_LEASES, {key:"new"}, clear=True):
+            self.assertEqual(launcher._fleet_tick(api,self.run,"old"),"quiescent")
+            check.assert_called_once_with(api,ctx,"new")
+            ctx["head_pane"]="%9"
+            with self.assertRaisesRegex(launcher.Blocked,"head_registration_required"):
+                launcher._fleet_tick(api,self.run,"old")
+
     def test_canonical_owner_dependency_scope_and_recovery(self):
         eligible, rows = self.registry()
         plan = self.plan()

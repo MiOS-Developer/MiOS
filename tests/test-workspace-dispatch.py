@@ -3,6 +3,7 @@
 import json
 import pathlib
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,33 @@ mod = runpy.run_path(str(ROOT/"usr/libexec/mios/mios-workspace-dispatch"))
 env = mod["dispatch"].__globals__
 
 
+sys.path.insert(0, str(ROOT/"usr/lib/mios"))
+import mios_worker_launch as native
+
+
 class Dispatch(unittest.TestCase):
+    def test_only_verified_tool_dialog(self):
+        title = "[ ! ] Action Required | Worker"
+        prompt = ('Field 1/1 Allow the mios-control MCP server to run tool "system_status"? '
+                  '› 1. Allow Run the tool and continue option 1/4 | enter to submit | esc to')
+        self.assertEqual(native.routine_prompt(title,prompt),"system_status")
+        self.assertIsNone(native.routine_prompt("Worker", prompt))
+        for sample in (prompt.replace("system_status","run_in_shell"),
+                       prompt.replace("system_status","powershell_run"),
+                       prompt.replace("mios-control","foreign"),
+                       prompt.replace("› 1.","› 2."), "Log text "+prompt):
+            self.assertIsNone(native.routine_prompt(title, sample))
+
+    def test_missing_report_deadlines(self):
+        f = mod["deadlines"]
+        team = {"worker":("%19",)}
+        messages = [{"from":"head","to":"worker","created":50}]
+        self.assertFalse(f(messages,"head",team,349))
+        self.assertEqual(f(messages,"head",team,350)[0][1],"5m-no-report")
+        self.assertEqual(f(messages,"head",team,950)[0][1],"15m-no-report")
+        messages.append({"from":"worker","to":"head","created":100})
+        self.assertFalse(f(messages,"head",team,950))
+
     def test_real_journal_permissions(self):
         with tempfile.TemporaryDirectory() as t:
             path = pathlib.Path(t)/"journal"
@@ -58,14 +85,14 @@ class Dispatch(unittest.TestCase):
 
     def test_notify_once_and_only_owned(self):
         state = {"agents":{"h":{"kind":"codex"}}, "messages":[
-            dict(message_id="m",status="queued",to="w",**{"from":"h"})]}
+            dict(message_id="m",created=1,status="queued",to="w",**{"from":"h"})]}
         group = [("h", {"w":("%1","codex",5,"/wt","task")}, ("%0","codex",4,"/head","head"))]
         queue = Mock(return_value=Mock(returncode=0))
         seen, last = set(), {"health:h":9999999999}
         exe = Mock(name="executable")
         exe.name="codex"
         exe.stat.return_value.st_uid=0
-        with patch.dict(env, recipients=Mock(return_value=group), chat=Mock(return_value="uuid"),
+        with patch.dict(env, API={"mios_worker_launch":native}, blockers=Mock(return_value=[]), deadlines=Mock(return_value=[]), recipients=Mock(return_value=group), chat=Mock(return_value="uuid"),
                         tm=lambda cmd,*a:"0" if cmd=="display-message" else "› Ask Codex to do anything",
                         read=Mock(return_value=state), record=Mock()), \
                 patch.object(pathlib.Path,"resolve",return_value=exe), \
