@@ -3,7 +3,18 @@
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from collections.abc import Mapping, Sequence
+from typing import Any, Optional, Protocol, TypeVar, cast
+
+RowKey = TypeVar("RowKey")
+Row = Mapping[str, Any]
+PrimaryKey = str | tuple[str, ...]
+EMBEDDING_DIMENSIONS = 768
+BACKFILL_BATCH_SIZE = 500
+
+
+class PgClient(Protocol):
+    async def execute(self, sql: str, params: Any = None, *, fetch: bool = False) -> Any: ...
 
 def needs_reembed(has_emb: bool, row_version: Optional[str],
                   current_version: str) -> bool:
@@ -17,7 +28,7 @@ def needs_reembed(has_emb: bool, row_version: Optional[str],
     return rv != cur
 
 def select_candidates_sql(table: str, current_version: str,
-                          limit: int = 500) -> Tuple[str, dict]:
+                          limit: int = BACKFILL_BATCH_SIZE) -> tuple[str, dict[str, str | int]]:
     """Parameterized SELECT for rows whose vector is stale under the current
     emb_version (emb present AND emb_version IS DISTINCT FROM current). Returns
     (sql, params). `table` is validated against a small allow-list by the caller;
@@ -42,13 +53,13 @@ def stamp_version_sql(table: str) -> str:
         f"WHERE id = %(id)s"
     )
 
-def plan_batches(ids: List, batch_size: int = 50) -> List[list]:
+def plan_batches(ids: Sequence[RowKey], batch_size: int = 50) -> list[list[RowKey]]:
     """Split a candidate id list into bounded batches so the backfill embeds +
     writes in chunks (never one giant transaction, never one-at-a-time)."""
     bs = max(1, int(batch_size))
     return [list(ids[i:i + bs]) for i in range(0, len(ids), bs)]
 
-def summarize(candidate_count: int, batch_size: int = 50) -> dict:
+def summarize(candidate_count: int, batch_size: int = 50) -> dict[str, int]:
     """A cheap plan summary for logging / the /v1/scheduler diagnostics."""
     bs = max(1, int(batch_size))
     n = max(0, int(candidate_count))
@@ -67,12 +78,14 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 import mios_pg as _mios_pg
 
+_pg: PgClient = cast(PgClient, _mios_pg)
+
 log = logging.getLogger("mios-agent-pipe")
 
 MAX_CONSECUTIVE_FAILURES = 5
 DEFAULT_RUN_BUDGET_S = 90.0
 
-PK_MAP = {
+PK_MAP: dict[str, PrimaryKey] = {
     "skill": "id",
     "verb": "name",
     "tool_call": "id",
@@ -89,7 +102,7 @@ PK_MAP = {
     "threat_events": "id"
 }
 
-_BACKFILL_EXEMPT = [
+_BACKFILL_EXEMPT: list[str] = [
     "knowledge",
     "agent_memory",
     "package_set",
@@ -107,14 +120,14 @@ _BACKFILL_EXEMPT = [
     "mios_rag"
 ]
 
-def get_embed_config() -> Tuple[str, str]:
+def get_embed_config() -> tuple[str, str]:
     light_port = os.environ.get("MIOS_PORTS_LLM_LIGHT") or "8500"
     light_base = f"http://localhost:{light_port}"
     url = os.environ.get("MIOS_VERB_EMBED_URL") or f"{light_base}/v1/embeddings"
     model = os.environ.get("MIOS_AI_EMBED_MODEL") or "nomic-embed-text"
     return url, model
 
-def get_text_projection(table: str, row: dict) -> Optional[str]:
+def get_text_projection(table: str, row: Row) -> Optional[str]:
     if table == "skill":
         name = row.get("name") or ""
         desc = row.get("description") or ""
@@ -191,7 +204,13 @@ def get_text_projection(table: str, row: dict) -> Optional[str]:
         return f"[{unit}] {message}".strip() or None
     return None
 
-async def embed_text_with_retry(client: httpx.AsyncClient, text: str, url: str, model: str, prefix: str = "search_document: ") -> Optional[list[float]]:
+async def embed_text_with_retry(
+    client: httpx.AsyncClient,
+    text: str,
+    url: str,
+    model: str,
+    prefix: str = "search_document: ",
+) -> Optional[list[float]]:
     if prefix and not text.startswith(prefix):
         text = prefix + text
     backoff = 1.0
@@ -235,18 +254,18 @@ async def check_embed_ready(url: str, timeout: float = 5.0) -> bool:
         log.warning("Embeddings readiness probe %s failed (%s); skipping backfill.", probe_url, e)
         return False
 
-async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
+async def run_backfill(current_version: str = "nomic-768-v1") -> dict[str, int]:
     url, model = get_embed_config()
     if not await check_embed_ready(url):
         return {}
 
     budget_s = float(os.environ.get("MIOS_EMBED_BACKFILL_BUDGET_S") or DEFAULT_RUN_BUDGET_S)
     started = time.monotonic()
-    results = {}
+    results: dict[str, int] = {}
     consecutive_failures = 0
 
     for table, pk in PK_MAP.items():
-        cols_map = {
+        cols_map: dict[str, str] = {
             "skill": "id, name, description",
             "verb": "name, desc_default, examples, model_name",
             "tool_call": "id, tool, args, result_preview, output",
@@ -286,10 +305,10 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
         select_query = (
             f"SELECT {cols} FROM {table} "
             f"WHERE emb IS NULL OR (emb_version IS DISTINCT FROM %(ver)s) "
-            f"ORDER BY {order_col} LIMIT 500"
+            f"ORDER BY {order_col} LIMIT {BACKFILL_BATCH_SIZE}"
         )
         try:
-            rows = await _mios_pg.execute(select_query, {"ver": table_ver}, fetch=True)
+            rows = await _pg.execute(select_query, {"ver": table_ver}, fetch=True)
         except Exception as e:
             log.warning("Failed to fetch backfill candidates for table %s: %s", table, e)
             continue
@@ -306,7 +325,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
                     results[table] = embedded_count
                     return results
 
-                pk_val = row[pk] if isinstance(pk, str) else tuple(row[k] for k in pk)
+                pk_val: Any = row[pk] if isinstance(pk, str) else tuple(row[k] for k in pk)
                 txt = get_text_projection(table, row)
                 if not txt:
                     continue
@@ -314,6 +333,16 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
                 vec = await embed_text_with_retry(client, txt, url, model)
                 if vec is None:
                     log.warning("Failed to embed text for %s row %s", table, pk_val)
+                    consecutive_failures += 1
+                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                        log.warning("Aborting embedding backfill cleanly after %d consecutive failures", consecutive_failures)
+                        results[table] = embedded_count
+                        return results
+                    continue
+                if len(vec) != EMBEDDING_DIMENSIONS:
+                    log.warning(
+                        "Rejecting embedding for %s row %s: expected %d dimensions, got %d",
+                        table, pk_val, EMBEDDING_DIMENSIONS, len(vec))
                     consecutive_failures += 1
                     if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                         log.warning("Aborting embedding backfill cleanly after %d consecutive failures", consecutive_failures)
@@ -329,7 +358,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
                     f"{where_clause}"
                 )
 
-                params = {
+                params: dict[str, Any] = {
                     "emb": vec,
                     "model": model,
                     "ver": table_ver,
@@ -341,7 +370,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
                         params[k] = row[k]
 
                 try:
-                    res = await _mios_pg.execute(update_query, params, fetch=False)
+                    res = await _pg.execute(update_query, params, fetch=False)
                     if res is not None:
                         embedded_count += 1
                 except Exception as e:
@@ -352,7 +381,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict:
 
     return results
 
-async def main():
+async def main() -> None:
     log.info("Starting embedding backfill worker...")
     res = await run_backfill("nomic-768-v1")
     log.info("Backfill completed. Results: %s", res)

@@ -50,6 +50,11 @@ def t_stamp_sql():
 def t_batches():
     check("batch: splits into chunks", bf.plan_batches(list(range(10)), 4) ==
           [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]])
+    bounded = bf.plan_batches(list(range(125)), 50)
+    check("batch: every chunk stays within the configured bound",
+          [len(batch) for batch in bounded] == [50, 50, 25] and
+          all(len(batch) <= 50 for batch in bounded) and
+          [item for batch in bounded for item in batch] == list(range(125)))
     check("batch: empty -> []", bf.plan_batches([], 5) == [])
     check("batch: size floored to >=1", len(bf.plan_batches([1, 2, 3], 0)) == 3)
     check("batch: single batch when small", bf.plan_batches([1, 2], 50) == [[1, 2]])
@@ -94,6 +99,60 @@ def _ready_client(mock_client_cls, probe_status=200):
 
 
 class TestMiosEmbedBackfill(unittest.IsolatedAsyncioTestCase):
+
+    @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
+    @patch("httpx.AsyncClient")
+    async def test_run_backfill_respects_batch_bound_with_synthetic_rows(self, mock_client_cls, mock_execute):
+        client = _ready_client(mock_client_cls)
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"embedding": [0.25] * 768}
+        client.post.return_value = response
+        rows = [{"id": i, "description": f"synthetic row {i}"} for i in range(3)]
+
+        async def execute_side_effect(sql, params=None, fetch=False, **kwargs):
+            if fetch:
+                self.assertIn("LIMIT 2", sql)
+                return rows[:2]
+            return True
+
+        mock_execute.side_effect = execute_side_effect
+        with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True), \
+                patch.object(eb, "BACKFILL_BATCH_SIZE", 2):
+            result = await eb.run_backfill("synthetic-v1")
+
+        self.assertEqual(result, {"threat_events": 2})
+        self.assertEqual(client.post.await_count, 2)
+        updates = [call for call in mock_execute.await_args_list if call.args[0].startswith("UPDATE ")]
+        self.assertEqual(len(updates), 2)
+
+    @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
+    @patch("httpx.AsyncClient")
+    async def test_dimension_mismatch_is_rejected_without_storage_write(self, mock_client_cls, mock_execute):
+        client = _ready_client(mock_client_cls)
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"embedding": [0.5] * 767}
+        client.post.return_value = response
+        row = {"id": 91, "description": "synthetic mismatched vector"}
+        mock_execute.side_effect = lambda sql, params=None, **kwargs: [row] if kwargs.get("fetch") else True
+
+        with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True):
+            result = await eb.run_backfill("synthetic-v1")
+
+        self.assertEqual(result, {"threat_events": 0})
+        self.assertEqual(client.post.await_count, 1)
+        self.assertEqual(mock_execute.await_count, 1, "dimension mismatch must not write a vector")
+
+    @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
+    @patch("httpx.AsyncClient")
+    async def test_storage_unavailable_degrades_open(self, mock_client_cls, mock_execute):
+        _ready_client(mock_client_cls)
+        mock_execute.side_effect = ConnectionError("synthetic storage unavailable")
+        with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True):
+            result = await eb.run_backfill("synthetic-v1")
+        self.assertEqual(result, {})
+        mock_execute.assert_awaited_once()
 
     @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
     @patch("httpx.AsyncClient")

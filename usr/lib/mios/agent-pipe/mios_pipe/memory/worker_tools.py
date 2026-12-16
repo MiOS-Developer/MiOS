@@ -6,13 +6,28 @@ from __future__ import annotations
 import asyncio
 import collections
 import re
-from typing import Optional
+from collections.abc import Callable, Sequence
+from typing import Any, Optional, TypedDict, cast
 
-_VERB_CATALOG = None
-_resolve_verb_key = None
-_cosine = None
-_verb_embed_fingerprint = None
-_verb_embed_text = None
+Tool = dict[str, Any]
+VerbCatalog = dict[str, dict[str, Any]]
+Cosine = Callable[[list[float], list[float]], float]
+
+
+class VerbLexicon(TypedDict):
+    tok2df: dict[str, int]
+    key2tf: dict[str, collections.Counter[str]]
+    dl: dict[str, int]
+    avgdl: float
+    N: int
+    fp: str
+
+
+_VERB_CATALOG: Optional[VerbCatalog] = None
+_resolve_verb_key: Optional[Callable[[str], str]] = None
+_cosine: Optional[Cosine] = None
+_verb_embed_fingerprint: Optional[Callable[[], str]] = None
+_verb_embed_text: Optional[Callable[[str, dict[str, Any]], str]] = None
 
 TOOL_RERANK = True
 RERANK_FANOUT = 3
@@ -22,15 +37,24 @@ RERANK_MMR_LAMBDA = 0.8
 RERANK_SKIP_MARGIN = 0.08
 BM25_K1 = 1.2
 BM25_B = 0.75
-PRIORITY_FALLBACK_SCORES = [0.55, 0.45, 0.30, 0.25, 0.15]
+PRIORITY_FALLBACK_SCORES: list[float] = [0.55, 0.45, 0.30, 0.25, 0.15]
 TOOL_PRIORITY_CORE_FIRST = True
 
-def configure(*, verb_catalog=None, resolve_verb_key=None, cosine=None,
-              verb_embed_fingerprint=None, verb_embed_text=None,
-              tool_rerank=None, rerank_fanout=None, rerank_min_k=None,
-              rerank_rrf_k=None, rerank_mmr_lambda=None,
-              rerank_skip_margin=None, bm25_k1=None, bm25_b=None,
-              priority_fallback_scores=None, tool_priority_core_first=None) -> None:
+def configure(*, verb_catalog: Optional[VerbCatalog] = None,
+              resolve_verb_key: Optional[Callable[[str], str]] = None,
+              cosine: Optional[Cosine] = None,
+              verb_embed_fingerprint: Optional[Callable[[], str]] = None,
+              verb_embed_text: Optional[Callable[[str, dict[str, Any]], str]] = None,
+              tool_rerank: Optional[bool] = None,
+              rerank_fanout: Optional[int] = None,
+              rerank_min_k: Optional[int] = None,
+              rerank_rrf_k: Optional[int] = None,
+              rerank_mmr_lambda: Optional[float] = None,
+              rerank_skip_margin: Optional[float] = None,
+              bm25_k1: Optional[float] = None,
+              bm25_b: Optional[float] = None,
+              priority_fallback_scores: Optional[Sequence[float]] = None,
+              tool_priority_core_first: Optional[bool] = None) -> None:
     """Inject server.py's verb catalog + ranking helpers and the rerank/priority knobs."""
     global _VERB_CATALOG, _resolve_verb_key, _cosine
     global _verb_embed_fingerprint, _verb_embed_text
@@ -68,18 +92,18 @@ def configure(*, verb_catalog=None, resolve_verb_key=None, cosine=None,
     if tool_priority_core_first is not None:
         TOOL_PRIORITY_CORE_FIRST = tool_priority_core_first
 
-_VERB_LEXICON: "Optional[dict]" = None
+_VERB_LEXICON: Optional[VerbLexicon] = None
 _VERB_LEXICON_LOCK = asyncio.Lock()
 
-def _tool_priority(t: dict) -> int:
+def _tool_priority(t: Tool) -> int:
     fn = (t.get("function") or {})
     name = str(fn.get("name") or "")
     if name.startswith(("mios_recipe__", "mios_skill__")):
         return 3
     if name.startswith(("mcp.", "a2a")):
         return 4                               # external/federated tools last
-    base = _resolve_verb_key(name.split("__", 1)[-1])  # strip prefix + resolve P1 alias
-    cat = _VERB_CATALOG.get(base) or {}
+    base = cast(Callable[[str], str], _resolve_verb_key)(name.split("__", 1)[-1])  # strip prefix + resolve P1 alias
+    cat = (cast(VerbCatalog, _VERB_CATALOG).get(base) or {})
     perm = str(cat.get("permission", "")).lower()
     tier = str(cat.get("tier", "")).lower()
     is_read = perm == "read"
@@ -89,7 +113,7 @@ def _tool_priority(t: dict) -> int:
         return 1
     return 2                                   # write/action verbs last
 
-def _priority_fallback_score(t: dict) -> float:
+def _priority_fallback_score(t: Tool) -> float:
     """Fallback relevance score for an UNEMBEDDED verb (AIOS gap5 verdict fix):
     map _tool_priority rank to a positive score so a rare/unembedded read verb is
     NOT demoted below an irrelevant embedded one. rank-0 read/discovery highest.
@@ -101,21 +125,21 @@ def _priority_fallback_score(t: dict) -> float:
     r = _tool_priority(t)
     return s[r] if 0 <= r < len(s) else s[-1]
 
-def _is_core_tool(t: dict) -> bool:
+def _is_core_tool(t: Tool) -> bool:
     fn = (t.get("function") or {})
     name = str(fn.get("name") or "")
     if name.startswith(("mios_recipe__", "mios_skill__", "mcp.", "a2a")):
         return False
-    base = _resolve_verb_key(name.split("__", 1)[-1])   # P1: resolve model_name alias
-    tier = str((_VERB_CATALOG.get(base) or {}).get("tier", "common")).lower()
+    base = cast(Callable[[str], str], _resolve_verb_key)(name.split("__", 1)[-1])   # P1: resolve model_name alias
+    tier = str((cast(VerbCatalog, _VERB_CATALOG).get(base) or {}).get("tier", "common")).lower()
     return tier == "core"
 
-def _stable_name(t: dict) -> str:
+def _stable_name(t: Tool) -> str:
     """The model-facing tool name -- the deterministic tie-break key for the rerank so the
     variable tail order stays stable turn-to-turn (no RadixAttention tail jitter)."""
     return str((t.get("function") or {}).get("name") or "")
 
-def _tok(s: str) -> list:
+def _tok(s: str) -> list[str]:
     """Tokenize for the BM25 lexical arm: lowercase, split on non-alphanumerics (also
     splits snake_case verb names + prose into terms). No hardcoded keyword list."""
     return [w for w in re.split(r"[^A-Za-z0-9]+", (s or "").lower()) if w]
@@ -125,29 +149,32 @@ async def _ensure_verb_lexicon() -> None:
     use (model_name + desc + examples), keyed by _verb_embed_fingerprint so it rebuilds on
     the exact trigger the embeddings do. One-time/lock-guarded -- off the per-turn path."""
     global _VERB_LEXICON
-    fp = _verb_embed_fingerprint()
+    fingerprint = cast(Callable[[], str], _verb_embed_fingerprint)
+    catalog = cast(VerbCatalog, _VERB_CATALOG)
+    embed_text = cast(Callable[[str, dict[str, Any]], str], _verb_embed_text)
+    fp = fingerprint()
     if _VERB_LEXICON is not None and _VERB_LEXICON.get("fp") == fp:
         return
     async with _VERB_LEXICON_LOCK:
         if _VERB_LEXICON is not None and _VERB_LEXICON.get("fp") == fp:
             return
-        tok2df: dict = {}
-        key2tf: dict = {}
-        dl: dict = {}
-        for k, cfg in _VERB_CATALOG.items():
+        tok2df: dict[str, int] = {}
+        key2tf: dict[str, collections.Counter[str]] = {}
+        dl: dict[str, int] = {}
+        for k, cfg in catalog.items():
             if cfg.get("tier") == "rare":
                 continue
-            c = collections.Counter(_tok(_verb_embed_text(k, cfg)))
+            c = collections.Counter(_tok(embed_text(k, cfg)))
             key2tf[k] = c
             dl[k] = sum(c.values())
             for tk in c:
                 tok2df[tk] = tok2df.get(tk, 0) + 1
         nn = max(1, len(dl))
         avgdl = (sum(dl.values()) / nn) if dl else 1.0
-        _VERB_LEXICON = {"tok2df": tok2df, "key2tf": key2tf, "dl": dl,
-                         "avgdl": avgdl, "N": nn, "fp": fp}
+        _VERB_LEXICON = VerbLexicon(tok2df=tok2df, key2tf=key2tf, dl=dl,
+                                    avgdl=avgdl, N=nn, fp=fp)
 
-def _bm25(qterms: list, key: str) -> float:
+def _bm25(qterms: Sequence[str], key: str) -> float:
     """Okapi BM25 of the intent terms against one verb's lexicon doc. The saturation
     (k1) + length-norm (b) come from the SSOT-injected BM25_K1/BM25_B knobs.
     0.0 for an unindexed/rare verb (keeps it on its cosine/priority signal)."""
@@ -169,7 +196,7 @@ def _bm25(qterms: list, key: str) -> float:
         s += idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * dl / avgdl))
     return s
 
-def _rank_positions(scores: list, ts: list) -> list:
+def _rank_positions(scores: Sequence[float], ts: Sequence[Tool]) -> list[int]:
     """1-based rank of each item by score desc; ties broken by stable tool-name."""
     order = sorted(range(len(scores)), key=lambda i: (-scores[i], _stable_name(ts[i])))
     rk = [0] * len(scores)
@@ -177,7 +204,12 @@ def _rank_positions(scores: list, ts: list) -> list:
         rk[i] = r + 1
     return rk
 
-def _fuse_then_diversify(scored: list, qterms: list, n: int, keyfn) -> list:
+def _fuse_then_diversify(
+    scored: Sequence[tuple[float, Tool, Optional[list[float]]]],
+    qterms: Sequence[str],
+    n: int,
+    keyfn: Callable[[Tool], str],
+) -> list[Tool]:
     """P2 stage-2 over the cosine-sorted `scored` [(rel, tool, vec)]: over-fetch a top-K
     window, RRF-fuse the cosine rank with the BM25 lexical rank, then greedy-MMR diversify
     -> the top-n tools. DEGRADE-OPEN: rerank off / window already fits / confident cosine
@@ -201,27 +233,31 @@ def _fuse_then_diversify(scored: list, qterms: list, n: int, keyfn) -> list:
         fused = [1.0 / (RERANK_RRF_K + rk_cos[i]) + 1.0 / (RERANK_RRF_K + rk_bm[i])
                  for i in range(len(ts))]
         order = sorted(range(len(ts)), key=lambda i: (-fused[i], _stable_name(ts[i])))
-        sel: list = []
+        sel: list[int] = []
         pool = list(order)
         maxsim = [0.0] * len(ts)               # running max cosine of each cand to ANY
         while pool and len(sel) < n:           # already-selected tool (incremental: O(N*K))
-            best = None
-            best_s = None
+            best: Optional[int] = None
+            best_s: Optional[float] = None
             for i in pool:
                 s = (RERANK_MMR_LAMBDA * rels[i]
                      - (1.0 - RERANK_MMR_LAMBDA) * maxsim[i])
-                if (best_s is None or s > best_s
-                        or (s == best_s
-                            and (rels[i], _stable_name(ts[i]))
-                            > (rels[best], _stable_name(ts[best])))):
+                if best is None or best_s is None:
                     best, best_s = i, s
+                elif (s > best_s or
+                      (s == best_s and (rels[i], _stable_name(ts[i]))
+                       > (rels[best], _stable_name(ts[best])))):
+                    best, best_s = i, s
+            if best is None:
+                break
             sel.append(best)
             pool.remove(best)
             bv = vecs[best]                     # fold ONLY the new pick into each maxsim
             if bv:
                 for i in pool:
-                    if vecs[i]:
-                        c = _cosine(vecs[i], bv)
+                    candidate_vec = vecs[i]
+                    if candidate_vec:
+                        c = cast(Cosine, _cosine)(candidate_vec, bv)
                         if c > maxsim[i]:
                             maxsim[i] = c
         out = [ts[i] for i in sel]
