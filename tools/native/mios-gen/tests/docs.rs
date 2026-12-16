@@ -991,6 +991,96 @@ mod standardize_docs {
         env!("CARGO_BIN_EXE_mios-gen")
     }
 
+    #[test]
+    fn test_standardize_docs_check_rejects_empty_scope_with_root() {
+        let empty_root = tempfile::tempdir().unwrap();
+        let empty_path = empty_root.path();
+
+        // Write mode keeps its existing zero-file behavior.
+        let write_output = Command::new(bin())
+            .arg("standardize-docs")
+            .arg("--root")
+            .arg(empty_path)
+            .output()
+            .expect("Failed to execute mios-gen standardize-docs write mode");
+        assert!(
+            write_output.status.success(),
+            "Empty write mode should remain successful: {}",
+            String::from_utf8_lossy(&write_output.stderr)
+        );
+
+        let empty_check = Command::new(bin())
+            .arg("standardize-docs")
+            .arg("--root")
+            .arg(empty_path)
+            .arg("--check")
+            .output()
+            .expect("Failed to execute mios-gen standardize-docs --check");
+        let empty_stderr = String::from_utf8_lossy(&empty_check.stderr);
+        assert!(!empty_check.status.success());
+        assert!(empty_stderr.contains("could not run"), "{empty_stderr}");
+        assert!(
+            empty_stderr.contains(&empty_path.display().to_string()),
+            "Error must name the requested root {}: {empty_stderr}",
+            empty_path.display()
+        );
+
+        let nonexistent_root = empty_path.join("nonexistent-root");
+        let missing_check = Command::new(bin())
+            .arg("standardize-docs")
+            .arg("--root")
+            .arg(&nonexistent_root)
+            .arg("--check")
+            .output()
+            .expect("Failed to execute mios-gen standardize-docs --check");
+        let missing_stderr = String::from_utf8_lossy(&missing_check.stderr);
+        assert!(!missing_check.status.success());
+        assert!(missing_stderr.contains("could not run"), "{missing_stderr}");
+        assert!(
+            missing_stderr.contains(&nonexistent_root.display().to_string()),
+            "Error must name the requested root {}: {missing_stderr}",
+            nonexistent_root.display()
+        );
+    }
+
+    #[test]
+    fn test_standardize_docs_check_accepts_nonempty_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let spec_dir = root.path().join("specs/engineering");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(spec_dir.join("fixture.md"), "# Fixture\n\nDocumentation.\n").unwrap();
+
+        let write_output = Command::new(bin())
+            .arg("standardize-docs")
+            .arg("--root")
+            .arg(root.path())
+            .output()
+            .expect("Failed to execute mios-gen standardize-docs write mode");
+        assert!(
+            write_output.status.success(),
+            "Write mode should standardize a nonempty scope: {}",
+            String::from_utf8_lossy(&write_output.stderr)
+        );
+
+        let check_output = Command::new(bin())
+            .arg("standardize-docs")
+            .arg("--root")
+            .arg(root.path())
+            .arg("--check")
+            .output()
+            .expect("Failed to execute mios-gen standardize-docs --check");
+        assert!(
+            check_output.status.success(),
+            "Nonempty standardized scope should pass: {}",
+            String::from_utf8_lossy(&check_output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&check_output.stdout).contains("(1 files)"),
+            "Check should report the nonzero matched file count: {}",
+            String::from_utf8_lossy(&check_output.stdout)
+        );
+    }
+
     struct Restorer {
         target: PathBuf,
         original_content: String,

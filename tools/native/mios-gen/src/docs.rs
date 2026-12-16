@@ -197,6 +197,13 @@ pub mod standardize_docs {
         let version = get_version(root);
         let target_files = collect_target_files(root, paths);
 
+        if check && target_files.is_empty() {
+            return Err(format!(
+                "[standardize-docs] could not run: no Markdown files found under root '{}'",
+                root.display()
+            ));
+        }
+
         let mut scanned = 0;
         let mut modified = 0;
         let mut violations = 0;
