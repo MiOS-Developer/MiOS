@@ -2073,7 +2073,7 @@ class PaneServer:
                         self.turn("Read the pending message from your bound head via MiOS MCP. "
                                   "Acknowledge only the exact incoming message_id after reading. Omit message_id for fresh replies. Respect checkpoint and pause instructions. "
                                   "Check mios_agent_worker_context.current_task_id for the active assignment. "
-                                  "task_id identifies the original launch. Report results to the head.")
+                                  "task_id identifies the original launch. For coding, finish all assigned criteria before handoff unless blocked. Report results to the head.")
                         seen.update(ids)
             try:
                 self.event(self.events.get(timeout=max(.05,next_check-time.monotonic())))

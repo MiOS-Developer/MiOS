@@ -93,6 +93,11 @@ Answer the oldest actionable reports and refill independent slots before
 deep review. Rotate past blocked claims, recording the next dependency.
 Pass enough context for a fresh worker to act without the parent transcript.
 Serialize overlapping writes. Keep one owner for integration and release.
+Assign the remaining acceptance criteria together. A progress update or
+one edit does not end a coding assignment. Require implementation and
+focused checks before handoff, unless blocked or paused. After accepting
+a finished task, bind new work instead of requesting another small change
+to the same task. Dispatch ready workers before reviewing unrelated patches.
 
 On a timeout, inspect the original message ID and recipient before retrying.
 After reconnect, match the same chat, worktree and live turn. For Codex App

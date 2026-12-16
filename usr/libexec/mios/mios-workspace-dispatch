@@ -616,7 +616,7 @@ def refresh_review(key, workers, cwd, state, last, now):
             tmp.unlink(missing_ok=True)
 
 
-REFILL_WAKE = "MiOS: answer oldest waiting reports, then dispatch eligible work. Honor pauses."
+REFILL_WAKE = "MiOS: refill idle workers through task acceptance via MCP. Honor pauses."
 
 
 def wake_screen(screen, draft=False):
