@@ -294,6 +294,21 @@ class Dispatch(unittest.TestCase):
         rows["next"]["owner"] = ""
         self.assertIn("0 attached tasks", progress())
 
+    def test_oldest_unanswered_report_keeps_priority_across_new_evidence(self):
+        team = mod["Roster"]()
+        for index,w in enumerate(("later","first")):
+            team[w] = ("%"+str(index),"headless-waiting",index,"/wt",w)
+            team.launches[w] = w
+        def msg(src,dst,stamp):
+            return dict(message_id=str(stamp),created=stamp,status="received",to=dst,**{"from":src})
+        relay = dict(agents={"h":{}},messages=[msg("later","h",1),msg("first","h",2),
+                     msg("h","later",3),msg("later","h",4),msg("first","h",5)])
+        review = mod["review_snapshot"]("h",team,relay,([],{}),10)
+        self.assertEqual([(r["worker_id"],r["waiting_since"],r["report_id"]) for r in review["waiting"]],
+                         [("first",2,"5"),("later",4,"4")])
+        relay["messages"].append(msg("h","first",6))
+        self.assertEqual([r["worker_id"] for r in mod["review_snapshot"]("h",team,relay,([],{}),10)["waiting"]],["later"])
+
     def test_private_sample_is_fresh_without_queue_or_assignment(self):
         team = mod["Roster"]()
         team["w"] = ("%3","headless-waiting",12,"/wt","orig")

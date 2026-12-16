@@ -212,10 +212,13 @@ class Roster(dict):
         self.current = {}
         self.launches = {}
         self.changed = {}
+        self.checkout = {}
 
     def bind(self, r, state, key):
         if r.get("launch_id") and r.get("handoff_capable_pid") == r["cli_pid"]:
             self.launches[r["worker_id"]] = r["launch_id"]
+            if r.get("auto_update_pid") == r["cli_pid"]:
+                self.checkout[r["worker_id"]] = r.get("checkout_status")
         task = r.get("current_task_id")
         if (task and task != r["task_id"] and r.get("handoff_capable_pid") == r["cli_pid"]
                 and verified_adapter(r, state, key)):
@@ -552,6 +555,16 @@ def review_snapshot(key, workers, relay, registry, now):
         if (dst == key and src in workers and not msg["message_id"].startswith(("startup-", "attached-"))
                 and msg["created"] >= reports.get(src, {}).get("created", 0)):
             reports[src] = msg
+    # FIFO on the first unanswered report. New evidence must not send a
+    # waiting worker to the back of the line. The head retains all decisions.
+    first = {}
+    for msg in relay["messages"]:
+        worker = msg["from"]
+        if (worker in workers and msg["to"] == key
+                and not msg["message_id"].startswith(("startup-", "attached-"))
+                and msg["created"] >= sent.get(worker, 0)
+                and msg["created"] > workers.changed.get(worker, 0)):
+            first[worker] = min(first.get(worker, msg["created"]), msg["created"])
     waiting = []
     for worker, (pane, kind, _, _, original) in workers.items():
         current = workers.current.get(worker, original)
@@ -564,7 +577,9 @@ def review_snapshot(key, workers, relay, registry, now):
             continue
         waiting.append(dict(pane=pane, worker_id=worker, launch_id=workers.launches[worker],
                             from_task_id=current, report_id=report["message_id"],
-                            acknowledged=report["status"] == "received"))
+                            acknowledged=report["status"] == "received",
+                            waiting_since=first[worker], checkout=workers.checkout.get(worker)))
+    waiting.sort(key=lambda item: (item["waiting_since"], item["worker_id"]))
     candidates = [tasks[t["id"]] for t in eligible if not t.get("owner")
                   and t["id"] in tasks and tasks[t["id"]].get("status") == "pending"
                   and not tasks[t["id"]].get("owner")]
@@ -601,7 +616,7 @@ def refresh_review(key, workers, cwd, state, last, now):
             tmp.unlink(missing_ok=True)
 
 
-REFILL_WAKE = "MiOS stall check. Dispatch eligible work now under the active goal. Honor pauses."
+REFILL_WAKE = "MiOS: answer oldest waiting reports, then dispatch eligible work. Honor pauses."
 
 
 def wake_screen(screen, draft=False):
@@ -731,7 +746,7 @@ def dispatch(state, seen, last, dry=False):
                                         + ".json in relay state. Verify head, expiry, scope and ownership before claiming.")
                     if inbox or notices:
                         message += (" Active scope only. Review, install, verify, publish when authorized. "
-                                    "Head claims next eligible task before MCP dispatch. No duplicates.")
+                                    "Answer oldest waiting reports first. Head claims next eligible task before MCP dispatch. No duplicates.")
                 if notices:
                     message += " " + compact_checks(notices.values())
                 if dry:
