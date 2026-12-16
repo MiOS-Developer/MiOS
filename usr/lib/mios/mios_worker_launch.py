@@ -10,6 +10,7 @@ import json
 import os
 import pwd
 import secrets
+import signal
 import sys
 import re
 import stat
@@ -23,6 +24,7 @@ from pathlib import Path
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 PANE = re.compile(r"%[0-9]+\Z")
+GOAL_DISPATCH_PROTOCOL = "exact-goal-v1"
 PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                 "VIBE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_RUNTIME_DIR")
 PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
@@ -549,9 +551,10 @@ CONTEXT = "mios_tmux_worker_context"
 LAUNCH = "mios_tmux_worker_launch"
 STATUS = "mios_tmux_worker_status"
 SELF = "mios_agent_worker_context"
+STOP_WORKER = "mios_tmux_worker_stop"
 START = "mios_tmux_fleet_start"
 STOP = "mios_tmux_fleet_stop"
-TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP))
+TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP, STOP_WORKER))
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
 
@@ -590,6 +593,14 @@ def tool_rows():
             result["inputSchema"]["properties"]["execution"] = {
                 "type":"string","enum":["interactive","headless"],
                 "description":"For Codex omit this field or choose headless. Use interactive only if the operator explicitly requests it. Headless streams a native goal in the visible worker pane."}
+        if name == STOP_WORKER:
+            result["outputSchema"] = {"type": "object", "properties": {
+                "state": {"type": "string", "enum": ["blocked", "stop_outcome_unknown",
+                    "target_exited_before_signal", "signal_failed", "signal_requested"]},
+                "blocker": {"type": "string"}, "launch_id": {"type": "string"},
+                "request_id": {"type": "string"}, "requested_ns": {"type": "integer"},
+                "resolved_ns": {"type": "integer"}, "duplicate": {"type": "boolean"},
+            }, "required": ["state"], "additionalProperties": False}
         if name in {LAUNCH, STATUS}:
             result["outputSchema"] = worker_receipt_schema()
         return result
@@ -601,6 +612,11 @@ def tool_rows():
             "target": "Requested concurrency."}),
         row(STOP, "Stop rolling admission for this head's current run. Existing workers remain attached.", {
             "run_id": "Run ID from fleet_workflow.", "generation": "Witnessed head generation.", "head_token": "Private head lease."}),
+        row(STOP_WORKER, "Request SIGTERM for one exact currently owned worker after explicit operator approval. Repeated requests never signal again. Signal delivery does not prove exit; check worker status.", {
+            "request_id": "Unique stop-request identifier.",
+            "launch_id": "Exact launch receipt identifier.",
+            "generation": "Expected generation from worker_context.",
+            "head_token": "Private head lease."}),
         row(CONTEXT, "Read the witnessed native head workspace generation and interactive harness catalogue. No worker is launched.", {}),
         row(LAUNCH, "Admit one visible CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.", {
             "request_id": "Stable idempotency key, unique for this head.",
@@ -1039,6 +1055,9 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
         raise Blocked("handoff_worker_not_idle")
     if any(m["to"] == worker and m["status"] == "queued" for m in relay["messages"]):
         raise Blocked("handoff_mail_pending")
+    evidence = _handoff_delivery(row, relay["messages"])
+    if evidence and not _handoff_goal_verified(row, evidence):
+        raise Blocked("handoff_goal_unverified")
     report = item["report_id"]
     if (report.startswith(("attached-", "startup-")) or not any(
             m["from"] == worker and m["to"] == head and m["message_id"] == report
@@ -1046,6 +1065,81 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
             for m in relay["messages"])):
         raise Blocked("handoff_report_required")
     return True
+
+
+def _goal_dispatch_mode(row):
+    pid = row.get("cli_pid")
+    protocol = row.get("goal_dispatch_protocol")
+    if type(pid) is not int or pid <= 0 or row.get("goal_dispatch_pid") != pid or not protocol:
+        return "legacy"
+    return "exact" if protocol == GOAL_DISPATCH_PROTOCOL else "unsupported"
+
+
+def _bind_dispatch_mode(row):
+    # A newly installed head can see receipts from still-running old adapters.
+    # Do not require exact-ID readback from an adapter that cannot produce it.
+    mode = _goal_dispatch_mode(row)
+    if mode == "unsupported":
+        raise Blocked("handoff_goal_protocol_unsupported")
+    if mode == "exact":
+        row["handoff_message_id"] = _handoff_message_id(row)
+    else:
+        row.pop("handoff_message_id", None)
+    return mode
+
+
+def _worker_refill_blocker(row, agent, task, inbox, now):
+    if agent.get("parent_agent_id") != row["head_id"] or agent.get("closed") or agent.get("expires", 0) <= now:
+        return "lease_unavailable"
+    if agent.get("paused") or row.get("paused") or task.get("status") in ("paused", "suspended"):
+        return "paused"
+    if row.get("state") != "cli_started":
+        return "adapter_not_started"
+    if (not row.get("mcp_verified") or type(row.get("cli_pid")) is not int
+            or row.get("handoff_capable_pid") != row.get("cli_pid")):
+        return "adapter_unverified"
+    if row.get("headless_status") == "running":
+        return "running"
+    if _goal_dispatch_mode(row) == "unsupported":
+        return "unsupported_goal_protocol"
+    if row.get("native_goal") in ("paused", "blocked", "usageLimited", "budgetLimited",
+                                 "goal_dispatch_deferred_paused", "goal_dispatch_deferred_blocked",
+                                 "goal_dispatch_deferred_usageLimited", "goal_dispatch_deferred_budgetLimited"):
+        return "native_goal_blocked"
+    if row.get("headless_status") != "waiting":
+        return "adapter_not_waiting"
+    if any(m.get("status") == "queued" for m in inbox):
+        return "unread_mail"
+    return None
+
+
+def _handoff_message_id(row):
+    # Distinct from a worker's launch ID, and stable across head reconnects.
+    return "dispatch-" + digest([row["generation"], row["head_id"], row["worker_id"],
+                                 row["launch_id"], row["current_task_id"],
+                                 row["handoff_digest"]])[:44]
+
+
+def _handoff_delivery(row, messages):
+    """Project exact mailbox evidence; absence cannot prove a send never ran."""
+    mid = row.get("handoff_message_id")
+    if not mid or mid != _handoff_message_id(row):
+        return None
+    matches = [m for m in messages if m.get("message_id") == mid
+               and m.get("from") == row["head_id"] and m.get("to") == row["worker_id"]
+               and m.get("created", 0) >= row["handoff_at"]]
+    status = matches[0].get("status") if len(matches) == 1 else None
+    return {"message_id": mid,
+            "state": status if status in {"queued", "received"} else "unconfirmed"}
+
+
+def _handoff_goal_verified(row, evidence):
+    intent = row.get("goal_dispatch") or {}
+    return (evidence["state"] == "received"
+            and intent.get("message_id") == evidence["message_id"]
+            and intent.get("task_id") == row.get("current_task_id")
+            and intent.get("thread_id") == row.get("resume_chat")
+            and intent.get("state") == "verified")
 
 
 def worker_next(api, *, brief=False):
@@ -1062,51 +1156,73 @@ def worker_next(api, *, brief=False):
         raise Blocked("handoff_head_changed")
     eligible, rows = _fleet_registry_state(root)
     workers = []
+    dispatch_attention = []
+    refill_blockers = []
+    blocker_counts = {}
+    now = time.time()
+    def note(worker_id, task_id, reason):
+        blocker_counts[reason] = blocker_counts.get(reason, 0) + 1
+        refill_blockers.append(dict(worker_id=worker_id, task_id=task_id, reason=reason))
+    messages_by_worker, replies_by_worker = {}, {}
+    for message in state["messages"]:
+        messages_by_worker.setdefault(message["to"], []).append(message)
+        if message["to"] == ctx["head_id"]:
+            replies_by_worker.setdefault(message["from"], []).append(message)
     for file in ledger.root.glob("*.json"):
         if not HEX.fullmatch(file.stem):
             continue
         row = ledger._read(file.stem)
-        if not row or not _matches_head(row,ctx) or row.get("state") != "cli_started":
+        if not row or not _matches_head(row,ctx):
             continue
         w = row["worker_id"]
-        agent = state["agents"].get(w,{})
-        if (agent.get("parent_agent_id") != ctx["head_id"] or agent.get("closed") or agent.get("paused")
-                or agent.get("expires",0) <= time.time() or row.get("paused")
-                or row.get("headless_status") != "waiting" or not row.get("mcp_verified")
-                or row.get("handoff_capable_pid") != row.get("cli_pid")):
-            continue
         active = row.get("current_task_id",row["task_id"])
-        if rows.get(active,{}).get("status") in ("paused","suspended"):
+        inbox = messages_by_worker.get(w, [])
+        blocker = _worker_refill_blocker(row, state["agents"].get(w, {}), rows.get(active, {}), inbox, now)
+        # Expose an exact pending receipt even if its unread mail also blocks refill.
+        evidence = _handoff_delivery(row, inbox)
+        if evidence and not _handoff_goal_verified(row, evidence):
+            intent = row.get("goal_dispatch") or {}
+            dispatch_attention.append(dict(worker_id=w, task_id=active, **evidence,
+                goal_state=intent.get("state") if intent.get("message_id") == evidence["message_id"] else None))
+            note(w, active, blocker or "exact_goal_unverified")
             continue
-        inbox = [m for m in state["messages"] if m["to"] == w]
-        if any(m["status"] == "queued" for m in inbox):
+        if blocker:
+            note(w, active, blocker)
             continue
         since = max((m["created"] for m in inbox if m["from"] == ctx["head_id"]),default=0)
-        replies = [m for m in state["messages"] if m["from"] == w and m["to"] == ctx["head_id"]
-                   and not m["message_id"].startswith(("startup-","attached-"))
+        replies = [m for m in replies_by_worker.get(w, [])
+                   if not m["message_id"].startswith(("startup-","attached-"))
                    and m["created"] >= since and m["created"] > row.get("handoff_at",0)]
         if not replies:
+            note(w, active, "no_recent_worker_report")
             continue
         report = max(replies,key=lambda m:m["created"])
         workers.append(dict(launch_id=file.stem,worker_id=w,from_task_id=active,
                             report_id=report["message_id"],acknowledged=report["status"]=="received",
                             waiting_since=min(m["created"] for m in replies),
+                            dispatch_mode=_goal_dispatch_mode(row),
                             owned=[t["id"] for t in eligible if t.get("owner")==w and t["id"]!=active]))
     workers.sort(key=lambda r:r["waiting_since"])
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
     free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
+    dispatch_attention.sort(key=lambda item: item["worker_id"])
+    refill_blockers.sort(key=lambda item: (item["reason"] == "running", item["worker_id"]))
+    readiness = dict(counts=blocker_counts, workers=refill_blockers[:32],
+                     truncated=len(refill_blockers)>32)
     if brief:
         # The short view is informational only. Bindings still require exact
         # IDs from a full, independently revalidated handoff.
         def number(key):
             return rows.get(key, {}).get("number")
         return dict(registry=str(root/"tasks.jsonl"), available=len(free),
+                    dispatch_attention=dispatch_attention, readiness=readiness,
                     columns=["worker_id","current_number","acknowledged","other_eligible_numbers"],
                     waiting=[[w["worker_id"],number(w["from_task_id"]),w["acknowledged"],
                               [number(k) for k in w["owned"]]] for w in workers],
                     candidates=[t.get("number") for t in free[:len(workers)]])
     return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
+                dispatch_attention=dispatch_attention, readiness=readiness,
                 candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream")}
                             for t in free[:len(workers)]])
 
@@ -1150,10 +1266,17 @@ def handoff(api, items, *, claim=False):
                 if change and not needs_claim:
                     row.update(current_task_id=item["task_id"], handoff_at=now,
                                handoff_digest=digest(item), updated=time.time_ns())
+                    _bind_dispatch_mode(row)
                     ledger._write(row)
                 if not needs_claim:
-                    results.append({"worker_id": row["worker_id"], "current_task_id": row["current_task_id"],
-                                    "duplicate": not change})
+                    result = {"worker_id": row["worker_id"],
+                              "current_task_id": row["current_task_id"],
+                              "duplicate": not change,
+                              "dispatch_mode": "exact" if row.get("handoff_message_id") else "legacy"}
+                    evidence = _handoff_delivery(row, state["messages"])
+                    if evidence is not None:
+                        result["dispatch"] = evidence
+                    results.append(result)
                     continue
             # Run native compare-and-set outside the launch lock. Recheck the
             # entire live binding, owner and lease after each successful claim.
@@ -1491,6 +1614,83 @@ def _fleet_workflow(api, ctx, args=None):
         return {"state": "waiting", "blocker": code}
 
 
+def _stop_pane_witness(row, ctx):
+    fields = _tmux(ctx["ui"], "display-message", "-p", "-t", row["pane"],
+                   "#{pane_id}|#{session_name}|#{window_id}|#{pane_pid}|"
+                   "#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}").split("|")
+    if len(fields) != 7 or fields[3:] != [str(row["bootstrap_pid"]), row["launch_id"],
+                                           ctx["head_pane"], row["launch_id"]]:
+        raise Blocked("worker_binding_unverified")
+    pane, session, window = fields[:3]
+    if pane != row["pane"] or not _worker_window_allowed({"session": session, "window": window}, row):
+        raise Blocked("worker_wrong_workspace")
+
+
+def _stop_worker(api, ctx, args):
+    if (set(args) != {"request_id", "launch_id", "generation", "head_token"}
+            or any(not isinstance(v, str) for v in args.values())
+            or not ID.fullmatch(args["request_id"]) or not HEX.fullmatch(args["launch_id"])
+            or not 32 <= len(args["head_token"]) <= 256):
+        raise Blocked("invalid_worker_stop_arguments")
+    if api.get("_VERIFIED_WORKSPACE") != "workspace_head" or not ctx["visible"]:
+        raise Blocked("not_workspace_head")
+    if ctx["generation"] != args["generation"]:
+        raise Blocked("stale_generation")
+    _fleet_lease(api, ctx, args["head_token"])
+    ledger = _ledger(api)
+    with ledger.locked():
+        row = ledger._read(args["launch_id"])
+        if not row or not _matches_head(row, ctx):
+            raise Blocked("receipt_not_in_workspace")
+        if prior := row.get("stop"):
+            if prior["request_id"] != args["request_id"]:
+                raise Blocked("stop_already_recorded")
+            return {"launch_id": row["launch_id"], **prior, "duplicate": True}
+        if row["state"] != "cli_started" or type(row.get("cli_start")) is not int:
+            raise Blocked("worker_stop_identity_unverified")
+        if (not callable(getattr(os, "pidfd_open", None))
+                or not callable(getattr(signal, "pidfd_send_signal", None))):
+            raise Blocked("pidfd_unavailable")
+        pid, bootstrap = row["cli_pid"], row["bootstrap_pid"]
+        if (type(pid) is not int or pid <= 1 or type(bootstrap) is not int or bootstrap <= 1
+                or pid == bootstrap or not PANE.fullmatch(row.get("pane", ""))):
+            raise Blocked("worker_stop_identity_unverified")
+        _stop_pane_witness(row, ctx)
+        expected = (bootstrap, row["cli_start"])
+        try:
+            if process_identity(pid) != expected or process_identity(bootstrap)[1] != row["bootstrap_start"]:
+                raise Blocked("worker_stop_identity_unverified")
+            fd = os.pidfd_open(pid)
+        except OSError as exc:
+            raise Blocked("pidfd_open_failed") from exc
+        try:
+            # Re-read ownership after opening the stable handle; never signal a PID.
+            if process_identity(pid) != expected or process_identity(bootstrap)[1] != row["bootstrap_start"]:
+                raise Blocked("worker_stop_identity_unverified")
+            fresh = _head_context(api, require_worktree=False)
+            if not fresh["visible"] or not _matches_head(row, fresh):
+                raise Blocked("stale_generation")
+            _stop_pane_witness(row, fresh)
+            _fleet_lease(api, fresh, args["head_token"])
+            prior = {"request_id": args["request_id"], "state": "stop_outcome_unknown",
+                     "requested_ns": time.time_ns()}
+            row["stop"] = prior
+            ledger._write(row)
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                prior["state"] = "target_exited_before_signal"
+            except OSError:
+                prior["state"] = "signal_failed"
+            else:
+                prior["state"] = "signal_requested"
+            prior["resolved_ns"] = time.time_ns()
+            ledger._write(row)
+            return {"launch_id": row["launch_id"], **prior}
+        finally:
+            os.close(fd)
+
+
 def call(api, name, args):
     try:
         if name == SELF:
@@ -1539,6 +1739,8 @@ def call(api, name, args):
             if workflow is not None:
                 result["fleet_workflow"] = workflow
             return result
+        if name == STOP_WORKER:
+            return _stop_worker(api, ctx, args)
         if name == STATUS:
             if set(args) != {"launch_id"}:
                 raise Blocked("invalid_status_arguments")
@@ -1783,8 +1985,15 @@ def run_cli(api, argv):
         raise Blocked("invalid_headless_command")
     child = subprocess.Popen(argv, **({"stdin":subprocess.PIPE,"stdout":subprocess.PIPE,
                                       "text":True,"bufsize":1} if headless else {}))
+    cli_start = {}
     try:
-        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid)
+        if (identity := process_identity(child.pid))[0] == os.getpid():
+            cli_start["cli_start"] = identity[1]
+    except (OSError, ValueError, IndexError):
+        # A very short-lived process still gets the original start/exit lifecycle.
+        pass
+    try:
+        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid, **cli_start)
     except Exception:
         # The child is already started: don't replay or kill it on a receipt error.
         print("[mios-worker] cli_start_receipt_unverified", file=sys.stderr)
@@ -1895,6 +2104,10 @@ def head_goal(row, mail):
     """Only the newest queued instruction from this binding may change its goal."""
     messages = [m for m in mail if m.get("from") == row["head_id"] and
                 m.get("to") == row["worker_id"] and m.get("status") == "queued"]
+    if row.get("handoff_message_id"):
+        messages = [m for m in messages if m.get("message_id") == row["handoff_message_id"]]
+        if len(messages) != 1:
+            return None
     if not messages or row.get("paused"):
         return None
     msg = messages[-1]
@@ -1902,7 +2115,7 @@ def head_goal(row, mail):
     prefix = "/goal " + task + " "
     text = msg.get("message","")
     if (not text.startswith(prefix) or not text[len(prefix):].strip() or
-            msg["message_id"] == row.get("goal_message_id") or
+            (not row.get("handoff_message_id") and msg["message_id"] == row.get("goal_message_id")) or
             msg.get("created",0) < row.get("handoff_at",0)):
         return None
     return msg["message_id"], task, text[len(prefix):].strip()
@@ -1916,6 +2129,8 @@ class PaneServer:
         self.child, self.row = child, row
         self.events = queue.Queue(maxsize=512)
         self.seq, self.busy = 0, False
+        self.active_turn_id = None
+        self.terminal_turn_ids = {}
         self.thread = row.get("resume_chat")
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -1945,8 +2160,20 @@ class PaneServer:
                     self.record_status(self.goal_ledger, native_goal=status)
                     self.last_goal = status
             elif name in ("turn/started","turn/completed"):
-                self.busy = name == "turn/started"
-                print("Turn",params.get("turn",{}).get("status","started"), flush=True)
+                turn = params.get("turn") or {}
+                turn_id, status = turn.get("id"), turn.get("status")
+                if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
+                    return
+                if name == "turn/started":
+                    if turn_id not in self.terminal_turn_ids and self.active_turn_id in (None, turn_id):
+                        self.active_turn_id, self.busy = turn_id, True
+                elif status in ("completed", "failed", "interrupted"):
+                    if len(self.terminal_turn_ids) >= 16:
+                        self.terminal_turn_ids.pop(next(iter(self.terminal_turn_ids)))
+                    self.terminal_turn_ids[turn_id] = status
+                    if self.active_turn_id == turn_id:
+                        self.active_turn_id, self.busy = None, False
+                print("Turn", status or "started", flush=True)
             elif name in ("item/started","item/completed"):
                 item = params.get("item",{})
                 label = item.get("tool") or item.get("type","")
@@ -2010,18 +2237,22 @@ class PaneServer:
             "current_task_id", self.row["task_id"])
         print("MiOS · Codex headless · MCP verified",flush=True)
 
+    @staticmethod
+    def goal_objective(task_id, brief):
+        return (f"Complete assigned MiOS task {task_id} in the bound worktree. "
+                     "Follow the verified head, respect pauses and scope, implement and test, "
+                     "then send evidence or a specific blocker via MiOS MCP. "
+                     "Stop at handoff. Assignment: " + brief[:1500])
+
     def ensure_goal(self, task_id, brief, *, replace=False):
         """The native /goal equivalent. Preserve any existing goal and operator pause."""
         current = self.rpc("thread/goal/get", threadId=self.thread).get("goal")
         if current:
             if current.get("threadId") != self.thread:
                 raise Blocked("worker_goal_thread_mismatch")
-            if not replace or current["status"] in ("paused","usageLimited","budgetLimited"):
+            if not replace or current["status"] in ("paused","blocked","usageLimited","budgetLimited"):
                 return current["status"]
-        objective = (f"Complete assigned MiOS task {task_id} in the bound worktree. "
-                     "Follow the verified head, respect pauses and scope, implement and test, "
-                     "then send evidence or a specific blocker via MiOS MCP. "
-                     "Stop at handoff. Assignment: " + brief[:1500])
+        objective = self.goal_objective(task_id, brief)
         if current and current.get("objective") == objective and current["status"] == "active":
             return "active"
         self.rpc("thread/goal/set", threadId=self.thread, objective=objective,
@@ -2031,6 +2262,57 @@ class PaneServer:
                 self.thread,objective,"active"):
             raise Blocked("worker_goal_unverified")
         return actual["status"]
+
+    def apply_bound_goal(self, ledger, mail):
+        """Make at most one native goal write attempt; otherwise reconcile by readback."""
+        launch = self.row["launch_id"]
+        def matches(row):
+            return (row and row.get("state") == "cli_started" and not row.get("paused")
+                    and row.get("cli_pid") == self.child.pid and row.get("resume_chat") == self.thread
+                    and row.get("generation") == self.row["generation"])
+
+        with ledger.locked():
+            row = ledger._read(launch)
+            if not matches(row):
+                raise Blocked("worker_goal_binding_changed")
+            assignment = head_goal(row, mail)
+            if not assignment or assignment[0] != row.get("handoff_message_id"):
+                raise Blocked("worker_goal_dispatch_invalid")
+            mid, task, brief = assignment
+            if len(brief) > 1500:
+                raise Blocked("worker_goal_brief_too_long")
+            objective = self.goal_objective(task, brief)
+            identity = {"message_id": mid, "task_id": task, "thread_id": self.thread,
+                        "objective_digest": digest(objective)}
+            prior = row.get("goal_dispatch") or {}
+            first = prior.get("message_id") != mid
+            if first:
+                row.update(goal_dispatch=dict(identity, state="unconfirmed"), updated=time.time_ns())
+                ledger._write(row)
+            elif any(prior.get(k) != v for k, v in identity.items()):
+                raise Blocked("worker_goal_dispatch_changed")
+
+        if first:
+            self.ensure_goal(task, brief, replace=True)
+        actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
+        status = actual.get("status")
+        if (actual.get("threadId") != self.thread or actual.get("objective") != objective
+                or status not in ("active", "complete")):
+            raise Blocked("worker_goal_reconciliation_required")
+
+        with ledger.locked():
+            row = ledger._read(launch)
+            if (not matches(row) or row.get("handoff_message_id") != mid
+                    or any((row.get("goal_dispatch") or {}).get(k) != v
+                           for k, v in identity.items())):
+                raise Blocked("worker_goal_binding_changed")
+            row.update(goal_dispatch=dict(identity, state="verified"), native_goal=status,
+                       goal_message_id=mid, goal_task_id=task, updated=time.time_ns())
+            ledger._write(row)
+        receipt = self.tool("mios_agent_ack", message_id=mid)
+        if receipt.get("status") != "received" or receipt.get("message_id") != mid:
+            raise Blocked("worker_goal_ack_unverified")
+        print("MiOS exact /goal", task, status, flush=True)
 
     def apply_assignment(self, ledger, mail):
         row = ledger.get(self.row["launch_id"])
@@ -2042,6 +2324,13 @@ class PaneServer:
         mid, task, brief = goal
         try:
             status = self.ensure_goal(task,brief,replace=True)
+            # ensure_goal preserves an existing paused/budget-limited goal.
+            # That status describes the incumbent, not evidence for this task.
+            if status != "active":
+                preserved = status if status in (
+                    "paused", "blocked", "usageLimited", "budgetLimited") else "unverified"
+                self.record_status(ledger, native_goal="goal_dispatch_deferred_" + preserved)
+                return
             self.record_status(ledger,native_goal=status,goal_message_id=mid,goal_task_id=task)
             print("MiOS · /goal",task,status,flush=True)
         except Blocked as exc:
@@ -2050,7 +2339,16 @@ class PaneServer:
 
     def turn(self, text):
         result = self.rpc("turn/start",threadId=self.thread,input=[{"type":"text","text":text}])
-        self.busy = result["turn"]["status"]=="inProgress"
+        turn = result["turn"]
+        turn_id, status = turn.get("id"), turn.get("status")
+        if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
+            raise Blocked("headless_turn_unverified")
+        # Completion may precede the matching RPC reply. A late reply must not
+        # clear a different native goal turn that already started.
+        if status == "inProgress" and turn_id not in self.terminal_turn_ids:
+            self.active_turn_id, self.busy = turn_id, True
+        elif self.active_turn_id == turn_id:
+            self.active_turn_id, self.busy = None, False
 
     def poll_mail(self, cadence):
         # A reflow can temporarily hide the worker witness. Retry only the
@@ -2125,6 +2423,7 @@ class PaneServer:
                       mcp_verified=True,headless_status="waiting",auto_update_pid=self.child.pid,
                       verified_reviewer=self.reviewer, verified_reviewer_pid=self.child.pid,
                       handoff_capable_pid=self.child.pid if getattr(self, "handoff_capable", False) else None,
+                      goal_dispatch_protocol=GOAL_DISPATCH_PROTOCOL, goal_dispatch_pid=self.child.pid,
                       blocker=None)
         receipt = self.tool("mios_agent_send",to=self.row["head_id"],
             message_id="attached-"+digest([launch,self.thread,self.child.pid])[:44],
@@ -2188,6 +2487,20 @@ class PaneServer:
                     if not mail and time.monotonic() >= next_refresh:
                         next_refresh = time.monotonic() + max(cadence, 30)
                         self.refresh_checkout(ledger)
+                    row = ledger.get(launch) if ids else None
+                    typed = (row or {}).get("handoff_message_id")
+                    if typed in ids:
+                        try:
+                            self.apply_bound_goal(ledger, mail)
+                        except Blocked as exc:
+                            if getattr(self, "last_goal_blocker", None) != exc.code:
+                                self.record_status(ledger, native_goal=exc.code)
+                                print("MiOS exact /goal deferred", exc.code, flush=True)
+                                self.last_goal_blocker = exc.code
+                        else:
+                            self.last_goal_blocker = None
+                        # The exact goal path never also launches a generic mailbox turn.
+                        continue
                     if ids - seen:
                         self.turn("Read the pending message from your bound head via MiOS MCP. "
                                   "Acknowledge only the exact incoming message_id after reading. Omit message_id for fresh replies. Respect checkpoint and pause instructions. "

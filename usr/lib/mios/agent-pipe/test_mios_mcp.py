@@ -136,7 +136,7 @@ def test_probe_server_projection():
         async def list_tools(self):
             return {"result": {"tools": [
                 {"name": "query", "description": "run SQL", "inputSchema": {"type": "object"}},
-                {"name": "ping", "description": "ping"},
+                {"name": "ping", "description": "ping", "inputSchema": {"type": "object"}},
             ]}}
         async def close(self):
             pass
@@ -216,7 +216,7 @@ def test_back_compat_negotiation_accepts_older_revision():
         async def initialize(self):
             return {"protocolVersion": "2025-06-18", "serverInfo": {"name": "old"}}
         async def list_tools(self):
-            return {"result": {"tools": [{"name": "t", "description": "d"}]}}
+            return {"result": {"tools": [{"name": "t", "description": "d", "inputSchema": {"type": "object"}}]}}
         async def close(self):
             pass
 
@@ -280,6 +280,158 @@ def _run_all_folded_mcp_suites():
     if rc not in (None, 0):
         import sys
         sys.exit(f"Folded test suite failed: exit code {rc}")
+
+
+def test_inventory_paginates_and_preserves_output_schema():
+    seen = []
+    async def list_page(cursor=None):
+        seen.append(cursor)
+        if cursor is None:
+            return {"result": {"tools": [{"name": "a", "inputSchema": {}}], "nextCursor": "opaque"}}
+        return {"result": {"tools": [{"name": "b", "inputSchema": {}, "outputSchema": {"type": "object"}}]}}
+    state = {}
+    items = _run(mc._mcp_list_inventory(list_page, state))
+    assert seen == [None, "opaque"]
+    assert [item["name"] for item in items] == ["a", "b"]
+    assert items[1]["outputSchema"] == {"type": "object"}
+
+
+def test_inventory_rejects_late_failure_duplicates_and_cursor_loop():
+    first = {"result": {"tools": [{"name": "a", "inputSchema": {}}], "nextCursor": "opaque"}}
+    for page in (
+        {"error": {"message": "failed"}},
+        {"result": {"tools": [{"name": "a", "inputSchema": {}}]}},
+        {"result": {"tools": [], "nextCursor": "opaque"}},
+    ):
+        async def list_page(cursor=None):
+            return first if cursor is None else page
+        state = {}
+        assert _run(mc._mcp_list_inventory(list_page, state)) is None
+        assert state["status"] == "tools-list-failed"
+
+
+def test_dispatch_uses_inventory_and_drops_stale_result_without_retry():
+    calls = []
+    tools = {"mcp.probe.ok": {"server_id": "probe", "tool": "ok", "inputSchema": {}}}
+    _reset_registry(tools_dict=tools)
+    class Fake:
+        async def call_tool(self, name, arguments, timeout_s):
+            calls.append((name, timeout_s))
+            tools.clear()
+            return {"result": {"content": ["stale"]}}
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
+        result = _run(mc.dispatch_tool_call("probe", "hidden", {}))
+        assert result["code"] == -32601
+        assert calls == []
+        result = _run(mc.dispatch_tool_call("probe", "ok", {}, timeout_s=2.0))
+        assert result["outcome"] == "unknown_effect"
+        assert "content" not in result
+        assert calls == [("ok", 2.0)]
+
+def test_canonical_args_validate_and_only_model_omits_optional_null():
+    calls = []
+    schema = {"type": "object", "properties": {
+        "choice": {"type": "string", "enum": ["a"]},
+        "nullable": {"type": ["string", "null"]},
+        "needed": {"type": "string"},
+    }, "required": ["needed"], "additionalProperties": False}
+    entry = {"server_id": "probe", "tool": "ok", "inputSchema": schema}
+    _reset_registry(tools_dict={"mcp.probe.ok": entry})
+
+    class Fake:
+        async def call_tool(self, name, arguments, timeout_s):
+            calls.append(arguments)
+            return {"result": {"content": ["accepted"]}}
+
+    args = {"choice": None, "nullable": None, "needed": "ok"}
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
+        assert _run(mc.dispatch_tool_call("probe", "ok", args))["code"] == -32602
+        assert _run(mc.dispatch_tool_call("probe", "ok", {"choice": "b", "needed": "ok"}))["code"] == -32602
+        assert _run(mc.dispatch_tool_call("probe", "ok", {"needed": None}))["code"] == -32602
+        assert calls == []
+        assert _run(mc._mcp_call_tool("mcp.probe.ok", args, from_model=True))["content"] == ["accepted"]
+        assert calls == [{"nullable": None, "needed": "ok"}]
+        assert args["choice"] is None
+        entry["inputSchema"] = {"$ref": "https://example.invalid/blocked.json"}
+        assert _run(mc.dispatch_tool_call("probe", "ok", {}))["code"] == -32602
+        assert len(calls) == 1
+
+
+def test_deadline_after_mcp_dispatch_is_unknown_and_never_retried():
+    calls = []
+    tools = {"mcp.probe.ok": {"server_id": "probe", "tool": "ok", "inputSchema": {}}}
+    _reset_registry(tools_dict=tools)
+
+    class Fake:
+        _inited = True
+        transport = "http"
+
+        async def initialize(self):
+            return {}
+
+        async def call_tool(self, name, arguments, timeout_s):
+            async def invoke():
+                calls.append(name)
+                raise TimeoutError("private details must not leak")
+            from mios_mcp_transport import _transport_request
+            return await _transport_request(self, "call", invoke)
+
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
+        result = _run(mc.dispatch_tool_call("probe", "ok", {}))
+    assert result["outcome"] == "unknown_effect"
+    assert "private details" not in str(result)
+    assert calls == ["ok"]
+
+
+def test_consumer_inventory_does_not_reuse_rotated_transport_authority():
+    tools, calls = {}, []
+    _reset_registry(tools_dict=tools)
+    cfg = {"id": "scope", "url": "http://fixture.invalid", "transport": "http",
+           "headers": {"Authorization": "Bearer ${MIOS_FIXTURE_SCOPE}"}}
+
+    class Fake:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def initialize(self):
+            return {}
+        async def list_tools(self):
+            calls.append("list")
+            return {"result": {"tools": [{"name": "x", "inputSchema": {}}]}}
+        async def call_tool(self, *_args, **_kwargs):
+            calls.append("call")
+            return {"result": {"value": "private"}}
+
+    with patch.dict(mc._MCP_HTTP_CLIENTS, {}, clear=True):
+        with patch.object(mc, "_McpHttpClient", Fake):
+            with patch.dict(os.environ, {"MIOS_FIXTURE_SCOPE": "original"}):
+                _run(mc._mcp_probe_server(cfg))
+                assert list(mc.current_mcp_inventory_items(tools))
+                _run(mc._mcp_probe_server(cfg))
+                assert len(mc._MCP_HTTP_CLIENTS) == 1
+                os.environ["MIOS_FIXTURE_SCOPE"] = "rotated"
+                assert not list(mc.current_mcp_inventory_items(tools))
+                reply = _run(mc.dispatch_tool_call("scope", "x", {}))
+                assert "reconnect" in reply["error"]
+                _run(mc._mcp_probe_server(cfg))
+                assert mc._MCP_CLIENT_SERVERS["scope"]["status"] == "transport-scope-changed"
+                assert not tools
+                assert calls == ["list", "list"]
+
+
+def test_projection_cache_is_snapshot_local_and_immutable_to_consumers():
+    key = "mcp.scope.x"
+    first = {"server_id": "scope", "description": "old", "inputSchema": {"type": "object"}}
+    second = {"server_id": "scope", "description": "new", "inputSchema": {"type": "object"}}
+    for row in (first, second):
+        mc._stash_projections({key: row}, "scope")
+    first_view = mc._mcp_tool_to_openai_tool(key, first)
+    first_view["function"]["description"] = "mutated"
+    assert mc._mcp_tool_to_openai_tool(key, first)["function"]["description"] == "old"
+    assert mc._mcp_tool_to_openai_tool(key, second)["function"]["description"] == "new"
+    large = {"server_id": "scope", "description": "x" * 17000, "inputSchema": {}}
+    mc._stash_projections({key: large}, "scope")
+    assert "_mios_openai_projection" not in large
+
 
 if __name__ == "__main__":
     _run_all_folded_mcp_suites()

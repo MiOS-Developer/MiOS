@@ -182,9 +182,10 @@ async def list_verbs_openai_tools_logic(include_rare: bool = True) -> JSONRespon
     ]
     if globals().get("_MCP_CLIENT_TOOLS"):
         try:
-            from mios_skills import _mcp_tool_to_openai_tool
+            from mios_mcp import current_mcp_inventory_items
+            from mios_mcp_schema import _mcp_tool_to_openai_tool
             async with globals().get("_MCP_CLIENT_LOCK"):
-                _mcp_items = list(globals()["_MCP_CLIENT_TOOLS"].items())
+                _mcp_items = list(current_mcp_inventory_items(globals()["_MCP_CLIENT_TOOLS"]))
             for _k, _info in _mcp_items:
                 tools.append(_mcp_tool_to_openai_tool(_k, _info))
         except Exception:  # noqa: BLE001

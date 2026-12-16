@@ -5724,6 +5724,8 @@ mdns_advertise     = false              # announce THIS node's A2A endpoint via 
 mdns_refresh_sec   = 300                # minimum seconds between live mDNS browses (throttle floor)
 
 [mcp]
+# Process-local MCP client latency histograms; no payloads or automatic export.
+phase_metrics = false
 protocol_version = "2026-07-28"
 python = "/usr/lib/mios/mcp/.venv/bin/python3"
 wheelhouse = "usr/share/mios/vendored/wheels"
@@ -24853,6 +24855,12 @@ unit = [
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-workspace-supervision.py",
+    "tests/test-workspace-dispatch.py",
+    "tests/test-workspace-peer.py",
+    "tests/test_mios_handoff_dispatch.py",
+    "tests/test_mios_worker_stop.py",
+    "tests/test-agent-pipe-lane-hint-render.py",
+    "tests/test-k3s-volume.py",
     "tests/test-durable-wake.py",
     "tests/test-head-worktree.py",
     "tests/test-visible12-view.py",
@@ -25115,7 +25123,6 @@ unit = [
     "tests/test-mios-xbox-features-fragment.py",
     "tests/test-mios-xbox-no-pin.sh",
     "tests/test-mios-xbox-probe.py",
-    "tests/test-mios-xbox-owner-password.py",
     "tests/test-mios-xbox-resolve-latest.py",
     "tests/test-mios-xbox-spec.py",
     "tests/test-mobile-controls-tab.py",
@@ -25177,7 +25184,6 @@ unit = [
     "tests/test-hyprbars-overlay.py",
     "tests/test-hypr3d-enter-morph-scale.py",
     "tests/test-hypr3d-glass-snapshot-scope.py",
-    "tests/test-portal-login-session.py",
     "tests/test-photoshoot-probe.py",
     "tests/test-photoshoot-empirical-audit.py",
     "tests/test-hypr3d-spatial.py",

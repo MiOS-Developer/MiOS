@@ -172,11 +172,12 @@ async def _worker_tools_surface_async(cap: int = 0, intent: str = "") -> list:
                or _DISPATCH_TOML.get("worker_mcp_tools", "true")).lower() \
                 not in {"false", "0", "no"}:
             try:
+                from mios_mcp import current_mcp_inventory_items
                 if _MCP_CLIENT_LOCK:
                     async with _MCP_CLIENT_LOCK:
-                        _mcp_items = list(_MCP_CLIENT_TOOLS.items())
+                        _mcp_items = list(current_mcp_inventory_items(_MCP_CLIENT_TOOLS))
                 else:
-                    _mcp_items = list(_MCP_CLIENT_TOOLS.items())
+                    _mcp_items = list(current_mcp_inventory_items(_MCP_CLIENT_TOOLS))
                 if _mcp_tool_to_openai_tool:
                     for _k, _info in _mcp_items:
                         base.append(_mcp_tool_to_openai_tool(_k, _info))

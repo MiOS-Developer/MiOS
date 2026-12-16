@@ -80,5 +80,61 @@ class TransportTests(unittest.TestCase):
         asyncio.run(check())
 
 
+def test_phase_metrics_use_fixed_redacted_labels_and_can_be_disabled():
+    async def run():
+        clients = [
+            transport._McpHttpClient("private-peer", "http://private-url"),
+            transport._McpHttpClient("private-peer", "http://private-url", transport="sse"),
+            transport._McpStdioClient("private-peer", "private-command", [], {}),
+        ]
+        for client in clients:
+            client._inited = True
+            client._sdk = _SDK(None)
+            assert "result" in await client.list_tools("private-cursor")
+            assert "result" in await client.call_tool("private-tool", {"private-key": "private-value"})
+
+    with patch.object(transport, "_PHASE_METRICS", {}):
+        with patch.object(transport, "_PHASE_METRICS_ENABLED", False):
+            asyncio.run(run())
+        assert not transport._phase_metrics_snapshot()["histograms"]
+        with patch.object(transport, "_PHASE_METRICS_ENABLED", True):
+            asyncio.run(run())
+        data = transport._phase_metrics_snapshot()
+        histograms = data["histograms"]
+        assert len(histograms) == 24
+        assert {key[0] for key in histograms} == {"http", "sse", "stdio"}
+        assert all(sum(buckets) == 1 for buckets in histograms.values())
+        assert "private" not in str(data)
+
+
+def test_phase_metrics_cancellation_does_not_retry():
+    class Cancelled(_SDK):
+        count = 0
+        async def call_tool(self, *_args, **_kwargs):
+            self.count += 1
+            raise asyncio.CancelledError
+
+    async def run():
+        client = transport._McpHttpClient("peer", "http://fixture")
+        client._inited, client._sdk = True, Cancelled(None)
+        try:
+            await client.call_tool("query", {})
+        except asyncio.CancelledError:
+            assert client._sdk.count == 1
+        else:
+            raise AssertionError("the adapter swallowed cancellation")
+
+    with patch.object(transport, "_PHASE_METRICS", {}):
+        with patch.object(transport, "_PHASE_METRICS_ENABLED", True):
+            asyncio.run(run())
+        data = transport._phase_metrics_snapshot()["histograms"]
+        assert ("http", "call", "warm", "cancelled_wait", "total") in data
+
+def load_tests(loader, standard_tests, pattern):
+    cases = [unittest.FunctionTestCase(value) for name, value in sorted(globals().items())
+             if name.startswith("test_") and callable(value)]
+    return unittest.TestSuite([standard_tests, *cases])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

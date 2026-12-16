@@ -27,26 +27,30 @@ def render(body):
     command = (
         "Use the native MiOS Workspace agent for the authorized task, or read the "
         "native agent inventory if no task was supplied. Do not start another CLI "
-        "or change the selected provider. Report unsupported local routing and quota limits."
+        "or change the selected provider. Report unsupported local routing and quota limits.\n\n"
+        "Operator request: $ARGUMENTS"
     )
+    # OpenCode v2 names this field subagent; v1 uses subtask. Neither
+    # slash command may move a verified tmux head into a background child.
+    opencode_foreground = "subagent: false\nsubtask: false\n"
     return {
         ".agents/agents/mios-workspace/agent.md": md(body, {
             "subagent": True, "mainAgent": True, "model": "inherit", "commandExecutionPolicy": "sandbox"}),
         ".claude/agents/mios-workspace.md": md(body, {"model": "inherit"}),
         ".codex/agents/mios-workspace.toml": toml + f"developer_instructions = {quote(body)}\n",
         ".gemini/agents/mios-workspace.md": md(body, {}),
-        ".opencode/agents/mios-workspace.md": md(body, {"mode": "subagent"}),
+        ".opencode/agents/mios-workspace.md": md(body, {"mode": "primary"}),
         ".github/agents/mios-workspace.agent.md": md(body, {}),
         ".vibe/agents/mios-workspace.toml": toml + 'agent_type = "agent"\ndisplay_name = "MiOS Workspace"\n'
             + f"instructions = {quote(body)}\n",
         ".opencode/commands/agent.md":
-            f'---\ndescription: {quote(DESC)}\nagent: "{AGENT}"\n---\n<!-- {MARK} -->\n\n{command}\n',
+            f'---\ndescription: {quote(DESC)}\nagent: "{AGENT}"\n{opencode_foreground}---\n<!-- {MARK} -->\n\n{command}\n',
         ".opencode/commands/agents.md":
-            f'---\ndescription: "Show native MiOS Workspace agent status"\n---\n<!-- {MARK} -->\n\n'
-            "List native subagent states and locate the MiOS Workspace agent. "
-            "Check the workspace delivery service, pending MCP approvals and overdue reports. "
-            "The verified head reconciles stalled goals, restores permitted tool access and refills eligible tasks during the authorized run. "
-            "Do not start an agent or a CLI from this inventory command.\n",
+            f'---\ndescription: "Show native MiOS Workspace agent status"\n{opencode_foreground}---\n<!-- {MARK} -->\n\n'
+            "Discover mios_agent_observe in the scoped MiOS MCP inventory. Report worker, "
+            "process, pane and available mailbox evidence without taking a head lease. "
+            "Report missing access; do not substitute an internal child session list. "
+            "Do not start, stop, or refill workers or change tool access from this inventory command.\n",
     }
 
 

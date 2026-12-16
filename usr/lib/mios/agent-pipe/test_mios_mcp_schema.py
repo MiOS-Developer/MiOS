@@ -71,6 +71,33 @@ class StrictSchemaTests(unittest.TestCase):
         self.assertIs(out["items"]["additionalProperties"], False)
         self.assertIn("x", out["items"]["required"])
 
+    def test_optional_enum_admits_null_without_mutating_canonical_enum(self):
+        src = {"properties": {
+            "optional": {"type": "string", "enum": ["x"]},
+            "required": {"type": "string", "enum": ["x"]},
+        }, "required": ["required"]}
+        props = S.make_schema_strict(src)["properties"]
+        self.assertEqual(props["optional"]["enum"], ["x", None])
+        self.assertEqual(props["required"]["enum"], ["x"])
+        self.assertEqual(src["properties"]["optional"]["enum"], ["x"])
+        self.assertEqual(S.make_schema_strict({
+            "properties": {"mode": {"type": ["string", "null"], "enum": ["x", None]}}
+        })["properties"]["mode"]["enum"], ["x", None])
+
+    def test_required_nullable_object_and_array_keep_null_and_recurse(self):
+        src = {"properties": {
+            "obj": {"type": ["object", "null"], "properties": {"name": {"type": "string"}}},
+            "arr": {"type": ["array", "null"], "items": {"type": "object",
+                    "properties": {"name": {"type": "string"}}}},
+        }, "required": ["obj", "arr"]}
+        props = S.make_schema_strict(src)["properties"]
+        self.assertEqual(props["obj"]["type"], ["object", "null"])
+        self.assertEqual(props["arr"]["type"], ["array", "null"])
+        for obj in (props["obj"], props["arr"]["items"]):
+            self.assertIs(obj["additionalProperties"], False)
+            self.assertEqual(obj["required"], ["name"])
+            self.assertEqual(obj["properties"]["name"]["type"], ["string", "null"])
+
     def test_an_array_with_non_dict_items_is_left_alone(self):
         out = S.make_schema_strict({"type": "array", "items": "nope"})
         self.assertEqual(out["items"], "nope")

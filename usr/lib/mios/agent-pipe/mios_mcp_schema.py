@@ -64,8 +64,10 @@ def make_schema_strict(schema: Optional[dict]) -> dict:
     s = dict(schema)
     stype = s.get("type")
 
-    if stype == "object" or ("properties" in s) or stype is None:
-        s["type"] = "object"
+    types = stype if isinstance(stype, list) else [stype]
+    if "object" in types or ("properties" in s) or stype is None:
+        if "object" not in types:
+            s["type"] = "object"
         properties = s.get("properties") or {}
         if not isinstance(properties, dict):
             properties = {}
@@ -84,12 +86,17 @@ def make_schema_strict(schema: Optional[dict]) -> dict:
                     new_required.append(prop_name)
                     t = prop_val.get("type")
                     if isinstance(t, str):
-                        prop_val["type"] = [t, "null"]
+                        if t != "null":
+                            prop_val["type"] = [t, "null"]
                     elif isinstance(t, list):
                         if "null" not in t:
                             prop_val["type"] = list(t) + ["null"]
                     else:
                         prop_val["type"] = ["object", "null"]
+                    enum = prop_val.get("enum")
+                    if isinstance(enum, list) and None not in enum:
+                        # A null type alone cannot admit null when enum is present.
+                        prop_val["enum"] = [*enum, None]
             else:
                 prop_val = {"type": ["string", "null"]}
                 s["properties"][prop_name] = prop_val
@@ -99,12 +106,59 @@ def make_schema_strict(schema: Optional[dict]) -> dict:
         s["required"] = new_required
         s["additionalProperties"] = False
 
-    elif stype == "array":
+    if "array" in types:
         items = s.get("items")
         if isinstance(items, dict):
             s["items"] = make_schema_strict(items)
 
     return s
+
+class McpWireContractError(ValueError):
+    """The admitted MCP input schema or arguments cannot be validated."""
+
+
+def canonical_mcp_arguments(schema, arguments, *, from_model=False):
+    """Validate the original MCP contract; no remote schema resolution.
+
+    The strict model projection requires optional keys. Only a model-origin
+    call may turn top-level null in a plainly non-null optional field back
+    into absence. Explicit nulls that might be meaningful stay untouched.
+    """
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+
+    if not isinstance(schema, dict) or not isinstance(arguments, dict):
+        raise McpWireContractError("MCP input schema and arguments must be objects")
+    if schema.get("$schema", "https://json-schema.org/draft/2020-12/schema") != "https://json-schema.org/draft/2020-12/schema":
+        raise McpWireContractError("Unsupported MCP input schema dialect")
+    try:
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema, registry=Registry())
+        wire = dict(arguments)
+        properties = schema.get("properties", {})
+        required = set(schema.get("required", ()))
+        simple_types = {"array", "boolean", "integer", "number", "object", "string"}
+        if from_model:
+            for key, value in arguments.items():
+                child = properties.get(key)
+                if value is not None or key in required or not isinstance(child, dict):
+                    continue
+                declared = child.get("type")
+                types = declared if isinstance(declared, list) else [declared]
+                if types and all(isinstance(t, str) and t in simple_types for t in types):
+                    del wire[key]
+        # Validate the original (not OpenAI-projected) schema before transport.
+        # Do not include object contents, remote identifiers or schema text in errors.
+        if json.loads(json.dumps(wire, allow_nan=False)) != wire:
+            raise McpWireContractError("MCP arguments must be JSON values")
+        if not validator.is_valid(wire):
+            raise McpWireContractError("MCP arguments violate the admitted input schema")
+        return wire
+    except McpWireContractError:
+        raise
+    except Exception:
+        raise McpWireContractError("MCP input contract could not be validated") from None
+
 
 # Alias for backward compatibility
 _make_schema_strict = make_schema_strict
@@ -141,10 +195,14 @@ def convert_mcp_to_openai_schema(mcp_tool: dict, server_id: str = "") -> dict:
     return schema
 
 # Alias for backward compatibility with existing agent-pipe modules
-_mcp_tool_to_openai_tool = lambda key, info: convert_mcp_to_openai_schema(
-    {"name": key, "description": info.get("description"), "inputSchema": info.get("inputSchema")},
-    server_id=info.get("server_id", ""),
-)
+def _mcp_tool_to_openai_tool(key, info):
+    cached = info.get("_mios_openai_projection")
+    if isinstance(cached, tuple) and cached[0] == key:
+        return json.loads(cached[1])
+    return convert_mcp_to_openai_schema(
+        {"name": key, "description": info.get("description"), "inputSchema": info.get("inputSchema")},
+        server_id=info.get("server_id", ""),
+    )
 
 
 
