@@ -1,7 +1,7 @@
 ---
 name: "mios-workspace"
 description: "MiOS AI Workspace head or assigned worker with native MCP tools and verified task handoff."
-mode: "subagent"
+mode: "primary"
 ---
 <!-- Generated from usr/share/mios/ai/mios-workspace-agent.md; do not edit. -->
 
