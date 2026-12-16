@@ -89,6 +89,61 @@ class Dispatch(unittest.TestCase):
                        prompt.replace("› 1.","› 2."), "Log text "+prompt):
             self.assertIsNone(native.routine_prompt(title, sample))
 
+    def test_stale_native_queue_requires_oldest_and_newest_to_be_stale(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as root:
+            with sqlite3.connect(pathlib.Path(root)/"queue_1.sqlite") as db:
+                db.execute("CREATE TABLE queued_items(thread_id TEXT,updated_at_ms INTEGER)")
+                db.execute("INSERT INTO queued_items VALUES ('h',1000)")
+                db.commit()
+                self.assertTrue(mod["queue_busy"]("h",root,stale_before=2))
+                db.execute("INSERT INTO queued_items VALUES ('h',3000)")
+                db.commit()
+                self.assertFalse(mod["queue_busy"]("h",root,stale_before=2))
+                self.assertFalse(mod["queue_busy"]("x",root,stale_before=2))
+
+    def test_stale_wake_only_for_verified_empty_active_head(self):
+        screen = "› Ask Codex to do anything\nPursuing goal"
+        draft = screen.replace("Ask Codex to do anything",mod["REFILL_WAKE"])
+        for block in ("Compacting context","Reviewing approval request","Goal paused","Queued message",
+                      "Messages to be submitted","Conversation interrupted","Esc to cancel"):
+            self.assertFalse(mod["wake_screen"](block+"\n"+screen))
+        self.assertFalse(mod["wake_screen"](draft.replace("pauses.","pauses. edited"),True))
+        self.assertFalse(mod["wake_screen"]("› Ask Codex to do anything"))
+        self.assertFalse(mod["wake_screen"](draft.replace("Pursuing", "extra line\nPursuing"),True))
+        team = mod["Roster"]()
+        team["w"] = ("%3","headless-waiting",12,"/wt","orig")
+        team.launches["w"] = "launch"
+        state = dict(agents={"h":{}, "w":{}},messages=[])
+        keys = []
+        def tm(cmd,*args):
+            if cmd == "display-message":return "%1|0|0|head|%1|123|100"
+            if cmd == "capture-pane":return draft if keys else screen
+            keys.append(args)
+        exe = Mock(name="exe")
+        exe.name = "codex"
+        exe.stat.return_value.st_uid = 0
+        last = {}
+        def tick():
+            mod["wake_stalled"]("h",team,("%1","codex",5,"/head","head"),state,last,10000)
+        with patch.dict(env,tm=tm,chat=Mock(return_value="t"),read=Mock(return_value=state),
+                        queue_busy=Mock(return_value=True),record=Mock(),API={"mios_worker_launch":Mock()}), patch.object(pathlib.Path,"resolve",return_value=exe):
+            state["agents"]["h"]["paused"] = True
+            tick()
+            state["agents"]["h"]["paused"] = False
+            state["messages"] = [dict(to="w",status="queued")]
+            tick()
+            self.assertFalse(keys)
+            state["messages"] = []
+            tick()
+            tick()
+            self.assertEqual(keys,[("-t","%1","-l",mod["REFILL_WAKE"]),("-t","%1","Enter")])
+            keys.clear()
+            last.clear()
+            with patch.dict(env,chat=Mock(side_effect=["t","t","changed"])):
+                tick()
+            self.assertEqual(len(keys),1)
+
     def test_busy_queue_only_for_head_with_backoff(self):
         notify = mod["can_notify"]
         busy = "Working (6m • esc to interrupt) › Ask Codex to do anything"

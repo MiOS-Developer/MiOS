@@ -64,7 +64,7 @@ def idle(text):
         "compacting context", "making room to continue"))
 
 
-def queue_busy(thread, home=None):
+def queue_busy(thread, home=None, *, stale_before=None):
     """Backpressure only. Never inspect message content or write to the provider queue."""
     import sqlite3
     import contextlib
@@ -78,6 +78,10 @@ def queue_busy(thread, home=None):
             try:
                 with contextlib.closing(sqlite3.connect(db.absolute().as_uri()+"?mode=ro",
                                                        uri=True, timeout=.1)) as con:
+                    if stale_before is not None:
+                        newest = con.execute("SELECT MAX(updated_at_ms) FROM queued_items WHERE thread_id=?",
+                                             (thread,)).fetchone()[0]
+                        return type(newest) is int and 0 < newest <= stale_before * 1000
                     return con.execute("SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1",
                                        (thread,)).fetchone() is not None
             except sqlite3.Error:
@@ -597,11 +601,72 @@ def refresh_review(key, workers, cwd, state, last, now):
             tmp.unlink(missing_ok=True)
 
 
+REFILL_WAKE = "MiOS stall check. Dispatch eligible work now under the active goal. Honor pauses."
+
+
+def wake_screen(screen, draft=False):
+    lines = [x.strip() for x in screen.splitlines() if x.strip()]
+    text = " ".join(lines).lower()
+    expected = "› " + (REFILL_WAKE if draft else "Ask Codex to do anything")
+    if expected not in lines[-4:] or len(lines) < 2:
+        return False
+    footer = lines[lines.index(expected) + 1:]
+    return (len(footer) in (1, 2) and "pursuing goal" in footer[-1].lower()
+            and (len(footer) == 1 or " · " in footer[0])
+            and not any(x in text for x in ("compacting context", "making room to continue",
+                "messages to be submitted", "queued message", "approval request", "would you like",
+                "esc to cancel", "enter to submit", "conversation interrupted", "goal paused",
+                "goal stalled", "allow the mios", "remote control requires", "ctrl+c to")))
+
+
+def wake_stalled(key, workers, head, state, last, now):
+    """A standalone TUI may leave a native queued notice unconsumed for an entire turn."""
+    pane, kind, pid, cwd, _ = head
+    tag = "wake:" + key
+    if (kind != "codex" or not isinstance(workers, Roster) or not workers
+            or now - last.get(tag, 0) < EVIDENCE or state["agents"][key].get("paused")):
+        return
+    waiting = {w for w, slot in workers.items() if slot[1] == "headless-waiting"
+               and w in workers.launches and not state["agents"].get(w, {}).get("paused")}
+    if not waiting or any(m["to"] in workers and (m["status"] == "queued" or
+            (m["from"] == key and now - m["created"] < BUSY_INTERVAL)) for m in state["messages"]):
+        return
+    try:
+        thread = chat(pid, cwd)
+        if not thread or not queue_busy(thread, stale_before=now-EVIDENCE):
+            return
+        exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        if exe.name != "codex" or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):
+            return
+        fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|#{@mios-workspace-head}|#{pane_pid}|#{pane_width}"
+        def witnessed():
+            fields = tm("display-message", "-pt", pane, fmt).strip().split("|")
+            return (len(fields) == 7 and fields[:5] == [pane,"0","0","head",pane]
+                    and int(fields[6]) > len(REFILL_WAKE)+4
+                    and API["mios_worker_launch"].descendant(pid,int(fields[5]))
+                    and chat(pid,cwd) == thread and read(STATE/"state.json")["agents"].get(key) == state["agents"][key])
+        if not witnessed() or not wake_screen(tm("capture-pane","-pt",pane)):
+            return
+        # Fixed text only. Never submit a changed draft or a command to a shell.
+        last[tag] = now
+        event = dict(at=now, recipient=key, pane=pane, template="stall-review", workers=len(waiting),
+                     receipts=[], health=False)
+        record(dict(event,status="wake-attempt"))
+        tm("send-keys","-t",pane,"-l",REFILL_WAKE)
+        time.sleep(.35)
+        if witnessed() and wake_screen(tm("capture-pane","-pt",pane),draft=True):
+            tm("send-keys","-t",pane,"Enter")
+            record(dict(event,status="wake-submitted"))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        print("workspace wake deferred", pane, flush=True)
+
+
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
         if not dry:
             refresh_review(key, workers, head[3], state, last, now)
+            wake_stalled(key, workers, head, state, last, now)
         alerts = blockers(workers, head, API["mios_worker_launch"], dry)
         alerts += deadlines(state["messages"], key, workers, now)
         if dry:
@@ -716,6 +781,8 @@ def main():
             with JOURNAL.open() as f:
                 for line in f:
                     e = json.loads(line)
+                    if e["status"] == "wake-attempt":
+                        last["wake:" + e["recipient"]] = e["at"]
                     if e["status"] == "queued":
                         seen.update(e["receipts"])
                         last[e["recipient"]] = e["at"]
