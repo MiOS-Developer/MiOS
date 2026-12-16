@@ -47,14 +47,12 @@ class Plan(unittest.TestCase):
         roster=mod["Roster"]()
         roster["w"]=("%2","codex",1,"/wt","task_9")
         roster.launches["w"]="a"
-        tm=Mock(return_value="%1|head||||Old\n%2|worker|a|||\n%3|worker|b|||")
+        tm=Mock(return_value="%1|head||||||Old\n%2|worker|a|||||\n%3|worker|b|||||")
         with patch.dict(mod["sync_titles"].__globals__,tm=tm):
             mod["sync_titles"]("%1",roster,{"task_X":{"number":9,"title":"Tune portal navigation"}})
         names=[x.args[-1] for x in tm.call_args_list if x.args[0]=="select-pane"]
-        alias=mod["callsign"]("a","task_9",set())
-        self.assertEqual(names,["MiOS Head · Orchestrator",alias+" · Tune portal navigation"])
-        tm.assert_any_call("set-option","-p","-t","%2","@mios-workspace-short-name",alias)
-        self.assertNotEqual(alias,mod["callsign"]("a","task_10",set()))
-        used=set()
-        self.assertEqual(len({mod["callsign"](str(i),"same",used) for i in range(64)}),64)
+        self.assertEqual(names,["MiOS Head · Orchestrator","Tune portal naviga"])
+        tm.assert_any_call("set-option","-p","-t","%2","@mios-agent-state","waiting")
+        for goal,expected in [("complete","done"),("blocked","blocked"),("paused","parked")]:
+            self.assertEqual(mod["activity"](dict(mcp_verified=True,native_goal=goal)),expected)
 if __name__=="__main__":unittest.main()

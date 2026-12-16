@@ -131,51 +131,82 @@ def chat(pid, cwd):
     return next(iter(chats)) if len(chats) == 1 else None
 
 
-def callsign(launch, task, used):
-    """Generate a pronounceable display name for this assignment only."""
-    nonce = 0
-    while True:
-        seed = json.dumps([launch, task, nonce]).encode()
-        bits = hashlib.blake2s(seed).digest()
-        alphabet = ("bcdfghjklmnprstvwz", "aeiou")
-        name = "".join(alphabet[i % 2][b % len(alphabet[i % 2])]
-                       for i, b in enumerate(bits[:6])).capitalize()
-        if name not in used:
-            used.add(name)
-            return name
-        nonce += 1
+def task_caption(title, number=None):
+    # Extract the subject, never arbitrary pane text or the worker prompt.
+    title = re.sub(r"^Recovery review of #[0-9]+ +", "Review ", title)
+    title = re.sub(r"^(?:[MPQF]\d+(?:-\d+)?[ :]+|task_\d+[: ]+)+", "", title)
+    words = label(title).split()
+    words = [w for w in words if w.lower() not in {"a","an","the","and","to","of","in","one","mios","add","keep","fix"}]
+    return (" ".join(words) or ("Task " + str(number) if number else "Worker"))[:18].rstrip()
 
 
-def sync_titles(head, workers, rows):
-    """Use canonical titles, keeping interactive approval titles visible."""
-    used = set()
-    panes = {head: ("", "MiOS Head · Orchestrator", "", "")}
-    by_number = {f"task_{r.get('number')}": r for r in rows.values() if r.get("number")}
+def activity(r):
+    if r.get("paused") or r.get("native_goal") == "paused":
+        return "parked"
+    if not r.get("mcp_verified") or r.get("blocker"):
+        return "error"
+    if r.get("headless_status") == "running":
+        return "running"
+    if r.get("native_goal") in ("blocked", "usageLimited", "budgetLimited"):
+        return "blocked"
+    if r.get("native_goal") == "complete":
+        return "done"
+    return "waiting"
+
+
+def sync_titles(head, workers, rows, state=None):
+    """Keep generated assignment captions in the pane, never in chat identity."""
+    panes = {head: ("", "MiOS Head · Orchestrator", "", "", "")}
+    assigned = {}
+    match_caption = {}
+    for m in (state or {}).get("messages", []):
+        if m.get("from") != workers.head or m.get("to") not in workers:
+            continue
+        parts = m.get("message", "").split(" ", 2)
+        if len(parts) == 3 and parts[0] == "/goal":
+            assigned[m["to"], parts[1]] = parts[2]
+    numbered = {f"task_{r.get('number')}": r for r in rows.values() if r.get("number")}
     for owner, (pane, _, _, _, initial) in workers.items():
         task = workers.current.get(owner, initial)
-        row = rows.get(task) or by_number.get(task, {})
+        row = rows.get(task) or numbered.get(task, {})
         launch = workers.launches.get(owner, "")
         if not launch:
             continue
-        alias = callsign(launch, task, used)
-        # Do not attribute another owner's task or leak raw prompts to tmux.
         title = row.get("title", "") if row.get("owner") in (None, "", owner) else ""
-        topic = label(re.sub(r"^Recovery review of #[0-9]+ +", "", title, count=1))
-        panes[pane] = (task, alias + " · " + topic, launch, alias)
-    fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}|#{@mios-workspace-short-name}|#{pane_title}"
+        binding = hashlib.sha256((launch + ":" + task).encode()).hexdigest()[:20]
+        name = task_caption(title, row.get("number"))
+        brief = assigned.get((owner, task), workers.briefs.get(owner, "") if initial == task else "")
+        match = re.match(r"^\[([A-Za-z0-9][A-Za-z0-9 .+/-]{1,17})\]", brief)
+        if match:
+            name = match[1]
+            match_caption[pane] = True
+        panes[pane] = (task, name, launch, binding, workers.activity.get(owner,"waiting"))
+    fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-task-tag}|#{@mios-workspace-short-name}|#{@mios-agent-state}|#{@mios-task-caption}|#{pane_title}"
     for line in tm("list-panes", "-a", "-F", fmt).splitlines():
-        fields = line.split("|", 5)
-        if len(fields) != 6 or fields[0] not in panes:
+        fields = line.split("|", 7)
+        if len(fields) != 8 or fields[0] not in panes:
             continue
-        pane, role, launch, old, short, current = fields
-        task, name, expected, alias = panes[pane]
+        pane, role, launch, old, short, prior, caption, current = fields
+        task, name, expected, binding, status = panes[pane]
         if (pane == head and role != "head") or (pane != head and
                 (role != "worker" or not expected or launch != expected)):
             continue
         if current.startswith("[ ! ]"):
             continue
-        if alias and short != alias:
-            tm("set-option", "-p", "-t", pane, "@mios-workspace-short-name", alias)
+        if pane == head:
+            screen = tm("capture-pane", "-pt", pane)
+            status = "blocked" if "Goal stalled" in screen or "Allow the " in screen else (
+                "running" if "esc to interrupt" in screen.lower() else "waiting")
+            if prior != status:
+                tm("set-option", "-p", "-t", pane, "@mios-agent-state", status)
+        if pane != head:
+            key, _, text = caption.partition(":")
+            if not match_caption.get(pane) and key == binding and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .+/-]{1,17}", text):
+                name = text
+            if short != name:
+                tm("set-option", "-p", "-t", pane, "@mios-workspace-short-name", name)
+            if prior != status:
+                tm("set-option", "-p", "-t", pane, "@mios-agent-state", status)
         if old != name:
             tm("set-option", "-p", "-t", pane, "@mios-workspace-task-tag", name)
         if current != name:
@@ -257,8 +288,14 @@ class Roster(dict):
         self.launches = {}
         self.changed = {}
         self.checkout = {}
+        self.activity = {}
+        self.head = None
+        self.briefs = {}
 
     def bind(self, r, state, key):
+        self.head = key
+        self.briefs[r["worker_id"]] = r.get("task", "")[:22]
+        self.activity[r["worker_id"]] = activity(r)
         if r.get("launch_id") and r.get("handoff_capable_pid") == r["cli_pid"]:
             self.launches[r["worker_id"]] = r["launch_id"]
             if r.get("auto_update_pid") == r["cli_pid"]:
@@ -647,7 +684,7 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
         registry = native._fleet_registry_state(root)
         snapshot = review_snapshot(key, workers, state, registry, now)
         try:
-            sync_titles(head_pane, workers, registry[1])
+            sync_titles(head_pane, workers, registry[1], state)
         except (OSError, subprocess.SubprocessError):
             pass
         target = STATE / ("refill-" + hashlib.sha256(key.encode()).hexdigest() + ".json")

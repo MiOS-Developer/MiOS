@@ -498,6 +498,9 @@ impl HeaderSettings {
             // An unassigned/reserved worker has no synthetic job number.
             let task_tag = "#{?#{m/r:^task[-_][0-9]+$,#{@mios-workspace-task-id}},#{s|^task[-_]|T-|:@mios-workspace-task-id},#{?@mios-workspace-task-tag,#{=/12:@mios-workspace-task-tag},#{=/12:@mios-workspace-task-id}}}";
             let short_worker = format!("#{{?@mios-workspace-task-id,{task_tag},#{{?@mios-workspace-short-name,#{{=/8:@mios-workspace-short-name}},{short_app}}}}}");
+            // A live launch has a generated task caption. Preserve the task ID for
+            // automation and fall back to it when no alias is available.
+            let short_worker = format!("#{{?#{{&&:#{{!=:#{{@mios-worker-launch-id}},}},#{{!=:#{{@mios-workspace-short-name}},}}}},#{{=/18:@mios-workspace-short-name}},{short_worker}}}");
             let worker_or_title = format!("#{{?{owned_worker},{short_worker},#{{pane_title}}}}");
             let role_title = "#{?#{==:#{pane_id},#{@mios-workspace-head}},MiOS head,#{?#{==:#{pane_id},#{@mios-workspace-resource}},System,#{?#{==:#{pane_id},#{@mios-workspace-observer}},Agent monitor,#{pane_title}}}}";
             let role_title = role_title.replace("#{pane_title}", &worker_or_title);
