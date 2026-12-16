@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import glob
+import importlib.util
 import io
 import json
 import math
@@ -19,10 +20,12 @@ from typing import Any, Dict, List, Optional
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
 _LIB = os.path.join(_ROOT, "usr", "lib", "mios")
-if os.path.isdir(_LIB) and _LIB not in sys.path:
-    sys.path.insert(0, _LIB)
-
-import mios_toml
+_MIOS_TOML_PATH = os.path.join(_LIB, "mios_toml.py")
+_MIOS_TOML_SPEC = importlib.util.spec_from_file_location("mios_toml", _MIOS_TOML_PATH)
+if _MIOS_TOML_SPEC is None or _MIOS_TOML_SPEC.loader is None:
+    raise ImportError(f"cannot load shared MiOS TOML library from {_MIOS_TOML_PATH}")
+mios_toml = importlib.util.module_from_spec(_MIOS_TOML_SPEC)
+_MIOS_TOML_SPEC.loader.exec_module(mios_toml)
 
 
 def resolve_colors() -> Dict[str, str]:
