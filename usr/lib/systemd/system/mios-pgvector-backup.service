@@ -33,9 +33,12 @@ Environment=MIOS_PORTS_PGVECTOR=8600
 # ReadWritePaths are dropped; keep the light hardening below.
 ProtectHome=true
 PrivateTmp=true
+UMask=0077
 # Logical dump, gzip'd + timestamped, then prune to the
 # newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0
 # (degrade-open): gate-off, missing client, or a dump error logs and succeeds.
+# The hard link publishes the completed file atomically without replacing a
+# dump already published for the same timestamp.
 ExecStart=/bin/sh -c '\
   case "$$MIOS_PGVECTOR_BACKUP_ENABLE" in \
     0|false|False|FALSE|no|off) echo "mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)"; exit 0 ;; \
@@ -51,24 +54,31 @@ ExecStart=/bin/sh -c '\
   mkdir -p "$$DIR" 2>/dev/null || true; \
   TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \
   OUT="$$DIR/mios-pgvector-$$TS.sql.gz"; \
-  RAW="$$DIR/.mios-pgvector-$$TS.sql.partial"; \
-  ERR="$$DIR/.mios-pgbackup.err"; \
+  if ! WORK=$$(mktemp -d -- "$$DIR/.mios-pgvector-XXXXXXXX"); then \
+    echo "mios-pgvector-backup: could not create private staging directory (degrade-open)"; \
+    exit 0; \
+  fi; \
+  RAW="$$WORK/dump.sql"; \
+  ERR="$$WORK/dump.err"; \
+  PARTIAL="$$WORK/dump.sql.gz"; \
+  cleanup() { rm -f -- "$$RAW" "$$ERR" "$$PARTIAL"; rmdir -- "$$WORK"; }; \
+  trap cleanup EXIT; \
+  trap "exit 0" HUP INT TERM; \
   rc=0; \
   python3 /usr/lib/mios/mios_db_login.py podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > "$$RAW" 2>"$$ERR" || rc=$$?; \
   if [ "$$rc" -ne 0 ] || [ ! -s "$$RAW" ]; then \
     echo "mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 "$$ERR" 2>/dev/null)"; \
-    rm -f "$$RAW" "$$ERR" 2>/dev/null || true; \
     exit 0; \
   fi; \
-  if gzip -c "$$RAW" > "$$OUT.partial" && mv -f "$$OUT.partial" "$$OUT"; then \
-    chmod 0640 "$$OUT" 2>/dev/null || true; \
-    echo "mios-pgvector-backup: wrote $$OUT"; \
-  else \
+  if ! gzip -c "$$RAW" > "$$PARTIAL"; then \
     echo "mios-pgvector-backup: gzip failed (degrade-open)"; \
-    rm -f "$$OUT.partial" "$$RAW" "$$ERR" 2>/dev/null || true; \
     exit 0; \
   fi; \
-  rm -f "$$RAW" "$$ERR" 2>/dev/null || true; \
+  if ! ln -T -- "$$PARTIAL" "$$OUT"; then \
+    echo "mios-pgvector-backup: could not publish $$OUT (degrade-open)"; \
+    exit 0; \
+  fi; \
+  echo "mios-pgvector-backup: wrote $$OUT"; \
   N=$$(ls -1 "$$DIR"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \
   if [ "$$N" -gt "$$KEEP" ]; then \
     ls -1t "$$DIR"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f "$$f" && echo "mios-pgvector-backup: pruned $$f"; done; \
