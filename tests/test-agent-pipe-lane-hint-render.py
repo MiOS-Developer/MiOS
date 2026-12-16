@@ -27,7 +27,7 @@ def renderer() -> str | None:
 
 
 class TestAgentPipeLaneHintRender(unittest.TestCase):
-    def render_hint(self, override: int | None) -> str:
+    def render_hint(self, override: tuple[int, int] | None) -> str:
         binary = renderer()
         self.assertIsNotNone(binary, "build mios-render-quadlets before running this regression")
         with tempfile.TemporaryDirectory(prefix="mios-agent-pipe-hint-") as tmp:
@@ -43,7 +43,8 @@ class TestAgentPipeLaneHintRender(unittest.TestCase):
                 host.parent.mkdir(parents=True)
                 host.write_text(
                     "[ports.categories.inference.pinned]\n"
-                    f"igpu = {override}\n",
+                    f"igpu = {override[0]}\n"
+                    f"win_llm_light = {override[1]}\n",
                     encoding="utf-8",
                 )
 
@@ -54,16 +55,19 @@ class TestAgentPipeLaneHintRender(unittest.TestCase):
             )
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             rendered = unit.read_text(encoding="utf-8")
-            expected = override if override is not None else 11436
-            self.assertIn(f"Environment=MIOS_NO_TOOL_CHOICE_HINTS={expected}\n", rendered)
-            self.assertNotIn("${MIOS_PORTS_IGPU", rendered)
+            expected_igpu, expected_light = override if override is not None else (11436, 11450)
+            self.assertIn(f"Environment=MIOS_NO_TOOL_CHOICE_HINTS={expected_igpu}\n", rendered)
+            self.assertIn(
+                f"Environment=MIOS_KV_PAGING_HINTS={expected_igpu},{expected_light}\n", rendered
+            )
+            self.assertNotIn("${MIOS_PORTS_", rendered)
             return rendered
 
     def test_default_lane_hint_renders_from_port_registry(self):
         self.render_hint(None)
 
     def test_layered_igpu_port_override_moves_lane_hint(self):
-        self.render_hint(18436)
+        self.render_hint((18436, 18450))
 
 
 if __name__ == "__main__":
