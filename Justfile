@@ -553,3 +553,22 @@ vendored-size:
 clean:
     rm -rf .staged-portal
 
+
+# Build and verify both Rust workspaces without changing their lockfiles.
+native-build:
+    cargo build --manifest-path tools/native/Cargo.toml --workspace --locked
+    cargo build --manifest-path src/mios-rs/Cargo.toml --workspace --locked
+
+native-test:
+    cargo test --manifest-path tools/native/Cargo.toml --workspace --locked
+    cargo test --manifest-path src/mios-rs/Cargo.toml --workspace --locked
+
+native-fmt:
+    cargo fmt --manifest-path tools/native/Cargo.toml --all -- --check
+    cargo fmt --manifest-path src/mios-rs/Cargo.toml --all -- --check
+
+native-clippy:
+    cargo clippy --manifest-path tools/native/Cargo.toml --workspace --all-targets --locked -- -D warnings
+    cargo clippy --manifest-path src/mios-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+native-lint: native-fmt native-clippy
