@@ -704,7 +704,8 @@ REFILL_WAKE = "MiOS: MCP refill /goal <current_task_id> <objective>. Honor pause
 
 def wake_screen(screen, draft=False):
     lines = [x.strip() for x in screen.splitlines() if x.strip()]
-    text = " ".join(lines).lower()
+    # The queue editor shortcut is chrome, not another pending draft.
+    text = " ".join(x for x in lines if x != "shift+← edit last queued message").lower()
     expected = "› " + (REFILL_WAKE if draft else "Ask Codex to do anything")
     if expected not in lines[-4:] or len(lines) < 2:
         return False
@@ -713,7 +714,11 @@ def wake_screen(screen, draft=False):
     hint = "tab to queue message" if draft else "← for agents"
     if len(footer) == 3 and footer[-1].lower().startswith(hint):
         footer = [footer[0], footer[-1]]
-    return (len(footer) in (1, 2) and "pursuing goal" in footer[-1].lower()
+    # Codex 0.178 also runs normal head turns with no persistent-goal footer.
+    # Only steer a witnessed busy turn; idle chats retain the goal requirement.
+    busy = (len(footer) == 2 and footer[-1].lower().startswith(hint)
+            and "esc to interrupt" in text and " · " in footer[0])
+    return (len(footer) in (1, 2) and (busy or "pursuing goal" in footer[-1].lower())
             and (len(footer) == 1 or " · " in footer[0])
             and not any(x in text for x in ("compacting context", "making room to continue",
                 "messages to be submitted", "queued message", "approval request", "would you like",
@@ -744,6 +749,11 @@ def wake_stalled(key, workers, head, state, last, now):
             or (not pending and now - last.get(tag, 0) < BUSY_INTERVAL) or state["agents"][key].get("paused")):
         return
     waiting = wake_candidates(key, workers, state, now)
+    # A busy head may already be answering workers. Nudge only after a
+    # full cadence without outbound worker mail, even after daemon restart.
+    if not pending and any(m.get("from") == key and m.get("to") in workers
+                           and now - m.get("created", 0) < BUSY_INTERVAL for m in state["messages"]):
+        return
     if not waiting:
         return
     try:
@@ -795,6 +805,8 @@ def wake_stalled(key, workers, head, state, last, now):
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
+        if state["agents"].get(key, {}).get("paused"):
+            continue
         if not dry:
             refresh_review(key, workers, head[3], state, last, now, head[0])
             wake_stalled(key, workers, head, state, last, now)
@@ -825,6 +837,12 @@ def dispatch(state, seen, last, dry=False):
                     if tag not in seen:
                         notices[tag] = f"{p} {check}"
                 ids.extend(notices)
+            if is_head and isinstance(workers, Roster) and elapsed >= BUSY_INTERVAL:
+                ready = wake_candidates(key, workers, state, now)
+                if ready:
+                    # One coalesced reminder regardless of roster size.
+                    notices["refill"] = f"{len(ready)} waiting for head"
+                    ids.append("refill:" + key + ":" + str(now // BUSY_INTERVAL))
             if not due and not set(ids)-seen:
                 continue
             try:
