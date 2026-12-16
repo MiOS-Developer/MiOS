@@ -2050,6 +2050,11 @@ if TEXTUAL_AVAILABLE:
             return self._start_snapshot("build-log", self.collect_build_log, self.apply_build_log)
 
         def collect_build_log(self):
+            if not IS_WINDOWS and not (os.getenv("MIOS_BUILD_LOG") or os.getenv("MIOS_UNIFIED_LOG")):
+                import mios_build_activity as activity
+                item = next((b for b in activity.samples() if b["status"] == "active"), None)
+                if item:
+                    return activity.tab_snapshot(item, self.build_log_identity, self.build_log_offset)
             available = discover_build_logs()
             if not available:
                 return None
@@ -2094,7 +2099,7 @@ if TEXTUAL_AVAILABLE:
                     self.build_log_phase = line.split("step:", 1)[1].strip()
                 low = line.lower()
                 rendered = Text(line)
-                if any(marker in low for marker in ("[error]", "traceback", "exception", "panic")):
+                if any(marker in low for marker in ("[error]", "step: error ", "step: failed ", "traceback", "exception", "panic")):
                     rendered.stylize(SSOT['error'])
                 elif "[warn]" in low or "warning" in low:
                     rendered.stylize(SSOT['warning'])

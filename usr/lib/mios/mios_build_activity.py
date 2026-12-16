@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """MiOS monitor build activity. Only structured milestones may cross the peer link."""
-import datetime, json, os, re, shutil, socket, subprocess, sys, time
+import datetime, json, os, re, socket, subprocess, time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"mios/agent-relay"
@@ -8,6 +8,9 @@ UNIT = re.compile(r"mios-ps5-([0-9a-f]{7,40})-([0-9]{9,12})\.service")
 EVENTS = (
     (r"^\[(RUN|PASS|FAIL)\] +(\d{1,4}/\d{1,4}) ", "{}  {} stages"),
     (r"^\[57-mios-sys-build\] Attempt (\d+/\d+): Building localhost/([\w.-]+)", "Attempt {}  {}"),
+    (r"^npm warn deprecated", "npm  dependency deprecation warning"),
+    (r"^Successfully installed uv-([0-9.]+)", "Installed uv {}"),
+    (r"^Progress: resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)", "Packages {} resolved {} reused {} downloaded {} added"),
     (r"^STEP (\d+/\d+): (RUN|COPY|FROM|ADD|ENV) ", "Container {}  {}"),
     (r"^\[zcode\] pnpm --filter @zcode/(cli|server|web)", "ZCode  {} build"),
     (r"^\[zcode\] sha256: ([a-f0-9]{12})", "ZCode  archive {}"),
@@ -33,12 +36,17 @@ def local():
             return {}
         unit = max(names,key=lambda s:int(UNIT.fullmatch(s)[2]))
         status = run("systemctl","show",unit,"-p","ActiveState","--value").strip()
-        rows = run("journalctl","-b","-u",unit,"-n","800","-o","short-unix","--no-pager")
+        rows = run("journalctl","-b","-u",unit,"-n","500","-o","short-unix","--no-pager",
+                   "--grep",r"^(\[(RUN|PASS|FAIL|57-mios-sys-build|zcode)\]|STEP |RuntimeError: Agent installer|npm warn deprecated|Successfully installed uv-|Progress: resolved )")
         events = []
         for line in rows.splitlines():
             part = line.split(": ",1)
             if len(part)==2 and (msg:=event(part[1])):
                 events.append([int(float(line.split()[0])),msg])
+        # Keep outer progress and retry context even during a long dependency install.
+        events.sort(key=lambda e: e[0])
+        important = [e for e in events if e[1].startswith(("RUN ", "PASS ", "FAIL", "ERROR", "Attempt "))]
+        events = sorted([e for e in important if e[1].startswith("RUN ")][-1:] + important[-6:] + [e for e in events[-24:] if e not in important], key=lambda e:e[0])
         return dict(unit=unit, status=status, events=events[-32:],node=socket.gethostname(), sampled=int(time.time()))
     except (ValueError, OSError, subprocess.SubprocessError):
         return {}
@@ -67,21 +75,16 @@ def samples(root=ROOT):
 def rows(item):
     return [datetime.datetime.fromtimestamp(t).strftime("%H:%M:%S")+"  "+m for t,m in item["events"]]
 
-def main():
-    while True:
-        width,height=shutil.get_terminal_size()
-        lines=[]
-        for item in samples():
-            lines.append("PS5  "+item["node"]+"  "+UNIT.fullmatch(item["unit"])[1]+"  "+item["status"])
-            lines.extend(rows(item)[-max(1,height-4):])
-        if not lines:
-            lines=["Waiting for a local or connected PS5 build"]
-        lines.append(time.strftime("%H:%M:%S")+"  •  journal milestones  •  Esc close")
-        print("\033[H\033[2J"+"\n".join(("\033[38;5;210m" if "FAIL" in s or "ERROR" in s else "\033[38;5;116m" if i==0 else "\033[38;5;253m")+s[:width-1]+"\033[0m" for i,s in enumerate(lines[:height-1])),flush=True,end="")
-        if "--once" in sys.argv:
-            return
-        time.sleep(4)
-
-if __name__=="__main__":
-    main()
-
+def tab_snapshot(item, previous, offset):
+    path = "PS5-" + item["node"] + "-" + UNIT.fullmatch(item["unit"])[1] + ".journal"
+    history = rows(item)
+    identity = (item["unit"], item["node"], item["status"])
+    replaced = previous != identity
+    cursor = tuple(history)
+    if not replaced and cursor == offset:
+        return None
+    lines = [line[:10] + "step: " + line[10:] for line in history]
+    if item["status"] != "active":
+        lines.append("step: unit " + item["status"])
+    modified = item["events"][-1][0] if history else 0
+    return path, identity, cursor, modified, True, True, lines
