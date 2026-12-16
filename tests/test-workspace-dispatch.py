@@ -146,6 +146,26 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(keys,[("-t","%1","-l",mod["REFILL_WAKE"]),("-t","%1","Enter")])
             keys.clear()
             last.clear()
+            for suffix in ("", " edited"):
+                keys.clear()
+                last.clear()
+                def redraw(cmd,*args):
+                    if cmd == "capture-pane" and keys:
+                        return "Compacting context\nMaking room to continue.\n"+draft
+                    return tm(cmd,*args)
+                with patch.dict(env,tm=redraw):
+                    tick()
+                self.assertEqual(len(keys),1)
+                self.assertIn("draft:h",last)
+                original = draft
+                draft = draft.replace("pauses.", "pauses."+suffix)
+                tick()
+                draft = original
+                tick()
+                self.assertEqual(len(keys),1 if suffix else 2)
+                self.assertNotIn("draft:h",last)
+            keys.clear()
+            last.clear()
             with patch.dict(env,chat=Mock(side_effect=["t","t","changed"])):
                 tick()
             self.assertEqual(len(keys),1)

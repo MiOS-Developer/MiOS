@@ -625,7 +625,7 @@ def wake_screen(screen, draft=False):
     expected = "› " + (REFILL_WAKE if draft else "Ask Codex to do anything")
     if expected not in lines[-4:] or len(lines) < 2:
         return False
-    footer = lines[lines.index(expected) + 1:]
+    footer = lines[len(lines) - lines[::-1].index(expected):]
     # The TUI may wrap the workspace title above its draft key hints.
     hint = "tab to queue message" if draft else "← for agents"
     if len(footer) == 3 and footer[-1].lower().startswith(hint):
@@ -642,13 +642,17 @@ def wake_stalled(key, workers, head, state, last, now):
     """A standalone TUI may leave a native queued notice unconsumed for an entire turn."""
     pane, kind, pid, cwd, _ = head
     tag = "wake:" + key
+    draft_key = "draft:" + key
+    pending = last.pop(draft_key, None)
+    if pending and (pending[:2] != (pane, pid) or now - last.get(tag, 0) >= EVIDENCE):
+        return
     if (kind != "codex" or not isinstance(workers, Roster) or not workers
-            or now - last.get(tag, 0) < EVIDENCE or state["agents"][key].get("paused")):
+            or (not pending and now - last.get(tag, 0) < EVIDENCE) or state["agents"][key].get("paused")):
         return
     waiting = {w for w, slot in workers.items() if slot[1] == "headless-waiting"
                and w in workers.launches and not state["agents"].get(w, {}).get("paused")}
-    if not waiting or any(m["to"] in workers and (m["status"] == "queued" or
-            (m["from"] == key and now - m["created"] < BUSY_INTERVAL)) for m in state["messages"]):
+    if not waiting or (not pending and any(m["to"] in workers and (m["status"] == "queued" or
+            (m["from"] == key and now - m["created"] < BUSY_INTERVAL)) for m in state["messages"])):
         return
     try:
         thread = chat(pid, cwd)
@@ -664,23 +668,33 @@ def wake_stalled(key, workers, head, state, last, now):
                     and int(fields[6]) > len(REFILL_WAKE)+4
                     and API["mios_worker_launch"].descendant(pid,int(fields[5]))
                     and chat(pid,cwd) == thread and read(STATE/"state.json")["agents"].get(key) == state["agents"][key])
-        if not witnessed() or not wake_screen(tm("capture-pane","-pt",pane)):
+        if not witnessed() or (pending and pending[2] != thread):
             return
-        # Fixed text only. Never submit a changed draft or a command to a shell.
-        last[tag] = now
         event = dict(at=now, recipient=key, pane=pane, template="stall-review", workers=len(waiting),
                      receipts=[], health=False)
-        record(dict(event,status="wake-attempt"))
-        tm("send-keys","-t",pane,"-l",REFILL_WAKE)
-        for _ in range(8):
-            time.sleep(.15)
+        if not pending:
+            if not wake_screen(tm("capture-pane","-pt",pane)):
+                return
+            last[tag] = now
+            record(dict(event,status="wake-attempt"))
+            tm("send-keys","-t",pane,"-l",REFILL_WAKE)
+        # A queued draft can outlive a redraw. Retain ownership only in memory,
+        # for this exact head, chat and attempt. Never reconstruct it on restart.
+        for _ in range(1 if pending else 8):
+            if not pending:
+                time.sleep(.15)
             screen = tm("capture-pane","-pt",pane)
-            if wake_screen(screen):
+            if not pending and wake_screen(screen):
                 continue
-            if (wake_screen(screen,draft=True) and witnessed()
-                    and wake_screen(tm("capture-pane","-pt",pane),draft=True)):
-                tm("send-keys","-t",pane,"Enter")
-                record(dict(event,status="wake-submitted"))
+            if wake_screen(screen,draft=True):
+                if witnessed() and wake_screen(tm("capture-pane","-pt",pane),draft=True):
+                    tm("send-keys","-t",pane,"Enter")
+                    record(dict(event,status="wake-submitted"))
+                    return
+            elif not ("Compacting context" in screen and
+                      wake_screen(screen.replace("Compacting context","").replace("Making room to continue",""),draft=True)):
+                return
+            last[draft_key] = (pane, pid, thread)
             return
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         print("workspace wake deferred", pane, flush=True)
