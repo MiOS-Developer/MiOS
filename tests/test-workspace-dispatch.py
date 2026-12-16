@@ -107,6 +107,9 @@ class Dispatch(unittest.TestCase):
         draft = screen.replace("Ask Codex to do anything",mod["REFILL_WAKE"])
         wrapped = draft.replace("Pursuing", "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing")
         self.assertTrue(mod["wake_screen"](wrapped,True))
+        empty = wrapped.replace(mod["REFILL_WAKE"],"Ask Codex to do anything").replace("tab to queue message","← for agents")
+        self.assertTrue(mod["wake_screen"](empty))
+        self.assertFalse(mod["wake_screen"](empty.replace("← for agents", "unknown footer")))
         self.assertFalse(mod["wake_screen"](wrapped.replace("Model · /work · MiOS AI", "user draft"),True))
         for block in ("Compacting context","Reviewing approval request","Goal paused","Queued message",
                       "Messages to be submitted","Conversation interrupted","Esc to cancel"):
