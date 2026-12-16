@@ -392,15 +392,29 @@ _state: dict = {
 _stop_event = threading.Event()
 
 
+def _native_sample(now):
+    """Import measured supervisor data only. Keep actual classifications and cron results."""
+    try:
+        sample = json.loads((STATE_DIR / "native/state.json").read_text())
+        if (isinstance(sample, dict) and isinstance(sample.get("ts"), (int, float))
+                and 0 <= now - sample["ts"] <= 30 and isinstance(sample.get("metrics"), dict)):
+            return {k: sample[k] for k in ("ts", "uptime_s", "metrics", "hardware", "theme") if k in sample}
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def _atomic_write_state() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # Multiple handlers can publish concurrently. Serialize the entire replace.
     with _state_lock:
         snapshot = dict(_state)
         snapshot["ts"] = time.time()
-    tmp = STATE_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(snapshot, separators=(",", ":")))
-    os.chmod(tmp, 0o644)
-    tmp.replace(STATE_FILE)
+        snapshot["miosd"] = _native_sample(snapshot["ts"])
+        tmp = STATE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(snapshot, separators=(",", ":")))
+        os.chmod(tmp, 0o644)
+        tmp.replace(STATE_FILE)
 
 
 def _update_state(section: str, value) -> None:

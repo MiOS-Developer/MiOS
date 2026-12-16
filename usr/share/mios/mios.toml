@@ -28859,9 +28859,10 @@ WantedBy = 'multi-user.target'
 [units."mios-daemon.service".Unit]
 comment = "# AI-hint: Systemd unit file defining the core MiOS daemon; it consolidates log watching, cron gating, and agent nudging into a single process using a local qwen3 model to update the state.json file used by the OWUI sidecar.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 comment_1 = "# /usr/lib/systemd/system/mios-daemon.service\n#\n# MiOS consolidated micro-LLM daemon. Replaces three predecessors\n# (mios-log-watcher + mios-cron-director + mios-agent-nudger) with\n# ONE process that subscribes to journald once, holds a single\n# qwen3:0.6b-cpu client (keep_alive=-1 forever, num_gpu=0 CPU-only\n# per Law 7 OFFLINE-FIRST + \"always-on agentic OS\"), and dispatches\n# the three handlers off a single event stream. Writes a unified\n# /var/lib/mios/daemon/state.json the OWUI mios_sidecar Filter polls.\n#\n# Operator directive 2026-05-17: \"ALL to be consolidated to one\n# mios daemon/agent\" + \"keep_alive should be TRUE for a TRULY\n# Agentic OS--MiOS!\"\n\n"
-Description = "'MiOS' consolidated micro-LLM daemon (log classify + refusal detect + cron gate)"
+Description = "MiOS supervised agent, journal and scheduling helper"
 Documentation = 'file:///usr/libexec/mios/mios-daemon'
-After = 'mios-llm-light.service network.target'
+After = 'mios-llm-light.service network.target miosd.service'
+PartOf = 'miosd.service'
 Wants = 'mios-llm-light.service'
 ConditionPathExists = '/usr/libexec/mios/mios-daemon'
 
@@ -31022,14 +31023,15 @@ WantedBy = 'multi-user.target default.target'
 
 [units."miosd.service".Unit]
 comment = "# AI-hint: Systemd service unit for the native Rust miosd supervisor daemon.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = 'MiOS Native System Daemon & Supervisor (Rust miosd)'
+Description = 'MiOS system supervisor (miosd)'
 Documentation = 'file:///usr/libexec/mios/miosd'
 After = 'network.target mios-llm-light.service'
+Upholds = 'mios-daemon.service'
 Wants = 'mios-llm-light.service'
 
 [units."miosd.service".Service]
 Type = 'simple'
-ExecStart = '/usr/libexec/mios/miosd daemon --state-dir=/var/lib/mios/daemon'
+ExecStart = '/usr/libexec/mios/miosd daemon --state-dir=/var/lib/mios/daemon/native'
 Restart = 'always'
 RestartSec = '3s'
 User = 'mios-ai'

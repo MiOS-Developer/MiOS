@@ -1,14 +1,15 @@
 # AI-hint: Systemd service unit for the native Rust miosd supervisor daemon.
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
-Description=MiOS Native System Daemon & Supervisor (Rust miosd)
+Description=MiOS system supervisor (miosd)
 Documentation=file:///usr/libexec/mios/miosd
 After=network.target mios-llm-light.service
+Upholds=mios-daemon.service
 Wants=mios-llm-light.service
 
 [Service]
 Type=simple
-ExecStart=/usr/libexec/mios/miosd daemon --state-dir=/var/lib/mios/daemon
+ExecStart=/usr/libexec/mios/miosd daemon --state-dir=/var/lib/mios/daemon/native
 Restart=always
 RestartSec=3s
 User=mios-ai

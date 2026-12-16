@@ -1217,6 +1217,7 @@ a2a.mdns_discovery  MIOS_A2A_MDNS_DISCOVERY
 a2a.mdns_service_type  MIOS_A2A_MDNS_SERVICE_TYPE
 a2a.mdns_advertise  MIOS_A2A_MDNS_ADVERTISE
 a2a.mdns_refresh_sec  MIOS_A2A_MDNS_REFRESH_SEC
+mcp.phase_metrics  MIOS_MCP_PHASE_METRICS
 mcp.protocol_version  MIOS_MCP_PROTOCOL_VERSION
 mcp.python  MIOS_MCP_PYTHON
 mcp.wheelhouse  MIOS_MCP_WHEELHOUSE
@@ -7129,6 +7130,7 @@ units.mios-daemon.service.Unit.comment_1  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_CO
 units.mios-daemon.service.Unit.Description  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_DESCRIPTION
 units.mios-daemon.service.Unit.Documentation  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_DOCUMENTATION
 units.mios-daemon.service.Unit.After  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_AFTER
+units.mios-daemon.service.Unit.PartOf  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_PARTOF
 units.mios-daemon.service.Unit.Wants  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_WANTS
 units.mios-daemon.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_DAEMON_SERVICE_UNIT_CONDITIONPATHEXISTS
 units.mios-daemon.service.Service.Type  MIOS_UNITS_MIOS_DAEMON_SERVICE_SERVICE_TYPE
@@ -8026,6 +8028,7 @@ units.mios-pgvector-backup.service.Service.Environment#2  MIOS_UNITS_MIOS_PGVECT
 units.mios-pgvector-backup.service.Service.comment_4  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_SERVICE_COMMENT_4
 units.mios-pgvector-backup.service.Service.ProtectHome  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_SERVICE_PROTECTHOME
 units.mios-pgvector-backup.service.Service.PrivateTmp  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_SERVICE_PRIVATETMP
+units.mios-pgvector-backup.service.Service.UMask  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_SERVICE_UMASK
 units.mios-pgvector-backup.service.Service.comment_5  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_SERVICE_COMMENT_5
 units.mios-pgvector-backup.service.Service.ExecStart  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_SERVICE_EXECSTART
 units.mios-pgvector-backup.service.Install.WantedBy  MIOS_UNITS_MIOS_PGVECTOR_BACKUP_SERVICE_INSTALL_WANTEDBY
@@ -8662,6 +8665,7 @@ units.miosd.service.Unit.comment  MIOS_UNITS_MIOSD_SERVICE_UNIT_COMMENT
 units.miosd.service.Unit.Description  MIOS_UNITS_MIOSD_SERVICE_UNIT_DESCRIPTION
 units.miosd.service.Unit.Documentation  MIOS_UNITS_MIOSD_SERVICE_UNIT_DOCUMENTATION
 units.miosd.service.Unit.After  MIOS_UNITS_MIOSD_SERVICE_UNIT_AFTER
+units.miosd.service.Unit.Upholds  MIOS_UNITS_MIOSD_SERVICE_UNIT_UPHOLDS
 units.miosd.service.Unit.Wants  MIOS_UNITS_MIOSD_SERVICE_UNIT_WANTS
 units.miosd.service.Service.Type  MIOS_UNITS_MIOSD_SERVICE_SERVICE_TYPE
 units.miosd.service.Service.ExecStart  MIOS_UNITS_MIOSD_SERVICE_SERVICE_EXECSTART

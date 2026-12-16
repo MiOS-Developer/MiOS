@@ -427,6 +427,10 @@ Only local pane receipts enable pane controls. Workers address a remote
 member through their own head with `@peer <member-id> <message>`. Transport
 acceptance does not prove that the recipient acted on the message.
 
-The compact system strip reports the current supervisor. The System view
-also shows the separate Rust `miosd` unit, disabled by the system preset
-pending task #2574. Keep a single writer for supervisor state.
+The system supervisor is `miosd.service`. It upholds the journal, scheduling
+and agent helper `mios-daemon.service`. Stop or restart the supervisor to
+manage both. The helper retains its database identity and resource limits.
+Only Rust writes `/var/lib/mios/daemon/native/state.json`. Only the helper
+publishes `/var/lib/mios/daemon/state.json`. Its nested `miosd` sample is
+null when missing or stale. Classification and cron decisions come from
+the actual handler loops. Workspace dispatch stays in the owning user session.

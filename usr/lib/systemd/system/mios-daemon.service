@@ -15,9 +15,10 @@
 # mios daemon/agent" + "keep_alive should be TRUE for a TRULY
 # Agentic OS--MiOS!"
 
-Description='MiOS' consolidated micro-LLM daemon (log classify + refusal detect + cron gate)
+Description=MiOS supervised agent, journal and scheduling helper
 Documentation=file:///usr/libexec/mios/mios-daemon
-After=mios-llm-light.service network.target
+After=mios-llm-light.service network.target miosd.service
+PartOf=miosd.service
 Wants=mios-llm-light.service
 ConditionPathExists=/usr/libexec/mios/mios-daemon
 

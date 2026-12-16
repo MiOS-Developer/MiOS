@@ -34,6 +34,34 @@ class TestMiosdSupervisor(unittest.TestCase):
         self.assertIn("Restart=always", content)
         self.assertIn("WantedBy=multi-user.target", content)
 
+    def test_supervised_helper_and_state(self):
+        import runpy
+        from unittest.mock import patch
+        units = ROOT / "usr/lib/systemd/system"
+        self.assertIn("Upholds=mios-daemon.service", (units / "miosd.service").read_text())
+        self.assertIn("PartOf=miosd.service", (units / "mios-daemon.service").read_text())
+        self.assertIn("--state-dir=/var/lib/mios/daemon/native", (units / "miosd.service").read_text())
+        preset = (units.parent / "system-preset/90-mios.preset").read_text().splitlines()
+        self.assertIn("enable miosd.service", preset)
+        self.assertIn("disable mios-daemon.service", preset)
+        root = pathlib.Path(self.tmpdir.name)
+        with patch.dict(os.environ, MIOS_DAEMON_STATE_DIR=str(root)):
+            helper = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-daemon"))
+        native = root / "native/state.json"
+        native.parent.mkdir()
+        for ts in (time.time()-60, time.time(), time.time()+90):
+            native.write_text(json.dumps(dict(ts=ts, metrics={"cpu_percent": 23}, classify="fake")))
+            helper["_update_state"]("classify", "observed")
+            result = json.loads((root / "state.json").read_text())
+            self.assertEqual(result["classify"], "observed")
+            if abs(time.time()-ts) < 30:
+                self.assertEqual(result["miosd"]["metrics"]["cpu_percent"], 23)
+                self.assertNotIn("classify", result["miosd"])
+            else:
+                self.assertIsNone(result["miosd"])
+        native.write_text("{")
+        self.assertIsNone(helper["_native_sample"](time.time()))
+
     def test_daemon_state_schema_and_memory_ceiling(self):
         """Verify state schema structure, memory ceiling <15MB, and required fields."""
         state_data = {
