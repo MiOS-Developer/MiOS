@@ -10,19 +10,23 @@ import json
 import logging
 import os
 import time
-from typing import Optional
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, Optional, TypeAlias
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 log = logging.getLogger("mios-agent-pipe")
 
-_get_client = None
-_VERB_CATALOG: dict = {}
-_MCP_CLIENT_TOOLS: dict = {}
-_MCP_CLIENT_LOCK = None
-_loads_lenient = None
-_embed_one = None
+Vector: TypeAlias = list[float]
+EmbedOne: TypeAlias = Callable[..., Awaitable[Vector | None]]
+
+_get_client: Callable[..., Any] | None = None
+_VERB_CATALOG: dict[str, dict[str, Any]] = {}
+_MCP_CLIENT_TOOLS: dict[str, dict[str, Any]] = {}
+_MCP_CLIENT_LOCK: Any = None
+_loads_lenient: Callable[[str], Any] | None = None
+_embed_one: EmbedOne | None = None
 
 _EMBED_COOLDOWN_SECS = float(
     os.environ.get("MIOS_EMBED_COOLDOWN_SECS", "60") or 60)
@@ -38,8 +42,12 @@ def _embed_note_failure() -> None:
     global _embed_cooldown_until
     _embed_cooldown_until = time.time() + _EMBED_COOLDOWN_SECS
 
-def configure(*, get_client=None, verb_catalog=None, mcp_client_tools=None,
-              mcp_client_lock=None, loads_lenient=None, embed_one=None) -> None:
+def configure(*, get_client: Callable[..., Any] | None = None,
+              verb_catalog: dict[str, dict[str, Any]] | None = None,
+              mcp_client_tools: dict[str, dict[str, Any]] | None = None,
+              mcp_client_lock: Any = None,
+              loads_lenient: Callable[[str], Any] | None = None,
+              embed_one: EmbedOne | None = None) -> None:
     """Inject server.py's runtime deps (HTTP client, verb catalog, MCP registry +
     lock, the per-vector embedder, the lenient JSON loader). Mutable
     catalogs/registries are injected BY REFERENCE so server-side mutation stays
@@ -60,7 +68,21 @@ def configure(*, get_client=None, verb_catalog=None, mcp_client_tools=None,
     if embed_one is not None:
         _embed_one = embed_one
 
-def _cosine(a: list[float], b: list[float]) -> float:
+
+async def _embed(text: str, *, prefix: str | None = None,
+                 background: bool | None = None) -> Vector | None:
+    """Call the injected embedder, or degrade-open when none is configured."""
+    embedder = _embed_one
+    if embedder is None:
+        return None
+    kwargs: dict[str, Any] = {}
+    if prefix is not None:
+        kwargs["prefix"] = prefix
+    if background is not None:
+        kwargs["background"] = background
+    return await embedder(text, **kwargs)
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
     dot = 0.0
@@ -75,7 +97,7 @@ def _cosine(a: list[float], b: list[float]) -> float:
     import math
     return dot / (math.sqrt(na) * math.sqrt(nb))
 
-def _verb_embed_text(vname: str, vcfg: dict) -> str:
+def _verb_embed_text(vname: str, vcfg: Mapping[str, Any]) -> str:
     """P1 TDWA: the text embedded for verb retrieval -- the MODEL-FACING name (the P1
     model_name alias if any, else the key) + the description + the synthetic example
     queries. Cosine selection then rides realistic user phrasings, not just the terse
@@ -101,17 +123,17 @@ def _verb_embed_fingerprint() -> str:
         h.update(_verb_embed_text(vname, vcfg).encode("utf-8")); h.update(b"\x00")
     return h.hexdigest()
 
-_VERB_EMBEDDINGS: dict[str, list[float]] = {}
+_VERB_EMBEDDINGS: dict[str, Vector] = {}
 _VERB_EMBEDDINGS_LOCK = asyncio.Lock()
-_MCP_EMBEDDINGS: dict[str, list[float]] = {}
+_MCP_EMBEDDINGS: dict[str, Vector] = {}
 
-def _tool_embedding(name: str):
+def _tool_embedding(name: str) -> Vector | None:
     """Retrieval vector for a tool name: a native verb (by resolved key) OR an external MCP
     tool (by its mcp.<id>.<tool> name). None if neither is embedded (-> priority fallback)."""
     v = _VERB_EMBEDDINGS.get(name)
     return v if v is not None else _MCP_EMBEDDINGS.get(name)
 
-def _mcp_embed_text(info: dict) -> str:
+def _mcp_embed_text(info: Mapping[str, Any]) -> str:
     tool = str(info.get("tool") or "")
     ns = str(info.get("namespace") or "")
     facing = tool if (ns and tool.startswith(ns)) else (ns + tool)
@@ -121,7 +143,7 @@ def _mcp_embed_text(info: dict) -> str:
         txt += "\nExample requests: " + " | ".join(ex)
     return txt
 
-_MCP_EMBED_CACHE: dict[str, list[float]] = {}   # sha256(text) -> vector, persisted
+_MCP_EMBED_CACHE: dict[str, Vector] = {}   # sha256(text) -> vector, persisted
 _MCP_EMBED_CACHE_LOADED = False
 
 async def _mcp_embed_new_tools() -> None:
@@ -152,7 +174,7 @@ async def _mcp_embed_new_tools() -> None:
             if vec is None:
                 if _embed_in_cooldown():
                     break
-                vec = await _embed_one(txt, prefix="search_document: ", background=True)
+                vec = await _embed(txt, prefix="search_document: ", background=True)
                 if not vec:
                     _embed_note_failure()
                     break
@@ -176,14 +198,15 @@ async def _ensure_verb_embeddings() -> None:
 
         pg_success = False
         try:
-            from mios_pg import execute as pg_execute
+            import mios_pg as _mios_pg
+            pg_execute = getattr(_mios_pg, "execute")
             rows = await pg_execute(
                 "SELECT name, emb, emb_model, emb_version FROM verb WHERE hidden = false AND (tier = 'core' OR tier = 'common')",
                 fetch=True
             )
             if isinstance(rows, list):
                 pg_success = True
-                db_embs = {}
+                db_embs: dict[str, Vector] = {}
                 for r in rows:
                     name = r.get("name")
                     emb = r.get("emb")
@@ -205,7 +228,7 @@ async def _ensure_verb_embeddings() -> None:
                         continue
                     if _embed_in_cooldown():
                         break
-                    vec = await _embed_one(_verb_embed_text(vname, vcfg), prefix="search_document: ")
+                    vec = await _embed(_verb_embed_text(vname, vcfg), prefix="search_document: ")
                     if not vec:
                         _embed_note_failure()
                         break
@@ -241,7 +264,7 @@ async def _ensure_verb_embeddings() -> None:
                     continue
                 if _embed_in_cooldown():
                     break
-                vec = await _embed_one(_verb_embed_text(vname, vcfg))
+                vec = await _embed(_verb_embed_text(vname, vcfg))
                 if not vec:
                     _embed_note_failure()
                     break
@@ -253,7 +276,7 @@ async def _ensure_verb_embeddings() -> None:
             log.info("verb JSON embeddings ready: %d entries (rebuilt=%s)",
                      len(_VERB_EMBEDDINGS), rebuilt)
 
-_APP_EMBEDDINGS: dict[str, dict] = {}   # key -> {vec, record}
+_APP_EMBEDDINGS: dict[str, dict[str, Any]] = {}   # key -> {vec, record}
 _APP_INV_MTIME: float = 0.0
 _APP_INV_LOCK = asyncio.Lock()
 _APP_INV_CACHE_FILE = os.environ.get(
@@ -273,14 +296,15 @@ _VERB_EMBED_PERSIST = os.environ.get(
     "/var/lib/mios/agent-env/verb-embeddings.json",
 )
 
-def _load_persisted_embeddings(path: str) -> dict:
+def _load_persisted_embeddings(path: str) -> dict[str, Any]:
     try:
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
 
-def _save_persisted_embeddings(path: str, data: dict) -> None:
+def _save_persisted_embeddings(path: str, data: Mapping[str, Any]) -> None:
     try:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -340,8 +364,11 @@ async def _refresh_app_inventory(force: bool = False, background: bool = True) -
             if not line:
                 continue
             try:
-                rec = _loads_lenient(line)
+                loader = _loads_lenient
+                rec = loader(line) if loader is not None else json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
                 continue
             key = f"{rec.get('category','')}::{rec.get('name','')}::{rec.get('launch','')}"
             seen_keys.add(key)
@@ -350,7 +377,7 @@ async def _refresh_app_inventory(force: bool = False, background: bool = True) -
             if _embed_in_cooldown():
                 continue
             blob = f"{rec.get('name','')}: {rec.get('description','')}".strip()
-            vec = await _embed_one(blob, prefix="search_document: ", background=background)
+            vec = await _embed(blob, prefix="search_document: ", background=background)
             if not vec:
                 _embed_note_failure()
                 continue
@@ -377,7 +404,7 @@ async def tool_search_logic(query: str = "", limit: int = 5, namespace: str = ""
     ns_f = (namespace or "").strip()
     tier_f = (tier or "").strip().lower()
 
-    def _meta(name):  # -> (namespace, tier, sig, desc)
+    def _meta(name: str) -> tuple[str, str, str, str]:  # namespace, tier, sig, desc
         if name.startswith("mcp."):
             mi = _MCP_CLIENT_TOOLS.get(name) or {}
             return (str(mi.get("namespace") or ""), str(mi.get("tier") or "rare"),
@@ -386,11 +413,11 @@ async def tool_search_logic(query: str = "", limit: int = 5, namespace: str = ""
         return ("", str(v.get("tier") or ""), str(v.get("sig") or ""),
                 str(v.get("desc") or ""))
 
-    def _passes(name):
+    def _passes(name: str) -> bool:
         ns, tr, _s, _d = _meta(name)
         return (not (ns_f and ns != ns_f)) and (not (tier_f and tr != tier_f))
 
-    def _shape(name, score):
+    def _shape(name: str, score: float) -> dict[str, Any]:
         ns, tr, sig, desc = _meta(name)
         sc = round(float(score), 4)
         if dl == "names":
@@ -401,16 +428,17 @@ async def tool_search_logic(query: str = "", limit: int = 5, namespace: str = ""
                 "namespace": ns, "score": sc}
 
     await _ensure_verb_embeddings()
-    qvec = await _embed_one(query, prefix="search_query: ")
-    hits: list[dict] = []
+    qvec = await _embed(query, prefix="search_query: ")
+    hits: list[dict[str, Any]] = []
     cap = max(1, min(20, int(limit or 5)))
 
     pg_success = False
-    scored = []
+    scored: list[tuple[float, str]] = []
     if qvec:
         try:
             import mios_pg as _mios_pg
-            rows = await _mios_pg.execute(
+            pg_execute = getattr(_mios_pg, "execute")
+            rows = await pg_execute(
                 "SELECT name, 1 - (emb <=> %(qvec)s::vector) AS score FROM verb "
                 "WHERE hidden = false AND emb IS NOT NULL",
                 {"qvec": qvec},
@@ -455,7 +483,7 @@ async def tool_search_logic(query: str = "", limit: int = 5, namespace: str = ""
     return JSONResponse({"hits": hits, "query": query, "embedded": bool(qvec),
                          "namespace": ns_f, "tier": tier_f, "detail_level": dl})
 
-_APP_REFRESH_TASK: Optional[asyncio.Task] = None
+_APP_REFRESH_TASK: Optional[asyncio.Task[Any]] = None
 
 
 def _refresh_app_inventory_soon() -> None:
@@ -475,8 +503,8 @@ async def app_search_logic(query: str = "", limit: int = 5) -> JSONResponse:
         _refresh_app_inventory_soon()
     else:
         await _refresh_app_inventory(background=False)
-    qvec = await _embed_one(query, prefix="search_query: ")
-    hits: list[dict] = []
+    qvec = await _embed(query, prefix="search_query: ")
+    hits: list[dict[str, Any]] = []
     if qvec and _APP_EMBEDDINGS:
         scored = [
             (_cosine(qvec, entry["vec"]), entry["record"])

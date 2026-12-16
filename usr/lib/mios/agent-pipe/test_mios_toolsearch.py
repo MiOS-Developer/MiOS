@@ -7,7 +7,9 @@ import json
 import time
 import math
 import os
+import sys
 import tempfile
+import types
 
 import mios_toolsearch as ts
 
@@ -198,6 +200,59 @@ def test_verb_embed_fingerprint_deterministic_and_stale():
     cat3 = {**cat, "read_file": {"tier": "common", "desc": "read a file slowly"}}
     _reset(catalog=cat3)
     assert ts._verb_embed_fingerprint() != fp1
+
+def test_verb_embed_fingerprint_and_persisted_cache_golden():
+    catalog = {
+        "web_search": {"tier": "core", "desc": "search the web"},
+        "read_file": {"tier": "common", "desc": "read a file"},
+        "reboot": {"tier": "rare", "desc": "reboot the host"},
+    }
+
+    async def _fixture_embed(text, prefix=None, **_kwargs):
+        return {"read_file: read a file": [0.0, 1.0],
+                "web_search: search the web": [0.25, 0.5]}[text]
+
+    async def _no_database(*_args, **_kwargs):
+        return None
+
+    fake_pg = types.ModuleType("mios_pg")
+    fake_pg.execute = _no_database
+    previous_pg = sys.modules.get("mios_pg")
+    previous_persist = ts._VERB_EMBED_PERSIST
+    previous_embedder = ts._embed_one
+    previous_catalog = ts._VERB_CATALOG
+    previous_embeddings = dict(ts._VERB_EMBEDDINGS)
+    try:
+        sys.modules["mios_pg"] = fake_pg
+        _reset(verb_emb={}, catalog=catalog, embed_one=_fixture_embed)
+        with tempfile.TemporaryDirectory(prefix="mios-toolsearch-golden-") as tmp:
+            path = os.path.join(tmp, "verb-embeddings.json")
+            ts._VERB_EMBED_PERSIST = path
+            fp = ts._verb_embed_fingerprint()
+            assert fp == "319f8a51b044a5b73ca8379357fac419049a5f9b94b0216242cec4c5fedcb391", fp
+            _run(ts._ensure_verb_embeddings())
+            expected = (
+                b'{"__fingerprint__": "319f8a51b044a5b73ca8379357fac419049a5f9b94b0216242cec4c5fedcb391", '
+                b'"web_search": [0.25, 0.5], "read_file": [0.0, 1.0]}'
+            )
+            with open(path, "rb") as stream:
+                assert stream.read() == expected
+            assert ts._load_persisted_embeddings(path) == {
+                "__fingerprint__": fp,
+                "web_search": [0.25, 0.5],
+                "read_file": [0.0, 1.0],
+            }
+            assert not os.path.exists(path + ".tmp")
+    finally:
+        if previous_pg is None:
+            sys.modules.pop("mios_pg", None)
+        else:
+            sys.modules["mios_pg"] = previous_pg
+        ts._VERB_EMBED_PERSIST = previous_persist
+        ts._embed_one = previous_embedder
+        ts._VERB_CATALOG = previous_catalog
+        ts._VERB_EMBEDDINGS.clear()
+        ts._VERB_EMBEDDINGS.update(previous_embeddings)
 
 def test_embedding_prefix_hygiene():
     embedded_calls = []
