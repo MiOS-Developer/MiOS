@@ -3681,6 +3681,12 @@ allow_libvirt_bridge   = true   # for VM networking
 # overlay; never derive it from the machine building the image. A dual-stack
 # value is one IPv4 and one IPv6 address, separated by a comma.
 [k3s]
+# Optional host-only roster. Leave empty for existing explicit cluster roles.
+# Set machine_name to the local roster name. Agents never vote. Servers still
+# require explicit roles and joining nodes require their own server_url.
+machines = []
+agents = []
+machine_name = ""
 node_ip = ""
 
 # [k3s.cluster] -- one embedded-etcd cluster across the Blades (ADR-0031 decision 2).

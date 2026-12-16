@@ -44,11 +44,39 @@ class ConfigError(Exception):
     """[k3s.cluster] holds a value this projector refuses to render."""
 
 
+def voters(machines, agents):
+    """Preserve roster order. Explicit non-voters can never become seed servers."""
+    for names in (machines, agents):
+        if not isinstance(names, list) or any(not isinstance(n, str) or not n or n.strip() != n for n in names):
+            raise ConfigError("expected lists of nonempty machine names")
+        if len(set(names)) != len(names):
+            raise ConfigError("duplicate machine name")
+    if set(agents) - set(machines):
+        raise ConfigError("[k3s].agents contains an unknown machine")
+    eligible = [name for name in machines if name not in agents]
+    if machines and (not eligible or (len(machines) >= 3 and len(eligible) < 2)):
+        raise ConfigError("insufficient eligible voters")
+    return eligible[:3 if len(machines) >= 3 else 1]
+
+
 def cluster_section(doc):
     k3s = doc.get("k3s") or {}
     section = k3s.get("cluster") or {}
     if not isinstance(section, dict):
         raise ConfigError("[k3s.cluster] must be a table")
+    machines, agents = k3s.get("machines", []), k3s.get("agents", [])
+    vote = voters(machines, agents)
+    if machines:
+        local = _str(k3s, "machine_name")
+        if local not in machines:
+            raise ConfigError("explicit roster requires [k3s].machine_name in machines")
+        role = _str(section, "role")
+        if local not in vote:
+            if role and role != "agent":
+                raise ConfigError("non-voter configured as server")
+            section = dict(section, role="agent")
+        elif role not in ("server-init", "server") or (role == "server-init" and local != vote[0]):
+            raise ConfigError("voter requires an explicit compatible server role")
     return section
 
 

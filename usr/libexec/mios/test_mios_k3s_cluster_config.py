@@ -43,6 +43,24 @@ def load_projector():
 P = load_projector()
 
 
+class TestRoster(unittest.TestCase):
+    def test_agents_do_not_vote(self):
+        machines = ["primary", "wsl", "cloud"]
+        self.assertEqual(P.voters(machines, ["wsl"]), ["primary", "cloud"])
+        cfg = dict(machines=machines, agents=["wsl"], machine_name="wsl")
+        self.assertEqual(P.cluster_section({"k3s": cfg})["role"], "agent")
+        with self.assertRaises(P.ConfigError):
+            P.cluster_section({"k3s": dict(cfg, cluster={"role": "server"})})
+        self.assertEqual(P.cluster_section({"k3s": dict(cfg, machine_name="cloud", cluster={"role": "server"})})["role"], "server")
+
+    def test_refuse_invalid_rosters(self):
+        for machines, agents in [(["a"], ["a"]), (["a"], ["b"]), (["a","b","c"], ["b","c"]), (["a","a"], []), (["a"], "a")]:
+            with self.assertRaises(P.ConfigError):
+                P.voters(machines, agents)
+        self.assertEqual(P.voters(["a","b"], []), ["a"])
+        self.assertEqual(P.voters(["a","b","c","d"], ["b"]), ["a","c","d"])
+
+
 def run_cli(host_toml, config_dir, *args):
     vendor = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
     env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
