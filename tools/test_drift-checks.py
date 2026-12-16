@@ -1093,7 +1093,7 @@ globs = ["*"]
 
 
 class TestFileBudgetFailsClosed(unittest.TestCase):
-    def _run(self, toml, boot=True):
+    def _run(self, toml, boot=True, extra=None):
         d = tempfile.mkdtemp(prefix="budget-")
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "usr/share/mios"))
@@ -1101,6 +1101,9 @@ class TestFileBudgetFailsClosed(unittest.TestCase):
             fh.write(toml)
         with open(os.path.join(d, "README"), "w") as fh:
             fh.write("x\n")
+        for rel, body in (extra or {}).items():
+            with open(os.path.join(d, rel), "w") as fh:
+                fh.write(body)
         subprocess.run(["git", "-C", d, "init", "-q"], check=True)
         subprocess.run(["git", "-C", d, "add", "-A"], check=True, capture_output=True)
         # The sister repo has its own budget (ADR-0030: 500 EACH per repo).
@@ -1117,6 +1120,50 @@ class TestFileBudgetFailsClosed(unittest.TestCase):
     def test_a_well_formed_budget_passes(self):
         r = self._run(_BUDGET_TOML)
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    # Headroom (operator ruling, 12-12 census): fail only past ceiling + allowance.
+    @staticmethod
+    def _with(toml, **keys):
+        add = "".join("%s = %s\n" % kv for kv in keys.items())
+        return toml.replace("[legibility]\n", "[legibility]\n" + add, 1)
+
+    def test_file_headroom_admits_growth_within_the_allowance(self):
+        toml = self._with(_BUDGET_TOML.replace("max_files = 1\ntarget_files = 1\nglobs = [\"usr", "max_files = 0\ntarget_files = 1\nglobs = [\"usr"),
+                          ratchet_headroom_files=1)
+        r = self._run(toml)
+        self.assertEqual(0, r.returncode, "a domain one file over a ceiling with headroom 1 failed:\n" + r.stdout + r.stderr)
+        self.assertIn("headroom files=+1 lines=+0%", r.stderr)
+
+    def test_file_headroom_is_exceeded_past_the_allowance(self):
+        toml = self._with(_BUDGET_TOML.replace("max_tracked_files = 2", "max_tracked_files = 9"), ratchet_headroom_files=1)
+        r = self._run(toml, extra={"a": "x\n", "b": "x\n"})
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("files.misc = 3, over the floor of 1 (+1 headroom)", r.stdout)
+
+    def test_line_headroom_is_a_percentage_of_the_ceiling(self):
+        toml = self._with(_BUDGET_TOML.replace("max_tracked_files = 2", "max_tracked_files = 9")
+                          .replace("[legibility.file_budget.domains.misc]\nmax_files = 1", "[legibility.file_budget.domains.misc]\nmax_files = 2"),
+                          ratchet_headroom_lines_pct=1)
+        r = self._run(toml, extra={"x.sh": "#\n" * 101})
+        self.assertEqual(0, r.returncode, "101 shell lines over a ceiling of 100 with 1% headroom failed:\n" + r.stdout + r.stderr)
+        r = self._run(toml, extra={"x.sh": "#\n" * 102})
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("shell_lines = 102, over the floor of 100 (+1 headroom)", r.stdout)
+
+    def test_headroom_does_not_reach_the_exact_budgets(self):
+        toml = self._with(_BUDGET_TOML.replace("max_bootstrap_files = 1", "max_bootstrap_files = 0"),
+                          ratchet_headroom_files=5, ratchet_headroom_lines_pct=50)
+        r = self._run(toml)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("bootstrap_files = 1, over the floor of 0.", r.stdout)
+
+    def test_malformed_headroom_fails_naming_the_key(self):
+        for key, val in (("ratchet_headroom_files", "-1"), ("ratchet_headroom_files", '"5"'),
+                         ("ratchet_headroom_lines_pct", "1.5")):
+            with self.subTest(key=key, val=val):
+                r = self._run(self._with(_BUDGET_TOML, **{key: val}))
+                self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+                self.assertIn("[legibility].%s must be a non-negative integer" % key, r.stdout)
 
     def test_malformed_budgets_fail_naming_the_fault(self):
         ssot = "[legibility.file_budget.domains.ssot]\nmax_files = 1\ntarget_files = 1\n"
