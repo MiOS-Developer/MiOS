@@ -206,12 +206,17 @@ class Roster(dict):
     def __init__(self):
         super().__init__()
         self.current = {}
+        self.launches = {}
+        self.changed = {}
 
     def bind(self, r, state, key):
+        if r.get("launch_id") and r.get("handoff_capable_pid") == r["cli_pid"]:
+            self.launches[r["worker_id"]] = r["launch_id"]
         task = r.get("current_task_id")
         if (task and task != r["task_id"] and r.get("handoff_capable_pid") == r["cli_pid"]
                 and verified_adapter(r, state, key)):
             self.current[r["worker_id"]] = task
+            self.changed[r["worker_id"]] = r.get("handoff_at", 0)
 
 
 def recipients(state, dry=False):
@@ -530,9 +535,73 @@ def compact_checks(checks):
     return ". ".join(out) + "."
 
 
+def review_snapshot(key, workers, relay, registry, now):
+    """Private decision inputs only. Never infer acceptance or pair a worker with a task."""
+    eligible, tasks = registry
+    reports, sent, pending_mail = {}, {}, set()
+    for msg in relay["messages"]:
+        src, dst = msg["from"], msg["to"]
+        if dst in workers and msg["status"] == "queued":
+            pending_mail.add(dst)
+        if src == key and dst in workers:
+            sent[dst] = max(sent.get(dst, 0), msg["created"])
+        if (dst == key and src in workers and not msg["message_id"].startswith(("startup-", "attached-"))
+                and msg["created"] >= reports.get(src, {}).get("created", 0)):
+            reports[src] = msg
+    waiting = []
+    for worker, (pane, kind, _, _, original) in workers.items():
+        current = workers.current.get(worker, original)
+        report = reports.get(worker)
+        if (kind != "headless-waiting" or worker not in workers.launches or worker in pending_mail
+                or relay["agents"].get(worker, {}).get("paused") or relay["agents"][key].get("paused")
+                or tasks.get(current, {}).get("status") in ("paused", "suspended")
+                or not report or report["created"] <= workers.changed.get(worker, 0)
+                or report["created"] < sent.get(worker, 0)):
+            continue
+        waiting.append(dict(pane=pane, worker_id=worker, launch_id=workers.launches[worker],
+                            from_task_id=current, report_id=report["message_id"],
+                            acknowledged=report["status"] == "received"))
+    candidates = [tasks[t["id"]] for t in eligible if not t.get("owner")
+                  and t["id"] in tasks and tasks[t["id"]].get("status") == "pending"
+                  and not tasks[t["id"]].get("owner")]
+    candidates.sort(key=lambda t: (t.get("priority") or "Z", t.get("size") != "S"))
+    return dict(head=key, sampled=now, expires=now + PERIOD, waiting=waiting,
+                checks=[(pane, stage) for pane, stage, _ in deadlines(relay["messages"], key, workers, now)],
+                claims=claim_review(workers, registry),
+                candidates=[{k: t.get(k) for k in ("id","number","priority","size","workstream")}
+                            for t in candidates[:len(waiting)]])
+
+
+def refresh_review(key, workers, cwd, state, last, now):
+    # Refresh during compaction and backpressure. No queue mutation or extra prompts.
+    import tempfile
+    tag = "sample:" + key
+    if not workers or not isinstance(workers, Roster) or now - last.get(tag, -HEAD_INTERVAL) < HEAD_INTERVAL:
+        return
+    last[tag] = now
+    native = API["mios_worker_launch"]
+    tmp = None
+    try:
+        root = native._fleet_registry({"head_worktree": cwd})
+        registry = native._fleet_registry_state(root)
+        snapshot = review_snapshot(key, workers, state, registry, now)
+        target = STATE / ("refill-" + hashlib.sha256(key.encode()).hexdigest() + ".json")
+        with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as out:
+            tmp = Path(out.name)
+            json.dump(snapshot, out, separators=(",", ":"))
+        tmp.replace(target)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, native.Blocked):
+        print("workspace refill sample unavailable", flush=True)
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+
+
 def dispatch(state, seen, last, dry=False):
     now = int(time.time())
     for key, workers, head in recipients(state, dry):
+        if not dry:
+            refresh_review(key, workers, head[3], state, last, now)
         alerts = blockers(workers, head, API["mios_worker_launch"], dry)
         alerts += deadlines(state["messages"], key, workers, now)
         if dry:
@@ -582,6 +651,9 @@ def dispatch(state, seen, last, dry=False):
                     message += " " + compact_sample(sample, claims)
                     if due:
                         message += review_hint(review)
+                        if isinstance(workers, Roster) and workers:
+                            message += (" Review private refill-" + hashlib.sha256(key.encode()).hexdigest()
+                                        + ".json in relay state. Verify head, expiry, scope and ownership before claiming.")
                     if inbox or notices:
                         message += (" Active scope only. Review, install, verify, publish when authorized. "
                                     "Head claims next eligible task before MCP dispatch. No duplicates.")

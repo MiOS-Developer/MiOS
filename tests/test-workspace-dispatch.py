@@ -233,6 +233,45 @@ class Dispatch(unittest.TestCase):
         rows["next"]["owner"] = ""
         self.assertIn("0 attached tasks", progress())
 
+    def test_private_sample_is_fresh_without_queue_or_assignment(self):
+        team = mod["Roster"]()
+        team["w"] = ("%3","headless-waiting",12,"/wt","orig")
+        team.launches["w"] = "launch"
+        team.current["w"] = "active"
+        rows = {k:dict(id=k,owner=None,status="pending",title="private text",priority="P1",size="S")
+                for k in ("active","next","blocked")}
+        rows["active"]["owner"] = rows["blocked"]["owner"] = "w"
+        registry = ([dict(id="blocked"),dict(id="next")], rows)
+        msg = dict(message_id="r",created=9,status="received",to="h",message="private text",**{"from":"w"})
+        relay = dict(agents={"h":{}, "w":{}},messages=[msg])
+        sample = lambda: mod["review_snapshot"]("h",team,relay,registry,10)
+        self.assertEqual(sample()["waiting"][0]["from_task_id"],"active")
+        self.assertEqual([c["id"] for c in sample()["candidates"]],["next"])
+        self.assertNotIn("private text",json.dumps(sample()))
+        self.assertNotIn("task_id",sample()["waiting"][0])
+        team.changed["w"] = 9
+        self.assertFalse(sample()["waiting"])
+        team.changed.clear()
+        relay["messages"].append(dict(msg,to="w",created=11,status="queued",**{"from":"h"}))
+        self.assertFalse(sample()["waiting"])
+        relay["messages"][-1]["status"] = "received"
+        self.assertFalse(sample()["waiting"])
+        relay["messages"].pop()
+        rows["active"]["status"] = "paused"
+        self.assertFalse(sample()["waiting"])
+        rows["active"]["status"] = "pending"
+        fake = Mock(Blocked=native.Blocked)
+        fake._fleet_registry_state.return_value = registry
+        with tempfile.TemporaryDirectory() as root, patch.dict(env,STATE=pathlib.Path(root),API={"mios_worker_launch":fake}):
+            last = {}
+            for now in (10,11):
+                mod["refresh_review"]("h",team,"/head",relay,last,now)
+            fake._fleet_registry_state.assert_called_once()
+            path, = pathlib.Path(root).glob("refill-*.json")
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            self.assertEqual(json.loads(path.read_text()),sample())
+            self.assertIsNone(rows["next"]["owner"])
+
     def test_registry_outage_does_not_suppress_delivery(self):
         api = Mock(Blocked=native.Blocked)
         api._fleet_registry.side_effect = native.Blocked("fleet_registry_mismatch")
