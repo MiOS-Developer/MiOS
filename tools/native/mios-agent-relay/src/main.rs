@@ -1496,7 +1496,8 @@ fn same_head_runtime(prior: &Value, request: &Value) -> bool {
     if prior["closed"] == true || request["role"] != "head" || prior["kind"] != request["kind"]
         || !id.starts_with("head-") || generation.len() < 8 || !generation.is_ascii()
         || !id.ends_with(&format!("-{}", &generation[..8]))
-        || request["runtime_pid"] != pid.to_string() || request["runtime_start"] != start.to_string()
+        || request["runtime_pid"].as_str() != Some(pid.to_string().as_str())
+        || request["runtime_start"].as_str() != Some(start.to_string().as_str())
         || prior.get("parent_agent_id").is_some() || request.get("parent_agent_id").is_some()
         || workspace_process_start(pid).ok() != Some(start) {
         return false;
