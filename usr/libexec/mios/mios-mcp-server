@@ -2466,8 +2466,14 @@ def _agent_relay_call(name, arguments):
     if tool is None:
         raise ValueError("Unknown or disabled agent relay tool")
     schema = tool["inputSchema"]
-    if set(arguments) - set(schema["properties"]) or set(schema["required"]) - set(arguments):
-        raise ValueError("Invalid agent relay arguments")
+    missing = sorted(set(schema["required"]) - set(arguments))
+    unknown = set(arguments) - set(schema["properties"])
+    if missing or unknown:
+        # Only catalogued field names. Neither credentials nor arbitrary input
+        # keys should become part of an error shown to another agent.
+        reason = "missing " + ", ".join(missing) if missing else "unexpected fields"
+        raise ValueError(f"Invalid agent relay arguments for {name}: {reason}. "
+                         "Use this session's tools/list schema. Never copy another session's credentials.")
     if any(not isinstance(value, str) for value in arguments.values()):
         raise ValueError("Agent relay arguments must be strings")
     action = name.removeprefix("mios_agent_")

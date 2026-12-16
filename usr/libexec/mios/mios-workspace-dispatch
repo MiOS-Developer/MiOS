@@ -2,6 +2,7 @@
 # AI-hint: MiOS AI Workspace local delivery and task journal. Never forward raw journal or pane text.
 # AI-related: mios-mcp-server, mios_worker_launch.py, mios-workspace-dispatch.service
 """Wake the verified recipient of existing work. Never create a run or take a lease."""
+import asyncio
 import hashlib
 import json
 import os
@@ -40,7 +41,8 @@ def idle(text):
     text = " ".join(text.lower().split())
     return "› ask codex to do anything" in text and not any(word in text for word in (
         "esc to interrupt", "enter to submit", "would you like", "allow the mios",
-        "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires"))
+        "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires",
+        "compacting context", "making room to continue"))
 
 
 def can_notify(text, head, urgent, elapsed):
@@ -184,6 +186,34 @@ def recipients(state, dry=False):
         yield key, workers, (p, kind, cli, os.readlink(f"/proc/{cli}/cwd"), "head")
 
 
+def slot_summary(snapshot, pane, workers):
+    if not snapshot.get("visible") or snapshot.get("headPane") != pane:
+        return "Native slot lookup unavailable."
+    matched = set()
+    for row in snapshot.get("slots", []):
+        worker = workers.get(row.get("workerId"))
+        if (worker and row.get("source") == "fleet" and row.get("isAlive") is True
+                and row.get("paneId") == worker[0] and row.get("taskId") == worker[4]
+                and re.fullmatch(r"%[0-9]+", worker[0])):
+            matched.add(worker[0])
+    panes = sorted(matched, key=lambda p: int(p[1:]))
+    sample = ",".join(panes[:64]) + (",…" if len(panes)>64 else "")
+    return (f"Fresh native ownership check for {pane}: {len(panes)}/{len(workers)} "
+            f"worker panes matched [{sample}]. Ownership alone does not show task progress.")
+
+
+def inventory(pane, workers):
+    """Cross-check the current installation even if a long-lived head client is stale."""
+    try:
+        ui = API["_human_tmux_context"](tm("display-message", "-pt", pane, "#{socket_path}").strip(), pane)
+        bridge = API["_TmuxBridge"](API["mios_toml"].load_merged()["mcp"]["tmux"])
+        bridge.visible = ui
+        return slot_summary(asyncio.run(bridge.workspace_slots()), pane, workers)
+    except Exception as exc:
+        print("native inventory deferred", type(exc).__name__, flush=True)
+        return "Native slot lookup unavailable."
+
+
 def pending(messages, dest, sources):
     return [m for m in messages if m.get("status") == "queued" and m.get("to") == dest
             and m.get("from") in sources and m.get("message_id")]
@@ -299,6 +329,7 @@ def dispatch(state, seen, last, dry=False):
         alerts = blockers(workers, head, API["mios_worker_launch"], dry)
         alerts += deadlines(state["messages"], key, workers, now)
         if dry:
+            print(inventory(head[0], workers))
             print("workspace", head[0], "workers", len(workers), "checks",
                   [(pane, check) for pane, check, _ in alerts])
         operators = {k for k, v in state["agents"].items()
@@ -331,6 +362,8 @@ def dispatch(state, seen, last, dry=False):
                 if not can_notify(tm("capture-pane", "-pt", pane), is_head, urgent, elapsed):
                     continue
                 message = prompt(is_head, len(inbox), health() if due else "")
+                if is_head and not dry:
+                    message += " " + inventory(pane, workers)
                 if is_head and (inbox or notices):
                     message += (" Head owns dispatch. Within an authorized run, reconcile task and goal "
                                 "progress, resolve tool blockers and refill eligible idle slots. "

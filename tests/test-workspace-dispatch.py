@@ -60,6 +60,18 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(mod["stalled"]("Conversation interrupted "+text))
         self.assertFalse(mod["stalled"](text.replace("stalled","paused")))
 
+    def test_native_summary_checks_team_pane_task_and_liveness(self):
+        worker = {"w":("%3","codex",5,"/wt","task")}
+        slot = dict(workerId="w", paneId="%3", taskId="task", source="fleet", isAlive=True)
+        def summary(*slots, pane="%1"):
+            return mod["slot_summary"](dict(visible=True, headPane=pane, slots=slots), "%1", worker)
+        self.assertIn("1/1 worker panes matched [%3]", summary(slot,slot))
+        self.assertIn("unavailable", summary(slot,pane="%0"))
+        for field, bad in (("workerId","other"),("paneId","%4"),("source","helper"),
+                           ("taskId","other"),("isAlive",False)):
+            self.assertIn("0/1 worker panes",summary(dict(slot, **{field:bad})))
+        self.assertFalse(mod["idle"]("Making room to continue. › Ask Codex to do anything"))
+
     def test_cadence(self):
         self.assertEqual((mod["POLL"],mod["HEAD_INTERVAL"],mod["WORKER_INTERVAL"],
                           mod["BUSY_INTERVAL"],mod["PERIOD"]),(5,30,10,120,300))
@@ -129,6 +141,7 @@ class Dispatch(unittest.TestCase):
             return "0" if cmd=="display-message" else "Working (esc to interrupt) › Ask Codex to do anything"
         with patch.dict(env, API={"mios_worker_launch":native},
                         blockers=Mock(return_value=[("%1","goal-stalled","task")]),
+                        inventory=Mock(return_value="verified sample"),
                         recipients=Mock(return_value=group), chat=Mock(return_value="uuid"),
                         tm=tm, read=Mock(return_value=state), record=Mock()), \
                 patch.object(pathlib.Path,"resolve",return_value=exe), \
@@ -139,6 +152,7 @@ class Dispatch(unittest.TestCase):
             queue.assert_called_once()
             self.assertEqual(queue.call_args.kwargs["cwd"],"/head")
             self.assertIn("%1 goal-stalled",queue.call_args.args[0][-1])
+            self.assertIn("verified sample",queue.call_args.args[0][-1])
             self.assertNotIn("--resume",queue.call_args.args[0])
 
     def test_notify_once_and_only_owned(self):

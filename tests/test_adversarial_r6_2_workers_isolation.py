@@ -776,6 +776,14 @@ class TestMcpToolResults(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire.get("structuredContent"), expected if isinstance(expected, dict) else None)
         types.CallToolResult.model_validate(wire)
 
+    def test_relay_diagnostic_names_only_expected_fields(self):
+        from unittest.mock import patch
+        with patch.object(relay.mios_toml,"load_merged",return_value={"mcp":{"agents":{"enabled":True}}}):
+            with self.assertRaisesRegex(ValueError,"missing agent_id") as err:
+                relay._agent_relay_call("mios_agent_send", {"to":"w","message":"x",
+                                       "token":"never-echo-value","never-echo-key":"anything"})
+            self.assertNotIn("never-echo",str(err.exception))
+
     async def test_workspace_slots_requires_current_owner_record(self):
         from types import SimpleNamespace
         from unittest.mock import patch
