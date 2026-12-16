@@ -1301,17 +1301,41 @@ check_resolver_twin_equivalence() {
     fi
 }
 
+_template_conformance_is_strict() {
+    local value
+    for value in "${CI:-}" "${MIOS_STRICT:-}"; do
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        case "${value,,}" in
+            ""|0|false|no|off) ;;
+            *) return 0 ;;
+        esac
+    done
+    [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]
+}
+
 check_template_conformance() {
-    _need_python || return 0
+    if ! command -v python3 >/dev/null 2>&1; then
+        if _template_conformance_is_strict; then
+            _violation "check_template_conformance requires python3 in CI/strict mode; template conformance cannot run" || true
+            return 1
+        fi
+        echo "[98-drift-checks]   SKIP: template conformance requires python3 (interactive run)" >&2
+        return 0
+    fi
     local tool="$ROOT/usr/libexec/mios/check-template-conformance"
     if [[ ! -f "$tool" ]]; then
         _violation "check-template-conformance not found -- a tracked deliverable is missing, so this check cannot run"
-        return
+        return 1
     fi
-    local errors
-    if ! errors=$(MIOS_STRICT=1 MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" python3 "$tool" --root "$ROOT" 2>&1); then
+    local errors strict=0
+    _template_conformance_is_strict && strict=1
+    if ! errors=$(MIOS_STRICT="$strict" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" python3 "$tool" --root "$ROOT" 2>&1); then
         printf '%s\n' "$errors" >&2
         _violation "template conformance check failed -- new/modified files must follow their templates"
+    elif [[ "$errors" == *"Warning: mios-ai-tag"* ]]; then
+        printf '%s\n' "$errors" >&2
+        echo "[98-drift-checks]   SKIP: template conformance unavailable (interactive run)"
     else
         echo "[98-drift-checks]   template conformance: all new files conform to templates"
     fi
@@ -4386,7 +4410,14 @@ main() {
 }
 
 check_template_self_conformance() {
-    _need_python || return 0
+    if ! command -v python3 >/dev/null 2>&1; then
+        if _template_conformance_is_strict; then
+            _violation "check_template_self_conformance requires python3 in CI/strict mode; template self-conformance cannot run" || true
+            return 1
+        fi
+        echo "[98-drift-checks]   SKIP: template self-conformance requires python3 (interactive run)" >&2
+        return 0
+    fi
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py template-self-conformance
     then
         echo "[98-drift-checks]   every template scaffolds to a self-conforming output"

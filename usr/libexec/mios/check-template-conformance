@@ -21,13 +21,25 @@ import mios_toml
 
 def _load_tagger(root=ROOT):
     tagger_path = os.path.join(root, "usr/libexec/mios/mios-ai-tag")
-    if os.path.isfile(tagger_path):
+    if not os.path.isfile(tagger_path):
+        return None
+    try:
         loader = importlib.machinery.SourceFileLoader("mios_ai_tag", tagger_path)
         spec = importlib.util.spec_from_loader("mios_ai_tag", loader)
+        if spec is None or spec.loader is None:
+            raise ImportError("Python could not create a module loader")
         mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        spec.loader.exec_module(mod)
+        missing = [name for name in ("walk", "existing_hint")
+                   if not callable(getattr(mod, name, None))]
+        if missing:
+            raise ImportError("required callable(s) missing: " + ", ".join(missing))
         return mod
-    return None
+    except Exception as error:
+        raise RuntimeError(
+            f"mios-ai-tag at {tagger_path} could not be imported: "
+            f"{type(error).__name__}: {error}"
+        ) from error
 
 def load_grandfathered():
     gf_path = os.path.join(ROOT, "usr/share/mios/templates/conformance-grandfathered.list")
@@ -65,12 +77,17 @@ def install_exemptions(tname, tcfg, pattern):
     return out
 
 
-def _try_native_bin(args_list):
-    target_root = "."
+def _root_argument(args_list):
+    target_root = ROOT
     for i, a in enumerate(args_list):
-        if a == "--root" and i + 1 < len(args_list):
+        if a.startswith("--root="):
+            target_root = a.partition("=")[2]
+        elif a == "--root" and i + 1 < len(args_list):
             target_root = args_list[i + 1]
-            break
+    return target_root
+
+
+def _try_native_bin(args_list, target_root):
     if not os.path.isfile(os.path.join(target_root, "usr/share/mios/mios.toml")):
         return
     bin_path = os.environ.get("MIOS_CONFORM_BIN")
@@ -100,23 +117,39 @@ def _strict():
             or os.environ.get("MIOS_STRICT", "").strip().lower() not in off)
 
 def main():
-    _try_native_bin(sys.argv[1:])
+    target_root = _root_argument(sys.argv[1:])
+    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
+        _try_native_bin(sys.argv[1:], target_root)
+    else:
+        # The native implementation does not import mios-ai-tag. Preflight the
+        # checker dependency before dispatch so a native fast path cannot make a
+        # strict CI run green when its declared tagger is missing or unusable.
+        try:
+            tagger = _load_tagger(target_root)
+            tagger_error = None
+        except Exception as error:
+            tagger = None
+            tagger_error = error
+
+        if tagger is None:
+            detail = str(tagger_error) if tagger_error else "mios-ai-tag was not found"
+            if _strict():
+                sys.stderr.write(
+                    f"FAIL: {detail}; template conformance cannot be enforced (strict run).\n"
+                )
+                return 1
+            sys.stderr.write(
+                f"Warning: {detail}; skipping conformance check (interactive run).\n"
+            )
+            return 0
+
+        _try_native_bin(sys.argv[1:], target_root)
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=ROOT)
     ap.add_argument("--max-unconforming", type=int, default=None)
     args = ap.parse_args()
 
     root = args.root
-    tagger = _load_tagger(root)
-    if not tagger:
-        # Law 16: CI/strict runs fail closed; only an interactive run degrades open.
-        # Strictness rides env, not argv: the native twin rejects unknown flags.
-        if _strict():
-            sys.stderr.write("FAIL: mios-ai-tag not found under --root; conformance cannot be enforced (strict run).\n")
-            return 1
-        sys.stderr.write("Warning: mios-ai-tag not found, skipping conformance check (interactive run).\n")
-        return 0
-
     grandfathered = load_grandfathered()
 
     merged = mios_toml.load_merged()
