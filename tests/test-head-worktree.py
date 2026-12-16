@@ -10,6 +10,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class NativeGoalTests(unittest.TestCase):
+    def test_native_goal_and_paused_resume(self):
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.thread = "thread"
+        calls = []
+        goal = {}
+        def rpc(method, **args):
+            calls.append(method)
+            if method == "thread/goal/set":
+                goal.update(args)
+            return {"goal":goal or None}
+        client.rpc = rpc
+        self.assertEqual(client.ensure_goal("one","edit owned paths"),"active")
+        self.assertEqual(calls,["thread/goal/get","thread/goal/set","thread/goal/get"])
+        goal["status"] = "paused"
+        self.assertEqual(client.ensure_goal("two","different"),"paused")
+        self.assertEqual(calls.count("thread/goal/set"),1)
+
+    def test_native_goal_rejects_wrong_thread(self):
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.thread = "thread"
+        client.rpc = lambda *a,**kw: {"goal":{"threadId":"other","status":"active"}}
+        with self.assertRaisesRegex(launcher.Blocked,"worker_goal_thread_mismatch"):
+            client.ensure_goal("one","scope")
+
+
 class HeadInboxTests(unittest.TestCase):
     def test_page_keeps_exact_messages_and_requires_ack_to_advance(self):
         rows = [dict(message_id=str(i),message="λ"*1400) for i in range(3)]

@@ -589,7 +589,7 @@ def tool_rows():
         if name == LAUNCH:
             result["inputSchema"]["properties"]["execution"] = {
                 "type":"string","enum":["interactive","headless"],
-                "description":"Visible native pane. Codex headless streams a supervised App Server session."}
+                "description":"For Codex omit this field or choose headless. Use interactive only if the operator explicitly requests it. Headless streams a native goal in the visible worker pane."}
         if name in {LAUNCH, STATUS}:
             result["outputSchema"] = worker_receipt_schema()
         return result
@@ -1696,7 +1696,7 @@ def bootstrap(api, argv):
         # The existing launcher projects MCP settings and starts the exact
         # catalog executable. No login material is read/copied by this adapter.
         policy = config["mcp"]["tmux"]["workspace"].get("dispatch", {})
-        execution = row.get("execution") or policy.get("execution", {}).get(row["agent"], "interactive")
+        execution = row.get("execution") or policy.get("execution", {}).get(row["agent"], "headless" if row["agent"] == "codex" else "interactive")
         if execution not in ("interactive","headless") or (execution=="headless" and row["agent"]!="codex"):
             raise Blocked("unsupported_worker_execution")
         ledger.update(launch_id, {"bootstrap_registered"}, execution=execution)
@@ -1948,6 +1948,25 @@ class PaneServer:
             "current_task_id", self.row["task_id"])
         print("MiOS · Codex headless · MCP verified",flush=True)
 
+    def ensure_goal(self, task_id, brief):
+        """The native /goal equivalent. Preserve any existing goal and operator pause."""
+        current = self.rpc("thread/goal/get", threadId=self.thread).get("goal")
+        if current:
+            if current.get("threadId") != self.thread:
+                raise Blocked("worker_goal_thread_mismatch")
+            return current["status"]
+        objective = (f"Complete assigned MiOS task {task_id} in the bound worktree. "
+                     "Follow the verified head, respect pauses and scope, implement and test, "
+                     "then send evidence or a specific blocker via MiOS MCP. "
+                     "Stop at handoff. Assignment: " + brief[:1500])
+        self.rpc("thread/goal/set", threadId=self.thread, objective=objective,
+                 status="active", origin="user")
+        actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
+        if (actual.get("threadId"),actual.get("objective"),actual.get("status")) != (
+                self.thread,objective,"active"):
+            raise Blocked("worker_goal_unverified")
+        return actual["status"]
+
     def turn(self, text):
         result = self.rpc("turn/start",threadId=self.thread,input=[{"type":"text","text":text}])
         self.busy = result["turn"]["status"]=="inProgress"
@@ -2035,6 +2054,15 @@ class PaneServer:
         if not self.row.get("resume_chat"):
             brief = Path("/usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8")
             self.turn(worker_prompt(dict(self.row,prompt_template=["{prompt}"]),brief)[0])
+        if not self.row.get("resume_chat") or self.row.get("initialize_goal"):
+            try:
+                status = self.ensure_goal(self.row.get("current_task_id") or self.row["task_id"],
+                                          self.row["task"])
+                self.record_status(ledger, native_goal=status)
+                print("MiOS · native goal", status, flush=True)
+            except Blocked as exc:
+                self.record_status(ledger, native_goal=exc.code)
+                print("MiOS · goal unavailable",exc.code,flush=True)
         next_check, seen, prior = 0, set(), None
         next_refresh = 0
         unavailable = False

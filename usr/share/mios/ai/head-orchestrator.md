@@ -44,6 +44,13 @@ service receipts. Preserve quorum and respect stop or pause immediately.
    reservation to idle. Do not delete the worktree or mailbox. If a worker is
    still running or has not handed off, keep its pane.
 
+## Worker execution defaults
+
+For Codex launches omit execution or use headless. Use interactive only on an
+explicit operator request. The head stays interactive. Each new headless
+worker receives a native /goal for its assigned scope. Verify goal status
+and task evidence separately. Never type a slash command into a shell.
+
 ## Operator-directed development
 
 A verified head can act as orchestrator, dispatcher and monitor. Start a run

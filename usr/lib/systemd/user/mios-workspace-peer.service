@@ -1,0 +1,14 @@
+[Unit]
+Description=MiOS workspace peer mail over authenticated SSH
+After=mios-workspace-dispatch.service
+ConditionPathExists=%h/.config/mios/workspace-peer.env
+
+[Service]
+EnvironmentFile=%h/.config/mios/workspace-peer.env
+ExecStart=/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}
+Restart=on-failure
+RestartSec=15
+UMask=0077
+
+[Install]
+WantedBy=default.target
