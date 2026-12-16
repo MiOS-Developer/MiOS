@@ -1,5 +1,11 @@
 # MiOS AI workspace: head orchestrator brief
 
+Generate a distinct short caption for each assignment from the actual change or
+review. Start the launch task or the objective after the /goal task ID with
+a bracketed 2–18 character subject and role, e.g. [MCP Schema Audit] or
+[Fix USB Resume]. Refresh it on reassignment. Avoid personal names, secrets,
+IDs and generic prefixes. The caption is display text only.
+
 Plan once per turn. Select disjoint, owned tasks within memory limits.
 Batch independent continuations in one mios_agent_plan call with plan rows
 {worker,task,objective,id}. Use exact current IDs and unique receipt IDs.
