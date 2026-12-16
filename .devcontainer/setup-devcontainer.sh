@@ -6,7 +6,13 @@ set -euo pipefail
 # opens that root, so a codespace shows all of them, not only the one it cloned.
 repo_root="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 # .claude/commands/ (untracked) is rendered from .agents/workflows/*.md, the one tracked source.
-render_harness_shims() { install -D -m 0644 -t "${repo_root}/.claude/commands" "${repo_root}"/.agents/workflows/*.md; }
+render_harness_shims() {
+    local workflow
+    for workflow in "${repo_root}"/.agents/workflows/*.md; do
+        install -D -m 0644 "$workflow" "${repo_root}/.claude/commands/$(basename "$workflow")"
+        install -D -m 0644 "$workflow" "${repo_root}/.opencode/commands/$(basename "$workflow")"
+    done
+}
 [ "${1:-}" != "--render-shims" ] || { render_harness_shims; exit 0; }
 TOML_GET="${repo_root}/usr/libexec/mios/mios-toml-get"
 WORKSPACE_DIR="$(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" workspace root)"

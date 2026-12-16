@@ -2,6 +2,9 @@
 """Unit tests for tools/render-mios-workspace-agent.py."""
 import importlib.util
 import pathlib
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 _MOD_PATH = pathlib.Path(__file__).resolve().parent / "render-mios-workspace-agent.py"
@@ -18,6 +21,36 @@ class TestRenderMiosWorkspaceAgent(unittest.TestCase):
         for content in out.values():
             self.assertIn(_MOD.MARK, content)
         self.assertTrue(any("Body text." in c for c in out.values()))
+
+    def test_devcontainer_projects_canonical_workflows_to_opencode(self):
+        repo = pathlib.Path(__file__).resolve().parents[1]
+        setup = repo / ".devcontainer/setup-devcontainer.sh"
+        sources = sorted((repo / ".agents/workflows").glob("*.md"))
+        self.assertTrue(sources)
+        with tempfile.TemporaryDirectory(prefix="mios-opencode-output-") as directory:
+            root = pathlib.Path(directory)
+            (root / ".devcontainer").mkdir()
+            shutil.copy2(setup, root / ".devcontainer/setup-devcontainer.sh")
+            source_bytes = {}
+            for source in sources:
+                relative = source.relative_to(repo)
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = source.read_bytes()
+                source_bytes[relative] = content
+                target.write_bytes(content)
+
+            result = subprocess.run(
+                ["bash", str(root / ".devcontainer/setup-devcontainer.sh"), "--render-shims"],
+                text=True,
+                capture_output=True,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for relative, content in source_bytes.items():
+                self.assertEqual((root / relative).read_bytes(), content)
+                self.assertEqual((root / ".claude/commands" / relative.name).read_bytes(), content)
+                self.assertEqual((root / ".opencode/commands" / relative.name).read_bytes(), content)
 
     def test_opencode_workspace_dispatch_stays_in_current_visible_session(self):
         outputs = _MOD.render("Canonical workspace role.\n")
