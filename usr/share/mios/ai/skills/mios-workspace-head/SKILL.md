@@ -63,6 +63,22 @@ Count waiting, blocked and actually working clients separately. Resume a
 checkpoint only within the operator's current scope. A newly assigned task
 must advance the roadmap and have a concrete delivery outcome.
 
+## Native dev-loop refill
+
+At each refill and after compaction, run
+`/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --worker-next`
+from the verified head. It reads the primary tasks.jsonl, TASKS.md overrides
+and mios-task next. Answer oldest reports first. Review the worker evidence,
+resolve blockers, and continue unfinished work in place. Use the returned
+IDs and current ownership. Never substitute a saved assignment map.
+After accepting a handoff, select disjoint eligible work and pass the five
+fields below to the same command with `--worker-refill`. It runs native
+`mios-task claim --exact` for free tasks and revalidates the worker before
+binding. If a claim succeeded but binding failed, reconcile the retained
+claim before retrying. Only send via MCP after confirmed binding. Record
+completion with mios-task and verification evidence after review and live
+verification. Re-read the registry for the next batch.
+
 ## Reassigning an existing worker
 
 After reviewing a handoff, confirm the operator run is active, the worker is

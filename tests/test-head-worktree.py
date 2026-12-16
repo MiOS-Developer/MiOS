@@ -158,6 +158,42 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(launcher.Blocked, "mail_pending"):
             check()
 
+    def test_native_refill_reads_current_registry_and_rechecks_after_claim(self):
+        import json
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("TASKS.md", "tasks.jsonl"):
+                (root/name).write_text("fixture")
+            ledger = launcher.Ledger(root/"receipts",2)
+            ledger._write(self.row)
+            (root/"state.json").write_text(json.dumps(self.state))
+            witness = "0|10|%1|" + "a"*64 + "|" + "a"*64
+            task = dict(id="new",owner="",status="pending",number=1)
+            def claim(path,*args):
+                self.assertEqual((path,*args),(root,"claim","new","w","--exact"))
+                task["owner"] = "w"
+            command = Mock(side_effect=claim)
+            with patch.multiple(launcher,_head_context=lambda api:self.ctx,_fleet_registry=lambda ctx:root,
+                    _ledger=lambda api:ledger,_fleet_registry_state=lambda path:([task],{"new":task}),
+                    _fleet_task=command,process_identity=lambda pid:(9,15),descendant=lambda *args:True,
+                    _tmux=lambda *args:witness):
+                result = launcher.worker_next({})
+                self.assertEqual(result["waiting"][0]["report_id"],"r")
+                self.assertEqual(result["candidates"][0]["id"],"new")
+                self.assertIn("blocker",launcher.handoff({},[self.item])[0])
+                self.assertIn("blocker",launcher.handoff({},[dict(self.item,report_id="bad")],claim=True)[0])
+                command.assert_not_called()
+                task["owner"] = "foreign"
+                self.assertIn("blocker",launcher.handoff({},[self.item],claim=True)[0])
+                command.assert_not_called()
+                task["owner"] = ""
+                first, repeat = launcher.handoff({},[self.item,self.item],claim=True)
+                command.assert_called_once()
+                self.assertEqual(first["current_task_id"],"new")
+                self.assertTrue(repeat["duplicate"])
+                self.assertEqual(launcher.worker_next({})["available"],0)
+
     def test_same_chat_reconnect_and_duplicate_handoff(self):
         import json
         with tempfile.TemporaryDirectory() as tmp:

@@ -949,7 +949,7 @@ def _fleet_plan(manifest, node):
             "release": release, "assignments": assigned}
 
 
-def _handoff_check(row, ctx, item, registry, relay, now):
+def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     """Validate one explicit, reviewed transition. A claim alone is not dispatch."""
     fields = {"launch_id", "worker_id", "from_task_id", "task_id", "report_id"}
     if (not isinstance(item, dict) or set(item) != fields
@@ -971,10 +971,12 @@ def _handoff_check(row, ctx, item, registry, relay, now):
     eligible, tasks = registry
     task = tasks.get(target, {})
     if (row.get("paused") or tasks.get(current, {}).get("status") in ("paused", "suspended")
-            or task.get("status") != "pending" or task.get("owner") != worker
-            or not any(t["id"] == target and t.get("owner") == worker for t in eligible)):
+            or task.get("status") != "pending"
+            or not (task.get("owner") == worker or (allow_claim and not task.get("owner")))
+            or not any(t["id"] == target and (t.get("owner") or "") == (task.get("owner") or "")
+                       for t in eligible)):
         raise Blocked("handoff_claim_unavailable")
-    if row.get("handoff_digest") == digest(item) and current == target:
+    if task.get("owner") == worker and row.get("handoff_digest") == digest(item) and current == target:
         return False
     if current != item["from_task_id"] or current == target:
         raise Blocked("handoff_prior_changed")
@@ -994,7 +996,60 @@ def _handoff_check(row, ctx, item, registry, relay, now):
     return True
 
 
-def handoff(api, items):
+def worker_next(api):
+    """Return current canonical task options and head-owned worker identities, never saved mappings."""
+    ctx = _head_context(api)
+    root = _fleet_registry(ctx)
+    ledger = _ledger(api)
+    state = json.loads((ledger.root.parent / "state.json").read_text())
+    head = state["agents"].get(ctx["head_id"], {})
+    if not ctx.get("visible") or head.get("closed") or head.get("paused") or head.get("expires",0) <= time.time():
+        raise Blocked("handoff_lease_unavailable")
+    cli, start = process_identity(head["runtime_pid"])
+    if start != head["runtime_start"] or not descendant(os.getpid(),cli):
+        raise Blocked("handoff_head_changed")
+    eligible, rows = _fleet_registry_state(root)
+    workers = []
+    for file in ledger.root.glob("*.json"):
+        if not HEX.fullmatch(file.stem):
+            continue
+        row = ledger._read(file.stem)
+        if not row or not _matches_head(row,ctx) or row.get("state") != "cli_started":
+            continue
+        w = row["worker_id"]
+        agent = state["agents"].get(w,{})
+        if (agent.get("parent_agent_id") != ctx["head_id"] or agent.get("closed") or agent.get("paused")
+                or agent.get("expires",0) <= time.time() or row.get("paused")
+                or row.get("headless_status") != "waiting" or not row.get("mcp_verified")
+                or row.get("handoff_capable_pid") != row.get("cli_pid")):
+            continue
+        active = row.get("current_task_id",row["task_id"])
+        if rows.get(active,{}).get("status") in ("paused","suspended"):
+            continue
+        inbox = [m for m in state["messages"] if m["to"] == w]
+        if any(m["status"] == "queued" for m in inbox):
+            continue
+        since = max((m["created"] for m in inbox if m["from"] == ctx["head_id"]),default=0)
+        replies = [m for m in state["messages"] if m["from"] == w and m["to"] == ctx["head_id"]
+                   and not m["message_id"].startswith(("startup-","attached-"))
+                   and m["created"] >= since and m["created"] > row.get("handoff_at",0)]
+        if not replies:
+            continue
+        report = max(replies,key=lambda m:m["created"])
+        workers.append(dict(launch_id=file.stem,worker_id=w,from_task_id=active,
+                            report_id=report["message_id"],acknowledged=report["status"]=="received",
+                            waiting_since=min(m["created"] for m in replies),
+                            owned=[t["id"] for t in eligible if t.get("owner")==w and t["id"]!=active]))
+    workers.sort(key=lambda r:r["waiting_since"])
+    free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
+            and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
+    free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
+    return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
+                candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream")}
+                            for t in free[:len(workers)]])
+
+
+def handoff(api, items, *, claim=False):
     """Head-only local CLI. Never send a message or mutate launch identity."""
     if not isinstance(items, list) or not items:
         raise Blocked("invalid_handoff_batch")
@@ -1015,7 +1070,7 @@ def handoff(api, items):
                 row = ledger._read(item["launch_id"])
                 state = json.loads((ledger.root.parent / "state.json").read_text())
                 now = int(time.time())
-                change = _handoff_check(row, ctx, item, registry, state, now)
+                change = _handoff_check(row, ctx, item, registry, state, now, allow_claim=claim)
                 head = state["agents"][ctx["head_id"]]
                 cli, start = process_identity(head["runtime_pid"])
                 if start != head["runtime_start"] or not descendant(os.getpid(), cli):
@@ -1029,12 +1084,23 @@ def handoff(api, items):
                     raise Blocked("handoff_worker_changed")
                 if revision() != baseline:
                     raise Blocked("handoff_registry_changed")
-                if change:
+                needs_claim = change and claim and not registry[1][item["task_id"]].get("owner")
+                if change and not needs_claim:
                     row.update(current_task_id=item["task_id"], handoff_at=now,
                                handoff_digest=digest(item), updated=time.time_ns())
                     ledger._write(row)
-                results.append({"worker_id": row["worker_id"], "current_task_id": row["current_task_id"],
-                                "duplicate": not change})
+                if not needs_claim:
+                    results.append({"worker_id": row["worker_id"], "current_task_id": row["current_task_id"],
+                                    "duplicate": not change})
+                    continue
+            # Run native compare-and-set outside the launch lock. Recheck the
+            # entire live binding, owner and lease after each successful claim.
+            _fleet_task(root, "claim", item["task_id"], item["worker_id"], "--exact")
+            result = handoff(api, [item])[0]
+            result["claimed_task_id"] = item["task_id"]
+            results.append(result)
+            baseline = revision()
+            registry = _fleet_registry_state(root)
         except Blocked as exc:
             results.append({"blocker": exc.code})
     return results

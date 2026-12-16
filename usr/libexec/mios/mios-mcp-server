@@ -4145,13 +4145,19 @@ def main() -> int:
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == "--agent-cli":
         return _agent_cli_main(sys.argv[2:])
-    if sys.argv[1:] == ["--worker-handoff"]:
-        # Explicit head approval only. This command cannot claim tasks or dispatch turns.
+    if sys.argv[1:] in (["--worker-handoff"], ["--worker-next"], ["--worker-refill"]):
+        # Only the verified head can select and claim. Dispatch remains a separate MCP send.
         try:
+            if sys.argv[1] == "--worker-next":
+                print(json.dumps(mios_worker_launch.worker_next(globals()), separators=(",", ":")))
+                return 0
             items = json.load(sys.stdin)
-            results = mios_worker_launch.handoff(globals(), items)
+            results = mios_worker_launch.handoff(globals(), items, claim=sys.argv[1] == "--worker-refill")
         except mios_worker_launch.Blocked as exc:
             print(json.dumps({"blocker": exc.code}))
+            return 2
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print(json.dumps({"blocker": "worker_registry_or_context_unavailable"}))
             return 2
         print(json.dumps(results, separators=(",", ":")))
         return 2 if any("blocker" in r for r in results) else 0
