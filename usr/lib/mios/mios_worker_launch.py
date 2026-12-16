@@ -2446,7 +2446,15 @@ def sync_checkpoint(directory, checkpoint, apply=False):
     target = out("rev-parse","--verify","refs/remotes/origin/main^{commit}")
     local = out("rev-parse","--verify","refs/heads/main^{commit}")
     if local != target and git("merge-base","--is-ancestor",local,target,check=False).returncode:
-        return "unpublished", old
+        # A head can publish one local patch on a newer base. Prove both
+        # patch equivalence and identical merge content without moving main.
+        unique = out("rev-list", "--max-count=2", "--parents", target + ".." + local)
+        if (len(unique.split()) != 2 or not unique.startswith(local + " ")
+                or out("cherry", target, local) != "- " + local):
+            return "unpublished", old
+        proof = git("merge-tree", "--write-tree", target, local, check=False)
+        if proof.returncode or proof.stdout.decode().strip() != out("rev-parse", target + "^{tree}"):
+            return "unpublished", old
     if old == target or git("merge-base","--is-ancestor",target,old,check=False).returncode == 0:
         return "current", old
     if git("symbolic-ref","-q","HEAD",check=False).returncode != 1:

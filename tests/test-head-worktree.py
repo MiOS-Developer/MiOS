@@ -268,6 +268,27 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(self.sync(), ("updated", self.new))
         self.assertEqual(self.git(self.main, "rev-parse", "main"), self.old)
 
+    def test_published_on_newer_base_keeps_local_main(self):
+        self.git(self.main, "checkout", "-b", "publisher", self.old)
+        (self.main / "other").write_text("independent")
+        self.git(self.main, "add", "other")
+        self.git(self.main, "commit", "-m", "peer")
+        self.git(self.main, "cherry-pick", self.new)
+        target = self.git(self.main, "rev-parse", "HEAD")
+        self.git(self.main, "update-ref", "refs/remotes/origin/main", target)
+        self.assertEqual(self.sync(), ("updated", target))
+        self.assertEqual(self.git(self.main, "rev-parse", "main"), self.new)
+        self.assertEqual((self.wt / "other").read_text(), "independent")
+
+    def test_reverted_cherry_pick_does_not_release_unpublished_work(self):
+        self.git(self.main, "checkout", "-b", "publisher", self.old)
+        self.git(self.main, "commit", "--allow-empty", "-m", "peer")
+        self.git(self.main, "cherry-pick", self.new)
+        self.git(self.main, "revert", "--no-edit", "HEAD")
+        self.git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.sync(), ("unpublished", self.old))
+        self.assertEqual(self.git(self.wt, "rev-parse", "HEAD"), self.old)
+
     def test_unpublished_and_disabled_updates_are_skipped(self):
         self.git(self.main,"update-ref","refs/remotes/origin/main",self.old)
         self.assertEqual(self.sync(),("unpublished",self.old))
