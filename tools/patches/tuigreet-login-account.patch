@@ -1,3 +1,4 @@
+diff --git a/src/greeter.rs b/src/greeter.rs
 --- a/src/greeter.rs
 +++ b/src/greeter.rs
 @@ -224,12 +224,12 @@
@@ -15,6 +16,7 @@
              // Set the selected menu option and the session source.
              if let Some(index) = greeter.sessions.options.iter().position(|Session { path, .. }| path.as_deref() == Some(session_path)) {
                greeter.sessions.selected = index;
+diff --git a/src/keyboard.rs b/src/keyboard.rs
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -308,7 +308,10 @@
@@ -41,7 +43,7 @@
        Mode::Password => greeter.buffer = value,
        Mode::Command => greeter.buffer = value,
        _ => return,
-@@ -388,12 +394,33 @@
+@@ -388,7 +394,7 @@
    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
    use tokio::sync::RwLock;
  
@@ -50,10 +52,10 @@
    use crate::{
      ipc::Ipc,
      ui::{common::masked::MaskedString, sessions::SessionSource},
-     Greeter, Mode,
+@@ -396,6 +402,27 @@
    };
-+
-+  #[tokio::test]
+ 
+   #[tokio::test]
 +  async fn editing_selected_login_removes_only_its_old_pretty_name() {
 +    let mut greeter = Greeter::default();
 +    greeter.mode = Mode::Username;
@@ -73,11 +75,37 @@
 +    assert_eq!(greeter.username.value, "mios");
 +    assert_eq!(greeter.username.mask.as_deref(), Some("MiOS"));
 +  }
- 
-   #[tokio::test]
++
++  #[tokio::test]
    async fn ctrl_u() {
+     let greeter = Arc::new(RwLock::new(Greeter::default()));
+ 
+diff --git a/src/ui/prompt.rs b/src/ui/prompt.rs
 --- a/src/ui/prompt.rs
 +++ b/src/ui/prompt.rs
+@@ -4,7 +4,7 @@
+ use tui::{
+   layout::{Alignment, Constraint, Direction, Layout, Rect},
+   text::{Span, Text},
+-  widgets::{Block, BorderType, Borders, Paragraph},
++  widgets::{Block, Borders, Paragraph},
+ };
+ 
+ use crate::{
+@@ -38,11 +38,11 @@
+ 
+   let hostname = Span::from(titleize(&fl!("title_authenticate", hostname = get_hostname())));
+   let block = Block::default()
+-    .title(hostname)
++    .title(crate::ui::frame_title(hostname.content.into_owned(), width)).title_alignment(tui::layout::Alignment::Center)
+     .title_style(theme.of(&[Themed::Title]))
+     .style(theme.of(&[Themed::Container]))
+     .borders(Borders::ALL)
+-    .border_type(BorderType::Plain)
++    .border_type(crate::ui::frame_border())
+     .border_style(theme.of(&[Themed::Border]));
+ 
+   f.render_widget(block, container);
 @@ -79,7 +79,8 @@
      Paragraph::new(username_text)
    };
@@ -136,3 +164,261 @@
 +    }
 +  }
 +}
+diff --git a/src/ui/mod.rs b/src/ui/mod.rs
+--- a/src/ui/mod.rs
++++ b/src/ui/mod.rs
+@@ -51,6 +51,10 @@
+     let theme = &greeter.theme;
+ 
+     let size = f.size();
++    if let Some(ui) = chrome() {
++      f.render_widget(tui::widgets::Block::default().style(tui::style::Style::default()
++        .fg(ui.colors[1]).bg(ui.colors[0])), size);
++    }
+     let chunks = Layout::default()
+       .constraints(
+         [
+@@ -65,14 +69,17 @@
+       .split(size);
+ 
+     if greeter.config().opt_present("time") {
+-      let time_text = Span::from(get_time(&greeter));
++      let time_text = match chrome() {
++        Some(ui) => ui.bar(get_time(&greeter), size.width, true),
++        None => Line::from(get_time(&greeter)),
++      };
+       let time = Paragraph::new(time_text).alignment(Alignment::Center).style(theme.of(&[Themed::Time]));
+ 
+       f.render_widget(time, chunks[TITLEBAR_INDEX]);
+     }
+ 
+     let status_block_size_right = 1 + greeter.window_padding() + fl!("status_caps").chars().count() as u16;
+-    let status_block_size_left = (size.width - greeter.window_padding()) - status_block_size_right;
++    let status_block_size_left = size.width.saturating_sub(greeter.window_padding()).saturating_sub(status_block_size_right);
+ 
+     let status_chunks = Layout::default()
+       .direction(Direction::Horizontal)
+@@ -145,14 +152,22 @@
+ where
+   S: Into<String>,
+ {
+-  Span::styled(text.into(), theme.of(&[Themed::ActionButton]).add_modifier(Modifier::REVERSED))
++  let label = text.into();
++  if let Some(ui) = chrome() {
++    return Span::styled(format!(" {label} "), tui::style::Style::default().bg(ui.colors[2]).fg(ui.colors[3]).add_modifier(Modifier::BOLD));
++  }
++  Span::styled(label, theme.of(&[Themed::ActionButton]).add_modifier(Modifier::REVERSED))
+ }
+ 
+ fn status_value<'s, S>(theme: &Theme, text: S) -> Span<'s>
+ where
+   S: Into<String>,
+ {
+-  Span::from(titleize(&text.into())).style(theme.of(&[Themed::Action]))
++  let value = titleize(&text.into());
++  if let Some(ui) = chrome() {
++    return Span::styled(format!(" {value} "), tui::style::Style::default().bg(ui.colors[4]).fg(ui.colors[5]));
++  }
++  Span::from(value).style(theme.of(&[Themed::Action]))
+ }
+ 
+ fn prompt_value<'s, S>(theme: &Theme, text: Option<S>) -> Span<'s>
+@@ -164,3 +179,100 @@
+     None => Span::from(""),
+   }
+ }
++
++// Only consume the generated, non-executable record. A local VT or an
++// absent/invalid projection keeps upstream's ANSI colors and ASCII labels.
++struct Chrome {
++  colors: [tui::style::Color; 9],
++  icons: [char; 6],
++}
++
++impl Chrome {
++  fn parse(line: &str) -> Option<Self> {
++    let mut words = line.strip_prefix("# mios-greeter-v1 ")?.split_whitespace();
++    let mut colors = [tui::style::Color::Reset; 9];
++    for color in &mut colors {
++      let word = words.next()?;
++      if word.len() != 7 || !word.starts_with('#') || !word[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
++        return None;
++      }
++      *color = word.parse().ok()?;
++    }
++    let mut icons = [' '; 6];
++    for icon in &mut icons {
++      let mut chars = words.next()?.chars();
++      *icon = chars.next()?;
++      if chars.next().is_some() || icon.is_control() || Span::raw(icon.to_string()).width() != 1 {
++        return None;
++      }
++    }
++    words.next().is_none().then_some(Self { colors, icons })
++  }
++
++  fn bar(&self, title: String, width: u16, clock: bool) -> Line<'static> {
++    use tui::style::{Style, Stylize};
++    let [canvas, _, rail, ink, label, label_ink, close, zoom, _] = self.colors;
++    let [left, right, dot_a, dot_b, app, time] = self.icons;
++    let chip = |s: String, fg, bg| Span::styled(s, Style::default().fg(fg).bg(bg));
++    let mut spans = vec![chip(left.to_string(), rail, canvas)];
++    if !clock && width >= 32 {
++      spans.push(chip(format!(" {dot_a}"), close, rail));
++      spans.push(chip(format!(" {dot_b}"), zoom, rail));
++    }
++    spans.push(chip(format!(" {} ", if clock {time} else {app}), ink, rail));
++    spans.push(chip(right.to_string(), rail, label));
++    let budget = (width as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>() + 3);
++    let mut text = Span::raw(title);
++    while text.width() > budget {
++      if text.content.to_mut().pop().is_none() { break; }
++    }
++    spans.push(chip(format!(" {} ", text.content), label_ink, label).bold());
++    spans.push(chip(right.to_string(), label, canvas));
++    Line::from(spans)
++  }
++}
++
++fn chrome() -> Option<&'static Chrome> {
++  static STYLE: std::sync::OnceLock<Option<Chrome>> = std::sync::OnceLock::new();
++  STYLE.get_or_init(|| {
++    let term = std::env::var("TERM").ok()?;
++    if term == "linux" || term.starts_with("vt") || term == "dumb" || std::env::var_os("NO_COLOR").is_some() {
++      return None;
++    }
++    let data = std::fs::read_to_string("/usr/share/mios/tmux/mios-theme.tmux.conf").ok()?;
++    data.lines().find_map(Chrome::parse)
++  }).as_ref()
++}
++
++fn frame_title(title: String, width: u16) -> Line<'static> {
++  if let Some(ui) = chrome() {
++    ui.bar(title, width.saturating_sub(2), false)
++  } else {
++    Line::from(format!(" {title} "))
++  }
++}
++
++fn frame_border() -> tui::widgets::BorderType {
++  if chrome().is_some() { tui::widgets::BorderType::Rounded } else { tui::widgets::BorderType::Plain }
++}
++
++#[cfg(test)]
++mod chrome_tests {
++  use super::*;
++  #[test]
++  fn chrome_fits_both_modes_and_rejects_bad_tokens() {
++    for (bg, fg) in [("#363450", "#E7DFD3"), ("#D8D5D0", "#363450")] {
++      let line = format!("# mios-greeter-v1 {bg} {fg} {fg} {bg} {fg} {bg} {bg} {bg} {fg}      ");
++      let c = Chrome::parse(&line).unwrap();
++      for width in [14, 24, 32, 62, 100] {
++        let bar = c.bar("MiOS 界".repeat(15), width, false);
++        assert!(bar.width() <= width as usize);
++        assert_eq!(bar.spans[0].content, "");
++        assert_eq!(bar.spans.last().unwrap().content, "");
++        assert_eq!(bar.spans[0].style.bg, Some(c.colors[0]));
++      }
++      assert!(Chrome::parse(&(line.clone() + " extra")).is_none());
++      assert!(Chrome::parse(&line.replace(bg, "invalid")).is_none());
++    }
++  }
++}
+diff --git a/src/ui/processing.rs b/src/ui/processing.rs
+--- a/src/ui/processing.rs
++++ b/src/ui/processing.rs
+@@ -3,7 +3,7 @@
+ use tui::{
+   layout::{Alignment, Constraint, Direction, Layout, Rect},
+   text::Span,
+-  widgets::{Block, BorderType, Borders, Paragraph},
++  widgets::{Block, Borders, Paragraph},
+ };
+ 
+ use crate::{
+@@ -23,7 +23,11 @@
+   let container_padding = greeter.container_padding();
+   let frame = Rect::new(x + container_padding, y + container_padding, width - (2 * container_padding), height - (2 * container_padding));
+ 
+-  let block = Block::default().borders(Borders::ALL).border_type(BorderType::Plain);
++  let block = Block::default()
++    .title(crate::ui::frame_title(fl!("wait"), width))
++    .title_alignment(Alignment::Center)
++    .border_style(greeter.theme.of(&[crate::ui::common::style::Themed::Border]))
++    .borders(Borders::ALL).border_type(crate::ui::frame_border());
+ 
+   let constraints = [Constraint::Length(1)];
+ 
+diff --git a/src/ui/command.rs b/src/ui/command.rs
+--- a/src/ui/command.rs
++++ b/src/ui/command.rs
+@@ -3,7 +3,7 @@
+ use tui::{
+   layout::{Constraint, Direction, Layout, Rect},
+   text::Span,
+-  widgets::{Block, BorderType, Borders, Paragraph},
++  widgets::{Block, Borders, Paragraph},
+ };
+ 
+ use crate::{
+@@ -26,11 +26,11 @@
+   let frame = Rect::new(x + container_padding, y + container_padding, width - container_padding, height - container_padding);
+ 
+   let block = Block::default()
+-    .title(titleize(&fl!("title_command")))
++    .title(crate::ui::frame_title(titleize(&fl!("title_command")), width)).title_alignment(tui::layout::Alignment::Center)
+     .title_style(theme.of(&[Themed::Title]))
+     .style(theme.of(&[Themed::Container]))
+     .borders(Borders::ALL)
+-    .border_type(BorderType::Plain)
++    .border_type(crate::ui::frame_border())
+     .border_style(theme.of(&[Themed::Border]));
+ 
+   f.render_widget(block, container);
+diff --git a/src/ui/common/menu.rs b/src/ui/common/menu.rs
+--- a/src/ui/common/menu.rs
++++ b/src/ui/common/menu.rs
+@@ -4,7 +4,7 @@
+   prelude::Rect,
+   style::{Modifier, Style},
+   text::Span,
+-  widgets::{Block, BorderType, Borders, Paragraph},
++  widgets::{Block, Borders, Paragraph},
+ };
+ 
+ use crate::{
+@@ -45,11 +45,11 @@
+ 
+     let title = Span::from(titleize(&self.title));
+     let block = Block::default()
+-      .title(title)
++      .title(crate::ui::frame_title(title.content.into_owned(), width)).title_alignment(tui::layout::Alignment::Center)
+       .title_style(theme.of(&[Themed::Title]))
+       .style(theme.of(&[Themed::Container]))
+       .borders(Borders::ALL)
+-      .border_type(BorderType::Plain)
++      .border_type(crate::ui::frame_border())
+       .border_style(theme.of(&[Themed::Border]));
+ 
+     for (index, option) in self.options.iter().enumerate() {
+diff --git a/src/ui/common/style.rs b/src/ui/common/style.rs
+--- a/src/ui/common/style.rs
++++ b/src/ui/common/style.rs
+@@ -83,6 +83,17 @@
+   fn apply(&self, style: Style, target: &Themed) -> Style {
+     use Themed::*;
+ 
++    if let Some(ui) = crate::ui::chrome() {
++      let c = &ui.colors;
++      return match target {
++        Container => style.bg(c[0]),
++        Border => style.fg(c[2]),
++        Title | Time => style.fg(c[5]),
++        Prompt => style.fg(c[1]).add_modifier(tui::style::Modifier::BOLD),
++        ActionButton => style.fg(c[8]),
++        _ => style.fg(c[1]),
++      };
++    }
+     let color = match target {
+       Container => &self.container,
+       Time => &self.time,

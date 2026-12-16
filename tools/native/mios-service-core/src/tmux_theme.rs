@@ -865,6 +865,25 @@ impl TmuxThemeEngine {
             }
         }
 
+        // Resolve references against the original palette, independently of
+        // table order (a light override can itself reference an ANSI slot).
+        let variant = theme_tbl.get("mode").and_then(toml::Value::as_str).unwrap_or("dark");
+        if let Some(variants) = theme_tbl.get("palette").and_then(toml::Value::as_table) {
+            let overrides = variants.get(variant).and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("missing [theme.palette.{variant}]"))?;
+            let base = palette.clone();
+            for (key, value) in overrides {
+                let source = value.as_str().ok_or("expected a palette reference or #RRGGBB")?;
+                let color = match source.strip_prefix("colors.") {
+                    Some(name) => base.get(name).ok_or_else(|| format!("unknown {source}"))?,
+                    None if source.len() == 7 && source.starts_with('#')
+                        && source.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit) => source,
+                    None => return Err(format!("invalid [theme.palette.{variant}].{key}")),
+                };
+                palette.insert(key.clone(), color.to_owned());
+            }
+        }
+
         // Chrome roles reuse canonical palette entries; ANSI indices stay intact.
         for (role, legacy) in [("active", "cursor"), ("wave", "success"), ("canvas", "bg")] {
             let key = format!("chrome_{role}");
@@ -1486,6 +1505,21 @@ impl TmuxThemeEngine {
             lines.push("set -gw @mios-float-chrome 1".to_string());
             lines.push("set -gw @mios-rounded-tiled-piping 1".to_string());
             lines.push(r##"set -gw pane-border-format "#{E:@mios-pane-header}""##.to_string());
+            // A non-executable palette record for the pre-login greeter.
+            // Both UIs consume the same rendered color and glyph roles.
+            let token = |name: &str| &p[name.trim_start_matches("colors.")];
+            let fields = [
+                &p["chrome_canvas"], &p["fg"], token(&header.title_fill), token(&header.title_text),
+                token(&header.title_label_fill), token(&header.title_label_text),
+                token(&header.control_colors["close"]), token(&header.control_colors["zoom"]),
+                &p["cursor"], &self.prompt.powerline_left, &self.prompt.powerline_right,
+                &header.control_glyphs["close"], &header.control_glyphs["zoom"],
+                &header.app_glyph, &self.icons.icon_time,
+            ];
+            if fields.iter().all(|s| !s.is_empty() && !s.contains(char::is_whitespace)) {
+                let record = fields.map(String::as_str).join(" ");
+                lines.push(format!("# mios-greeter-v1 {record}"));
+            }
             lines.extend(header.lines(self));
         }
 
@@ -1731,6 +1765,23 @@ mod remote_status_tests {
         let cfg = render(&ssot(), "rounded", true);
         assert!(cfg.contains(r##"set -gw pane-border-format "#{E:@mios-pane-header}""##));
         assert!(cfg.contains("set -gw pane-border-status top"));
+    }
+
+    #[test]
+    fn terminal_palette_is_projected_for_both_clients() {
+        for mode in ["light", "dark"] {
+            let mut doc = ssot();
+            doc["theme"]["mode"] = mode.into();
+            let config = render(&doc, "rounded", true);
+            let fields = config.lines().find_map(|line| line.strip_prefix("# mios-greeter-v1 ")).unwrap();
+            let words: Vec<_> = fields.split_whitespace().collect();
+            assert_eq!(words.len(), 15);
+            let key = if mode == "light" { "silver" } else { "bg" };
+            assert_eq!(words[0], doc["colors"][key].as_str().unwrap());
+            assert_ne!(words[0], words[1]);
+            assert_eq!(words[9], doc["theme"]["prompt"]["powerline_left"].as_str().unwrap());
+            assert_eq!(words[11], doc["theme"]["tmux"]["header"]["control_glyphs"]["close"].as_str().unwrap());
+        }
     }
 
     #[test]

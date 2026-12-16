@@ -12,9 +12,19 @@ clears old display metadata when editing, and uses the actual login for
 remembered sessions.
 Account lookup, UID filtering and PAM authentication are unchanged.
 
+The greeter reads a single validated `# mios-greeter-v1` comment from the
+system-wide generated `/usr/share/mios/tmux/mios-theme.tmux.conf`. It never
+executes tmux configuration. Regenerate that file for the desired system
+light or dark theme. User-specific tmux settings do not change pre-login
+appearance. On a Unicode terminal with Nerd Font support the prompt, menus
+and clock use rounded Powerline segments and the same title colors and
+glyphs as tmux. Dots are decorative. On a Linux virtual console, a VT,
+a dumb terminal, with `NO_COLOR`, or with missing or invalid metadata,
+the greeter falls back to its original terminal drawing path.
+
 The SSOT pins upstream commit
 `86bf7bbc156bf38a0ca8be08804c1a4cc99cffa5`, the source archive, the exact patch,
-all three changed source files and the unmodified upstream `Cargo.lock` in this
+all eight changed source files and the unmodified upstream `Cargo.lock` in this
 directory. The lock contains 219 registry packages with their upstream crate
 checksums. A newer upstream release requires reviewing the patch and refreshing
 those seals, tests and package release together; it is never silently rebased.
@@ -45,8 +55,8 @@ any actual source file. The input seal, copy comparison and output inventory
 remain in provenance. Missing dependencies, a stale seal or changed source
 bytes refuse preparation; there is no network fallback in this mode.
 
-The RPM tests first require both named regression cases to exist, run
-each exact case, and then run the full 31-case upstream suite. A missing test
+The RPM tests first require all three named regression cases to exist, run
+each exact case, and then run the full 32-case patched suite. A missing test
 cannot yield a zero-test success. The builder also checks the real GNU loader
 and dynamic dependencies, rejects embedded library search paths, and records
 the actual binary and package hashes. Toolchain channel, Cargo version, source
@@ -65,7 +75,7 @@ preserving the GNU GPL v3 corresponding source with the image. The carried
 patch is a derivative of the upstream GPL v3 program; it is not relicensed as
 MiOS's Apache-2.0 management code.
 
-The current raw-login-field patch passed both exact focused cases, all 31
+The earlier raw-login-field patch passed both exact focused cases, all 31
 unfiltered tests, the GNU release build and ELF audit in private Native
 MiOS-DEV validation. Its binary SHA-256 is
 `085e7b9b027d5688d2d21b6eef6f8e1bf8286e981cd1e492cc12b2761c7f944e`.
