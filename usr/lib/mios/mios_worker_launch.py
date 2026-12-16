@@ -1669,9 +1669,14 @@ class PaneServer:
         # non-acknowledging read. Each attempt must pass MCP binding checks.
         for attempt in range(3):
             try:
-                return self.tool("mios_agent_receive").get("messages", [])
+                messages = self.tool("mios_agent_receive").get("messages", [])
+                if attempt:
+                    print("Mailbox verified · read restored", flush=True)
+                return messages
             except Blocked as exc:
-                if exc.code != "headless_mcp_rejected" or attempt == 2:
+                # Only this non-acknowledging idle read may retry a timeout.
+                # rpc matches sequence IDs, so late replies cannot start work.
+                if exc.code not in ("headless_mcp_rejected", "headless_server_timeout") or attempt == 2:
                     raise
                 print("Mailbox unavailable; retrying verified read", flush=True)
                 time.sleep(cadence * (attempt + 1))
@@ -1726,7 +1731,7 @@ class PaneServer:
                     try:
                         mail = self.poll_mail(cadence)
                     except Blocked as exc:
-                        if exc.code != "headless_mcp_rejected":
+                        if exc.code not in ("headless_mcp_rejected", "headless_server_timeout"):
                             raise
                         if not unavailable:
                             self.record_status(ledger, headless_status="blocked",
@@ -1738,6 +1743,7 @@ class PaneServer:
                     if unavailable:
                         self.record_status(ledger, headless_status="waiting",
                                            blocker=None, mcp_verified=True)
+                        print("Mailbox verified · waiting for head", flush=True)
                         unavailable = False
                     ids = {m["message_id"] for m in mail if m.get("from")==self.row["head_id"]
                            and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}

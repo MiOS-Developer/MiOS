@@ -59,9 +59,19 @@ class WorkspaceRecoveryTests(unittest.TestCase):
             wait.assert_called_once()
         self.assertEqual(client.tool.call_args_list, [call("mios_agent_receive")] * 2)
 
+    def test_mailbox_timeout_restores_visible_status_after_verified_read(self):
+        from unittest.mock import Mock, call
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.tool = Mock(side_effect=[launcher.Blocked("headless_server_timeout"), {"messages": []}])
+        with patch.object(launcher.time, "sleep"), patch("builtins.print") as output:
+            self.assertEqual(client.poll_mail(5), [])
+            self.assertIn("Mailbox verified", output.call_args.args[0])
+        self.assertEqual(client.tool.call_args_list, [call("mios_agent_receive")] * 2)
+
     def test_idle_poll_never_ignores_a_lost_binding_or_retries_forever(self):
         from unittest.mock import Mock
-        for code, attempts in (("worker_binding_changed", 1), ("headless_mcp_rejected", 3)):
+        for code, attempts in (("worker_binding_changed", 1), ("headless_server_exited", 1),
+                               ("headless_server_timeout", 3), ("headless_mcp_rejected", 3)):
             client = launcher.PaneServer.__new__(launcher.PaneServer)
             client.tool = Mock(side_effect=launcher.Blocked(code))
             with patch.object(launcher.time, "sleep"), self.assertRaisesRegex(launcher.Blocked, code):
