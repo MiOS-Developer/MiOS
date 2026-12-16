@@ -24,6 +24,233 @@ struct CompiledTemplate {
 /// The one marker an install exemption may waive.
 const INSTALL_MARKER: &str = "[Install]";
 
+const COMMENT_STYLE_EXEMPTIONS: &[(&str, &str)] = &[
+    (
+        "theme-surface",
+        "JSON/CSS/INI bodies cannot all carry a hash header; the template requires its @MIOS marker instead.",
+    ),
+    (
+        "artifact-prompt",
+        "Generated root Markdown omits comment metadata to avoid duplicate-value keys; its structural markers are checked.",
+    ),
+    (
+        "research-prompt",
+        "XML-tagged prompt Markdown omits comment metadata to avoid duplicate-value keys; its structural markers are checked.",
+    ),
+];
+
+const TEMPLATE_SOURCE_EXEMPTIONS: &[(&str, &str)] = &[
+    (
+        "rust-crate",
+        "Directory-emitting scaffolder has no single source file; its Rust files are covered by the rust template.",
+    ),
+];
+
+const TEMPLATE_DIR: &str = "usr/share/mios/templates";
+const GRANDFATHERED_TEMPLATE_FILE: &str = "conformance-grandfathered.list";
+
+fn unescaped_terminal_dollar(pattern: &str) -> bool {
+    if !pattern.ends_with('$') {
+        return false;
+    }
+    let preceding_slashes = pattern[..pattern.len() - 1]
+        .chars()
+        .rev()
+        .take_while(|ch| *ch == '\\')
+        .count();
+    preceding_slashes % 2 == 0
+}
+
+fn every_regex_alternative_is_anchored(pattern: &str) -> bool {
+    let mut branches = Vec::new();
+    let mut branch_start = 0;
+    let mut depth = 0usize;
+    let mut in_class = false;
+    let mut escaped = false;
+    for (index, ch) in pattern.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if in_class {
+            if ch == ']' {
+                in_class = false;
+            }
+            continue;
+        }
+        match ch {
+            '[' => in_class = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => {
+                branches.push(&pattern[branch_start..index]);
+                branch_start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    branches.push(&pattern[branch_start..]);
+    branches
+        .iter()
+        .all(|branch| branch.starts_with('^') && unescaped_terminal_dollar(branch))
+}
+
+fn check_template_registry(
+    root: &Path,
+    templates: &toml::map::Map<String, toml::Value>,
+) -> Result<HashMap<String, Regex>, String> {
+    let template_dir = root.join(TEMPLATE_DIR);
+    let mut patterns = HashMap::new();
+    for (name, config) in templates {
+        if name == "placeholders" {
+            if !config.is_table() {
+                return Err("[templates.placeholders] must be a metadata table".to_string());
+            }
+            continue;
+        }
+        let config = config
+            .as_table()
+            .ok_or_else(|| format!("[templates.{name}] must be a table"))?;
+        let pattern = config
+            .get("match")
+            .and_then(toml::Value::as_str)
+            .filter(|pattern| !pattern.is_empty())
+            .ok_or_else(|| format!("template '{name}' is missing a non-empty 'match' regex"))?;
+        let compiled = Regex::new(pattern)
+            .map_err(|error| format!("template '{name}' has invalid regex {pattern:?}: {error}"))?;
+        if !every_regex_alternative_is_anchored(pattern) {
+            return Err(format!(
+                "template '{name}' match regex must anchor every top-level alternative with ^ at the start and $ at the end"
+            ));
+        }
+
+        match config.get("comment") {
+            Some(toml::Value::String(value))
+                if matches!(value.as_str(), "hash" | "slash" | "md") => {}
+            Some(_) => {
+                return Err(format!(
+                    "template '{name}' comment must be one of hash, slash, or md"
+                ));
+            }
+            None if COMMENT_STYLE_EXEMPTIONS
+                .iter()
+                .any(|(exempt, _)| *exempt == name) => {}
+            None => {
+                return Err(format!(
+                    "template '{name}' is missing comment metadata and has no documented exemption"
+                ));
+            }
+        }
+
+        if let Some(value) = config.get("required_header") {
+            if !value.is_bool() {
+                return Err(format!(
+                    "template '{name}' required_header must be a boolean"
+                ));
+            }
+        }
+        let markers = config
+            .get("required_markers")
+            .and_then(toml::Value::as_array)
+            .ok_or_else(|| format!("template '{name}' required_markers must be a list"))?;
+        if markers
+            .iter()
+            .any(|marker| marker.as_str().map_or(true, |text| text.trim().is_empty()))
+        {
+            return Err(format!(
+                "template '{name}' required_markers entries must be non-empty strings"
+            ));
+        }
+        if let Some(ordered) = config.get("required_ordered") {
+            let ordered = ordered
+                .as_array()
+                .ok_or_else(|| format!("template '{name}' required_ordered must be a list"))?;
+            if ordered
+                .iter()
+                .any(|marker| marker.as_str().map_or(true, |text| text.trim().is_empty()))
+            {
+                return Err(format!(
+                    "template '{name}' required_ordered entries must be non-empty strings"
+                ));
+            }
+        }
+
+        let config_json = serde_json::to_value(config)
+            .map_err(|error| format!("template '{name}' serialization error: {error}"))?;
+        parse_install_exemptions(name, &config_json, &compiled)?;
+        patterns.insert(name.clone(), compiled);
+    }
+
+    if !template_dir.is_dir() {
+        return Err(format!(
+            "template source directory is missing: {}",
+            template_dir.display()
+        ));
+    }
+    let registered: HashSet<&str> = patterns.keys().map(String::as_str).collect();
+    for name in patterns.keys() {
+        let path = template_dir.join(name);
+        let is_regular_file = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "registered template '{name}' source must be a regular file, not a symlink"
+                ));
+            }
+            Ok(metadata) => metadata.file_type().is_file(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(format!(
+                    "cannot stat registered template source {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        if !is_regular_file
+            && !TEMPLATE_SOURCE_EXEMPTIONS
+                .iter()
+                .any(|(exempt, _reason)| *exempt == name)
+        {
+            return Err(format!(
+                "registered template '{name}' has no matching file in {TEMPLATE_DIR}"
+            ));
+        }
+    }
+
+    let entries = fs::read_dir(&template_dir)
+        .map_err(|error| format!("cannot inventory {}: {error}", template_dir.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| format!("cannot read template inventory entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|error| format!("cannot stat template inventory entry {name}: {error}"))?;
+        if name.starts_with('.') {
+            continue;
+        }
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "template inventory entry '{name}' is a symlink; only regular files can be template sources"
+            ));
+        }
+        if name == GRANDFATHERED_TEMPLATE_FILE {
+            continue;
+        }
+        if !metadata.file_type().is_file() {
+            continue;
+        }
+        if !registered.contains(name.as_str()) {
+            return Err(format!(
+                "template file '{name}' in {TEMPLATE_DIR} has no [templates.{name}] registry entry"
+            ));
+        }
+    }
+    Ok(patterns)
+}
+
 /// `[templates.<t>.install_exemptions]`: unit file name -> reason. A unit may
 /// omit `[Install]` only where an operator ruling forbids enabling it, so the
 /// reason must open with `Ruling <id>` and the unit itself must cite that ruling.
@@ -224,6 +451,11 @@ fn run_conformance(
         }
     };
 
+    // Registry schema and template-file inventory are one contract: run both
+    // directions before the source walk so a malformed or orphaned type cannot
+    // silently disappear from the conformance set.
+    let registry_patterns = check_template_registry(root_path, tmpls)?;
+
     let mut compiled_templates: Vec<CompiledTemplate> = Vec::new();
     for (tname, tval) in tmpls {
         if tname == "placeholders" {
@@ -231,16 +463,10 @@ fn run_conformance(
         }
         let tcfg = serde_json::to_value(tval)
             .map_err(|e| format!("template '{tname}' serialization error: {e}"))?;
-        let match_str = match tcfg.get("match").and_then(|v| v.as_str()) {
-            Some(s) if !s.is_empty() => s,
-            _ => {
-                return Err(format!(
-                    "template '{tname}' is missing a non-empty 'match' regex"
-                ))
-            }
-        };
-        let re = Regex::new(match_str)
-            .map_err(|e| format!("template '{tname}' has invalid regex {match_str:?}: {e}"))?;
+        let re = registry_patterns
+            .get(tname)
+            .cloned()
+            .ok_or_else(|| format!("template '{tname}' has no validated registry pattern"))?;
         let required_header = tcfg
             .get("required_header")
             .and_then(|v| v.as_bool())
@@ -953,9 +1179,9 @@ mod tests {
 
     #[test]
     fn test_load_grandfathered_mock() {
-        let dir = std::env::temp_dir().join("mios_tmpl_conform_test");
+        let dir = test_dir("grandfathered");
         let gf_dir = dir.join("usr/share/mios/templates");
-        let _ = fs::create_dir_all(&gf_dir);
+        fs::create_dir_all(&gf_dir).unwrap();
         let gf_path = gf_dir.join("conformance-grandfathered.list");
         fs::write(&gf_path, "file1.py\nfile2.sh\n# comment\n\nfile3.rs\n").unwrap();
 
@@ -1002,14 +1228,19 @@ mod tests {
     #[test]
     fn walk_reads_only_governed_files_within_the_size_bound() {
         // Regression: a live `--root /` once read /proc/kcore and VM images whole (34 GB, OOM).
-        let dir = std::env::temp_dir().join(format!("mios_conform_bound_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = test_dir("conform_bound");
         fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
+        fs::create_dir_all(dir.join("usr/share/mios/templates")).unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::create_dir_all(dir.join("data")).unwrap();
         fs::write(
             dir.join("usr/share/mios/mios.toml"),
-            "[ai_tag]\nmax_unconforming = 10\n[templates.py]\nmatch = '^src/.*\\.py$'\n",
+            "[ai_tag]\nmax_unconforming = 10\n[templates.py]\nmatch = '^src/.*\\.py$'\ncomment = 'hash'\nrequired_markers = []\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("usr/share/mios/templates/py"),
+            "python source template\n",
         )
         .unwrap();
         fs::write(dir.join("src/ok.py"), "# AI-hint: fine\n").unwrap();
@@ -1024,7 +1255,7 @@ mod tests {
             .set_len(9 << 20)
             .unwrap();
         let (checked, unconforming, _) = run_conformance(&dir, None).unwrap();
-        assert_eq!(checked, 4, "every regular file is counted");
+        assert_eq!(checked, 5, "every regular file is counted");
         assert_eq!(
             unconforming, 1,
             "only the oversized governed file is flagged"
@@ -1034,9 +1265,7 @@ mod tests {
 
     /// A scratch root holding `files`; a trailing `/` makes a directory.
     fn fixture(tag: &str, files: &[&str]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mios_llms_{tag}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir(&format!("llms_{tag}"));
         for f in files {
             let p = dir.join(f);
             if f.ends_with('/') {
@@ -1246,11 +1475,232 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("mios_tmpl_{tag}_{}_{now}", std::process::id()));
+        let base = PathBuf::from("/tmp");
+        let base = if base.is_dir() {
+            base
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = base.join(format!("mios_tmpl_{tag}_{}_{now}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn registry_fixture(tag: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = test_dir(tag);
+        fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
+        let templates = dir.join(TEMPLATE_DIR);
+        fs::create_dir_all(&templates).unwrap();
+        fs::write(dir.join("usr/share/mios/mios.toml"), config).unwrap();
+        for (name, body) in files {
+            fs::write(templates.join(name), body).unwrap();
+        }
+        dir
+    }
+
+    fn registry_config_error(root: &Path) -> String {
+        run_conformance(root, None).unwrap_err()
+    }
+
+    #[test]
+    fn current_repository_template_registry_matches_its_source_directory() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest_dir
+            .parent()
+            .and_then(|path| path.parent())
+            .and_then(|path| path.parent())
+            .expect("repository root from crate manifest");
+        let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let value: toml::Value = toml::from_str(&ssot).unwrap();
+        let templates = value["templates"].as_table().expect("templates table");
+        check_template_registry(&root, templates).expect("current templates match the registry");
+    }
+
+    #[test]
+    fn template_registry_rejects_registered_type_without_source_file() {
+        let dir = registry_fixture(
+            "registry_missing_file",
+            "[templates.sample]\nmatch = '^src/.*\\.py$'\ncomment = 'hash'\nrequired_markers = []\n",
+            &[],
+        );
+        let error = registry_config_error(&dir);
+        assert!(
+            error.contains("registered template 'sample' has no matching file"),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn template_registry_rejects_orphan_source_file() {
+        let dir = registry_fixture(
+            "registry_orphan_file",
+            "[templates.sample]\nmatch = '^src/.*\\.py$'\ncomment = 'hash'\nrequired_markers = []\n",
+            &[("sample", "template source\n"), ("orphan", "orphan source\n")],
+        );
+        let error = registry_config_error(&dir);
+        assert!(error.contains("template file 'orphan'"), "{error}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn template_registry_rejects_invalid_or_unanchored_match() {
+        for (tag, pattern, expected) in [
+            ("registry_bad_regex", "^[", "has invalid regex"),
+            (
+                "registry_unanchored",
+                "src/.*\\.py",
+                "anchor every top-level alternative",
+            ),
+            (
+                "registry_partial_alternation",
+                "^src/one\\.py$|src/two\\.py$",
+                "anchor every top-level alternative",
+            ),
+        ] {
+            let config = format!(
+                "[templates.sample]\nmatch = {pattern:?}\ncomment = 'hash'\nrequired_markers = []\n"
+            );
+            let dir = registry_fixture(tag, &config, &[("sample", "template source\n")]);
+            let error = registry_config_error(&dir);
+            assert!(error.contains(expected), "{error}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn template_registry_accepts_fully_anchored_top_level_alternation() {
+        let config = "[templates.sample]\nmatch = '^src/one\\.py$|^src/two\\.py$'\ncomment = 'hash'\nrequired_header = true\nrequired_markers = []\n";
+        let dir = registry_fixture(
+            "registry_anchored_alternation",
+            config,
+            &[("sample", "template source\n")],
+        );
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/one.py"), "# AI-hint: one\n").unwrap();
+        fs::write(dir.join("src/two.py"), "# AI-hint: two\n").unwrap();
+        assert!(run_conformance(&dir, None).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn template_inventory_does_not_follow_symlink_sources() {
+        use std::os::unix::fs::symlink;
+
+        let config = "[templates.sample]\nmatch = '^src/.*\\.py$'\ncomment = 'hash'\nrequired_markers = []\n";
+        let linked_source = registry_fixture("registry_linked_source", config, &[]);
+        let target = linked_source.join("source.outside-template-dir");
+        fs::write(&target, "not an inventory member\n").unwrap();
+        symlink(&target, linked_source.join(TEMPLATE_DIR).join("sample")).unwrap();
+        assert!(registry_config_error(&linked_source)
+            .contains("source must be a regular file, not a symlink"));
+        let _ = fs::remove_dir_all(linked_source);
+
+        let orphan_link = registry_fixture(
+            "registry_orphan_link",
+            config,
+            &[("sample", "registered template\n")],
+        );
+        let target = orphan_link.join("source.outside-template-dir");
+        fs::write(&target, "not an inventory member\n").unwrap();
+        symlink(&target, orphan_link.join(TEMPLATE_DIR).join("orphan")).unwrap();
+        assert!(registry_config_error(&orphan_link)
+            .contains("template inventory entry 'orphan' is a symlink"));
+        let _ = fs::remove_dir_all(orphan_link);
+
+        let grandfathered_link = registry_fixture(
+            "registry_grandfathered_link",
+            config,
+            &[
+                ("sample", "registered template\n"),
+                (GRANDFATHERED_TEMPLATE_FILE, "placeholder\n"),
+            ],
+        );
+        let target = grandfathered_link.join("external-exemption-list");
+        fs::write(&target, "src/exempt.py\n").unwrap();
+        fs::remove_file(
+            grandfathered_link
+                .join(TEMPLATE_DIR)
+                .join(GRANDFATHERED_TEMPLATE_FILE),
+        )
+        .unwrap();
+        symlink(
+            &target,
+            grandfathered_link
+                .join(TEMPLATE_DIR)
+                .join(GRANDFATHERED_TEMPLATE_FILE),
+        )
+        .unwrap();
+        assert!(registry_config_error(&grandfathered_link)
+            .contains("template inventory entry 'conformance-grandfathered.list' is a symlink"));
+        let _ = fs::remove_dir_all(grandfathered_link);
+    }
+
+    #[test]
+    fn template_registry_rejects_bad_comment_enum_and_marker_schema() {
+        for (tag, config, expected) in [
+            (
+                "registry_bad_comment",
+                "[templates.sample]\nmatch = '^src/.*\\.py$'\ncomment = 'xml'\nrequired_markers = []\n",
+                "comment must be one of hash, slash, or md",
+            ),
+            (
+                "registry_bad_markers",
+                "[templates.sample]\nmatch = '^src/.*\\.py$'\ncomment = 'hash'\nrequired_markers = 'not-a-list'\n",
+                "required_markers must be a list",
+            ),
+        ] {
+            let dir = registry_fixture(tag, config, &[("sample", "template source\n")]);
+            let error = registry_config_error(&dir);
+            assert!(error.contains(expected), "{error}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn documented_template_registry_exemptions_remain_valid() {
+        let config = r###"
+[templates.placeholders]
+name = "placeholder metadata"
+
+[templates.rust-crate]
+match = "^tools/native/[\\w-]+/Cargo\\.toml$"
+comment = "hash"
+required_markers = ["[package]"]
+emit = "directory"
+
+[templates.theme-surface]
+match = "^usr/share/mios/theme/templates/[\\w.-]+\\.tmpl$"
+required_header = false
+required_markers = ["@MIOS:"]
+
+[templates.artifact-prompt]
+match = "^ARTIFACT-PROMPT\\.md$"
+required_header = true
+required_markers = ["## Mandate"]
+
+[templates.research-prompt]
+match = "^usr/share/mios/prompts/(?:[\\w.-]+/)*[\\w.-]+\\.xml\\.md$"
+required_header = true
+required_markers = ["<role>"]
+"###;
+        let dir = registry_fixture(
+            "registry_documented_exemptions",
+            config,
+            &[
+                ("theme-surface", "@MIOS:palette.background@\n"),
+                ("artifact-prompt", "## Mandate\n"),
+                ("research-prompt", "<role>research</role>\n"),
+                (
+                    GRANDFATHERED_TEMPLATE_FILE,
+                    "documented non-template inventory\n",
+                ),
+            ],
+        );
+        assert!(run_conformance(&dir, None).is_ok());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1304,14 +1754,15 @@ mod tests {
         fs::create_dir_all(&ssot_dir).unwrap();
         fs::write(
             ssot_dir.join("mios.toml"),
-            "[templates.test]\nmatch = '.*\\.sh'\n",
+            "[templates.test]\nmatch = '^.*\\.sh$'\ncomment = 'hash'\nrequired_markers = []\n",
         )
         .unwrap();
         let gf_dir = dir.join("usr/share/mios/templates");
         fs::create_dir_all(&gf_dir).unwrap();
+        fs::write(gf_dir.join("test"), "template source\n").unwrap();
         fs::write(
             gf_dir.join("conformance-grandfathered.list"),
-            "usr/share/mios/mios.toml\nusr/share/mios/templates/conformance-grandfathered.list\n",
+            "usr/share/mios/mios.toml\nusr/share/mios/templates/test\nusr/share/mios/templates/conformance-grandfathered.list\n",
         )
         .unwrap();
         let err = run_conformance(&dir, None).unwrap_err();
@@ -1322,15 +1773,22 @@ mod tests {
     fn unit_tree(tag: &str, exemptions: &str, units: &[(&str, &str)]) -> PathBuf {
         let dir = test_dir(tag);
         fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
+        fs::create_dir_all(dir.join("usr/share/mios/templates")).unwrap();
         fs::create_dir_all(dir.join("usr/lib/systemd/system")).unwrap();
         fs::write(
             dir.join("usr/share/mios/mios.toml"),
             format!(
                 "[templates.systemd-unit]\nmatch = '^usr/lib/systemd/system/[\\w-]+\\.service$'\n\
+                 comment = 'hash'\n\
                  dest_dir = 'usr/lib/systemd/system'\n\
                  required_markers = ['[Unit]', '[Service]', '[Install]']\n\
                  required_ordered = ['[Unit]', '[Service]', '[Install]']\n{exemptions}"
             ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("usr/share/mios/templates/systemd-unit"),
+            "systemd template source\n",
         )
         .unwrap();
         for (name, body) in units {
@@ -1415,9 +1873,15 @@ mod tests {
         let dir = test_dir("valid");
         let ssot_dir = dir.join("usr/share/mios");
         fs::create_dir_all(&ssot_dir).unwrap();
+        fs::create_dir_all(dir.join("usr/share/mios/templates")).unwrap();
         fs::write(
             ssot_dir.join("mios.toml"),
-            "[templates.sh]\nmatch = '.*\\.sh$'\nrequired_header = true\n",
+            "[templates.sh]\nmatch = '^.*\\.sh$'\ncomment = 'hash'\nrequired_header = true\nrequired_markers = []\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("usr/share/mios/templates/sh"),
+            "shell template source\n",
         )
         .unwrap();
         let script = dir.join("test.sh");
