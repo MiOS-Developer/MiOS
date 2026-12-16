@@ -2143,24 +2143,37 @@ class _TmuxBridge:
                 "reservedEmptySlots": [],
             }
         fmt = "#{pane_id}|#{@mios-mcp-owner}|#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-workspace-reserved}|#{@mios-agent-kind}|#{pane_dead}|#{pane_pid}|#{pane_width}x#{pane_height}|#{@mios-worker-launch-id}"
+        # Compact views park fleet workers in one-pane windows. Read one
+        # topology snapshot so a resize cannot count a pane in both locations.
+        fmt += "|#{window_id}|#{session_name}|#{@mios-workspace-storage-for}|#{window_panes}"
         result = await asyncio.to_thread(
             subprocess.run,
-            ["tmux", "-u", "-S", ui["socket"], "list-panes", "-t", ui["window"], "-F", fmt],
+            ["tmux", "-u", "-S", ui["socket"], "list-panes", "-a", "-F", fmt],
             capture_output=True, text=True, timeout=3, check=True,
         )
         live_by_pane = {}
         reserved_empty = []
         for line in result.stdout.splitlines():
             parts = line.split("|")
-            if len(parts) != 10:
+            if len(parts) != 14:
                 continue
-            pane_id, owner, worker_head, slot_str, reserved_pid, agent_kind, dead, pid, size, launch = parts
+            pane_id, owner, worker_head, slot_str, reserved_pid, agent_kind, dead, pid, size, launch = parts[:10]
+            window, session, storage_for, count = parts[10:]
+            parked = window != ui["window"]
+            if parked and not (
+                self.desktop and launch and worker_head == storage_for == ui["pane"]
+                and session == "mios-workspace-" + ui["pane"].lstrip("%")
+                and count == "1" and re.fullmatch(r"@\d+", window)
+            ):
+                continue
+            if not parked and session != ui["session"]:
+                continue
             live_by_pane[pane_id] = {
                 "owner": owner, "workerHead": worker_head, "slot": slot_str, "launch": launch,
                 "reservedPid": reserved_pid, "agentKind": agent_kind or None,
-                "isAlive": dead == "0", "pid": pid, "size": size,
+                "isAlive": dead == "0", "pid": pid, "size": size, "parked": parked,
             }
-            if worker_head == ui["pane"] and reserved_pid and not owner and not agent_kind:
+            if not parked and worker_head == ui["pane"] and reserved_pid and not owner and not agent_kind:
                 reserved_empty.append({
                     "slot": int(slot_str) if slot_str.isdigit() else None,
                     "paneId": pane_id,
@@ -2174,7 +2187,7 @@ class _TmuxBridge:
                 if not ctx.get("managed") or ctx.get("head") != ui["pane"] or ctx.get("window") != ui["window"]:
                     return []
                 ledger = mios_worker_launch._ledger(globals())
-                return [slot for pane, info in live_by_pane.items()
+                return [dict(slot, parked=info["parked"]) for pane, info in live_by_pane.items()
                         if (slot := mios_worker_launch.native_slot(
                             ledger, ui, pane, info, info["launch"], ctx["generation"]))]
             slots.extend(await asyncio.to_thread(fleet_slots))
@@ -2697,7 +2710,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                          "replyReceived": {"type": "boolean", "enum": [False]}},
                      "required": ["status", "message_id", "acknowledged", "replyReceived"], "additionalProperties": False},
              }, "required": ["agent", "slot", "visible", "paneId", "windowId", "owner", "status", "exitCode", "timedOut", "duration_s", "receiptVerified", "output", "communication"]}},
-            {"name": "mios_workspace_slots", "description": "Read-only inspection of this head's live MiOS AI workspace: head pane, owned worker slots (with paneId, pid, size, agentKind), and passive reserved empty Agents canvas panes.",
+            {"name": "mios_workspace_slots", "description": "Read-only inspection of this head's live MiOS AI workspace: head pane, owned worker slots (fleet parked=true means off canvas, still attached), and passive reserved empty Agents canvas panes.",
              "inputSchema": {"type": "object", "properties": {
                  "session": {"type": "string", "description": "Terminal capability from mios_tmux_session_open; required over HTTP."}
              }, "additionalProperties": False}},
@@ -4054,11 +4067,20 @@ def main() -> int:
         # environment; hooks fire with the server's environment, so ask tmux for the pane's session.
         bare = subprocess.run(["tmux", "-S", socket, "show-environment", "-t", pane, "TMUXOS_SESSION_BARE"],
                               capture_output=True, text=True)
-        if bare.stdout.strip() == "TMUXOS_SESSION_BARE=1":
-            return 0
         try:
             ui = _human_tmux_context(socket, pane)
-            if ui:
+            if ui and bare.stdout.strip() == "TMUXOS_SESSION_BARE=1":
+                # An explicitly opened AI window remains managed in a bare session.
+                head = subprocess.check_output(
+                    ["tmux", "-S", socket, "show-options", "-wqv", "-t", ui["window"],
+                     "@mios-workspace-head"], text=True, timeout=2).strip()
+                if re.fullmatch(r"%\d+", head):
+                    witness = subprocess.check_output(
+                        ["tmux", "-S", socket, "display-message", "-p", "-t", head,
+                         "#{@mios-workspace-window}|#{pane_id}"], text=True, timeout=2).strip()
+                    if witness == ui["window"] + "|" + head:
+                        _workspace_call("resize", dict(ui, pane=head), observer_command=_WORKSPACE_OBSERVER_COMMAND)
+            elif ui:
                 _workspace_call("ensure", ui, observer_command=_WORKSPACE_OBSERVER_COMMAND)
         except Exception as e:
             sys.stderr.write(f"[mios-mcp] workspace-ensure error: {e}\n")

@@ -276,16 +276,32 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
     let Some(flight) = Flight::acquire(&dir, key)? else {
         return Ok("coalesced");
     };
-    // Bare Tmux-OS sessions opt out (their session environment carries TMUXOS_SESSION_BARE=1).
+    // Bare is a session-wide opt-out from automatic adoption. A user can still
+    // open a managed AI window in that session. Only reflow the head recorded
+    // on this window, never adopt a bare sibling or a stale head reference.
+    let mut managed_head = None;
     if tmux(&["show-environment", "-t", &pane, "TMUXOS_SESSION_BARE"])
         .ok()
         .as_deref()
         == Some("TMUXOS_SESSION_BARE=1")
     {
-        return Ok("bare");
+        let id = tmux(&["show-options", "-wqv", "-t", &window, "@mios-workspace-head"])?;
+        if !pane_id(&id) {
+            return Ok("bare");
+        }
+        let owner = tmux(&["display-message", "-p", "-t", &id, "#{@mios-workspace-window}|#{pane_id}"])?;
+        if owner != format!("{window}|{id}") {
+            return Ok("bare");
+        }
+        managed_head = Some(id);
     }
     let merged = mios_resolver::resolve_merged(None, false).map_err(|e| e.to_string())?;
     let ws = get(&merged, "mcp.tmux.workspace").ok_or("missing [mcp.tmux.workspace]")?;
+    let event = if managed_head.is_some() {
+        "resize"
+    } else {
+        event
+    };
     if event == "ensure" && get(ws, "global_sessions").and_then(toml::Value::as_bool) != Some(true)
     {
         return Ok("disabled");
@@ -317,7 +333,7 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
             "human_socket": human_socket,
             "session": ui.session,
             "socket": ui.socket,
-            "head": ui.pane,
+            "head": managed_head.as_deref().unwrap_or(&ui.pane),
             "observer_command": OBSERVER_COMMAND,
             "directory": start,
         });

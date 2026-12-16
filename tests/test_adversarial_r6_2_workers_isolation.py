@@ -714,6 +714,52 @@ class TestMiosTerminalFlags(unittest.TestCase):
         self.assertIn("--new) _mios_new=1;", script)
         self.assertIn("(( _mios_bare_opt )) && _mios_bare=(-e TMUXOS_SESSION_BARE=1)", script)
 
+    def test_explicit_workspace_retiles_inside_a_bare_session(self):
+        """Simulate the latest SSH client shrinking and then a wide client taking over."""
+        binary = os.environ.get("MIOS_TMUX_STORM_RELAY", "/usr/libexec/mios/mios-agent-relay")
+        with tempfile.TemporaryDirectory(prefix="mios-reflow-") as folder:
+            sock = str(Path(folder) / "mios-test")
+            def tm(*args):
+                return subprocess.check_output(["tmux", "-S", sock, *args], text=True, timeout=10).strip()
+            def read(pane, fmt):
+                return tm("display-message", "-pt", pane, fmt)
+            bare = tm("-f", "/dev/null", "new-session", "-d", "-s", "tmux-os",
+                      "-e", "TMUXOS_SESSION_BARE=1", "-x", "240", "-y", "60",
+                      "-P", "-F", "#{pane_id}", "sleep 300")
+            try:
+                env = dict(os.environ, TMUX=read(bare, "#{socket_path},#{pid},#{session_id}"),
+                           XDG_RUNTIME_DIR=folder, SSH_TTY="/dev/pts/test")
+                env.pop("TMUXOS_HELPER", None)
+                def hook(pane, event):
+                    subprocess.run([binary, "--workspace-hook", event], check=True,
+                                   env=dict(env, TMUX_PANE=pane), timeout=15)
+                hook(bare, "ensure")
+                self.assertEqual(read(bare, "#{@mios-workspace-head}"), "")
+                head = tm("new-window", "-P", "-F", "#{pane_id}", "sleep 300")
+                window = read(head, "#{window_id}")
+                observer = tm("split-window", "-dP", "-t", head, "-F", "#{pane_id}", "sleep 300")
+                worker = tm("split-window", "-dP", "-t", head, "-F", "#{pane_id}", "sleep 300")
+                pid = read(worker, "#{pane_pid}")
+                for target, key, value in ((head,"head",head), (head,"window",window),
+                                            (observer,"observer-for",head), (worker,"worker",head),
+                                            (worker,"slot","1")):
+                    tm("set-option", "-p", "-t", target, "@mios-workspace-"+key, value)
+                for key, value in (("head",head), ("observer",observer), ("view","auto")):
+                    tm("set-option", "-w", "-t", window, "@mios-workspace-"+key, value)
+                for w,h,visible in [(59,33,False),(274,62,True),(85,36,False),(180,110,True)]:
+                    # Keep the test in control of the event sequence.
+                    tm("set-hook", "-wu", "-t", window, "window-resized[100]")
+                    tm("resize-window", "-t", window, "-x", str(w), "-y", str(h))
+                    hook(head, "resize")
+                    self.assertEqual(read(head, "#{@mios-workspace-viewport}"), read(head, "#{window_width}x#{window_height}"))
+                    self.assertEqual(read(worker, "#{window_id}") == window, visible)
+                    self.assertEqual(read(worker, "#{pane_pid}"), pid)
+                hook(bare, "ensure")
+                self.assertEqual(read(bare, "#{window_panes}"), "1")
+                self.assertEqual(read(bare, "#{@mios-workspace-head}"), "")
+            finally:
+                subprocess.run(["tmux", "-S", sock, "kill-server"], capture_output=True)
+
     def test_3c_workspace_ensure_skips_bare_session(self):
         """Verify --workspace-ensure checks TMUXOS_SESSION_BARE=1 and exits 0 without adopting."""
         tmpdir = tempfile.TemporaryDirectory(prefix="adv-bare-ensure-")
@@ -791,12 +837,12 @@ class TestMcpToolResults(unittest.IsolatedAsyncioTestCase):
         async def inline_to_thread(function, *args, **kwargs):
             return function(*args, **kwargs)
 
-        rows = "%2|current-owner|%1|7|||0|4201|80x24|\n"
+        rows = "%2|current-owner|%1|7|||0|4201|80x24||@1|main||2\n"
         with patch.object(relay.subprocess, "run", return_value=SimpleNamespace(stdout=rows)), \
                 patch.object(relay.asyncio, "to_thread", new=inline_to_thread):
             valid = self.bridge()
             valid.owner_id = "current-owner"
-            valid.visible = {"socket": "/mios-private-result-test", "pane": "%1", "window": "@1"}
+            valid.visible = {"socket": "/mios-private-result-test", "pane": "%1", "window": "@1", "session": "main"}
             valid.visible_slots = {7: {"pane": "%2", "pid": "4201", "dynamic": True}}
             valid.slot_locks = {7: __import__("asyncio").Lock()}
             result = await valid.workspace_slots()
@@ -823,6 +869,27 @@ class TestMcpToolResults(unittest.IsolatedAsyncioTestCase):
             restarted.slot_locks = {}
             result = await restarted.workspace_slots()
             self.assertEqual(result["slots"], [])
+
+    async def test_parked_fleet_requires_owned_storage_and_ledger(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        bridge = self.bridge()
+        bridge.visible = dict(socket="/tmp/test", pane="%1", window="@1", session="main")
+        row = "%8|abc|%1|3||codex|0|123|80x20|abc|@4|mios-workspace-1|%1|1"
+        ctx = dict(managed=True, head="%1", window="@1", generation="g")
+        with patch.object(relay.subprocess, "run") as run, patch.object(relay, "_workspace_call", return_value=ctx), \
+                patch.object(relay.mios_worker_launch, "_ledger"), \
+                patch.object(relay.mios_worker_launch, "native_slot", return_value={"paneId":"%8"}) as verify:
+            run.return_value = SimpleNamespace(stdout=row)
+            self.assertEqual((await bridge.workspace_slots())["slots"], [{"paneId":"%8","parked":True}])
+            verify.return_value = None
+            self.assertEqual((await bridge.workspace_slots())["slots"], [])
+            verify.reset_mock()
+            for bad in [row[:-1]+"2", row.replace("workspace-1","workspace-2"),
+                        row.replace("|%1|1", "|%9|1"), row.replace("|%1|3", "|%9|3")]:
+                run.return_value = SimpleNamespace(stdout=bad)
+                self.assertEqual((await bridge.workspace_slots())["slots"], [])
+            verify.assert_not_called()
 
     async def test_visible_list_slots_preserves_array_as_json_text(self):
         from types import SimpleNamespace

@@ -1964,11 +1964,10 @@ fn workspace_borders(config: &Value, compact: bool) -> Result<Vec<(&'static str,
 }
 
 fn workspace_compact(config: &Value, w: usize, h: usize) -> Result<bool, String> {
-    Ok(
-        w < workspace_number(config, "desktop_min_columns", 20, 1000)?
-            || h < workspace_number(config, "desktop_min_rows", 12, 200)?
-            || w * 100 < h * workspace_number(config, "portrait_ratio_percent", 50, 400)?,
-    )
+    // Cell capacity is independent of the client transport and aspect ratio.
+    // Use the portrait ratio only to classify a viewport that is already compact.
+    Ok(w < workspace_number(config, "desktop_min_columns", 20, 1000)?
+        || h < workspace_number(config, "desktop_min_rows", 12, 200)?)
 }
 
 fn workspace_golden(config: &Value, available: usize, longer: bool) -> Result<usize, String> {
@@ -6299,7 +6298,7 @@ mod responsive_workspace {
     fn desktop_has_chat_above_processes_and_agents_to_the_right() {
         let cfg = config();
         let workers = vec!["%3".into(), "%4".into(), "%5".into(), "%6".into()];
-        for (width, height) in [(160, 48), (272, 61), (320, 90)] {
+        for (width, height) in [(160, 48), (180, 110), (272, 61), (320, 90)] {
             assert!(!workspace_compact(&cfg, width, height).unwrap());
             let layout =
                 workspace_layout(&cfg, width, height, "%0", &workers, Some("%1"), Some("%2"))

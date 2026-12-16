@@ -147,14 +147,23 @@ def retile(ui, workers):
                  "#{window_width}x#{window_height}|#{@mios-workspace-viewport}|"
                  "#{window_zoomed_flag}|#{@mios-workspace-view}|#{@mios-workspace-layout}").strip()
     size, cached, zoom, view, layout = current.split("|")
-    if zoom != "0" or view not in ("", "auto") or layout != "desktop":
+    if zoom != "0" or view not in ("", "auto") or layout not in ("desktop", "portrait", "compact"):
+        return
+    # A dropped resize hook can leave all workers parked. Only the native
+    # layout engine decides what fits, including for a wide SSH terminal.
+    if size != cached:
+        API["_workspace_call"]("resize", ui, observer_command=API["_WORKSPACE_OBSERVER_COMMAND"])
+        LAYOUT.pop(window, None)
+        return
+    if layout != "desktop":
+        LAYOUT.pop(window, None)
         return
     fmt = "#{pane_id}|#{pane_width}|#{pane_height}|#{@mios-workspace-worker}"
     rows = [s.split("|") for s in tm("list-panes", "-t", window, "-F", fmt).splitlines()]
     owned = {details[0] for details in workers.values()}
     sizes = [(int(w), int(h)) for p,w,h,parent in rows if p in owned and parent == ui["pane"]]
     signature = (current, tuple(sizes), len(owned))
-    if size == cached and not distorted(sizes) and len(sizes) == len(owned):
+    if not distorted(sizes) and len(sizes) == len(owned):
         LAYOUT.pop(window, None)
         return
     if LAYOUT.get(window) == signature:

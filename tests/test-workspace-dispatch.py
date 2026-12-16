@@ -173,6 +173,19 @@ class Dispatch(unittest.TestCase):
             mod["retile"](ui,workers)
             call.assert_called_once_with("resize",ui,observer_command="watch")
 
+    def test_auto_reflows_parked_workers_only_on_viewport_change(self):
+        call = Mock()
+        ui = dict(window="@3", pane="%1")
+        states = ["59x33|59x33|0|auto|portrait", "274x62|59x33|1|auto|portrait",
+                  "274x62|59x33|0|compact|compact", "274x62|59x33|0|workers|compact",
+                  "274x62|59x33|0|auto|portrait", "180x110|90x30|0|auto|compact"]
+        with patch.dict(env, API={"_workspace_call":call, "_WORKSPACE_OBSERVER_COMMAND":"watch"},
+                        LAYOUT={}, tm=Mock(side_effect=states)):
+            for index in range(len(states)):
+                mod["retile"](ui, {"worker":("%3",)})
+                self.assertEqual(call.call_count, max(0, index-3))
+            call.assert_called_with("resize", ui, observer_command="watch")
+
     def test_silent_stall_notifies_busy_head_once(self):
         state = {"agents":{"h":{"kind":"codex"}}, "messages":[]}
         group = [("h", {"w":("%1","codex",5,"/wt","task")}, ("%0","codex",4,"/head","head"))]
