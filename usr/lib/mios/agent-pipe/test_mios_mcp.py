@@ -281,13 +281,6 @@ def _run_all_folded_mcp_suites():
         import sys
         sys.exit(f"Folded test suite failed: exit code {rc}")
 
-if __name__ == "__main__":
-    _run_all_folded_mcp_suites()
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("ok", fn.__name__)
-    print(f"all {len(fns)} tests passed")
 
 def test_inventory_paginates_and_preserves_output_schema():
     seen = []
@@ -438,3 +431,12 @@ def test_projection_cache_is_snapshot_local_and_immutable_to_consumers():
     large = {"server_id": "scope", "description": "x" * 17000, "inputSchema": {}}
     mc._stash_projections({key: large}, "scope")
     assert "_mios_openai_projection" not in large
+
+
+if __name__ == "__main__":
+    _run_all_folded_mcp_suites()
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        fn()
+        print("ok", fn.__name__)
+    print(f"all {len(fns)} tests passed")

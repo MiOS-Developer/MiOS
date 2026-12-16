@@ -80,10 +80,6 @@ class TransportTests(unittest.TestCase):
         asyncio.run(check())
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 def test_phase_metrics_use_fixed_redacted_labels_and_can_be_disabled():
     async def run():
         clients = [
@@ -133,3 +129,12 @@ def test_phase_metrics_cancellation_does_not_retry():
             asyncio.run(run())
         data = transport._phase_metrics_snapshot()["histograms"]
         assert ("http", "call", "warm", "cancelled_wait", "total") in data
+
+def load_tests(loader, standard_tests, pattern):
+    cases = [unittest.FunctionTestCase(value) for name, value in sorted(globals().items())
+             if name.startswith("test_") and callable(value)]
+    return unittest.TestSuite([standard_tests, *cases])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
