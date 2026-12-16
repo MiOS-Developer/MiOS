@@ -105,6 +105,9 @@ class Dispatch(unittest.TestCase):
     def test_stale_wake_only_for_verified_empty_active_head(self):
         screen = "› Ask Codex to do anything\nPursuing goal"
         draft = screen.replace("Ask Codex to do anything",mod["REFILL_WAKE"])
+        wrapped = draft.replace("Pursuing", "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing")
+        self.assertTrue(mod["wake_screen"](wrapped,True))
+        self.assertFalse(mod["wake_screen"](wrapped.replace("Model · /work · MiOS AI", "user draft"),True))
         for block in ("Compacting context","Reviewing approval request","Goal paused","Queued message",
                       "Messages to be submitted","Conversation interrupted","Esc to cancel"):
             self.assertFalse(mod["wake_screen"](block+"\n"+screen))

@@ -611,6 +611,9 @@ def wake_screen(screen, draft=False):
     if expected not in lines[-4:] or len(lines) < 2:
         return False
     footer = lines[lines.index(expected) + 1:]
+    # The TUI may wrap the workspace title above its draft key hints.
+    if len(footer) == 3 and draft and footer[-1].lower().startswith("tab to queue message"):
+        footer = [footer[0], footer[-1]]
     return (len(footer) in (1, 2) and "pursuing goal" in footer[-1].lower()
             and (len(footer) == 1 or " · " in footer[0])
             and not any(x in text for x in ("compacting context", "making room to continue",
@@ -653,10 +656,16 @@ def wake_stalled(key, workers, head, state, last, now):
                      receipts=[], health=False)
         record(dict(event,status="wake-attempt"))
         tm("send-keys","-t",pane,"-l",REFILL_WAKE)
-        time.sleep(.35)
-        if witnessed() and wake_screen(tm("capture-pane","-pt",pane),draft=True):
-            tm("send-keys","-t",pane,"Enter")
-            record(dict(event,status="wake-submitted"))
+        for _ in range(8):
+            time.sleep(.15)
+            screen = tm("capture-pane","-pt",pane)
+            if wake_screen(screen):
+                continue
+            if (wake_screen(screen,draft=True) and witnessed()
+                    and wake_screen(tm("capture-pane","-pt",pane),draft=True)):
+                tm("send-keys","-t",pane,"Enter")
+                record(dict(event,status="wake-submitted"))
+            return
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         print("workspace wake deferred", pane, flush=True)
 
