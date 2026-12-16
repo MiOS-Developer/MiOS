@@ -121,6 +121,7 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
     done
     mkdir -p "$mnt/$(dirname "$MEMTEST_PATH")" "$mnt/ventoy"
     cp "$efi" "$mnt/$MEMTEST_PATH"
+    bash "$SELF/field-glass.sh" "$ROOT/usr/share/mios/ventoy/autorun" "$mnt"
     menu_json "$mnt" > "$mnt/ventoy/ventoy.json"
     df -h --output=used,avail "$mnt" | tail -1
 }
