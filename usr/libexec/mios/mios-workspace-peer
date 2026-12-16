@@ -54,6 +54,39 @@ def roster(state, head, launches, now):
     return result
 
 
+def generation_base(identity):
+    return re.sub(r"-[a-z0-9]{8}$", "", identity)
+
+
+def current_head(expected, state, now):
+    """Follow rotation only within the pinned workspace and with a unique process witness."""
+    choices = [who for who, row in state["agents"].items()
+               if NAME.fullmatch(who) and generation_base(who) == generation_base(expected)
+               and not row.get("parent_agent_id") and alive(row, now) and live_process(row)]
+    if expected in choices:
+        return expected
+    if len(choices) != 1:
+        raise RuntimeError("workspace head missing or ambiguous")
+    return choices[0]
+
+
+def resolve(expected):
+    api = runpy.run_path(str(HERE/"mios-mcp-server"))
+    directory = api["_agent_relay_directory"]()
+    return current_head(expected, json.loads((directory/"state.json").read_text()), time.time())
+
+
+def public_turns(members, launches):
+    result = {}
+    for row in launches:
+        who = row.get("worker_id")
+        if (who in members and members[who] != "head" and row.get("state") == "cli_started"
+                and members[who] == (row.get("current_task_id") or row.get("task_id"))):
+            status = row.get("headless_status")
+            result[who] = status if status in ("running", "waiting", "blocked", "failed", "completed", "paused") else "unknown"
+    return result
+
+
 def outbound(messages, local, head, address, since, sent):
     for m in messages:
         sender = m["from"]
@@ -110,11 +143,15 @@ class Endpoint:
             self.call("receive")
             self.last = time.monotonic()
         state = json.loads((self.root/"state.json").read_text())
-        launches = (json.loads(p.read_text()) for p in (self.root/"worker-launches").glob("*.json"))
+        launches = [json.loads(p.read_text()) for p in (self.root/"worker-launches").glob("*.json")]
+        if current_head(self.head, state, time.time()) != self.head:
+            raise RuntimeError("workspace rotated; reconnect")
         self.members = roster(state, self.head, launches, time.time())
         self.notes = list(outbound(state["messages"], self.members, self.head, self.address,
                                    self.route["since"], self.route["sent"]))[:32]
-        return dict(head=self.head, peer=self.peer, members=self.members, notes=self.notes, accepted=self.confirm)
+        self.turns = public_turns(self.members, launches)
+        return dict(head=self.head, peer=self.peer, members=self.members, notes=self.notes, accepted=self.confirm,
+                    turns=self.turns, node=socket.gethostname())
 
     def ingest(self, packet):
         if (packet["head"], packet["peer"]) != (self.peer, self.head):
@@ -125,7 +162,8 @@ class Endpoint:
             return
         now = int(time.time())
         write_private(self.meta, dict(head=self.head, peer=self.peer, gateway=self.address,
-                                      sampled=now, members=remote))
+                                      sampled=now, members=remote, turns=packet.get("turns", {}),
+                                      node=packet.get("node", ""), local_members=self.members, local_turns=self.turns))
         self.confirm = []
         for note in packet["notes"]:
             args = delivery(note, remote, self.members)
@@ -161,6 +199,11 @@ def read(stream):
 
 def main():
     os.umask(0o077)
+    if len(sys.argv) == 3 and sys.argv[1] == "--resolve":
+        if not NAME.fullmatch(sys.argv[2]) or not sys.argv[2].startswith("head-"):
+            raise ValueError("invalid workspace identity")
+        print(resolve(sys.argv[2]))
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("head")
     ap.add_argument("peer")
@@ -170,8 +213,9 @@ def main():
     args = ap.parse_args()
     if not all(NAME.fullmatch(s) and s.startswith("head-") for s in (args.head,args.peer)):
         ap.error("invalid head ID")
-    endpoint = Endpoint(args.head,args.peer)
+    args.head = resolve(args.head)
     if not args.connect:
+        endpoint = Endpoint(args.head, args.peer)
         while True:
             packet = read(sys.stdin)
             local = endpoint.snapshot()
@@ -182,7 +226,13 @@ def main():
         ap.error("invalid peer")
     cmd = [args.ssh,"-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=8",
            "-oServerAliveInterval=15","-oServerAliveCountMax=3","-p",str(args.port),args.connect,
-           "/usr/lib/mios/mcp/.venv/bin/python3","-B","/usr/libexec/mios/mios-workspace-peer",args.peer,args.head]
+           "/usr/lib/mios/mcp/.venv/bin/python3","-B","/usr/libexec/mios/mios-workspace-peer"]
+    remote = subprocess.run([*cmd, "--resolve", args.peer], capture_output=True,
+                            timeout=20, check=True, text=True).stdout.strip()
+    if not NAME.fullmatch(remote) or generation_base(remote) != generation_base(args.peer):
+        raise RuntimeError("unexpected peer identity")
+    endpoint = Endpoint(args.head, remote)
+    cmd.extend([remote, args.head])
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
         while True:
             send(proc.stdin,endpoint.snapshot())

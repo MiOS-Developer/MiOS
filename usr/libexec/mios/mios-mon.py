@@ -2624,24 +2624,40 @@ def workspace_frame(snapshot, workers, titles):
         online += int(live)
         label = clean(row.get("label") or row.get("session_name") or key)
         item = dict(id=clean(key), name=label, state="online" if live else "offline", kind="Agent")
-        if live and key in workers:
+        if live and row.get("workspace_role") == "worker":
+            # Both ends count the same turn sample. Pane receipts only supply local controls.
+            local = row.get("workspace_local") is True
+            if local:
+                item.update(workers.get(key, {}))
+            task = row.get("task_id") or ""
+            title = titles.get(task, task) or label
+            item.update(kind="Worker", state=clean(row.get("turn") or "unknown"), name=clean(title, 150),
+                        task=clean(task) if task != title else "", remote=not local)
+        elif live and key in workers:
             meta = workers[key]
             task = meta["task"]
             item.update(meta)
             item["task"] = titles.get(task, task)
             if item["name"].startswith("task_"):
                 item["name"] = item["task"]
+        if live and (row.get("workspace_role") or item["kind"] == "Worker" or key.startswith("head-")):
+            node = clean(row.get("node") or socket.gethostname(), 48)
+            item["name"] = f"{node}  ›  {item['name']}"
+            if row.get("workspace_role") == "head" or key.startswith("head-"):
+                item.update(kind="Head", name=f"{node}  ›  Head")
         rows.append(item)
     rows.sort(key=lambda r: (r["kind"] != "Worker", r["state"] == "offline", r["name"]))
+    roster_ids = {r["id"] for r in rows}
     for group in ("sessions", "subagents", "panes"):
         for row in snapshot.get(group, []):
             key = row.get("session_id") or row.get("agent_id") or row.get("pane") or row.get("id")
-            if not key or row.get("agent_id") in workers:
+            if not key or row.get("agent_id") in roster_ids:
                 continue
             label = row.get("label") or row.get("title") or row.get("session_name") or row.get("command") or key
             rows.append(dict(id=clean(f"{group}:{row.get('source','')}:{key}"), name=clean(label),
                              state="exited" if row.get("dead") else group[:-1], kind=group[:-1]))
-    return dict(rows=rows, online=online, workers=sum(r["kind"] == "Worker" for r in rows),
+    return dict(rows=rows, online=online, heads=sum(r["kind"] == "Head" for r in rows),
+                partial=bool(snapshot.get("workspace_partial")), workers=sum(r["kind"] == "Worker" for r in rows),
                 running=sum(r["state"] == "running" for r in rows),
                 queued=sum(m.get("status") == "queued" for m in snapshot.get("messages", [])),
                 stale=bool(snapshot.get("stale")))
@@ -2712,7 +2728,8 @@ async def run_workspace_monitor(request, binary):
                 stamp, titles = stat.st_mtime_ns, updated
         except (OSError, ValueError, TypeError):
             pass
-        return workspace_frame(app.observe_agents(), workers, titles)
+        snapshot = mios_mcp_federation.workspace_inventory(app.observe_agents(), request["state"])
+        return workspace_frame(snapshot, workers, titles)
 
     async def inventory_loop():
         nonlocal latest

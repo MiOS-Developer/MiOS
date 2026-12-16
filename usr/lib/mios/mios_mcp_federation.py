@@ -699,6 +699,88 @@ class Federation:
         await asyncio.gather(*(member.halt() for member in self.members), return_exceptions=True)
 
 
+
+def workspace_inventory(frame, directory, now=None):
+    """Merge authenticated, short-lived workspace rosters without importing remote capabilities."""
+    import socket
+    from pathlib import Path
+    now = time.time() if now is None else now
+    root = Path(directory)
+    latest = {}
+    for path in root.glob("peer-*-members.json"):
+        try:
+            info = path.lstat()
+            if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 2**20:
+                continue
+            row = json.loads(path.read_text())
+            head, peer = row["head"], row["peer"]
+            if not all(isinstance(k, str) and re.fullmatch(r"head-[\w.-]{1,123}", k) for k in (head, peer)):
+                continue
+            gateway = "peer-" + hashlib.sha256(peer.encode()).hexdigest()[:16]
+            if row["gateway"] != gateway or path.name != gateway+"-members.json":
+                continue
+            key = re.sub(r"-[a-z0-9]{8}$", "", peer)
+            if type(row["sampled"]) is not int or row["sampled"] > now + 2:
+                continue
+            if key not in latest or latest[key]["sampled"] < row["sampled"]:
+                latest[key] = row
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    if not latest and not any(str(r.get("source", "")).startswith("workspace/") for r in frame.get("sources", [])):
+        return frame
+    result = dict(frame)
+    # The long-lived observer may already contain the previous workspace sample.
+    # Rebuild those rows from current receipts so a dropped peer cannot stay green.
+    def independent(row):
+        return not str(row.get("source", "")).startswith("workspace/")
+    agents = {a["agent_id"]: dict(a) for a in frame.get("agents", []) if a.get("agent_id") and independent(a)}
+    sources = [a for a in frame.get("sources", []) if independent(a)]
+    errors = [a for a in frame.get("errors", []) if independent(a)]
+    live = {key for key, a in agents.items() if a.get("online") is True and not a.get("stale")}
+    members = {}
+    partial = not latest
+    for row in latest.values():
+        source = "workspace/" + row["peer"]
+        ready = (0 <= now - row["sampled"] <= 20 and row["head"] in live
+                 and isinstance(row.get("members"), dict) and row["members"].get(row["peer"]) == "head")
+        sources.append(dict(source=source, kind="mcp", state="ready" if ready else "unavailable"))
+        if not ready:
+            partial = True
+            errors.append(dict(source=source, error="workspace peer stale or disconnected"))
+            continue
+        for local in (True, False):
+            head = row["head" if local else "peer"]
+            roster = row.get("local_members" if local else "members", {})
+            turns = row.get("local_turns" if local else "turns", {})
+            node = socket.gethostname() if local else row.get("node") or head
+            if not isinstance(roster, dict) or not isinstance(turns, dict) or not isinstance(node, str):
+                partial = True
+                continue
+            for who, task in roster.items():
+                if (not re.fullmatch(r"[\w.-]{1,128}", who) or not isinstance(task, str)
+                        or len(task) > 180 or (local and who not in live)):
+                    continue
+                if not local and (who in live or who in members):
+                    continue
+                role = "head" if who == head else "worker"
+                turn = turns.get(who)
+                if turn not in ("running", "waiting", "blocked", "failed", "completed", "paused"):
+                    turn = "unknown"
+                meta = dict(node=node[:128], workspace_role=role, task_id=task, turn=turn,
+                            parent_agent_id=head if role == "worker" else "", workspace_local=local)
+                if not local:
+                    agents[who] = dict(agent_id=who, online=True, label=task if role=="worker" else who,
+                                       source=source, kind="agent", pending=0)
+                agents[who].update(meta)
+                members[who] = agents[who]
+    children = [r for r in frame.get("subagents", []) if independent(r) and r.get("agent_id") not in members]
+    children.extend(dict(a) for a in members.values() if a["workspace_role"] == "worker")
+    result.update(agents=list(agents.values()), sources=sources, errors=errors, subagents=children,
+                  agent_total=len(agents), online_total=sum(a.get("online") is True and not a.get("stale") for a in agents.values()),
+                  workspace_total=len(members), workspace_partial=partial,
+                  workspace_workers=sum(a["workspace_role"] == "worker" for a in members.values()))
+    return result
+
 class AgentObservationProcess:
     """Read public snapshots from the configured MCP interpreter, without importing its SDK."""
 

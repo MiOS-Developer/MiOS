@@ -40,6 +40,22 @@ def _expire(path):
     os.utime(path, (old, old))
 
 
+class WorkspaceTurns(unittest.TestCase):
+    def test_shared_turn_takes_precedence_over_local_pane(self):
+        row = dict(agent_id="worker", online=True, workspace_role="worker",
+                   task_id="task_1", turn="waiting", node="blade")
+        pane = {"worker": dict(state="running", pane="%3", task="old")}
+        for local, receipts in ((True, pane), (True, {}), (False, pane)):
+            row["workspace_local"] = local
+            view = monitor.workspace_frame({"agents": [row]}, receipts, {"task_1": "Build"})
+            self.assertEqual((view["workers"], view["running"]), (1, 0))
+            item, = view["rows"]
+            self.assertEqual(item["state"], "waiting")
+            self.assertEqual(item["remote"], not local)
+            self.assertEqual("pane" in item, bool(receipts) and local)
+            self.assertIn("Build", item["name"])
+
+
 class AgentStripCollectorTests(unittest.TestCase):
     def test_agent_view_collects_visible_telemetry_and_services_but_paused_does_not(self):
         # Exercise the actual methods without requiring a display or optional TUI imports.

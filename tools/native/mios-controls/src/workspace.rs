@@ -247,7 +247,7 @@ impl Ui {
         let side = Rect::new(0, 0, split, a.height);
         self.sidebar = side;
         if split > 0 {
-            let b = panel("◈ System", soft, bg);
+            let b = panel("◈ Local system", soft, bg);
             let r = b.inner(side);
             f.render_widget(b, side);
             let mut y = r.y;
@@ -296,16 +296,27 @@ impl Ui {
                 y += h;
             }
             if y < r.bottom() {
-                let msg = format!(" {} online  ·  {} queued", n(v, "online"), n(v, "queued"));
+                let msg = format!(" {} heads  ·  {} workers", n(v, "heads"), n(v, "workers"));
                 f.render_widget(Line::from(msg).fg(fg), Rect::new(r.x, y, r.width, 1));
                 y += 1
             }
             if let Some(svc) = v["services"].as_object() {
                 let mut x = r.x;
                 for (name, state) in svc {
+                    // The image selects one supervisor. Keep inactive alternatives in System.
+                    if !self.system
+                        && ((name == "miosd"
+                            && state == "disabled"
+                            && v["services"]["Daemon"] == "active")
+                            || (name == "Daemon"
+                                && state == "disabled"
+                                && v["services"]["miosd"] == "active"))
+                    {
+                        continue;
+                    }
                     let (mark, color) = match state.as_str() {
                         Some("active") => ("●", good),
-                        Some("inactive") => ("○", soft),
+                        Some("inactive" | "disabled") => ("○", soft),
                         Some("failed") => ("×", bad),
                         _ => ("?", warn),
                     };
@@ -353,12 +364,27 @@ impl Ui {
             "⚠ Offline · last sample".into()
         } else {
             format!(
-                "◉ {scope}  {}    {} running",
-                n(v, "workers"),
+                "◉ {scope}  {} {}    {} running",
+                n(v, "workers") + n(v, "heads"),
+                if v["partial"] == true {
+                    "partial"
+                } else {
+                    "present"
+                },
                 n(v, "running")
             )
         };
-        let b = panel(&title, if v["stale"] == true { bad } else { good }, bg);
+        let b = panel(
+            &title,
+            if v["stale"] == true {
+                bad
+            } else if v["partial"] == true {
+                warn
+            } else {
+                good
+            },
+            bg,
+        );
         let r = if area.height >= 4 {
             let r = b.inner(area);
             f.render_widget(b, area);

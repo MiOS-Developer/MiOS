@@ -405,3 +405,28 @@ The agent planes are not the human desktop, and they keep their own namespaces:
 - `mios-mcp-server` and its tmux bridge;
 - `mios-shell-session`;
 - the vendored `tmux-mcp`.
+
+## Workspace presence across hosts
+
+The image presets enable `mios-workspace-peer.service` for user sessions.
+Only the connector needs a private (0600) `~/.config/mios/workspace-peer.env`
+with `LOCAL_HEAD`, `PEER_HEAD`, `DESTINATION` (user@DNS-name), `SSH` (absolute
+client path) and `PORT`. Set the head IDs from the two active workspace leases.
+Verify the SSH host key and noninteractive login before starting the user unit.
+Keep credentials outside the file and image. One connection exchanges both
+directions. After changing the file, restart the connector with
+`systemctl --user restart mios-workspace-peer.service`.
+
+The connector resolves a replacement head within the configured identity
+only when the lease and owning process agree. It exchanges membership and
+turn state every five seconds. The MCP observer and monitor use these same
+samples. An expired sample (over 20 seconds) or a missing local head removes
+remote presence and marks coverage partial. Registered relay history remains
+available separately. A running turn is not evidence of a delivered change.
+Only local pane receipts enable pane controls. Workers address a remote
+member through their own head with `@peer <member-id> <message>`. Transport
+acceptance does not prove that the recipient acted on the message.
+
+The compact system strip reports the current supervisor. The System view
+also shows the separate Rust `miosd` unit, disabled by the system preset
+pending task #2574. Keep a single writer for supervisor state.

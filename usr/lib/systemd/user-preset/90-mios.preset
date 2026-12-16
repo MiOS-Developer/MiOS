@@ -64,6 +64,8 @@ enable mios-launcher.service
 # login that is not in the Portal's reader group.
 enable mios-status-agents.service
 enable mios-workspace-dispatch.service
+# Starts only on a configured connector with a private workspace-peer.env.
+enable mios-workspace-peer.service
 
 # Portal home: the timer publishes the login's global session inventory (miosd
 # sessions --list) to /run/mios/status for the Terminals and Desktops sections.

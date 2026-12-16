@@ -2476,6 +2476,11 @@ def _agent_relay_tools():
     return [{"name":"mios_agent_"+name,"description":desc,"inputSchema":{"type":"object","properties":{key:{"type":kind} for key,kind in props.items()},"required":required,"additionalProperties":False}} for name,(desc,props,required) in operations.items()]
 
 
+def _workspace_inventory(frame):
+    from mios_mcp_federation import workspace_inventory
+    return workspace_inventory(frame, _agent_relay_directory())
+
+
 def _agent_relay_call(name, arguments):
     cfg = mios_toml.load_merged()["mcp"]["agents"]
     tool = next((row for row in _agent_relay_tools() if row["name"] == name), None)
@@ -2790,8 +2795,11 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                 else:
                     data = await asyncio.to_thread(_agent_relay_call, params.name, params.arguments or {})
                 inventory = getattr(_ctx.lifespan_context, "agent_inventory", None)
-                if params.name == "mios_agent_observe" and (params.arguments or {}).get("scope", "global") == "global" and inventory is not None:
-                    data = inventory.snapshot(data)
+                if params.name == "mios_agent_observe" and (params.arguments or {}).get("scope", "global") == "global":
+                    data = _workspace_inventory(inventory.snapshot(data) if inventory is not None else data)
+                if params.name == "mios_agent_list":
+                    merged = _workspace_inventory(data)
+                    data = {**data, **{k: merged[k] for k in ("agents", "workspace_workers", "workspace_total", "workspace_partial") if k in merged}}
                 return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, separators=(",", ":")))], structuredContent=data)
             except Exception as error:
                 return types.CallToolResult(content=[types.TextContent(type="text", text=str(error))], isError=True)
@@ -3779,13 +3787,14 @@ def _agent_cli_main(args):
                 inventory.start_background()
                 while True:
                     local = await asyncio.to_thread(_agent_relay_call, "mios_agent_observe", {"scope": "local"})
+                    frame = _workspace_inventory(inventory.snapshot(local))
                     if not publish:
-                        print(json.dumps(inventory.snapshot(local)), flush=True)
+                        print(json.dumps(frame), flush=True)
                     else:
                         # A missing or unwritable directory is reported once and retried on every
                         # frame, so the stream recovers as soon as tmpfiles creates the directory.
                         try:
-                            await asyncio.to_thread(_publish_frame, inventory.snapshot(local), directory)
+                            await asyncio.to_thread(_publish_frame, frame, directory)
                             reported = None
                         except OSError as error:
                             if error.strerror != reported:
@@ -3818,7 +3827,7 @@ def _agent_cli_main(args):
                     return inventory.snapshot(local)
                 finally:
                     await federation.close()
-            frame = asyncio.run(global_observation())
+            frame = _workspace_inventory(asyncio.run(global_observation()))
             if not publish:
                 print(json.dumps(frame))
                 return 0

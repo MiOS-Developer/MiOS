@@ -343,7 +343,7 @@ def monitor_services():
     for scope, units in (([], {"Daemon": "mios-daemon", "miosd": "miosd", "AI": "mios-ai-pod", "Pipe": "mios-agent-pipe"}),
                          (["--user"], {"Dispatch": "mios-workspace-dispatch"})):
         try:
-            output = subprocess.run(["systemctl", *scope, "show", "--no-pager", "-p", "Id,ActiveState",
+            output = subprocess.run(["systemctl", *scope, "show", "--no-pager", "-p", "Id,ActiveState,UnitFileState",
                                      *(unit + ".service" for unit in units.values())],
                                     capture_output=True, text=True, timeout=1, check=False).stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -351,7 +351,10 @@ def monitor_services():
         states = {}
         for block in output.strip().split("\n\n"):
             fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-            states[fields.get("Id")] = fields.get("ActiveState", "unknown")
+            state = fields.get("ActiveState", "unknown")
+            if state == "inactive" and fields.get("UnitFileState") == "disabled":
+                state = "disabled"
+            states[fields.get("Id")] = state
         for label, unit in units.items():
             result[label] = states.get(unit + ".service", "unknown")
     return result
