@@ -63,12 +63,15 @@ ShellRoot {
         heartbeatTick = s === "ready" && !heartbeatTick
         if (shell.statusPath.length > 0) statusFile.setText(s + (heartbeatTick ? "\n\n" : "\n"))
     }
-    // Heartbeat: the launcher falls back to tuigreet if "ready" stops being refreshed (hung greeter).
-    Timer {
-        interval: 5000
-        repeat: true
-        running: shell.statusWord === "ready"
-        onTriggered: shell.writeStatus("ready")
+    // A QML Timer shares the animation tick, which can pause on an idle
+    // output. Use the shell's wall clock so the event loop itself proves life.
+    SystemClock {
+        id: wallClock
+        precision: SystemClock.Seconds
+        onDateChanged: {
+            if (shell.statusWord === "ready" && seconds % 5 === 0)
+                shell.writeStatus("ready")
+        }
     }
 
     FileView {
@@ -334,17 +337,15 @@ ShellRoot {
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSize * 6
                     font.weight: Font.Light
-                    text: Qt.formatTime(clock.now, "HH:mm")
+                    text: Qt.formatTime(wallClock.date, "HH:mm")
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     color: theme.subtle
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSize + 4
-                    text: Qt.formatDate(clock.now, "dddd d MMMM yyyy")
+                    text: Qt.formatDate(wallClock.date, "dddd d MMMM yyyy")
                 }
-                QtObject { id: clock; property date now: new Date() }
-                Timer { interval: 1000; running: true; repeat: true; onTriggered: clock.now = new Date() }
             }
 
             // Soft radial accent glow behind the card (cage has no compositor blur to frost against).
