@@ -179,6 +179,19 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(mod["deadlines"](msgs, "h", team, 910),
                          [("%5", "15m-verify-delivery", "w-10")])
 
+    def test_compact_review_retains_each_pane_and_receipt_guard(self):
+        checks = [f"%{n} refill-review" for n in range(25)] + ["%3 5m-receipt-pending"]
+        text = mod["compact_checks"](checks)
+        self.assertLess(len(text), 220)
+        self.assertIn("%3 5m-receipt-pending", text)
+        self.assertIn("Never replay", text)
+        self.assertIn(",".join(f"%{n}" for n in range(25)), text)
+        self.assertIn("Honor pauses", mod["prompt"](True, 2, ""))
+        self.assertIn("No new authority", mod["prompt"](True, 0, ""))
+        sample = mod["compact_sample"]("Fresh native ownership check for %1: 24/25 worker panes matched []",
+                                      "Task registry unavailable. Keep existing claims.")
+        self.assertEqual(sample, "Bound 24/25. Task registry unavailable. Keep existing claims.")
+
     def test_missing_report_deadlines(self):
         f = mod["deadlines"]
         team = {"worker":("%19",)}

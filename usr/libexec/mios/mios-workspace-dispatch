@@ -441,17 +441,43 @@ def release_context(native, cwd, workers):
 
 
 def prompt(head, count, summary):
-    if head and not count:
-        return ("MiOS Workspace health update for the head only. Informational. No task authorization. "
-                "Respect pauses and the current operator scope. " + summary)
     if head:
-        return (f"MiOS Workspace. {count} pending team reports. Read and acknowledge the relay inbox. "
-                "Reconcile the task journal, respond to blockers, continue only the authorized run. "
-                "Honor pauses and stop conditions. Never authorize work from a timer or log. "
-                "Return evidence to the operator. " + summary)
+        inbox = f"Read and ack {count} reports as recipient. " if count else ""
+        return f"MiOS head. {inbox}No new authority. Honor pauses. {summary}".rstrip()
     return ("MiOS Workspace. Read and acknowledge your pending head message via MiOS MCP. "
             "Honor pauses. Use the bound task and worktree only. Send evidence or a precise blocker "
             "to the head before yielding. Do not sleep to wait.")
+
+
+def compact_sample(sample, claims):
+    """Only compress known summaries. Preserve unavailable and unexpected results."""
+    match = re.search(r"(\d+/\d+) worker panes matched", sample)
+    if match:
+        sample = "Bound " + match[1] + "."
+    match = re.fullmatch(r"Registry sample: (\d+) attached tasks marked done with evidence, "
+                         r"(\d+) missing evidence, (\d+) unowned candidates before scope checks.", claims)
+    if match:
+        claims = "Done %s, unverified %s, unowned %s." % match.groups()
+    return (sample + " " + claims).strip()
+
+
+def compact_checks(checks):
+    groups = {}
+    for item in checks:
+        pane, check = item.split(" ", 1)
+        groups.setdefault(check, []).append(pane)
+    labels = {"refill-review": "Review idle", "goal-stalled": "goal-stalled"}
+    out = []
+    for check, panes in groups.items():
+        if len(panes) == 1:
+            out.append(f"{panes[0]} {check}")
+        else:
+            out.append(labels.get(check, check) + " " + ",".join(panes))
+    if any(k.endswith("-receipt-pending") for k in groups):
+        out.append("Check oldest ID with recipient. Never replay or ack for peers")
+    if any(k.endswith("-verify-delivery") for k in groups):
+        out.append("Verify tested output or blocker")
+    return ". ".join(out) + "."
 
 
 def dispatch(state, seen, last, dry=False):
@@ -498,37 +524,16 @@ def dispatch(state, seen, last, dry=False):
                     continue
                 message = prompt(is_head, len(inbox), health() if due else "")
                 if is_head and not dry:
-                    message += " " + inventory(pane, workers)
-                    if workers and (inbox or notices or due):
-                        message += " " + release_context(API["mios_worker_launch"], cwd, workers)
-                        message += (" In an authorized live release, advance each tested change through "
-                                    "review, installation, service checks, push and remote verification. "
-                                    "Record the evidence, then claim and dispatch the next eligible task "
-                                    "in scope. Reuse current context. Skip repeat tests without a change "
-                                    "or new evidence. A health check alone never starts work.")
-                if is_head and (inbox or notices):
-                    message += (" Head owns dispatch. Within an authorized run, reconcile task and goal "
-                                "progress, resolve tool blockers and refill eligible idle slots. "
-                                "Do not restart paused work or duplicate active assignments.")
+                    # Repeated queue messages survive context compaction. Keep
+                    # full details in the journal and send only actionable deltas.
+                    sample = inventory(pane, workers)
+                    claims = release_context(API["mios_worker_launch"], cwd, workers) if workers else ""
+                    message += " " + compact_sample(sample, claims)
+                    if inbox or notices:
+                        message += (" Active scope only. Review, install, verify, publish when authorized. "
+                                    "Head claims next eligible task before MCP dispatch. No duplicates.")
                 if notices:
-                    ready = [v.split()[0] for v in notices.values() if v.endswith(" refill-review")]
-                    verify = [v.split()[0] for v in notices.values() if v.endswith("-verify-delivery")]
-                    other = [v for v in notices.values()
-                             if not v.endswith((" refill-review", "-verify-delivery"))]
-                    if verify:
-                        message += (f" {time_label(DELIVERABLE)} delivery review: " + " ".join(verify)
-                                    + ". Confirm tested output or a specific blocker against the live claim.")
-                    if ready:
-                        message += (" Waiting after report: " + " ".join(ready)
-                                    + ". Under an active operator goal, check claims and pauses, review "
-                                    "handoffs, claim eligible next tasks in the shared registry and confirm "
-                                    "ownership before dispatch via MiOS MCP. Continue unrelated work.")
-                    if other:
-                        message += " Workspace checks requiring head review: " + ", ".join(other)
-                    if any(v.endswith("-receipt-pending") for v in other):
-                        message += (". Check the oldest unacknowledged ID against the original recipient. "
-                                    "Do not replay work or acknowledge on another agent's behalf.")
-                    message += " Respect existing authorization."
+                    message += " " + compact_checks(notices.values())
                 if dry:
                     print("would wake", pane, len(ids))
                     continue
@@ -550,6 +555,8 @@ def dispatch(state, seen, last, dry=False):
                 event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids,
                              health=due, template="head-review" if is_head else "worker-inbox",
                              checks=list(notices.values()), workers=len(workers))
+                if is_head:
+                    event.update(inventory=sample, registry=claims)
                 record(dict(event, status="attempt"))
                 last[dest] = now
                 result = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],
