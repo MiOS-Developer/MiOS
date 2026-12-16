@@ -45,6 +45,8 @@ def test_build_context_preserves_tracked_sources():
     assert recipe.index(restore) < recipe.index("mios-gen sync --root /tmp/build"), "restore sources before rendering projections"
     assert "drift-check" not in recipe, "ruling Q8: source-tree drift gates run in the CI gate job, never in the bake"
     runner = (root / "automation/build.sh").read_text()
+    assert 'mios-gen render-manpages --root "$staging_root" --validate' in runner, "render pages in an isolated root before promoting them"
+    assert runner.index('_render_manpages_to_image / "$staging_root"') < runner.index('rm -rf /usr/share/doc/*'), "render mios.7 before deleting its manual chapter source"
     completed = re.search(r'case " \$_name " in\n.*?\n    esac', runner, re.S)
     assert completed, "the phase runner must identify stages already completed by Containerfile"
     probe = 'for _name in 55-native-build.sh new-phase.sh; do\n' + completed.group() + '\nprintf "%s\\n" "$_name"\ndone\n'
@@ -68,6 +70,89 @@ def test_build_context_preserves_tracked_sources():
         assert omitted.read_text() == "tracked source"
         assert retained.read_text() == "copied operator edit", "restoration must retain copied edits"
         assert private.read_text() == "untracked cache", "restoration must not modify untracked files"
+
+def test_post_finalize_native_manpages_argv_order_and_failure_are_inert():
+    """Exercise the real finalize hook with inert stubs; never run host cleanup."""
+    root = Path(__file__).resolve().parents[1]
+    runner = (root / "automation/build.sh").read_text()
+    renderer_start = "_render_manpages_to_image() {"
+    post_finalize_start = "_post_finalize() {"
+    next_hook_start = "\n_finding() {"
+    assert renderer_start in runner and post_finalize_start in runner, "the isolated finalize functions must remain available for the offline fixture"
+    renderer = runner.split(renderer_start, 1)[1].split("\n" + post_finalize_start, 1)[0]
+    hook = runner.split(post_finalize_start, 1)[1].split(next_hook_start, 1)[0]
+
+    with tempfile.TemporaryDirectory() as directory:
+        fixture = Path(directory)
+        events = fixture / "events.log"
+        staging_root = fixture / "staging-root"
+
+        def run(renderer_exit):
+            script = f"""set -euo pipefail
+set -f
+export EVENTS={events}
+export STAGING_ROOT={staging_root}
+export MIOS_GEN_EXIT={renderer_exit}
+DNF_BIN=dnf5
+DNF_SETOPT=()
+MIOS_VERSION_MANIFEST=/not-used/version-manifest
+record() {{ printf '%s:%s\\n' "$1" "$2" >> "$EVENTS"; }}
+rm() {{ record rm "$*"; }}
+find() {{ record find "$*"; }}
+dnf5() {{ record dnf5 "$*"; }}
+mkdir() {{ record mkdir "$*"; }}
+cp() {{ record cp "$*"; }}
+install() {{ record install "$*"; }}
+mktemp() {{ record mktemp "$*"; printf '%s\\n' "$STAGING_ROOT"; }}
+mios-gen() {{
+    record mios-gen "$*"
+    if [[ "$*" == *"--list"* ]]; then
+        printf '%s\\n' usr/share/man/man1/mios-build.1 usr/share/man/man7/mios.7
+        return 0
+    fi
+    return "$MIOS_GEN_EXIT"
+}}
+_row() {{ :; }}
+PATH=/nonexistent
+{renderer_start}{renderer}
+{post_finalize_start}{hook}
+_post_finalize
+"""
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+        success = run(0)
+        assert success.returncode == 0, success.stderr
+        events_after_success = events.read_text().splitlines()
+        render_event = f"mios-gen:render-manpages --root {staging_root} --validate"
+        list_event = f"mios-gen:render-manpages --root {staging_root} --list"
+        install_build_event = f"install:-D -m 0644 {staging_root}/usr/share/man/man1/mios-build.1 /usr/share/man/man1/mios-build.1"
+        install_concepts_event = f"install:-D -m 0644 {staging_root}/usr/share/man/man7/mios.7 /usr/share/man/man7/mios.7"
+        docs_event = "rm:-rf /usr/share/doc/*"
+        assert render_event in events_after_success, events_after_success
+        assert list_event in events_after_success, events_after_success
+        assert install_build_event in events_after_success, events_after_success
+        assert install_concepts_event in events_after_success, events_after_success
+        assert [event for event in events_after_success if event.startswith("install:")] == [
+            install_build_event,
+            install_concepts_event,
+        ], events_after_success
+        assert events_after_success.index(render_event) < events_after_success.index(install_build_event) < events_after_success.index(docs_event), events_after_success
+        assert events_after_success.index(install_concepts_event) < events_after_success.index(docs_event), events_after_success
+        assert any(event.startswith("cp:/usr/share/mios/mios.toml ") for event in events_after_success), "\n".join(events_after_success)
+        assert any(event.startswith("cp:/usr/share/mios/VERSION ") for event in events_after_success), events_after_success
+        assert any(event.startswith("cp:/usr/share/doc/mios/manual/ch01-introduction-and-core-concepts.md ") for event in events_after_success), events_after_success
+        assert not any(event.startswith("rm:") and "/usr/share/man" in event for event in events_after_success), events_after_success
+        assert any(event.startswith("find:") and "! -name mios* -delete" in event for event in events_after_success), events_after_success
+        assert "tools/render-manpages.py" not in runner
+
+        events.write_text("")
+        failure = run(23)
+        assert failure.returncode == 1, (failure.returncode, failure.stderr)
+        assert "[FATAL] man page staging, rendering, validation, or promotion failed during image bake" in failure.stderr
+        events_after_failure = events.read_text().splitlines()
+        assert render_event in events_after_failure, events_after_failure
+        assert not any(event.startswith("install:") for event in events_after_failure), events_after_failure
+        assert docs_event not in events_after_failure, events_after_failure
 
 def test_source_stage_accepts_the_image_build_context():
     """source-stage runs last in the bake, on a read-only context: hours of build used to fail there."""

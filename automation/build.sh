@@ -403,6 +403,37 @@ fi
     return 0
 }
 
+_render_manpages_to_image() {
+    local image_root="$1" image_prefix="$1" staging_root="$2" page_list rel destination
+    if [[ "$image_root" == "/" ]]; then image_prefix=""; fi
+    mkdir -p \
+        "$staging_root/usr/share/mios" \
+        "$staging_root/usr/share/doc/mios/manual" || return 1
+    cp "$image_prefix/usr/share/mios/mios.toml" \
+        "$staging_root/usr/share/mios/mios.toml" || return 1
+    cp "$image_prefix/usr/share/mios/VERSION" \
+        "$staging_root/usr/share/mios/VERSION" || return 1
+    cp "$image_prefix/usr/share/doc/mios/manual/ch01-introduction-and-core-concepts.md" \
+        "$staging_root/usr/share/doc/mios/manual/ch01-introduction-and-core-concepts.md" || return 1
+
+    mios-gen render-manpages --root "$staging_root" --validate || return 1
+    page_list="$(mios-gen render-manpages --root "$staging_root" --list)" || return 1
+    [[ -n "$page_list" ]] || {
+        echo "[FATAL] man page renderer returned an empty output list" >&2
+        return 1
+    }
+
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        if [[ ! "$rel" =~ ^usr/share/man/man[0-9]+/mios[^/]*\.[0-9]+$ ]]; then
+            echo "[FATAL] unsafe man page projection path: $rel" >&2
+            return 1
+        fi
+        destination="$image_prefix/$rel"
+        install -D -m 0644 "$staging_root/$rel" "$destination" || return 1
+    done <<< "$page_list"
+}
+
 _post_finalize() {
 $DNF_BIN "${DNF_SETOPT[@]}" clean all 2>/dev/null || true
 rm -rf /var/cache/dnf /var/cache/libdnf5 /tmp/geist-font /tmp/*.tar* /tmp/*.rpm 2>/dev/null || true
@@ -411,16 +442,28 @@ rm -rf /var/cache/dnf /var/cache/libdnf5 /tmp/geist-font /tmp/*.tar* /tmp/*.rpm 
 # Upstream pages go; the MiOS ones stay. Only the numbered section
 # directories are swept, so man-db's own data files are left alone --
 # deleting those would break the reader while leaving the pages in place.
-rm -rf /usr/share/doc/* /usr/share/info/* 2>/dev/null || true
+rm -rf /usr/share/info/* 2>/dev/null || true
 find /usr/share/man/man[0-9]* -type f ! -name 'mios*' -delete 2>/dev/null || true
 find /usr/share/man/man[0-9]* -type d -empty -delete 2>/dev/null || true
-if command -v python3 >/dev/null 2>&1 && [[ -f "${_build_root}/tools/render-manpages.py" ]]; then
-    _row " MANPAGES: Validating man page formatting and readability with man(1)"
-    python3 "${_build_root}/tools/render-manpages.py" --validate || {
-        echo "[FATAL] man page validation failed during image bake" >&2
-        exit 1
-    }
+if ! command -v mios-gen >/dev/null 2>&1; then
+    echo "[FATAL] mios-gen is required to render declared man pages during image bake" >&2
+    exit 1
 fi
+local staging_root
+staging_root="$(mktemp -d /tmp/mios-manpages.XXXXXX)" || {
+    echo "[FATAL] could not create a private man page staging directory" >&2
+    exit 1
+}
+_row " MANPAGES: Rendering in a private root and promoting declared pages"
+if ! _render_manpages_to_image / "$staging_root"; then
+    rm -rf -- "$staging_root" 2>/dev/null || true
+    echo "[FATAL] man page staging, rendering, validation, or promotion failed during image bake" >&2
+    exit 1
+fi
+rm -rf -- "$staging_root" 2>/dev/null || true
+# The mios.7 projection reads its source chapter from /usr/share/doc/mios/manual.
+# Remove docs only after rendering; the image does not ship the source manual.
+rm -rf /usr/share/doc/* 2>/dev/null || true
 rm -rf /usr/share/gnome/help/* /usr/share/help/* 2>/dev/null || true
 rm -f /var/log/dnf5.log* /var/log/hawkey.log 2>/dev/null || true
 rm -rf /run/ceph /run/cockpit /run/k3s /tmp/mios-step-*.log 2>/dev/null || true
