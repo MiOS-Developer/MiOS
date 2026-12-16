@@ -10,6 +10,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mi
 import mios_worker_launch as launcher
 
 
+class MailReadTests(unittest.TestCase):
+    def test_bound_read_retries_once_without_replaying_writes(self):
+        from unittest.mock import Mock
+        row = dict(launch_id="l", worker_id="w", head_id="h", cli_pid=1)
+        ledger = Mock()
+        ledger.read_lease.return_value = "lease"
+        timeout = subprocess.TimeoutExpired("relay", 15)
+        for name, args in (("mios_agent_receive", {}), ("mios_agent_ack", {"message_id":"m"}),
+                           ("mios_agent_send", {"to":"h", "message":"update"})):
+            relay = Mock(side_effect=[timeout, {"messages":[]}])
+            with patch.object(launcher, "_find_worker", return_value=(ledger,row)):
+                if name.endswith("receive"):
+                    self.assertEqual(launcher.relay_call({"_agent_relay_call":relay},name,args), {"messages":[]})
+                    self.assertEqual(relay.call_count, 2)
+                    self.assertEqual(*relay.call_args_list)
+                else:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        launcher.relay_call({"_agent_relay_call":relay},name,args)
+                    self.assertEqual(relay.call_count, 1)
+
+    def test_read_stops_on_identity_change_or_second_timeout(self):
+        from unittest.mock import Mock
+        row = dict(launch_id="l", worker_id="w", head_id="h", cli_pid=1)
+        for changed, lease, error in ((None,"a",launcher.Blocked),(dict(row,cli_pid=2),"a",launcher.Blocked),
+                                      (row,"b",launcher.Blocked),(row,"a",subprocess.TimeoutExpired)):
+            ledger = Mock()
+            ledger.read_lease.side_effect = ["a",lease]
+            relay = Mock(side_effect=subprocess.TimeoutExpired("relay",15))
+            with patch.object(launcher, "_find_worker", side_effect=[(ledger,row), (ledger,changed) if changed else None]):
+                with self.assertRaises(error):
+                    launcher.relay_call({"_agent_relay_call":relay},"mios_agent_receive",{})
+            self.assertEqual(relay.call_count, 2 if error == subprocess.TimeoutExpired else 1)
+
+
 class HandoffTests(unittest.TestCase):
     def setUp(self):
         self.ctx = dict(head_id="h", generation="g", window="@1", session="s", socket="sock",

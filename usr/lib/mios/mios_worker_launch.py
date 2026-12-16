@@ -866,7 +866,11 @@ def project_relay_rows(api, rows):
             schema["properties"] = {k: v for k, v in schema["properties"].items() if k in allowed}
             schema["required"] = [k for k in schema["required"] if k in allowed]
             if name == "mios_agent_send":
-                row["description"] = "Send a short update to your assigned head using to, message and message_id."
+                row["description"] = "Send to your assigned head. Omit message_id for a fresh update. Reuse an ID only for an identical retry."
+            elif name == "mios_agent_ack":
+                row["description"] = "Acknowledge only an exact message_id from your own mios_agent_receive after reading. Never ack a sent ID. On mismatch, receive again."
+            else:
+                row["description"] = "Read your own queued messages with no arguments. Empty messages means connected with no unread mail."
         result.append(row)
     return result
 
@@ -883,7 +887,20 @@ def relay_call(api, name, args):
     if name not in WORKER_MAIL:
         raise Blocked("worker_relay_action_not_allowed")
     token = ledger.read_lease(row["launch_id"])
-    return api["_agent_relay_call"](name, relay_args(row, name, args, token))
+    request = relay_args(row, name, args, token)
+    try:
+        return api["_agent_relay_call"](name, request)
+    except subprocess.TimeoutExpired:
+        # Receive is read-only. Never replay sends or acknowledgements.
+        if name != "mios_agent_receive":
+            raise
+        current = _find_worker(api)
+        if not current or any(current[1].get(k) != row.get(k) for k in
+                              ("launch_id", "worker_id", "generation", "cli_pid", "head_id")):
+            raise Blocked("worker_process_changed") from None
+        if current[0].read_lease(row["launch_id"]) != token:
+            raise Blocked("worker_lease_changed") from None
+        return api["_agent_relay_call"](name, request)
 
 
 FLEET_DIR = Path("/var/lib/mios/fleet-workflow")
@@ -1846,7 +1863,7 @@ class PaneServer:
                            and m.get("to")==self.row["worker_id"] and m.get("status")=="queued"}
                     if ids - seen:
                         self.turn("Read the pending message from your bound head via MiOS MCP. "
-                                  "Acknowledge it after reading. Respect checkpoint and pause instructions. "
+                                  "Acknowledge only the exact incoming message_id after reading. Omit message_id for fresh replies. Respect checkpoint and pause instructions. "
                                   "Check mios_agent_worker_context.current_task_id for the active assignment. "
                                   "task_id identifies the original launch. Report results to the head.")
                         seen.update(ids)
