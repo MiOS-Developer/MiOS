@@ -704,7 +704,7 @@ def main(argv: list[str]) -> int:
             "  mios code                            open code-server in your browser\n"
             "  mios ide [status|credentials]        the IDE (code-server in the full MiOS devcontainer);\n"
             "                                       sudo mios ide credentials --show prints a generated login\n"
-            "  mios ai [AGENT ARGS...]               native responsive head + four worker workspace\n"
+            "  mios ai [AGENT ARGS...]               MiOS AI Workspace with adaptive worker panes\n"
             "  mios ai-web                          open Open WebUI in your browser\n"
             "  mios ai clear                        DAY-0 clean slate: wipe chats/jobs/kanban/DBs/RAG\n"
             "  mios xbox                            Xbox VM Secure Boot / XML repair\n"

@@ -6049,7 +6049,7 @@ compact_monitor_share = 0.2360679774997897  # compact landscape SSH: slim 23.6% 
 spiral_share = 0.6180339887498949    # each worker cell's share of the remaining spiral
 spiral_start = "down"                # where the remainder goes after the monitor: right|down|left|up (down = monitor on top)
 spiral_turn = "clockwise"            # clockwise | counterclockwise
-spiral_depth = 4                     # worker cells shown in the spiral (1-8, capped by worker_panes and fit)
+# Leave spiral_depth unset so the active viewport determines the visible worker count.
 
 # Head (top-left chat pane) = the workspace ORCHESTRATOR, for every harness.
 # The operator talks only to the head; it spawns, briefs and relays to the

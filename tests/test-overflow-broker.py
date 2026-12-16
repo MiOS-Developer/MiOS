@@ -91,6 +91,10 @@ class TestOverflowBrokerParking(unittest.TestCase):
             host_toml.write_text(f'[mcp.agents]\nbinary = {json.dumps(relay)}\n', encoding="utf-8")
         else:
             host_toml.write_text("", encoding="utf-8")
+        # Force a four-tile viewport so overflow is exercised independently
+        # of the adaptive production default and the test machine's width.
+        with host_toml.open("a", encoding="utf-8") as cfgfile:
+            cfgfile.write("\n[mcp.tmux.workspace.layout]\nspiral_depth = 4\n")
         self._saved_env = {
             k: os.environ.get(k)
             for k in ("MIOS_TOML_ROOT", "MIOS_HOST_TOML", "MIOS_HOST_TOML_D", "MIOS_USER_TOML", "MIOS_USER_TOML_D")
