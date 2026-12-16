@@ -27,6 +27,37 @@ if [ -z "$_miosd" ]; then
     exit 1
 fi
 
+# Fail closed before entering the native backend if the required projection is
+# absent or a firewall port key cannot resolve to a numeric [ports] value.
+if [ "${MIOS_FIREWALL_OPEN_PORTS+x}" != x ]; then
+    mios_err "MIOS_FIREWALL_OPEN_PORTS is not set: the [firewall] projection is absent"
+    exit 1
+fi
+
+for _spec in "MIOS_FIREWALL_OPEN_PORTS:${MIOS_FIREWALL_OPEN_PORTS}" \
+             "MIOS_FIREWALL_OPEN_UDP_PORTS:${MIOS_FIREWALL_OPEN_UDP_PORTS:-}"; do
+    _var=${_spec%%:*}
+    _keys=${_spec#*:}
+    _keys=${_keys//,/ }
+    read -r -a _key_list <<< "$_keys"
+    for _key in "${_key_list[@]}"; do
+        if [[ ! "$_key" =~ ^[A-Za-z0-9_]+$ ]]; then
+            mios_err "${_var} contains invalid [ports] key '${_key}'"
+            exit 1
+        fi
+        _port_var="MIOS_PORTS_${_key^^}"
+        _port=${!_port_var-}
+        if [[ ! "$_port" =~ ^[0-9]{1,5}$ ]]; then
+            mios_err "${_var} key '${_key}' requires numeric ${_port_var}"
+            exit 1
+        fi
+        if (( 10#$_port < 1 || 10#$_port > 65535 )); then
+            mios_err "${_var} key '${_key}' requires ${_port_var} in the range 1..65535"
+            exit 1
+        fi
+    done
+done
+
 "$_miosd" firewall-ports
 mios_ok "Baked the tailnet-only firewalld openings via miosd"
 
