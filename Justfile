@@ -249,6 +249,20 @@ build: preflight flight-status
         -t {{LOCAL}} .; _rc=$?; exit $_rc
     @echo "[OK] Built: {{LOCAL}}"
 
+# MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
+# just made, so the core pipeline stays untouched. Every input comes from SSOT [ps5].
+ps5: build
+    _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get ps5 "$1"; }; \
+    podman build --retry 5 --retry-delay 3s --network=host \
+        --build-arg BASE_IMAGE={{LOCAL}} \
+        --build-arg KERNEL_IMAGE="$(_get kernel_image)" \
+        --build-arg STAGE1_BUILDER="$(_get stage1_builder)" \
+        --build-arg PS5_ROOT_LABEL="$(_get root_label)" \
+        --build-arg PS5_RESCUE_LABEL="$(_get rescue_label)" \
+        --build-arg PS5_STAGE1_WAIT="$(_get stage1_wait)" \
+        -f Containerfile.ps5 -t "$(_get image)" .; _rc=$?; exit $_rc
+    @echo "[OK] Built MiOS-PS5 over {{LOCAL}}"
+
 build-logged: artifact
     @mkdir -p logs
     @LOG_FILE="logs/build-$(date -u +%Y%m%dT%H%M%SZ).log"
