@@ -11,6 +11,16 @@ import mios_worker_launch as launcher
 
 
 class PeerCoordinationTests(unittest.TestCase):
+    def test_roadmap_cost_before_priority_and_stable_ties(self):
+        rows = [dict(id="unlinked",size="S",priority="P0"),
+                dict(id="large",goal="g",size="L",priority="P0"),
+                dict(id="unknown",goal="g",size=None),
+                dict(id="small",epic="e",size="S",priority="P2"),
+                dict(id="first",goal="g",size="S",priority="P1"),
+                dict(id="second",goal="g",size="S",priority="P1")]
+        self.assertEqual([r["id"] for r in sorted(rows,key=launcher._roadmap_cost)],
+                         ["first","second","small","large","unknown","unlinked"])
+
     def test_peer_claims_apply_to_aliases_and_full_ids(self):
         rows = {"a":{"number":11},"b":{"number":12},"c":{"number":13}}
         pool = [{"id":k} for k in rows]

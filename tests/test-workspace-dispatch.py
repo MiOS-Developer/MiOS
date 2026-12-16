@@ -166,6 +166,13 @@ class Dispatch(unittest.TestCase):
             tick()
             self.assertEqual(keys,[("-t","%1","-l",mod["REFILL_WAKE"]),("-t","%1","Enter")])
             state["messages"] = []
+            keys.clear()
+            last.clear()
+            original = draft
+            draft = wrapped
+            tick()
+            self.assertEqual(keys[-1], ("-t","%1","Tab"))
+            draft = original
             del team["busy"]
             keys.clear()
             last.clear()
@@ -297,7 +304,7 @@ class Dispatch(unittest.TestCase):
         self.assertNotIn("%1,", text)
         self.assertIn("+6", text)
         self.assertIn("Honor pauses", text)
-        self.assertIn("If empty", text)
+        self.assertIn("cheapest roadmap", text)
         self.assertIn("Only reply with new resolutions", text)
         self.assertEqual(mod["activity"](dict(mcp_verified=True,
             native_goal="goal_dispatch_deferred_blocked")), "blocked")

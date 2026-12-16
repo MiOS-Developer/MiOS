@@ -584,7 +584,7 @@ def review_hint(review):
 def prompt(head, count, summary):
     if head:
         inbox = f"Read and ack {count} reports as recipient. " if count else ""
-        return f"MiOS head. {inbox}No new authority. Honor pauses. For eligible coding refills send /goal <current_task_id> <objective> via MCP. Verify native_goal and goal_task_id. {summary}".rstrip()
+        return f"MiOS head. {inbox}No new authority. Honor pauses. Refill cheapest ready roadmap work first. Send /goal <current_task_id> <objective> via MCP. Verify native_goal and goal_task_id. {summary}".rstrip()
     return ("MiOS Workspace. Read and acknowledge your pending head message via MiOS MCP. "
             "Honor pauses. Use the bound task and worktree only. Send evidence or a precise blocker "
             "to the head before yielding. Do not sleep to wait.")
@@ -662,7 +662,7 @@ def review_snapshot(key, workers, relay, registry, now):
     candidates = [tasks[t["id"]] for t in eligible if not t.get("owner")
                   and t["id"] in tasks and tasks[t["id"]].get("status") == "pending"
                   and not tasks[t["id"]].get("owner")]
-    candidates.sort(key=lambda t: (t.get("priority") or "Z", t.get("size") != "S"))
+    # _fleet_registry_state already ranked the eligible roadmap work.
     return dict(head=key, sampled=now, expires=now + PERIOD, waiting=waiting,
                 checks=[(pane, stage) for pane, stage, _ in deadlines(relay["messages"], key, workers, now)],
                 claims=claim_review(workers, registry),
@@ -699,7 +699,7 @@ def refresh_review(key, workers, cwd, state, last, now, head_pane=None):
             tmp.unlink(missing_ok=True)
 
 
-REFILL_WAKE = "MiOS: MCP refill /goal <current_task_id> <objective>. Honor pauses."
+REFILL_WAKE = "MiOS: cheapest roadmap /goal <current_task_id> <objective>. Honor pauses."
 
 
 def wake_screen(screen, draft=False):
@@ -787,7 +787,10 @@ def wake_stalled(key, workers, head, state, last, now):
                 continue
             if wake_screen(screen,draft=True):
                 if witnessed() and wake_screen(tm("capture-pane","-pt",pane),draft=True):
-                    tm("send-keys","-t",pane,"Enter")
+                    # Queue only our own witnessed draft during a busy turn.
+                    # Enter can steer the current turn instead of queuing it.
+                    keypress = "Tab" if screen.rstrip().splitlines()[-1].strip().lower().startswith("tab to queue message") else "Enter"
+                    tm("send-keys","-t",pane,keypress)
                     record(dict(event,status="wake-submitted"))
                     return
             elif not ("Compacting context" in screen and
@@ -807,8 +810,8 @@ def recovery_prompt(workers, ready, inbox, checks):
         panes += f" +{len(blocked)-12}"
     scope = f" Resolve {panes} first." if panes else ""
     return (f"MiOS MCP: {inbox} mail, {checks} checks.{scope} Run /usr/libexec/mios/mios-mcp-server "
-            "--worker-recovery. Send eligible batches via mios_agent_plan. If empty, review outputs, "
-            "coordinate peer ownership and split disjoint work. Only reply with new resolutions. "
+            "--worker-recovery. Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, "
+            "coordinate disjoint ownership. Only reply with new resolutions. "
             "Verify edits. Honor pauses and current scope.")
 
 

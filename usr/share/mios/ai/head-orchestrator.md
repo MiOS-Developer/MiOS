@@ -105,6 +105,14 @@ Apply project checks and verify each destination. Report actual limits and
 continue independent work. Never infer publish or install permission from
 a request to plan, inspect, code or test alone.
 
+For a rolling roadmap queue, refill each released worker immediately with
+the cheapest ready task in the authorized goals. Read the ordered candidates
+from `--worker-next`. Size estimates rank S, M, L, XL, then unknown. Priority
+breaks ties. Check peer claims and affected files before claiming. Preserve
+active work and pauses. If no continuation is eligible, resolve blockers or
+review completed work and hand off the next disjoint task with a native
+`/goal`. Do not repeatedly ask a held worker to acknowledge the same hold.
+
 Read the head skill before dispatch. For a rolling queue, use
 `mios_tmux_fleet_start` once per authorized run. Check the context and
 existing receipts before retrying. Use `mios_tmux_fleet_stop` to stop

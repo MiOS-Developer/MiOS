@@ -1575,7 +1575,7 @@ def worker_next(api, *, brief=False, recovery=False):
     workers.sort(key=lambda r:r["waiting_since"])
     free = [rows[t["id"]] for t in eligible if not t.get("owner") and t["id"] in rows
             and not rows[t["id"]].get("owner") and rows[t["id"]].get("status")=="pending"]
-    free.sort(key=lambda t:(t.get("priority") or "Z",t.get("size")!="S"))
+    # Preserve the shared roadmap order used by the daemon.
     dispatch_attention.sort(key=lambda item: item["worker_id"])
     refill_blockers.sort(key=lambda item: (item["reason"] == "running", item["worker_id"]))
     running_reported = blocker_counts.get("running", 0)
@@ -1605,7 +1605,7 @@ def worker_next(api, *, brief=False, recovery=False):
                     candidates=[t.get("number") for t in free[:len(workers)]])
     return dict(registry=str(root/"tasks.jsonl"),waiting=workers,available=len(free),
                 dispatch_attention=dispatch_attention, readiness=readiness,
-                candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream")}
+                candidates=[{k:t.get(k) for k in ("id","number","priority","size","title","workstream","goal","epic")}
                             for t in free[:len(workers)]])
 
 
@@ -1689,6 +1689,13 @@ def _fleet_task(root, *args):
         raise Blocked("fleet_task_store_unavailable") from None
 
 
+def _roadmap_cost(task):
+    """Estimate effort from canonical size, preserving registry order on ties."""
+    linked = any(str(task.get(k) or "").strip() for k in ("goal", "epic"))
+    size = {"S": 0, "M": 1, "L": 2, "XL": 3}.get(task.get("size"), 4)
+    return (not linked, size, task.get("priority") or "Z")
+
+
 def _fleet_registry_state(root):
     # mios-task applies overrides, dependency edges, priority and non-epic filtering.
     eligible = json.loads(_fleet_task(root, "next", "--json", "--limit", "5000"))
@@ -1710,7 +1717,10 @@ def _fleet_registry_state(root):
     cfg = mios_toml.load_merged()["mcp"]["agents"]
     directory = os.environ.get("MIOS_AGENT_RELAY_STATE") or (
         Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state") / cfg["state_directory"])
-    return exclude_peer_claims(eligible, rows, peer_rosters(directory)), rows
+    ready = exclude_peer_claims(eligible, rows, peer_rosters(directory))
+    # Rank only eligible work, using full records after operator overrides.
+    ready.sort(key=lambda item: _roadmap_cost(rows.get(item["id"], item)))
+    return ready, rows
 
 
 def _fleet_window(plan, manifest, state):

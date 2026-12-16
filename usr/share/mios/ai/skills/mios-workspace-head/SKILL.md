@@ -22,6 +22,14 @@ Only file changes and completed deliverables count as productive work.
 Use this skill whenever an admitted client occupies the top-left **head** pane
 of a managed MiOS AI workspace (`[mcp.tmux.workspace]`).
 
+For a rolling roadmap queue, refill each released worker immediately with
+the cheapest ready task in the authorized goals. Read the ordered candidates
+from `--worker-next`. Size estimates rank S, M, L, XL, then unknown. Priority
+breaks ties. Check peer claims and affected files before claiming. Preserve
+active work and pauses. If no continuation is eligible, resolve blockers or
+review completed work and hand off the next disjoint task with a native
+`/goal`. Do not repeatedly ask a held worker to acknowledge the same hold.
+
 ## One confirmation for the whole run
 
 When the operator requests plan mode, call `mios_agent_plan` once with
