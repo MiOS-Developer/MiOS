@@ -1,0 +1,108 @@
+#!/usr/bin/python3 -B
+"""Follow a selected local image build. Mirror sanitized text to the configured workspace only."""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+UNIT = re.compile(r"mios-ps5-[a-f0-9]{7,40}-[0-9]{9,12}\.service")
+ESC = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|$))|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+SECRET = re.compile(r"(?i)(?:authorization\s*:|(?:token|password|passwd|secret|private[_-]?key|api[_-]?key|auth|credential|cookie|signing[_-]?key)[\w-]*[\"']?\s*[:=]\s*\S|--(?:password|token|secret|api-key|passphrase|creds)\b|://[^/\s]+:[^/\s]+@|(?:gh[pousr]_|github_pat_|sk-|AKIA)[A-Za-z0-9_-]{12,}|[?&](?:sig|signature|x-amz-signature)=|gpg .*--export-secret)")
+class Redactor:
+    def __init__(self):
+        self.key = False
+
+    def render(self, msg):
+        for raw in msg.split("\n"):
+            line = ESC.sub("",raw)
+            if re.search(r"-----BEGIN .*PRIVATE KEY",line):
+                self.key = True
+            hidden = self.key or SECRET.search(line)
+            if re.search(r"-----END .*PRIVATE KEY",line):
+                self.key = False
+            yield "[sensitive line redacted]" if hidden else line
+
+def directory():
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"mios/build-journals"
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077:
+        raise PermissionError("private journal directory required")
+    return root
+
+def follow(unit):
+    redact = Redactor()
+    args = ["journalctl","-b","--no-pager","-u",unit,"--all","--output-fields=MESSAGE","-o","json","-n","all","-f"]
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        try:
+            for raw in proc.stdout:
+                rec=json.loads(raw)
+                msg=rec.get("MESSAGE","")
+                if isinstance(msg,list):
+                    msg=bytes(msg).decode("utf8","replace")
+                stamp=datetime.datetime.fromtimestamp(int(rec["__REALTIME_TIMESTAMP"])/1e6).strftime("%H:%M:%S")
+                for line in redact.render(msg):
+                    yield (stamp+"  "+line+"\n").encode()
+            raise RuntimeError("journal follower exited")
+        finally:
+            proc.terminate()
+
+def save(unit, source):
+    root=directory()
+    path=root/(unit+".log")
+    with tempfile.NamedTemporaryFile(dir=root,delete=False) as out:
+        first=True
+        for line in source:
+            out.write(line)
+            out.flush()
+            if first:
+                os.replace(out.name,path)
+                first=False
+
+def mirror(unit):
+    dest=os.environ["DESTINATION"]
+    port=int(os.environ["PORT"])
+    if not re.fullmatch(r"[a-z_][\w-]*@[a-zA-Z0-9.-]+",dest) or not 0<port<65536:
+        raise ValueError("invalid workspace endpoint")
+    path=directory()/(unit+".log")
+    args=[os.environ["SSH"],"-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=8",
+          "-oServerAliveInterval=15","-oServerAliveCountMax=3","-p",str(port),dest,
+          "/usr/libexec/mios/mios-build-journal","receive",unit]
+    with path.open("rb") as src, subprocess.Popen(args,stdin=subprocess.PIPE) as remote:
+        try:
+            while remote.poll() is None:
+                block=src.read(65536)
+                if block:
+                    remote.stdin.write(block)
+                    remote.stdin.flush()
+                else:
+                    if not os.path.samestat(os.fstat(src.fileno()),path.stat()):
+                        raise RuntimeError("source rotated")
+                    time.sleep(1)
+            raise RuntimeError("mirror disconnected")
+        finally:
+            remote.stdin.close()
+
+def main():
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    parser.add_argument("mode",choices=["follow","mirror","receive"])
+    parser.add_argument("unit")
+    args=parser.parse_args()
+    if not UNIT.fullmatch(args.unit):
+        parser.error("expected a PS5 image build unit")
+    if args.mode=="mirror":
+        mirror(args.unit)
+    elif args.mode=="receive":
+        save(args.unit,sys.stdin.buffer)
+    else:
+        save(args.unit,follow(args.unit))
+
+if __name__=="__main__":
+    main()
+

@@ -82,7 +82,7 @@ if os.environ.get("TMUX") and os.environ.get("TERM", "").startswith(("tmux", "sc
 try:
     from textual.app import App, ComposeResult
     from textual.binding import Binding
-    from textual.widgets import Header, Footer, Static, RichLog, TabbedContent, TabPane, DataTable, Sparkline, Label, Button
+    from textual.widgets import Header, Footer, Static, RichLog, Log, TabbedContent, TabPane, DataTable, Sparkline, Label, Button
     from textual.containers import Grid, Vertical, Horizontal
     from textual.reactive import reactive
     from textual.theme import Theme
@@ -1468,7 +1468,7 @@ if TEXTUAL_AVAILABLE:
                     with Horizontal(id="build-container"):
                         with Vertical(id="build-stats-pane", classes="box"):
                             yield Static(id="build-stats", markup=True)
-                        yield MonitorLog(id="build-log-box", classes="box", markup=True, wrap=True)
+                        yield Log(id="build-log-box", classes="box", highlight=False, max_lines=None)
                 with TabPane("Flash", id="tab-flash"):
                     with Horizontal(id="flash-container"):
                         with Vertical(id="flash-stats-pane", classes="box"):
@@ -2050,61 +2050,48 @@ if TEXTUAL_AVAILABLE:
             return self._start_snapshot("build-log", self.collect_build_log, self.apply_build_log)
 
         def collect_build_log(self):
-            if not IS_WINDOWS and not (os.getenv("MIOS_BUILD_LOG") or os.getenv("MIOS_UNIFIED_LOG")):
+            path = os.getenv("MIOS_BUILD_LOG") or os.getenv("MIOS_UNIFIED_LOG")
+            if not path and not IS_WINDOWS:
                 import mios_build_activity as activity
                 item = next((b for b in activity.samples() if b["status"] == "active"), None)
                 if item:
-                    return activity.tab_snapshot(item, self.build_log_identity, self.build_log_offset)
-            available = discover_build_logs()
-            if not available:
-                return None
-            _, path = max(available)
+                    log = activity.ROOT.parent / "build-journals" / (item["unit"] + ".log")
+                    if log.is_file() and not log.is_symlink() and log.stat().st_uid == os.getuid():
+                        path = str(log)
+                    else:
+                        return activity.tab_snapshot(item, self.build_log_identity, self.build_log_offset)
+            if not path:
+                available = discover_build_logs()
+                if not available:
+                    return None
+                _, path = max(available)
             with open(path, "r", encoding="utf-8", errors="replace") as stream:
-                stat = os.fstat(stream.fileno())
-                identity = (stat.st_dev, stat.st_ino)
+                info = os.fstat(stream.fileno())
+                identity = (info.st_dev, info.st_ino)
                 replaced = path != self.build_log_path or identity != self.build_log_identity
-                reset = replaced or stat.st_size < self.build_log_offset
-                if replaced:
-                    # This scan may cover a large installation log; it runs in
-                    # one background job and retains only the existing 150 lines.
-                    lines = list(deque(stream, maxlen=150))
-                else:
-                    stream.seek(0 if reset else self.build_log_offset)
-                    lines = []
-                    for _ in range(300):
-                        line = stream.readline()
-                        if not line:
-                            break
-                        lines.append(line)
-                return path, identity, stream.tell(), stat.st_mtime, replaced, reset, lines
+                reset = replaced or info.st_size < self.build_log_offset
+                stream.seek(0 if reset else self.build_log_offset)
+                # Backfill all history in bounded reads. Textual Log renders visible rows lazily.
+                lines = stream.readlines(2**20)
+                return path, identity, stream.tell(), info.st_mtime, replaced, reset, lines
 
         def apply_build_log(self, sample):
             if sample is None:
                 return
             path, identity, offset, modified, replaced, reset, lines = sample
-            build_box = self.query_one("#build-log-box", RichLog)
-            global_box = self.query_one("#log-box", RichLog)
+            build_box = self.query_one("#build-log-box", Log)
             if reset:
                 build_box.clear()
                 self.build_log_phase = "-"
             if replaced:
-                banner = Text(f"Streaming build log: {os.path.basename(path)}", style=SSOT['success'])
-                build_box.write(banner)
-                global_box.write(banner)
-            for line in lines:
-                line = line.rstrip("\r\n")
-                if not line.strip():
-                    continue
-                if "step:" in line:
-                    self.build_log_phase = line.split("step:", 1)[1].strip()
-                low = line.lower()
-                rendered = Text(line)
-                if any(marker in low for marker in ("[error]", "step: error ", "step: failed ", "traceback", "exception", "panic")):
-                    rendered.stylize(SSOT['error'])
-                elif "[warn]" in low or "warning" in low:
-                    rendered.stylize(SSOT['warning'])
-                build_box.write(rendered)
-                global_box.write(rendered)
+                build_box.write_line(f"Streaming build log: {os.path.basename(path)}")
+            if lines:
+                build_box.write_lines(lines)
+                for line in reversed(lines):
+                    phase = re.search(r"(?:step: |\[(?:RUN|FAIL|PASS)\] +|STEP )(.+)", line)
+                    if phase:
+                        self.build_log_phase = phase.group(1).strip()[:90]
+                        break
             self.build_log_offset, self.build_log_path = offset, path
             self.build_log_identity, self.last_build_log_time = identity, modified
 
