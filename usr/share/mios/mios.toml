@@ -4332,6 +4332,11 @@ cosign_release_url = "https://github.com/sigstore/cosign/releases/download"
 # one; containers/image refuses to load a policy that names it).
 policy_mode = "insecureAcceptAnything"
 allowed_identities = []
+# mios-bound-images-firstboot pulls each image the bake recorded in
+# usr/share/mios/artifacts/sbom/bound-images.tsv by that digest, under
+# /usr/lib/containers/policy.json, and aborts on a digest mismatch. false (or an
+# image with no recorded digest) degrades open to the plain tag pull.
+firstboot_digest_pin = true
 # Per-scope requirements: transport, scope, type (insecureAcceptAnything | reject |
 # sigstoreSigned), key_paths, signed_identity (matchRepository by default).
 # Every image in the MiOS-owned namespace ([image].name's parent) must be
