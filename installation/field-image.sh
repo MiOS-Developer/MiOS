@@ -48,11 +48,11 @@ fetch() { # URL SHA256 FILE -- download once; a file with a wrong checksum is ne
     if [[ ! -f "$file" ]]; then
         mkdir -p "$(dirname "$file")"
         log_info "downloading $url"
-        curl -fsSL --retry 3 -A curl -o "$file.part" "$url" || die "download failed: $url"
-        sha256sum --status -c - <<<"$sum  $file.part" || { rm -f "$file.part"; die "wrong checksum: $url"; }
+        curl -fsSL --retry 3 -A curl -o "$file.part" "$url" || die "download failed: $url (expected SHA-256 $sum)"
+        sha256sum --status -c - <<<"$sum  $file.part" || { rm -f "$file.part"; die "wrong checksum: $url (expected SHA-256 $sum)"; }
         mv "$file.part" "$file"
     fi
-    sha256sum --status -c - <<<"$sum  $file" || die "wrong checksum: $file (delete it and try again)"
+    sha256sum --status -c - <<<"$sum  $file" || die "wrong checksum: $file for $url (expected SHA-256 $sum; delete it and try again)"
 }
 
 memtest_efi() { # -> path of the verified Memtest86+ EFI program

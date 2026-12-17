@@ -116,6 +116,47 @@ EFI_PROGRAM = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
 TOOLS = ("curl", "git", "jq", "mcopy", "mformat", "mkfs.vfat", "openssl", "sbsign", "sbverify", "sfdisk", "unzip")
 
 
+class TestFieldImageFetch(unittest.TestCase):
+    def test_source_failures_report_url_and_expected_digest(self):
+        with open(FIELD_IMAGE, encoding="utf-8") as source:
+            fetch = re.search(r"(?ms)^fetch\(\) \{.*?^\}", source.read())
+        self.assertIsNotNone(fetch)
+        script = r"""
+die() { printf '%s\n' "$*" >&2; exit 1; }
+log_info() { :; }
+curl() {
+    if [[ "$scenario" == unreachable ]]; then return 22; fi
+    if [[ "$scenario" == cached ]]; then die 'unexpected download'; fi
+    while [[ "$1" != -o ]]; do shift; done
+    printf 'wrong payload' > "$2"
+}
+scenario="$1"
+shift
+""" + fetch.group() + '\nfetch "$@"\n'
+        url = "https://example.invalid/fedora-fixture.iso"
+        digest = hashlib.sha256(b"expected fixture payload").hexdigest()
+
+        with tempfile.TemporaryDirectory(prefix="mios-field-fetch-") as tmp:
+            for scenario, message in (("unreachable", "download failed"),
+                                      ("mismatched", "wrong checksum"),
+                                      ("cached", "wrong checksum")):
+                with self.subTest(scenario=scenario):
+                    cache = os.path.join(tmp, scenario)
+                    if scenario == "cached":
+                        with open(cache, "wb") as cached:
+                            cached.write(b"wrong payload")
+                    result = subprocess.run(
+                        ["bash", "-eu", "-o", "pipefail", "-c", script,
+                         "fixture", scenario, url, digest, cache],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(message, result.stderr)
+                    self.assertIn(url, result.stderr)
+                    self.assertIn(f"expected SHA-256 {digest}", result.stderr)
+                    self.assertEqual(os.path.exists(cache), scenario == "cached")
+
+
 @unittest.skipUnless(all(shutil.which(c, path=os.environ["PATH"] + ":/usr/sbin") for c in TOOLS), "image tools missing")
 class TestFieldImage(unittest.TestCase):
     """installation/field-image.sh, against a publisher and repositories made here (no network)."""
