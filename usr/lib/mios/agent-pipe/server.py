@@ -2510,19 +2510,57 @@ _TAINT_VERBS = mios_secset.taint_verb_set(
     ("web_search", "web_extract", "crawl", "web_scrape"),
     (_toml_section("security") or {}).get("taint_verbs"))
 
-_DEFAULT_ALLOWLIST_HOSTS = {
+def _parse_allowlist_hosts(value):
+    """Return normalized host entries, or an empty set for malformed policy."""
+    import ipaddress
+    import re
+
+    if isinstance(value, str):
+        entries = [entry for entry in value.split(",") if entry.strip()]
+    elif isinstance(value, (list, tuple)):
+        entries = value
+    else:
+        return set()
+    if not entries:
+        return set()
+
+    hosts = set()
+    for entry in entries:
+        if not isinstance(entry, str):
+            return set()
+        host = entry.strip().lower()
+        if not host or any(char.isspace() for char in host) or "/" in host or "@" in host:
+            return set()
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            labels = host.rstrip(".").split(".")
+            if len(host) > 253 or any(
+                not label or len(label) > 63
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                for label in labels
+            ) or (len(labels) == 4 and all(label.isdigit() for label in labels)):
+                return set()
+        hosts.add(host)
+    return hosts
+
+
+_env_allowlist = os.environ.get("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()
+_LEGACY_ALLOWLIST_HOSTS = {
     "localhost", "127.0.0.1", "::1",
     "host.containers.internal",
     "mios-llm-light", "mios-open-webui", "mios-hermes", "mios-pgvector",
     "mios-forge", "mios-searxng", "mios-agents",
 }
-_env_allowlist = os.environ.get("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()
 if _env_allowlist:
-    _ALLOWLIST_HOSTS = {
-        h.strip().lower() for h in _env_allowlist.split(",") if h.strip()
-    }
+    _DEFAULT_ALLOWLIST_HOSTS = _parse_allowlist_hosts(_env_allowlist)
 else:
-    _ALLOWLIST_HOSTS = set(_DEFAULT_ALLOWLIST_HOSTS)
+    _DEFAULT_ALLOWLIST_HOSTS = (
+        _parse_allowlist_hosts(
+            (_toml_section("security") or {}).get("allowlist_hosts")
+        ) & _LEGACY_ALLOWLIST_HOSTS
+    )
+_ALLOWLIST_HOSTS = set(_DEFAULT_ALLOWLIST_HOSTS)
 
 from mios_firewall import (   # noqa: E402
     _is_external_url,
