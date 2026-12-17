@@ -4614,18 +4614,6 @@ write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]
 mode  = "off"
 allow = []
 
-[security.disk_encryption]
-mode     = "tpm2"                          # Encryption mode: "tpm2", "clevis", "none"
-pcrs     = [7, 14]                         # 7 = Secure Boot state, 14 = MOK enrolment (akmods-signed NVIDIA modules)
-recovery = true                            # Generate and store a LUKS recovery key
-backend  = "systemd-cryptenroll"           # Enrollment backend: "systemd-cryptenroll", "clevis"
-
-# A TPM2 PCR policy binds to ONE host: PCR 7 is that machine's Secure Boot
-# state, PCR 14 that machine's MOK enrolment. Neither travels on a drive.
-
-# So a portable MiOS-Field drive enrolls a SECOND token. ADR-0016 D13.1.
-portable_token = "fido2"
-
 [security.mtls]
 enable        = false
 dir           = "/etc/mios/mtls"
@@ -16142,9 +16130,18 @@ amd    = true
 intel  = true
 
 [security.luks]
+# ONE LUKS table: mios-clevis-luks-gen (enabled/pin/pcrs) and mios-luks-enroll
+# (enabled/pin/pcrs/backend/recovery) both read it. There is no other LUKS table.
 enabled = false
 pin     = "tpm2"
-pcrs    = "7"
+pcrs    = "7"        # PCR 7 = Secure Boot state; survives kernel/initramfs bumps (PCR 0/9 do not)
+# Enrollment backend used by mios-luks-enroll: "systemd-cryptenroll" or "clevis".
+backend = "systemd-cryptenroll"
+# The recovery keyslot is ALWAYS enrolled; false is refused. A TPM policy alone
+# bricks the volume on any firmware or MOK change.
+recovery = true
+# A TPM2 PCR policy binds to ONE host, so a portable MiOS-Field drive also needs a
+# second (fido2) token. ADR-0016 D13.1. Not consumed by the enroll tool yet.
 
 [greenboot]
 critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]
@@ -21653,7 +21650,7 @@ diskless = true
 # [blade.storage] -- CephFS shadow-copy policy. ADR-0016 D12.3.
 # Every class replicates; encryption, not withholding, is the confidentiality.
 
-# NOT [security].disk_encryption: that is TPM2-sealed to one box and cannot
+# NOT [security.luks]: that is TPM2-sealed to one box and cannot
 # travel with a shadow copy. Who holds the travelling key is UNSETTLED.
 
 # See ADR-0016 D12.3: whether a remote peer holds the key is UNSETTLED.
