@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4593,
-  "total_metadata_entries": 3865,
-  "total_hints": 3857,
+  "total_files_scanned": 4589,
+  "total_metadata_entries": 3861,
+  "total_hints": 3853,
   "total_functions_indexed": 3238,
   "total_related_links": 8492,
   "entries": [
@@ -3542,15 +3542,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "etc/greenboot/check/required.d/10-uki-promote.sh",
-      "hint": "Automated UKI A/B boot promotion and Greenboot validation gate (task_452).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch08-bootloader-and-unified-kernel-images-uki.md",
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "etc/greenboot/check/required.d/50-mios-core.sh",
@@ -13011,17 +13002,8 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-uki-promote.py",
-      "hint": "Automated unit test suite for automated UKI A/B boot promotion and Greenboot validation gate (task_452).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch08-bootloader-and-unified-kernel-images-uki.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-ukify-stage.py",
-      "hint": "Automated unit test suite for A/B UKI staging and systemd-ukify compilation pipeline (task_451).",
+      "path": "tests/test-uki-cmdline.py",
+      "hint": "Two-sided unit tests for the fail-closed UKI kernel cmdline projection and its CPU mitigation set (task_971).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch08-bootloader-and-unified-kernel-images-uki.md",
@@ -19472,15 +19454,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/lib/greenboot/check/required.d/10-uki-promote.sh",
-      "hint": "Automated UKI A/B boot promotion and Greenboot validation gate (task_452).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch08-bootloader-and-unified-kernel-images-uki.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -35746,15 +35719,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-ukify-stage",
-      "hint": "A/B UKI staging and systemd-ukify compilation pipeline with baked kargs (task_451).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch02-boot-and-lifecycle.md",
       "comment_style": "hash",
       "has_shebang": true
     },

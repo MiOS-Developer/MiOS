@@ -5109,9 +5109,9 @@ recorded in task_988 with the numbers.
 CI-only extras the harness needs beyond that set: sandbox tests (bubblewrap),
 composefs sealing (mkcomposefs, composefs-info), unit verification
 (systemd-analyze), the lint tier's pwsh and the analyzer's .NET runtime, and
-test-ukify-stage's real-compiler tier (ukify + the systemd-boot EFI stub; the
-image's own kernel is the input). A suite that cannot run its live tier exits
-77, which fails unless [ci.tool_skips] registers it: provide the tool here.
+the systemd-boot EFI program test-usb-format installs. A suite that cannot run
+its live tier exits 77, which fails unless [ci.tool_skips] registers it:
+provide the tool here.
 
 <!-- mios-src:6d76e53cc4e6 from usr/share/mios/mios.toml:12864-12869 -->
 
