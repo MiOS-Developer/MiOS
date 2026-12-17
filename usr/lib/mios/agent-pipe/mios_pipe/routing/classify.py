@@ -21,6 +21,9 @@ from mios_config import (
     ROUTER_MODEL,
     ROUTER_ENDPOINT,
     ROUTER_TIMEOUT_S,
+    PREFILTER_CLASSIFY_TIMEOUT_S,
+    PREFILTER_CLASSIFY_INPUT_CHARS,
+    PREFILTER_CONVERSATIONAL_BYPASS_MODE,
     ROUTER_MAX_TOKENS,
     _ROUTER_SYSTEM,
     PLANNER_ENDPOINT,
@@ -67,7 +70,8 @@ async def classify_intent(user_text: str) -> Optional[dict]:
         "model": ROUTER_MODEL,
         "messages": [
             {"role": "system", "content": _ROUTER_SYSTEM},
-            {"role": "user",   "content": user_text[:2000]},
+            {"role": "user",
+             "content": user_text[:PREFILTER_CLASSIFY_INPUT_CHARS]},
         ],
         "temperature": 0.0,
         "max_tokens": ROUTER_MAX_TOKENS,
@@ -96,7 +100,8 @@ async def classify_intent(user_text: str) -> Optional[dict]:
     payload["model"] = selected_model
     url = f"{endpoint}/chat/completions"
     try:
-        async with httpx.AsyncClient(timeout=ROUTER_TIMEOUT_S) as s:
+        async with httpx.AsyncClient(
+                timeout=PREFILTER_CLASSIFY_TIMEOUT_S or ROUTER_TIMEOUT_S) as s:
             r = await s.post(url, json=payload,
                              headers=_inference_headers(endpoint))
             if r.status_code != 200:
@@ -120,6 +125,14 @@ async def classify_intent(user_text: str) -> Optional[dict]:
         return None
     if not isinstance(parsed, dict) or "action" not in parsed:
         return None
+    if (PREFILTER_CONVERSATIONAL_BYPASS_MODE == "off"
+            and str(parsed.get("action") or "") == "chat"):
+        # [routing].prefilter_conversational_bypass_mode = "off": a "chat"
+        # verdict may not skip the agent pipeline, so it becomes "agent".
+        parsed["action"] = "agent"
+        parsed.pop("reply", None)
+        parsed["reason"] = ("conversational bypass disabled by "
+                            "prefilter_conversational_bypass_mode")
     _db_fire(_db_post(_db_create("event", {
         "source": "mios-agent-pipe",
         "kind": "classify",
@@ -343,7 +356,8 @@ async def _route_domain(user_text: str) -> Optional[str]:
     payload = {
         "model": ROUTER_MODEL,
         "messages": [{"role": "system", "content": sys},
-                     {"role": "user", "content": user_text[:2000]}],
+                     {"role": "user",
+                      "content": user_text[:PREFILTER_CLASSIFY_INPUT_CHARS]}],
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "route", "strict": True, "schema": {
                 "type": "object",
@@ -353,7 +367,8 @@ async def _route_domain(user_text: str) -> Optional[str]:
         "temperature": 0.0, "max_tokens": 30, "stream": False,
     }
     try:
-        async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT_S) as s:
+        async with httpx.AsyncClient(
+                timeout=PREFILTER_CLASSIFY_TIMEOUT_S or PLANNER_TIMEOUT_S) as s:
             endpoint, payload["model"] = await _pick_inference_backend(
                 PLANNER_ENDPOINT, ROUTER_MODEL,
                 endpoint_env=("MIOS_AGENT_PIPE_PLANNER_ENDPOINT",),
