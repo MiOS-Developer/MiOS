@@ -376,6 +376,118 @@ def service_strip(states, budget, palette):
             strip.append(segment, style=palette[color])
     return strip
 
+STALE_AFTER_S = 10.0
+_GLYPHS = {
+    "uni": dict(sep=" │ ", head="╭ ", tail=" ╮", ok="●", off="○", bad="×", warn="◐", unk="?",
+                run="▶", wait="Ⅱ", block="!", stale="◌", review="●", net="⇅", dash="—"),
+    "asc": dict(sep=" | ", head="( ", tail=" )", ok="*", off="o", bad="x", warn="~", unk="?",
+                run=">", wait="=", block="!", stale=".", review="*", net="net", dash="-"),
+}
+
+
+def glyph_set(ascii_only=None):
+    """Unicode unless the locale/terminal cannot draw it (narrow SSH, TERM=linux/dumb, MIOS_ASCII=1)."""
+    import locale
+    import os
+    if ascii_only is None:
+        enc = (locale.getpreferredencoding(False) or "").lower()
+        ascii_only = (os.environ.get("MIOS_ASCII") == "1" or os.environ.get("TERM") in ("linux", "dumb")
+                      or "utf" not in enc)
+    return _GLYPHS["asc" if ascii_only else "uni"]
+
+
+def host_sample(root="/"):
+    """Cheap, unprivileged host read; a missing source stays None and is shown as unknown, never as healthy."""
+    def read(path):
+        try:
+            return Path(root, path.lstrip("/")).read_text()
+        except OSError:
+            return None
+    out = dict(at=time.time(), psi=None, mem=None, net=None)
+    psi = read("/proc/pressure/cpu")
+    match = re.search(r"some avg10=([0-9.]+)", psi or "")
+    if match:
+        out["psi"] = float(match[1])
+    mem = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", read("/proc/meminfo") or "", re.M))
+    if mem.get("MemTotal") and mem.get("MemAvailable"):
+        out["mem"] = round(100 * (1 - int(mem["MemAvailable"]) / int(mem["MemTotal"])))
+    try:
+        ifaces = [d for d in Path(root, "sys/class/net").iterdir() if d.name != "lo"]
+        out["net"] = any((d / "operstate").read_text().strip() == "up" for d in ifaces) if ifaces else False
+    except OSError:
+        pass
+    return out
+
+
+def turn_tally(snapshot, labels=None):
+    """Count turns by what is verified: running counts only for live, fresh, non-stale registrations."""
+    tally = dict(running=0, waiting=0, blocked=0, stale=0, review=0)
+    labels = labels or {}
+    for row in snapshot.get("agents", []):
+        turn = str(row.get("turn") or labels.get(row.get("agent_id"), {}).get("state") or "")
+        if not turn:
+            continue
+        if snapshot.get("stale") or row.get("stale") or row.get("online") is not True:
+            tally["stale"] += 1
+        elif turn in tally:
+            tally[turn] += 1
+        elif turn == "completed":
+            tally["review"] += 1
+    return tally
+
+
+def monitor_line(sample, states, snapshot, labels, width, palette, now=None, ascii_only=None):
+    """One adaptive row: segments are added in priority order and only whole segments are kept, so it never clips."""
+    g = glyph_set(ascii_only)
+    now = time.time() if now is None else now
+    age = None if not sample else max(0.0, now - sample.get("at", now))
+    fresh = age is not None and age <= STALE_AFTER_S and not snapshot.get("stale")
+    sample = sample or {}
+    agents = snapshot.get("agents", [])
+    online = sum(row.get("online") is True and not row.get("stale") for row in agents)
+    tally = turn_tally(snapshot, labels)
+    segs = []
+    if snapshot.get("stale") or not snapshot:
+        segs.append((f"relay unknown / {len(agents)}", "warning"))
+    else:
+        segs.append((f"relay {online} online / {len(agents)}", "fg" if "fg" in palette else "success"))
+    turns = [(f"{g[k]}{tally[n]}", t) for k, n, t in (("run", "running", "success"), ("wait", "waiting", "warning"),
+                                                      ("block", "blocked", "error"), ("stale", "stale", "muted")) if tally[n]]
+    segs += turns or [(f"{g['off']}0", "muted")]
+    # Daemon health is only asserted from a fresh sample; otherwise it reads unknown.
+    for name in ("miosd", "AI"):
+        state = states.get(name) if fresh else None
+        sym, tone = ({"active": (g["ok"], "success"), "failed": (g["bad"], "error"), "activating": (g["warn"], "warning")}
+                     .get(state, (g["off"], "muted")) if state else (g["unk"], "warning"))
+        segs.append((f"{sym}{name}", tone))
+    segs.append((f"age {int(age)}s" if age is not None and age < 100 else f"age {g['dash']}" if age is None else "age 99s+",
+                 "success" if fresh else "warning"))
+    if tally["review"]:
+        segs.append((g["review"] * min(tally["review"], 4) + ("+" if tally["review"] > 4 else ""), "accent"))
+    # A stale host sample shows unknown values rather than a last-known healthy number.
+    psi, mem, net = (sample.get(k) if age is not None and age <= STALE_AFTER_S else None for k in ("psi", "mem", "net"))
+    segs.append((f"cpu {g['dash'] if psi is None else f'{psi:.0f}%'}", "warning" if psi is not None and psi >= 25 else "muted"))
+    segs.append((f"mem {g['dash'] if mem is None else f'{mem}%'}", "warning" if mem is not None and mem >= 90 else "muted"))
+    segs.append((f"{g['net']} {g['dash'] if net is None else 'up' if net else 'down'}", "muted" if net else "warning"))
+    cap = len(g["head"]) + len(g["tail"]) if width >= 48 else 0
+    line, used = Text(), cap
+    kept = []
+    for text, tone in segs:
+        need = len(text) + (len(g["sep"]) if kept else 0)
+        if used + need > width:
+            continue
+        kept.append((text, tone))
+        used += need
+    if cap:
+        line.append(g["head"], style=palette["muted"])
+    for i, (text, tone) in enumerate(kept):
+        if i:
+            line.append(g["sep"], style=palette["muted"])
+        line.append(text, style=palette.get(tone, palette["muted"]))
+    if cap:
+        line.append(g["tail"], style=palette["muted"])
+    return line
+
 
 class InventoryControls(InventoryDetails):
     """On-demand controls leave the entire workspace pane for inventory rows."""
@@ -447,6 +559,7 @@ class AgentView(Vertical):
         self.worker_labels = {}
         self.service_states = {}
         self.service_check = 0.0
+        self.host = None
         self.palette = colors(data=load_merged())
 
     def action_refresh_inventory(self):
@@ -496,6 +609,7 @@ class AgentView(Vertical):
                     directory = (self.app.ui_request or {}).get("state")
                     self.worker_labels = await asyncio.to_thread(workspace_labels, directory)
                 self.service_check = time.monotonic() + 10
+            self.host = await asyncio.to_thread(host_sample)
             self.render_snapshot(await asyncio.to_thread(self.observer))
         except Exception:
             # Never retain green live indicators when the source can no longer be read.
@@ -527,13 +641,14 @@ class AgentView(Vertical):
         agents = snapshot.get("agents", [])
         online = sum(row.get("online") is True and not row.get("stale") for row in agents)
         presence = "unknown" if snapshot.get("stale") else f"{online} online"
-        title = Text(f"Relay: {presence} / {len(agents)} registered", style="bold")
-        if getattr(self.app, "pane_fill", False):
-            width = max(width, 180)
-        if self.service_states and width >= len(title) + 28:
-            title.append("  │ Local")
-            title.append_text(service_strip(self.service_states, width - len(title) - 2, self.palette))
-        self.query_one("#relay-count", Static).update(title)
+        if width >= 28:
+            self.query_one("#relay-count", Static).update(
+                monitor_line(self.host, self.service_states, snapshot, self.worker_labels, width - 1, self.palette))
+            title = None
+        else:
+            title = Text(f"Relay: {presence} / {len(agents)}", style="bold")
+        if title is not None:
+            self.query_one("#relay-count", Static).update(title)
         sessions, children, panes = (len(snapshot.get(k, [])) for k in ("sessions", "subagents", "panes"))
         counts = f"Sessions: {sessions} · Subagents: {children} · Panes: {panes}"
         if len(counts) > width - 2:
