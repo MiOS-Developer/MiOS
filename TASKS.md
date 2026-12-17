@@ -65,11 +65,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1774 |
+| pending | 1773 |
 | in_progress | 78 |
 | completed | 1929 |
 | incomplete | 20 |
-| cancelled | 22 |
+| cancelled | 23 |
 | total | 3823 |
 
 48 record(s) carry at least one override.
@@ -4556,7 +4556,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2083` Extend mios-hardcode-lint's _CODE_EXT to systemd units so usr/lib/systemd/system stops being an unscanned blind spot -- pending · P1 · size M
 - `task_2084` Add the [network] SSOT keys (loopback / bind_all / win_tailscale_ip) and derive MIOS_PG_BIND_ADDR from them -- pending · P1 · size S
 - `task_2085` Add the [ports] internal false-friend keys (cockpit/searxng/crawl4ai/firecrawl internal, igpu, win_llm_light) -- pending · P1 · size M
-- `task_2086` Register the new port/network vars in the 34-render-quadlets envsubst + bash-fallback allowlists -- pending · P1 · size S
+- `task_2086` Register the new port/network vars in the 34-render-quadlets envsubst + bash-fallback allowlists -- cancelled · P1 · size S
 - `task_2087` Float the hermes-worker.service retrieval-endpoint cluster (searxng / crawl4ai / firecrawl / worker-port literals) -- pending · P2 · size M
 - `task_2088` Float the hermes-worker/llm-heavy backend + browser-CDP ports and register their missing SSOT keys -- pending · P2 · size M
 - `task_2089` Float the cockpit socket-render drop-ins (ListenStream 0.0.0.0:8090 and 0.0.0.0:8091) -- pending · P2 · size S
