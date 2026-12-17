@@ -384,6 +384,38 @@ def deep_merge(dst, src):
             dst[k] = v
     return dst
 
+_PALETTE_VARIANTS = ("dark", "light")
+
+def apply_named_palette(merged):
+    """Lay the palette a tier selects over [colors]: [theme].palette_name = "<name>" takes
+    [theme.palettes.<name>] (its strings, "label" aside) over [colors] and its dark / light
+    tables over [theme.palette.dark] / [theme.palette.light]. "mios", "" or no selection, or a
+    name with no table, keeps [colors] (a typo in a person's tier never blanks a desktop).
+    Rust peer: tools/native/mios-resolver/src/palette.rs apply_named."""
+    theme = merged.get("theme") if isinstance(merged, dict) else None
+    if not isinstance(theme, dict):
+        return merged
+    name = theme.get("palette_name")
+    if not isinstance(name, str) or name in ("", "mios"):
+        return merged
+    chosen = (theme.get("palettes") or {}).get(name) if isinstance(theme.get("palettes"), dict) else None
+    if not isinstance(chosen, dict):
+        return merged
+    colors = merged.setdefault("colors", {})
+    if isinstance(colors, dict):
+        colors.update({k: v for k, v in chosen.items() if isinstance(v, str) and k != "label"})
+    for variant in _PALETTE_VARIANTS:
+        over = chosen.get(variant)
+        if not isinstance(over, dict):
+            continue
+        palette = theme.setdefault("palette", {})
+        if not isinstance(palette, dict):
+            return merged
+        target = palette.setdefault(variant, {})
+        if isinstance(target, dict):
+            target.update(over)
+    return merged
+
 def normalize_mons_layer(layer):
     """Normalize one raw game-schema input layer, never a completed tier fold.
 
@@ -605,6 +637,7 @@ def load_merged(layers=None):
             deep_merge(merged, layer)
             if layers is None and p in own:
                 above.append(layer)
+        apply_named_palette(merged)       # the native resolver applies it in its own merge
 
     db_cfg, db_used = None, False
     if layers is None:

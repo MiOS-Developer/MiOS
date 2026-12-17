@@ -532,6 +532,8 @@ pub mod tmux_theme {
                     Err(_) => {}
                 }
             }
+            // A person's tier may select a named palette ([theme].palette_name).
+            mios_resolver::palette::apply_named(&mut merged);
             Ok(merged)
         }
 

@@ -242,6 +242,8 @@ fn merge_layers<P: AsRef<Path>>(
         normalize_mons_layer(&mut layer);
         deep_merge(&mut merged, layer);
     }
+    // After every tier: a person's tier may select a palette the vendor names.
+    crate::palette::apply_named(&mut merged);
     Ok((merged, refused))
 }
 

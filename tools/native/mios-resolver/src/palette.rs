@@ -37,6 +37,63 @@ pub fn palette_defaults() -> BTreeMap<&'static str, &'static str> {
     map
 }
 
+/// Apply the named palette a tier selects: `[theme].palette_name = "<name>"`
+/// lays `[theme.palettes.<name>]` over `[colors]` and its `dark` / `light` tables over
+/// `[theme.palette.dark]` / `[theme.palette.light]`, so every reader of `[colors]` renders it. "mios",
+/// an empty name or no selection keeps `[colors]`; a name with no table under
+/// `[theme.palettes]` keeps it too (a typo in a person's tier never blanks a
+/// desktop). Peer: usr/lib/mios/mios_toml.py apply_named_palette.
+pub fn apply_named(merged: &mut Value) {
+    let theme = merged.get("theme");
+    let name = theme
+        .and_then(|t| t.get("palette_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if name.is_empty() || name == "mios" {
+        return;
+    }
+    let Some(chosen) = theme
+        .and_then(|t| t.get("palettes"))
+        .and_then(|p| p.get(name))
+        .and_then(Value::as_table)
+        .cloned()
+    else {
+        return;
+    };
+    let Some(root) = merged.as_table_mut() else {
+        return;
+    };
+    let colors = root
+        .entry("colors")
+        .or_insert_with(|| Value::Table(toml::Table::new()));
+    if let Some(colors) = colors.as_table_mut() {
+        for (key, value) in chosen.iter().filter(|(k, v)| v.is_str() && *k != "label") {
+            colors.insert(key.clone(), value.clone());
+        }
+    }
+    for variant in ["dark", "light"] {
+        let Some(over) = chosen.get(variant).and_then(Value::as_table) else {
+            continue;
+        };
+        let mut target = &mut *root
+            .entry("theme")
+            .or_insert_with(|| Value::Table(toml::Table::new()));
+        for part in ["palette", variant] {
+            let Some(table) = target.as_table_mut() else {
+                return;
+            };
+            target = table
+                .entry(part)
+                .or_insert_with(|| Value::Table(toml::Table::new()));
+        }
+        if let Some(target) = target.as_table_mut() {
+            for (key, value) in over {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 pub fn resolve(merged: &Value) -> BTreeMap<String, String> {
     let mut palette = BTreeMap::new();
     let defaults = palette_defaults();
@@ -65,6 +122,48 @@ mod tests {
         assert_eq!(p.get("bg").unwrap(), "#282262");
         assert_eq!(p.get("fg").unwrap(), "#E7DFD3");
         assert_eq!(p.get("ansi_15_bright_white").unwrap(), "#FFFFFF");
+    }
+
+    #[test]
+    fn named_palette_lays_over_colors_and_light() {
+        let mut val: Value = toml::from_str(
+            r##"
+[colors]
+bg = "#363450"
+fg = "#E7DFD3"
+[theme]
+palette_name = "warm"
+[theme.palette.light]
+bg = "colors.silver"
+[theme.palettes.warm]
+label = "Warm"
+bg = "#3E2A22"
+[theme.palettes.warm.light]
+bg = "#F5EFE2"
+[theme.palettes.warm.dark]
+canvas = "#23384A"
+"##,
+        )
+        .unwrap();
+        apply_named(&mut val);
+        let p = resolve(&val);
+        assert_eq!(p.get("bg").unwrap(), "#3E2A22");
+        assert!(val["colors"].get("label").is_none());
+        assert_eq!(p.get("fg").unwrap(), "#E7DFD3");
+        assert_eq!(val["theme"]["palette"]["light"]["bg"].as_str(), Some("#F5EFE2"));
+        assert_eq!(val["theme"]["palette"]["dark"]["canvas"].as_str(), Some("#23384A"));
+    }
+
+    #[test]
+    fn unknown_or_default_palette_keeps_colors() {
+        for name in ["mios", "", "missing"] {
+            let mut val: Value = toml::from_str(&format!(
+                "[colors]\nbg = \"#363450\"\n[theme]\npalette_name = \"{name}\"\n[theme.palettes.warm]\nbg = \"#3E2A22\"\n"
+            ))
+            .unwrap();
+            apply_named(&mut val);
+            assert_eq!(resolve(&val).get("bg").unwrap(), "#363450", "{name}");
+        }
     }
 
     #[test]
