@@ -21539,6 +21539,12 @@ metal.gpu.assignments        = { mios-guest = ["0000:01:00.0"] }
 [blade]
 type = "hybrid"
 
+# Capabilities NO archetype grants. Legal only through the FEATURES escape hatch
+# (/etc/mios/role.conf, or mios.features= on the cmdline); each must be named by a
+# unit in [blade.any_of] or [blade.requires]. seat-floor: a seat keeps the CPU-only
+# mios-llm-light floor lane (lfm2-700m, already baked); off by default.
+opt_in_caps = ["seat-floor"]
+
 # The boot target a machine without a display gets, and where role-apply falls
 # back when the resolved archetype ships no target. Must itself be an archetype,
 # and must be one that boots on any hardware. It changes what the machine boots
@@ -21787,6 +21793,12 @@ ha  = "ha-node"
 gpu-serving = "gpu-vram"
 stream-host = "gpu-encoder"
 
+[blade.any_of]
+# OR gate (systemd ORs `|`-prefixed ConditionPathExists): the unit runs when ANY
+# listed capability is present. mios-llm-light is the blade's primary lane AND the
+# one micro lane a seat may opt into (ADR-0016 D6, task_272).
+mios-llm-light = ["service-plane", "seat-floor"]
+
 [blade.requires]
 # GPU lanes: gpu-serving AND service-plane (repeated ConditionPathExists is AND).
 mios-llm-heavy     = ["gpu-serving", "service-plane"]
@@ -21805,7 +21817,6 @@ mios-node-container            = ["service-plane"]
 mios-node                      = ["service-plane"]   # the native daemon unit; Conflicts= its container
 mios-open-terminal             = ["service-plane"]   # Open WebUI's native terminal, beside it
 mios-k3s           = ["controller", "service-plane"]
-mios-llm-light                 = ["service-plane"]
 llama-rpc-server               = ["service-plane"]   # distributed compute worker
 mios-llm-distributed          = ["service-plane"]   # proof-gated native distributed OpenAI server
 mios-primary-inference-proof = ["service-plane"]   # actual running process evidence, no hardware claim

@@ -1136,10 +1136,11 @@ def rs_check_capabilities_consumed(data: dict) -> list:
             caps = [caps]
         granted |= {str(c).strip() for c in (caps or []) if str(c).strip()}
     required = set()
-    for caps in ((data.get("blade") or {}).get("requires") or {}).values():
-        if isinstance(caps, str):
-            caps = [caps]
-        required |= {str(c).strip() for c in (caps or []) if str(c).strip()}
+    for table in ("requires", "any_of"):
+        for caps in ((data.get("blade") or {}).get(table) or {}).values():
+            if isinstance(caps, str):
+                caps = [caps]
+            required |= {str(c).strip() for c in (caps or []) if str(c).strip()}
     for cap in sorted(granted - required):
         viol.append("capability '%s' is granted by an archetype but required by "
                     "NO unit -- an archetype that grants only it is a duplicate "
@@ -1577,7 +1578,7 @@ def bc_soft_ok(data: dict) -> list:
 
 def bc_dependency_violations(data: dict, root: str) -> list:
     """A unit activating a gated unit must carry its capabilities (ADR-0016 D4)."""
-    req = bc_requires(data)
+    req = bc_gate_caps(data)
     seat = set(bc_seat_side(data)) | set(bc_soft_ok(data))
     viol = []
     for stem, deps in sorted(bc_unit_pulls(root).items()):
@@ -1639,7 +1640,7 @@ def bc_person_facing(data: dict) -> set:
 def bc_seat_dead_weight(data: dict, root: str) -> list:
     """A seat-side unit whose port only a gated unit dials is dead weight. The
     coupling is an address, so the dependency walk cannot see it."""
-    req, seat = bc_requires(data), set(bc_seat_side(data))
+    req, seat = bc_gate_caps(data), set(bc_seat_side(data))
     soft = set(bc_soft_ok(data))
     viol = []
     for key, namers in sorted(bc_port_namers(data, root).items()):
@@ -1657,12 +1658,43 @@ def bc_seat_dead_weight(data: dict, root: str) -> list:
     return viol
 
 def bc_requires(data: dict) -> dict:
-    """{service: [capability, ...]} from [blade.requires]."""
+    """Every capability-gated unit: [blade.requires] (AND) plus [blade.any_of] (OR),
+    so callers asking "is this unit gated by something" need no second lookup."""
+    out = bc_requires_only(data)
+    out.update(bc_any_of(data))
+    return out
+
+def bc_requires_only(data: dict) -> dict:
+    """{service: [capability, ...]} from [blade.requires] alone (the AND gate)."""
     out = {}
     for svc, caps in ((data.get("blade") or {}).get("requires") or {}).items():
         if isinstance(caps, str):
             caps = [caps]
         out[svc] = [str(c).strip() for c in (caps or []) if str(c).strip()]
+    return out
+
+def bc_any_of(data: dict) -> dict:
+    """{service: [capability, ...]} from [blade.any_of]: the unit runs when ANY holds."""
+    out = {}
+    for svc, caps in ((data.get("blade") or {}).get("any_of") or {}).items():
+        if isinstance(caps, str):
+            caps = [caps]
+        out[svc] = [str(c).strip() for c in (caps or []) if str(c).strip()]
+    return out
+
+def bc_opt_in(data: dict) -> list:
+    """[blade].opt_in_caps: capabilities no archetype grants, taken only through FEATURES."""
+    return [str(c).strip() for c in ((data.get("blade") or {}).get("opt_in_caps") or [])
+            if str(c).strip()]
+
+def bc_gate_caps(data: dict) -> dict:
+    """Gated units for the dependency and dead-weight walks: [blade.requires] plus
+    each any_of unit under its archetype-granted alternatives (the opt-in one is
+    the seat's exception, never a reason a seat-side dependent is wrong)."""
+    out = dict(bc_requires_only(data))
+    optin = set(bc_opt_in(data))
+    for svc, caps in bc_any_of(data).items():
+        out[svc] = [c for c in caps if c not in optin]
     return out
 
 def bc_archetype_caps(data: dict) -> set:
@@ -1688,8 +1720,11 @@ def bc_classify(data: dict, root: str = ".") -> list:
         return ["no containers and no long-running units found -- the gate would "
                 "pass vacuously over an empty set"]
 
-    req = bc_requires(data)
-    granted = bc_archetype_caps(data)
+    req = bc_requires_only(data)
+    anyof = bc_any_of(data)
+    optin = bc_opt_in(data)
+    # An opt-in capability is granted through FEATURES, not by an archetype.
+    granted = bc_archetype_caps(data) | set(optin)
     reg, seat = bc_register(data), bc_seat_side(data)
     reg_set, seat_set = set(reg), set(seat)
 
@@ -1700,16 +1735,36 @@ def bc_classify(data: dict, root: str = ".") -> list:
 
     known = bc_known_units(data, root)
     for label, names in (("[blade.requires] gates", set(req)),
+                         ("[blade.any_of] gates", set(anyof)),
                          ("[blade].ungated names", reg_set),
                          ("[blade].seat_side names", seat_set)):
         for svc in sorted(names - known):
             viol.append("%s '%s', which is not a declared container or a shipped "
                         "unit" % (label, svc))
 
-    for svc in sorted((set(req) & reg_set) | (set(req) & seat_set)
-                      | (reg_set & seat_set)):
-        viol.append("unit '%s' is classified more than once -- gated, seat-side "
-                    "and ungated are mutually exclusive" % svc)
+    gated_any = set(req) | set(anyof)
+    for svc in sorted((set(req) & set(anyof)) | (gated_any & reg_set)
+                      | (gated_any & seat_set) | (reg_set & seat_set)):
+        viol.append("unit '%s' is classified more than once -- gated, any-of, "
+                    "seat-side and ungated are mutually exclusive" % svc)
+
+    for svc, caps in sorted(anyof.items()):
+        if len(set(caps)) < 2:
+            viol.append("[blade.any_of].%s lists %d distinct capabilit%s -- an OR "
+                        "of fewer than two is a plain [blade.requires] entry"
+                        % (svc, len(set(caps)), "y" if len(set(caps)) == 1 else "ies"))
+        for cap in caps:
+            if cap not in granted:
+                viol.append("capability '%s' (any-of for %s) is granted by NO "
+                            "archetype and is not in [blade].opt_in_caps -- "
+                            "nothing could ever activate it" % (cap, svc))
+    named = {c for caps in list(req.values()) + list(anyof.values()) for c in caps}
+    for cap in sorted(set(optin) - named):
+        viol.append("[blade].opt_in_caps names '%s', which no unit in "
+                    "[blade.requires] or [blade.any_of] uses -- dead weight" % cap)
+    for cap in sorted(set(optin) & bc_archetype_caps(data)):
+        viol.append("[blade].opt_in_caps names '%s', which an archetype already "
+                    "grants -- it is not an opt-in" % cap)
 
     fallbacks = (data.get("blade") or {}).get("cpu_fallbacks") or {}
     for svc, caps in sorted(req.items()):
@@ -1723,8 +1778,9 @@ def bc_classify(data: dict, root: str = ".") -> list:
                 viol.append("capability '%s' (required by %s) is granted by NO "
                             "archetype -- nothing could ever activate it" % (cap, svc))
 
-    for svc in sorted(units - set(req) - reg_set - seat_set):
-        viol.append("unit '%s' is classified nowhere -- gate it in [blade.requires], "
+    for svc in sorted(units - set(req) - set(anyof) - reg_set - seat_set):
+        viol.append("unit '%s' is classified nowhere -- gate it in [blade.requires] "
+                    "or [blade.any_of], "
                     "declare it in [blade].seat_side, or register the debt in "
                     "[blade].ungated" % svc)
 
@@ -1749,12 +1805,13 @@ def bc_main() -> int:
         return 1
 
     must = bc_all_units(data, root)
-    req = bc_requires(data)
+    req, anyof = bc_requires_only(data), bc_any_of(data)
     print("[check-blade-coverage] %d unit(s) require a classification: %d gated, "
-          "%d seat-side, %d registered ungated. %d further unit(s) are gated "
-          "because they activate one (oneshots, targets)."
-          % (len(must), len(set(req) & must), len(bc_seat_side(data)),
-             len(bc_register(data)), len(set(req) - must)))
+          "%d any-of, %d seat-side, %d registered ungated. %d further unit(s) are "
+          "gated because they activate one (oneshots, targets)."
+          % (len(must), len(set(req) & must), len(set(anyof) & must),
+             len(bc_seat_side(data)), len(bc_register(data)),
+             len((set(req) | set(anyof)) - must)))
     return 0
 
 

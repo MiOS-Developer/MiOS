@@ -831,52 +831,91 @@ pub fn render_ipa_enroll(ssot: &str) -> Result<String, UnitGenError> {
     Ok(out)
 }
 
+/// A capability name is a drop-in file stem and a path component: nothing else.
+fn blade_cap_check(table: &str, key: &str, cap: &str) -> Result<(), UnitGenError> {
+    if cap.is_empty()
+        || !cap
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(UnitGenError::GoldenMaster(format!(
+            "blade.{table}.{key}: unsafe capability {cap:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// `[blade.<table>]`: unit -> string | string array, trimmed, blanks dropped.
+fn blade_cap_table(
+    doc: &toml::Value,
+    table: &str,
+) -> Result<BTreeMap<String, Vec<String>>, UnitGenError> {
+    let mut out = BTreeMap::new();
+    let Some(t) = doc.get("blade").and_then(|b| b.get(table)) else {
+        return Ok(out);
+    };
+    let t = t
+        .as_table()
+        .ok_or_else(|| UnitGenError::GoldenMaster(format!("[blade.{table}] must be a table")))?;
+    for (service, value) in t {
+        let values = match value {
+            toml::Value::String(s) => vec![s.clone()],
+            toml::Value::Array(values) => values
+                .iter()
+                .map(|v| {
+                    v.as_str().map(str::to_owned).ok_or_else(|| {
+                        UnitGenError::GoldenMaster(format!(
+                            "blade.{table}.{service}: capabilities must be strings"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => {
+                return Err(UnitGenError::GoldenMaster(format!(
+                    "blade.{table}.{service}: expected a string or string array"
+                )))
+            }
+        };
+        let caps: Vec<String> = values
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for cap in &caps {
+            blade_cap_check(table, service, cap)?;
+        }
+        out.insert(service.clone(), caps);
+    }
+    Ok(out)
+}
+
+/// `[blade].<key>`: a plain string array of capabilities.
+fn blade_cap_list(doc: &toml::Value, key: &str) -> Result<Vec<String>, UnitGenError> {
+    let Some(v) = doc.get("blade").and_then(|b| b.get(key)) else {
+        return Ok(Vec::new());
+    };
+    let arr = v.as_array().ok_or_else(|| {
+        UnitGenError::GoldenMaster(format!("[blade].{key} must be a string array"))
+    })?;
+    let mut out = Vec::new();
+    for item in arr {
+        let cap = item
+            .as_str()
+            .ok_or_else(|| UnitGenError::GoldenMaster(format!("[blade].{key}: entries must be strings")))?
+            .trim();
+        blade_cap_check(key, "-", cap)?;
+        out.push(cap.to_owned());
+    }
+    Ok(out)
+}
+
 /// Render only the capability files this projection owns; service drop-ins
 /// maintained elsewhere under the same directory remain untouched.
 pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, UnitGenError> {
     let doc: toml::Value = toml::from_str(ssot)?;
-    let mut requires = BTreeMap::<String, Vec<String>>::new();
-    if let Some(table) = doc.get("blade").and_then(|b| b.get("requires")) {
-        let table = table
-            .as_table()
-            .ok_or_else(|| UnitGenError::GoldenMaster("[blade.requires] must be a table".into()))?;
-        for (service, value) in table {
-            let values = match value {
-                toml::Value::String(s) => vec![s.clone()],
-                toml::Value::Array(values) => values
-                    .iter()
-                    .map(|v| {
-                        v.as_str().map(str::to_owned).ok_or_else(|| {
-                            UnitGenError::GoldenMaster(format!(
-                                "blade.requires.{service}: capabilities must be strings"
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                _ => {
-                    return Err(UnitGenError::GoldenMaster(format!(
-                        "blade.requires.{service}: expected a string or string array"
-                    )))
-                }
-            };
-            let caps: Vec<String> = values
-                .into_iter()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect();
-            for cap in &caps {
-                if !cap
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-                {
-                    return Err(UnitGenError::GoldenMaster(format!(
-                        "blade.requires.{service}: unsafe capability {cap:?}"
-                    )));
-                }
-            }
-            requires.insert(service.clone(), caps);
-        }
-    }
+    let requires = blade_cap_table(&doc, "requires")?;
+    let any_of = blade_cap_table(&doc, "any_of")?;
+    let opt_in: BTreeSet<String> = blade_cap_list(&doc, "opt_in_caps")?.into_iter().collect();
     let unique: BTreeSet<&String> = requires.values().flatten().collect();
     let mut out = BTreeMap::new();
     for cap in unique {
@@ -884,13 +923,42 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
             "# AI-hint: GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\nConditionPathExists=/etc/mios/blade.d/{cap}\n"
         ));
     }
+    // An OR cannot be one file per capability: systemd ANDs unprefixed
+    // conditions, so each any_of unit gets its own drop-in whose `|`-prefixed
+    // lines are ORed (and ANDed with any unprefixed capability on the unit).
+    for (service, caps) in &any_of {
+        if caps.is_empty() {
+            return Err(UnitGenError::GoldenMaster(format!(
+                "blade.any_of.{service}: lists no capability"
+            )));
+        }
+        if requires.contains_key(service) {
+            return Err(UnitGenError::GoldenMaster(format!(
+                "{service} is in both [blade.requires] and [blade.any_of]"
+            )));
+        }
+        let mut body = format!(
+            "# AI-hint: GENERATED systemd any-of capability drop-in for {service} (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\n"
+        );
+        for cap in caps {
+            body.push_str(&format!("ConditionPathExists=|/etc/mios/blade.d/{cap}\n"));
+        }
+        out.insert(format!("{DROPINS}/blade-any-{service}.conf"), body);
+    }
+    // k3s/Pacemaker placement is an AND of node labels; it cannot express the
+    // opt-in alternative, so an any_of unit places by its archetype-granted caps.
+    let mut placement = requires.clone();
+    for (service, caps) in &any_of {
+        let granted: Vec<String> = caps.iter().filter(|c| !opt_in.contains(*c)).cloned().collect();
+        placement.insert(service.clone(), granted);
+    }
     let mut selectors = String::from(
         "# AI-hint: GENERATED k3s nodeSelectors/tolerations from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.\n# Rendered by mios-unit-gen blade-dropins.\nservices:\n"
     );
     let mut pcs = String::from(
         "# AI-hint: GENERATED Pacemaker location constraint rules from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.\n# Rendered by mios-unit-gen blade-dropins.\n"
     );
-    for (service, caps) in &requires {
+    for (service, caps) in &placement {
         selectors.push_str(&format!("  {service}:\n    nodeSelector:\n"));
         for cap in caps {
             selectors.push_str(&format!("      mios.capability/{cap}: \"true\"\n"));
