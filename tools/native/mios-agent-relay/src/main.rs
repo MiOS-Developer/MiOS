@@ -2649,6 +2649,8 @@ fn workspace_worker_capacity(
     } else {
         policy.depth.unwrap_or(workers.len()).min(workers.len())
     };
+    // [mcp.tmux.workspace].visible_workers: one Agents page never shows more workers than this; the rest page.
+    let limit = config["visible_workers"].as_u64().map_or(limit, |cap| limit.min(cap as usize));
     for count in (1..=limit).rev() {
         if workspace_worker_region(rect, &workers[..count], config, &policy).is_ok() {
             return Ok(count);
@@ -5099,7 +5101,7 @@ fn main() {
     if args.len() >= 3 && args[1] == "--workspace-hook" {
         workspace_hook::main(&args);
     }
-    if args.len() >= 2 && matches!(args[1].as_str(), "--workspace-focus" | "--workspace-view") {
+    if args.len() >= 2 && matches!(args[1].as_str(), "--workspace-focus" | "--workspace-view" | "--workspace-scroll" | "--workspace-monitor") {
         workspace_hook::key_main(&args);
     }
     let result = (|| -> Result<Value, Box<dyn std::error::Error>> {

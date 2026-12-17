@@ -1,6 +1,6 @@
 // AI-hint: Native tmux-os workspace layout hook (`mios-agent-relay --workspace-hook ensure|resize [HEAD SOCKET]`): the client-attached/session-changed/resized/active and window-resized hooks run this instead of a Python adapter. Single-flight per window (non-blocking lock; concurrent events coalesce into one rerun) and idempotent (a window already laid out for its current size is skipped), so the workspace's own pane reshaping can never re-trigger itself into a process flood.
 // AI-related: tools/native/mios-agent-relay/src/main.rs (workspace), tools/native/mios-service-core/src/tmux_theme.rs (hook projection), usr/share/mios/mios.toml [mcp.tmux.workspace], usr/libexec/mios/mios-mcp-server (legacy shim)
-// AI-functions: run, context, Flight::acquire, applied_key
+// AI-functions: run, context, Flight::acquire, applied_key, page_target, key
 use super::{workspace, workspace_tmux};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
@@ -378,16 +378,67 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
     Ok(outcome)
 }
 
-/// The workspace keys (`prefix o` / `prefix f`): `--workspace-focus next|%N` and `--workspace-view toggle|compact|auto`
-/// (port of mios-mcp-server `--workspace-focus`/`--workspace-view`). One process per key press, no interpreter, and the
-/// pass records the size it laid out so the hooks its reshaping fires stay no-ops. Outside a managed workspace, focus
-/// cycles the window's panes; view says the pane is not in one.
+/// Worker that opens the page `forward` (or back) from the one showing `active`, wrapping around; None when every worker
+/// already fits one page. Mirrors the relay's own page rule (`workspace_visible_workers`): `count` workers per page, the
+/// page holding the focused worker is the one shown, and the last page is shifted back so it never leaves empty cells.
+/// Focusing the first worker of a page therefore always shows that page.
+pub fn page_target(workers: &[String], count: usize, active: &str, forward: bool) -> Option<String> {
+    let total = workers.len();
+    if count == 0 || count >= total {
+        return None;
+    }
+    let pages = total.div_ceil(count);
+    let selected = workers.iter().position(|w| w == active).unwrap_or(0);
+    let current = (selected / count).min(pages - 1);
+    let next = if forward {
+        (current + 1) % pages
+    } else {
+        (current + pages - 1) % pages
+    };
+    workers.get(next * count).cloned()
+}
+
+/// Workers a page may show, in slot order, without the idle spawn reservation once a real worker exists.
+fn display_workers(workers: &[String], idle: &[String]) -> Vec<String> {
+    let real: Vec<String> = workers.iter().filter(|w| !idle.contains(w)).cloned().collect();
+    if real.is_empty() { workers.to_vec() } else { real }
+}
+
+/// `--workspace-scroll up|down` and `--workspace-monitor toggle|full|normal` are the same passes as the view keys; fold
+/// them into `view` so one validated path serves every spelling.
+fn normalize_key<'a>(action: &'a str, value: &'a str) -> Result<(&'a str, &'a str), String> {
+    match (action, value) {
+        ("scroll", "up") => Ok(("view", "page-up")),
+        ("scroll", "down") => Ok(("view", "page-down")),
+        ("monitor", "toggle") => Ok(("view", "toggle-workers")),
+        ("monitor", "full") => Ok(("view", "workers")),
+        ("monitor", "normal") => Ok(("view", "auto")),
+        ("scroll" | "monitor", _) => Err(format!("invalid workspace {action} value")),
+        _ => Ok((action, value)),
+    }
+}
+
+/// The workspace keys (`prefix o` / `prefix f` / `prefix M` / PageUp / PageDown): `--workspace-focus next|%N` and
+/// `--workspace-view toggle|compact|auto|workers|toggle-workers|page-up|page-down` (port of mios-mcp-server
+/// `--workspace-focus`/`--workspace-view`; `--workspace-scroll` and `--workspace-monitor` are spellings of the last
+/// four). Paging moves focus to the first worker of the previous/next page of the Agents grid, so more workers than the
+/// grid shows stay reachable without shrinking tiles; with a single page it scrolls the pane's own history. One process
+/// per key press, no interpreter, and the pass records the size it laid out so the hooks its reshaping fires stay
+/// no-ops. Outside a managed workspace, focus cycles the window's panes; view says the pane is not in one.
 pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
+    let (action, value) = normalize_key(action, value)?;
     let valid = match action {
         "focus" => value == "next" || pane_id(value),
         "view" => matches!(
             value,
-            "toggle" | "compact" | "auto" | "workers" | "all-workers" | "toggle-workers"
+            "toggle"
+                | "compact"
+                | "auto"
+                | "workers"
+                | "all-workers"
+                | "toggle-workers"
+                | "page-up"
+                | "page-down"
         ),
         _ => return Err("workspace key action must be focus or view".into()),
     };
@@ -448,8 +499,7 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         .filter(|d| d.is_absolute() && d.is_dir())
         .and_then(|d| d.to_str().map(str::to_owned))
         .unwrap_or(start);
-    let mut request = json!({
-        "action": action,
+    let base = json!({
         "workspace": ws_json,
         "adapter": "/usr/libexec/mios/mios-mcp-server",
         "adapter_python": str_at("mcp.python"),
@@ -459,7 +509,16 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         "head": head,
         "directory": directory,
     });
-    request[if action == "focus" { "target" } else { "view" }] = json!(value);
+    let send = |action: &str, value: &str| -> Result<Value, String> {
+        let mut request = base.clone();
+        request["action"] = json!(action);
+        match action {
+            "focus" => request["target"] = json!(value),
+            "view" => request["view"] = json!(value),
+            _ => {}
+        }
+        workspace(&request)
+    };
     // One pass at a time per window, shared with the hooks: a key pressed during a hook pass waits for nothing and
     // marks the pass dirty, so the holder reruns with the new view.
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -468,7 +527,47 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         .join("mios-workspace-hook");
     let key = &super::digest(&format!("{socket}|{}", ui.window))[..24];
     let flight = Flight::acquire(&dir, key)?;
-    workspace(&request)?;
+    if let Some(forward) = match value {
+        "page-up" => Some(false),
+        "page-down" => Some(true),
+        _ => None,
+    } {
+        let state = send("resize", "")?;
+        let strings = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default()
+        };
+        let idle: Vec<String> = tmux(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{pane_id}|#{@mios-workspace-worker}|#{@mios-workspace-reserved}|#{@mios-mcp-owner}",
+        ])?
+        .lines()
+        .filter_map(|row| {
+            let f: Vec<&str> = row.split('|').collect();
+            (f.len() == 4 && f[1] == head && !f[2].is_empty() && f[3].is_empty()).then(|| f[0].to_owned())
+        })
+        .collect();
+        let workers = display_workers(&strings(&state["workers"]), &idle);
+        let shown = state["visible_workers"].as_u64().unwrap_or(0) as usize;
+        let active = state["active"].as_str().unwrap_or("");
+        let Some(target) = page_target(&workers, shown, active, forward) else {
+            // One page (or none): behave like the plain keys, scroll this pane's own history.
+            if forward {
+                if tmux(&["display-message", "-p", "-t", &pane, "#{pane_in_mode}"])? == "1" {
+                    tmux(&["send-keys", "-X", "-t", &pane, "page-down"])?;
+                }
+            } else {
+                tmux(&["copy-mode", "-e", "-u", "-t", &pane])?;
+            }
+            return Ok("history");
+        };
+        send("focus", &target)?;
+    } else {
+        send(action, value)?;
+    }
     if flight.is_some() {
         let size = tmux(&[
             "display-message",
@@ -496,7 +595,7 @@ pub fn key_main(args: &[String]) -> ! {
     let action = args[1].trim_start_matches("--workspace-");
     let r = match args.get(2) {
         Some(value) if args.len() == 3 => key(action, value),
-        _ => Err("usage: mios-agent-relay --workspace-focus next|%N | --workspace-view toggle|compact|auto|workers|toggle-workers".into()),
+        _ => Err("usage: mios-agent-relay --workspace-focus next|%N | --workspace-view toggle|compact|auto|workers|toggle-workers|page-up|page-down | --workspace-scroll up|down | --workspace-monitor toggle|full|normal".into()),
     };
     if let Err(e) = r {
         log(&format!("workspace-{action}: {e}"));
@@ -621,6 +720,45 @@ mod tests {
         assert!(key("view", "toggle-workers")
             .unwrap_err()
             .contains("inside MiOS-Tmux"));
+    }
+
+    #[test]
+    fn paging_walks_whole_pages_and_wraps() {
+        let w: Vec<String> = (1..=13).map(|i| format!("%{i}")).collect();
+        // 13 workers, 12 per page: page 2 opens on the last worker (the page shifts back, relay rule).
+        assert_eq!(page_target(&w, 12, "%0", true).as_deref(), Some("%13"));
+        assert_eq!(page_target(&w, 12, "%13", true).as_deref(), Some("%1"));
+        assert_eq!(page_target(&w, 12, "%1", false).as_deref(), Some("%13"));
+        assert_eq!(page_target(&w, 12, "%13", false).as_deref(), Some("%1"));
+        let w: Vec<String> = (1..=10).map(|i| format!("%{i}")).collect();
+        assert_eq!(page_target(&w, 4, "%1", true).as_deref(), Some("%5"));
+        assert_eq!(page_target(&w, 4, "%6", true).as_deref(), Some("%9"));
+        assert_eq!(page_target(&w, 4, "%9", true).as_deref(), Some("%1"));
+        // Everything fits one page, or nothing is shown: nothing to page.
+        assert_eq!(page_target(&w, 10, "%1", true), None);
+        assert_eq!(page_target(&w, 0, "%1", true), None);
+        assert_eq!(page_target(&[], 4, "%1", true), None);
+    }
+
+    #[test]
+    fn idle_spawn_reservation_is_not_paged_once_a_worker_exists() {
+        let w = vec!["%1".to_string(), "%2".to_string()];
+        let idle = vec!["%1".to_string()];
+        assert_eq!(display_workers(&w, &idle), vec!["%2".to_string()]);
+        assert_eq!(display_workers(&w[..1], &idle), vec!["%1".to_string()]);
+    }
+
+    #[test]
+    fn scroll_and_monitor_spellings_fold_into_view() {
+        assert_eq!(normalize_key("scroll", "down").unwrap(), ("view", "page-down"));
+        assert_eq!(normalize_key("monitor", "toggle").unwrap(), ("view", "toggle-workers"));
+        assert!(normalize_key("scroll", "sideways").is_err());
+        assert!(normalize_key("monitor", "%1").is_err());
+        assert_eq!(normalize_key("focus", "next").unwrap(), ("focus", "next"));
+        assert!(key("scroll", "sideways").unwrap_err().contains("invalid"));
+        std::env::remove_var("TMUX");
+        assert!(key("scroll", "up").unwrap_err().contains("inside MiOS-Tmux"));
+        assert!(key("view", "page-sideways").unwrap_err().contains("invalid"));
     }
 
     #[test]

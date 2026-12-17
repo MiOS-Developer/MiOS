@@ -6028,6 +6028,9 @@ enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
 worker_panes = 4
+# Workers one Agents page shows (at most; the viewport may fit fewer). More workers page with PageUp/PageDown
+# (--workspace-view page-up|page-down) instead of shrinking tiles; prefix M (--workspace-view toggle-workers) opens the full Agents grid.
+visible_workers = 12
 empty_spawn_cell = true
 empty_spawn_cell_label = "Agents"
 # Golden ratio: the head's share (38.2%) of EVERY head/monitor split -- this
@@ -6284,6 +6287,7 @@ bindings = [
   { key = "d", command = "detach-client", note = "Detach this client" },
   { key = "Tab", command = "send-keys BTab", note = "Send Shift-Tab (mobile keyboards)" },
   { key = "b", command = "send-prefix", note = "Send the prefix to the pane" },
+  { key = "M", command = "run-shell -b \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle-workers\"", command_windows = "resize-pane -Z", note = "Toggle the full Agents grid" },
   { key = "o", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-focus next\"", command_windows = "select-pane -t :.+", note = "Next pane or next agent" },   # native relay ([mcp.agents].binary): no interpreter per key press
   { key = "f", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle\"", command_windows = "resize-pane -Z", note = "Compact or auto AI workspace view" },   # native relay layout pass
   { key = "W", command = "run-shell -b -c '#{pane_current_path}' \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view toggle-workers\"", command_windows = "select-layout tiled", note = "Expanded all-workers or auto AI workspace view" },   # native relay expanded Agents grid pass
@@ -6320,8 +6324,8 @@ bindings = [
   { key = "J", command = "resize-pane -D 5", repeat = true, note = "Resize the pane down by 5" },
   { key = "K", command = "resize-pane -U 5", repeat = true, note = "Resize the pane up by 5" },
   { key = "L", command = "resize-pane -R 5", repeat = true, note = "Resize the pane right by 5" },
-  { key = "PPage", command = "copy-mode -eu", note = "Scroll up (copy mode; leaves at the bottom)" },
-  { key = "NPage", command = "if-shell -F '#{pane_in_mode}' 'send-keys -X page-down'", note = "Scroll down in copy mode" },
+  { key = "PPage", command = "if-shell -F '#{||:#{@mios-workspace-head},#{@mios-workspace-worker}}' { run-shell -b \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view page-up\" } { copy-mode -eu }", command_windows = "copy-mode -eu", note = "Page the Agents grid up in a workspace; otherwise scroll up (leaves at the bottom)" },
+  { key = "NPage", command = "if-shell -F '#{||:#{@mios-workspace-head},#{@mios-workspace-worker}}' { run-shell -b \"TMUX_PANE=#{pane_id} /usr/libexec/mios/mios-agent-relay --workspace-view page-down\" } { if-shell -F '#{pane_in_mode}' 'send-keys -X page-down' }", command_windows = "if-shell -F '#{pane_in_mode}' 'send-keys -X page-down'", note = "Page the Agents grid down in a workspace; otherwise scroll down in copy mode" },
   { key = "x", menu = "kill-pane", note = "Kill the pane (asks first; No is the default)" },
   { key = "&", menu = "kill-window", note = "Kill the window (asks first; No is the default)" },
 ]
