@@ -10,12 +10,12 @@ exports.activate = context => {
     [b.command, b.key.split('+').map(k => k[0].toUpperCase() + k.slice(1)).join('+')]))
   let home
   const terminal = async (fresh = false) => {
-    const existing = window.terminals.find(t => t.name === 'MiOS Workspace Shell')
+    const existing = window.terminals.find(t => t.name === 'MiOS TmuxOS')
     const path = '/usr/libexec/mios/mios-terminal'
     const native = fs.existsSync('/usr/libexec/mios/mios-tmux') && fs.existsSync(path)
     const term = (!fresh && existing) || window.createTerminal({
-      name: native ? 'MiOS Workspace Shell' : 'MiOS recovery shell',
-      shellPath: native ? path : '/bin/bash', shellArgs: native ? ['--bare'] : ['-l'],
+      name: native ? 'MiOS TmuxOS' : 'MiOS recovery shell',
+      shellPath: native ? path : '/bin/bash', shellArgs: native ? ['--action','terminal'] : ['-l'],
       env: {TMUX:null, TMUX_PANE:null, MIOS_TERMINAL_DIRECTORY:root.uri.fsPath},
       cwd:root.uri, location:vscode.TerminalLocation.Panel
     })

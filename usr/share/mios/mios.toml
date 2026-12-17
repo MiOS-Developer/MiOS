@@ -12281,8 +12281,7 @@ pkgs = ["nodejs", "npm", "python3.12", "git", "ripgrep", "curl", "tar", "gzip", 
 
 # Build-only: node-gyp compiles the zcode workspace's native modules (node-pty)
 # from source during `mios-mcp-server --agent-cli --install`. The service base
-# (usr/share/mios/base/Containerfile) installs these for that one RUN step and
-# removes every package the step added, so none reaches the runtime layer.
+# provisions these tools with the interactive CLI catalog.
 [packages.agent_cli_build]
 enable = true
 pkgs = ["make", "gcc-c++"]

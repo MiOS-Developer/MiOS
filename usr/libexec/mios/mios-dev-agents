@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Provision the agent catalog inside the development container only.
+set -euo pipefail
+[[ $EUID == 0 && ${MIOS_DEVCONTAINER:-} == 1 ]]
+vendor=/usr/share/mios/mios.toml
+mapfile -t plan < <(python3 - "$vendor" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], 'rb') as f:
+    data = tomllib.load(f)
+cfg = data['agent_cli']
+print(cfg['linux_prefix'])
+print(next(t['package'] for t in cfg['tools'] if t['name']=='jules'))
+print('git+'+data['ai']['hermes_agent_repo']+'@'+data['ai']['hermes_agent_ref'])
+print(*dict.fromkeys(p for key in ('agent_cli','agent_cli_build') for p in data['packages'][key]['pkgs']), sep='\n')
+PY
+)
+(( ${#plan[@]} > 3 ))
+packages=(gh "${plan[@]:3}")
+rpm -q "${packages[@]}" >/dev/null || dnf5 -y install "${packages[@]}"
+prefix=${plan[0]}
+if [[ ! -x "$prefix/npm/bin/codex" || ! -x "$prefix/native/zcode" || ! -x "$prefix/bin/vibe" ]]; then
+    /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --install
+fi
+if ! command -v jules >/dev/null; then
+    npm install --global --prefix /usr/local "${plan[1]}"
+fi
+venv=/usr/lib/mios/agents/.venv
+if [[ ! -x "$venv/bin/hermes" ]]; then
+    uv=$prefix/uv/bin/uv
+    [[ -x "$venv/bin/python" ]] || "$uv" venv --python python3.12 "$venv"
+    "$uv" pip install --python "$venv/bin/python" "${plan[2]}"
+fi
+test -x "$venv/bin/hermes"
+gh agent-task --help >/dev/null
+python3 - "$vendor" <<'PY'
+import shutil, sys, tomllib
+with open(sys.argv[1], 'rb') as f:
+    rows = tomllib.load(f)['agent_cli']['tools']
+missing = [r['name'] for r in rows if not shutil.which(r['launch_template'].split()[0])]
+if missing:
+    sys.exit('Missing MiOS development commands: ' + ', '.join(missing))
+PY

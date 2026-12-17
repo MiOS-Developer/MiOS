@@ -951,12 +951,13 @@ class TestOsImageProvides(unittest.TestCase):
                     out = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, env=env).stdout.strip()
                     self.assertEqual(out, want)
 
-    def test_agent_clis_are_installed_by_the_agent_phase(self):
-        sh = _read(AGENT_PHASE)
-        self.assertIn("mios-mcp-server --agent-cli --install", sh)
-        self.assertRegex(sh, r"--agent-cli --install \\\n\s+\|\| \{ mios_err [^}]*exit 1; \}",
-                         "a failed agent CLI install must fail the build")
-        self.assertIn("agent_cli enabled", sh)
+    def test_agent_catalog_is_devcontainer_only(self):
+        install = "mios-mcp-server --agent-cli --install"
+        self.assertNotIn(install, _read(AGENT_PHASE))
+        self.assertNotIn(install, _read(os.path.join(ROOT, "usr/share/mios/base/Containerfile")))
+        self.assertIn(install, _read(os.path.join(ROOT, "usr/libexec/mios/mios-dev-agents")))
+        for path in (DEV_CF, os.path.join(ROOT, ".devcontainer/codespaces/startup.sh")):
+            self.assertIn("mios-dev-agents", _read(path))
 
     def test_an_older_npm_install_no_longer_hides_the_trusted_cli(self):
         loader = importlib.machinery.SourceFileLoader("mios_mcp_wrappers", os.path.join(ROOT, "usr/libexec/mios/mios-mcp-server"))

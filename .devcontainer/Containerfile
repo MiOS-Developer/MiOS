@@ -70,6 +70,7 @@ RUN set -euo pipefail; \
     setpriv --reuid "$user" --regid "$(id -gn "$user")" --init-groups -- /usr/bin/true
 
 ENV MIOS_DEVCONTAINER=1
+RUN bash /usr/libexec/mios/mios-dev-agents
 # The image runs as the account the RUN above created. devcontainer.json names no
 # remoteUser, so the devcontainer CLI attaches as this USER (build args substituted),
 # a name the container's own image always has. UID 1000 when the argument is empty.

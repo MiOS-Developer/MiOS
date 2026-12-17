@@ -22,7 +22,7 @@ sudo -n bash "$root/.devcontainer/install-root-overlay.sh"
 # make the mounted checkout authoritative for the source overlay on rebuilds.
 if [[ -x /usr/libexec/mios/tmux-mcp ]]; then
     for src in "$root"/usr/share/mios/mios.toml "$root"/usr/lib/mios/mios_toml.py \
-        "$root"/usr/libexec/mios/{mios-mcp-server,mios-terminal} "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
+        "$root"/usr/libexec/mios/{mios-mcp-server,mios-terminal,mios-mon.py} "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
         [[ -f "$src" ]] || continue
         sudo -n ln -sfnT -- "$src" "${src#"$root"}"
     done
@@ -38,9 +38,9 @@ test "$(opencode --version)" = 1.19.6
 export CARGO_TARGET_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/mios/codespaces-native"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --locked --manifest-path "$root/tools/native/Cargo.toml" \
-    -p mios-gen -p mios-bake-plan -p mios-unit-gen -p mios-toml-get -p mios-agent-relay
+    -p mios-resolver -p mios-ai-config -p mios-gen -p mios-bake-plan -p mios-unit-gen -p mios-toml-get -p mios-agent-relay
 cargo build --locked --manifest-path "$root/src/mios-rs/Cargo.toml" -p miosd
-for program in mios-gen mios-bake-plan mios-toml-get miosd; do
+for program in mios-resolver mios-ai-config mios-gen mios-bake-plan mios-toml-get miosd; do
     sudo -n install -m 0755 "$CARGO_TARGET_DIR/debug/$program" "/usr/bin/$program"
 done
 sudo -n ln -sfn /usr/bin/mios-gen /usr/libexec/mios/mios-gen
@@ -77,6 +77,7 @@ if ! command -v oh-my-posh >/dev/null; then
     sudo -n bash "$root/automation/62-oh-my-posh.sh"
 fi
 command -v oh-my-posh >/dev/null
+sudo -n env MIOS_DEVCONTAINER=1 bash "$root/usr/libexec/mios/mios-dev-agents"
 bash "$root/.devcontainer/codespaces/native-terminal.sh"
 for extension in mios-theme-mobile mios-workspace; do
     dir="$HOME/.local/share/code-server/extensions/$extension"
