@@ -34,8 +34,25 @@ class RouteDecision:
                 "broad": self.broad, "deterministic": self.deterministic,
                 "fanout": self.fanout, "reason": self.reason}
 
+BYPASS_OFF = "off"
+BYPASS_REASON = ("conversational bypass disabled by "
+                 "prefilter_conversational_bypass_mode")
+
+def configured_bypass_mode() -> str:
+    """[routing].prefilter_conversational_bypass_mode as the config layer
+    resolved it ("model" or "off"); "model" (legacy) if config is unavailable."""
+    try:
+        from mios_config import PREFILTER_CONVERSATIONAL_BYPASS_MODE as mode
+    except Exception:  # noqa: BLE001 - a router must never fail on config
+        return "model"
+    return mode
+
 class Router:
-    """Pure router: refined plan -> RouteDecision. No I/O, no globals."""
+    """Pure router: refined plan -> RouteDecision. No I/O beyond reading the
+    resolved bypass mode (an explicit bypass_mode pins it, for tests)."""
+
+    def __init__(self, bypass_mode: Optional[str] = None) -> None:
+        self._bypass_mode = bypass_mode
 
     def route(self, refined: Optional[dict]) -> RouteDecision:
         r = refined if isinstance(refined, dict) else {}
@@ -44,6 +61,11 @@ class Router:
         deterministic = bool(r.get("_deterministic"))
 
         if intent == "chat":
+            mode = self._bypass_mode or configured_bypass_mode()
+            if mode == BYPASS_OFF:
+                # "off": a conversational verdict may not skip the agent pipeline.
+                return RouteDecision("agent", intent="agent", broad=deep,
+                                     reason=BYPASS_REASON)
             return RouteDecision("chat", intent=intent, reason="conversational reply")
         if intent == "dispatch":
             tool = str(r.get("tool") or r.get("verb") or "").strip()

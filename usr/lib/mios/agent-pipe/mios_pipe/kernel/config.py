@@ -248,11 +248,12 @@ PREFILTER_CLASSIFY_INPUT_CHARS = max(
     _CLASSIFY_INPUT_CHARS_FLOOR,
     min(_CLASSIFY_INPUT_CHARS_LEGACY, ROUTER_CTX // 2))
 
-# [routing].prefilter_conversational_bypass_mode: whether classify_intent's
-# conversational verdict (action == "chat") may skip the agent pipeline.
-# "model" trusts that verdict, which is the legacy behaviour and the shipped
-# value. "off" turns every "chat" verdict into "agent". Any other value is
-# rejected and the legacy "model" applies.
+# [routing].prefilter_conversational_bypass_mode: whether a conversational
+# verdict (refined intent "chat") may skip the agent pipeline. Read by
+# mios_pipe/routing/router.py (Router.route, the live decision every chat turn
+# passes through) and by classify_intent. "model" trusts the verdict, which is
+# the legacy behaviour and the shipped value. "off" turns every "chat" verdict
+# into "agent". Any other value is rejected and the legacy "model" applies.
 PREFILTER_CONVERSATIONAL_BYPASS_MODE = _routing_value(
     "prefilter_conversational_bypass_mode",
     ("MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE",
