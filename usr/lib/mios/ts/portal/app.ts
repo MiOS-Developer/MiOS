@@ -10,7 +10,7 @@ import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
-import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderLiveDesktops, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
+import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
 import type { HostLive } from "./mesh.ts";
 import { mountSettings, serverStore } from "./setpage.ts";
 import type { SettingsStore, SettingsView } from "./setpage.ts";
@@ -38,8 +38,6 @@ interface HomeState {
   mesh: Record<string, HostLive>;
   meshSamples: Sample[];
   asking: boolean;
-  live: boolean | null;
-  tile: number;
   feedGenerations: Map<string, number>;
 }
 
@@ -196,14 +194,24 @@ function renderPage(s: HomeState): void {
   if (id === "chat" && !q('[data-frame="chat"] iframe')) openFrame("chat", s.view.chat, "Loading MiOS AI...", renderChatOff(s.view));
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
-  const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
+  const open = new Set(Array.from(slot.querySelectorAll("details[open]"), (d) => d.getAttribute("data-desktop-host") ?? d.getAttribute("data-destination")));
+  const focusedDestination = document.activeElement?.closest<HTMLElement>("summary")?.parentElement?.dataset.destination;
   paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
-  if (id === "overview") { fillConfig(s); paintLive(s, all); }
+  if (id === "overview") {
+    fillConfig(s);
+    slot.querySelectorAll<HTMLDetailsElement>("details[data-destination]").forEach((d) => {
+      if (open.has(d.dataset.destination ?? "")) {
+        d.open = true;
+        if (d.dataset.destination) paintDesktops(s, d.dataset.destination);
+      }
+      if (focusedDestination && focusedDestination === d.dataset.destination) d.querySelector("summary")?.focus();
+    });
+  }
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
     slot.querySelectorAll("details[data-desktop-host]").forEach((d) => {
-      if (open.includes(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
+      if (open.has(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
     });
     loadOpenDesktops(s);
   }
@@ -215,71 +223,10 @@ function streamsOf(s: HomeState): Record<string, string> {
   return Object.fromEntries(s.view.hosts.map((h) => [h.name, streamOf(s.desktops[h.name])]));
 }
 
-/** All machines: the figures, the cards (the live desktops sit in their own box below); one machine: the mesh strip over its page. */
+/** All machines: the figures, the destination cards; one machine: the mesh strip over its page. */
 function overviewHtml(s: HomeState, all: boolean): string {
   if (all) return renderMeshOverview(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits);
   return (embedded ? "" : renderMeshStrip(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits)) + renderOverview(s.view, s.samples);
-}
-
-function styleNum(s: HomeState, key: string): number | undefined {
-  const v = s.boot.style && s.boot.style[key];
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
-}
-
-/** The person's choice, else [portal.home].live_desktops. */
-function liveOn(s: HomeState): boolean {
-  if (s.live !== null) return s.live;
-  const v = store("live");
-  return v ? v === "on" : Boolean(s.facts && s.facts.ssot.home.live_desktops);
-}
-
-function tileBounds(s: HomeState): [number, number] {
-  const size = styleNum(s, "desk_tile_px") || 0;
-  return [styleNum(s, "desk_tile_min_px") || size, styleNum(s, "desk_tile_max_px") || size];
-}
-
-function liveHtml(s: HomeState): string {
-  const pending = s.view.hosts.some((h) => h.online && h.kind !== "device" && (s.pending[h.name] || !s.desktops[h.name]));
-  return renderLiveDesktops(s.view.hosts, streamsOf(s), liveOn(s), s.tile, tileBounds(s), pending);
-}
-
-/** The live desktops keep their own box, so a refresh of the figures never reloads a stream. */
-function paintLive(s: HomeState, all: boolean): void {
-  const slot = q('[data-slot="overview"]');
-  if (!slot) return;
-  let box = q('[data-keep="live"]');
-  if (!box) {
-    box = document.createElement("div");
-    box.setAttribute("data-keep", "live");
-    slot.after(box);
-  }
-  box.hidden = !all || embedded || !s.view.ready;
-  if (!box.hidden) paint(box, liveHtml(s));
-  box.querySelector<HTMLElement>(".mh-desks")?.style.setProperty("--mh-desk-tile", s.tile + "px");
-  watchDesks(s);
-}
-
-let deskWatch: IntersectionObserver | null = null;
-const deskSeen = new WeakMap<Element, boolean>();
-
-/** A stream is connected only while its tile is on screen, the page is visible, Overview is open and live is on. */
-function deskFrame(s: HomeState, f: HTMLIFrameElement): void {
-  const want = liveOn(s) && !document.hidden && deskSeen.get(f) !== false && !f.closest("[hidden]");
-  const src = f.getAttribute("data-src") || "";
-  const now = f.getAttribute("src") || "";
-  if (want && src && now !== src) f.setAttribute("src", src);
-  else if (!want && now && now !== "about:blank") f.setAttribute("src", "about:blank");
-}
-
-function watchDesks(s: HomeState): void {
-  const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>('[data-keep="live"] iframe[data-src]'));
-  if (!deskWatch && "IntersectionObserver" in window) {
-    deskWatch = new IntersectionObserver((entries) => entries.forEach((e) => { deskSeen.set(e.target, e.isIntersecting); deskFrame(s, e.target as HTMLIFrameElement); }));
-  }
-  frames.forEach((f) => {
-    if (deskWatch && !deskSeen.has(f)) { deskSeen.set(f, false); deskWatch.observe(f); }
-    deskFrame(s, f);
-  });
 }
 
 /** Ask every other online MiOS machine's Portal for its quick stats, in parallel, each within [portal.home].probe_timeout_s. */
@@ -380,7 +327,6 @@ function go(s: HomeState, place: Place, moveFocus = true): void {
   document.querySelectorAll(".mh-page").forEach((p) => { (p as HTMLElement).hidden = p.getAttribute("data-page") !== open; });
   renderChrome(s);
   renderPage(s);
-  watchDesks(s);
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
@@ -439,12 +385,12 @@ function openFrame(name: string, src: string, empty: string, off = ""): void {
 function askForm(): { mode: string; input: HTMLInputElement } | null {
   const form = q("form[data-act=ask]") as HTMLFormElement | null;
   const input = form ? (form.querySelector("input[name=q]") as HTMLInputElement) : null;
-  return form && input ? { mode: (form.querySelector("input[name=mode]:checked") as HTMLInputElement).value, input } : null;
+  return form && input ? { mode: form.dataset.mode === "ai" ? "ai" : "web", input } : null;
 }
 
 function setAskMode(s: HomeState, mode: string, keep = true): void {
-  const radio = q('form[data-act=ask] input[name=mode][value="' + mode + '"]') as HTMLInputElement | null;
-  if (radio) radio.checked = true;
+  const form = q("form[data-act=ask]") as HTMLFormElement | null;
+  if (form) form.dataset.mode = mode === "ai" ? "ai" : "web";
   if (keep) store("ask", mode);
   paintHome(s);
 }
@@ -456,13 +402,7 @@ function paintHome(s: HomeState): void {
   paint(q("[data-home-note]"), note);
   paint(q("[data-home-more]"), renderHomeMore(s.view, s.recent));
   const ai = f.mode === "ai";
-  f.input.setAttribute("aria-label", ai ? "Ask MiOS AI" : "Search the web");
   f.input.placeholder = ai ? "Ask MiOS AI" : "Search the web";
-  const button = q("form[data-act=ask] button[type=submit]");
-  if (button) {
-    button.textContent = ai ? "Ask" : "Search";
-    button.hidden = Boolean(note);
-  }
 }
 
 function saveRecent(s: HomeState, add?: Recent): void {
@@ -823,36 +763,29 @@ function wire(s: HomeState): void {
     const input = form.querySelector("input[name=q]") as HTMLInputElement | null;
     if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
-    if (act === "ask") submitAsk(s);
+    if (act === "ask") {
+      const mode = (e as SubmitEvent).submitter?.getAttribute("value");
+      if (mode === "web" || mode === "ai") setAskMode(s, mode);
+      submitAsk(s);
+    }
     else if (input && input.value.trim()) void appSearch(input.value.trim());
   });
   document.addEventListener("input", (e) => {
     const t = e.target as HTMLInputElement;
     if (t.getAttribute("data-act") === "nav-filter") paintNav(s);
-    if (t.getAttribute("data-act") === "live-size") {
-      const [low, high] = tileBounds(s);
-      s.tile = Math.min(high, Math.max(low, Number(t.value) || low));
-      store("desk", String(s.tile));
-      q('[data-keep="live"] .mh-desks')?.style.setProperty("--mh-desk-tile", s.tile + "px");
-      const box = q('[data-keep="live"]');
-      // The slider already shows the new size: record it, so the next refresh does not rebuild (and reload) the streams.
-      if (box) (box as unknown as { mhHtml?: string }).mhHtml = liveHtml(s);
-    }
+
   });
   document.addEventListener("change", (e) => {
     const t = e.target as HTMLInputElement;
-    if (t.getAttribute("name") === "mode") setAskMode(s, t.value);
-    if (t.getAttribute("data-act") === "live-toggle") {
-      s.live = t.checked;
-      store("live", t.checked ? "on" : "off");
-      renderPage(s);
-    }
     if (t.getAttribute("data-act") === "log-pick") window.location.hash = routeHref(s.place.host, "logs", t.value);
   });
   document.addEventListener("toggle", (e) => {
     const d = e.target as HTMLElement;
-    const host = d.getAttribute && d.getAttribute("data-desktop-host");
-    if (host && (d as HTMLDetailsElement).open) void loadDesktops(s, host);
+    if (!(d instanceof HTMLDetailsElement) || !d.open) return;
+    const host = d.dataset.desktopHost ?? d.dataset.destination;
+    if (!host || !d.querySelector("[data-desktop-slot]")) return;
+    if (s.desktops[host]) paintDesktops(s, host);
+    else void loadDesktops(s, host);
   }, true);
   // A chart tells the value under the pointer.
   document.addEventListener("pointermove", (e) => {
@@ -887,7 +820,14 @@ function wire(s: HomeState): void {
     else if (d.mios === "page" && d.page !== s.place.page && s.view.nav.some((n) => n.id === d.page)) window.location.hash = routeHref(s.place.host, String(d.page));
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !closeMenus() && isPhone(s) && navShown(s)) setDrawer(s, false);
+    if (e.key === "Escape" && !closeMenus()) {
+      const destination = (e.target as Element).closest<HTMLDetailsElement>("details[data-destination][open]");
+      if (destination) {
+        e.preventDefault();
+        destination.open = false;
+        destination.querySelector("summary")?.focus();
+      } else if (isPhone(s) && navShown(s)) setDrawer(s, false);
+    }
     const typing = (e.target as Element).matches("input,select,textarea");
     if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -958,10 +898,8 @@ export function bootPortalHome(): void {
   const s: HomeState = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored<Recent>("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0, feedGenerations: new Map(),
+    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(),
   };
-  const size = styleNum(s, "desk_tile_px") || 0, [low, high] = tileBounds(s);
-  s.tile = Math.min(high, Math.max(low, Number(store("desk")) || size));
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
@@ -979,7 +917,6 @@ export function bootPortalHome(): void {
   status.onload = mountStatus;
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => {
-    watchDesks(s);
     if (!document.hidden) {
       void tick(s);
       if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);

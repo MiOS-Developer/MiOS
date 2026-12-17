@@ -782,11 +782,13 @@ test("positive: the mesh's figures add the machines that answer; streams and a N
   assert.deepEqual([t.online, t.total, t.reporting, t.cpus, t.cpuAvg, t.cpuPeak], [5, 6, 2, 24, 40, 40]);
   assert.deepEqual([t.memUsedGb, t.memTotalGb, t.disksWarn, t.failed, t.running, t.containers, t.desktops], [40, 96, 1, 2, 8, 10, 2]);
   const html = renderMeshOverview(view, live, { b550: "/portal/desktop?c=YQ" }, [], LIMITS);
+  assert.match(html, /<details[^>]+data-destination="b550"[^>]*><summary>/);
+  assert.doesNotMatch(html, /<iframe|data-src=|href="[^"]*\/portal\/desktop\?c=/, "a destination card never attaches a launch URL as a preview");
   assert.match(html, /Machines on<\/b><span class="mh-fig">5<small> of 6/);
   assert.match(html, /<meter class="ok" min="0" max="100" value="40" low="90" high="95" optimum="0" aria-label="CPU use">/);
-  assert.match(html, /data-host="MiOS-DEV" data-live-state="signin"[^]*?<b>Not signed in there\.<\/b> <a class="" href="https:\/\/mios-dev\.tail1234\.ts\.net\/"[^>]*>Sign in on MiOS-DEV<\/a>/, "a machine without a session here says where to sign in");
-  assert.match(html, /data-host="mios-ps5" data-live-state="off"/);
-  assert.match(html, /data-host="kvm" data-live-state="none"[^]*?href="https:\/\/kvm\.tail1234\.ts\.net:8443\/"[^>]*>Viewer</);
+  assert.match(html, /data-destination="MiOS-DEV" data-live-state="signin"[^]*?Metrics unavailable for this sign-in/);
+  assert.match(html, /data-host="mios-ps5" data-destination="mios-ps5" data-live-state="off"/);
+  assert.match(html, /data-host="kvm" data-destination="kvm" data-live-state="none"[^]*?href="https:\/\/kvm\.tail1234\.ts\.net:8443\/"[^>]*>Viewer</);
   assert.match(renderMeshStrip(view, live, {}, [], LIMITS), /mh-band compact[^]*href="#\/overview">All machines</);
 });
 
@@ -903,8 +905,8 @@ test("both sides at the edges: this machine is never asked, thresholds without t
   assert.equal(aggregate([{ ...kvm, portal: "https://kvm.tail1234.ts.net:8443/" }], {}, {}, LIMITS).desktops, 1);
   assert.equal(aggregate([{ ...kvm, portal: "" }], {}, {}, LIMITS).desktops, 0);
   // A machine that is up but asks for a sign-in warns; one that answers is ok.
-  assert.match(renderMachineCard(b550, nextLive(undefined, "signin", null, 1), "", LIMITS), /<h3><span class="mh-dot warn"/);
-  assert.match(renderMachineCard(b550, answered({ cpu: 4, failed: 0 }), "", LIMITS), /<h3><span class="mh-dot ok"/);
+  assert.match(renderMachineCard(b550, nextLive(undefined, "signin", null, 1), "", LIMITS), /<summary><span class="mh-dot warn"/);
+  assert.match(renderMachineCard(b550, answered({ cpu: 4, failed: 0 }), "", LIMITS), /<summary><span class="mh-dot ok"/);
   // The history of one machine is bounded by [portal.home].mesh_limits[1], not a literal.
   const keep = Number((VENDOR.portal as { home: { mesh_limits: { raw: string }[] } }).home.mesh_limits[1].raw);
   const run = (n: number | undefined) => {

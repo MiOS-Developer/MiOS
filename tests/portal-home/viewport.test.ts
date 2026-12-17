@@ -91,6 +91,9 @@ test("positive: every --mh-* property the sheet reads is defined by the SSOT tok
   const glass = { radius: 20, inset: 6, fill: 22, outline: 14 };
   assert.deepEqual(undefinedVars(homeCss(760, glass, STYLE)), []);
   assert.deepEqual(undefinedVars(glassCss(glass, STYLE) + login()), [], "the sign-in page reads only shared tokens");
+  // The bevel ring has a neutral default (zero specificity) without the desktop glass; the desktop look still wins.
+  assert.match(homeCss(760, undefined, STYLE), /--mh-g-edge:0 0 transparent/);
+  assert.deepEqual(undefinedVars("a{box-shadow:var(--mh-g-edge,0 0 transparent)}"), ["--mh-g-edge"], "a fallback does not hide an undefined token");
 });
 
 test("negative: a token missing from the SSOT leaves its property undefined, and the check sees it", () => {
