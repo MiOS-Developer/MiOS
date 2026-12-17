@@ -37,6 +37,10 @@ pub struct Config {
     pub max_tasks: usize,
     pub idle_prompt: Vec<Regex>,
     pub global_goal: String,
+    /// Relay identity of this node's head: `[mcp.tmux.workspace.head].relay_id_prefix` + short host.
+    pub head_relay_id: String,
+    /// `[mcp.agents].state_directory`, relative to the caller's state home.
+    pub relay_state_dir: String,
 }
 
 impl Config {
@@ -112,6 +116,41 @@ impl Config {
         if idle_prompt.is_empty() {
             return Err(format!("[{fs}].idle_prompt must not be empty"));
         }
+        let prefix = ws
+            .get("head")
+            .and_then(|h| h.get("relay_id_prefix"))
+            .and_then(Value::as_str)
+            .unwrap_or("head-");
+        let relay_state_dir = doc
+            .get("mcp")
+            .and_then(|m| m.get("agents"))
+            .and_then(|a| a.get("state_directory"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.starts_with('/') && !s.contains(".."))
+            .unwrap_or("mios/agent-relay")
+            .to_owned();
+        // Same normalization as mios-mcp-server's head launch (MIOS_HEAD_RELAY_ID).
+        let raw = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let host: String = raw
+            .trim()
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let host = if host.is_empty() {
+            "node".to_owned()
+        } else {
+            host
+        };
         Ok(Self {
             enabled: f.get("enabled").and_then(Value::as_bool) == Some(true),
             socket_name,
@@ -124,6 +163,8 @@ impl Config {
             max_tasks: max_tasks as usize,
             idle_prompt,
             global_goal,
+            head_relay_id: format!("{prefix}{host}"),
+            relay_state_dir,
         })
     }
 
@@ -221,10 +262,49 @@ pub fn open_tasks(jsonl: &str, max: usize) -> Vec<OpenTask> {
     rows.into_iter().take(max).map(|r| r.3).collect()
 }
 
+/// Messages queued (not yet received) for `recipient` in a relay `state.json`.
+pub fn unread_for(state_json: &str, recipient: &str) -> usize {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(state_json) else {
+        return 0;
+    };
+    v.get("messages")
+        .and_then(|m| m.as_array())
+        .map(|m| {
+            m.iter()
+                .filter(|x| x["status"] == "queued" && x["to"] == recipient)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn relay_unread(cfg: &Config) -> usize {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let state_home = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"));
+    let mcp_root = std::env::var_os("MIOS_MCP_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/mios/mcp"));
+    let mut dirs = vec![
+        state_home.join(&cfg.relay_state_dir),
+        mcp_root.join(&cfg.relay_state_dir),
+    ];
+    if let Some(o) = std::env::var_os("MIOS_AGENT_RELAY_STATE") {
+        dirs.insert(0, PathBuf::from(o));
+    }
+    dirs.iter()
+        .find_map(|d| std::fs::read_to_string(d.join("state.json")).ok())
+        .map(|s| unread_for(&s, &cfg.head_relay_id))
+        .unwrap_or(0)
+}
+
 pub fn nudge_text(
     goal: &str,
     agents: usize,
     target: u32,
+    unread: usize,
     stalled: &[String],
     tasks: &[OpenTask],
 ) -> String {
@@ -233,6 +313,9 @@ pub fn nudge_text(
         s.push_str(&format!(", target {target}"));
     }
     s.push('.');
+    if unread > 0 {
+        s.push_str(&format!(" {unread} unread MiOS-MCP relay message(s) from agents: read your relay inbox first and answer each one (finished lanes commit and push their own branch, then you open the PR)."));
+    }
     if !stalled.is_empty() {
         s.push_str(&format!(" No output for a while: {}.", stalled.join(", ")));
     }
@@ -331,6 +414,7 @@ fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> 
             &cfg.global_goal,
             workers.len(),
             cfg.target_agents,
+            relay_unread(cfg),
             &stalled,
             &tasks,
         ),
@@ -482,11 +566,26 @@ not json"#;
             title: "two\nlines".into(),
             priority: "P1".into(),
         }];
-        let s = nudge_text("Finish MiOS", 3, 50, &["%5 (T-281)".into()], &t);
+        let s = nudge_text("Finish MiOS", 3, 50, 2, &["%5 (T-281)".into()], &t);
+        assert!(s.contains("2 unread MiOS-MCP relay message(s)"));
+        let quiet = nudge_text("Finish MiOS", 3, 50, 0, &[], &t);
+        assert!(!quiet.contains("unread"));
         assert!(s.contains("Global goal: Finish MiOS"));
         assert!(!s.contains('\n'));
         assert!(s.contains("3 agent pane(s) live, target 50"));
         assert!(s.contains("%5 (T-281)"));
+    }
+
+    #[test]
+    fn unread_counts_only_queued_mail_to_the_head() {
+        let st = r#"{"messages":[
+            {"to":"head-b550","status":"queued"},
+            {"to":"head-b550","status":"queued"},
+            {"to":"head-b550","status":"received"},
+            {"to":"lane-03-b550","status":"queued"}]}"#;
+        assert_eq!(unread_for(st, "head-b550"), 2);
+        assert_eq!(unread_for(st, "head-x570"), 0);
+        assert_eq!(unread_for("not json", "head-b550"), 0);
     }
 
     #[test]
