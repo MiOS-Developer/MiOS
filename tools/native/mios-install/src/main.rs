@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use mios_install::answer;
 use mios_install::{
     boot_disks, check_target_root, default_sys, existing_root_preflight, loaded_ref, mock_disks,
     plan, plan_existing_root, plan_filesystem, plan_offline, rank, root_fstype, scan, select, uefi,
@@ -19,6 +20,7 @@ const USAGE: &str = "usage: mios-install disk [--target-disk DEV | --auto-select
                          [--yes] [--force] [--dry-run] [--mock] [--json]
        mios-install filesystem ROOT [--image-ref REF] [--source oci-archive:PATH]
                          [--root-mount-spec SPEC] [--boot-mount-spec SPEC] [--skip-finalize]
+                         [--answer-file PATH | --no-answer]
                          [--yes] [--force] [--dry-run] [--json]
        mios-install existing-root [--image-ref REF] [--cleanup] [--yes] [--force] [--dry-run] [--json]
        mios-install mutable VERB [OPTIONS]   (Linux artifact deployment; see deploy-model.md)
@@ -35,6 +37,11 @@ over the running system (`bootc install to-existing-root`), which keeps running
 until reboot; --cleanup removes the previous install's files at first boot.
 --source installs offline: the archive is loaded with podman, the loaded image
 ([image].local_tag) runs bootc, and the host tracks [image].ref for upgrades.
+With --skip-finalize, `filesystem` also provisions identity: it resolves the install
+answer ([install.answer]: the MiOS-Repo partition, then its URL, then a prompt on a TTY)
+before installing, fails if there is none (--no-answer opts out), and writes the answer's
+headscale pre-auth key and k3s join token as systemd-creds ciphertext into the target's
+/etc/credstore.encrypted -- never a plain file.
 `existing-root` refuses a root filesystem without fs-verity when
 [security].composefs_mode needs it (xfs under `verity`).
 A real bootc install needs --yes. --force only skips the UEFI and fs-verity checks.
@@ -58,6 +65,9 @@ struct Args {
     mounts: Option<PathBuf>,
     root: Option<String>,
     fs_opts: FsOpts,
+    answer_file: Option<PathBuf>,
+    answer_dir: Option<PathBuf>,
+    no_answer: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Args, String> {
@@ -95,6 +105,10 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--root-mount-spec" => a.fs_opts.root_mount_spec = Some(value("--root-mount-spec")?),
             "--boot-mount-spec" => a.fs_opts.boot_mount_spec = Some(value("--boot-mount-spec")?),
             "--skip-finalize" => a.fs_opts.skip_finalize = true,
+            "--answer-file" => a.answer_file = Some(PathBuf::from(value("--answer-file")?)),
+            // Test hook: read the answer file from this directory instead of the MiOS-Repo partition.
+            "--answer-dir" => a.answer_dir = Some(PathBuf::from(value("--answer-dir")?)),
+            "--no-answer" => a.no_answer = true,
             "--auto-select" => a.auto = true,
             "--cleanup" => a.cleanup = true,
             "--yes" => a.yes = true,
@@ -128,6 +142,13 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--root-mount-spec, --boot-mount-spec and --skip-finalize apply to `filesystem` only"
                 .into(),
         );
+    }
+    if a.verb != "filesystem" && (a.answer_file.is_some() || a.answer_dir.is_some() || a.no_answer)
+    {
+        return Err("--answer-file and --no-answer apply to `filesystem` only".into());
+    }
+    if a.no_answer && a.answer_file.is_some() {
+        return Err("--answer-file and --no-answer exclude each other".into());
     }
     if a.verb == "filesystem" {
         if a.root.is_none() {
@@ -184,6 +205,32 @@ fn apply_preload(preload: &[Vec<String>], command: &mut [String]) -> Result<(), 
 /// A value from the environment or the layered mios.toml; never a literal.
 fn ssot(name: &str) -> Result<String, String> {
     runtime::require(name).map_err(|e| e.to_string())
+}
+
+/// Resolve the install answer: --answer-file, else the MiOS-Repo partition,
+/// else [install.answer].url, else a prompt on a TTY.
+fn resolve_answer(a: &Args) -> Result<(answer::Answer, answer::Via), String> {
+    if let Some(p) = &a.answer_file {
+        let text = std::fs::read_to_string(p)
+            .map_err(|e| format!("install answer file {}: {e}", p.display()))?;
+        return Ok((answer::parse(&text)?, answer::Via::Partition));
+    }
+    let label = ssot("MIOS_INSTALL_ANSWER_LABEL")?;
+    let file = ssot("MIOS_INSTALL_ANSWER_FILE")?;
+    let url = runtime::get("MIOS_INSTALL_ANSWER_URL").unwrap_or_default();
+    let timeout: u64 = ssot("MIOS_INSTALL_ANSWER_URL_TIMEOUT_S")?
+        .parse()
+        .map_err(|_| {
+            "[install.answer].url_timeout_s is not a whole number of seconds".to_string()
+        })?;
+    answer::resolve(
+        || match &a.answer_dir {
+            Some(d) => answer::read_answer_file(d, &file),
+            None => answer::read_from_partition(&label, &file),
+        },
+        || answer::read_from_url(&url, timeout),
+        answer::read_interactive,
+    )
 }
 
 fn run(a: &Args) -> Result<serde_json::Value, String> {
@@ -272,13 +319,30 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
             None => (image.clone(), None, Vec::new()),
         };
         let mut command = plan_filesystem(&run_ref, track.as_deref(), &root, &bound, &a.fs_opts);
+        // Identity is resolved before the install so a missing answer costs nothing.
+        let provision = a.fs_opts.skip_finalize && !a.no_answer;
+        let resolved = if provision {
+            Some(resolve_answer(a)?)
+        } else {
+            None
+        };
+        let mut credentials: Vec<String> = Vec::new();
         if run_it {
             if a.yes {
                 apply_preload(&preload, &mut command)?;
             }
             execute(&command, a.yes, format!("this deploys {image} into {root}"))?;
+            if let Some((ans, _)) = &resolved {
+                credentials = answer::write_credentials(
+                    std::path::Path::new(&root),
+                    ans,
+                    &answer::run_with_stdin,
+                )?;
+            }
         }
         return Ok(serde_json::json!({
+            "answer_source": resolved.as_ref().map(|(_, v)| format!("{v:?}").to_lowercase()),
+            "credentials": credentials,
             "status": "success",
             "mode": "filesystem",
             "image_ref": image,

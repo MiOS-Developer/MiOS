@@ -468,6 +468,9 @@ def mint_auth_key(mint: dict) -> str:
     return key
 
 
+CRED_AUTHKEY = "mios.tailscale.authkey"   # /etc/credstore.encrypted/<name>, written by mios-install
+
+
 def _auth_key_source(cfg: dict) -> tuple[str, bool]:
     """(path of a file holding the pre-auth key, whether it is a temporary copy
     of the environment key to remove after use), or ("", False)."""
@@ -476,6 +479,10 @@ def _auth_key_source(cfg: dict) -> tuple[str, bool]:
         if os.path.isfile(path) and os.access(path, os.R_OK):
             return path, False
         _log(f"[tailscale].auth_key_file {path} is not a readable file")
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    cred = os.path.join(cred_dir, CRED_AUTHKEY) if cred_dir else ""
+    if cred and os.path.isfile(cred) and os.access(cred, os.R_OK):
+        return cred, False  # the install answer's pre-auth key, handed over by the unit's ImportCredential=
     key = (os.environ.get("MIOS_TAILSCALE_AUTHKEY") or os.environ.get("TS_AUTHKEY") or "").strip()
     if not key and (cfg.get("mint") or {}).get("enabled") is True:
         key = mint_auth_key(cfg["mint"])
@@ -559,6 +566,13 @@ def sync_mesh(dry_run: bool = False, data: dict | None = None) -> int:
         if rc != 2:
             return rc
         server = cfg["login_server"] or "Tailscale SaaS"
+        if cfg["login_server"]:
+            # A node pointed at a control server of its own is meant to join it: with no
+            # key there is nothing to run, and a unit that reports success would hide that.
+            _log(f"not logged in to {server} and no pre-auth key is available "
+                 f"(credential {CRED_AUTHKEY}, [tailscale].auth_key_file, MIOS_TAILSCALE_AUTHKEY); "
+                 f"run: tailscale up --login-server={server}")
+            return 1
         _log(f"not logged in; run: tailscale up --login-server={server}" if cfg["login_server"]
              else f"not logged in to {server}; run: tailscale up")
         return 0

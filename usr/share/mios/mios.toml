@@ -11868,6 +11868,18 @@ machine_os_tag  = "6.2"
 # the current repository organization with its repository-scoped token.
 machine_os_mirror = "ghcr.io/mios-developer/machine-os"
 
+[install.answer]
+# Zero-touch identity (mios-install filesystem --skip-finalize). The answer file is
+# resolved from the filesystem labelled `label` (file name `file`), then from `url`
+# ("" = none), then by prompting on a TTY; with none of them the install fails before
+# touching the disk. Its mesh.preauth_key and cluster.k3s_token become systemd-creds
+# ciphertext in /etc/credstore.encrypted (never a plain file); mesh.login_server becomes
+# [tailscale].login_server in the host tier. See tools/native/mios-install/src/answer.rs.
+label         = "MiOS-Repo"
+file          = "mios-answer.toml"
+url           = ""
+url_timeout_s = 30
+
 [bootc_install]
 # Read by mios-install and `mios-unit-gen bootc-install` (ADR-0014).
 # Root filesystem, one of bootc's xfs | ext4 | btrfs.

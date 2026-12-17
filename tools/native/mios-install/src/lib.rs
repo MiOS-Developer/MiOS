@@ -3,6 +3,8 @@
 // AI-functions: scan, boot_disks, rank, select, plan, mock_disks
 
 #[cfg(target_os = "linux")]
+pub mod answer;
+#[cfg(target_os = "linux")]
 pub mod mutable;
 #[cfg(target_os = "linux")]
 pub mod mutable_rpm;
