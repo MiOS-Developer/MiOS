@@ -169,7 +169,35 @@ Prerequisites (before any move): PR #70 green; operator approves ADR-0031; PS5 a
 | 5 | forge, then pgvector (pin first, replicate later) | Restore from the pre-move dump; keep the Quadlet's data dir untouched until proven |
 | 6 | hermes gateway (after the venv fix, GWY-08 context) | Same flip |
 
-**Coexistence rule:** a name is live on exactly one side per node; the gate enforces it. The Quadlet stays installed but disabled until the failover proof for that service passes, then is removed in a later change. **Failover proof** per service: delete pod; cordon and drain a node; measure name recovery from a second tailnet device; for stateful, restore matches the SSOT data choice. **Power-offs only with the operator.**
+### G0 and G6 acceptance evidence
+
+**G0, control-plane readiness.** Record the intended voters from the SSOT plan under tasks #934 and
+#3812. Separately record the voting member IDs and learner IDs from an authenticated etcd membership
+read, plus healthy endpoint results keyed to the same cluster and member IDs. Record the authenticated
+API readiness result alongside that snapshot. Learners and agents contribute zero votes. Treat missing
+or ambiguous member health as unverified.
+
+For `V` observed voters and `H` verified healthy voters, the majority is `floor(V / 2) + 1`. A claim of
+single-voter fault tolerance requires an odd roster of at least three voters, distinct intended Blade
+placements, and `H - 1` still meeting the majority. Record the fault domains separately under task
+#932. A successful bootstrap projection verifies intended roles. An authenticated membership and health
+snapshot verifies the observed quorum.
+
+**G6, failover verification.** Use recorded or synthetic snapshots for non-disruptive checks. Under
+task #2799, simulate a lost voter and confirm whether the remaining votes can support writes. Verify
+the workload lease separately under tasks #3613 and #3614. A paused standby contributes zero live
+instances. Use separate Ceph and Pacemaker evidence for tasks #933 and #935. Live failure drills require
+a separate operator-approved window.
+
+| Offline fixture | Expected result |
+|---|---|
+| Three healthy voters on three Blades | Majority two. Losing one voter preserves quorum. |
+| Two healthy voters and one learner | Majority two. Losing either voter loses quorum. |
+| Three voters, two verified healthy | Quorum holds in the sample. One additional loss removes it. |
+| Three planned voters, unavailable membership or endpoint evidence | Observed quorum and fault tolerance remain unverified. |
+| One live workload lease holder plus a paused standby | One live instance. Two active copies fail the single-live check. |
+
+**Coexistence rule:** a name is live on exactly one side per node; the gate enforces it. The Quadlet stays installed but disabled until the failover proof for that service passes, then is removed in a later change. **Authorized live failover proof** measures name recovery from a second tailnet device and verifies stateful restore against the SSOT data choice. Service disruption, node drain and power-off require a separate operator-approved window.
 
 ## 7. Exit criteria
 Every K-class service runs on k3s and answers at `https://<name>.<tailnet>.ts.net` from every tailnet device; losing any single node keeps stateless services up; all manifests are generated with green drift; no service is live as both Quadlet and k8s workload on one node.
