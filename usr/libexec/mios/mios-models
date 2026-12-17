@@ -244,9 +244,23 @@ def do_cache(src_dir):
         expected = str(m.get("sha256") or "").strip().lower() or mirror.get(name, "")
         dest = MODELS_DIR / name
         part = MODELS_DIR / f"{name}.part"
-        if dest.is_file() and (not expected or fb._sha256_file(dest) == expected):
-            actual = fb._sha256_file(dest)
-        else:
+        keep = False
+        unverified = False
+        if dest.is_file() and not dest.is_symlink():
+            have = fb._sha256_file(dest)
+            if expected:
+                keep = have == expected
+            else:
+                # No declared digest: an existing weight is only trusted if it is
+                # byte-identical to the source it is being cached from.
+                try:
+                    keep = have == fb._sha256_file(f)
+                except OSError:
+                    keep, unverified = True, True
+                if not keep:
+                    print(f"  existing {name} differs from {src}; re-copying")
+            actual = have
+        if not keep:
             print(f"  copying {name}...")
             shutil.copyfile(f, part)
             actual = fb._sha256_file(part)
@@ -257,7 +271,11 @@ def do_cache(src_dir):
                 continue
             fb._publish_access(part, MODELS_DIR)
             part.replace(dest)
-        if not expected:
+        if unverified:
+            # Not a 64-hex digest, so the air-gapped boot path never treats it as attested.
+            print(f"  WARN: {name} could not be checked against the source; recording unverified")
+            actual = "unverified"
+        elif not expected:
             print(f"  NOTE: {name} has no declared digest; recording operator-attested {actual[:12]}")
         fb._record(name, str(m.get("source") or m.get("url") or ""), "", actual, MODELS_DIR)
         print(f"  [seeded] {name}")
