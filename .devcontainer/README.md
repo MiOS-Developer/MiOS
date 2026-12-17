@@ -80,25 +80,13 @@ or cluster sidecars.
 
 ### Reuse the shared service base
 
-GitHub Codespaces uses `ghcr.io/mios-developer/mios-base:latest` for this
-profile. Rebuild to pick up changes. The repository needs package read access.
-For a reproducible build, override `MIOS_CODESPACES_BASE` with a verified digest.
-A standalone Containerfile build without that argument starts from Fedora 45.
-For a local image check, use
+The source profile pulls the verified `ghcr.io/mios-developer/mios-base`
+digest directly. It has no derived build or Features layer. Update the digest
+only after verifying the new manifest. The repository needs package read access.
 
-```sh
-podman build --build-arg "MIOS_CODESPACES_BASE=${MIOS_BASE_REF:?set the verified image reference}" \
-  -f .devcontainer/codespaces/Containerfile .devcontainer/codespaces
-```
-
-The parent must identify as Fedora, provide DNF 5 and leave the developer
-name and UID 1000 free. The shared image must also provide the MCP server,
-its Python runtime and the native tmux-mcp executable. The profile clears a service entrypoint, installs its
-development tools and exercises the unprivileged account before editor
-attachment. The existing Codespaces startup still builds the native tools
-and checks Tmux OS from the mounted checkout. A successful image build
-alone does not qualify that runtime. Keep the full published MiOS image
-for the primary profile and artifact builder.
+The development-only startup installs tools in the writable container and
+runs the source overlay as user 1000. It does not publish another image.
+The separate full-OS and artifact-builder profiles keep their boot contracts.
 
 ## Recovering a missing-account startup
 

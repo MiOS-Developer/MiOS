@@ -11,11 +11,11 @@ case "${1:-shell}" in
         docker info >/dev/null
         "$cli" up "${args[@]}" --remote-env MIOS_CLOUD_SHELL_DEV=1 --remote-env CARGO_BUILD_JOBS=2
         ;;
-    shell) exec "$cli" exec "${args[@]}" bash -l ;;
+    shell) exec "$cli" exec "${args[@]}" runuser -u user -- env HOME=/home/user bash -l ;;
     check)
         # Expand the probes inside the guest.
         # shellcheck disable=SC2016
-        exec "$cli" exec "${args[@]}" bash -ec '
+        exec "$cli" exec "${args[@]}" runuser -u user -- env HOME=/home/user bash -ec '
             test "$(id -u)" = 1000
             test "$(git rev-parse HEAD)" = "$1"
             /usr/bin/miosd terminal-runtime-check --root /

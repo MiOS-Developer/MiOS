@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Codespaces source overlay: use the checked-out MiOS tree, not a MiOS image.
 set -euo pipefail
-root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 [[ -f /.dockerenv && ( -n "${CODESPACES:-}" || "${MIOS_CLOUD_SHELL_DEV:-}" == 1 ) ]] || {
     echo 'This startup hook only runs inside a GitHub Codespace or the MiOS Cloud Shell devcontainer.' >&2
     exit 1
 }
+if [[ $EUID == 0 ]]; then
+    cd /workspaces/MiOS
+    bash .devcontainer/codespaces/workspace-tools.sh
+    exec runuser -u user -- env HOME=/home/user PATH="/usr/local/bin:$PATH" bash .devcontainer/codespaces/startup.sh
+fi
+root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 [[ $(id -u) == 1000 && $(id -un) == user ]]
 test -x /usr/bin/python3.13
 /usr/bin/python3.13 -c 'import sys; assert sys.version_info[:2] == (3, 13)'

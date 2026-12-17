@@ -17,7 +17,7 @@ class TestCodespacesProfile(unittest.TestCase):
         self.config = json.loads((PROFILE / "devcontainer.json").read_text())
         self.settings = self.config["customizations"]["vscode"]["settings"]
         self.startup = (PROFILE / "startup.sh").read_text()
-        self.container = (PROFILE / "Containerfile").read_text()
+        self.container = (PROFILE / "workspace-tools.sh").read_text()
         self.vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
 
     def test_local_profile_retains_published_image_and_identity_contract(self):
@@ -30,13 +30,12 @@ class TestCodespacesProfile(unittest.TestCase):
         self.assertIn("boot-mios-systems.sh start", local["postStartCommand"])
 
     def test_codespaces_selection_resolves_fedora_image_and_hook(self):
-        build = self.config["build"]
-        self.assertEqual((PROFILE / build["context"] / build["dockerfile"]).resolve(), PROFILE / "Containerfile")
-        self.assertIn("ARG MIOS_CODESPACES_BASE=registry.fedoraproject.org/fedora:45\nFROM ${MIOS_CODESPACES_BASE}", self.container)
-        self.assertEqual(build["args"]["MIOS_CODESPACES_BASE"], "ghcr.io/mios-developer/mios-base:latest")
-        self.assertIn('USER 0\nWORKDIR /\nENTRYPOINT []\nCMD ["/bin/bash"]', self.container)
-        self.assertRegex(self.container, r"(?m)^USER user$")
-        self.assertNotIn("remoteUser", self.config)
+        self.assertNotIn("build", self.config)
+        self.assertNotIn("features", self.config)
+        self.assertFalse(self.config["updateRemoteUserUID"])
+        self.assertRegex(self.config["image"], r"^ghcr[.]io/mios-developer/mios-base@sha256:[a-f0-9]{64}$")
+        self.assertIn("runuser -u user", self.startup)
+        self.assertIn("workspace-tools.sh", self.startup)
         workspace = "/workspaces/MiOS"
         self.assertEqual(self.config["workspaceFolder"], workspace)
         self.assertIn(f"target={workspace}", self.config["workspaceMount"])
@@ -48,35 +47,13 @@ class TestCodespacesProfile(unittest.TestCase):
         self.assertIn("opencode-ai@", self.container)
 
     def test_shared_base_preflight(self):
-        # Exercise only the preflight RUN, with an isolated fake OS and tools.
-        preflight = self.container.split("\nRUN ", 2)[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name in ("grep", "dnf5"):
-                (root / name).symlink_to("/usr/bin/grep" if name == "grep" else "/bin/true")
-            release = root / "os-release"
-            release.write_text("ID=fedora\n")
-            script = preflight.replace("/etc/os-release", str(release)).replace("/usr/", tmp + "/usr/")
-
-            def check(image="localhost/mios-base:latest"):
-                result = subprocess.run(
-                    ["/bin/sh", "-c", script], capture_output=True, text=True,
-                    env={"PATH": tmp, "MIOS_CODESPACES_BASE": image},
-                )
-                return result.returncode
-
-            self.assertEqual(check("registry.fedoraproject.org/fedora:45"), 0)
-            for tool in ("libexec/mios/mios-mcp-server", "lib/mios/mcp/.venv/bin/python3", "libexec/mios/tmux-mcp"):
-                self.assertNotEqual(check(), 0, tool)
-                dest = root / "usr" / tool
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.symlink_to("/bin/true")
-            self.assertEqual(check(), 0)
-            release.write_text("ID=debian\n")
-            self.assertNotEqual(check(), 0)
-            release.write_text("ID=fedora\n")
-            (root / "dnf5").unlink()
-            self.assertNotEqual(check(), 0)
+        subprocess.run(["bash", "-n", str(PROFILE / "workspace-tools.sh")], check=True)
+        self.assertLess(self.container.index("tmux-mcp --version"), self.container.index("dnf5 -y install"))
+        for tool in ("mios-mcp-server", "from mcp import Client", "dnf5", "ID=fedora"):
+            self.assertIn(tool, self.container)
+        result = subprocess.run(["bash", str(PROFILE / "workspace-tools.sh")],
+                                env={"PATH": os.environ["PATH"]}, check=False)
+        self.assertNotEqual(result.returncode, 0)
 
     def test_shared_overlay_refreshes_inherited_config(self):
         start = self.startup.index("if [[ -x /usr/libexec/mios/tmux-mcp")
