@@ -16,6 +16,8 @@ mod drift;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
+mod head_feed;
+#[cfg(target_os = "linux")]
 mod headless;
 #[cfg(target_os = "linux")]
 mod ide;
@@ -26,9 +28,9 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
-mod remote_windows;
-#[cfg(target_os = "linux")]
 mod remote_sessions;
+#[cfg(target_os = "linux")]
+mod remote_windows;
 #[cfg(target_os = "linux")]
 mod resume;
 #[cfg(target_os = "linux")]
@@ -529,6 +531,12 @@ enum Commands {
     Resume {
         #[command(subcommand)]
         action: resume::ResumeCommand,
+    },
+    /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
+    #[cfg(target_os = "linux")]
+    HeadFeed {
+        #[command(subcommand)]
+        action: head_feed::HeadFeedCommand,
     },
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
@@ -2060,6 +2068,13 @@ async fn main() {
         Commands::Resume { action } => {
             if let Err(error) = resume::run(action) {
                 eprintln!("[miosd] resume: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::HeadFeed { action } => {
+            if let Err(error) = head_feed::run(action).await {
+                eprintln!("[miosd] head-feed: {error}");
                 std::process::exit(1);
             }
         }

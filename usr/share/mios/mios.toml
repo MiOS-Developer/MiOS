@@ -6097,6 +6097,23 @@ deliverable_s = 900
 [mcp.tmux.workspace.dispatch.execution]
 codex = "headless"
 
+# miosd head-feed (user unit mios-head-feed.service): keeps the workspace head fed.
+# When the head pane has been quiet for dispatch.head_interval_s with an EMPTY
+# prompt (a line matching idle_prompt near the bottom), it types one nudge: the
+# global goal, live agent panes vs target_agents, agent panes quiet for
+# dispatch.evidence_s, and the next open tasks from tasks_file (relative to the
+# head's directory). Never types over prompt text; the same nudge repeats only
+# after dispatch.busy_interval_s. Operator ask, Dec 17: "all agents should have a global goal".
+[mcp.tmux.workspace.feed]
+enabled = true
+socket_name = "mios-human"
+target_agents = 50
+tasks_file = "tasks.jsonl"
+max_tasks = 5
+global_goal = "Complete MiOS to its spec (.devloop/GOALS.md): built, installed and self-hosting from the SSOT, every service HA on k3s and reachable as a Tailscale service across the mesh, usable from any node through the Portal and desktop."
+# Empty input line of a waiting CLI: Claude/agy box ("│ > │"), Codex/Gemini/OpenCode ("> " / "› ").
+idle_prompt = ['^\s*[│|]\s*[>❯›]\s*[│|]?\s*$', '^\s*[>❯›]\s*$']
+
 [mcp.tmux.workspace.head]
 role = "orchestrator"
 prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
@@ -6105,8 +6122,9 @@ relay_id_prefix = "head-"            # registers as head-<short hostname>
 # argv appended to an interactive launch to seed the brief ({prompt} = file
 # text). A CLI without an entry still gets MIOS_HEAD_BRIEF_FILE in its env.
 # argv put before the brief on a bare head launch: the head's model and effort.
-# Claude head = Fable (most capable tier, 1M context by default), effort high (operator, Dec 17).
-launch_args = { claude = ["--model", "fable", "--effort", "high"] }
+# Claude head = Fable (most capable tier, 1M context by default), effort high, with
+# Remote Control on (interactive only; headless -p lanes cannot carry it) (operator, Dec 17).
+launch_args = { claude = ["--model", "fable", "--effort", "high", "--remote-control"] }
 prompt_args = { agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
@@ -24470,7 +24488,8 @@ not_mirrored = [
 # Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
 # task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
 # MiOS-PS5: +3 (Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md).
-max_tracked_files = 4586
+# miosd head-feed: +2 (src/mios-rs/miosd/src/head_feed.rs, usr/lib/systemd/user/mios-head-feed.service).
+max_tracked_files = 4588
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
