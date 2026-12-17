@@ -588,6 +588,9 @@ QS.Scope {
                             onClicked: root.shellState.toggleDrawer()
                         }
                     }
+                    ModelProvision {
+                        theme: dock.theme
+                    }
                     Repeater {
                         id: appRepeater
                         model: dock.dockApps

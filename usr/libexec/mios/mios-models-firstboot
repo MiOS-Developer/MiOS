@@ -424,6 +424,10 @@ def _provision():
         dest = directory / name
         if baked and name in required:
             digest = digest or _seed_digest(serving, name, source)
+        elif not digest and (directory / name).is_file():
+            # `mios models cache <dir>` pre-seeds the weight and records its digest in
+            # the runtime ledger: reuse it so an air-gapped boot never asks the network.
+            digest = _seed_digest(directory, name, source)
         if dest.is_symlink():
             print(f"ERROR: refusing symbolic-link model destination {name}")
             failures.append(name)

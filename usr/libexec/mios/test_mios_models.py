@@ -200,9 +200,61 @@ def t_fetcher_verifies_sha256():
                 check(f"fetch {label}: retry state identifies the incomplete model",
                       progress.is_file() and "good.gguf" in progress.read_text(), out)
 
+def t_cache_preseeds_airgapped_boot():
+    """`mios models cache <dir>` then a first boot: models present, sentinel, ZERO network."""
+    payload = b"GGUF\x00airgap-weights\xff"
+    digest = hashlib.sha256(payload).hexdigest()
+    hf = "https://huggingface.co/acme/repo/resolve/main/air.gguf"   # no sha256 declared
+    for label, body in (("good", payload), ("tampered", b"EVIL")):
+        with tempfile.TemporaryDirectory(prefix="mios-model-cache-") as directory:
+            tmp = pathlib.Path(directory)
+            models, binn = mk_fetcher(tmp)
+            calls = tmp / "curl-calls"
+            (binn / "curl").write_text(
+                "#!/bin/sh\necho \"$@\" >> " + str(calls) + "\nexit 7\n")
+            mirror = tmp / "usb"
+            mirror.mkdir()
+            (mirror / "air.gguf").write_bytes(body)
+            (mirror / "models.tsv").write_text(
+                "name\tsource\tcommit\tsha256\trecorded_at\n"
+                f"air.gguf\t{hf}\t\t{digest}\tx\n")
+            toml = tmp / "vendor.toml"
+            toml.write_text(
+                '[ai]\nfirstboot_pulls = true\n[[ai.firstboot_models]]\n'
+                f'name = "air.gguf"\nsource = "{hf}"\n'
+                '[llamacpp]\n' f'models_dir = "{models.as_posix()}"\n', encoding="utf-8")
+            env = isolated_env(tmp, toml, tmp / "absent-user.toml")
+            env["PATH"] = f"{binn}{os.pathsep}{env['PATH']}"
+            env["MIOS_MODELS_DIR"] = str(models)
+            env["MIOS_MODELS_STATE_DIR"] = str(tmp / "state")
+            driver = (
+                "import importlib.machinery,importlib.util,pathlib,sys;"
+                "l=importlib.machinery.SourceFileLoader('m',sys.argv[1]);"
+                "sp=importlib.util.spec_from_loader(l.name,l);"
+                "c=importlib.util.module_from_spec(sp);l.exec_module(c);"
+                "c.MODELS_DIR=pathlib.Path(sys.argv[2]);sys.argv[1:]=['cache',sys.argv[3]];c.main()")
+            r = subprocess.run([sys.executable, "-c", driver, str(_CLI), str(models), str(mirror)],
+                               capture_output=True, text=True, env=env, timeout=30)
+            out = r.stdout + r.stderr
+            if label == "tampered":
+                check("cache: a digest-mismatched weight is refused", r.returncode != 0
+                      and not (models / "air.gguf").exists(), out)
+                continue
+            check("cache: pre-seeds the verified weight", r.returncode == 0
+                  and (models / "air.gguf").read_bytes() == payload, out)
+            r2 = subprocess.run([sys.executable, str(_FETCH)], capture_output=True,
+                                text=True, env=env, timeout=30)
+            out2 = r2.stdout + r2.stderr
+            check("air-gapped boot: performs no network fetch", not calls.exists(), out2)
+            check("air-gapped boot: writes the sentinel",
+                  (tmp / "state/.models-firstboot-done").is_file(), out2)
+            check("air-gapped boot: progress reads Complete",
+                  (tmp / "state/.models-firstboot-progress").read_text().strip() == "Complete", out2)
+
 def main():
     t_cli_reads_the_ssot()
     t_fetcher_verifies_sha256()
+    t_cache_preseeds_airgapped_boot()
     print(f"\n{_fails} FAILED" if _fails else "\nok")
     return 1 if _fails else 0
 
