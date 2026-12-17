@@ -78,6 +78,11 @@ if ! command -v oh-my-posh >/dev/null; then
 fi
 command -v oh-my-posh >/dev/null
 bash "$root/.devcontainer/codespaces/native-terminal.sh"
+for extension in mios-theme-mobile mios-workspace; do
+    dir="$HOME/.local/share/code-server/extensions/$extension"
+    mkdir -p "$dir"
+    cp -R "$root/usr/share/mios/extensions/$extension/." "$dir/"
+done
 tmux -V
 /usr/bin/miosd terminal-runtime-check --root /
 test -x /usr/libexec/mios/mios-terminal

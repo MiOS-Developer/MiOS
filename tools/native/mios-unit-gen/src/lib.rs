@@ -644,7 +644,38 @@ pub fn render_keybindings_for(
         canonical.sort_all_objects();
         serde_json::to_string_pretty(&canonical).expect("JSON value serializes") + "\n"
     };
+    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "workspace-extension.json"
+    ))
+    .expect("valid bundled workspace extension manifest");
+    let mut shortcuts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut assigned = BTreeSet::new();
+    if enabled {
+        for binding in config_value(config, "keybindings", "vscode_workspace")?
+            .as_array()
+            .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_workspace".into()))?
+        {
+            let key = string(binding, "key")?.to_lowercase();
+            let command = string(binding, "command")?;
+            if !seen.insert(key.clone())
+                || !assigned.insert(command.clone())
+                || !manifest["contributes"]["commands"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["command"] == command)
+            {
+                return Err(UnitGenError::GoldenMaster(format!(
+                    "invalid or duplicate workspace shortcut: {key} {command}"
+                )));
+            }
+            shortcuts.push(serde_json::json!({"command":command,"key":key,"when":"mios.workspaceReady"}));
+        }
+    }
+    manifest["contributes"]["keybindings"] = serde_json::Value::Array(shortcuts);
     Ok(BTreeMap::from([
+        ("usr/share/mios/extensions/mios-workspace/package.json".into(), encode(&manifest)),
         ("usr/share/mios/tmux/mios-keys.tmux.conf".into(), tmux),
         ("etc/tmux.conf".into(), format!("{header}source-file /usr/share/mios/tmux/mios-theme.tmux.conf\nsource-file /usr/share/mios/tmux/mios-keys.tmux.conf\n")),
         // The retired hand-written Blink layer: every mobile key now lives in [keybindings.tmux]; legacy
@@ -2075,6 +2106,16 @@ fn project_scope(root: &Path, user: bool) -> Result<Projection, UnitGenError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workspace_shortcuts_follow_ssot() {
+        let ssot = include_str!("../../../../usr/share/mios/mios.toml");
+        let path = "usr/share/mios/extensions/mios-workspace/package.json";
+        let edited = ssot.replacen("ctrl+alt+h", "ctrl+alt+f8", 1);
+        assert!(super::render_keybindings(&edited).unwrap()[path].contains("ctrl+alt+f8"));
+        let duplicate = ssot.replacen("ctrl+alt+h", "ctrl+alt+t", 1);
+        assert!(super::render_keybindings(&duplicate).is_err());
+    }
+
     #[test]
     fn mobile_keybindings_project_all_surfaces() {
         let ssot = include_str!("../../../../usr/share/mios/mios.toml");

@@ -1,0 +1,47 @@
+{
+  "name": "mios-workspace",
+  "displayName": "MiOS Workspace",
+  "publisher": "mios",
+  "version": "1.0.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "mios.home",
+        "title": "MiOS: Open Start Page"
+      },
+      {
+        "command": "mios.terminal",
+        "title": "MiOS: Focus Full Terminal"
+      },
+      {
+        "command": "mios.newTerminal",
+        "title": "MiOS: New Tmux OS Terminal"
+      }
+    ],
+    "configuration": {
+      "title": "MiOS",
+      "properties": {
+        "mios.startInTerminal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the maximized MiOS terminal on workspace startup."
+        }
+      }
+    }
+  }
+}

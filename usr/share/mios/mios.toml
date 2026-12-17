@@ -6149,6 +6149,12 @@ tailnet_discover = true             # discover online MiOS Blade MCP gateways vi
 enabled = true
 tmux_prefix = "C-b"
 vscode_prefix = "ctrl+b"
+# Single-stroke commands remain available while tmux owns the chord prefix.
+vscode_workspace = [
+  { command = "mios.home", key = "ctrl+alt+h" },
+  { command = "mios.terminal", key = "ctrl+alt+t" },
+  { command = "mios.newTerminal", key = "ctrl+alt+n" },
+]
 desktop_modifier = "CTRL ALT SHIFT"
 desktop_accelerator = "<Control><Alt><Shift>"
 windows_hotkey_modifier = "CTRL+ALT+SHIFT"

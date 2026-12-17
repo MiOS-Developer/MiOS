@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-NONCE'; script-src 'nonce-NONCE'">
+<title>MiOS Home</title><style nonce="NONCE">
+body{background:var(--vscode-editor-background);color:var(--vscode-foreground);margin:0}
+main{max-width:740px;margin:10vh auto;padding:24px}
+h1{font-size:clamp(38px,7vw,70px);font-weight:450;letter-spacing:-.05em;margin:10px 0 32px}
+small{color:#92dfcf;letter-spacing:.17em}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:12px}
+button{display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid #ffffff22;border-radius:18px;background:#191925;color:#f2efe9;font:inherit;font-size:16px;padding:24px 18px;cursor:pointer}
+button:first-child{background:#282262}button:hover,button:focus-visible{outline:2px solid #92dfcf}
+kbd,p{font-size:13px;color:#bebccb}p{margin-top:24px}
+</style></head><body><main><small>MiOS / WORKSPACE</small><h1>Start here</h1><section>
+<button data-id="terminal">Tmux OS<kbd>KEY:mios.terminal</kbd></button><button data-id="new">New terminal<kbd>KEY:mios.newTerminal</kbd></button>
+<button data-id="files">Explorer<kbd>↗</kbd></button><button data-id="search">Search files<kbd>↗</kbd></button>
+<button data-id="git">Source control<kbd>↗</kbd></button><button data-id="tasks">Roadmap<kbd>↗</kbd></button>
+</section><p>KEY:mios.home opens this page from anywhere in the workspace.</p></main>
+<script nonce="NONCE">const api=acquireVsCodeApi();for(const el of document.querySelectorAll('button'))el.onclick=()=>api.postMessage(el.dataset.id)</script></body></html>
