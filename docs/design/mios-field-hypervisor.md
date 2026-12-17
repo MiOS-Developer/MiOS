@@ -1,15 +1,16 @@
-<!-- AI-hint: MiOS-Field hypervisor and blade architecture (milestone M7): the L0-L3 layer model, sibling L2 VMs on a RAM-resident SystemRescue admin plane, GPU arbitration, session paths, single-live Quadlets, spec corrections, decisions and phases F0-F10. -->
+<!-- AI-hint: MiOS-Field hypervisor and blade architecture (milestone M7): one L1 flow from the Field deployment environment to the installed MiOS-Metal admin plane, sibling L2 VMs, GPU arbitration, and L3 Quadlets. -->
 <!-- AI-related: usr/share/mios/mios.toml [field], [metal.gpu], [management_mesh], [blade], [ports], usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, .devloop/GOALS.md, tasks.jsonl -->
 # MiOS-Field hypervisor and blade architecture
 
-A blade boots a RAM-resident SystemRescue hypervisor from the MiOS-Field USB. That hypervisor is the
-admin plane. It runs sibling VMs: MiOS VMs, one of which is the users' graphical seat, and `mios-xbox`,
-the Windows gaming VM. A MiOS VM can run nested MiOS containers, which share its GPUs. Services run as
-Quadlets, with exactly one live instance of each anywhere in the fleet.
+MiOS-Field is the deployment entry point. It boots the RAM-resident SystemRescue environment from USB
+and deploys the MiOS-Metal bootc image. Installed MiOS-Metal provides the L1 admin plane. L1 runs
+sibling VMs: MiOS VMs, one of which is the users' graphical seat, and `mios-xbox`, the Windows gaming
+VM. A MiOS VM can run nested MiOS containers, which share its GPUs. Services run as Quadlets, with
+exactly one live instance of each anywhere in the fleet.
 
 - **Status:** design for milestone M7 in `.devloop/GOALS.md`. The work is tracked under the M7 epic in
   `tasks.jsonl`.
-- **Inputs:** the operator's MiOS-Field specification and the clarifications of 2026-10-09.
+- **Inputs:** the operator's MiOS-Field specification and the clarifications of 2026-10-09 and 2026-12-16.
 - **Diagrams:** the MiOS Topology Atlas (local hypervisor design spec §1–§2 below) is the one
   master page:
   - Part I holds Maps 1–7;
@@ -23,7 +24,7 @@ Quadlets, with exactly one live instance of each anywhere in the fleet.
 | Layer | What it is | Who uses it |
 |---|---|---|
 | **L0** | The hardware: a CPU with an iGPU, RAM, the discrete GPU (dGPU), the seat GPU, NICs, the IP-KVM. | — |
-| **L1** | SystemRescue running from RAM (`copytoram`): the admin hypervisor. Its local console runs on the iGPU. The installed alternative is MiOS-Metal (decision D2). | Admins only |
+| **L1** | MiOS-Field deploys the MiOS-Metal bootc image. Installed MiOS-Metal is the admin hypervisor, with its local console on the iGPU in attended mode (decision D2). | Admins only |
 | **L2** | Sibling VMs on L1: one or more MiOS VMs (one of them the seat VM `mios`), and `mios-xbox`. Each MiOS VM can run nested MiOS containers. | Users (the seat VM); gamers (`mios-xbox`) |
 | **L3** | Quadlets: the services and servers. Any MiOS on L2 can host them: a MiOS VM, a nested MiOS container, or the WSL2 MiOS inside `mios-xbox`. | Users and agents, through the services |
 
@@ -73,8 +74,8 @@ The spec's earlier names map as follows: Tier 1 is L1. Tier 2 is the L2 seat VM 
       card.
 11. **MiOS is self-hostable.** It hosts its own Forgejo (git, OCI registry and CI runner), builds
     itself, signs and publishes locally, and `bootc`-upgrades every MiOS it runs. It also hosts
-    Headscale, CephFS, k3s and the AI plane. No external service is required. MiOS can also be its own
-    L1 (MiOS-Metal, decision D2).
+    Headscale, CephFS, k3s and the AI plane. No external service is required. MiOS-Metal is the
+    installed L1 that MiOS-Field deploys (decision D2).
 
 ## 2. Components
 
@@ -88,10 +89,12 @@ The spec's earlier names map as follows: Tier 1 is L1. Tier 2 is the L2 seat VM 
 - **The rest:** RAM and CPU inside the `[metal]` guest budget, and at least
   `[blade.hardware].min_interfaces` NICs.
 
-**L1: admin hypervisor (MiOS-Field live)**
-- **Base:** SystemRescue, version floating with an SSOT floor (13.02, linux 6.18.41 at the time of
+**L1: MiOS-Field deployment and MiOS-Metal admin hypervisor**
+- **Field deployment base:** SystemRescue, version floating with an SSOT floor (13.02, linux 6.18.41 at the time of
   writing), built by `miosd artifact-build field-hypervisor`. The module (SRM) carries qemu-desktop,
   libvirt, edk2-ovmf, swtpm, dnsmasq, bridge-utils and the static Rust admin TUI.
+- **Installed payload:** the MiOS-Metal bootc image. Field and Metal share the same L2 domain and L3
+  service contracts across the deployment flow.
 - **What it owns:** IOMMU and VFIO, NUMA placement, the bridges, one swtpm per guest, and the IVSHMEM
   shared-memory file that the L2 siblings map.
 - **Kernel arguments:** rendered from `[metal.gpu]`. They are the IOMMU switches, the vfio-pci claim
@@ -324,10 +327,10 @@ eBPF enforcement with Tetragon is decision D3.
 - **D1, dGPU path. Resolved: siblings.** `mios-xbox` runs beside the MiOS VMs on L1. The dGPU crosses
   one VFIO hop and frames cross an IVSHMEM file on L1. The rejected nested layout needed two hops and
   a vIOMMU in the seat VM. Source: the operator's topology drawing, 2026-10-09.
-- **D2, L1 flavours.** Should L1 be MiOS-Field live (SystemRescue, nothing installed) and MiOS-Metal
-  installed (bootc MiOS as its own L1), sharing the L2 and L3 contracts?
-  - The operator has said MiOS can be its own L1.
-  - Still open: whether both ship, and which is the default.
+- **D2, L1 deployment flow. Resolved** (operator, 2026-12-16). MiOS-Field is the primary deployment
+  method. It provisions the MiOS-Metal image, which is the installed L1. Both stages share one
+  release contract covering SSOT-rendered L2 domains and L3 services, the separate `wg-ipkvm` admin
+  plane, and early VFIO using the class selectors in `[metal.gpu]`.
 - **D3, Tetragon.** Should MiOS adopt Cilium Tetragon for in-kernel enforcement, killing `execve` on
   protected paths?
   - Options: adopt it on L1 and the L2 MiOS VMs; adopt it on L2 only; defer it.
@@ -347,7 +350,7 @@ planted-defect control.
 
 | Phase | Deliverable | Today |
 |---|---|---|
-| F0 | Decisions D1 and D5 (resolved), D2, D3 | — |
+| F0 | Decisions D1, D2 and D5 (resolved), D3 | — |
 | F1 | **L1 image:** `[field.hypervisor]` plus `miosd artifact-build field-hypervisor`, driving `sysrescue-customize --auto`; the version floats with an SSOT floor; the SHA-256 is recorded in the SBOM; a QEMU boot test (kvm and vfio loaded, libvirtd active, checksum passing). Plus the static Rust admin TUI in the SRM. | `miosd artifact-build` for bootc-image-builder formats |
 | F2 | **MiOS-Field integration:** the version floor from SSOT in the launchers; the hypervisor Ventoy entry rendered from SSOT and mirrored to mios-bootstrap (Law 15) | the launchers, `[field.sysrescue]`, the SystemRescue GRUB entry |
 | F3 | **Admin plane:** L1 joins `wg-ipkvm` at boot; the TUI is reachable only there; IP-KVMs are declared per blade; no route between the meshes | `[management_mesh]`; the IP-KVM task, reopened |
