@@ -139,9 +139,12 @@ fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
             }
         }
     }
+    // One-line load-and-read: only the FIRST subscript after the load call indexes
+    // the SSOT itself; later ones index a sub-table, so `load(..)["a"].get("b")`
+    // credits [a], never top-level [b] (task_945).
     for line in text.lines() {
-        if re.load.is_match(line) {
-            for c in re.sub.captures_iter(line) {
+        if let Some(l) = re.load.find(line) {
+            if let Some(c) = re.sub.captures_iter(&line[l.end()..]).next() {
                 if let Some(k) = c.get(2).or_else(|| c.get(3)) {
                     keys.insert(k.as_str().to_string());
                 }
@@ -149,6 +152,70 @@ fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
         }
     }
     keys
+}
+
+/// Blank comments (`#`, `//`, `/* */`) and Python docstrings, keeping string
+/// literals, offsets and newlines, so a comment naming an access shape credits
+/// nothing (task_945). Slash comments reuse `rust_trivia`.
+fn strip_trivia(text: &str, rel: &str) -> String {
+    let b = text.as_bytes();
+    let py = rel.ends_with(".py");
+    let slash = [".rs", ".js", ".ts", ".mjs"].iter().any(|e| rel.ends_with(e));
+    let rs = rel.ends_with(".rs");
+    let sh = !py && !slash;
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for x in &mut out[from..to.min(b.len())] {
+            if *x != b'\n' {
+                *x = b' ';
+            }
+        }
+    };
+    let ident = |i: usize| i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_');
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if slash && c == b'/' && matches!(b.get(i + 1), Some(b'/') | Some(b'*')) {
+            let j = rust_trivia(b, i);
+            blank(&mut out, i, j);
+            i = j.max(i + 1);
+        } else if c == b'#' && !(rs || slash) {
+            // shell: a comment only at a word start, so `$#` and `${#x}` survive
+            if !sh || i == 0 || b[i - 1].is_ascii_whitespace() || b[i - 1] == b';' {
+                let j = text[i..].find('\n').map_or(b.len(), |n| i + n);
+                blank(&mut out, i, j);
+                i = j;
+            } else {
+                i += 1;
+            }
+        } else if py && (text[i..].starts_with("\"\"\"") || text[i..].starts_with("'''")) {
+            let q = &text[i..i + 3];
+            let end = text[i + 3..].find(q).map_or(b.len(), |n| i + 3 + n + 3);
+            let line_start = text[..i].rsplit('\n').next().unwrap_or("");
+            if line_start.trim().is_empty() {
+                blank(&mut out, i, end);
+            }
+            i = end;
+        } else if rs && (c == b'"' || (c == b'r' && !(i > 0 && ident(i - 1)))) {
+            match rust_string(text, i) {
+                Some((end, _)) => i = end.max(i + 1),
+                None => i += 1,
+            }
+        } else if rs && c == b'\'' {
+            // char literal vs lifetime: only `'x'` / `'\x'` forms are literals
+            i += if b.get(i + 1) == Some(&b'\\') { 4 } else if b.get(i + 2) == Some(&b'\'') { 3 } else { 1 };
+        } else if c == b'"' || c == b'\'' || (c == b'`' && !py) {
+            let multi = sh || c == b'`' || slash;
+            let mut j = i + 1;
+            while j < b.len() && b[j] != c && (multi || b[j] != b'\n') {
+                j += if b[j] == b'\\' && !(sh && c == b'\'') { 2 } else { 1 };
+            }
+            i = (j + 1).min(b.len());
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
 /// Skip Rust whitespace/comments without allowing a commented call to count.
@@ -479,10 +546,12 @@ pub fn check(root: &Path) -> Report {
             continue;
         }
         let head_len = bytes.len().min(4096);
-        let text = String::from_utf8_lossy(&bytes);
-        if text[..text.floor_char_boundary(head_len)].contains(GENERATED) {
+        let full = String::from_utf8_lossy(&bytes);
+        if full[..full.floor_char_boundary(head_len)].contains(GENERATED) {
             continue;
         }
+        // Comments and docstrings credit nothing (task_945).
+        let text = strip_trivia(&full, rel);
         let ssot_file = re.ctx.is_match(&text);
         let keys = if ssot_file {
             ssot_keys(&text, &re)
