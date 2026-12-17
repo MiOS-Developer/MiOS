@@ -219,3 +219,63 @@ fn test_compile_templates_cli_e2e() {
         "Post-restoration check failed"
     );
 }
+
+fn fixture_root(source: &std::path::Path) -> tempfile::TempDir {
+    let fixture = tempfile::Builder::new()
+        .prefix("mios-template-walk-")
+        .tempdir()
+        .expect("create walk fixture");
+    let templates_dir = fixture.path().join("usr/share/mios/templates");
+    fs::create_dir_all(&templates_dir).expect("create fixture templates directory");
+    fs::copy(
+        source.join("mios.toml"),
+        fixture.path().join("usr/share/mios/mios.toml"),
+    )
+    .expect("copy mios.toml");
+    for entry in fs::read_dir(source.join("templates")).expect("read templates") {
+        let entry = entry.expect("read entry");
+        if entry.path().is_file() {
+            fs::copy(entry.path(), templates_dir.join(entry.file_name())).expect("copy template");
+        }
+    }
+    fixture
+}
+
+fn check(root: &std::path::Path) -> std::process::Output {
+    Command::new(bin())
+        .arg("--root")
+        .arg(root)
+        .arg("--check")
+        .output()
+        .expect("run mios-template-compile --check")
+}
+
+#[test]
+fn test_walk_skips_editor_and_build_leftovers() {
+    let fixture = fixture_root(&get_repo_root().join("usr/share/mios"));
+    let templates_dir = fixture.path().join("usr/share/mios/templates");
+    for name in ["x~", "x.swp", "#x#"] {
+        fs::write(templates_dir.join(name), b"\xff\x00{{ junk").expect("plant leftover");
+    }
+    fs::create_dir(templates_dir.join("__pycache__")).expect("plant cache dir");
+    fs::write(templates_dir.join("__pycache__/x.pyc"), b"\xff").expect("plant pyc");
+    let out = check(fixture.path());
+    assert!(
+        out.status.success(),
+        "leftovers caused a false failure: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_walk_still_fails_unregistered_real_file() {
+    let fixture = fixture_root(&get_repo_root().join("usr/share/mios"));
+    let templates_dir = fixture.path().join("usr/share/mios/templates");
+    fs::write(templates_dir.join("x~"), b"junk").expect("plant leftover");
+    fs::write(templates_dir.join("real-unregistered"), b"a = 1\n").expect("plant real file");
+    let out = check(fixture.path());
+    assert!(!out.status.success(), "unregistered file must still fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("real-unregistered: Not registered in mios.toml [templates.*]"));
+    assert!(!stderr.contains("x~:"), "leftover must not be reported: {stderr}");
+}
