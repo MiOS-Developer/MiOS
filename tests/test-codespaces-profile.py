@@ -33,7 +33,7 @@ class TestCodespacesProfile(unittest.TestCase):
         build = self.config["build"]
         self.assertEqual((PROFILE / build["context"] / build["dockerfile"]).resolve(), PROFILE / "Containerfile")
         self.assertIn("ARG MIOS_CODESPACES_BASE=registry.fedoraproject.org/fedora:45\nFROM ${MIOS_CODESPACES_BASE}", self.container)
-        self.assertNotIn("MIOS_CODESPACES_BASE", build.get("args", {}))
+        self.assertEqual(build["args"]["MIOS_CODESPACES_BASE"], "ghcr.io/mios-developer/mios-base:latest")
         self.assertIn('USER 0\nWORKDIR /\nENTRYPOINT []\nCMD ["/bin/bash"]', self.container)
         self.assertRegex(self.container, r"(?m)^USER user$")
         self.assertNotIn("remoteUser", self.config)

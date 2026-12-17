@@ -3,7 +3,10 @@
   "name": "MiOS Fedora Codespace (source overlay)",
   "build": {
     "dockerfile": "Containerfile",
-    "context": "."
+    "context": ".",
+    "args": {
+      "MIOS_CODESPACES_BASE": "ghcr.io/mios-developer/mios-base:latest"
+    }
   },
   "init": true,
   "containerEnv": {

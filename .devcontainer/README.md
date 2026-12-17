@@ -80,9 +80,11 @@ or cluster sidecars.
 
 ### Reuse the shared service base
 
-The source profile defaults to Fedora 45. To reuse a verified Fedora-based
-`mios-base`, set `build.args.MIOS_CODESPACES_BASE` in the source profile to the
-approved image reference including its digest. For a local image check, use
+GitHub Codespaces uses `ghcr.io/mios-developer/mios-base:latest` for this
+profile. Rebuild to pick up changes. The repository needs package read access.
+For a reproducible build, override `MIOS_CODESPACES_BASE` with a verified digest.
+A standalone Containerfile build without that argument starts from Fedora 45.
+For a local image check, use
 
 ```sh
 podman build --build-arg "MIOS_CODESPACES_BASE=${MIOS_BASE_REF:?set the verified image reference}" \
