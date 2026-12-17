@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1770 |
+| pending | 1769 |
 | in_progress | 78 |
-| completed | 1932 |
+| completed | 1933 |
 | incomplete | 20 |
 | cancelled | 23 |
 | total | 3823 |
@@ -1261,7 +1261,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1776` Split context/grounding.py (842) under the 800-line ceiling and type it, with an output-parity golden -- pending · P3 · size M
 - `task_1777` Make mios_surface.py deterministic: type it, add a pydantic surface record, prove idempotent regeneration -- pending · P2 · size M
 - `task_1778` Split routing/dag_exec (1595) and native_loop (1527) behind transcript goldens -- pending · P3 · size L
-- `task_1779` Sandbox conductor.py: replace create_subprocess_shell with exec+StepSpec and Jinja2 Template with SandboxedEnvironment -- pending · P1 · size M
+- `task_1779` Sandbox conductor.py: replace create_subprocess_shell with exec+StepSpec and Jinja2 Template with SandboxedEnvironment -- completed · P1 · size M
 - `task_1780` Delete the global `os.environ = _StrippedEnviron` monkeypatch; strip quotes at read via a typed accessor -- pending · P1 · size M
 - `task_1781` Add one fast-fail `just agent-pipe-check` gate DAG and wire it into the drift-gate and CI -- pending · P1 · size M
 - `task_1782` Add a ruff lint + format drift-gate over the 123-module agent-pipe Python tree -- pending · P2 · size S
