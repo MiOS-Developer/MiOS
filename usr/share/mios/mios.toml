@@ -23611,6 +23611,9 @@ list = [
 [build.ratchet]
 max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 
+[langx]
+libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
+
 # ----------------------------------------------------------------------------
 # [templates.placeholders] -- Unified SSOT token vocabulary for scaffolding
 # ----------------------------------------------------------------------------

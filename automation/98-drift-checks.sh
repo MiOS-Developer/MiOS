@@ -3787,6 +3787,30 @@ check_bash_phase_ratchet() {
         _violation "the automation/NN-*.sh count is not exactly [build.ratchet].max_phase_scripts -- fold a phase, or lower the ceiling to the count"
 }
 
+check_libexec_bash_ratchet() {
+    echo "[98-drift-checks]   libexec bash/sh tool count ratchet check"
+    if ! command -v awk >/dev/null 2>&1 || ! command -v find >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "awk and find are required under MIOS_DRIFT_REQUIRE_TOOLS=1 and are not installed"
+        else
+            echo "[98-drift-checks]   awk/find unavailable; libexec bash ratchet skipped"
+        fi
+        return 0
+    fi
+    local toml="${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml" ceiling count
+    ceiling="$(awk '/^\[/{s=($0=="[langx]")} s && /^libexec_bash_ceiling[ \t]*=/{gsub(/[^0-9]/,"",$0); print; exit}' "$toml" 2>/dev/null)"
+    if [[ -z "$ceiling" ]]; then
+        _violation "[langx].libexec_bash_ceiling is absent from usr/share/mios/mios.toml -- an unbounded count is not a ratchet"
+        return 0
+    fi
+    count="$(find "$ROOT/usr/libexec/mios" -type f -perm /111 -print0 2>/dev/null | xargs -0 awk 'FNR==1 && /^#![ \t]*(\/usr\/bin\/env[ \t]+(-S[ \t]+)?)?(\/[a-z\/]*\/)?(ba)?sh([ \t]|$)/{n++} END{print n+0}')"
+    if (( count > ceiling )); then
+        _violation "usr/libexec/mios holds $count bash/sh tools against [langx].libexec_bash_ceiling=$ceiling -- port the new tool to Rust instead of adding bash"
+        return 0
+    fi
+    echo "[98-drift-checks]   libexec bash/sh tools: $count of ceiling $ceiling ($((ceiling - count)) remaining)"
+}
+
 check_signature_policy() {
     local bin; bin="$(_gate_bin)" || bin=""
     if [[ -z "$bin" ]]; then
@@ -4360,6 +4384,7 @@ main() {
 
     check_no_hardcoded_ssot_literal
     check_bash_phase_ratchet
+    check_libexec_bash_ratchet
     check_no_silent_tool_skips
     check_memory_poisoning_scan
     check_build_tool_dispatch
