@@ -792,15 +792,15 @@
     {
       "path": "context/AGENTS.md",
       "source": "/AGENTS.md",
-      "sha256": "1680b9c5d796b0c65b79244c10e73c7a03b42197ecf9ea2b57fd79b466be2f6c",
-      "bytes": 26053,
+      "sha256": "f673c400ef94f4b585aef271571dbd0094a702057ca8abcb9962259bb372e024",
+      "bytes": 24566,
       "kind": "context"
     },
     {
       "path": "context/.agents/COORDINATION.md",
       "source": "/.agents/COORDINATION.md",
-      "sha256": "c7b36e7b6a4ba7036d310314bbb8c1e7bf0904df3dd6d23fb599332f0792ab05",
-      "bytes": 9236,
+      "sha256": "327fb0276dd7358f29d6246386e3028112b8ad209524fa781869bda2353e88d1",
+      "bytes": 8555,
       "kind": "context"
     },
     {
@@ -813,8 +813,8 @@
     {
       "path": "context/.agents/rules/AGENTS.md",
       "source": "/.agents/rules/AGENTS.md",
-      "sha256": "d33c29bc6e2402c7d789c3f42e09a540068afc5d43bbd0e288e2a2334595f4d2",
-      "bytes": 4985,
+      "sha256": "f05a4ac22a1716205403482e6d5909262e3e7e66d2b097fdc5c46cb4f6c4451b",
+      "bytes": 6856,
       "kind": "context"
     },
     {
