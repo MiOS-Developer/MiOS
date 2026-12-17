@@ -424,6 +424,8 @@ class AgentView(Vertical):
         text-wrap: nowrap; text-overflow: clip; }
     AgentView #inventory-scopes Button.scope-selected { background: @MIOS:accent@; color: @MIOS:fg@; }
     AgentView #agent-search { height: 1; border: none; padding: 0; background: transparent; }
+    AgentView DataTable:focus > .datatable--cursor { text-style: bold reverse; }
+    AgentView #agent-search:focus { text-style: underline; }
     AgentView #peer-table { height: 1fr; min-height: 1; overflow-y: auto; overflow-x: hidden;
         scrollbar-size-vertical: 1; scrollbar-size-horizontal: 0; background: transparent; }
     AgentView DataTable > .datatable--header { background: @MIOS:accent@; color: @MIOS:fg@; text-style: bold; }

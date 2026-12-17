@@ -744,9 +744,16 @@ def run_fastfetch():
         return text
     except Exception: return None
 
+import mios_tui_design as _ds  # shared Tmux-OS tokens (glyph fallbacks, rounded/focus borders)
+
+
+def _ds_box():
+    return getattr(box, _ds.glyphs()["box"])
+
+
 def get_sys_info_table():
     sys_info, telem = get_sys_info(), get_telemetry()
-    t = Table(box=box.ROUNDED, border_style="dim cyan", show_header=False, expand=True, padding=(0, 1))
+    t = Table(box=_ds_box(), border_style=_ds.focus_border(False), show_header=False, expand=True, padding=(0, _ds.SPACING["pad_x"]))
     for col, rat in [("dashboard.muted", 1), ("dashboard.primary", 3)] * 2:
         t.add_column(style=col, ratio=rat)
     sh = os.path.basename(os.environ.get("SHELL", "bash"))
@@ -945,17 +952,17 @@ def create_dash_layout():
                 msg_table.add_row(st_str, mid_disp, f"{frm} ➔ {to}")
             agent_items.append(msg_table)
 
-        agent_panel = Panel(Group(*agent_items), title="[dashboard.heading]AGENT RELAY & AUTOMATION (MCP)[/]", border_style="cyan")
+        agent_panel = Panel(Group(*agent_items), title=f"[dashboard.heading]{_ds.glyphs()['sep_r']} AGENT RELAY & AUTOMATION (MCP)[/]", **_ds.panel_kwargs(False))
     except Exception:
         agent_panel = None
 
-    dash_panels = [header_box, Panel(svcs, title="[dashboard.heading]UNIFIED SYSTEM STACK & SERVICES[/]", border_style="cyan")]
+    dash_panels = [header_box, Panel(svcs, title=f"[dashboard.heading]{_ds.glyphs()['sep_r']} UNIFIED SYSTEM STACK & SERVICES[/]", **_ds.panel_kwargs(False))]
     if agent_panel:
         dash_panels.append(agent_panel)
     dash_panels.append(Panel(footer, box=box.SIMPLE, border_style="cyan"))
 
-    return Panel(Group(*dash_panels), style="dashboard.primary", border_style="blue",
-                 title="[dashboard.heading]MiOS Dashboard[/]", padding=(1, 1))
+    return Panel(Group(*dash_panels), style="dashboard.primary", title=f"[dashboard.heading]{_ds.glyphs()['sep_r']} MiOS Dashboard[/]",
+                 **{**_ds.panel_kwargs(True), "padding": (1, 1)})
 
 if TEXTUAL_AVAILABLE:
     def load_ssot_colors():
