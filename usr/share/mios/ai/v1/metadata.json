@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4684,
-  "total_metadata_entries": 3876,
-  "total_hints": 3868,
+  "total_files_scanned": 4685,
+  "total_metadata_entries": 3877,
+  "total_hints": 3869,
   "total_functions_indexed": 3239,
-  "total_related_links": 8489,
+  "total_related_links": 8494,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -18738,6 +18738,21 @@
       "related": [
         "tools/read-ssot-key.py",
         "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/test_render-mios-workspace-agent.py",
+      "hint": "Sibling unit tests for tools/render-mios-workspace-agent.py: per-CLI agent schemas (Vibe keys, Codex fields, Claude role frontmatter), subagents.json projection, single-source routing injection and the OpenCode workspace commands.",
+      "related": [
+        "tools/render-mios-workspace-agent.py",
+        ".agents/agents/",
+        "usr/share/mios/ai/mios-workspace-agent.md",
+        "usr/share/mios/ai/system.md",
+        "tests/test-workspace-supervision.py"
       ],
       "functions": [],
       "doc": null,
