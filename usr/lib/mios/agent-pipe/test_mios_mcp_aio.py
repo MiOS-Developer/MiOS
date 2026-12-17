@@ -900,7 +900,7 @@ class TestAgentProjection(unittest.TestCase):
         brief = brief_path.read_text(encoding="utf-8").strip()
         args, _ = relay._head_brief_args("claude", dict(workspace["head"], prompt_file=str(brief_path)), [])
         launch = workspace["head"]["launch_args"]["claude"]
-        self.assertEqual(launch[:2], ["--model", "sonnet[1m]"])
+        self.assertEqual(launch[:2], ["--model", "fable"])
         self.assertEqual(args[:len(launch)], launch)
         rest = args[len(launch):]
         self.assertEqual(rest[:2], ["--append-system-prompt", brief])

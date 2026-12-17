@@ -6105,8 +6105,8 @@ relay_id_prefix = "head-"            # registers as head-<short hostname>
 # argv appended to an interactive launch to seed the brief ({prompt} = file
 # text). A CLI without an entry still gets MIOS_HEAD_BRIEF_FILE in its env.
 # argv put before the brief on a bare head launch: the head's model and effort.
-# Claude head = the most efficient large-context tool-calling tier (1M context).
-launch_args = { claude = ["--model", "sonnet[1m]", "--effort", "medium"] }
+# Claude head = Fable (most capable tier, 1M context by default), effort high (operator, Dec 17).
+launch_args = { claude = ["--model", "fable", "--effort", "high"] }
 prompt_args = { agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
