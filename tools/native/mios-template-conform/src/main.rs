@@ -159,7 +159,7 @@ fn check_template_registry(
             .ok_or_else(|| format!("template '{name}' required_markers must be a list"))?;
         if markers
             .iter()
-            .any(|marker| marker.as_str().map_or(true, |text| text.trim().is_empty()))
+            .any(|marker| marker.as_str().is_none_or(|text| text.trim().is_empty()))
         {
             return Err(format!(
                 "template '{name}' required_markers entries must be non-empty strings"
@@ -171,7 +171,7 @@ fn check_template_registry(
                 .ok_or_else(|| format!("template '{name}' required_ordered must be a list"))?;
             if ordered
                 .iter()
-                .any(|marker| marker.as_str().map_or(true, |text| text.trim().is_empty()))
+                .any(|marker| marker.as_str().is_none_or(|text| text.trim().is_empty()))
             {
                 return Err(format!(
                     "template '{name}' required_ordered entries must be non-empty strings"
