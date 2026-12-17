@@ -38,8 +38,138 @@ fn panel<'a>(title: &str, c: Color, bg: Color) -> Block<'a> {
 fn inside(r: Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
 }
+// Only read a local log selected by the launcher, never a path from relay frames.
+#[derive(Default)]
+struct Journal {
+    path: Option<std::path::PathBuf>,
+    identity: Option<(u64, u64)>,
+    bytes: Vec<u8>,
+    rows: Vec<String>,
+    width: usize,
+    top: Option<usize>,
+    inventory: bool,
+}
+impl Journal {
+    fn refresh(&mut self, width: usize) -> io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(path) = self.path.as_ref() else {
+            return Ok(());
+        };
+        let mut file = std::fs::File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("Expected regular build log"));
+        }
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        #[cfg(not(unix))]
+        let id = (0, 0);
+        if self.identity != Some(id) || meta.len() < self.bytes.len() as u64 {
+            self.identity = Some(id);
+            self.bytes.clear();
+            self.rows.clear();
+            self.top = None;
+        }
+        let old = self.bytes.len();
+        if old as u64 == meta.len() && self.width == width {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(old as u64))?;
+        file.take(1024 * 1024).read_to_end(&mut self.bytes)?;
+        let start = if width != self.width || !self.bytes[..old].ends_with(b"\n") {
+            self.rows.clear();
+            self.width = width;
+            0
+        } else {
+            old
+        };
+        for line in String::from_utf8_lossy(&self.bytes[start..]).lines() {
+            let mut row = String::new();
+            let mut used = 0;
+            for ch in line.chars() {
+                let c = if ch.is_control() { ' ' } else { ch };
+                let mut buf = [0; 4];
+                let w = Span::raw(&*c.encode_utf8(&mut buf)).width();
+                if used + w > width && used > 0 {
+                    self.rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                row.push(c);
+                used += w;
+            }
+            self.rows.push(row);
+        }
+        Ok(())
+    }
+    fn step(&mut self, delta: isize, height: usize) {
+        let end = self.rows.len().saturating_sub(height);
+        let next = self
+            .top
+            .unwrap_or(end)
+            .min(end)
+            .saturating_add_signed(delta)
+            .min(end);
+        self.top = (next < end).then_some(next);
+    }
+    fn draw(&mut self, f: &mut Frame, v: &Value) -> Rect {
+        let area = f.area();
+        let error = self
+            .refresh(usize::from(area.width.saturating_sub(2)).max(1))
+            .err()
+            .map(|e| e.to_string());
+        let label = if self.top.is_some() { "Scroll" } else { "Tail" };
+        let name = self
+            .path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let title = format!("◈ Build Logs    {label}    {name}");
+        let block = panel(&title, ink(v, "accent"), ink(v, "bg"));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        let bottom = self.rows.len().saturating_sub(inner.height as usize);
+        let top = self.top.unwrap_or(bottom).min(bottom);
+        if let Some(error) = &error {
+            f.render_widget(Paragraph::new(error.as_str()).fg(ink(v, "error")), inner);
+        } else if self.rows.is_empty() {
+            f.render_widget(
+                Paragraph::new("Waiting for build output…").fg(ink(v, "subtle")),
+                inner,
+            );
+        } else {
+            let lines: Vec<_> = self
+                .rows
+                .iter()
+                .skip(top)
+                .take(inner.height as usize)
+                .map(|line| {
+                    let color = if line.contains("error:") || line.contains("FAILED") {
+                        "error"
+                    } else if line.contains(" STEP ") || line.contains("[native-build]") {
+                        "accent"
+                    } else if line.contains("warning:") {
+                        "warning"
+                    } else if line.contains("Finished ") {
+                        "primary_surface"
+                    } else {
+                        "fg"
+                    };
+                    Line::from(line.as_str()).fg(ink(v, color))
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines), inner);
+        }
+        inner
+    }
+}
+
 #[derive(Default)]
 struct Ui {
+    journal: Journal,
     data: Value,
     selected: String,
     offset: usize,
@@ -122,7 +252,14 @@ impl Ui {
         rows.sort_by_key(|v| s(v, "id") != self.pinned);
         rows
     }
+    fn showing_log(&self) -> bool {
+        self.page == 4 && self.journal.path.is_some() && !self.journal.inventory
+    }
     fn step(&mut self, d: isize) {
+        if self.showing_log() {
+            self.journal.step(d, self.rect.height as usize);
+            return;
+        }
         if self.system {
             let max = self.data["listeners"]
                 .as_array()
@@ -191,6 +328,14 @@ impl Ui {
         .into();
     }
     fn action(&mut self, c: char) {
+        if self.page == 4 && c == 'b' {
+            self.journal.inventory = !self.journal.inventory;
+            self.detail = false;
+            return;
+        }
+        if self.showing_log() {
+            return;
+        }
         match c {
             'p' => {
                 self.pinned = if self.pinned == self.selected {
@@ -235,6 +380,10 @@ impl Ui {
         self.hits.clear();
         let a = f.area();
         if a.width < 4 || a.height < 2 {
+            return;
+        }
+        if self.showing_log() {
+            self.rect = self.journal.draw(f, &self.data);
             return;
         }
         let v = &self.data;
@@ -683,10 +832,15 @@ pub fn run() -> io::Result<u8> {
         }
     });
     let mut ui = Ui::default();
-    let standalone = std::env::var("MIOS_MONITOR_START").as_deref() == Ok("system");
-    if standalone {
-        ui.page(3);
-    }
+    ui.journal.path = std::env::var_os("MIOS_MONITOR_JOURNAL")
+        .filter(|s| !s.is_empty())
+        .map(Into::into);
+    let initial = match std::env::var("MIOS_MONITOR_START").as_deref() {
+        Ok("system") => 3,
+        Ok("build") => 4,
+        _ => 2,
+    };
+    ui.page(initial);
     let mut dirty = true;
     loop {
         match rx.try_recv() {
@@ -728,7 +882,7 @@ pub fn run() -> io::Result<u8> {
                 match k.code {
                     K::Char('q') => return Ok(0),
                     K::Esc => {
-                        if standalone && ui.system {
+                        if initial != 2 && ui.page == initial && !ui.detail {
                             return Ok(0);
                         }
                         if ui.detail {
@@ -783,6 +937,58 @@ pub fn run() -> io::Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn journal_backfill_wrap_follow_and_rotate() {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        for i in 0..240 {
+            writeln!(file, "line {i}").unwrap();
+        }
+        let mut log = Journal {
+            path: Some(file.path().into()),
+            ..Default::default()
+        };
+        log.refresh(39).unwrap();
+        assert_eq!(log.rows.len(), 240);
+        log.step(isize::MIN, 10);
+        writeln!(file, "new tail").unwrap();
+        log.refresh(39).unwrap();
+        assert_eq!(log.top, Some(0));
+        assert_eq!(log.rows[0], "line 0");
+        log.step(isize::MAX, 10);
+        assert_eq!(log.top, None);
+        assert_eq!(log.rows.last().unwrap(), "new tail");
+        log.refresh(4).unwrap();
+        assert_eq!(log.rows.last().unwrap(), "tail");
+        std::fs::write(file.path(), "reset\n").unwrap();
+        log.refresh(39).unwrap();
+        assert_eq!(log.rows, ["reset"]);
+    }
+    #[test]
+    fn build_view_renders_the_journal_and_returns_from_system() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "real compiler output").unwrap();
+        let mut ui = Ui::default();
+        ui.journal.path = Some(file.path().into());
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(39, 12)).unwrap();
+        for key in [4, 3, 4] {
+            ui.navigate(K::F(key), KeyModifiers::NONE);
+            term.draw(|f| ui.draw(f)).unwrap();
+            let text: String = term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert_eq!(text.contains("real compiler output"), key == 4);
+            assert_eq!(text.contains("Build Logs"), key == 4);
+        }
+        ui.action('b');
+        assert!(!ui.showing_log());
+        ui.action('b');
+        assert!(ui.showing_log());
+    }
     #[test]
     fn navigation_stays_native() {
         let mut ui = Ui::default();

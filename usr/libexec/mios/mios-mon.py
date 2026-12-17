@@ -2799,7 +2799,25 @@ def native_stream():
     return ["Journal unavailable"]
 
 
-async def run_workspace_monitor(request, binary, system=False):
+def native_build_journal():
+    """Use explicit operator selection first, then the newest private local mirror."""
+    from pathlib import Path
+    selected = os.getenv("MIOS_BUILD_LOG") or os.getenv("MIOS_UNIFIED_LOG")
+    if selected:
+        return selected
+    root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "mios/build-journals"
+    try:
+        files = [p for p in root.glob("*.service.log") if not p.is_symlink()
+                 and p.is_file() and p.stat().st_uid == os.getuid()]
+        if files:
+            return str(max(files, key=lambda p: p.stat().st_mtime_ns))
+    except OSError:
+        pass
+    available = discover_build_logs()
+    return available[-1][1] if available else ""
+
+
+async def run_workspace_monitor(request, binary, system=False, tab=None):
     """The Rust UI owns /dev/tty. Reuse the existing scoped MiOS observation process."""
     import mios_mcp_federation
     from mios_agent_tui import workspace_labels, monitor_services
@@ -2809,7 +2827,8 @@ async def run_workspace_monitor(request, binary, system=False):
     inventory = mios_mcp_federation.AgentObservationProcess(request["observation_command"], cfg["config"]["max_state_bytes"])
     app.agent_inventory = inventory
     child = await asyncio.create_subprocess_exec(binary, "--workspace-monitor",
-        env=dict(os.environ, MIOS_MONITOR_START="system" if system else "agents"), stdin=asyncio.subprocess.PIPE)
+        env=dict(os.environ, MIOS_MONITOR_START=tab or ("system" if system else "agents"),
+                 MIOS_MONITOR_JOURNAL=native_build_journal()), stdin=asyncio.subprocess.PIPE)
     inventory.start_background()
     latest = dict(rows=[], stale=True)
     history = []
@@ -3000,11 +3019,12 @@ def main():
                 request = {}
     native = "/usr/libexec/mios/mios-controls"
     system = args.ui_mode is None and not AI_MODE and not PIPELINE_MODE and args.tab in (None, "global")
-    if ((system or args.ui_mode in ("agents", "ai")) and not args.desktop_panel and not args.client_chooser
+    native_tab = "build" if PIPELINE_MODE or args.tab == "build" else None
+    if ((system or native_tab or args.ui_mode in ("agents", "ai")) and not args.desktop_panel and not args.client_chooser
             and os.environ.get("TMUX_PANE") and sys.stdout.isatty() and os.access(native, os.X_OK)
             and request.get("observation_command") and request.get("observation_request")):
         try:
-            rc = asyncio.run(run_workspace_monitor(request, native, system))
+            rc = asyncio.run(run_workspace_monitor(request, native, system, native_tab))
             if rc == 0:
                 return
             print(f"MiOS native monitor exited ({rc})", file=sys.stderr)
