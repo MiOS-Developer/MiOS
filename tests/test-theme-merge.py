@@ -463,6 +463,44 @@ class TestEdgeRender(unittest.TestCase):
     def tearDown(self):
         self.t.close()
 
+    def test_canonical_render_is_stable_across_process_environments(self):
+        targets = {
+            "btop": "etc/btop/themes/mios.theme",
+            "oh-my-posh": "usr/share/mios/oh-my-posh/mios.omp.json",
+            "fastfetch": "usr/share/mios/fastfetch/config.jsonc",
+            "gtk4-edge": "etc/skel/.config/gtk-4.0/mios-edge.css",
+        }
+        second = _TempRoot()
+        self.addCleanup(second.close)
+        results = []
+        for root, tz, locale, seed in (
+            (self.t, "UTC", "C", "1"),
+            (second, "Pacific/Honolulu", "C.UTF-8", "8675309"),
+        ):
+            env = root.env()
+            env.update(HOME=root.root, TZ=tz, LANG=locale, LC_ALL=locale, PYTHONHASHSEED=seed,
+                       MIOS_DB_AUTHORITATIVE="0", MIOS_RESOLVER_NATIVE="0")
+            rendered = subprocess.run(
+                [sys.executable, RENDER, "render", *targets], env=env,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            artifacts = {}
+            for surface, target in targets.items():
+                with open(os.path.join(root.root, target), "rb") as artifact:
+                    artifacts[surface] = artifact.read()
+            results.append(artifacts)
+
+        self.assertEqual(results[0], results[1])
+        with open(os.path.join(second.root, targets["btop"]), "ab") as artifact:
+            artifact.write(b"\n# planted render drift\n")
+        checked = subprocess.run(
+            [sys.executable, RENDER, "check", "btop"], env=env,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(checked.returncode, 1, checked.stderr)
+        self.assertIn("btop: etc/btop/themes/mios.theme drifted", checked.stderr)
+
     def test_vendor_tier_is_edge_to_edge(self):
         css = _read(os.path.join(REPO, "usr/share/mios/themes/code-server-terminal.css"))
         self.assertIn("padding-left: 0px !important;", css)
