@@ -367,6 +367,15 @@ QS.ShellRoot {
         function open(query: string): void { workspaceState.openSearch(query) }
         function close(): void { workspaceState.searchOpen = false }
     }
+    // Portal sign-in: `quickshell ipc call portal login` opens the dock (so the popup has a host on the focused output)
+    // and asks for the password; the popup hands it to the dock's shared PortalData (PortalLoginPopup.qml).
+    IpcHandler {
+        target: "portal"
+        function login(): void { if (!workspaceState.drawerOpen) workspaceState.toggleDrawer(); MiOS.PortalLogin.request() }
+        function toggle(): void { if (MiOS.PortalLogin.open) MiOS.PortalLogin.close(); else login() }
+        function close(): void { MiOS.PortalLogin.close() }
+        function logout(): void { MiOS.PortalLogin.logout() }
+    }
     MiOS.Keymap {}
     // Loaded by URL: a Quickshell built without polkit support then loses only this prompt, not the shell.
     // A desktop without a screen has no login session of its own: there it would take the questions of the one at the screen.
