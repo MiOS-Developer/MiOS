@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4593,
-  "total_metadata_entries": 3865,
-  "total_hints": 3857,
-  "total_functions_indexed": 3238,
+  "total_files_scanned": 4591,
+  "total_metadata_entries": 3863,
+  "total_hints": 3855,
+  "total_functions_indexed": 3234,
   "total_related_links": 8492,
   "entries": [
     {
@@ -13922,19 +13922,6 @@
       "has_shebang": true
     },
     {
-      "path": "tools/journal-sync.py",
-      "hint": "Parses legacy Markdown-based memory logs and synchronizes them into structured JSONL format for the MiOS memory system, extracting timestamps, agent IDs, thoughts, and actions.",
-      "related": [],
-      "functions": [
-        "parse_markdown_journal",
-        "extract",
-        "sync_journal"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/lib/ci-runtime.sh",
       "hint": "Shared container-runtime, registry and image helpers for the workflows, so both publishers execute one implementation.",
       "related": [
@@ -18351,17 +18338,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
-    },
-    {
-      "path": "tools/refresh-env.py",
-      "hint": "Syncs .ai-environment.json with .vscode/settings.json to synchronize editor font preferences and update the environment's last_refresh timestamp for consistent UI/UX across tools.",
-      "related": [],
-      "functions": [
-        "refresh_env"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
     },
     {
       "path": "tools/refresh-flatpak-shortcuts.ps1",
