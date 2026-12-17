@@ -217,6 +217,141 @@ class TestMcpScope(unittest.TestCase):
         self.assertTrue(unscoped._scope_allows("agent_route"))
 
 
+class TestMcpCatalogBudget(unittest.TestCase):
+    """tools/list is paid for in context on every turn. Render the offline SSOT
+    floor (verbs + recipes + relay, terminal, workspace and worker rows) through
+    the real SDK handler and hold it to [mcp.catalog]: no empty descriptions,
+    MCP 2025-11-25 annotations on every tool, every description within
+    desc_max_chars and the whole compact list within max_bytes (a shrink-only
+    ratchet: lower it when the list shrinks, never raise it)."""
+
+    SPEC_HINTS = {"title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+
+    @classmethod
+    def setUpClass(cls):
+        from unittest.mock import patch
+        import types as pytypes
+        os.environ["MIOS_AGENT_PIPE_URL"] = "http://127.0.0.1:9"
+        mod = _load_mcp("mios_mcp_server_budget", None)
+        cls.budget = VENDOR["mcp"]["catalog"]
+
+        class _NoTerminal:
+            tools = []
+
+            async def start(self):
+                return None
+
+        bridge = pytypes.SimpleNamespace(default=_NoTerminal(), config={"enabled": True}, federation=None)
+        ctx = pytypes.SimpleNamespace(lifespan_context=bridge, request=None)
+
+        def _down(*_a, **_k):
+            raise OSError("agent-pipe is down in this test")
+
+        with patch.object(mod, "_fetch_live_tools", _down), \
+                patch.object(mod, "_tools_cache_load", lambda: None), \
+                patch.object(mod, "_local_worker_tools", lambda *_a: True), \
+                patch.object(mod.mios_worker_launch, "project_relay_rows", lambda _api, rows: rows):
+            handler = mod._sdk_server()._request_handlers["tools/list"].handler
+            result = asyncio.run(handler(ctx, None))
+        cls.listing = result.model_dump(mode="json", exclude_none=True, by_alias=True)
+        cls.tools = cls.listing["tools"]
+        cls.by_name = {tool["name"]: tool for tool in cls.tools}
+
+    def test_the_floor_is_rendered(self):
+        names = set(self.by_name)
+        for name in ("web_search", "mios_recipe__os_control_health", "mios_agent_send",
+                     "mios_tmux_nested_workflow", "mios_tmux_worker_launch", "translate_frames"):
+            self.assertIn(name, names)
+
+    def test_no_empty_description_anywhere(self):
+        def walk(node, where):
+            if isinstance(node, dict):
+                if "description" in node and isinstance(node["description"], str):
+                    self.assertTrue(node["description"].strip(), where)
+                    self.assertNotRegex(node["description"], r"^value for \$?\w+$", where)
+                for key, value in node.items():
+                    walk(value, where + "." + key)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item, where)
+        for tool in self.tools:
+            self.assertTrue(tool.get("description", "").strip(), tool["name"])
+            walk(tool["inputSchema"], tool["name"])
+
+    def test_every_tool_has_spec_annotations(self):
+        for tool in self.tools:
+            hints = tool.get("annotations")
+            self.assertTrue(hints, tool["name"])
+            self.assertLessEqual(set(hints), self.SPEC_HINTS, tool["name"])
+            self.assertIn("readOnlyHint", hints, tool["name"])
+
+    def test_annotations_follow_the_ssot_permission(self):
+        verbs = VENDOR["verbs"]
+        for key, cfg in verbs.items():
+            if not isinstance(cfg, dict) or "section" not in cfg:
+                continue
+            name = str(cfg.get("model_name") or "").strip() or key
+            hints = self.by_name[name]["annotations"]
+            read = str(cfg.get("permission") or "read") == "read" and cfg.get("tier") != "destructive"
+            self.assertIs(hints["readOnlyHint"], read, name)
+            if not read:
+                self.assertIs(hints["destructiveHint"], cfg.get("tier") == "destructive", name)
+        self.assertEqual(self.by_name["web_search"]["annotations"],
+                         {"readOnlyHint": True, "openWorldHint": True})
+        self.assertIs(self.by_name["discord_send"]["annotations"]["openWorldHint"], True)
+        self.assertIs(self.by_name["container_restart"]["annotations"]["destructiveHint"], True)
+        self.assertIs(self.by_name["read_file"]["annotations"]["openWorldHint"], False)
+        for name in ("mios_agent_list", "mios_agent_observe", "mios_agent_probe",
+                     "mios_workspace_slots", "mios_tmux_worker_status"):
+            self.assertIs(self.by_name[name]["annotations"]["readOnlyHint"], True, name)
+        for name in ("mios_agent_unregister", "mios_workspace_release_slot", "mios_tmux_worker_stop"):
+            self.assertIs(self.by_name[name]["annotations"]["destructiveHint"], True, name)
+
+    def test_live_agent_pipe_rows_are_leaned_and_annotated(self):
+        # The live /v1/tools path: an older agent-pipe still sends empty and
+        # "value for <arg>" property descriptions; both are dropped on the wire.
+        mod = _load_mcp("mios_mcp_server_live_rows", None)
+        rows = mod._build_mcp_tools({"tools": [
+            {"type": "function", "x-mios-verb": "crawl", "x-mios-permission": "read",
+             "x-mios-section": "Discovery / resolution",
+             "function": {"name": "fetch_url_markdown", "description": "d", "parameters": {
+                 "type": "object", "properties": {"url": {"type": "string", "description": ""},
+                                                  "os": {"type": "string", "description": "value for os"},
+                                                  "keep": {"type": "string", "description": "value for other"}}}}},
+            {"type": "function", "x-mios-permission": "write", "x-mios-destructive": True,
+             "function": {"name": "wipe", "description": "", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "x-mios-skill": "s",
+             "function": {"name": "mios_skill__s", "description": "s", "parameters": None}}]})
+        fetch, wipe, skill = rows
+        self.assertEqual(fetch["inputSchema"]["properties"]["url"], {"type": "string"})
+        self.assertEqual(fetch["inputSchema"]["properties"]["os"], {"type": "string"})
+        self.assertEqual(fetch["inputSchema"]["properties"]["keep"]["description"], "value for other")
+        self.assertEqual(fetch["annotations"], {"readOnlyHint": True, "openWorldHint": True})
+        self.assertNotIn("description", wipe)
+        self.assertEqual(wipe["annotations"],
+                         {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+        self.assertEqual(skill["annotations"], {"readOnlyHint": False})
+
+    def test_relay_arguments_stay_bare_strings(self):
+        # _agent_relay_call validates against these properties and accepts strings only.
+        for name, tool in self.by_name.items():
+            if name.startswith("mios_agent_") and name != "mios_agent_worker_context":
+                for prop in tool["inputSchema"]["properties"].values():
+                    self.assertEqual(prop, {"type": "string"}, name)
+
+    def test_descriptions_fit_the_ssot_limit(self):
+        limit = int(self.budget["desc_max_chars"])
+        long = sorted((len(t["description"]), t["name"]) for t in self.tools
+                      if len(t["description"]) > limit)
+        self.assertEqual(long, [], f"[mcp.catalog].desc_max_chars = {limit}")
+
+    def test_compact_list_fits_the_byte_budget(self):
+        size = len(json.dumps(self.listing, separators=(",", ":")))
+        budget = int(self.budget["max_bytes"])
+        self.assertGreater(budget, 0)
+        self.assertLessEqual(size, budget, f"tools/list is {size} bytes; [mcp.catalog].max_bytes = {budget}")
+
+
 def _load_source(name, rel):
     loader = importlib.machinery.SourceFileLoader(name, str(ROOT / rel))
     spec = importlib.util.spec_from_loader(loader.name, loader)

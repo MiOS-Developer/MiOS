@@ -5734,6 +5734,17 @@ python = "/usr/lib/mios/mcp/.venv/bin/python3"
 wheelhouse = "usr/share/mios/vendored/wheels"
 python_packages = ["mcp", "uvicorn", "openai"]
 
+# tools/list budget and annotation inputs for mios-mcp-server. The two limits are
+# shrink-only ratchets measured by tests/test-ai-tool-catalogue.py (TestMcpCatalogBudget) on the offline
+# SSOT floor (verbs + recipes + relay/terminal/worker rows): lower them when the
+# catalogue shrinks, never raise them to admit growth. open_world_* mark the verbs
+# that reach outside this machine (MCP annotations.openWorldHint).
+[mcp.catalog]
+desc_max_chars = 240
+max_bytes = 87813
+open_world_verbs = ["web_search", "web_scrape", "crawl", "web_extract", "fetch_page", "open_url"]
+open_world_sections = ["Messaging"]
+
 # https://<service>.<tailnet>/mcp: the MCP servers of the machine that answers for the name, behind the Portal's
 # sign-in (mios-mcp-gateway.service on [ports].mcp_gateway). `service` and `sign_in` are [tailscale.services.*]
 # labels and `portal` is this machine's Portal, which the gateway asks about every request. mios-tailscale-sync
@@ -7443,7 +7454,7 @@ hidden           = false
 [verbs.sync_to_root]
 section    = "MiOS-DEV / self-development"
 sig        = 'mode="apply"?'
-desc       = "Apply the code-server/war-room workspace edits DIRECTLY onto the deployed MiOS-DEV root so they go LIVE for testing (no GitHub round-trip). Only works on a mutable MiOS-DEV deploy; an immutable bootc root is refused. Use mode=check (or dry-run) to preview what would change without touching anything, then mode=apply to make it live."
+desc       = "Apply code-server/war-room workspace edits directly to the deployed MiOS-DEV root so they go live (no GitHub round-trip). Mutable dev deploys only; a bootc root is refused. mode=check or dry-run previews; mode=apply goes live."
 examples   = ["apply my code-server changes to the dev root", "sync the war-room workspace live for testing", "push these edits into MiOS-DEV so I can test them", "dry-run what a sync-to-root would change"]
 tier       = "rare"
 permission = "write"
@@ -7459,7 +7470,7 @@ cmd        = "mios-sync-to-root {mode=apply}"
 hidden = true
 section    = "Window / app launch"
 sig        = 'name, position="default"?, args?, monitor=0?, session=""?'
-desc       = "LAUNCH any app/program by display name, path, or scheme:// protocol URI (cold-starts Windows AND Linux/flatpak apps directly -- no already-open window required) and optionally place its window or pass CLI args. For descriptive requests (by role/theme), check mios_apps/app_search/mios_find first to pick an installed match. After launching, confirm with verify_launch."
+desc       = "Launch an app by display name, path or scheme:// URI (Windows and Linux/flatpak, cold start), optionally placing its window or passing args. For vague requests pick a match with app_search first; confirm with verify_launch."
 model_name = "launch_windows_app"
 hidden_aliases = ["launch_app", "launch_verified", "launch_and_verify_app"]  # consolidated INTO open_app; resolve here, never re-shown on the model surface
 examples   = ["open Firefox on my second monitor", "launch Spotify on the left half of the screen", "start Notepad with this file and put it top-left", "run Discord maximized on monitor 1"]
@@ -7495,7 +7506,7 @@ cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
 hidden = true
 section    = "Window / app launch"
 sig        = "app"
-desc       = "CHECK whether an app/window ACTUALLY launched, read-only, in-turn (delegates to the daemon-agent's Definition-of-Done window check). Call with the SAME name AFTER you fired launch_app / launch_windows_app / focus_window to confirm before claiming success. This only CHECKS -- it does NOT launch; to launch and confirm in one go use launch_and_verify_app."
+desc       = "Read-only check that an app/window actually launched. Call with the same name after launch_windows_app or focus_window, before claiming success. It never launches anything."
 examples   = ["did Firefox actually open?", "check whether Spotify launched", "confirm the Discord window came up", "is the app I just started actually running?"]
 tier = "rare"
 cmd        = "mios-verify-launch {app}"
@@ -7508,7 +7519,7 @@ cmd        = "mios-verify-launch {app}"
 hidden = true
 section    = "Window / app launch"
 sig        = 'title, position="default"?'
-desc       = "Raise an already-OPEN Windows window to the FRONT (by title) and optionally re-position it (same placement enum as launch_windows_app). Use to switch to / bring forward / activate a window that already exists -- it does NOT launch anything. Run list_windows first to confirm the title."
+desc       = "Bring an already-open Windows window to the front by title, optionally repositioning it (same placement enum as launch_windows_app). Launches nothing; confirm the title with list_windows first."
 examples   = ["bring Firefox to the front", "switch to the Spotify window", "focus the Discord window and move it to the left", "activate the Notepad window"]
 tier = "rare"
 permission = "write"
@@ -7540,7 +7551,7 @@ cmd        = "mios-window close {title}"
 hidden = true
 section    = "Window / app launch"
 sig        = "title, position, monitor=0?"
-desc       = "Move an OPEN Windows window to a SEMANTIC region: center, a half of the screen (left-half / right-half / top-half / bottom-half), a corner (top-left / ...), or maximize -- optionally on a chosen monitor. Half/corner rectangles are derived live from the monitor's work area. Use when the operator names a place ('to the left half', 'center it', 'snap it right') rather than exact coordinates. For literal pixel (x,y) use place_window_at_pixel; to change size use resize_window."
+desc       = "Move an open Windows window to a named region (center, halves, corners, maximize), optionally on a given monitor; rectangles come from the live work area. Pixels: place_window_at_pixel; size: resize_window."
 model_name = "move_window_to_region"
 examples   = ["move Firefox to the right half of the screen", "center the Spotify window", "put Notepad in the top-left corner", "snap Discord to the left half on monitor 2"]
 tier = "rare"
@@ -7561,7 +7572,7 @@ cmd        = "mios-window {position=center} {title} {monitor?--monitor}"
 hidden = true
 section    = "Window / app launch"
 sig        = "title, x, y"
-desc       = "Move an OPEN Windows window to LITERAL pixel coordinates (x, y). Use only when you have exact coords -- call screen_layout first to learn monitor geometry/resolution. For named regions (center/left/right) use move_window_to_region; to change size use resize_window."
+desc       = "Move an open Windows window to literal pixel coordinates (x, y). Call screen_layout first for monitor geometry. Named regions: move_window_to_region; size: resize_window."
 model_name = "place_window_at_pixel"
 examples   = ["move the window to pixel 100, 200", "position Firefox at coordinates 0,0", "place the window at x=1920 y=0 on the second monitor", "put Notepad exactly at 500, 300"]
 tier = "rare"
@@ -7579,7 +7590,7 @@ cmd        = "mios-window move {title} {x=0} {y=0}"
 hidden = true
 section    = "Window / app launch"
 sig        = "title, width, height"
-desc       = "Resize an OPEN Windows window to a literal pixel size (width x height). This ONLY changes size -- it does NOT move the window. To relocate use move_window_to_region (named region) or place_window_at_pixel (exact x,y); to fill the monitor use maximize_window."
+desc       = "Resize an open Windows window to width x height pixels without moving it. To move: move_window_to_region or place_window_at_pixel; to fill the monitor: maximize_window."
 examples   = ["resize Firefox to 1280 by 720", "make the Notepad window 800x600", "set the Spotify window width to 1000 and height to 700", "shrink the Discord window to 640 by 480"]
 tier = "rare"
 permission = "write"
@@ -7636,7 +7647,7 @@ cmd        = "mios-window restore {title}"
 [verbs.close_window]
 section    = "Window / app launch"
 sig        = 'title, mode="graceful"?'
-desc       = "CLOSE an OPEN window by title. mode='graceful' (default) asks the app to close (WM_CLOSE on Windows), so it can save. mode='force' KILLS the window's process at once and unsaved work is lost -- use it only when graceful did not close the window. Force ends a process only when the title fits that one process and every window it shows (else it refuses and names them). Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar)."
+desc       = "Close an open window by title. mode=graceful (default) lets the app save; mode=force kills its process (unsaved work lost), only after graceful failed, and refuses an ambiguous title. To hide it use minimize_window."
 examples   = ["close the Firefox window", "quit Notepad", "close the Spotify window", "dismiss the dialog window", "the window does not close, force it"]
 tier = "rare"
 permission = "write"
@@ -7655,7 +7666,7 @@ cmd        = "mios-window close {title}{mode?--mode}"
 hidden = true
 section    = "Window / app launch"
 sig        = "action, title"
-desc       = "Change the STATE of an OPEN Windows window (by title): minimize (hide to taskbar), maximize (fill its monitor), restore (back to normal size), or close (graceful WM_CLOSE so the app saves state). Run list_windows first to confirm the title. This is state only -- to bring a window to the front use focus_window, to relocate use move_window_to_region / place_window_at_pixel, to change size use resize_window."
+desc       = "Set an open Windows window's state by title: minimize, maximize, restore or close (graceful). Check list_windows first. Focus: focus_window; move: move_window_to_region/place_window_at_pixel; size: resize_window."
 examples   = ["minimize the Firefox window", "maximize Spotify", "restore the Notepad window", "close the Discord window", "send Slack to the taskbar"]
 tier = "rare"
 permission = "write"
@@ -7674,7 +7685,7 @@ cmd        = "mios-window {action} {title}"
 hidden = true
 section    = "Window / app launch"
 sig        = ""
-desc       = "Enumerate the currently OPEN Windows-desktop windows (titles). Run this BEFORE focus/move/close to confirm the target window exists. NOT the installed-app inventory (use list_installed_apps) and NOT the Linux/Wayland desktop (that is linux_desktop_window_list)."
+desc       = "List the titles of open Windows-desktop windows; run before focus/move/close to confirm the target. Not the installed-app inventory (list_installed_apps) or the Linux desktop (linux_desktop_window_list)."
 examples   = ["what windows are open right now?", "list my open windows", "show me the open application windows", "which windows are currently on screen?"]
 tier = "rare"
 cmd        = "mios-pc-control window-list --json"
@@ -7687,14 +7698,14 @@ max_result_chars = 6000
 [verbs.screen_layout]
 section    = "Window / app launch"
 sig        = ""
-desc       = "Report Windows MONITOR geometry: each display's resolution, position, and which is primary. Use BEFORE place_window_at_pixel so you know valid coordinates. This describes the SCREENS/monitors, not the open windows (use list_windows for those)."
+desc       = "Report Windows monitor geometry: each display's resolution, position and which is primary. Use before place_window_at_pixel. For open windows use list_windows."
 examples   = ["what's my monitor layout?", "what resolution are my screens?", "how many monitors do I have and where are they?", "which display is my primary monitor?"]
 cmd        = "mios-pc-control screen-layout"
 
 [verbs.open_url]
 section    = "Window / app launch"
 sig        = "url, mode?, browser?, private?, profile?, reuse_instance?"
-desc       = "SHOW a web page to the operator in their VISIBLE browser. By DEFAULT opens the URL as a NEW TAB in the operator's ALREADY-RUNNING browser (reuses the instance -- NOT a new window, NOT a second instance). mode=window = a new window in the running browser; mode=new-window = force a brand-new isolated instance; private=true = incognito/private window. Use for 'open / pull up / show me this link' and 'open a tab to X'. NOT for research (that returns page content); this just displays the page."
+desc       = "Show a URL in the operator's visible browser: a new tab in the running browser by default; mode=window|new-window; private=true for incognito. Display only; to read page content use fetch_page."
 examples   = ["open a firefox tab to youtube", "open youtube.com in my browser", "pull up the GitHub repo page on screen", "show me this link in a new window", "open my bank's site in a private window"]
 tier       = "core"
 permission = "write"
@@ -7710,7 +7721,7 @@ cmd        = "mios-open-url {url}{mode?--mode}{browser?--browser}{private?--priv
   enum    = ["tab", "window", "new-window", "private"]
   default = "tab"
   aliases = ["disposition", "where"]
-  desc    = "How to present the URL: tab = a NEW TAB in the already-running browser (DEFAULT; reuses the instance). window = a new window in the running browser. new-window = force a brand-new isolated instance. private = private/incognito window."
+  desc    = "tab (default) = new tab in the running browser; window = new window there; new-window = separate new instance; private = incognito."
   [verbs.open_url.params.browser]
   type = "string"
   desc = "Browser shortname (chromedev / firefox / epiphany / default). Empty = operator default."
@@ -7724,7 +7735,7 @@ cmd        = "mios-open-url {url}{mode?--mode}{browser?--browser}{private?--priv
   [verbs.open_url.params.reuse_instance]
   type    = "boolean"
   default = true
-  desc    = "Reuse the already-running browser instance (open a TAB) rather than cold-launching a new one. false = force a new instance/window."
+  desc    = "true reuses the running browser (opens a tab); false forces a new instance."
 
 [browser.family]
 firefox  = ["firefox", "mozilla", "librewolf", "waterfox", "zen", "floorp", "mios-portal"]
@@ -7791,7 +7802,7 @@ private      = "--incognito-mode"
 [verbs.schedule]
 section    = "Automation / scheduling"
 sig        = "prompt, every"
-desc       = "Schedule a RECURRING/standing task: run <prompt> through the agent on a repeating interval and post each result to the operator's Discord. Use for ANY 'do X every N minutes/hours', 'each day', 'keep me updated on ...', 'check ... regularly' request -- a STANDING job, NOT one-shot research."
+desc       = "Schedule a recurring task: run <prompt> through the agent every interval and post each result to the operator's Discord. For 'every N minutes', 'daily' or 'keep me updated' requests, not one-shot research."
 examples   = ["check the news every morning and post to discord", "every 30 minutes summarize new logs", "keep me updated on GPU temps each hour", "run this report daily"]
 tier       = "core"
 permission = "write"
@@ -7799,7 +7810,7 @@ cmd        = "mios-cron-schedule add --prompt {prompt} --every {every}"
   [verbs.schedule.params.prompt]
   type    = "string"
   aliases = ["task", "query", "do", "what"]
-  desc    = "The task/question to run each interval (e.g. 'research the cheapest Toronto to Japan flights')."
+  desc    = "Task or question to run each interval."
   [verbs.schedule.params.every]
   type    = "string"
   aliases = ["interval", "frequency", "cadence", "cron"]
@@ -7810,7 +7821,7 @@ cmd        = "mios-cron-schedule add --prompt {prompt} --every {every}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "name"
-desc       = "Resolve an app/program NAME to the exact runnable launch command WITHOUT launching it -- returns the cmd line only; the agent then decides whether to run it (e.g. via launch_windows_app/launch_app). This is NOT a file search and does NOT open anything. Use it to get the precise command before launching, or to check how something would be started."
+desc       = "Resolve an app name to its exact launch command without launching it, e.g. before launch_windows_app or to see how something would start. Not a file search; opens nothing."
 model_name = "resolve_launch_command"
 examples   = ["what's the exact command to launch Blender", "how would I start Discord from the command line", "give me the launch command for VS Code without opening it", "resolve the run command for steam but don't launch it"]
 tier = "rare"
@@ -7823,7 +7834,7 @@ cmd        = "mios-find --json {name}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "filter?"
-desc       = "Full INVENTORY of installed apps AND games across every surface (flatpak/rpm/winget/store/steam/epic/xbox/gog/cli/service). THE verb for 'what apps/games are installed', 'list my programs', 'detect my installed games'. Optional substring filter. NOT a web search, NOT list_windows (open windows only); for fuzzy 'which app does X' use app_search."
+desc       = "Inventory of installed apps and games across flatpak/rpm/winget/store/steam/epic/xbox/gog/cli/service, with an optional substring filter. Open windows: list_windows; fuzzy 'which app does X': app_search."
 model_name = "list_installed_apps"
 examples   = ["what apps do I have installed?", "list all my installed games", "show me my installed programs", "detect my Steam and Epic games"]
 tier = "rare"
@@ -7842,7 +7853,7 @@ max_result_chars = 30000
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, limit=10?, ext?"
-desc       = "Search for files on the WINDOWS side of this machine via the Voidtools Everything NTFS index (exhaustive, name/extension match). Finds FILES that already exist on Windows drives (C:, etc.) -- NOT a web or knowledge search, and NOT the Linux filesystem. Good for 'where is X.exe' on Windows."
+desc       = "Find existing files on the Windows drives by name or extension via the Everything NTFS index (e.g. 'where is X.exe'). Not the Linux filesystem (linux_file_search) and not web or knowledge search."
 model_name = "windows_file_search"
 examples   = ["find game.exe on my Windows drive", "where is the installer .msi on C drive", "search Windows for all my .pdf invoices", "locate steam.exe on Windows"]
 tier = "rare"
@@ -7903,7 +7914,7 @@ cmd        = "mios-text-edit view {path=.} --depth {depth=1}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, collection?, top_k=5?"
-desc       = "Query the OWUI RAG knowledge COLLECTIONS (curated document corpora uploaded to Open WebUI) and return citation-ready hits {score, source, snippet}. This is the RAG document store -- distinct from the local notes vault (notes_vault_search, your second-brain of skills/Q&A/memory), from durable AI memories (recall), and from web/file search."
+desc       = "Query the Open WebUI RAG knowledge collections (curated uploaded documents); returns citation-ready {score, source, snippet}. Not the notes vault (notes_vault_search), memories (recall), web or file search."
 examples   = ["search the RAG knowledge collections for the deployment runbook", "what do the uploaded OWUI documents say about firewall rules", "cite the knowledge base on the database migration", "find passages in my knowledge collections about embeddings"]
 tier = "rare"
 sensitive  = true   # Rule-of-Two property B: reads private RAG knowledge collections
@@ -7923,7 +7934,7 @@ cmd        = "mios-knowledge-search --json --top-k {top_k=5} {query}{collection?
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, root?, ext?, kind?, limit=20?"
-desc       = "FAST first-try 'where is X' lookup over a cached filesystem map (~19k entries via mios-daemon, refreshed every 15 min, sub-100ms). TRY THIS FIRST for 'where is X' / 'find the file X' / 'what's the path to X' before the slower per-OS scans (windows_file_search, linux_file_search). Locates existing files/dirs on THIS machine -- not a web or knowledge search. May miss very new/uncached files."
+desc       = "Fast first try for 'where is X' on this machine: a cached filesystem map (~19k entries, refreshed every 15 min, <100ms). May miss new files; then use windows_file_search or linux_file_search. Not web search."
 model_name = "find_file_fast"
 examples   = ["where is my resume file", "find the path to config.yaml", "what folder is project_notes.md in", "locate budget.xlsx on my machine"]
 tier = "rare"
@@ -7946,7 +7957,7 @@ cmd        = "mios-directory-lookup --json --limit {limit=20} {query}{root?--roo
 [verbs.web_search]
 section    = "Discovery / resolution"
 sig        = "query, limit=5?"
-desc       = "WEB search via the LOCAL self-hosted SearXNG (offline-first metasearch, no cloud dependency). USE THIS for anything from the internet or the current world: weather, news, current events, event dates/times/locations, prices, products, people, places, scores, facts, general knowledge -- ANY question whose answer is not a file on this machine. Returns real fetched {title, url, content} plus instant answers/infoboxes for citation. This is NOT file search: windows_file_search/linux_file_search/find_file_fast ONLY find files on disk and return nothing useful for a knowledge/current-events question. When a question needs a live fact you don't already have, call THIS and ground on the result -- never invent the answer, never default to remembered facts. RECENCY: when the answer must be CURRENT (today/latest/trending/breaking/recent/this week/this month), set time_range='day' (or 'week'/'month') so SearXNG returns fresh dated results instead of evergreen encyclopedia or year-overview pages; you may also set category='news' for breaking headlines. Leave time_range and category empty (null) for timeless facts."
+desc       = "Search the web (local SearXNG) for current or general facts not on this machine; returns {title,url,content} to cite, never invent. Not file search. For current news set time_range (day/week/month), optionally category=news."
 examples   = ["what's the weather in Seattle tomorrow", "latest news about the Mars sample return mission", "who won the F1 race this weekend", "current price of an RTX 5090", "what's trending globally today (time_range=day)"]
 tier       = "core"
 max_result_chars = 15000
@@ -7977,7 +7988,7 @@ cmd        = "mios-web-search -n {limit=5} --fanout {fanout=$MIOS_WEB_FANOUT:2}{
 hidden = true
 section    = "Discovery / resolution"
 sig        = "url, limit=20000?"
-desc       = "Fetch ONE web page by URL to clean, LLM-ready MARKDOWN via the LOCAL self-hosted Firecrawl engine (offline-first, no cloud). A second markdown fetch engine alongside fetch_url_markdown; its verified strength is NEWS / ARTICLE INDEX and LISTING pages (homepages, news fronts, blog/forum indexes) where the markdown of links + headlines must render reliably -- prefer it for those. For a single long article/doc page use fetch_url_markdown; for quick readable plain text use fetch_url_text."
+desc       = "Fetch one news/listing/index page (homepage, news front, blog or forum index) as Markdown via local Firecrawl. For a single article use fetch_url_markdown; for short plain text fetch_url_text."
 model_name = "fetch_index_markdown"
 examples   = ["scrape the BBC news front page and list today's top headlines", "get the markdown of this blog's index page so I can see the post titles", "fetch the article listing from this news site as markdown", "render this forum index page to clean markdown"]
 tier = "rare"
@@ -7994,7 +8005,7 @@ cmd        = "mios-firecrawl --max-chars {limit=20000} {url}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "url, limit=20000?"
-desc       = "Fetch ONE web page you already have the URL for and return its FULL content as clean, LLM-ready MARKDOWN via the LOCAL crawl4ai engine (headless Chrome over CDP, with a Camoufox stealth-Firefox fail-retry; offline-first, no cloud). The default reader for a single long ARTICLE or DOC page (~20000 chars). Does NOT fetch_url_markdown multiple pages / a whole site. For news/article INDEX pages use fetch_index_markdown; for quick short plain text use fetch_url_text."
+desc       = "Fetch one known URL as full Markdown (~20k chars) via local crawl4ai with a stealth retry. One article or doc page, not a whole site; index pages: fetch_index_markdown; short text: fetch_url_text."
 model_name = "fetch_url_markdown"
 examples   = ["fetch this documentation page as markdown so you can read the whole thing", "get the full markdown of this article URL", "read this long blog post end to end and give me the markdown", "open this URL and convert the page to clean markdown"]
 tier = "rare"
@@ -8011,7 +8022,7 @@ cmd        = "mios-crawl --json --max-chars {limit=20000} {url}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "url, limit=4000?"
-desc       = "Fetch ONE web page you already have the URL for and return its readable ARTICLE TEXT (lightweight, ~4000 chars, plain text not markdown). Use after web_search to read a single promising result and quote what it actually says. For full clean MARKDOWN of a long doc use fetch_url_markdown; for a news/article INDEX page use fetch_index_markdown. If the page lacks the answer, say so; never invent."
+desc       = "Fetch one known URL as readable plain text (~4k chars), e.g. a web_search result to quote. Full Markdown: fetch_url_markdown; index pages: fetch_index_markdown. If the page lacks the answer, say so."
 model_name = "fetch_url_text"
 examples   = ["read this Wikipedia page and tell me what it says about the Treaty of Versailles", "open https://example.com/article and summarize the main point", "what does this etymonline page say about the origin of the word 'salary'", "pull the text from this URL so you can quote it"]
 tier = "rare"
@@ -8029,7 +8040,7 @@ cmd        = "mios-web-extract -n {limit=4000} {url}"
 [verbs.discord_send]
 section    = "Messaging"
 sig        = "content, user?, channel?"
-desc       = "Actually POST a message to the operator's Discord (local bot, default channel). Use to DELIVER a message when the operator asks to post / send / share / DM / 'let me know on' Discord -- it really posts and returns the message id, so never claim something was sent without calling this. For a DM to a specific user, pass the user parameter with their @username or Discord user ID. One-shot send (for repeating posts use schedule)."
+desc       = "Post a message to the operator's Discord (default channel, or user=@name or ID for a DM); returns the message id. Never claim a send without it. Repeating posts: schedule."
 examples   = ["send this to my discord", "post the summary to discord", "DM me the results on discord", "share this finding on discord", "send a discord message to a user saying hello"]
 tier       = "core"
 permission = "write"
@@ -8050,7 +8061,7 @@ cmd        = "mios-discord-send {content}{user?--user}{channel?--channel}"
 hidden = true
 section    = "PC input"
 sig        = "text"
-desc       = "Type literal text into the focused window on the HOST WINDOWS desktop. Sends keystrokes to the foreground Windows app, NOT the in-VM Linux desktop (use linux_desktop_type_text). For editing FILES, prefer create_file / replace_file_text instead. Write-class."
+desc       = "Type literal text into the focused window on the host Windows desktop. Linux VM desktop: linux_desktop_type_text; editing files: create_file or replace_file_text. Write-class."
 model_name = "windows_desktop_type_text"
 examples   = ["type 'hello' into the focused windows app", "enter this text on the host windows desktop", "type into the foreground windows window", "send these keystrokes to windows"]
 tier = "rare"
@@ -8068,7 +8079,7 @@ cmd        = "mios-pc-control type {text}{hwnd?--handle}"
 hidden = true
 section    = "PC input"
 sig        = "key"
-desc       = "Press a key or modifier chord on the HOST WINDOWS desktop (e.g. Enter, Tab, F5, or Ctrl+S as a combo). Targets the real Windows screen, NOT the in-VM Linux desktop (use linux_desktop_press_key / linux_desktop_press_key_combo). Write-class. This single verb handles both bare keys and modifier combos."
+desc       = "Press a key or modifier chord (Enter, F5, Ctrl+S) on the host Windows desktop; handles bare keys and combos. Linux VM desktop: linux_desktop_press_key / linux_desktop_press_key_combo. Write-class."
 model_name = "windows_desktop_press_key"
 examples   = ["press Enter on the windows desktop", "send Ctrl+S on the host windows screen", "hit Alt+Tab on windows", "press F5 on the host desktop"]
 tier = "rare"
@@ -8098,7 +8109,7 @@ permission = "write"
 hidden = true
 section    = "PC input"
 sig        = "name"
-desc       = "Find UI controls BY NAME (substring) in the FOREGROUND window on the HOST WINDOWS desktop via UI Automation -- the SEMANTIC alternative to guessing pixel coordinates. Returns matching elements with control type, automation_id, bounds, and clickable center. Use to LOCATE a button/menu/field before acting; then pc_click_element (by name) or pc_click (with the returned center). READ-only."
+desc       = "Find UI controls by name (substring) in the foreground host-Windows window via UI Automation; returns type, automation_id, bounds and clickable center. Then windows_desktop_click_element. Read-only."
 model_name = "windows_desktop_find_element_by_name"
 examples   = ["find the Save button on the windows desktop", "locate the element named 'Sign in' on the host screen", "what controls are in the foreground windows app", "find the search box by name on windows"]
 tier = "rare"
@@ -8111,7 +8122,7 @@ cmd        = "mios-pc-control ui-find {name}"
 hidden = true
 section    = "PC input"
 sig        = "name"
-desc       = "Click a UI control BY NAME (substring) in the FOREGROUND window on the HOST WINDOWS desktop via UI Automation -- finds the named control and clicks its center, acting on a SEMANTIC target instead of guessed pixels (more robust than pc_click x,y). Prefer this over pixel-clicking when the control has a name; use pc_find_element first if unsure of the exact name. Write-class."
+desc       = "Click a UI control by name (substring) in the foreground host-Windows window via UI Automation; more robust than pixel clicks. Unsure of the name: windows_desktop_find_element_by_name first. Write-class."
 model_name = "windows_desktop_click_element"
 examples   = ["click the Save button on the windows desktop", "click the element named OK on the host screen", "press the 'Sign in' button on windows by name", "click the File menu on the host desktop"]
 tier = "rare"
@@ -8125,7 +8136,7 @@ cmd        = "mios-pc-control ui-click {name}"
 hidden = true
 section    = "PC input"
 sig        = ""
-desc       = "List ALL named UI controls in the FOREGROUND window on the HOST WINDOWS desktop via UI Automation -- a 'set of marks' SURVEY (each with control type, automation_id, bounds, clickable center, mark number) so you can SEE what's actionable, then pc_click_element (by name) or pc_click (the center). Use when you don't know the control names yet. READ-only."
+desc       = "Survey every named UI control in the foreground host-Windows window (type, automation_id, bounds, center, mark number) when you don't know the names yet; then click by name or center. Read-only."
 model_name = "windows_desktop_list_elements"
 examples   = ["list the controls in the foreground windows app", "what can I click in the active windows window", "show the UI elements on the host desktop", "survey the windows screen's actionable elements"]
 tier = "rare"
@@ -8134,7 +8145,7 @@ cmd        = "mios-pc-control ui-list"
 [verbs.pc_uia_tree]
 section    = "PC input"
 sig        = ""
-desc       = "Extract the FULL UIA accessibility tree of the FOREGROUND window as JSON to deeply understand its structure, hierarchy, and nested components. Returns node types, names, bounds, and parent/child relationships. This is the structural foundation for Native UIA grounding."
+desc       = "Dump the foreground window's full UI Automation tree as JSON (node types, names, bounds, parent/child links) to understand its structure for UIA grounding."
 model_name = "windows_desktop_uia_tree"
 examples   = ["dump the uia tree of the active windows app", "what is the full structure of the foreground window", "extract the uia dom of the host desktop"]
 tier       = "rare"
@@ -8143,7 +8154,7 @@ cmd        = "mios-pc-control ui-tree"
 [verbs.pc_uia_set_value]
 section    = "PC input"
 sig        = "name, text"
-desc       = "Directly set the text/value of a named UI control (by Name or AutomationId) via Windows UIA without simulating keystrokes. Completely bypasses window focus racing and keystroke drops. Use this for robust, deterministic typing into Windows apps when the target element exposes a ValuePattern."
+desc       = "Set a Windows UI control's text/value (by Name or AutomationId) directly via UIA ValuePattern, with no keystrokes or focus races. The most reliable way to fill a field that supports it."
 model_name = "windows_desktop_uia_set_value"
 examples   = ["set the value of the 'Search' box to 'hello'", "inject text into the UIA element named 'Address'", "use uia to set the value of the textbox"]
 tier       = "rare"
@@ -8159,7 +8170,7 @@ cmd        = "mios-pc-control ui-set-value {name} {text}"
 [verbs.pc_screenshot]
 section    = "Computer-use"
 sig        = "path"
-desc       = "Capture the WINDOWS host desktop (the operator's real screen) to a PNG file via the in-session UIA executor. This is the Windows screen, NOT the Linux in-VM desktop (use cu_screenshot for that). Read-class. Pair with windows_desktop_* (UIA) or a vision grounder to act on what you see."
+desc       = "Capture the host Windows desktop (the operator's real screen) to a PNG via the in-session UIA executor. Linux VM screen: linux_desktop_screenshot. Read-class. Pair with windows_desktop_* or a vision grounder."
 model_name = "windows_desktop_screenshot"
 examples   = ["take a screenshot of the windows desktop", "capture the host screen to a png", "grab an image of the operator's windows display", "screenshot what's on the windows screen"]
 tier       = "rare"
@@ -8172,7 +8183,7 @@ cmd        = "mios-pc-control screenshot {path}"
 hidden = true
 section    = "Computer-use"
 sig        = "path"
-desc       = "Capture the LINUX (Wayland/Hyprland) desktop inside the MiOS VM to a PNG file (one-shot). This is the Linux in-VM screen, NOT the host Windows screen. Read-class. Pair with linux_desktop_click / linux_desktop_locate_element to act on what you see."
+desc       = "Capture the Linux (Wayland/Hyprland) desktop inside the MiOS VM to a PNG. Not the host Windows screen. Read-class. Pair with linux_desktop_click or linux_desktop_locate_element."
 model_name = "linux_desktop_screenshot"
 examples   = ["take a screenshot of the linux desktop", "capture the wayland screen to a png", "grab an image of the in-vm desktop", "screenshot what's on the linux display"]
 tier = "rare"
@@ -8215,7 +8226,7 @@ cmd        = "mios-computer-use cu_act {query} {button} --json"
 hidden = true
 section    = "Computer-use"
 sig        = "query"
-desc       = "Locate a LINUX desktop UI element from a NATURAL-LANGUAGE description and return {x,y,confidence}. Tries the AT-SPI a11y tree first, then falls back to a vision model (qwen3-vl / UI-TARS) on a screenshot. Read-class. Use for fuzzy 'find the blue Submit button'; use linux_desktop_find_element_by_name when you know the exact label."
+desc       = "Locate a Linux desktop UI element from a natural-language description; returns {x,y,confidence} via AT-SPI, else a vision model on a screenshot. Read-class. Known exact label: linux_desktop_find_element_by_name."
 model_name = "linux_desktop_locate_element"
 examples   = ["find the search box on screen and give me its coordinates", "where is the submit button on the linux desktop", "locate the blue download icon by description", "ground the 'settings gear' element to x,y"]
 tier = "rare"
@@ -8228,7 +8239,7 @@ cmd        = "mios-computer-use ground {query} --json"
 hidden = true
 section    = "Computer-use"
 sig        = "query"
-desc       = "Find a LINUX desktop UI element via the AT-SPI accessibility tree by its role/name and return its screen coordinates -- semantic a11y-tree lookup, NO pixels/vision. Read-class. Use when you can name the control (its label/role); use linux_desktop_locate_element for a fuzzy/visual description that may need the vision model."
+desc       = "Find a Linux desktop UI element by role/name in the AT-SPI tree and return its screen coordinates (no vision). Read-class. For a fuzzy visual description use linux_desktop_locate_element."
 model_name = "linux_desktop_find_element_by_name"
 examples   = ["find the OK button in the linux accessibility tree", "get the screen coordinates of the widget named Save", "locate the menu item by its a11y role and name", "where is the element labeled Cancel on the linux desktop"]
 tier = "rare"
@@ -8241,7 +8252,7 @@ cmd        = "mios-computer-use atspi-query {query} --json"
 hidden = true
 section    = "Computer-use"
 sig        = 'session=""?'
-desc       = "List the open top-level windows on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM (via wmctrl / hyprctl / AT-SPI). This is the in-VM Linux desktop, NOT the host Windows windows (use list_windows for those). Read-class. Returns window titles/handles for the Linux session."
+desc       = "List open top-level windows (titles, handles) on the Linux Wayland/Hyprland desktop inside the MiOS VM. Host Windows windows: list_windows. Read-class."
 model_name = "linux_desktop_window_list"
 examples   = ["list the open windows on the linux desktop", "what windows are open in the vm", "show me the wayland windows", "enumerate hyprland top-level windows"]
 tier = "rare"
@@ -8257,7 +8268,7 @@ cmd        = "MIOS_EXECUTION_SESSION={session=} mios-computer-use window-list --
 hidden = true
 section    = "Computer-use"
 sig        = 'x, y, button="left"?'
-desc       = "Move the pointer to (x,y) on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM and click. This clicks the in-VM Linux screen, NOT the host Windows screen (use windows_desktop_click for that). Write-class, approval-gated. button = left|right|middle."
+desc       = "Move the pointer to (x,y) on the Linux (Wayland/Hyprland) desktop inside the MiOS VM and click; button=left|right|middle. Host Windows screen: windows_desktop_click. Write-class, approval-gated."
 model_name = "linux_desktop_click"
 examples   = ["click at 300,500 on the linux desktop", "left-click the wayland screen at these coordinates", "right-click in the vm at x,y", "tap that point on the linux display"]
 tier = "rare"
@@ -8276,7 +8287,7 @@ cmd        = "mios-computer-use click {x} {y} {button}"
 hidden = true
 section    = "Computer-use"
 sig        = "text"
-desc       = "Type literal text into the focused surface on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM. Sends keystrokes to whatever window has focus in the in-VM Linux session, NOT the host Windows desktop (use windows_desktop_type_text). For editing FILES, prefer create_file / replace_file_text instead. Write-class, approval-gated."
+desc       = "Type literal text into the focused surface of the Linux (Wayland/Hyprland) desktop in the MiOS VM. Host Windows: windows_desktop_type_text; editing files: create_file or replace_file_text. Write-class, approval-gated."
 model_name = "linux_desktop_type_text"
 examples   = ["type 'hello world' into the focused linux window", "enter this text on the wayland desktop", "type my password into the in-vm field", "send these keystrokes to the focused linux app"]
 tier = "rare"
@@ -8290,7 +8301,7 @@ cmd        = "mios-computer-use type {text}"
 hidden = true
 section    = "Computer-use"
 sig        = "key"
-desc       = "Press ONE key (Enter, Tab, F5, Escape, ...) on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM. Single key only -- use linux_desktop_press_key_combo for modifier chords like Ctrl+S. Targets the in-VM Linux session, NOT the host Windows desktop (use windows_desktop_press_key). Write-class."
+desc       = "Press one bare key (Enter, Tab, F5, Escape) on the Linux desktop inside the MiOS VM. Chords like Ctrl+S: linux_desktop_press_key_combo; host Windows: windows_desktop_press_key. Write-class."
 model_name = "linux_desktop_press_key"
 examples   = ["press Enter on the linux desktop", "hit the Tab key in the vm", "send F5 to the wayland session", "press Escape on the linux screen"]
 tier = "rare"
@@ -8303,7 +8314,7 @@ cmd        = "mios-computer-use key {key}"
 hidden = true
 section    = "Computer-use"
 sig        = "combo"
-desc       = "Press a MODIFIER CHORD (e.g. Ctrl+S, Alt+Tab, Ctrl+Shift+T) on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM. Use this for any combo with modifiers; use linux_desktop_press_key for a single bare key. Targets the in-VM Linux session, NOT the host Windows desktop. Write-class."
+desc       = "Press a modifier chord (Ctrl+S, Alt+Tab, Ctrl+Shift+T) on the Linux desktop inside the MiOS VM. Bare keys: linux_desktop_press_key; host Windows: windows_desktop_press_key. Write-class."
 model_name = "linux_desktop_press_key_combo"
 examples   = ["press Ctrl+S on the linux desktop", "send Alt+Tab in the vm", "do a Ctrl+Shift+T shortcut on the wayland session", "trigger the Ctrl+C keyboard shortcut on linux"]
 tier = "rare"
@@ -8317,7 +8328,7 @@ cmd        = "mios-computer-use key-combo {combo}"
 [verbs.text_view]
 section    = "Text editor"
 sig        = "path, start?, end?"
-desc       = "READ the contents of a local file (returns text with 1-indexed line numbers, optional start/end range). This is for files ALREADY on disk -- it does NOT search the web and does NOT find files by name. To list the contents of a directory, use list_directory instead."
+desc       = "Read a local file with 1-indexed line numbers and an optional start/end range. Files already on disk only: no web or name search. Directory contents: list_directory."
 model_name = "read_file"
 examples   = ["show me the contents of /etc/hosts", "read lines 20 to 60 of server.py", "what is in my notes.txt file", "list the files in the /home/mios/projects directory"]
 tier       = "core"
@@ -8337,7 +8348,7 @@ cmd        = "mios-text-edit view {path}{start?--start}{end?--end}"
 hidden = true
 section    = "Text editor"
 sig        = "path, content"
-desc       = "CREATE a NEW file on disk with the given text content (path + content). For making a file that does not yet exist; to change an EXISTING file use replace_file_text or insert_file_lines, and to read one use read_file. Refuses write-protected system paths (/etc, /usr, /boot, /mnt/c/Windows, /mnt/c/Program Files)."
+desc       = "Create a new file with the given content. Existing files: replace_file_text or insert_file_lines; reading: read_file. Refuses protected system paths (/etc, /usr, /boot, /mnt/c/Windows, /mnt/c/Program Files)."
 model_name = "create_file"
 examples   = ["create a file at /home/mios/notes.txt with my meeting agenda", "make a new python script hello.py that prints hello world", "write out a README.md for this project", "save this text to a new file on disk"]
 tier = "rare"
@@ -8354,7 +8365,7 @@ sandbox_profile = "workspace"   # opt-in sandbox confinement (see [dispatch].san
 hidden = true
 section    = "Text editor"
 sig        = "path, old, new"
-desc       = "Find-and-replace text inside an existing file: replace an EXACT substring (old) with new text (new). `old` must occur EXACTLY once -- supply a larger surrounding block if it is ambiguous. Use this to MODIFY/overwrite existing content; to ADD lines without deleting use insert_file_lines, and to make a new file use create_file."
+desc       = "Replace an exact substring (old, which must occur exactly once; add context if ambiguous) with new text in an existing file. To add lines without deleting: insert_file_lines; a new file: create_file."
 model_name = "replace_file_text"
 examples   = ["change the port from 8720 to 8765 in config.toml", "rename the function foo to bar in utils.py", "fix the typo 'recieve' to 'receive' in README.md", "update the version string in pyproject.toml to 2.0.0"]
 tier = "rare"
@@ -8374,7 +8385,7 @@ sandbox_profile = "workspace"   # opt-in sandbox confinement (see [dispatch].san
 hidden = true
 section    = "Text editor"
 sig        = "path, line, content"
-desc       = "INSERT new text into an existing file AFTER a given 1-indexed line number (0 = prepend to the very top); all existing content is kept. Args: path, line, content. Use this to ADD text at a position WITHOUT deleting anything; to OVERWRITE/replace existing text use replace_file_text, and to make a brand-new file use create_file."
+desc       = "Insert content into an existing file after a 1-indexed line (0 = top), keeping all existing text. To replace text: replace_file_text; a new file: create_file."
 model_name = "insert_file_lines"
 examples   = ["add a new import line at the top of main.py", "insert a TODO comment after line 40 of server.py", "insert a new section after line 12 of notes.md", "put a shebang line at the very start of the script"]
 tier = "rare"
@@ -8392,7 +8403,7 @@ sandbox_profile = "workspace"   # opt-in sandbox confinement (see [dispatch].san
 [verbs.pkg]
 section    = "Package management"
 sig        = "action, id?, query?, backend=\"auto\"?, limit=10?, scope?"
-desc       = "INSTALL / SEARCH / SHOW / UPGRADE / UNINSTALL / LIST software packages BY ID across winget (Windows), flatpak (Linux), or dnf. action=search|show|install|upgrade|uninstall|list|preflight; backend=auto picks the OS. This MANAGES packages; for the question 'what apps/games are installed' use list_installed_apps (the inventory). 'list' here = installed PACKAGES, not the app catalog."
+desc       = "Search, show, install, upgrade, uninstall, list or preflight packages by ID via winget, flatpak or dnf (backend=auto picks the OS). 'list' means installed packages; for the installed-app inventory use list_installed_apps."
 model_name = "manage_packages"
 examples   = ["install firefox with winget", "search flatpak for a video editor", "update all my packages", "uninstall the discord package", "is the chrome package available to install"]
 permission = "write"
@@ -8590,7 +8601,7 @@ cmd = "mios-flatpak-preflight {id}"
 hidden = true
 section    = "System"
 sig        = ""
-desc       = "Live LOCAL machine health dashboard (JSON): OS (Linux distro + kernel + whether this is WSL2 + the WINDOWS HOST OS caption/version when on WSL2), GPU/VRAM, RAM, disk usage, running services, loaded models. THE verb for 'system status', 'system health', 'what OS / Windows version am I on', 'is the GPU/memory/disk ok'. Local state only -- NEVER a web search, and NEVER answer the OS/host from training data: read it HERE (the `os` field). Single source of truth for these live numbers."
+desc       = "Live local health (JSON): OS/kernel/WSL2 and the Windows host, GPU/VRAM, RAM, disk, services, loaded models. Use for OS/version/health questions instead of memory or web search."
 examples   = ["what OS / Windows version am I actually running", "how's my system doing right now", "check GPU and VRAM usage", "is my disk getting full"]
 tier = "rare"
 cmd        = "mios-system-status"
@@ -8600,7 +8611,7 @@ max_result_chars = 5000   # the full dashboard JSON (GPU/RAM/disk/services/model
 hidden = true
 section    = "System"
 sig        = ""
-desc       = "READ the cached system/environment inventory (shared store): identity, the host OS + whether this is WSL2 + the Windows host, host hardware, which MiOS stack services are up/down, loaded models, and the installed launchable-app inventory by category. Read this to know the ENVIRONMENT and WHAT IS INSTALLED/RUNNING instead of guessing the OS or the apps. Cached (may be slightly stale -> sys_env_refresh). Read-only."
+desc       = "Read the cached environment inventory: host OS/WSL2/Windows host, hardware, MiOS service up/down, loaded models, installed apps by category. May be stale; refresh with sys_env_refresh. Read-only."
 model_name = "sys_env_snapshot"
 examples   = ["what OS / environment am I running on", "what's installed and running on this box", "list the MiOS services and loaded models", "give me the environment inventory"]
 tier = "rare"
@@ -8610,7 +8621,7 @@ cmd        = "mios-sys-env get --json"
 hidden = true
 section    = "System"
 sig        = ""
-desc       = "WRITE/UPDATE the cached environment inventory: re-probe apps + services + models + host and overwrite the shared sys_env_snapshot database. Call when you suspect the sys_env_snapshot cache is stale (e.g. just installed/removed an app or started a service). This is the refresh half; sys_env_snapshot is the read half."
+desc       = "Re-probe apps, services, models and host, and overwrite the cached sys_env_snapshot store. Use when the snapshot may be stale (e.g. after installing an app or starting a service)."
 examples   = ["refresh the system environment cache", "re-probe installed apps and services", "the inventory is stale, update it", "rescan what's installed after this install"]
 tier = "rare"
 permission = "write"
@@ -8620,7 +8631,7 @@ cmd        = "mios-sys-env refresh"
 hidden = true
 section    = "System"
 sig        = 'unit?, since="10m"?, lines=50?, level?'
-desc       = "Read recent LOG / journal entries from systemd. Filter by unit (mios-agent-pipe / hermes-agent / mios-open-webui / ...) or level (err / warning / info). Default: 50 lines from the last 10 minutes. Use to debug what a service printed -- NOT for live health numbers (system_status) or service up/down state (service_status)."
+desc       = "Read recent systemd journal entries, filtered by unit (e.g. mios-agent-pipe) or level; default 50 lines from the last 10 minutes. For service output; health: system_status; up/down: service_status."
 examples   = ["show me the agent-pipe error logs", "what did open-webui log in the last hour", "any warnings in the journal recently", "tail the hermes service logs"]
 tier = "rare"
 cmd        = "mios-sysview logs --since {since=10m} --lines {lines=50}{unit?--unit}{level?--level}"
@@ -8647,7 +8658,7 @@ max_result_chars = 12000
 hidden = true
 section    = "System"
 sig        = "name"
-desc       = "Check ONE Linux systemd SERVICE: is-active state + a status snapshot for the named unit (e.g. mios-agent-pipe, hermes-agent). For systemd services -- NOT podman CONTAINERS (use container_status) and NOT whole-machine health (use system_status). Read-only."
+desc       = "Check one Linux systemd service: is-active plus a status snapshot (e.g. mios-agent-pipe). Containers: container_status; whole-machine health: system_status. Read-only."
 examples   = ["is the agent-pipe service running", "status of the hermes systemd unit", "check if mios-open-webui is active", "is the cron-director service up"]
 tier = "rare"
 cmd        = "mios-os-recipe service-status service={name}"
@@ -8718,7 +8729,7 @@ cmd        = "mios-sysview container-restart --name {name}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, limit=5?"
-desc       = "SEMANTIC search over the installed-app inventory: given a fuzzy natural-language description ('my note-taking app', 'phone settings'), return the top matching installed apps {name, category, launch, score}. Use when you need to FIND which app matches a vague description. For the FULL installed-app+game list use list_installed_apps; to actually launch use launch_app."
+desc       = "Semantic search of installed apps from a fuzzy description ('my note-taking app'); returns {name, category, launch, score}. Full list: list_installed_apps; to launch: launch_windows_app."
 examples   = ["what's my note-taking app called?", "find the app I use for video calls", "which installed app handles photo editing?", "search my apps for a music player"]
 tier = "rare"
 cmd        = "mios-app-search --json --limit {limit=5} {query!}"
@@ -8735,7 +8746,7 @@ cmd        = "mios-app-search --json --limit {limit=5} {query!}"
 [verbs.tool_search]
 section    = "Verb discovery"
 sig        = "query, limit=5?"
-desc       = "Find VERBS/TOOLS in the catalog by natural-language query when no listed verb obviously fits the user's ask. Returns top-k {name, sig, desc, score} via embedding search over verb name+description. Use to DISCOVER a capability you don't see; not for searching the web (web_search) or local files (windows_file_search)."
+desc       = "Find catalog verbs by natural-language query when no listed tool fits; embedding search over names and descriptions returns {name, sig, desc, score}. Not web search (web_search) or file search."
 examples   = ["is there a verb for resizing images", "find a tool that can do screen capture", "what tool handles pdf conversion", "search the verb catalog for a calendar capability"]
 tier       = "core"
 cmd        = "mios-tool-search --json --limit {limit=5} {query!}"
@@ -8752,7 +8763,7 @@ cmd        = "mios-tool-search --json --limit {limit=5} {query!}"
 hidden = true
 section    = "Agent collaboration"
 sig        = "to?, skill?, context_id, goal?, from?"
-desc       = "TRANSFER (take-over) the live session to ANOTHER agent: the target inherits the shared session state via the A2A contextId and CONTINUES the workflow in your place. Use when a DIFFERENT model should TAKE OVER from here (e.g. hand a heavy task down to a lightweight CPU agent). This passes control away; to get a sub-answer back while staying in control use delegate_subtask_to_peer_agent."
+desc       = "Transfer the live session to another agent, which inherits its state via the A2A contextId and continues in your place (e.g. a heavy task to a light CPU agent). To get a sub-answer back instead: delegate_subtask_to_peer_agent."
 model_name = "transfer_session_to_agent"
 examples   = ["hand this conversation over to the CPU agent", "transfer control to a lighter model to continue", "let another agent take over from here", "pass the session to the daemon agent"]
 tier = "rare"
@@ -8782,7 +8793,7 @@ cmd        = "mios-handoff {to?--to} {skill?--skill} --context-id {context_id!} 
 hidden = true
 section    = "Agent collaboration"
 sig        = "peer?, skill?, text, context_id?"
-desc       = "Hand a SUB-TASK to another registered agent and GET ITS ANSWER BACK so YOU fold it into your own reasoning (you stay in control; this is NOT a final user reply and NOT a take-over). Pick a peer by id (mios-a2a-delegate --list-peers) or by skill name (--list-skills). Use when you want a second agent's result; to PASS THE SESSION to another agent use transfer_session_to_agent."
+desc       = "Send a sub-task to another registered agent (by peer id or skill) and get its answer back to fold into your own reasoning; you stay in control. Not a final reply. To pass the session: transfer_session_to_agent."
 model_name = "delegate_subtask_to_peer_agent"
 examples   = ["ask the code agent to handle this part and return it", "delegate this sub-question to a peer agent", "get a specialist agent's answer to fold in", "have another agent solve this piece for me"]
 tier = "rare"
@@ -8807,7 +8818,7 @@ cmd        = "mios-a2a-delegate {peer?--peer} {skill?--skill} {context_id?--cont
 [verbs.summarize]
 section    = "Discovery / resolution"
 sig        = "text?, file?, tiers=l0,l1?"
-desc       = "TIERED summarisation of a document/text (the L0/L1/L2 gating primitive): L0 = one-sentence ~100-token abstract, L1 = ~2k-token structured overview (sections + key points), L2 = the raw text (returned as a char count, fetched on demand). Pass `text` or a `file` path. Runs on the CPU light lane. This CONDENSES content you supply -- it does NOT search or store anything (use notes_vault_ingest to persist)."
+desc       = "Summarize supplied text or a file path at tier L0 (one sentence), L1 (~2k-token overview) or L2 (raw, char count). CPU lane. Does not search or store; persist with notes_vault_ingest."
 examples   = ["summarize this document into a short abstract", "give me an L1 overview of this file", "condense this text into tiered summaries", "make a one-sentence summary of this article"]
 cmd        = "mios-summarize --json {text?--text} {file?--file} {tiers?--tiers}"
   [verbs.summarize.params.text]
@@ -8827,7 +8838,7 @@ cmd        = "mios-summarize --json {text?--text} {file?--file} {tiers?--tiers}"
 hidden = true
 section    = "OS shell verbs"
 sig        = "code, lang=bash?, net?, timeout=60?"
-desc       = "Run a SHORT one-off code snippet / command in an isolated sandbox (bubblewrap: read-only system, writable scratch only, NO network by default, resource caps + timeout). lang: bash (default) | python. Pass net=true only if it must reach the network. Use to compute/test something safely WITHOUT touching the host -- not to orchestrate MiOS verbs (run_python_tool_script) or to run Windows PowerShell (powershell_run)."
+desc       = "Run a short bash (default) or python snippet in a bubblewrap sandbox: read-only system, scratch only, no network unless net=true. Not for verb chaining (run_python_tool_script) or PowerShell (powershell_run)."
 model_name = "run_sandboxed_code"
 examples   = ["run this bash one-liner safely", "test this python snippet in a sandbox", "compute a quick calculation without touching the host", "calculate the exact value of a math expression", "do this arithmetic / numeric / date computation precisely", "execute this shell command in isolation"]
 tier = "rare"
@@ -8856,7 +8867,7 @@ cmd        = "mios-coderun --code {code!} {lang?--lang} --timeout {timeout=60}"
 [verbs.code_mode]
 section    = "OS shell verbs"
 sig        = "code, lang=python?, net?, timeout=60?"
-desc       = "Write a PYTHON snippet that ORCHESTRATES MULTIPLE MiOS verbs programmatically instead of emitting one verb call at a time: `import mios_tools` exposes the verb surface (mios_tools.web_search(...), .system_status(), .call('<verb>', ...)). Runs in a rootless podman sandbox (no network, read-only, dropped caps). Use when a task needs several tool calls glued with logic/loops -- NOT for a one-off shell command (run_sandboxed_code)."
+desc       = "Run Python that chains several MiOS verbs via `import mios_tools` (mios_tools.web_search(...), .call('<verb>', ...)) in an offline read-only podman sandbox. One-off commands: run_sandboxed_code."
 model_name = "run_python_tool_script"
 examples   = ["loop over these URLs and crawl each one", "chain several tools together in one script", "programmatically call web_search then summarize each result", "write code that orchestrates multiple verbs"]
 tier = "rare"
@@ -8875,7 +8886,7 @@ cmd        = "mios-coderun-codemode --lang {lang=python} --timeout {timeout=60} 
   aliases = ["language", "interpreter"]
   [verbs.code_mode.params.net]
   type    = "boolean"
-  desc    = "Request network egress (only honoured if [code_mode].allow_net is also set; default offline jail)."
+  desc    = "Request network egress (honoured only if [code_mode].allow_net is set)."
   aliases = ["network", "allow_net"]
   [verbs.code_mode.params.timeout]
   type    = "integer"
@@ -8890,7 +8901,7 @@ cmd        = "mios-coderun-codemode --lang {lang=python} --timeout {timeout=60} 
 hidden = true
 section    = "Discovery / resolution"
 sig        = "path?, file?, ext?, max=100?"
-desc       = "INGEST local files/notes INTO the notes vault (the offline second-brain) -- LOCAL sources only, no cloud/SaaS. Walks a directory (or one file), tiers each doc (L0 abstract + L1 overview via the light model), and stores it as a vault node so notes_vault_list/search/read can navigate it and recall can surface it. Idempotent. This is a WRITE that adds documents to the vault, not a search."
+desc       = "Ingest local files or a directory into the notes vault: tiers each doc (L0 abstract, L1 overview) and stores it for notes_vault_list/search/read and recall. Local sources only; an idempotent write, not a search."
 model_name = "notes_vault_ingest"
 examples   = ["ingest my markdown notes folder into the second brain", "add this file to the notes vault", "load my docs directory into the knowledge vault", "import these txt notes so I can search them later"]
 tier = "rare"
@@ -8917,7 +8928,7 @@ cmd        = "mios-ingest {path?--path} {file?--file} {ext?--ext} --max {max=100
 hidden = true
 section    = "Discovery / resolution"
 sig        = "fact, scope=global?, key?"
-desc       = "WRITE a durable FACT to your own persistent memory (Letta/MemGPT core-memory, self-editing). Use when the operator tells you something to keep, or you learn a stable fact worth carrying across turns/conversations. scope: global (default) | agent:<name> | conversation:<id>. Optional `key` lets you later memory_update/memory_forget it. This stores ONE fact -- to bulk-notes_vault_ingest documents use notes_vault_ingest."
+desc       = "Store one durable fact in persistent memory. scope: global (default) | agent:<name> | conversation:<id>; optional key for later memory_update/memory_forget. For whole documents use notes_vault_ingest."
 examples   = ["remember that my Discord channel is #ops", "keep this fact: the heavy lane runs on port 11441", "note for later that I prefer dark mode", "store this so you don't forget across conversations"]
 tier = "rare"
 permission = "write"
@@ -8939,7 +8950,7 @@ cmd        = "mios-remember add {fact!} {scope?--scope} {key?--key}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "scope=global?, limit=30?"
-desc       = "READ back the durable FACTS you previously stored with `remember` (Letta/MemGPT core-memory read). Returns the agent-authored memories for a scope {ok, count, memories:[{key, scope, fact, source}]}. This is your own persistent memory of facts -- NOT a vault search (notes_vault_search), NOT RAG (knowledge_search). Pair: remember (write) / memory_update (edit) / memory_forget (delete)."
+desc       = "Read back durable facts stored with remember, for a scope: {ok, count, memories:[{key, scope, fact, source}]}. Not vault search (notes_vault_search) or RAG (knowledge_search). Edit: memory_update; delete: memory_forget."
 examples   = ["what do you remember about my preferences", "recall the facts you stored for this conversation", "read back your durable memory for the global scope", "what stable facts have I told you to keep"]
 tier = "rare"
 sensitive  = true   # Rule-of-Two property B: reads durable private agent memory
@@ -8957,7 +8968,7 @@ cmd        = "mios-remember list {scope?--scope} --limit {limit=30}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "key, fact"
-desc       = "EDIT a durable memory you previously stored (Letta/MemGPT core_memory_replace): overwrite the fact at `key` with a new value. Use to CORRECT or refine a stored fact instead of piling up duplicates with `remember`. Requires the existing key. Pair: remember (write-new) / recall (read) / memory_forget (delete). Returns {ok, op, key, updated}."
+desc       = "Overwrite the durable memory at an existing key with a new fact, to correct it instead of duplicating it with remember. Returns {ok, op, key, updated}. Read: recall; delete: memory_forget."
 examples   = ["update the stored fact about my email address", "correct the memory keyed on heavy_lane_port to 11441", "change that remembered preference to dark mode", "fix the stored fact under that key"]
 tier = "rare"
 permission = "write"
@@ -8975,7 +8986,7 @@ cmd        = "mios-remember update --key {key!} {fact!}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "key"
-desc       = "DELETE a durable memory you previously stored (Letta/MemGPT core_memory_remove) by its `key`. Use when a stored fact is wrong or obsolete and should be removed entirely. Pair: remember (write) / recall (read) / memory_update (edit). Returns {ok, op, key}."
+desc       = "Delete a durable memory by key when the fact is wrong or obsolete. Returns {ok, op, key}. Write: remember; read: recall; edit: memory_update."
 examples   = ["forget what I told you about my old address", "delete the stored memory under that key", "remove the obsolete fact about the old database port", "wipe that remembered preference"]
 tier = "rare"
 permission = "write"
@@ -8989,7 +9000,7 @@ cmd        = "mios-remember forget --key {key!}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "fact, scope=global?, key?"
-desc       = "WRITE a durable FACT to your persistent memory (Letta/MemGPT core-memory, self-editing). Use when the operator tells you something to keep, or you learn a stable fact worth carrying across turns/conversations. scope: global (default) | agent:<name> | conversation:<id>. Optional `key` lets you later memory_replace/memory_forget it."
+desc       = "Store one durable fact in persistent memory (as remember). scope: global (default) | agent:<name> | conversation:<id>; optional key for later memory_update/memory_forget."
 examples   = ["memory_append fact=\"discord channel is #ops\"", "memory_append fact=\"heavy lane runs on port 11441\" key=\"heavy_port\""]
 tier = "rare"
 permission = "write"
@@ -9043,7 +9054,7 @@ cmd        = "mios-remember update --key {key!} {fact!}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "ns, query?, limit=20?"
-desc       = "LIST nodes in the local notes vault (the offline second-brain) at the cheap one-line (L0) tier for navigation. Pick a namespace: `skills` (self-learned SKILL.md files), `knowledge` (every finished Q&A), `memory` (stored AI memories). Skim these abstracts FIRST, then notes_vault_read the right node at a deeper tier. This is the local vault index, NOT web/file/RAG search."
+desc       = "List notes-vault nodes as one-line L0 abstracts in a namespace: skills, knowledge (finished Q&A) or memory. Skim first, then notes_vault_read a node deeper. The local vault index, not web, file or RAG search."
 model_name = "notes_vault_list"
 examples   = ["list the skills in my notes vault", "show me what's stored in the second brain knowledge namespace", "browse the knowledge vault entries", "what nodes are in my notes vault memory namespace"]
 tier = "rare"
@@ -9066,7 +9077,7 @@ cmd        = "mios-viking ls {ns} {query?--query} --limit {limit=20}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "node, tier=l0?"
-desc       = "READ ONE node from the local notes vault at a chosen detail TIER (hierarchical gating): l0 = one-line abstract, l1 = structured overview (generated on read), l2 = raw full content (most context, fetch only when truly needed). `node` is `skills/<file>` or `knowledge/<id>` obtained from notes_vault_list / notes_vault_search. This reads a vault node, NOT a disk file (read_file) and NOT a web page."
+desc       = "Read one notes-vault node (skills/<file> or knowledge/<id> from notes_vault_list/search) at tier l0 (abstract), l1 (overview) or l2 (full). Not disk files (read_file) or web pages."
 model_name = "notes_vault_read"
 examples   = ["read the full content of that notes vault node", "open knowledge/abc123 from my vault at the overview tier", "show me the l2 raw text of that second-brain entry", "give me the l1 summary of the skill node I just found"]
 tier = "rare"
@@ -9087,7 +9098,7 @@ cmd        = "mios-viking cat {node} --tier {tier=l0}"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, ns?, limit=20?"
-desc       = "SEMANTIC search across the LOCAL notes vault (the offline second-brain: self-learned skills + stored Q&A + AI memory + ingested notes). Matches your query against L0 abstracts and returns hits {id, l0}; then notes_vault_read the best at a deeper tier. This searches YOUR local vault, NOT the OWUI RAG document collections (knowledge_search), NOT the web, NOT files on disk."
+desc       = "Semantic search of the local notes vault (skills, stored Q&A, AI memory, ingested notes) over L0 abstracts; returns {id, l0}, then notes_vault_read. Not RAG collections (knowledge_search), web or disk."
 model_name = "notes_vault_search"
 examples   = ["search my notes vault for what I know about pgvector", "find second-brain entries related to the agent pipeline", "look up stored knowledge about the heavy lane in my vault", "what have I previously learned about WSLg rendering"]
 tier = "rare"
@@ -9109,7 +9120,7 @@ cmd        = "mios-viking find {query!} {ns?--ns} --limit {limit=20}"
 [verbs.os_recipe]
 section    = "OS shell verbs"
 sig        = "name, params?, os?"
-desc       = "Run a PRE-DEFINED, NAMED OS-shell recipe from the [recipes.*] catalog (per-OS templates, shell-escaped, WSL path-converted). You pick an EXISTING recipe by name + params -- you do NOT write the code. Enumerate available recipes via `mios-os-recipe list`. For writing arbitrary code use run_sandboxed_code; for Windows PowerShell use powershell_run."
+desc       = "Run a predefined named recipe from [recipes.*] with params (per-OS templates, shell-escaped, WSL paths converted); you write no code. List them with mios-os-recipe list. Own code: run_sandboxed_code; PowerShell: powershell_run."
 model_name = "run_named_os_recipe"
 examples   = ["run the disk-usage recipe", "execute a named OS recipe with these params", "list available os recipes then run one", "use the predefined cleanup recipe"]
 tier       = "core"
@@ -9132,7 +9143,7 @@ permission = "interactive"
 [verbs.powershell_run]
 section    = "Windows-side shell"
 sig        = "script, timeout=30?, work_dir?"
-desc       = "Execute a PowerShell script on the WINDOWS side (not the Linux sandbox). High-privilege -- tainted sessions are refused; script cap 64 KiB. Object output is flattened to plain text, so cmdlets that emit .NET objects (Get-Service, Get-Process, Get-ChildItem) return readable tables. Use for Windows-host administration / cmdlets. For sandboxed Linux bash/python use run_sandboxed_code instead."
+desc       = "Run a PowerShell script on the Windows host (high privilege; tainted sessions refused; 64 KiB cap). .NET object output is flattened to readable tables. For Windows administration; sandboxed Linux code: run_sandboxed_code."
 examples   = ["run a powershell command on windows", "set a windows firewall rule via powershell", "query windows services with get-service", "run this .ps1 on the host"]
 tier       = "rare"
 permission = "write"
@@ -9155,7 +9166,7 @@ sandbox_profile = "workspace"   # opt-in sandbox confinement (see [dispatch].san
 [verbs.shell_session]
 section = "Persistent shell"
 sig     = "command, session?, timeout=120?"
-desc    = "Run a command in a PERSISTENT bash session whose cwd, environment and history SURVIVE across turns -- `cd /tmp && export FOO=bar` then `echo $PWD $FOO` returns `/tmp bar`. One session per chat, tmux-backed, bwrap-confined at baseline. Use when a workflow needs several steps to share state; for a one-shot isolated command use run_sandboxed_code instead. Output is ACI-elided (head+tail kept) rather than raw-truncated."
+desc    = "Run a command in this chat's persistent bash session (cwd, env and history persist; tmux-backed, bwrap-confined). Output is head+tail elided. For a one-shot isolated command use run_sandboxed_code."
 model_name = "run_in_shell"
 examples = [
   "run these three commands in the same shell",
@@ -9177,7 +9188,7 @@ timeout = { type = "integer", default = 120 }
 hidden = true
 section    = "Doc-gen"
 sig        = "out_path, content, from_fmt=\"markdown\"?"
-desc       = "Author a NEW document FROM TEXT YOU WRITE -> a real office artifact (.docx/.pptx/.xlsx/.pdf/.html). Output format inferred from out_path extension; write markdown (or CSV rows for .xlsx with from_fmt=csv); for .pptx separate slides with a line of ---. Fully local (Pandoc/LibreOffice). Use this to GENERATE a doc from content; to convert an EXISTING file use convert_document_format."
+desc       = "Write a new office document (.docx/.pptx/.xlsx/.pdf/.html, from out_path's extension) from your markdown, or CSV rows for .xlsx; separate .pptx slides with ---. Local Pandoc/LibreOffice. Existing files: convert_document_format."
 model_name = "create_office_document"
 examples   = ["make a docx report from this text", "generate a powerpoint from these slides", "create an excel sheet from this csv", "write a pdf from this markdown"]
 tier = "rare"
@@ -9188,7 +9199,7 @@ cmd        = "mios-docgen build {out_path} --from {from_fmt} --content {content}
   aliases = ["path", "out", "file", "output"]
   [verbs.docgen_build.params.content]
   type    = "string"
-  desc    = "The document content TEXT you write (markdown / CSV rows / html / plain) to render into the document. Inline text -- NOT a file path."
+  desc    = "Inline document text you write (markdown, CSV rows, html or plain), not a file path."
   aliases = ["source", "input", "body"]
   [verbs.docgen_build.params.from_fmt]
   type    = "string"
@@ -9199,7 +9210,7 @@ cmd        = "mios-docgen build {out_path} --from {from_fmt} --content {content}
 hidden = true
 section    = "Doc-gen"
 sig        = "in_path, out_path"
-desc       = "Convert an EXISTING file to another format (.docx->.pdf, .md->.docx, .csv->.xlsx, .pptx->.pdf). Target format inferred from out_path extension. Fully local via Pandoc / LibreOffice headless. Use this to TRANSFORM a file that already exists; to author a NEW doc from text you write use create_office_document."
+desc       = "Convert an existing file to the format of out_path's extension (.docx->.pdf, .md->.docx, .csv->.xlsx, .pptx->.pdf) locally via Pandoc/LibreOffice. To write a new doc from text: create_office_document."
 model_name = "convert_document_format"
 examples   = ["convert this docx to pdf", "turn my markdown file into a word doc", "export the pptx as a pdf", "change this csv into an xlsx"]
 tier = "rare"
@@ -9438,7 +9449,7 @@ linux       = "lsblk -o NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE -J"
 windows     = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command 'Get-Volume | ConvertTo-Json'"
 
 [recipes.os-control-health]
-description = "Probe the Windows OS-control plane (in-session executor :8950 + WSL-interop) and report typed JSON status {executor, interop, blind, reason}. Use to EXPLAIN why a Windows control/recipe action (show-network, windows_desktop_click, launch_windows_app, etc.) returned no data / exit -1 -- if executor is down, tell the operator the control plane is offline rather than guessing."
+description = "Probe the Windows OS-control plane (executor :8950, WSL interop); returns {executor, interop, blind, reason}. Use to explain a Windows action that returned nothing or exit -1; if the executor is down, say so."
 args        = []
 permission  = "read"
 linux       = "/usr/libexec/mios/mios-oscontrol-health"
@@ -19259,7 +19270,7 @@ cmd = "if [ {mode} = list ]; then mios-apps --json || true; elif [ {mode} = sema
 [verbs.fetch_page]
 section = "Discovery / resolution"
 sig = "url, format"
-desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), 'index-md' (markdown of a news/listing/index page via firecrawl), or 'stealth-md' (the article through Camoufox, a stealth Firefox: slower, only for a page that answered the others with a bot check or nothing)."
+desc = "Fetch one target page (never a search-engine URL). format: text (~4k chars), article-md (crawl4ai), index-md (Firecrawl, listing pages), stealth-md (Camoufox, only after a bot check or empty result)."
 tier = "core"
 # stealth-md: the Camoufox fetch, kept as an option (the owner's answer of 5 December 02:00). The crawl service
 # refuses it while [services.webtools].camoufox is off.
@@ -19444,7 +19455,7 @@ cmd = "if [ {action} = 'screenshot' ]; then mios-computer-use screenshot /tmp/li
 [verbs.virtual_controller]
 section = "Computer-use"
 sig = "op, pad?, seat?, stick?, x?, y?, side?, value?, button?, action?, dir?, ms?, hold_ms?, ease?, wait?"
-desc = "Drive a virtual game controller (agent pad) smoothly: op='create' (seat=<label> makes a nested seat's pad), 'stick' (stick=left|right, x/y in -1..1 eased over ms, optional hold_ms then eases back), 'trigger' (side, value 0..1), 'button' (BTN_SOUTH.., action tap|press|release), 'dpad' (dir), 'release' (all to rest), 'assign' (route it into the nested session of seat), 'status', 'destroy', 'list'. Moves the Hypr3D camera/walk smoothly in the room it controls."
+desc = "Drive a virtual gamepad that moves the Hypr3D camera smoothly. op: create(seat), stick(stick,x,y,ms,hold_ms), trigger(side,value), button(button,action), dpad(dir), release, wait, assign/unassign, status, info, destroy, list."
 examples = ["create a virtual controller for nested seat agent1", "walk forward with the virtual controller for 1.5 seconds", "turn the 3D camera right smoothly", "press A on the agent pad"]
 tier = "rare"
 permission = "write"

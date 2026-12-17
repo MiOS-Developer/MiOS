@@ -135,6 +135,14 @@ def configure(*, verb_catalog=None, a2a_peers=None, a2a_peers_lock=None,
     if mcp_client_lock is not None:
         g["_MCP_CLIENT_LOCK"] = mcp_client_lock
 
+
+def _verb_annotations(permission: str, destructive: bool) -> dict:
+    """MCP 2025-11-25 ToolAnnotations for a verb: read -> readOnlyHint; any
+    other tier is a non-read-only write, destructive only when declared."""
+    if permission == "read" and not destructive:
+        return {"readOnlyHint": True}
+    return {"readOnlyHint": False, "destructiveHint": bool(destructive)}
+
 async def list_verbs_logic(include_rare: bool = True) -> JSONResponse:
     tools = []
     for vname, vcfg in _VERB_CATALOG.items():
@@ -145,10 +153,9 @@ async def list_verbs_logic(include_rare: bool = True) -> JSONResponse:
         for argname, argcfg in (vcfg.get("params") or {}).items():
             if not isinstance(argcfg, dict):
                 continue
-            spec: dict = {
-                "type": argcfg.get("type", "string"),
-                "description": argcfg.get("desc", ""),
-            }
+            spec: dict = {"type": argcfg.get("type", "string")}
+            if argcfg.get("desc"):
+                spec["description"] = argcfg["desc"]
             if argcfg.get("enum"):
                 spec["enum"] = list(argcfg["enum"])
             if "default" in argcfg:
@@ -156,6 +163,9 @@ async def list_verbs_logic(include_rare: bool = True) -> JSONResponse:
             else:
                 required.append(argname)
             props[argname] = spec
+        perm = vcfg.get("permission") or "read"
+        destructive = (vcfg.get("tier") == "destructive"
+                       or vcfg.get("destructive") is True)
         tools.append({
             "name": vname,
             "description": vcfg.get("desc", ""),
@@ -165,11 +175,15 @@ async def list_verbs_logic(include_rare: bool = True) -> JSONResponse:
                 "required": required,
                 "additionalProperties": False,
             },
-            "annotations": {
-                "section": vcfg.get("section", ""),
-                "tier": vcfg.get("tier", "common"),
-                "readOnlyHint": vcfg.get("permission") == "read",
-                "permission": vcfg.get("permission", "read"),
+            # MCP ToolAnnotations carry only spec hints. A verb with no
+            # permission is a read verb everywhere else (x-mios-permission,
+            # the RBAC tiers), so it is read-only here too. MiOS-specific
+            # fields live in _meta under the "mios/" prefix.
+            "annotations": _verb_annotations(perm, destructive),
+            "_meta": {
+                "mios/section": vcfg.get("section", ""),
+                "mios/tier": vcfg.get("tier", "common"),
+                "mios/permission": perm,
             },
         })
     return JSONResponse({"tools": tools})
