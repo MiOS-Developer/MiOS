@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace role projection, pre-tool workspace-only guard, and native Rust daemon typed supervision.
+# AI-hint: Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace and role agent projection (per-CLI schemas), pre-tool workspace-only guard, and native Rust daemon typed supervision.
 # AI-related: tools/native/mios-agent-relay/src/supervision.rs, usr/libexec/mios/mios-workspace-guard, tools/render-mios-workspace-agent.py
 import importlib.machinery
 import importlib.util
@@ -35,8 +35,24 @@ def _load_guard():
 guard = _load_guard()
 
 
+def _load_render():
+    spec = importlib.util.spec_from_file_location("render_mios_workspace_agent", RENDER_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+render = _load_render()
+ROLE_NAMES = sorted(p.stem for p in (ROOT / ".agents/agents").glob("*.md"))
+ROLE_SAMPLE = (
+    "---\nname: probe\naliases:\n  - probe-alias\nrole: Probe Role\n"
+    "description: Probe description.\nmodel: inherit\ntools:\n  - view_file\n  - write_to_file\n"
+    "---\n\n# probe\n\n" + render.ROUTING_POINTER + "\n\nBody.\n"
+)
+
+
 class TestWorkspaceProfilesAndInventory(unittest.TestCase):
-    def test_nine_projected_assets_match_role_and_antigravity_agents_discoverable(self):
+    def test_projected_assets_match_sources_and_antigravity_agents_discoverable(self):
         proc = subprocess.run(
             [sys.executable, str(RENDER_PATH), "--root", str(ROOT), "--check"],
             capture_output=True,
@@ -44,7 +60,9 @@ class TestWorkspaceProfilesAndInventory(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-        self.assertIn("9 MiOS Workspace assets verified", proc.stdout)
+        # 9 mios-workspace assets + subagents.json + one Claude agent per role.
+        self.assertIn(f"{10 + len(ROLE_NAMES)} MiOS agent assets verified", proc.stdout)
+        self.assertEqual(len(ROLE_NAMES), 8, ROLE_NAMES)
 
         agy_role = ROOT / ".agents/agents/mios-workspace/agent.md"
         text = agy_role.read_text(encoding="utf-8")
@@ -54,10 +72,41 @@ class TestWorkspaceProfilesAndInventory(unittest.TestCase):
         self.assertIn("## Worker role", text)
         self.assertIn("## Head role (only when explicitly assigned)", text)
         self.assertIn("# MiOS Workspace agent", text)
+        self.assertIn("## MiOS workspace routing", text)
 
-        for toml_rel in (".codex/agents/mios-workspace.toml", ".vibe/agents/mios-workspace.toml"):
-            parsed = tomllib.loads((ROOT / toml_rel).read_text(encoding="utf-8"))
-            self.assertEqual(parsed["name"], "mios-workspace")
+        codex = tomllib.loads((ROOT / ".codex/agents/mios-workspace.toml").read_text(encoding="utf-8"))
+        self.assertEqual(codex["name"], "mios-workspace")
+        vibe = tomllib.loads((ROOT / ".vibe/agents/mios-workspace.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("name", vibe)
+        self.assertEqual(vibe["display_name"], "MiOS Workspace")
+
+    def test_check_fails_on_a_drifted_or_stale_projection(self):
+        with tempfile.TemporaryDirectory(prefix="mios-render-") as directory:
+            root = Path(directory)
+            for rel in (render.ROLE, render.SYSTEM):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text((ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+            (root / render.ROLE_DIR).mkdir(parents=True, exist_ok=True)
+            (root / render.ROLE_DIR / "probe.md").write_text(ROLE_SAMPLE, encoding="utf-8")
+
+            def run(*extra):
+                return subprocess.run([sys.executable, str(RENDER_PATH), "--root", str(root), *extra],
+                                      capture_output=True, text=True, check=False)
+            self.assertNotEqual(run("--check").returncode, 0)  # nothing projected yet
+            self.assertEqual(run().returncode, 0)
+            self.assertEqual(run("--check").returncode, 0)
+            claude = root / ".claude/agents/probe.md"
+            claude.write_text(claude.read_text(encoding="utf-8") + "drift\n", encoding="utf-8")
+            self.assertIn("outdated asset: .claude/agents/probe.md", run("--check").stderr)
+            self.assertEqual(run().returncode, 0)
+            # Removing the source role leaves a stale projection that --check names and a write removes.
+            (root / render.ROLE_DIR / "probe.md").unlink()
+            self.assertIn("stale projection", run("--check").stderr)
+            self.assertEqual(run().returncode, 0)
+            self.assertFalse(claude.exists())
+            # A hand-written file at a projected path is never overwritten.
+            (root / render.SUBAGENTS).write_text("{}\n", encoding="utf-8")
+            self.assertIn("refusing to overwrite", run().stderr)
 
     def test_harness_inventory_covers_all_mios_harnesses_and_marks_unsupported_honestly(self):
         inv = guard.HARNESS_CAPABILITIES
@@ -315,6 +364,7 @@ class TestNativeRustDaemonSupervisionAndCanary(unittest.TestCase):
         self.assertTrue(by_pane["%40"]["auth_challenge_id"])
         self.assertEqual(by_pane["%24"]["state"], "running")
         self.assertEqual(by_pane["%9"]["state"], "idle")
+
 
 
 if __name__ == "__main__":

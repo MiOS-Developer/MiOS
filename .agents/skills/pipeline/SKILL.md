@@ -1,51 +1,52 @@
 ---
 name: pipeline
-description: Execute sequential MiOS CI/CD pipeline verification including environment checks, SSOT integrity, test suites, credential audits, and projection synchronization.
+description: Run the sequential MiOS CI/CD pipeline - environment checks, SSOT integrity, standing mios-gate audits, unit tests with two-sided controls, credential audits, projection sync and the artifacting cycle. Use for /pipeline, a gate audit, or before committing MiOS changes.
 ---
 
-# MiOS Pipeline Execution Workflow (AGY)
+# MiOS pipeline (AGY)
 
-This workflow defines the sequential pipeline verification and build cycle for Antigravity agents operating in MiOS CI/CD automation.
+Sequential verification and build cycle for agents in MiOS CI/CD. The
+`mios-cicd` plugin rules (`.agents/plugins/mios-cicd/rules/AGENTS.md`) apply
+while it runs. Run every step from the repository root.
 
-## Pipeline Steps
-
-### Step 1: Pre-Flight Environment Validation
-- Confirm container or host environment: `bootc`, `podman`, `systemd`, `rustc`, `cargo`.
+## Step 1: Pre-flight environment
+- Confirm the container or host tools: `bootc`, `podman`, `systemd`, `rustc`, `cargo`.
 - Confirm `MIOS_AI_ENDPOINT` is reachable and OpenAI-API compliant.
-- Ensure Linux keyring daemon (`gnome-keyring` or `secret-tool`) is available for credential retrieval.
+- Confirm a Linux keyring (`gnome-keyring` or `secret-tool`) for credential retrieval.
 
-### Step 2: SSOT Integrity & Phase Registry
-- Validate `usr/share/mios/mios.toml` syntax:
-  ```bash
-  python3 -c "import tomllib; tomllib.load(open('usr/share/mios/mios.toml', 'rb'))"
-  ```
-- Verify phase registry and ratchet ceilings:
-  ```bash
-  src/mios-rs/target/debug/mios-gate phase-registry --root /workspaces/MiOS
-  src/mios-rs/target/debug/mios-gate ratchet-direction --root /workspaces/MiOS
-  ```
+## Step 2: SSOT integrity and phase registry
+```bash
+python3 -c "import tomllib; tomllib.load(open('usr/share/mios/mios.toml', 'rb'))"
+src/mios-rs/target/debug/mios-gate phase-registry --root /workspaces/MiOS
+src/mios-rs/target/debug/mios-gate ratchet-direction --root /workspaces/MiOS
+```
 
-### Step 3: Test Suites & Regression Verification
-- Run registered test suites:
-  ```bash
-  python3 tools/ci-suites.py --check
-  ```
-- Run targeted tier 1 tests for changed domains.
+## Step 3: Tests and regressions
+```bash
+python3 tools/ci-suites.py --check
+python3 tests/<test-name>.py        # each affected test
+```
+Run targeted tier 1 tests for the changed domains. Every change needs two
+sided controls: the positive control passes, and a planted negative control
+fails for the expected reason.
 
-### Step 4: Security & Credentials Audit
-- Enforce zero credential literals in system units and scripts:
-  ```bash
-  src/mios-rs/target/debug/mios-gate credential-literals --root /workspaces/MiOS
-  src/mios-rs/target/debug/mios-gate version-literals-ssot --root /workspaces/MiOS
-  src/mios-rs/target/debug/mios-gate signature-policy --root /workspaces/MiOS
-  ```
+## Step 4: Security and credentials audit
+```bash
+src/mios-rs/target/debug/mios-gate credential-literals --root /workspaces/MiOS
+src/mios-rs/target/debug/mios-gate version-literals-ssot --root /workspaces/MiOS
+src/mios-rs/target/debug/mios-gate signature-policy --root /workspaces/MiOS
+```
+Zero credential literals in system units and scripts.
 
-### Step 5: Total Projection Synchronization
-- Re-project all downstream targets from the SSOT:
-  ```bash
-  bash ./tools/sync-generated.sh
-  ```
-- Assert that no unstaged or unsynchronized diffs exist:
-  ```bash
-  git status --porcelain
-  ```
+## Step 5: Projection sync
+```bash
+bash ./tools/sync-generated.sh
+git diff --exit-code
+git status --porcelain
+```
+No unsynchronized or unstaged projection diffs may remain.
+
+## Step 6: Artifacting (release cycles)
+For a release, continue with the `artifacting` skill
+(`.agents/skills/artifacting/SKILL.md`): UKI kargs, SBOM and signature
+policy, manpage and globals projections, test receipts and ledger entries.

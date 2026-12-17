@@ -65,6 +65,9 @@ def _configure_stubs(client_payload=None):
                      "params": {"name": {"type": "string", "desc": "app"}}},
         "rare_verb": {"desc": "rare", "section": "x", "tier": "rare",
                       "permission": "admin", "params": {}},
+        "noperm_verb": {"desc": "no permission key", "section": "x", "params": {}},
+        "wipe_verb": {"desc": "wipe", "section": "x", "tier": "destructive",
+                      "permission": "write", "params": {}},
     }
 
     class _Ledger:
@@ -146,14 +149,29 @@ def main():
           t0 and t0["inputSchema"]["additionalProperties"] is False)
     check("verbs: required derived (no default => required)",
           t0 and "name" in t0["inputSchema"]["required"])
-    check("verbs: annotations.permission",
-          t0 and t0["annotations"]["permission"] == "read")
+    check("verbs: permission moved to _meta",
+          t0 and t0["_meta"]["mios/permission"] == "read")
+    check("verbs: annotations carry only MCP ToolAnnotations hints",
+          all(set(t["annotations"]) <= {"title", "readOnlyHint", "destructiveHint",
+                                        "idempotentHint", "openWorldHint"}
+              for t in b["tools"]))
+    check("verbs: read verb is readOnlyHint", t0 and t0["annotations"]["readOnlyHint"] is True)
+    rv = next((t for t in b["tools"] if t["name"] == "rare_verb"), None)
+    check("verbs: non-read verb is not read-only",
+          rv and rv["annotations"] == {"readOnlyHint": False, "destructiveHint": False})
+    nv = next((t for t in b["tools"] if t["name"] == "noperm_verb"), None)
+    check("verbs: missing permission is read for RBAC but not advertised read-only",
+          nv and nv["annotations"]["readOnlyHint"] is False
+          and nv["_meta"]["mios/permission"] == "read")
+    dv = next((t for t in b["tools"] if t["name"] == "wipe_verb"), None)
+    check("verbs: tier destructive sets destructiveHint",
+          dv and dv["annotations"] == {"readOnlyHint": False, "destructiveHint": True})
     r2 = _body(asyncio.run(M.list_verbs_logic(include_rare=False)))
     check("verbs: rare excluded when include_rare False",
           all(t["name"] != "rare_verb" for t in r2["tools"]))
 
     ot = _body(asyncio.run(M.list_verbs_openai_tools_logic(include_rare=True)))
-    check("openai-tools: count == 2", ot["count"] == 2)
+    check("openai-tools: count == 4", ot["count"] == 4)
     check("openai-tools: function name projected",
           any(t["function"]["name"] == "open_app" for t in ot["tools"]))
 

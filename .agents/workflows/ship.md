@@ -13,5 +13,5 @@ Alias: `/sh <source_branch>`
 
 ## Protocol
 1. Validate pre-flight checks (clean git status, passing tests, passed review).
-2. Execute merge: `python3 reference/ship.py $ARGUMENTS`.
+2. Execute merge: `python3 .agents/skills/dev-loop/reference/ship.py $ARGUMENTS`.
 3. Reconcile branch, prune ephemeral worktree, and append entry to `CHANGELOG.md`.

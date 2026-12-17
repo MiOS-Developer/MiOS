@@ -48,7 +48,7 @@ operator front-end          (Open WebUI, Discord/chat gateway, or the `mios` CLI
   Hermes (port key hermes)               (hermes-agent.service)
       │  ├─ OpenAI-compatible agent gateway: sessions, the tool-loop, skills,
       │  │   browser/CDP control
-      │  ├─ skills: mios-environment, windows-control, pc-control,
+      │  ├─ skills: mios-environment, desktop-control, pc-control,
       │  │           parallel-fanout, self-improvement, ...
       │  ├─ tools: terminal, file, web, delegation, skills, memory, todo,
       │  │           session_search, code_execution, browser, discord,

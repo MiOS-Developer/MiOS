@@ -262,6 +262,12 @@ _mios_input MIOS_PORTS_OPENCODE_GATEWAY MIOS_PORT_OPENCODE_GATEWAY MIOS_OPENCODE
 : "${MIOS_AGENT_CLI_LINUX_PREFIX:=/usr/lib/mios/agent-cli}"
 : "${MIOS_AGENT_CLI_NODE_MIN_MAJOR:=22}"
 : "${MIOS_AGENT_CLI_PYTHON:=python3.12}"
+: "${MIOS_AGENT_CLI_SKILLS_ENABLED:=true}"
+: "${MIOS_AGENT_CLI_SKILLS_IMAGE_TREES:=/usr/share/mios/ai/skills,/.agents/skills}"
+[ -n "${MIOS_AGENT_CLI_SKILLS_REPO_TREES+x}" ] || MIOS_AGENT_CLI_SKILLS_REPO_TREES='{ path = "skills", repo = "-dev-loop" },{ path = ".agents/skills", repo = "MiOS" }'
+: "${MIOS_WORKSPACE_ROOT:=/workspaces}"
+[ -n "${MIOS_AGENT_CLI_SKILLS_ROOTS+x}" ] || MIOS_AGENT_CLI_SKILLS_ROOTS="${MIOS_WORKSPACE_ROOT:-}"',~,~/wt/mios-workspaces'
+: "${MIOS_AGENT_CLI_SKILLS_TARGETS:=.agents/skills,.claude/skills,.gemini/config/skills,.vibe/skills}"
 [ -n "${MIOS_AGENT_CLI_TOOLS+x}" ] || MIOS_AGENT_CLI_TOOLS='{ executable = "/usr/bin/hermes", experimental = false, header_ascii = "[he]", header_glyph = "⚚", kind = "native", launch_template = "hermes chat -q {task}", mcp = false, name = "hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", required_credentials = [], system_owned = true },{ experimental = false, header_ascii = "[vb]", header_glyph = "󱠾", kind = "python", launch_template = "vibe --prompt {task} --output json", mcp = false, name = "vibe", package = "mistral-vibe", required_credentials = ["MISTRAL_API_KEY"] },{ experimental = false, header_ascii = "[cl]", header_glyph = "󰚩", kind = "npm", launch_template = "claude -p {task}", mcp = true, name = "claude", package = "@anthropic-ai/claude-code", required_credentials = ["ANTHROPIC_API_KEY"], env = { DISABLE_AUTOUPDATER = "1" } },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, header_ascii = "[cl]", header_glyph = "󰚩", kind = "cloud", launch_template = "claude --cloud {task}", mcp = true, name = "claude-cloud", package = "@anthropic-ai/claude-code", required_credentials = ["ANTHROPIC_API_KEY"], result_template = "claude --teleport {id}", status_template = "claude -p \"msg\" --cloud {session} --output-format json", env = { DISABLE_AUTOUPDATER = "1" } },{ experimental = false, header_ascii = "[cx]", header_glyph = "", kind = "npm", launch_template = "codex exec {task}", mcp = true, name = "codex", package = "@openai/codex", required_credentials = ["OPENAI_API_KEY"] },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = true, header_ascii = "[cx]", header_glyph = "", kind = "cloud", launch_template = "codex cloud exec --env {env_id} {task}", mcp = true, name = "codex-cloud", package = "@openai/codex", required_credentials = ["OPENAI_API_KEY"], result_template = "codex apply {task_id}", status_template = "codex cloud list --json" },{ experimental = false, header_ascii = "[gm]", header_glyph = "󰊭", kind = "npm", launch_template = "gemini -p {task} -o json --approval-mode default", mcp = true, name = "gemini", package = "@google/gemini-cli", required_credentials = ["GEMINI_API_KEY"] },{ experimental = false, header_ascii = "[cp]", header_glyph = "", kind = "npm", launch_template = "copilot --exec {task}", mcp = true, name = "copilot", package = "@github/copilot", required_credentials = ["GITHUB_TOKEN"] },{ experimental = false, header_ascii = "[oc]", header_glyph = "", kind = "npm", launch_template = "opencode run {task}", mcp = true, name = "opencode", package = "@opencode/cli", required_credentials = [] },{ bundle = "cloud", experimental = false, header_ascii = "[zc]", header_glyph = "󰨞", kind = "native", launch_template = "zcode {task}", mcp = true, name = "zcode", required_credentials = [], runtime_backend = "cloud", windows_binary = "zcode.cmd" },{ experimental = false, header_ascii = "[ag]", header_glyph = "󰒋", kind = "native", launch_template = "agy -p {task} --output-format json", mcp = true, name = "agy", required_credentials = ["ANTIGRAVITY_API_KEY"] },{ experimental = false, header_ascii = "[ai]", header_glyph = "󰚩", kind = "python", launch_template = "aider --message {task}", mcp = false, name = "aider", required_credentials = ["OPENAI_API_KEY"] },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, header_ascii = "[jl]", header_glyph = "󰊤", kind = "cloud", launch_template = "jules remote new --repo {repo} --session {task}", mcp = false, name = "jules", package = "@google/jules", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"], result_template = "jules remote pull --session {id}", status_template = "jules remote list --session" },{ branch_rule = "^cloud/[a-zA-Z0-9._-]+$", experimental = false, header_ascii = "[gh]", header_glyph = "", kind = "cloud", launch_template = "gh agent-task create {task} -b {base} -R {repo}", mcp = false, name = "gh-agent-task", required_credentials = ["GITHUB_TOKEN"], result_template = "gh agent-task view {id} --json pullRequestUrl", status_template = "gh agent-task view {id} --json state,pullRequestUrl" }'
 : "${MIOS_AGENT_CLI_UV_PACKAGE:=uv}"
 : "${MIOS_AGENT_CLI_VIBE_PACKAGE:=mistral-vibe}"
@@ -3599,7 +3605,6 @@ _mios_input MIOS_PATHS_VAR_AGENTS_DIR MIOS_VAR_AGENTS_DIR || { return 1 2>/dev/n
 [ -n "${MIOS_PATHS_VAR_AGENTS_DIR+x}" ] || MIOS_PATHS_VAR_AGENTS_DIR="${MIOS_VAR_DIR:-}"'/agents'
 [ -n "${MIOS_IDE_MIGRATE_FROM+x}" ] || MIOS_IDE_MIGRATE_FROM="${MIOS_PATHS_VAR_AGENTS_DIR:-}"
 : "${MIOS_WORKSPACE_PRIMARY:=MiOS}"
-: "${MIOS_WORKSPACE_ROOT:=/workspaces}"
 [ -n "${MIOS_IDE_OPEN+x}" ] || MIOS_IDE_OPEN="${MIOS_WORKSPACE_ROOT:-}"'/'"${MIOS_WORKSPACE_PRIMARY:-}"'/mios.code-workspace'
 : "${MIOS_IDE_SETTINGS:=.dotfiles/code-server/settings.json,etc/skel/.local/share/code-server/User/settings.json}"
 : "${MIOS_IDE_UNIT:=mios-ide.service}"
@@ -4721,6 +4726,10 @@ _mios_input MIOS_PORTS_LOGIN_DB_VOTE MIOS_PORT_LOGIN_DB_VOTE MIOS_LOGIN_DB_VOTE_
 : "${MIOS_MCP_AGENTS_WAKE_QUIESCENCE_STOPS_WAKE:=true}"
 : "${MIOS_MCP_AGENTS_WAKE_STATE_RELPATH:=mios/supervision-state.json}"
 : "${MIOS_MCP_AGENTS_WAKE_WAKE_QUEUE_RELPATH:=mios/wake-queue.json}"
+: "${MIOS_MCP_CATALOG_DESC_MAX_CHARS:=240}"
+: "${MIOS_MCP_CATALOG_MAX_BYTES:=88363}"
+: "${MIOS_MCP_CATALOG_OPEN_WORLD_SECTIONS:=Messaging}"
+: "${MIOS_MCP_CATALOG_OPEN_WORLD_VERBS:=web_search,web_scrape,crawl,web_extract,fetch_page,open_url}"
 : "${MIOS_MCP_FEDERATION_CALL_TIMEOUT_S:=300}"
 : "${MIOS_MCP_FEDERATION_CATALOG_CACHE:=true}"
 : "${MIOS_MCP_FEDERATION_ENABLED:=true}"
@@ -5113,14 +5122,14 @@ _mios_input MIOS_URLS_OTELCOL_UI MIOS_OTELCOL_UI_URL || { return 1 2>/dev/null |
 : "${MIOS_OWUI_PRELOAD_CONTEXT_MIDDLEWARE:=/app/backend/open_webui/utils/middleware.py}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_MISC:=/app/backend/open_webui/utils/misc.py}"
 : "${MIOS_OWUI_PRELOAD_CONTEXT_PATCH:=/usr/share/mios/open-webui/patches/preload-context.patch}"
-: "${MIOS_OWUI_SKILLS_CATALOG:=agents,app-launch,artifacting,dev-loop,dev-pipeline,find-files-and-apps,linux-control,mios-environment,mios-skill-catalog,opencode-delegation,package-management,parallel-fanout,pipeline,self-improvement,source-command-loop-grill,windows-control}"
+: "${MIOS_OWUI_SKILLS_CATALOG:=agents,artifacting,desktop-control,dev-loop,find-and-launch,mios-environment,mios-skill-catalog,opencode-delegation,package-management,parallel-fanout,pipeline,self-improvement}"
 : "${MIOS_OWUI_SKILLS_ID_PREFIX:=mios-}"
 : "${MIOS_OWUI_SKILLS_MANAGED:=true}"
 : "${MIOS_OWUI_SKILLS_MAX_FILES:=100}"
 : "${MIOS_OWUI_SKILLS_MAX_FILE_BYTES:=1048576}"
 : "${MIOS_OWUI_SKILLS_MAX_PACKAGE_BYTES:=4194304}"
 : "${MIOS_OWUI_SKILLS_NAME_PREFIX:=MiOS: }"
-: "${MIOS_OWUI_SKILLS_SOURCE_DIRS:=/.agents/skills,/usr/share/mios/hermes/skills,/.agents/plugins/mios-cicd/skills}"
+: "${MIOS_OWUI_SKILLS_SOURCE_DIRS:=/.agents/skills,/usr/share/mios/hermes/skills}"
 : "${MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS:=320}"
 [ -n "${MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE+x}" ] || MIOS_OWUI_SYSTEM_PROMPT_TEMPLATE='# MiOS AI
 Front door of MiOS, a local-first agentic OS. You refine intent, plan,

@@ -563,35 +563,31 @@ def _render_recipe_catalog(rec: dict) -> str:
     return "\n".join(lines)
 
 def _recipe_to_openai_tool(name: str, cfg: dict) -> dict:
+    # A property's name already says what it is; a description is emitted only
+    # when the SSOT gives one (no "value for <arg>" filler on the wire).
     args_raw = cfg.get("args") or []
     props: dict = {}
     if isinstance(args_raw, dict):
         for argname, argcfg in args_raw.items():
             if isinstance(argcfg, dict):
-                spec = {
-                    "type": [argcfg.get("type", "string"), "null"],
-                    "description": argcfg.get("desc") or argcfg.get("description") or f"value for {argname}"
-                }
+                spec = {"type": [argcfg.get("type", "string"), "null"]}
+                desc = argcfg.get("desc") or argcfg.get("description")
+                if desc:
+                    spec["description"] = desc
                 if "enum" in argcfg:
                     spec["enum"] = list(argcfg["enum"]) + [None]
                 props[argname] = spec
             else:
-                props[argname] = {
-                    "type": ["string", "null"],
-                    "description": f"value for {argname}",
-                }
+                props[argname] = {"type": ["string", "null"]}
     else:
         for argname in args_raw:
             if not isinstance(argname, str) or not argname:
                 continue
-            props[argname] = {
-                "type": ["string", "null"],
-                "description": f"value for {argname}",
-            }
+            props[argname] = {"type": ["string", "null"]}
     if "os" not in props:
         props["os"] = {
             "type": ["string", "null"],
-            "description": "target OS selector (optional; defaults to host)",
+            "description": "Target OS; defaults to host",
         }
     return {
         "type": "function",
@@ -617,7 +613,9 @@ def _verb_to_openai_tool(vname: str, vcfg: dict) -> dict:
         if not isinstance(argcfg, dict):
             continue
         _t = argcfg.get("type", "string")
-        spec: dict = {"description": argcfg.get("desc", "")}
+        spec: dict = {}
+        if argcfg.get("desc"):
+            spec["description"] = argcfg["desc"]
         if argcfg.get("enum"):
             spec["enum"] = list(argcfg["enum"])
         if "default" in argcfg:
@@ -629,7 +627,7 @@ def _verb_to_openai_tool(vname: str, vcfg: dict) -> dict:
         required.append(argname)
         props[argname] = spec
     _facing = str(vcfg.get("model_name", "") or "").strip() or vname
-    return {
+    row = {
         "type": "function",
         "function": {
             "name": _facing,
@@ -646,3 +644,13 @@ def _verb_to_openai_tool(vname: str, vcfg: dict) -> dict:
         "x-mios-permission": vcfg.get("permission", "read"),
         "x-mios-section": vcfg.get("section", ""),
     }
+    # The MCP projection maps this to annotations.destructiveHint. Emitted only
+    # for tier="destructive" (or destructive=true) so other rows stay unchanged.
+    if vcfg.get("tier") == "destructive" or vcfg.get("destructive") is True:
+        row["x-mios-destructive"] = True
+    # readOnlyHint is a promise an MCP client may auto-approve on, so only an
+    # explicitly declared read verb earns it; an unset permission stays a
+    # read for RBAC (x-mios-permission) but is not advertised as read-only.
+    if vcfg.get("permission") == "read":
+        row["x-mios-read-only"] = True
+    return row

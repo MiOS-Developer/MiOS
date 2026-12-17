@@ -1222,6 +1222,10 @@ mcp.protocol_version  MIOS_MCP_PROTOCOL_VERSION
 mcp.python  MIOS_MCP_PYTHON
 mcp.wheelhouse  MIOS_MCP_WHEELHOUSE
 mcp.python_packages  MIOS_MCP_PYTHON_PACKAGES
+mcp.catalog.desc_max_chars  MIOS_MCP_CATALOG_DESC_MAX_CHARS
+mcp.catalog.max_bytes  MIOS_MCP_CATALOG_MAX_BYTES
+mcp.catalog.open_world_verbs  MIOS_MCP_CATALOG_OPEN_WORLD_VERBS
+mcp.catalog.open_world_sections  MIOS_MCP_CATALOG_OPEN_WORLD_SECTIONS
 mcp.gateway.service  MIOS_MCP_GATEWAY_SERVICE
 mcp.gateway.sign_in  MIOS_MCP_GATEWAY_SIGN_IN
 mcp.gateway.portal  MIOS_MCP_GATEWAY_PORTAL

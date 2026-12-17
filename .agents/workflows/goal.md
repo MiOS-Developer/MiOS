@@ -15,7 +15,7 @@ You are executing a goal-oriented engineering workflow for the input:
      a. Initialize `GOALS.md` with explicit stopping conditions and acceptance invariants.
      b. Decompose into `tasks.jsonl`.
      c. Launch the `/dev-loop` heartbeat orchestrator across isolated git worktrees.
-     d. Iterate until `reference/goal.py eval` confirms all stopping conditions pass.
+     d. Iterate until `.agents/skills/dev-loop/reference/goal.py eval` confirms all stopping conditions pass.
      e. Execute atomic merge gates and commit with cryptographic artifact proofs.
    - Otherwise, initialize or evaluate the current repository goal stopping conditions.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Import the SSOT-selected canonical SKILL.md packages through maintained Open WebUI skills APIs, preserving operator skills, grants and activation choices. Export is portable and apply is explicit; no model bindings or prompt bodies are installed.
-# AI-related: usr/share/mios/mios.toml [owui.skills], .agents/skills, usr/share/mios/hermes/skills, .agents/plugins/mios-cicd/skills, usr/libexec/mios/mios-hermes-firstboot, tests/test-owui-canonical-skills.py
+# AI-related: usr/share/mios/mios.toml [owui.skills], .agents/skills, usr/share/mios/hermes/skills, usr/libexec/mios/mios-hermes-firstboot, tests/test-owui-canonical-skills.py
 """Canonical procedural skills, distinct from mined DAGs and RAG knowledge.
 
 --export emits the maintained Open WebUI JSON import format. --plan authenticates
