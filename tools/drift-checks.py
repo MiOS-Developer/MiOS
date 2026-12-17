@@ -5463,6 +5463,85 @@ def check_portal_product() -> int:
     return 0
 
 
+def check_fapolicyd_trust() -> int:
+    """Every native /usr/libexec/mios binary is enrolled in fapolicyd file trust (task_1692).
+
+    The expected set is derived from the SSOT [build.native] catalog by the same
+    helper phase 40 runs (usr/lib/fapolicyd/mios-native-trust), so there is no
+    hand-kept copy to drift. Source mode proves phase 40 enrolls them and that
+    [security.fapolicyd_trust].roots covers them; given a drop-in
+    (``--manifest PATH`` / ``--image-root R``, or one present under the root)
+    it fails naming each binary missing from it.
+    """
+    import importlib.machinery, importlib.util
+
+    root = os.environ["MIOS_DRIFT_ROOT"]
+    args = sys.argv[2:]
+    manifests, image_root = [], None
+    while args:
+        flag = args.pop(0)
+        if flag in ("--manifest", "--image-root") and args:
+            if flag == "--manifest":
+                manifests.append(os.path.abspath(args.pop(0)))
+            else:
+                image_root = os.path.abspath(args.pop(0))
+        else:
+            print(f"    fapolicyd-trust: unknown argument {flag!r}", file=sys.stderr)
+            return 2
+    helper_rel = "usr/lib/fapolicyd/mios-native-trust"
+    phase_rel = "automation/40-fapolicyd-trust.sh"
+    helper = os.path.join(root, helper_rel)
+    if not os.path.isfile(helper):
+        print(f"    missing {helper_rel}: nothing derives or enrolls the native libexec trust list", file=sys.stderr)
+        return 1
+    loader = importlib.machinery.SourceFileLoader("mios_native_trust", helper)
+    spec = importlib.util.spec_from_loader("mios_native_trust", loader)
+    mnt = importlib.util.module_from_spec(spec)
+    loader.exec_module(mnt)
+    doc = mnt.load_ssot(root)
+    libexec, manifest_path = mnt.settings(doc)
+    want = mnt.expected(doc)
+    viol = []
+    if not any(k == "required" for k in want.values()):
+        viol.append(f"missing: [build.native] yields no native binary reachable in {libexec}")
+    try:
+        phase = open(os.path.join(root, phase_rel), encoding="utf-8").read()
+    except OSError:
+        phase = ""
+    code = "\n".join(l for l in phase.splitlines() if not l.lstrip().startswith("#"))
+    for verb in ("write", "verify"):
+        if not re.search(r"mios-native-trust[\"'}]*\S*\s+" + verb + r"\b|\$_trust_helper\"?\s+" + verb + r"\b", code):
+            for target in want:
+                viol.append(f"missing: {target} -- {phase_rel} never runs mios-native-trust {verb}, "
+                            f"so it is not enrolled in {manifest_path}")
+            break
+    roots = [str(r).rstrip("/") for r in
+             (((doc.get("security") or {}).get("fapolicyd_trust") or {}).get("roots") or [])]
+    for target in want:
+        if not any(target.startswith(r + "/") for r in roots):
+            viol.append(f"missing: {target} is under no [security.fapolicyd_trust].roots entry "
+                        "(miosd harden --refresh-trust would drop it)")
+    if image_root and not manifests:
+        manifests = [os.path.join(image_root, manifest_path.lstrip("/"))]
+    if not manifests and image_root is None:
+        built = os.path.join(root, manifest_path.lstrip("/"))
+        if os.path.isfile(built):
+            manifests, image_root = [built], root
+    for m in manifests:
+        if not os.path.isfile(m):
+            viol.append(f"missing fapolicyd trust drop-in {m}")
+    if manifests and not viol:
+        viol += mnt.verify(image_root or root, doc, manifests)
+    if viol:
+        for v in viol:
+            print(f"    {v}", file=sys.stderr)
+        return 1
+    where = f"; drop-in {', '.join(manifests)} complete" if manifests else ""
+    print(f"[drift-checks] fapolicyd-trust: {len(want)} native binaries reachable in {libexec} from [build.native] "
+          f"enrolled by {phase_rel} and covered by [security.fapolicyd_trust].roots{where}")
+    return 0
+
+
 _SUBCOMMAND_NAMES = (
     "agent-schema", "gate-registry",
     "firstboot-tier", "bound-image-store", "cephfs-ssot", "verb-stub-backends", "no-bare-port-literals",
@@ -5486,7 +5565,7 @@ _SUBCOMMAND_NAMES = (
     "ps-port-fallback-ssot", "ps-encoding-and-bom", "unit-security",
     "unit-dependency-closure", "docs-ratchet", "generator-host-parity",
     "doc-port-scheme", "blade-reconcile-schema", "memory-poisoning-scan",
-    "preset-roster-complete", "portal-product",
+    "preset-roster-complete", "portal-product", "fapolicyd-trust",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 

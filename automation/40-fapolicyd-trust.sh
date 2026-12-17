@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Configures fapolicyd to use file-based trust (fs-verity) to enable secure, immutable application whitelisting on ComposeFS systems without boot delays.
-# AI-related: fapolicyd.service
+# AI-hint: Configures fapolicyd to use file-based trust (fs-verity) to enable secure, immutable application whitelisting on ComposeFS systems without boot delays, and enrolls the native (non-RPM) /usr/libexec/mios binaries in a generated trust.d drop-in.
+# AI-related: fapolicyd.service, usr/lib/fapolicyd/mios-native-trust, /usr/share/mios/mios.toml [security.fapolicyd_trust] [build.native], tools/drift-checks.py fapolicyd-trust
 set -euo pipefail
 
 # shellcheck source=/dev/null
@@ -30,6 +30,25 @@ fi
 
 "$_miosd" harden
 mios_ok "Fapolicyd trust configured via miosd"
+
+# Native binaries COPY'd from the rust-builder stage are not in the rpmdb, so with
+# trust = file,rpmdb fapolicyd denies their execve unless a trust.d file lists them.
+# The list comes from the SSOT [build.native] catalog, never a hand-kept copy; a
+# required binary that is absent fails the build here, before boot (task_1692).
+# `miosd harden --refresh-trust` at the end of the Containerfile re-hashes the
+# whole final payload into [security.fapolicyd_trust].manifest_path as well.
+_trust_root="${MIOS_FAPOLICYD_TRUST_ROOT:-/}"
+_trust_helper=""
+for _c in "${_here}/usr/lib/fapolicyd/mios-native-trust" /usr/lib/fapolicyd/mios-native-trust; do
+    if [[ -r "$_c" ]]; then _trust_helper="$_c"; break; fi
+done
+if [[ -z "$_trust_helper" ]]; then
+    mios_err "usr/lib/fapolicyd/mios-native-trust is missing: native /usr/libexec/mios binaries cannot be enrolled"
+    exit 1
+fi
+python3 "$_trust_helper" write --root "$_trust_root"
+python3 "$_trust_helper" verify --root "$_trust_root"
+mios_ok "Native /usr/libexec/mios binaries enrolled in fapolicyd file trust"
 
 if [[ "$(systemctl is-enabled fapolicyd.service 2>/dev/null)" == masked ]]; then
     mios_skip "fapolicyd.service is masked here (its deploy type gates it off): trust configured, unit left masked"

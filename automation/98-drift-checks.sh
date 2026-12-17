@@ -4390,6 +4390,7 @@ main() {
     check_leaked_fixtures
     check_native_twinless
     check_portal_product
+    check_fapolicyd_trust
     check_portal_home_bundle
     check_llms_txt
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
@@ -5082,6 +5083,8 @@ _run_py_check() {
 
 check_tasks_status_parity() { _run_py_check check_tasks_status_parity "tools/check-tasks.py status-parity"; }
 check_agy_tasks() { _run_py_check check_agy_tasks "tools/check-tasks.py agy"; }
+# --- every native /usr/libexec/mios binary ([build.native]) is enrolled in fapolicyd file trust (task_1692) ---
+check_fapolicyd_trust() { _run_py_check check_fapolicyd_trust "tools/drift-checks.py fapolicyd-trust"; }
 check_mios_toml_integrity() { _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"; }
 check_privileged_quadlets_minimal() { _run_py_check check_privileged_quadlets_minimal "tools/check-runtime.py privileged-quadlets"; }
 check_container_names() { _run_py_check check_container_names "tools/check-runtime.py container-names"; }

@@ -4537,6 +4537,10 @@ roots = [
 ]
 manifest_path = "/etc/fapolicyd/trust.d/mios-native"
 max_path_bytes = 400
+# Native (non-RPM) programs reachable in libexec_dir, derived from [build.native]: phase 40 enrolls them in
+# libexec_manifest_path (usr/lib/fapolicyd/mios-native-trust write); the fapolicyd-trust drift check fails when one is missing.
+libexec_dir = "/usr/libexec/mios"
+libexec_manifest_path = "/etc/fapolicyd/trust.d/mios-libexec"
 
 [security.fapolicyd_apps]
 # Folders of a home from which the owner's login (UID 1000) may start programs that fapolicyd does not know.
