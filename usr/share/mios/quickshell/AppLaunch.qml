@@ -44,6 +44,15 @@ Singleton {
         jobs = next
         job.running = true
     }
+    // Terminals pane: the REAL terminal emulator from [desktop.launch].terminal_command (no embedded
+    // terminal, no browser). The configured argv ends in the "-e"-style flag, so the login shell follows it.
+    function openTerminal(title) {
+        const terminal = cfg.terminal_command || []
+        if (!terminal.length) { failed({id: "terminal", name: "terminal"}, "The application terminal is not configured."); return false }
+        const shell = cfg.terminal_shell || Quickshell.env("SHELL") || "sh"
+        Quickshell.execDetached({command: terminal.map(a => String(a).split("{name}").join(title || "MiOS")).concat([shell])})
+        return true
+    }
     property Component dispatchFactory: Component {
         Process {
             id: dispatcher

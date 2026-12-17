@@ -1,0 +1,190 @@
+// AI-hint: Native QML Services view for the MiOS shell (UISHELL-01 / task_211),
+// replacing the web-Portal Services iframe/WebView fallback. Binds directly to
+// PortalData (portal.services / portal.stats.services) and renders service
+// health, unit state, and restart dispatch using the ONE shared GlassSurface
+// and SSOT Theme color/typography tokens -- zero hardcoded URLs, ports, hex
+// colors, or embedded web views.
+// AI-related: usr/share/mios/quickshell/PortalData.qml,
+// usr/share/mios/quickshell/SwarmView.qml, usr/share/mios/quickshell/Theme.qml,
+// usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/GlassSurface.qml,
+// tests/test-task-211-uishell-services-swarm.py
+import QtQuick
+
+GlassSurface {
+    id: servicesView
+
+    required property QtObject portal
+    required property QtObject theme
+    property bool live: true
+    property string filterState: ""
+
+    signal restartRequested(string serviceId)
+
+    color: Glass.fill
+    implicitHeight: contentColumn.implicitHeight + 2 * Glass.panelPad
+
+    function normalizeService(entry, idx) {
+        const src = entry && typeof entry === "object" ? entry : ({})
+        const id = String(src.id !== undefined ? src.id : (src.unit || src.name || idx))
+        const name = String(src.name || src.label || src.unit || id)
+        const unit = String(src.unit || src.systemd_unit || name)
+        const state = String(src.state || src.active || (src.running === true ? "active" : "inactive")).toLowerCase()
+        const health = String(src.health || (state === "active" || state === "running" ? "healthy" : (state === "failed" ? "unhealthy" : "degraded"))).toLowerCase()
+        const summary = String(src.summary || src.description || src.substate || state)
+        return ({ id: id, name: name, unit: unit, state: state, health: health, summary: summary })
+    }
+
+    function buildRows() {
+        if (!servicesView.live || !servicesView.portal) return []
+        const raw = Array.isArray(servicesView.portal.services) && servicesView.portal.services.length > 0
+            ? servicesView.portal.services
+            : (servicesView.portal.stats && Array.isArray(servicesView.portal.stats.services)
+                ? servicesView.portal.stats.services : [])
+        const wanted = String(servicesView.filterState || "").toLowerCase()
+        const out = []
+        for (let i = 0; i < raw.length; i++) {
+            const row = normalizeService(raw[i], i)
+            if (!wanted || row.state === wanted || row.health === wanted) out.push(row)
+        }
+        return out
+    }
+
+    function statusColor(state, health) {
+        if (health === "unhealthy" || state === "failed" || state === "error") return servicesView.theme.error
+        if (health === "degraded" || state === "activating" || state === "reloading") return servicesView.theme.warning
+        if (health === "healthy" || state === "active" || state === "running") return servicesView.theme.success
+        return servicesView.theme.muted
+    }
+
+    readonly property var serviceRows: buildRows()
+
+    Column {
+        id: contentColumn
+        anchors.fill: parent
+        anchors.margins: Glass.panelPad
+        spacing: Glass.inset
+
+        Row {
+            width: parent.width
+            height: Glass.bar
+            spacing: Glass.inset
+
+            Text {
+                text: "Services"
+                textFormat: Text.PlainText
+                color: servicesView.theme.fg
+                font.family: servicesView.theme.fontFamily
+                font.pixelSize: servicesView.theme.titleFontSize
+                font.bold: true
+                height: parent.height
+                verticalAlignment: Text.AlignVCenter
+            }
+
+            Text {
+                text: servicesView.portal && servicesView.portal.authed
+                    ? (servicesView.serviceRows.length + " native")
+                    : "sign in via PortalData"
+                textFormat: Text.PlainText
+                color: servicesView.portal && servicesView.portal.lastError
+                    ? servicesView.theme.error
+                    : servicesView.theme.subtle
+                font.family: servicesView.theme.fontFamily
+                font.pixelSize: servicesView.theme.smallFontSize
+                height: parent.height
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        Repeater {
+            id: servicesRepeater
+            model: servicesView.serviceRows.length
+            delegate: GlassSurface {
+                id: rowCard
+                required property int index
+                readonly property var modelData: servicesView.serviceRows[index]
+                    || ({ id: "", name: "", unit: "", state: "inactive", health: "degraded", summary: "" })
+
+                width: contentColumn.width
+                height: Glass.bar
+                radius: Glass.inner(servicesView.radius, Glass.inset)
+                color: rowHover.containsMouse
+                    ? servicesView.theme.withAlpha(servicesView.theme.accent, servicesView.theme.hoverOpacity)
+                    : servicesView.theme.withAlpha(servicesView.theme.subtle, servicesView.theme.outlineOpacity)
+
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: Glass.inset
+                    anchors.rightMargin: Glass.inset
+                    spacing: Glass.inset
+
+                    GlassSurface {
+                        width: Glass.inset
+                        height: Glass.inset
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Glass.corner(height)
+                        color: servicesView.statusColor(rowCard.modelData.state, rowCard.modelData.health)
+                    }
+
+                    Text {
+                        text: rowCard.modelData.name
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: servicesView.theme.fg
+                        font.family: servicesView.theme.fontFamily
+                        font.pixelSize: servicesView.theme.fontSize
+                        font.bold: true
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    Text {
+                        text: rowCard.modelData.unit
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: servicesView.theme.muted
+                        font.family: servicesView.theme.fontFamily
+                        font.pixelSize: servicesView.theme.smallFontSize
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    Text {
+                        text: rowCard.modelData.state + " · " + rowCard.modelData.health
+                        textFormat: Text.PlainText
+                        color: servicesView.statusColor(rowCard.modelData.state, rowCard.modelData.health)
+                        font.family: servicesView.theme.fontFamily
+                        font.pixelSize: servicesView.theme.smallFontSize
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                MouseArea {
+                    id: rowHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: {
+                        if (!rowCard.modelData.id) return
+                        servicesView.restartRequested(rowCard.modelData.id)
+                        if (servicesView.portal && servicesView.portal.restartService) {
+                            servicesView.portal.restartService(rowCard.modelData.id)
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            visible: servicesView.serviceRows.length === 0
+            text: servicesView.portal && servicesView.portal.lastError
+                ? servicesView.portal.lastError
+                : "No services reported by PortalData"
+            textFormat: Text.PlainText
+            color: servicesView.portal && servicesView.portal.lastError
+                ? servicesView.theme.error
+                : servicesView.theme.muted
+            font.family: servicesView.theme.fontFamily
+            font.pixelSize: servicesView.theme.smallFontSize
+        }
+    }
+}
