@@ -588,11 +588,11 @@ def tool_rows():
             "required": list(properties), "additionalProperties": False}}
         if name == START:
             result["inputSchema"]["properties"]["target"] = {"type": "integer", "minimum": 1, "maximum": 64,
-                "description": "Concurrent workers this operator asked this head to supervise, within native capacity."}
+                "description": "Concurrent workers the operator asked this head to supervise, within native capacity."}
         if name == LAUNCH:
             result["inputSchema"]["properties"]["execution"] = {
                 "type":"string","enum":["interactive","headless"],
-                "description":"For Codex omit this field or choose headless. Use interactive only if the operator explicitly requests it. Headless streams a native goal in the visible worker pane."}
+                "description":"Codex: omit or headless. interactive only on explicit operator request. headless streams a native goal in the visible worker pane."}
         if name == STOP_WORKER:
             result["outputSchema"] = {"type": "object", "properties": {
                 "state": {"type": "string", "enum": ["blocked", "stop_outcome_unknown",

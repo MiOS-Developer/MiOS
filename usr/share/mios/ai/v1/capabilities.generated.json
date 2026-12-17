@@ -99,7 +99,7 @@
       "platforms": [
         "linux"
       ],
-      "description": "Probe the Windows OS-control plane (in-session executor :8950 + WSL-interop) and report typed JSON status {executor, interop, blind, reason}. Use to EXPLAIN why a Windows control/recipe action (show-n"
+      "description": "Probe the Windows OS-control plane (executor :8950, WSL interop); returns {executor, interop, blind, reason}. Use to explain a Windows action that returned nothing or exit -1; if the executor is down,"
     },
     {
       "name": "read-clipboard",
@@ -326,7 +326,7 @@
       "name": "a2a_delegate",
       "kind": "verb",
       "tier": "read",
-      "description": "Hand a SUB-TASK to another registered agent and GET ITS ANSWER BACK so YOU fold it into your own reasoning (you stay in control; this is NOT a final user reply and NOT a take-over). Pick a peer by id "
+      "description": "Send a sub-task to another registered agent (by peer id or skill) and get its answer back to fold into your own reasoning; you stay in control. Not a final reply. To pass the session: transfer_session"
     },
     {
       "name": "agent_route",
@@ -338,7 +338,7 @@
       "name": "app_search",
       "kind": "verb",
       "tier": "read",
-      "description": "SEMANTIC search over the installed-app inventory: given a fuzzy natural-language description ('my note-taking app', 'phone settings'), return the top matching installed apps {name, category, launch, s"
+      "description": "Semantic search of installed apps from a fuzzy description ('my note-taking app'); returns {name, category, launch, score}. Full list: list_installed_apps; to launch: launch_windows_app."
     },
     {
       "name": "apps",
@@ -356,19 +356,19 @@
       "name": "close_window",
       "kind": "verb",
       "tier": "write",
-      "description": "Gracefully CLOSE an OPEN Windows window by title (sends WM_CLOSE so the app saves state). Force-kill is intentionally unsupported. Use to close / quit / dismiss a window -- not to hide it (use minimiz"
+      "description": "Close an open window by title. mode=graceful (default) lets the app save; mode=force kills its process (unsaved work lost), only after graceful failed, and refuses an ambiguous title. To hide it use m"
     },
     {
       "name": "code_mode",
       "kind": "verb",
       "tier": "interactive",
-      "description": "Write a PYTHON snippet that ORCHESTRATES MULTIPLE MiOS verbs programmatically instead of emitting one verb call at a time: `import mios_tools` exposes the verb surface (mios_tools.web_search(...), .sy"
+      "description": "Run Python that chains several MiOS verbs via `import mios_tools` (mios_tools.web_search(...), .call('<verb>', ...)) in an offline read-only podman sandbox. One-off commands: run_sandboxed_code."
     },
     {
       "name": "coderun",
       "kind": "verb",
       "tier": "interactive",
-      "description": "Run a SHORT one-off code snippet / command in an isolated sandbox (bubblewrap: read-only system, writable scratch only, NO network by default, resource caps + timeout). lang: bash (default) | python. "
+      "description": "Run a short bash (default) or python snippet in a bubblewrap sandbox: read-only system, scratch only, no network unless net=true. Not for verb chaining (run_python_tool_script) or PowerShell (powershe"
     },
     {
       "name": "container_restart",
@@ -386,7 +386,7 @@
       "name": "crawl",
       "kind": "verb",
       "tier": "read",
-      "description": "Fetch ONE web page you already have the URL for and return its FULL content as clean, LLM-ready MARKDOWN via the LOCAL crawl4ai engine (headless Chrome over CDP, with a Camoufox stealth-Firefox fail-r"
+      "description": "Fetch one known URL as full Markdown (~20k chars) via local crawl4ai with a stealth retry. One article or doc page, not a whole site; index pages: fetch_index_markdown; short text: fetch_url_text."
     },
     {
       "name": "cu_act",
@@ -398,43 +398,43 @@
       "name": "cu_atspi_query",
       "kind": "verb",
       "tier": "read",
-      "description": "Find a LINUX desktop UI element via the AT-SPI accessibility tree by its role/name and return its screen coordinates -- semantic a11y-tree lookup, NO pixels/vision. Read-class. Use when you can name t"
+      "description": "Find a Linux desktop UI element by role/name in the AT-SPI tree and return its screen coordinates (no vision). Read-class. For a fuzzy visual description use linux_desktop_locate_element."
     },
     {
       "name": "cu_click",
       "kind": "verb",
       "tier": "write",
-      "description": "Move the pointer to (x,y) on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM and click. This clicks the in-VM Linux screen, NOT the host Windows screen (use windows_desktop_click for that). Wr"
+      "description": "Move the pointer to (x,y) on the Linux (Wayland/Hyprland) desktop inside the MiOS VM and click; button=left|right|middle. Host Windows screen: windows_desktop_click. Write-class, approval-gated."
     },
     {
       "name": "cu_ground",
       "kind": "verb",
       "tier": "read",
-      "description": "Locate a LINUX desktop UI element from a NATURAL-LANGUAGE description and return {x,y,confidence}. Tries the AT-SPI a11y tree first, then falls back to a vision model (qwen3-vl / UI-TARS) on a screens"
+      "description": "Locate a Linux desktop UI element from a natural-language description; returns {x,y,confidence} via AT-SPI, else a vision model on a screenshot. Read-class. Known exact label: linux_desktop_find_eleme"
     },
     {
       "name": "cu_key",
       "kind": "verb",
       "tier": "write",
-      "description": "Press ONE key (Enter, Tab, F5, Escape, ...) on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM. Single key only -- use linux_desktop_press_key_combo for modifier chords like Ctrl+S. Targets th"
+      "description": "Press one bare key (Enter, Tab, F5, Escape) on the Linux desktop inside the MiOS VM. Chords like Ctrl+S: linux_desktop_press_key_combo; host Windows: windows_desktop_press_key. Write-class."
     },
     {
       "name": "cu_key_combo",
       "kind": "verb",
       "tier": "write",
-      "description": "Press a MODIFIER CHORD (e.g. Ctrl+S, Alt+Tab, Ctrl+Shift+T) on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM. Use this for any combo with modifiers; use linux_desktop_press_key for a single "
+      "description": "Press a modifier chord (Ctrl+S, Alt+Tab, Ctrl+Shift+T) on the Linux desktop inside the MiOS VM. Bare keys: linux_desktop_press_key; host Windows: windows_desktop_press_key. Write-class."
     },
     {
       "name": "cu_screenshot",
       "kind": "verb",
       "tier": "read",
-      "description": "Capture the LINUX (Wayland/Hyprland) desktop inside the MiOS VM to a PNG file (one-shot). This is the Linux in-VM screen, NOT the host Windows screen. Read-class. Pair with linux_desktop_click / linux"
+      "description": "Capture the Linux (Wayland/Hyprland) desktop inside the MiOS VM to a PNG. Not the host Windows screen. Read-class. Pair with linux_desktop_click or linux_desktop_locate_element."
     },
     {
       "name": "cu_type",
       "kind": "verb",
       "tier": "write",
-      "description": "Type literal text into the focused surface on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM. Sends keystrokes to whatever window has focus in the in-VM Linux session, NOT the host Windows de"
+      "description": "Type literal text into the focused surface of the Linux (Wayland/Hyprland) desktop in the MiOS VM. Host Windows: windows_desktop_type_text; editing files: create_file or replace_file_text. Write-class"
     },
     {
       "name": "cu_verify",
@@ -446,31 +446,31 @@
       "name": "cu_window_list",
       "kind": "verb",
       "tier": "read",
-      "description": "List the open top-level windows on the LINUX (Wayland/Hyprland) desktop inside the MiOS VM (via wmctrl / hyprctl / AT-SPI). This is the in-VM Linux desktop, NOT the host Windows windows (use list_wind"
+      "description": "List open top-level windows (titles, handles) on the Linux Wayland/Hyprland desktop inside the MiOS VM. Host Windows windows: list_windows. Read-class."
     },
     {
       "name": "directory_lookup",
       "kind": "verb",
       "tier": "read",
-      "description": "FAST first-try 'where is X' lookup over a cached filesystem map (~19k entries via mios-daemon, refreshed every 15 min, sub-100ms). TRY THIS FIRST for 'where is X' / 'find the file X' / 'what's the pat"
+      "description": "Fast first try for 'where is X' on this machine: a cached filesystem map (~19k entries, refreshed every 15 min, <100ms). May miss new files; then use windows_file_search or linux_file_search. Not web "
     },
     {
       "name": "discord_send",
       "kind": "verb",
       "tier": "write",
-      "description": "Actually POST a message to the operator's Discord (local bot, default channel). Use to DELIVER a message when the operator asks to post / send / share / DM / 'let me know on' Discord -- it really post"
+      "description": "Post a message to the operator's Discord (default channel, or user=@name or ID for a DM); returns the message id. Never claim a send without it. Repeating posts: schedule."
     },
     {
       "name": "docgen_build",
       "kind": "verb",
       "tier": "write",
-      "description": "Author a NEW document FROM TEXT YOU WRITE -> a real office artifact (.docx/.pptx/.xlsx/.pdf/.html). Output format inferred from out_path extension; write markdown (or CSV rows for .xlsx with from_fmt="
+      "description": "Write a new office document (.docx/.pptx/.xlsx/.pdf/.html, from out_path's extension) from your markdown, or CSV rows for .xlsx; separate .pptx slides with ---. Local Pandoc/LibreOffice. Existing file"
     },
     {
       "name": "docgen_convert",
       "kind": "verb",
       "tier": "write",
-      "description": "Convert an EXISTING file to another format (.docx->.pdf, .md->.docx, .csv->.xlsx, .pptx->.pdf). Target format inferred from out_path extension. Fully local via Pandoc / LibreOffice headless. Use this "
+      "description": "Convert an existing file to the format of out_path's extension (.docx->.pdf, .md->.docx, .csv->.xlsx, .pptx->.pdf) locally via Pandoc/LibreOffice. To write a new doc from text: create_office_document."
     },
     {
       "name": "document",
@@ -482,13 +482,13 @@
       "name": "everything_search",
       "kind": "verb",
       "tier": "read",
-      "description": "Search for files on the WINDOWS side of this machine via the Voidtools Everything NTFS index (exhaustive, name/extension match). Finds FILES that already exist on Windows drives (C:, etc.) -- NOT a we"
+      "description": "Find existing files on the Windows drives by name or extension via the Everything NTFS index (e.g. 'where is X.exe'). Not the Linux filesystem (linux_file_search) and not web or knowledge search."
     },
     {
       "name": "fetch_page",
       "kind": "verb",
       "tier": "read",
-      "description": "Fetch ONE web page content. format='text' (lightweight ~4000 char plain text), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via fi"
+      "description": "Fetch one target page (never a search-engine URL). format: text (~4k chars), article-md (crawl4ai), index-md (Firecrawl, listing pages), stealth-md (Camoufox, only after a bot check or empty result)."
     },
     {
       "name": "file_edit",
@@ -548,7 +548,7 @@
       "name": "focus_window",
       "kind": "verb",
       "tier": "write",
-      "description": "Raise an already-OPEN Windows window to the FRONT (by title) and optionally re-position it (same placement enum as launch_windows_app). Use to switch to / bring forward / activate a window that alread"
+      "description": "Bring an already-open Windows window to the front by title, optionally repositioning it (same placement enum as launch_windows_app). Launches nothing; confirm the title with list_windows first."
     },
     {
       "name": "fs_search",
@@ -560,19 +560,19 @@
       "name": "handoff",
       "kind": "verb",
       "tier": "read",
-      "description": "TRANSFER (take-over) the live session to ANOTHER agent: the target inherits the shared session state via the A2A contextId and CONTINUES the workflow in your place. Use when a DIFFERENT model should T"
+      "description": "Transfer the live session to another agent, which inherits its state via the A2A contextId and continues in your place (e.g. a heavy task to a light CPU agent). To get a sub-answer back instead: deleg"
     },
     {
       "name": "ingest",
       "kind": "verb",
       "tier": "write",
-      "description": "INGEST local files/notes INTO the notes vault (the offline second-brain) -- LOCAL sources only, no cloud/SaaS. Walks a directory (or one file), tiers each doc (L0 abstract + L1 overview via the light "
+      "description": "Ingest local files or a directory into the notes vault: tiers each doc (L0 abstract, L1 overview) and stores it for notes_vault_list/search/read and recall. Local sources only; an idempotent write, no"
     },
     {
       "name": "knowledge_search",
       "kind": "verb",
       "tier": "read",
-      "description": "Query the OWUI RAG knowledge COLLECTIONS (curated document corpora uploaded to Open WebUI) and return citation-ready hits {score, source, snippet}. This is the RAG document store -- distinct from the "
+      "description": "Query the Open WebUI RAG knowledge collections (curated uploaded documents); returns citation-ready {score, source, snippet}. Not the notes vault (notes_vault_search), memories (recall), web or file s"
     },
     {
       "name": "linux_input",
@@ -590,7 +590,7 @@
       "name": "list_windows",
       "kind": "verb",
       "tier": "read",
-      "description": "Enumerate the currently OPEN Windows-desktop windows (titles). Run this BEFORE focus/move/close to confirm the target window exists. NOT the installed-app inventory (use list_installed_apps) and NOT t"
+      "description": "List the titles of open Windows-desktop windows; run before focus/move/close to confirm the target. Not the installed-app inventory (list_installed_apps) or the Linux desktop (linux_desktop_window_lis"
     },
     {
       "name": "maximize_window",
@@ -608,13 +608,13 @@
       "name": "memory_append",
       "kind": "verb",
       "tier": "write",
-      "description": "WRITE a durable FACT to your persistent memory (Letta/MemGPT core-memory, self-editing). Use when the operator tells you something to keep, or you learn a stable fact worth carrying across turns/conve"
+      "description": "Store one durable fact in persistent memory (as remember). scope: global (default) | agent:<name> | conversation:<id>; optional key for later memory_update/memory_forget."
     },
     {
       "name": "memory_forget",
       "kind": "verb",
       "tier": "write",
-      "description": "DELETE a durable memory you previously stored (Letta/MemGPT core_memory_remove) by its `key`. Use when a stored fact is wrong or obsolete and should be removed entirely. Pair: remember (write) / recal"
+      "description": "Delete a durable memory by key when the fact is wrong or obsolete. Returns {ok, op, key}. Write: remember; read: recall; edit: memory_update."
     },
     {
       "name": "memory_replace",
@@ -632,7 +632,7 @@
       "name": "memory_update",
       "kind": "verb",
       "tier": "write",
-      "description": "EDIT a durable memory you previously stored (Letta/MemGPT core_memory_replace): overwrite the fact at `key` with a new value. Use to CORRECT or refine a stored fact instead of piling up duplicates wit"
+      "description": "Overwrite the durable memory at an existing key with a new fact, to correct it instead of duplicating it with remember. Returns {ok, op, key, updated}. Read: recall; delete: memory_forget."
     },
     {
       "name": "minimize_window",
@@ -644,37 +644,37 @@
       "name": "mios_apps",
       "kind": "verb",
       "tier": "read",
-      "description": "Full INVENTORY of installed apps AND games across every surface (flatpak/rpm/winget/store/steam/epic/xbox/gog/cli/service). THE verb for 'what apps/games are installed', 'list my programs', 'detect my"
+      "description": "Inventory of installed apps and games across flatpak/rpm/winget/store/steam/epic/xbox/gog/cli/service, with an optional substring filter. Open windows: list_windows; fuzzy 'which app does X': app_sear"
     },
     {
       "name": "mios_find",
       "kind": "verb",
       "tier": "read",
-      "description": "Resolve an app/program NAME to the exact runnable launch command WITHOUT launching it -- returns the cmd line only; the agent then decides whether to run it (e.g. via launch_windows_app/launch_app). T"
+      "description": "Resolve an app name to its exact launch command without launching it, e.g. before launch_windows_app or to see how something would start. Not a file search; opens nothing."
     },
     {
       "name": "move_window",
       "kind": "verb",
       "tier": "write",
-      "description": "Move an OPEN Windows window to a SEMANTIC region: center, a half of the screen (left-half / right-half / top-half / bottom-half), a corner (top-left / ...), or maximize -- optionally on a chosen monit"
+      "description": "Move an open Windows window to a named region (center, halves, corners, maximize), optionally on a given monitor; rectangles come from the live work area. Pixels: place_window_at_pixel; size: resize_w"
     },
     {
       "name": "open_app",
       "kind": "verb",
       "tier": "write",
-      "description": "LAUNCH any app/program by name (resolves Windows AND Linux/flatpak apps) and optionally place its window (position center/left/right/top-left..., monitor index) or pass CLI args. THE one launch verb -"
+      "description": "Launch an app by display name, path or scheme:// URI (Windows and Linux/flatpak, cold start), optionally placing its window or passing args. For vague requests pick a match with app_search first; conf"
     },
     {
       "name": "open_url",
       "kind": "verb",
       "tier": "write",
-      "description": "SHOW a web page to the operator in their VISIBLE browser. By DEFAULT opens the URL as a NEW TAB in the operator's ALREADY-RUNNING browser (reuses the instance -- NOT a new window, NOT a second instanc"
+      "description": "Show a URL in the operator's visible browser: a new tab in the running browser by default; mode=window|new-window; private=true for incognito. Display only; to read page content use fetch_page."
     },
     {
       "name": "os_recipe",
       "kind": "verb",
       "tier": "interactive",
-      "description": "Run a PRE-DEFINED, NAMED OS-shell recipe from the [recipes.*] catalog (per-OS templates, shell-escaped, WSL path-converted). You pick an EXISTING recipe by name + params -- you do NOT write the code. "
+      "description": "Run a predefined named recipe from [recipes.*] with params (per-OS templates, shell-escaped, WSL paths converted); you write no code. List them with mios-os-recipe list. Own code: run_sandboxed_code; "
     },
     {
       "name": "pc_click",
@@ -686,67 +686,67 @@
       "name": "pc_click_element",
       "kind": "verb",
       "tier": "write",
-      "description": "Click a UI control BY NAME (substring) in the FOREGROUND window on the HOST WINDOWS desktop via UI Automation -- finds the named control and clicks its center, acting on a SEMANTIC target instead of g"
+      "description": "Click a UI control by name (substring) in the foreground host-Windows window via UI Automation; more robust than pixel clicks. Unsure of the name: windows_desktop_find_element_by_name first. Write-cla"
     },
     {
       "name": "pc_find_element",
       "kind": "verb",
       "tier": "read",
-      "description": "Find UI controls BY NAME (substring) in the FOREGROUND window on the HOST WINDOWS desktop via UI Automation -- the SEMANTIC alternative to guessing pixel coordinates. Returns matching elements with co"
+      "description": "Find UI controls by name (substring) in the foreground host-Windows window via UI Automation; returns type, automation_id, bounds and clickable center. Then windows_desktop_click_element. Read-only."
     },
     {
       "name": "pc_key",
       "kind": "verb",
       "tier": "write",
-      "description": "Press a key or modifier chord on the HOST WINDOWS desktop (e.g. Enter, Tab, F5, or Ctrl+S as a combo). Targets the real Windows screen, NOT the in-VM Linux desktop (use linux_desktop_press_key / linux"
+      "description": "Press a key or modifier chord (Enter, F5, Ctrl+S) on the host Windows desktop; handles bare keys and combos. Linux VM desktop: linux_desktop_press_key / linux_desktop_press_key_combo. Write-class."
     },
     {
       "name": "pc_list_elements",
       "kind": "verb",
       "tier": "read",
-      "description": "List ALL named UI controls in the FOREGROUND window on the HOST WINDOWS desktop via UI Automation -- a 'set of marks' SURVEY (each with control type, automation_id, bounds, clickable center, mark numb"
+      "description": "Survey every named UI control in the foreground host-Windows window (type, automation_id, bounds, center, mark number) when you don't know the names yet; then click by name or center. Read-only."
     },
     {
       "name": "pc_screenshot",
       "kind": "verb",
       "tier": "read",
-      "description": "Capture the WINDOWS host desktop (the operator's real screen) to a PNG file via the in-session UIA executor. This is the Windows screen, NOT the Linux in-VM desktop (use cu_screenshot for that). Read-"
+      "description": "Capture the host Windows desktop (the operator's real screen) to a PNG via the in-session UIA executor. Linux VM screen: linux_desktop_screenshot. Read-class. Pair with windows_desktop_* or a vision g"
     },
     {
       "name": "pc_type",
       "kind": "verb",
       "tier": "write",
-      "description": "Type literal text into the focused window on the HOST WINDOWS desktop. Sends keystrokes to the foreground Windows app, NOT the in-VM Linux desktop (use linux_desktop_type_text). For editing FILES, pre"
+      "description": "Type literal text into the focused window on the host Windows desktop. Linux VM desktop: linux_desktop_type_text; editing files: create_file or replace_file_text. Write-class."
     },
     {
       "name": "pc_uia_set_value",
       "kind": "verb",
       "tier": "write",
-      "description": "Directly set the text/value of a named UI control (by Name or AutomationId) via Windows UIA without simulating keystrokes. Completely bypasses window focus racing and keystroke drops. Use this for rob"
+      "description": "Set a Windows UI control's text/value (by Name or AutomationId) directly via UIA ValuePattern, with no keystrokes or focus races. The most reliable way to fill a field that supports it."
     },
     {
       "name": "pc_uia_tree",
       "kind": "verb",
       "tier": "read",
-      "description": "Extract the FULL UIA accessibility tree of the FOREGROUND window as JSON to deeply understand its structure, hierarchy, and nested components. Returns node types, names, bounds, and parent/child relat"
+      "description": "Dump the foreground window's full UI Automation tree as JSON (node types, names, bounds, parent/child links) to understand its structure for UIA grounding."
     },
     {
       "name": "pkg",
       "kind": "verb",
       "tier": "write",
-      "description": "INSTALL / SEARCH / SHOW / UPGRADE / UNINSTALL / LIST software packages BY ID across winget (Windows), flatpak (Linux), or dnf. action=search|show|install|upgrade|uninstall|list|preflight; backend=auto"
+      "description": "Search, show, install, upgrade, uninstall, list or preflight packages by ID via winget, flatpak or dnf (backend=auto picks the OS). 'list' means installed packages; for the installed-app inventory use"
     },
     {
       "name": "position_window",
       "kind": "verb",
       "tier": "write",
-      "description": "Move an OPEN Windows window to LITERAL pixel coordinates (x, y). Use only when you have exact coords -- call screen_layout first to learn monitor geometry/resolution. For named regions (center/left/ri"
+      "description": "Move an open Windows window to literal pixel coordinates (x, y). Call screen_layout first for monitor geometry. Named regions: move_window_to_region; size: resize_window."
     },
     {
       "name": "powershell_run",
       "kind": "verb",
       "tier": "write",
-      "description": "Execute a PowerShell script on the WINDOWS side (not the Linux sandbox). High-privilege -- tainted sessions are refused; script cap 64 KiB. Object output is flattened to plain text, so cmdlets that em"
+      "description": "Run a PowerShell script on the Windows host (high privilege; tainted sessions refused; 64 KiB cap). .NET object output is flattened to readable tables. For Windows administration; sandboxed Linux code"
     },
     {
       "name": "process_list",
@@ -758,19 +758,19 @@
       "name": "recall",
       "kind": "verb",
       "tier": "read",
-      "description": "READ back the durable FACTS you previously stored with `remember` (Letta/MemGPT core-memory read). Returns the agent-authored memories for a scope {ok, count, memories:[{key, scope, fact, source}]}. T"
+      "description": "Read back durable facts stored with remember, for a scope: {ok, count, memories:[{key, scope, fact, source}]}. Not vault search (notes_vault_search) or RAG (knowledge_search). Edit: memory_update; del"
     },
     {
       "name": "remember",
       "kind": "verb",
       "tier": "write",
-      "description": "WRITE a durable FACT to your own persistent memory (Letta/MemGPT core-memory, self-editing). Use when the operator tells you something to keep, or you learn a stable fact worth carrying across turns/c"
+      "description": "Store one durable fact in persistent memory. scope: global (default) | agent:<name> | conversation:<id>; optional key for later memory_update/memory_forget. For whole documents use notes_vault_ingest."
     },
     {
       "name": "resize_window",
       "kind": "verb",
       "tier": "write",
-      "description": "Resize an OPEN Windows window to a literal pixel size (width x height). This ONLY changes size -- it does NOT move the window. To relocate use move_window_to_region (named region) or place_window_at_p"
+      "description": "Resize an open Windows window to width x height pixels without moving it. To move: move_window_to_region or place_window_at_pixel; to fill the monitor: maximize_window."
     },
     {
       "name": "restore_window",
@@ -788,13 +788,13 @@
       "name": "schedule",
       "kind": "verb",
       "tier": "write",
-      "description": "Schedule a RECURRING/standing task: run <prompt> through the agent on a repeating interval and post each result to the operator's Discord. Use for ANY 'do X every N minutes/hours', 'each day', 'keep m"
+      "description": "Schedule a recurring task: run <prompt> through the agent every interval and post each result to the operator's Discord. For 'every N minutes', 'daily' or 'keep me updated' requests, not one-shot rese"
     },
     {
       "name": "screen_layout",
       "kind": "verb",
       "tier": "read",
-      "description": "Report Windows MONITOR geometry: each display's resolution, position, and which is primary. Use BEFORE place_window_at_pixel so you know valid coordinates. This describes the SCREENS/monitors, not the"
+      "description": "Report Windows monitor geometry: each display's resolution, position and which is primary. Use before place_window_at_pixel. For open windows use list_windows."
     },
     {
       "name": "search_store",
@@ -812,19 +812,19 @@
       "name": "service_status",
       "kind": "verb",
       "tier": "read",
-      "description": "Check ONE Linux systemd SERVICE: is-active state + a status snapshot for the named unit (e.g. mios-agent-pipe, hermes-agent). For systemd services -- NOT podman CONTAINERS (use container_status) and N"
+      "description": "Check one Linux systemd service: is-active plus a status snapshot (e.g. mios-agent-pipe). Containers: container_status; whole-machine health: system_status. Read-only."
     },
     {
       "name": "shell_session",
       "kind": "verb",
       "tier": "write",
-      "description": "Run a command in a PERSISTENT bash session whose cwd, environment and history SURVIVE across turns -- `cd /tmp && export FOO=bar` then `echo $PWD $FOO` returns `/tmp bar`. One session per chat, tmux-b"
+      "description": "Run a command in this chat's persistent bash session (cwd, env and history persist; tmux-backed, bwrap-confined). Output is head+tail elided. For a one-shot isolated command use run_sandboxed_code."
     },
     {
       "name": "summarize",
       "kind": "verb",
       "tier": "read",
-      "description": "TIERED summarisation of a document/text (the L0/L1/L2 gating primitive): L0 = one-sentence ~100-token abstract, L1 = ~2k-token structured overview (sections + key points), L2 = the raw text (returned "
+      "description": "Summarize supplied text or a file path at tier L0 (one sentence), L1 (~2k-token overview) or L2 (raw, char count). CPU lane. Does not search or store; persist with notes_vault_ingest."
     },
     {
       "name": "switch_app_default",
@@ -836,19 +836,19 @@
       "name": "sync_to_root",
       "kind": "verb",
       "tier": "write",
-      "description": "Apply the code-server/war-room workspace edits DIRECTLY onto the deployed MiOS-DEV root so they go LIVE for testing (no GitHub round-trip). Only works on a mutable MiOS-DEV deploy; an immutable bootc "
+      "description": "Apply code-server/war-room workspace edits directly to the deployed MiOS-DEV root so they go live (no GitHub round-trip). Mutable dev deploys only; a bootc root is refused. mode=check or dry-run previ"
     },
     {
       "name": "sys_env",
       "kind": "verb",
       "tier": "read",
-      "description": "READ the cached system/environment inventory (shared store): identity, the host OS + whether this is WSL2 + the Windows host, host hardware, which MiOS stack services are up/down, loaded models, and t"
+      "description": "Read the cached environment inventory: host OS/WSL2/Windows host, hardware, MiOS service up/down, loaded models, installed apps by category. May be stale; refresh with sys_env_refresh. Read-only."
     },
     {
       "name": "sys_env_refresh",
       "kind": "verb",
       "tier": "write",
-      "description": "WRITE/UPDATE the cached environment inventory: re-probe apps + services + models + host and overwrite the shared sys_env_snapshot database. Call when you suspect the sys_env_snapshot cache is stale (e"
+      "description": "Re-probe apps, services, models and host, and overwrite the cached sys_env_snapshot store. Use when the snapshot may be stale (e.g. after installing an app or starting a service)."
     },
     {
       "name": "system",
@@ -860,43 +860,43 @@
       "name": "system_logs",
       "kind": "verb",
       "tier": "read",
-      "description": "Read recent LOG / journal entries from systemd. Filter by unit (mios-agent-pipe / hermes-agent / mios-open-webui / ...) or level (err / warning / info). Default: 50 lines from the last 10 minutes. Use"
+      "description": "Read recent systemd journal entries, filtered by unit (e.g. mios-agent-pipe) or level; default 50 lines from the last 10 minutes. For service output; health: system_status; up/down: service_status."
     },
     {
       "name": "system_status",
       "kind": "verb",
       "tier": "read",
-      "description": "Live LOCAL machine health dashboard (JSON): OS (Linux distro + kernel + whether this is WSL2 + the WINDOWS HOST OS caption/version when on WSL2), GPU/VRAM, RAM, disk usage, running services, loaded mo"
+      "description": "Live local health (JSON): OS/kernel/WSL2 and the Windows host, GPU/VRAM, RAM, disk, services, loaded models. Use for OS/version/health questions instead of memory or web search."
     },
     {
       "name": "text_create",
       "kind": "verb",
       "tier": "write",
-      "description": "CREATE a NEW file on disk with the given text content (path + content). For making a file that does not yet exist; to change an EXISTING file use replace_file_text or insert_file_lines, and to read on"
+      "description": "Create a new file with the given content. Existing files: replace_file_text or insert_file_lines; reading: read_file. Refuses protected system paths (/etc, /usr, /boot, /mnt/c/Windows, /mnt/c/Program "
     },
     {
       "name": "text_insert",
       "kind": "verb",
       "tier": "write",
-      "description": "INSERT new text into an existing file AFTER a given 1-indexed line number (0 = prepend to the very top); all existing content is kept. Args: path, line, content. Use this to ADD text at a position WIT"
+      "description": "Insert content into an existing file after a 1-indexed line (0 = top), keeping all existing text. To replace text: replace_file_text; a new file: create_file."
     },
     {
       "name": "text_str_replace",
       "kind": "verb",
       "tier": "write",
-      "description": "Find-and-replace text inside an existing file: replace an EXACT substring (old) with new text (new). `old` must occur EXACTLY once -- supply a larger surrounding block if it is ambiguous. Use this to "
+      "description": "Replace an exact substring (old, which must occur exactly once; add context if ambiguous) with new text in an existing file. To add lines without deleting: insert_file_lines; a new file: create_file."
     },
     {
       "name": "text_view",
       "kind": "verb",
       "tier": "read",
-      "description": "READ the contents of a local file (returns text with 1-indexed line numbers, optional start/end range). This is for files ALREADY on disk -- it does NOT search the web and does NOT find files by name."
+      "description": "Read a local file with 1-indexed line numbers and an optional start/end range. Files already on disk only: no web or name search. Directory contents: list_directory."
     },
     {
       "name": "tool_search",
       "kind": "verb",
       "tier": "read",
-      "description": "Find VERBS/TOOLS in the catalog by natural-language query when no listed verb obviously fits the user's ask. Returns top-k {name, sig, desc, score} via embedding search over verb name+description. Use"
+      "description": "Find catalog verbs by natural-language query when no listed tool fits; embedding search over names and descriptions returns {name, sig, desc, score}. Not web search (web_search) or file search."
     },
     {
       "name": "vault",
@@ -908,49 +908,49 @@
       "name": "verify_launch",
       "kind": "verb",
       "tier": "read",
-      "description": "CHECK whether an app/window ACTUALLY launched, read-only, in-turn (delegates to the daemon-agent's Definition-of-Done window check). Call with the SAME name AFTER you fired launch_app / launch_windows"
+      "description": "Read-only check that an app/window actually launched. Call with the same name after launch_windows_app or focus_window, before claiming success. It never launches anything."
     },
     {
       "name": "viking_cat",
       "kind": "verb",
       "tier": "read",
-      "description": "READ ONE node from the local notes vault at a chosen detail TIER (hierarchical gating): l0 = one-line abstract, l1 = structured overview (generated on read), l2 = raw full content (most context, fetch"
+      "description": "Read one notes-vault node (skills/<file> or knowledge/<id> from notes_vault_list/search) at tier l0 (abstract), l1 (overview) or l2 (full). Not disk files (read_file) or web pages."
     },
     {
       "name": "viking_find",
       "kind": "verb",
       "tier": "read",
-      "description": "SEMANTIC search across the LOCAL notes vault (the offline second-brain: self-learned skills + stored Q&A + AI memory + ingested notes). Matches your query against L0 abstracts and returns hits {id, l0"
+      "description": "Semantic search of the local notes vault (skills, stored Q&A, AI memory, ingested notes) over L0 abstracts; returns {id, l0}, then notes_vault_read. Not RAG collections (knowledge_search), web or disk"
     },
     {
       "name": "viking_ls",
       "kind": "verb",
       "tier": "read",
-      "description": "LIST nodes in the local notes vault (the offline second-brain) at the cheap one-line (L0) tier for navigation. Pick a namespace: `skills` (self-learned SKILL.md files), `knowledge` (every finished Q&A"
+      "description": "List notes-vault nodes as one-line L0 abstracts in a namespace: skills, knowledge (finished Q&A) or memory. Skim first, then notes_vault_read a node deeper. The local vault index, not web, file or RAG"
     },
     {
       "name": "virtual_controller",
       "kind": "verb",
       "tier": "write",
-      "description": "Drive a virtual game controller (agent pad) smoothly: op='create' (seat=<label> makes a nested seat's pad), 'stick' (stick=left|right, x/y in -1..1 eased over ms, optional hold_ms then eases back), 't"
+      "description": "Drive a virtual gamepad that moves the Hypr3D camera smoothly. op: create(seat), stick(stick,x,y,ms,hold_ms), trigger(side,value), button(button,action), dpad(dir), release, wait, assign/unassign, sta"
     },
     {
       "name": "web_extract",
       "kind": "verb",
       "tier": "read",
-      "description": "Fetch ONE web page you already have the URL for and return its readable ARTICLE TEXT (lightweight, ~4000 chars, plain text not markdown). Use after web_search to read a single promising result and quo"
+      "description": "Fetch one known URL as readable plain text (~4k chars), e.g. a web_search result to quote. Full Markdown: fetch_url_markdown; index pages: fetch_index_markdown. If the page lacks the answer, say so."
     },
     {
       "name": "web_scrape",
       "kind": "verb",
       "tier": "read",
-      "description": "Fetch ONE web page by URL to clean, LLM-ready MARKDOWN via the LOCAL self-hosted Firecrawl engine (offline-first, no cloud). A second markdown fetch engine alongside fetch_url_markdown; its verified s"
+      "description": "Fetch one news/listing/index page (homepage, news front, blog or forum index) as Markdown via local Firecrawl. For a single article use fetch_url_markdown; for short plain text fetch_url_text."
     },
     {
       "name": "web_search",
       "kind": "verb",
       "tier": "read",
-      "description": "WEB search via the LOCAL self-hosted SearXNG (offline-first metasearch, no cloud dependency). USE THIS for anything from the internet or the current world: weather, news, current events, event dates/t"
+      "description": "Search the web (local SearXNG) for current or general facts not on this machine; returns {title,url,content} to cite, never invent. Not file search. For current news set time_range (day/week/month), o"
     },
     {
       "name": "window_op",
@@ -962,7 +962,7 @@
       "name": "window_state",
       "kind": "verb",
       "tier": "write",
-      "description": "Change the STATE of an OPEN Windows window (by title): minimize (hide to taskbar), maximize (fill its monitor), restore (back to normal size), or close (graceful WM_CLOSE so the app saves state). Run "
+      "description": "Set an open Windows window's state by title: minimize, maximize, restore or close (graceful). Check list_windows first. Focus: focus_window; move: move_window_to_region/place_window_at_pixel; size: re"
     },
     {
       "name": "windows_input",
