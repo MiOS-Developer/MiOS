@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1771 |
+| pending | 1770 |
 | in_progress | 78 |
-| completed | 1931 |
+| completed | 1932 |
 | incomplete | 20 |
 | cancelled | 23 |
 | total | 3823 |
@@ -3682,7 +3682,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1490` Audit fapolicyd trust coverage for the new libexec tools and services -- completed · P3 · size S
 - `task_1527` Prove no soft-mode or drift-gate bypass path exists in CI or the publish route -- completed · P3 · size S
 - `task_1947` Authenticode-sign the shipped Windows .ps1 from an SSOT-defined cert and verify it in a gate -- completed · P2 · size M
-- `task_2491` The memory-poisoning scan is disabled while the SSOT says it runs -- pending · P1 · size S
+- `task_2491` The memory-poisoning scan is disabled while the SSOT says it runs -- completed · P1 · size S
 - `task_2492` Privileged Quadlets are enumerated but their privilege is not justified -- pending · P2 · size M · depends_on task_2421
 - `task_2493` Secrets handling has no test that a secret cannot reach a log -- pending · P1 · size M
 - `task_2510` Signed boot artefacts are described but not verified end to end -- pending · P1 · size M · depends_on task_2509
