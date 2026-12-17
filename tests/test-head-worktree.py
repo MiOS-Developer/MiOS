@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -6,8 +7,21 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr" / "lib" / "mios"))
-import mios_worker_launch as launcher
+ROOT = Path(__file__).resolve().parents[1]
+# Sibling modules (mios_toml) always come from this checkout. MIOS_LAUNCHER_DIR
+# selects only which mios_worker_launch.py is under test, e.g. a pre-change copy.
+sys.path.insert(0, str(ROOT / "usr" / "lib" / "mios"))
+LAUNCHER = Path(os.environ.get("MIOS_LAUNCHER_DIR") or ROOT / "usr" / "lib" / "mios") / "mios_worker_launch.py"
+_spec = importlib.util.spec_from_file_location("mios_worker_launch", LAUNCHER)
+launcher = importlib.util.module_from_spec(_spec)
+sys.modules["mios_worker_launch"] = launcher
+_spec.loader.exec_module(launcher)
+
+
+class LauncherSourceTests(unittest.TestCase):
+    def test_module_under_test_is_the_selected_file(self):
+        self.assertEqual(Path(launcher.__file__).resolve(), LAUNCHER.resolve())
+        self.assertIs(sys.modules["mios_worker_launch"], launcher)
 
 
 class PeerCoordinationTests(unittest.TestCase):
@@ -1043,6 +1057,63 @@ class WorktreeWitnessTests(unittest.TestCase):
                 patch.object(os, "getcwd", side_effect=AssertionError):
             with self.assertRaisesRegex(launcher.Blocked, "invalid_worktree"):
                 launcher._verified_head_worktree(self.ui)
+
+    def ancestor_repo(self):
+        """An owned pane directory inside an ancestor repository, like $HOME when / is one.
+
+        Returns (pane, nested): nested is an owned repository root below the pane,
+        like a head worktree under $HOME. Both live in this test's own temp dir.
+        """
+        ancestor = Path(self.temp.name) / "ancestor"
+        pane = ancestor / "home"
+        nested = pane / "project"
+        (nested / "src").mkdir(parents=True)
+        for repo in (ancestor, nested):
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(nested), "-c", "user.name=MiOS test",
+                        "-c", "user.email=test@example.invalid", "commit", "-q",
+                        "--allow-empty", "-m", "fixture"], check=True)
+        # The fixture must reproduce the reported pane failure, not another one.
+        with self.assertRaisesRegex(launcher.Blocked, "^worktree_root_required$"):
+            launcher.worktree_identity(str(pane))
+        return pane, nested
+
+    def test_ancestor_repo_pane_falls_back_to_nested_mcp_git_root(self):
+        pane, nested = self.ancestor_repo()
+        with patch.object(launcher, "_tmux", return_value=str(pane)), \
+                patch.object(os, "getcwd", return_value=str(nested)):
+            self.assertEqual(launcher._verified_head_worktree(self.ui), str(nested))
+
+    def test_ancestor_repo_pane_falls_back_to_separate_mcp_git_root(self):
+        pane, _ = self.ancestor_repo()
+        with patch.object(launcher, "_tmux", return_value=str(pane)), \
+                patch.object(os, "getcwd", return_value=str(self.root)):
+            self.assertEqual(launcher._verified_head_worktree(self.ui), str(self.root))
+
+    def test_ancestor_repo_child_subdirectory_fails_closed(self):
+        pane, nested = self.ancestor_repo()
+        # The child cwd is consulted and refused: a fallback is not "accept anything".
+        for child in (pane, nested / "src"):
+            with self.subTest(child=child), patch.object(launcher, "_tmux", return_value=str(pane)), \
+                    patch.object(os, "getcwd", return_value=str(child)) as getcwd:
+                with self.assertRaisesRegex(launcher.Blocked, "^worktree_root_required$"):
+                    launcher._verified_head_worktree(self.ui)
+                getcwd.assert_called_once_with()
+
+    def test_ancestor_repo_unowned_child_fails_closed(self):
+        pane, _ = self.ancestor_repo()
+        with patch.object(launcher, "_tmux", return_value=str(pane)), \
+                patch.object(os, "getcwd", return_value="/"):
+            with self.assertRaisesRegex(launcher.Blocked, "^invalid_worktree_owner$"):
+                launcher._verified_head_worktree(self.ui)
+
+    def test_ancestor_repo_missing_pane_directory_is_not_a_fallback(self):
+        pane, nested = self.ancestor_repo()
+        with patch.object(launcher, "_tmux", return_value=str(pane / "missing")), \
+                patch.object(os, "getcwd", return_value=str(nested)) as getcwd:
+            with self.assertRaisesRegex(launcher.Blocked, "^invalid_worktree$"):
+                launcher._verified_head_worktree(self.ui)
+            getcwd.assert_not_called()
 
     def test_startup_receipt_scoped_to_resumed_head(self):
         key = "a" * 64

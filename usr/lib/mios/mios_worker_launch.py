@@ -557,6 +557,15 @@ STOP = "mios_tmux_fleet_stop"
 TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP, STOP_WORKER))
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
+# Listed only for a session that witnessed the workspace head (project_relay_rows).
+HEAD_ONLY_TOOLS = ("mios_agent_next", "mios_agent_plan")
+UNWITNESSED_HEAD_HINT = ("This MCP session did not witness the head at startup, so mios_agent_next and "
+                         "mios_agent_plan are absent and the relay lease is not held for you; restart "
+                         "the head from its owned Git worktree root.")
+# Witnessed-head mios_agent_list page bounds (string arguments, like every relay field).
+LIST_ARGS = frozenset(("online_only", "limit"))
+LIST_LIMIT_DEFAULT = "25"
+LIST_LIMIT_MAX = 100
 
 
 def worker_receipt_schema():
@@ -671,10 +680,13 @@ def _verified_head_worktree(ui):
     try:
         worktree_identity(pane_path)
     except Blocked as exc:
-        # A launcher wrapper can stay in an unowned directory (e.g. /)
-        # even when the bound MCP child inherited the actual head project.
-        # The current process cwd is kernel-reported and is never caller argv.
-        if exc.code not in {"invalid_worktree_owner", "worktree_unverified"}:
+        # A launcher wrapper can stay in an unowned directory (e.g. /), a
+        # non-Git directory, or an owned directory inside an ancestor
+        # repository (e.g. $HOME when / is a repository) even when the bound
+        # MCP child inherited the actual head project. The current process
+        # cwd is kernel-reported and is never caller argv; it must itself be
+        # an owned repository root. A missing pane directory is not a fallback.
+        if exc.code not in {"invalid_worktree_owner", "worktree_unverified", "worktree_root_required"}:
             raise
         child_path = os.getcwd()
         worktree_identity(child_path)
@@ -879,6 +891,14 @@ def project_relay_rows(api, rows):
         projected = json.loads(json.dumps(rows))
         for tool in projected:
             name = tool.get("name", "")
+            if name == "mios_agent_list":
+                tool["inputSchema"]["properties"].update(
+                    online_only={"type": "string", "enum": ["true", "false"]},
+                    limit={"type": "string", "pattern": "^[1-9][0-9]{0,2}$"})
+                tool["description"] += (f' Optional online_only (default "true") and limit (default '
+                                        f'"{LIST_LIMIT_DEFAULT}", at most {LIST_LIMIT_MAX}); the reply '
+                                        'counts returned, truncated, registered and offline_hidden.')
+                continue
             if name not in WORKER_MAIL | {START, STOP, LAUNCH, "mios_agent_register", "mios_agent_unregister"}:
                 continue
             schema = tool["inputSchema"]
@@ -1270,6 +1290,27 @@ def head_plan(api, args):
     return {"receipts": result}
 
 
+def list_bounds(args):
+    """Parse witnessed-head list arguments. Malformed values are refused, never defaulted."""
+    online_only = args.get("online_only", "true")
+    if online_only not in ("true", "false"):
+        raise Blocked("invalid_list_online_only")
+    limit = args.get("limit", LIST_LIMIT_DEFAULT)
+    if not isinstance(limit, str) or not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or int(limit) > LIST_LIMIT_MAX:
+        raise Blocked("invalid_list_limit")
+    return online_only == "true", int(limit)
+
+
+def head_list_page(rows, online_only, limit):
+    """One bounded page of compact roster rows, in relay order."""
+    offline = sum(not r.get("online") and not r.get("pending") for r in rows)
+    shown = [r for r in rows if not online_only or r.get("online") or r.get("pending")]
+    page = shown[:limit]
+    return {"agents": [{k: r[k] for k in ("agent_id", "kind", "online", "pending") if k in r} for r in page],
+            "registered": len(rows), "offline_hidden": offline if online_only else 0,
+            "returned": len(page), "truncated": len(shown) > len(page)}
+
+
 def relay_call(api, name, args):
     if name == "mios_agent_next":
         if not _bound_head(api) or args:
@@ -1283,7 +1324,14 @@ def relay_call(api, name, args):
         if head:
             return _head_mail(api, head, name, args)
     if binding is None or name in WORKER_READ:
+        head_list = (binding is None and name == "mios_agent_list"
+                     and api.get("_VERIFIED_WORKSPACE") == "workspace_head")
+        if head_list:
+            online_only, limit = list_bounds(args)
+            args = {k: v for k, v in args.items() if k not in LIST_ARGS}
         data = api["_agent_relay_call"](name, args)
+        if head_list:
+            return head_list_page(data.get("agents", []), online_only, limit)
         if name == "mios_agent_list" and api.get("_VERIFIED_WORKSPACE") in ("workspace_head", "workspace_worker"):
             rows = data.get("agents", [])
             return {"agents": [{k:r[k] for k in ("agent_id","kind","online","pending") if k in r}
@@ -2145,6 +2193,12 @@ def call(api, name, args):
                       "auto_worktree": True}
             if ctx["worktree_blocker"]:
                 result["worktree_blocker"] = ctx["worktree_blocker"]
+            # _head_context already proved this pane is tagged as the head, so
+            # an unwitnessed session here is a head missing its head-only tools.
+            result["witnessed"] = api.get("_VERIFIED_WORKSPACE") == "workspace_head"
+            if not result["witnessed"]:
+                result["missing_tools"] = list(HEAD_ONLY_TOOLS)
+                result["hint"] = UNWITNESSED_HEAD_HINT
             workflow = _fleet_workflow(api, ctx)
             if workflow is not None:
                 result["fleet_workflow"] = workflow
