@@ -65,11 +65,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1774 |
+| pending | 1767 |
 | in_progress | 78 |
-| completed | 1929 |
+| completed | 1935 |
 | incomplete | 20 |
-| cancelled | 22 |
+| cancelled | 23 |
 | total | 3823 |
 
 48 record(s) carry at least one override.
@@ -857,7 +857,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_975` PHASELIST-01: the phase list omits the stage that builds the Rust tier -- completed · P0 · size M
 - `task_976` BAKEPLAN-01: the live Rust tier drops every locally-built image from the bake plan -- completed · P0 · size M
 - `task_977` ENVSUB-01: envsubst eats systemd's escaped runtime references -- completed · P0 · size M
-- `task_978` FIREWALL-01: a malformed SSOT silently opens the wrong ports -- pending · P1 · size M
+- `task_978` FIREWALL-01: a malformed SSOT silently opens the wrong ports -- completed · P1 · size M
 - `task_994` BAKEPARITY-01: the bake stage prefers a generator two fixes behind the one the gate checks -- completed · P1 · size M · depends_on task_962
 - `task_995` SOCKETREND-01: a shipped socket unit carried an unsubstituted placeholder -- completed · P0 · size S
 - `task_2277` Make the firstboot tier's contents provable -- completed · P1 · size M
@@ -1195,7 +1195,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1710` Harden sqlite identifier interpolation in the CLIs behind a validated table allowlist -- pending · P1 · size M
 - `task_1711` Make ruff lint+format a mandatory Python drift-gate across libexec, lib and tools -- pending · P1 · size M
 - `task_1712` Pin and audit the Python third-party dependency surface with a constraints lock + pip-audit gate -- pending · P1 · size M
-- `task_1713` Wire the already-written Rust generate-names-registry into the build and check 30; demote the .py to a toggled fallback, then delete it -- pending · P1 · size M
+- `task_1713` Wire the already-written Rust generate-names-registry into the build and check 30; demote the .py to a toggled fallback, then delete it -- completed · P1 · size M
 - `task_1714` Replace `eval "$@"` on agent-controlled args in mios-ai-clear/reset/launch/window with hardened dispatch (TD-1) -- pending · P1 · size M
 - `task_1715` Replace the SourceFileLoader dynamic-import hacks with clean `mios_tools.*` package imports -- pending · P2 · size M
 - `task_1716` Fold mios_toml.py, mios_env.py and mios_db_config.py into one typed `mios_tools.config` surface -- pending · P2 · size M
@@ -1261,7 +1261,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1776` Split context/grounding.py (842) under the 800-line ceiling and type it, with an output-parity golden -- pending · P3 · size M
 - `task_1777` Make mios_surface.py deterministic: type it, add a pydantic surface record, prove idempotent regeneration -- pending · P2 · size M
 - `task_1778` Split routing/dag_exec (1595) and native_loop (1527) behind transcript goldens -- pending · P3 · size L
-- `task_1779` Sandbox conductor.py: replace create_subprocess_shell with exec+StepSpec and Jinja2 Template with SandboxedEnvironment -- pending · P1 · size M
+- `task_1779` Sandbox conductor.py: replace create_subprocess_shell with exec+StepSpec and Jinja2 Template with SandboxedEnvironment -- completed · P1 · size M
 - `task_1780` Delete the global `os.environ = _StrippedEnviron` monkeypatch; strip quotes at read via a typed accessor -- pending · P1 · size M
 - `task_1781` Add one fast-fail `just agent-pipe-check` gate DAG and wire it into the drift-gate and CI -- pending · P1 · size M
 - `task_1782` Add a ruff lint + format drift-gate over the 123-module agent-pipe Python tree -- pending · P2 · size S
@@ -2078,7 +2078,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1197` check_negative_test_coverage: ratchet so every law/security gate carries a negative test -- completed · P2 · size S · depends_on task_1177
 - `task_1198` Drift-gate read-only / idempotency self-test (prove the gate never mutates the tree) -- completed · P2 · size S
 - `task_1199` MIOS_DRIFT_REQUIRE_TOOLS: fail closed on absent tooling to kill the vacuous-pass class -- completed · P2 · size M
-- `task_2389` check_shellcheck warns instead of violating when shellcheck is absent -- pending · P1 · size S
+- `task_2389` check_shellcheck warns instead of violating when shellcheck is absent -- completed · P1 · size S
 - `task_2390` check_structured passes against a tree with no SSOT at all -- pending · P1 · size S
 - `task_2391` Audit the 53 remaining gate heredocs for a possible red -- pending · P1 · size L
 - `task_2392` Negative tests exist for gates that never had one -- pending · P1 · size L · depends_on task_2391
@@ -3682,7 +3682,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1490` Audit fapolicyd trust coverage for the new libexec tools and services -- completed · P3 · size S
 - `task_1527` Prove no soft-mode or drift-gate bypass path exists in CI or the publish route -- completed · P3 · size S
 - `task_1947` Authenticode-sign the shipped Windows .ps1 from an SSOT-defined cert and verify it in a gate -- completed · P2 · size M
-- `task_2491` The memory-poisoning scan is disabled while the SSOT says it runs -- pending · P1 · size S
+- `task_2491` The memory-poisoning scan is disabled while the SSOT says it runs -- completed · P1 · size S
 - `task_2492` Privileged Quadlets are enumerated but their privilege is not justified -- pending · P2 · size M · depends_on task_2421
 - `task_2493` Secrets handling has no test that a secret cannot reach a log -- pending · P1 · size M
 - `task_2510` Signed boot artefacts are described but not verified end to end -- pending · P1 · size M · depends_on task_2509
@@ -4043,7 +4043,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1912` Harden the templates-dir walk so a stray __pycache__ cannot false-RED the gate -- pending · P2 · size S
 - `task_1913` Scope the over-broad [templates.*] match regexes and add a shared vendored/generated exclude -- pending · P2 · size M
 - `task_1914` Declare explicit template match precedence and detect ambiguous multi-matches -- pending · P2 · size M
-- `task_1915` Make the Law-16 conformance gate fail-closed in CI instead of silently no-op'ing -- pending · P1 · size S
+- `task_1915` Make the Law-16 conformance gate fail-closed in CI instead of silently no-op'ing -- completed · P1 · size S
 - `task_1916` Extend the golden compiler to validate every registered type and fail-closed on missing validators -- pending · P2 · size L
 - `task_1917` Meta-lint the [templates.*] schema and enforce templates-dir <-> registry bijection -- pending · P2 · size M
 - `task_1918` Hoist mios-new's hardcoded scaffold defaults (ADR next-id, drift-check id, roadmap-ws enums) into SSOT -- pending · P3 · size M
@@ -4556,7 +4556,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2083` Extend mios-hardcode-lint's _CODE_EXT to systemd units so usr/lib/systemd/system stops being an unscanned blind spot -- pending · P1 · size M
 - `task_2084` Add the [network] SSOT keys (loopback / bind_all / win_tailscale_ip) and derive MIOS_PG_BIND_ADDR from them -- pending · P1 · size S
 - `task_2085` Add the [ports] internal false-friend keys (cockpit/searxng/crawl4ai/firecrawl internal, igpu, win_llm_light) -- pending · P1 · size M
-- `task_2086` Register the new port/network vars in the 34-render-quadlets envsubst + bash-fallback allowlists -- pending · P1 · size S
+- `task_2086` Register the new port/network vars in the 34-render-quadlets envsubst + bash-fallback allowlists -- cancelled · P1 · size S
 - `task_2087` Float the hermes-worker.service retrieval-endpoint cluster (searxng / crawl4ai / firecrawl / worker-port literals) -- pending · P2 · size M
 - `task_2088` Float the hermes-worker/llm-heavy backend + browser-CDP ports and register their missing SSOT keys -- pending · P2 · size M
 - `task_2089` Float the cockpit socket-render drop-ins (ListenStream 0.0.0.0:8090 and 0.0.0.0:8091) -- pending · P2 · size S
