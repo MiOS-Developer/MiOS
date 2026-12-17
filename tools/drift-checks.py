@@ -1641,7 +1641,7 @@ def check_structured() -> int:
         if os.path.isdir(os.path.join(root, "usr")):
             sys.stderr.write("    [structured] %s is missing from populated tree (usr/ exists)\n" % toml_path)
             return 1
-        return 0
+        return _absent(root, toml_path) or 0
     if not _scan(root, toml_path):
         return 0
     if os.path.isfile(toml_path):

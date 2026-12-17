@@ -1494,6 +1494,28 @@ class TestStructuredCheck(unittest.TestCase):
             self.assertEqual(1, r_pop.returncode, "populated directory without mios.toml must fail (exit 1)")
             self.assertIn("missing from populated tree", r_pop.stderr)
 
+    def test_missing_tracked_ssot_fails_even_without_usr_directory(self):
+        with tempfile.TemporaryDirectory(prefix="mios-structured-tracked-") as directory:
+            root = Path(directory)
+            relative = "usr/share/mios/mios.toml"
+            config = root / relative
+            config.parent.mkdir(parents=True)
+            config.write_text("# Fixture SSOT\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(["git", "-C", directory, "add", relative], check=True)
+            config.unlink()
+            for parent in (config.parent, root / "usr/share", root / "usr"):
+                parent.rmdir()
+
+            result = subprocess.run(
+                [sys.executable, "-B", _MOD_PATH, "structured"],
+                env=dict(os.environ, MIOS_DRIFT_ROOT=directory),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn(f"{relative} is tracked but missing", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
