@@ -24807,6 +24807,7 @@ unit = [
     "tests/test-hermes-browser-launch.py",
     "tests/test-agent-browser-capability.py",
     "tests/test-postcheck-unit-execs.sh",
+    "tests/test-repo-hygiene.sh",
     "tests/test-chrony-ptp-dropin.sh",
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",

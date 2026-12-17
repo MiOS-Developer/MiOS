@@ -6,6 +6,7 @@ set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/repo-hygiene.sh"
 
 # Gate: kargs.d under root $1 holds at least one *.toml, and each parses with
 # a kargs array of strings. A rootflags= karg carrying the btrfs-only
@@ -140,6 +141,10 @@ fi
 
 mios_log "Validate kargs.d files"
 mios_postcheck_kargs ""
+
+mios_log "Validate package repositories carry no ephemeral packit repo and a pinned \$releasever"
+mios_check_repo_hygiene "" || die "Repository hygiene gate: see REPO-HYGIENE lines above"
+mios_ok "No packit COPR repo; \$releasever pinned to the base release"
 
 mios_log "Validate enabled units can exec their programs"
 mios_postcheck_unit_execs /
