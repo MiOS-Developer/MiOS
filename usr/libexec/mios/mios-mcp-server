@@ -3486,7 +3486,10 @@ def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict
     try:
         prompt_path = Path(path)
         brief = prompt_path.read_text(encoding="utf-8").strip()
-    except OSError:
+    except OSError as exc:
+        # Never start a head silently without its brief: say so on the pane.
+        sys.stderr.write(f"[mios-workspace] warning: head brief {path} unreadable ({exc}); "
+                         "the head starts without it\n")
         return [], env
     marker = "<!-- mios:shared-workspace -->"
     if marker in brief:

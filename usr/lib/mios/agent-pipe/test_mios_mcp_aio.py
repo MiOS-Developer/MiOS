@@ -892,6 +892,29 @@ class TestAgentProjection(unittest.TestCase):
         # An explicit `mios agent NAME ARGS` is never rewritten.
         self.assertEqual(relay._head_brief_args("codex", local, ["--help"])[0], [])
 
+    def test_claude_head_gets_brief_as_system_prompt_workers_do_not(self):
+        """The Claude head's brief is a system prompt plus a kickoff turn; workers keep the plain task."""
+        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+        workspace = vendor["mcp"]["tmux"]["workspace"]
+        brief_path = ROOT / workspace["head"]["prompt_file"].lstrip("/")
+        brief = brief_path.read_text(encoding="utf-8").strip()
+        args, _ = relay._head_brief_args("claude", dict(workspace["head"], prompt_file=str(brief_path)), [])
+        self.assertEqual(args[:2], ["--append-system-prompt", brief])
+        self.assertEqual(len(args), 3)
+        self.assertNotIn("{prompt}", args[2])
+        self.assertEqual(workspace["worker_prompt_args"]["claude"], ["{prompt}"])
+        # Negative: without the worker override, a Claude worker would inherit the head flag.
+        self.assertNotEqual(workspace["head"]["prompt_args"]["claude"], ["{prompt}"])
+
+    def test_head_brief_missing_is_reported(self):
+        import io, contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            args, env = relay._head_brief_args("claude", {"prompt_file": "/nonexistent/brief.md",
+                                                          "prompt_args": {"claude": ["{prompt}"]}}, [])
+        self.assertEqual(args, [])
+        self.assertIn("head brief /nonexistent/brief.md unreadable", err.getvalue())
+
     def test_head_orchestrator_brief_rejects_bad_config(self):
         for bad in ({"prompt_file": "relative.md"},
                     {"prompt_file": "/x.md", "relay_id_prefix": "Bad Prefix"}):
