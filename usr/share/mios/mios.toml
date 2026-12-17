@@ -5848,6 +5848,24 @@ tools = [
 
 
 # Fullscreen is explicit on SSH as well as desktop; ordinary Enter and newline stay distinct.
+# Every agent CLI, in every role (head, pane worker, lane, global), sees the same skills: on each
+# `mios agent` launch mios-mcp-server links each skill folder of these trees into each CLI's user skill
+# directory (Agent Skills layout: <dir>/<name>/SKILL.md). The first tree that has a name wins, so the
+# upstream -dev-loop skills (/dev-loop, /goal, /verify ...) come before the MiOS repo's own and the image's.
+# `roots` are searched in order for the repo checkouts ("~" = the agent's home); an image tree needs no root.
+# A link is only ever written over a link this projection made; a user's own folder is never replaced.
+[agent_cli.skills]
+enabled = true
+roots = ["${MIOS_WORKSPACE_ROOT}", "~", "~/wt/mios-workspaces"]
+repo_trees = [
+  { repo = "-dev-loop", path = "skills" },
+  { repo = "MiOS", path = ".agents/skills" },
+]
+image_trees = ["/usr/share/mios/ai/skills", "/.agents/skills"]
+# User skill directories by CLI: Codex, Gemini CLI, OpenCode and Copilot read ~/.agents/skills;
+# Claude Code reads only ~/.claude/skills; Antigravity ~/.gemini/config/skills; Mistral Vibe ~/.vibe/skills.
+targets = [".agents/skills", ".claude/skills", ".gemini/config/skills", ".vibe/skills"]
+
 [agent_cli.interaction]
 enabled = true
 [agent_cli.interaction.clients.agy]

@@ -1555,6 +1555,72 @@ class TestManagedMcpClientStartup(unittest.TestCase):
         mios_toml.clear_cache()
 
 
+class TestAgentSkillProjection(unittest.TestCase):
+    """Every agent CLI gets the same skills (/dev-loop included) from [agent_cli.skills]."""
+
+    def _data(self, base):
+        return {"agent_cli": {"skills": {
+            "enabled": True, "roots": [str(base / "ws"), "~"],
+            "repo_trees": [{"repo": "-dev-loop", "path": "skills"}, {"repo": "MiOS", "path": ".agents/skills"}],
+            "image_trees": [str(base / "image")],
+            "targets": [".agents/skills", ".claude/skills"]}}}
+
+    @staticmethod
+    def _skill(tree, name):
+        (tree / name).mkdir(parents=True)
+        (tree / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\n")
+
+    def test_links_every_tree_into_every_cli_and_keeps_user_folders(self):
+        server = _load_mios_mcp_server_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "home"
+            devloop, mios, image = base / "ws/-dev-loop/skills", home / "MiOS/.agents/skills", base / "image"
+            self._skill(devloop, "dev-loop")
+            self._skill(devloop, "verify")
+            self._skill(mios, "dev-loop")      # shadowed: the upstream tree comes first
+            self._skill(mios, "pipeline")
+            self._skill(image, "mios-workspace-head")
+            (devloop / "not-a-skill").mkdir()
+            own = home / ".claude/skills/verify"
+            own.mkdir(parents=True)            # the user's own skill of the same name
+            data = self._data(base)
+            wanted = server._project_agent_skills(home, data)
+            self.assertEqual(sorted(wanted), ["dev-loop", "mios-workspace-head", "pipeline", "verify"])
+            for rel in (".agents/skills", ".claude/skills"):
+                target = home / rel
+                self.assertEqual(os.readlink(target / "dev-loop"), str((devloop / "dev-loop").resolve()))
+                self.assertEqual(os.readlink(target / "pipeline"), str((mios / "pipeline").resolve()))
+                self.assertFalse((target / "not-a-skill").exists())
+            self.assertFalse(own.is_symlink(), "a user's own skill folder must never be replaced")
+            self.assertTrue((home / ".agents/skills/verify").is_symlink())
+            # Idempotent, and a skill removed upstream is pruned only where the link is ours.
+            server._project_agent_skills(home, data)
+            foreign = home / ".agents/skills/foreign"
+            foreign.symlink_to(base, target_is_directory=True)
+            import shutil
+            shutil.rmtree(devloop / "verify")
+            server._project_agent_skills(home, data)
+            self.assertFalse((home / ".agents/skills/verify").is_symlink())
+            self.assertTrue(foreign.is_symlink(), "a link this projection did not make is left alone")
+
+    def test_disabled_projects_nothing(self):
+        server = _load_mios_mcp_server_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self._skill(base / "image", "x")
+            data = self._data(base)
+            data["agent_cli"]["skills"]["enabled"] = False
+            self.assertEqual(server._project_agent_skills(base / "home", data), {})
+            self.assertFalse((base / "home/.agents").exists())
+
+    def test_vendor_ssot_declares_dev_loop_for_every_cli(self):
+        vendor = mios_toml.load_merged().get("agent_cli", {}).get("skills", {})
+        self.assertIn({"repo": "-dev-loop", "path": "skills"}, vendor.get("repo_trees", []))
+        for rel in (".agents/skills", ".claude/skills"):
+            self.assertIn(rel, vendor.get("targets", []))
+
+
 class TestLaunchAgentReadiness(unittest.TestCase):
     """A real launch must prove inference; local metadata needs no backend."""
 

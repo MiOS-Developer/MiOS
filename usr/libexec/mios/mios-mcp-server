@@ -3247,6 +3247,73 @@ def _project_agent_clients(home=None):
     # requirements and operator SSOT overrides survive each launch. Other server
     # entries and undeclared preferences remain outside this projection.
     project_interaction()
+    try:
+        _project_agent_skills(home)
+    except (OSError, mios_toml.LayerError) as exc:  # skills are an aid; never block the agent's launch
+        print(f"mios-mcp-server: agent skill projection skipped: {exc}", file=sys.stderr)
+
+
+def _agent_skill_sources(data, home):
+    """[agent_cli.skills] trees in precedence order: each repo tree under the
+    first root that has that checkout, then the image trees. Missing ones drop out."""
+    cfg = (data.get("agent_cli") or {}).get("skills") or {}
+    roots = []
+    for raw in cfg.get("roots") or []:
+        text = mios_toml.expand_refs(data, raw)
+        root = home / text[2:] if text.startswith("~/") else home if text == "~" else Path(text)
+        roots.append(root)
+    trees, candidates = [], []
+    for row in cfg.get("repo_trees") or []:
+        paths = [r / row["repo"] / row["path"] for r in roots]
+        candidates += paths
+        tree = next((t for t in paths if t.is_dir()), None)
+        if tree:
+            trees.append(tree)
+    images = [Path(mios_toml.expand_refs(data, t)) for t in cfg.get("image_trees") or []]
+    candidates += images
+    trees += [t for t in images if t.is_dir()]
+    # Every place a projected link may point, existing or not, so a link into a
+    # checkout that has since moved is still recognized as ours and pruned.
+    owners = sorted({str(c) for c in candidates} | {str(c.resolve()) for c in candidates})
+    return cfg, trees, owners
+
+
+def _project_agent_skills(home=None, data=None):
+    """Link every skill of the [agent_cli.skills] trees into each CLI's user skill
+    directory, so a head, pane worker or global agent of any CLI has the same
+    skills (/dev-loop included). First tree wins a name. Only links this projection
+    owns (pointing into one of the trees) are created, retargeted or pruned; a
+    user's own folder or foreign link of the same name is left alone."""
+    home = Path(home or Path.home())
+    data = data if data is not None else mios_toml.load_merged()
+    cfg, trees, known = _agent_skill_sources(data, home)
+    if cfg.get("enabled") is False:
+        return {}
+    wanted = {}
+    for tree in trees:
+        for skill in sorted(tree.iterdir()):
+            if skill.name not in wanted and (skill / "SKILL.md").is_file():
+                wanted[skill.name] = skill.resolve()
+    owned = lambda link: link.is_symlink() and any(  # noqa: E731
+        os.readlink(link).startswith(root.rstrip("/") + "/") for root in known)
+    for rel in cfg.get("targets") or []:
+        target = home / rel
+        if target.is_symlink():  # a whole-folder link (e.g. the repo's .claude/skills) is the user's choice
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        for link in target.iterdir():
+            if owned(link) and link.name not in wanted:
+                link.unlink()
+        for name, src in wanted.items():
+            link = target / name
+            if link.is_symlink() and os.readlink(link) == str(src):
+                continue
+            if link.exists() or link.is_symlink():
+                if not owned(link):
+                    continue
+                link.unlink()
+            link.symlink_to(src, target_is_directory=True)
+    return wanted
 
 
 def _drop_shadowing_cli(row, local="/usr/local"):
