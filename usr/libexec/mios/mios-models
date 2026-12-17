@@ -193,24 +193,77 @@ def do_rm(name):
         rc = 0
     return rc
 
+def _load_firstboot():
+    """The provisioner as a module: cache reuses its digest/ledger/permission helpers."""
+    import importlib.machinery
+    import importlib.util
+    path = pathlib.Path(__file__).resolve().with_name("mios-models-firstboot")
+    loader = importlib.machinery.SourceFileLoader("mios_models_firstboot", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _src_ledger(src):
+    """{name: sha256} from a models.tsv shipped in the mirror (runtime ledger format)."""
+    out = {}
+    try:
+        rows = (src / "models.tsv").read_text().splitlines()
+    except OSError:
+        return out
+    for row in rows[1:]:
+        f = row.split("\t")
+        if len(f) >= 4 and re.fullmatch(r"[0-9a-f]{64}", f[3]):
+            out[f[0]] = f[3]
+    return out
+
+
 def do_cache(src_dir):
+    """Pre-seed MODELS_DIR from a USB/local mirror for an air-gapped install.
+    Each declared GGUF found in <dir> is verified (declared sha256, else the mirror's
+    models.tsv, else operator-attested digest of the copied bytes), copied atomically
+    and recorded in the runtime ledger, so the first-boot provisioner finds it present,
+    writes its sentinel and performs no network fetch. Returns the exit code."""
     src = pathlib.Path(src_dir)
-    if not src.exists() or not src.is_dir():
+    if not src.is_dir():
         print(f"Error: {src_dir} is not a valid directory.")
-        sys.exit(1)
-    
-    print(f"Pre-seeding models from {src} to {MODELS_DIR}...")
+        return 1
     import shutil
-    for f in src.iterdir():
-        if f.is_file() and f.suffix == '.gguf':
-            dest = MODELS_DIR / f.name
-            if not dest.exists():
-                print(f"Copying {f.name}...")
-                shutil.copy2(f, dest)
-            else:
-                print(f"Skipping {f.name}, already exists.")
-    
-    print("Cache pre-seed complete.")
+    fb = _load_firstboot()
+    mirror = _src_ledger(src)
+    declared = {str(m["name"]): m for m in _declared_models()}
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"Pre-seeding models from {src} to {MODELS_DIR}...")
+    rc = 0
+    for name, m in sorted(declared.items()):
+        f = src / name
+        if not fb._valid_name(name) or not f.is_file() or f.is_symlink():
+            print(f"  [absent] {name} not in {src}")
+            continue
+        expected = str(m.get("sha256") or "").strip().lower() or mirror.get(name, "")
+        dest = MODELS_DIR / name
+        part = MODELS_DIR / f"{name}.part"
+        if dest.is_file() and (not expected or fb._sha256_file(dest) == expected):
+            actual = fb._sha256_file(dest)
+        else:
+            print(f"  copying {name}...")
+            shutil.copyfile(f, part)
+            actual = fb._sha256_file(part)
+            if expected and actual != expected:
+                part.unlink(missing_ok=True)
+                print(f"  ERROR: sha256 MISMATCH for {name}; not installed")
+                rc = 1
+                continue
+            fb._publish_access(part, MODELS_DIR)
+            part.replace(dest)
+        if not expected:
+            print(f"  NOTE: {name} has no declared digest; recording operator-attested {actual[:12]}")
+        fb._record(name, str(m.get("source") or m.get("url") or ""), "", actual, MODELS_DIR)
+        print(f"  [seeded] {name}")
+    print("Cache pre-seed complete." if rc == 0 else "Cache pre-seed finished with errors.")
+    return rc
+
 
 def main():
     if len(sys.argv) < 2:
@@ -227,7 +280,7 @@ def main():
     elif cmd == "rm" and len(sys.argv) > 2:
         sys.exit(do_rm(sys.argv[2]) or 0)
     elif cmd == "cache" and len(sys.argv) > 2:
-        do_cache(sys.argv[2])
+        sys.exit(do_cache(sys.argv[2]) or 0)
     else:
         print(f"Unknown or incomplete command: {cmd}")
         sys.exit(1)
