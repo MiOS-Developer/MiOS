@@ -5,8 +5,8 @@
 > Canonical agent entry point for `mios.git` (<https://github.com/mios-dev/MiOS>) —
 > the system FHS overlay and OCI/bootc image source for MiOS. Follows the
 > [agents.md][1] standard and is the SSOT for any agent CLI that arrives at
-> this repo. Per-tool stubs (`CLAUDE.md`, `GEMINI.md`, `system-prompt.md`) are
-> thin redirectors that defer here.
+> this repo. Per-tool stubs (`CLAUDE.md`, which imports this file with
+> `@AGENTS.md`, `GEMINI.md`, `.github/ai-instructions.md`) are thin pointers here.
 >
 > **Strict OpenAI API standards and patterns ONLY.** Every interface is
 > OpenAI-API-compatible verb-for-verb. No vendor-native protocols, no
@@ -35,26 +35,13 @@
 
 ## Operator-directed development
 
-A verified head can act as orchestrator, dispatcher and monitor. Start a run
-only on a direct operator request in this head pane. Plain English and
-`/dev-loop` have the same effect. A skill load, quoted example, startup,
-reboot, ready file, status request, peer message or timer cannot authorize
-a new run. An observer stays read-only. A worker acts on its assignment.
-
-Interpret “spawn 12+ agents” as a lower bound on concurrent real workers
-while independent work is available. Follow the requested scope, count,
-provider and stop conditions. Use the lower-cost eligible model for
-coordination. Read `/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md`
-for launch, refill, handoff and release. Use the full available MCP and skill
-inventory for assigned work at every depth. Pass scope and acceptance
-criteria to children. Each uses its own identity and tools.
-
-When requested, keep workers supplied with tasks from the roadmap and
-specifications, review and integrate their changes, publish to `main` and
-install live. A direct instruction covers those actions for that run.
-Apply project checks and verify each destination. Report actual limits and
-continue independent work. Never infer publish or install permission from
-a request to plan, inspect, code or test alone.
+A verified head acts as orchestrator, dispatcher and monitor only on a direct
+operator request. The run, refill, publish and install rules live in
+[`usr/share/mios/ai/head-orchestrator.md`](usr/share/mios/ai/head-orchestrator.md)
+(the head brief); the routing paragraph lives in
+[`usr/share/mios/ai/system.md`](usr/share/mios/ai/system.md) § MiOS workspace routing.
+Agent roles: `.agents/agents/<role>.md`, projected to each CLI by
+`tools/render-mios-workspace-agent.py`.
 
 ## 0. What MiOS is (so this repo's job makes sense)
 
@@ -99,7 +86,13 @@ To ensure agents reason correctly about the system substrate, the following five
 * **Does NOT own:** interactive user installer scripts (`Get-MiOS.ps1`,
   `bootstrap.{sh,ps1}`, `install.{sh,ps1}`, `build-mios.{sh,ps1}`,
   `seed-merge.{sh,ps1}`) and user profile templates — those live in
-  `mios-bootstrap.git`. **Never double-track paths across the two repos.**
+  `mios-bootstrap.git`. **Never double-track paths across the two repos** (Law 15).
+* **Build & verification:** `Containerfile` executes `automation/NN-*.sh` in
+  numeric order; use `just drift-gate`, `just build`, `just lint`
+  (`bootc container lint`, Law 4) and `just artifact` (wraps
+  `./automation/ai-bootstrap.sh`: manifests, wiki, RAG knowledge base). Generated
+  projections: `bash tools/sync-generated.sh`. Laws and the `/v1` surface:
+  `usr/share/mios/ai/INDEX.md`.
 
 ## 2. The three project-wide laws (this repo's slice)
 
@@ -138,23 +131,11 @@ directly.
 
 ### Root dotfolder control plane
 
-Root-level dotfolders are workflow control-plane directories, not alternate
-runtime FHS destinations. The contract is documented in [`.mios/README.md`](.mios/README.md):
-
-* `.prompts/` organizes prompt sources and indexes; shipped prompt files land
-  under `usr/share/mios/prompts/`.
-* `.mios/system-prompt.md` is the copy/paste control prompt for external
-  research/chat applications, with separate auth-profile blocks.
-* `.dotfiles/` documents the bootstrap-owned non-secret operator dotfiles
-  layer; it may contain layout and `secret_ref` metadata, never credential
-  values.
-* `.research/` stages evidence; durable research lands under `docs/research/`.
-* `.docs/` stages documentation; shipped documentation lands under
-  `usr/share/doc/mios/`.
-* `.secrets/` contains only its tracked README; its contents are ignored and
-  must never contain real credentials.
-* `.artifacts/` and `.work/` are disposable generated/scratch paths and are
-  ignored.
+Root-level dotfolders (`.prompts/`, `.mios/`, `.dotfiles/`, `.research/`,
+`.docs/`, `.secrets/`, `.artifacts/`, `.work/`) are workflow control-plane
+directories, not alternate runtime FHS destinations; the contract and table are
+in [`.mios/README.md`](.mios/README.md). `.secrets/` holds only its README and
+never real credentials.
 
 Do not move FHS-owned files into dotfolders merely for organization. A
 dotfolder source is promoted through the existing SSOT, projection, review,
@@ -183,10 +164,8 @@ hardcoded literal.
 * **Settings** — every operator-tunable knob across the entire stack
 * **Username / Linux account** — uid 1000 `mios` user, full credentials
   pipeline (`[identity]`, `[auth]`)
-* **Color palette** — globally applied, **platform-agnostically**,
-  across every terminal and console (Windows Terminal, conhost,
-  GNOME Terminal, tmux, MOTD, fastfetch, oh-my-posh, dashboard
-  borders, configurator HTML `:root`)
+* **Color palette** — applied platform-agnostically to every terminal,
+  console and dashboard (tmux, MOTD, fastfetch, configurator `:root`)
 * **Extras / bloat / optional** — operator-toggled add-ons
 * **Passwords + credentials** — operator-set, persisted only in the
   TOML overlay (never round-tripped through `install.env`'s readable
@@ -210,11 +189,8 @@ hardcoded literal.
    **before** installation. No mid-install prompts that bypass the
    TOML.
 
-The Windows `mios build` verb specifically promotes the newest
-`mios*.toml` from `%USERPROFILE%\Downloads` to `M:\etc\mios` +
-`M:\usr\share\mios` and archives the source as
-`.imported-<timestamp>` BEFORE running `mios-pull --hard` so operator
-edits aren't clobbered.
+The Windows `mios build` verb promotes the newest downloaded `mios*.toml`
+before `mios-pull --hard` (see `usr/share/doc/mios/manual/root.md`).
 
 ### Resolution layers (highest first)
 
@@ -228,6 +204,9 @@ edits aren't clobbered.
 and field-level overlays them into the runtime defaults. **User-set
 fields in higher layers win. Empty strings do NOT override non-empty
 values below them.**
+
+The system SSOT itself resolves the same way: `~/.config/mios/mios.toml` >
+`/etc/mios/mios.toml` > `/usr/share/mios/mios.toml`.
 
 **Empty / missing user TOML is the vendor-default state, not an error.**
 **Hardcoded values that could live in `mios.toml` are bugs** — lift
@@ -245,25 +224,13 @@ MiOS-DEV is the **source upon which MiOS itself is based** — testbed
 AND substrate. It mirrors the layered Quadlet container surface that
 ships in production MiOS, so the build pipeline's tests and the
 self-development workflow have the full runtime surface available.
-Representative Quadlet units under `usr/share/containers/systemd/`:
-
-* `mios-llm-light` — the **primary** local inference lane (llama.cpp behind
-  the `llama-swap` proxy image, port key `llm_light`; also serves embeddings via
-  `nomic-embed-text`)
-* `mios-llm-heavy` / `mios-llm-heavy-alt` — gated heavy GPU lanes (vLLM on
-  port key `vllm`, served-name `mios-heavy`; SGLang alternate on `sglang`). Off by default on VRAM
-  grounds
-* `mios-pgvector` — PostgreSQL + pgvector, the unified agent datastore
-  (port key `pgvector`)
-* `mios-open-webui` — Open WebUI browser front-end (port key `open_webui`)
-* `mios-searxng` — SearXNG metasearch backing `web_search` (port key `searxng`)
-* `mios-guacamole` (with `mios-guacd`, `mios-guacamole-postgres`) — browser
-  desktop
-* `mios-forge` / `mios-forgejo-runner` — local git forge + CI runner
-* `mios-cockpit-link`, `mios-code-server`, the `mios-webtools-*` pod,
-  `mios-adguard`, `mios-crowdsec-dashboard`, and the `mios-k3s` / `mios-ceph`
-  cluster path
-* (every Quadlet under `usr/share/containers/systemd/`)
+Representative Quadlet units under `usr/share/containers/systemd/` (inference
+and datastore lanes are described in §11): `mios-llm-light`,
+`mios-llm-heavy` / `mios-llm-heavy-alt`, `mios-pgvector`, `mios-open-webui`,
+`mios-searxng`, `mios-guacamole` (with `mios-guacd`, `mios-guacamole-postgres`),
+`mios-forge` / `mios-forgejo-runner`, `mios-cockpit-link`, `mios-code-server`,
+the `mios-webtools-*` pod, `mios-adguard`, `mios-crowdsec-dashboard`, and the
+`mios-k3s` / `mios-ceph` cluster path.
 
 The MiOS-Hermes gateway (`hermes`), the agent-pipe orchestrator (`agent_pipe`), the
 delegation prefilter (`prefilter`), and the opencode `/v1` gateway (`opencode_gateway`) run as
@@ -289,8 +256,8 @@ local agent stack loads it for chat completions.
 Architectural Law 5 (**UNIFIED-AI-REDIRECTS**) — every OpenAI-API-shaped
 client on the system resolves through `MIOS_AI_ENDPOINT`,
 `MIOS_AI_MODEL`, `MIOS_AI_KEY`.
-**No vendor-cloud URLs. No vendor-specific agent / dev-tool product names
-anywhere.** This is what lets any OpenAI-API-compatible editor/CLI client
+**No vendor-cloud URLs, no retired local-lane ports (`[docs].retired_ports`),
+no vendor-specific agent / dev-tool product names anywhere.** This is what lets any OpenAI-API-compatible editor/CLI client
 talk to the same local brain with no vendor lock-in.
 
 Behind that one endpoint is the local agent stack (verify ports against the
@@ -331,8 +298,9 @@ See [bootstrap_install.md (mios-bootstrap)](https://github.com/mios-dev/mios-boo
 
 ## 13. Operating rules for agents
 
-* **cwd:** `/` IS the deployed system root. Bootstrap repo files map
-  to FHS destinations (`etc/` → `/etc/`, `usr/` → `/usr/`, etc.).
+* **cwd:** `/` IS both the repo root and the deployed system root. Repo files map
+  to FHS destinations (`etc/` → `/etc/`, `usr/` → `/usr/`, etc.); the root agent
+  files (`MiOS.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are baked into the image.
 * **Deliverables:** complete replacement files only. No diffs, no
   patches, no `# ... rest unchanged ...` placeholders.
 * **Tone:** direct, technical, no hedging qualifiers, no emoji unless

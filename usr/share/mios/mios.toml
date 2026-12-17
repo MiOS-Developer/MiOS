@@ -26224,6 +26224,10 @@ calls = [{ tool = "mios-ai-config", args = ["--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "env.baseline"
 calls = [{ tool = "mios-gen", args = ["env-snapshot", "--root", "{root}", "--out", "{root}/usr/share/mios/reference/env-baseline.txt"] }]
+# Agent roles (.agents/agents/*.md + usr/share/mios/ai/mios-workspace-agent.md) to every CLI's native agent files.
+[[generation.sync.steps]]
+id = "agents.projection"
+calls = [{ script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "ai.manifests"
 calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]

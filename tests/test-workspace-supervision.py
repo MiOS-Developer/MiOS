@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace role projection, pre-tool workspace-only guard, and native Rust daemon typed supervision.
+# AI-hint: Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace and role agent projection (per-CLI schemas), pre-tool workspace-only guard, and native Rust daemon typed supervision.
 # AI-related: tools/native/mios-agent-relay/src/supervision.rs, usr/libexec/mios/mios-workspace-guard, tools/render-mios-workspace-agent.py
 import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,8 +36,33 @@ def _load_guard():
 guard = _load_guard()
 
 
+def _load_render():
+    spec = importlib.util.spec_from_file_location("render_mios_workspace_agent", RENDER_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+render = _load_render()
+ROLE_NAMES = sorted(p.stem for p in (ROOT / ".agents/agents").glob("*.md"))
+ROLE_SAMPLE = (
+    "---\nname: probe\naliases:\n  - probe-alias\nrole: Probe Role\n"
+    "description: Probe description.\nmodel: inherit\ntools:\n  - view_file\n  - write_to_file\n"
+    "---\n\n# probe\n\n" + render.ROUTING_POINTER + "\n\nBody.\n"
+)
+ROUTING = "## MiOS workspace routing\n\nSingle routing source.\n"
+
+
+def _frontmatter(text):
+    """Top-level keys of a generated Markdown agent's frontmatter."""
+    assert text.startswith("---\n"), text[:40]
+    head = text[4:].split("\n---\n", 1)[0]
+    return {line.split(":", 1)[0]: line.split(":", 1)[1].strip()
+            for line in head.splitlines() if line and not line.startswith(" ")}
+
+
 class TestWorkspaceProfilesAndInventory(unittest.TestCase):
-    def test_nine_projected_assets_match_role_and_antigravity_agents_discoverable(self):
+    def test_projected_assets_match_sources_and_antigravity_agents_discoverable(self):
         proc = subprocess.run(
             [sys.executable, str(RENDER_PATH), "--root", str(ROOT), "--check"],
             capture_output=True,
@@ -44,7 +70,9 @@ class TestWorkspaceProfilesAndInventory(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-        self.assertIn("9 MiOS Workspace assets verified", proc.stdout)
+        # 9 mios-workspace assets + subagents.json + one Claude agent per role.
+        self.assertIn(f"{10 + len(ROLE_NAMES)} MiOS agent assets verified", proc.stdout)
+        self.assertEqual(len(ROLE_NAMES), 8, ROLE_NAMES)
 
         agy_role = ROOT / ".agents/agents/mios-workspace/agent.md"
         text = agy_role.read_text(encoding="utf-8")
@@ -54,10 +82,41 @@ class TestWorkspaceProfilesAndInventory(unittest.TestCase):
         self.assertIn("## Worker role", text)
         self.assertIn("## Head role (only when explicitly assigned)", text)
         self.assertIn("# MiOS Workspace agent", text)
+        self.assertIn("## MiOS workspace routing", text)
 
-        for toml_rel in (".codex/agents/mios-workspace.toml", ".vibe/agents/mios-workspace.toml"):
-            parsed = tomllib.loads((ROOT / toml_rel).read_text(encoding="utf-8"))
-            self.assertEqual(parsed["name"], "mios-workspace")
+        codex = tomllib.loads((ROOT / ".codex/agents/mios-workspace.toml").read_text(encoding="utf-8"))
+        self.assertEqual(codex["name"], "mios-workspace")
+        vibe = tomllib.loads((ROOT / ".vibe/agents/mios-workspace.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("name", vibe)
+        self.assertEqual(vibe["display_name"], "MiOS Workspace")
+
+    def test_check_fails_on_a_drifted_or_stale_projection(self):
+        with tempfile.TemporaryDirectory(prefix="mios-render-") as directory:
+            root = Path(directory)
+            for rel in (render.ROLE, render.SYSTEM):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text((ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+            (root / render.ROLE_DIR).mkdir(parents=True, exist_ok=True)
+            (root / render.ROLE_DIR / "probe.md").write_text(ROLE_SAMPLE, encoding="utf-8")
+
+            def run(*extra):
+                return subprocess.run([sys.executable, str(RENDER_PATH), "--root", str(root), *extra],
+                                      capture_output=True, text=True, check=False)
+            self.assertNotEqual(run("--check").returncode, 0)  # nothing projected yet
+            self.assertEqual(run().returncode, 0)
+            self.assertEqual(run("--check").returncode, 0)
+            claude = root / ".claude/agents/probe.md"
+            claude.write_text(claude.read_text(encoding="utf-8") + "drift\n", encoding="utf-8")
+            self.assertIn("outdated asset: .claude/agents/probe.md", run("--check").stderr)
+            self.assertEqual(run().returncode, 0)
+            # Removing the source role leaves a stale projection that --check names and a write removes.
+            (root / render.ROLE_DIR / "probe.md").unlink()
+            self.assertIn("stale projection", run("--check").stderr)
+            self.assertEqual(run().returncode, 0)
+            self.assertFalse(claude.exists())
+            # A hand-written file at a projected path is never overwritten.
+            (root / render.SUBAGENTS).write_text("{}\n", encoding="utf-8")
+            self.assertIn("refusing to overwrite", run().stderr)
 
     def test_harness_inventory_covers_all_mios_harnesses_and_marks_unsupported_honestly(self):
         inv = guard.HARNESS_CAPABILITIES
@@ -315,6 +374,130 @@ class TestNativeRustDaemonSupervisionAndCanary(unittest.TestCase):
         self.assertTrue(by_pane["%40"]["auth_challenge_id"])
         self.assertEqual(by_pane["%24"]["state"], "running")
         self.assertEqual(by_pane["%9"]["state"], "idle")
+
+
+class TestRenderProjections(unittest.TestCase):
+    def test_render_outputs_expected_targets(self):
+        out = render.render("Body text.\n")
+        self.assertEqual(len(out), 9)
+        for content in out.values():
+            self.assertIn(render.MARK, content)
+        self.assertTrue(any("Body text." in c for c in out.values()))
+
+    def test_routing_has_one_source_and_is_injected(self):
+        system = (ROOT / render.SYSTEM).read_text(encoding="utf-8")
+        section = render.routing_section(system)
+        self.assertTrue(section.startswith("## MiOS workspace routing\n"))
+        self.assertNotIn("\n## ", section[3:])
+        for source in [ROOT / render.ROLE] + [ROOT / ".agents/agents" / f"{n}.md" for n in ROLE_NAMES]:
+            self.assertNotIn("## MiOS workspace routing", source.read_text(encoding="utf-8"), source)
+        out = render.render("A\n" + render.ROUTING_POINTER + "\nB\n", ROUTING)
+        for text in out.values():
+            self.assertNotIn(render.ROUTING_POINTER, text)
+        self.assertIn("Single routing source.", out[".claude/agents/mios-workspace.md"])
+        roles = render.render_roles({"probe": ROLE_SAMPLE}, ROUTING)
+        self.assertIn("Single routing source.", roles[".claude/agents/probe.md"])
+        self.assertIn("Single routing source.", json.loads(roles[render.SUBAGENTS])["subagents"][0]["system_prompt"])
+
+    def test_vibe_agent_uses_only_allowed_keys(self):
+        parsed = tomllib.loads(render.render("Body.\n")[".vibe/agents/mios-workspace.toml"])
+        self.assertLessEqual(set(parsed), render.VIBE_KEYS)
+        self.assertNotIn("name", parsed)
+        self.assertTrue(parsed["description"])
+
+    def test_codex_agent_has_required_fields(self):
+        parsed = tomllib.loads(render.render("Body.\n")[".codex/agents/mios-workspace.toml"])
+        for key in render.CODEX_REQUIRED:
+            self.assertTrue(parsed.get(key), key)
+
+    def test_claude_role_projection_schema(self):
+        out = render.render_roles({"probe": ROLE_SAMPLE})
+        text = out[".claude/agents/probe.md"]
+        fields = _frontmatter(text)
+        self.assertEqual(set(fields), {"name", "description", "model"})
+        self.assertEqual(fields["name"], '"probe"')
+        self.assertEqual(fields["description"], '"Probe description."')
+        self.assertEqual(fields["model"], '"inherit"')
+        self.assertNotIn("tools", fields)
+        self.assertNotIn("aliases", fields)
+        self.assertIn("# probe", text)
+        for name in ROLE_NAMES:
+            tracked = (ROOT / ".claude/agents" / f"{name}.md").read_text(encoding="utf-8")
+            fields = _frontmatter(tracked)
+            self.assertEqual(fields["name"], json.dumps(name))
+            self.assertTrue(fields["description"].strip('"'))
+            self.assertNotIn("tools", fields)
+            self.assertNotIn(":", json.loads(fields["name"]))
+
+    def test_subagents_json_is_projected_from_roles(self):
+        data = json.loads(render.render_roles({"probe": ROLE_SAMPLE})[render.SUBAGENTS])
+        entry = data["subagents"][0]
+        self.assertEqual(entry["name"], "probe")
+        self.assertEqual(entry["aliases"], ["probe-alias"])
+        self.assertEqual(entry["role"], "Probe Role")
+        self.assertEqual(entry["tools"], ["view_file", "write_to_file"])
+        self.assertTrue(entry["enable_write_tools"])
+        self.assertFalse(entry["enable_subagent_tools"])
+        self.assertIn("Body.", entry["system_prompt"])
+        tracked = json.loads((ROOT / render.SUBAGENTS).read_text(encoding="utf-8"))
+        self.assertEqual([s["name"] for s in tracked["subagents"]], ROLE_NAMES)
+        for sa in tracked["subagents"]:
+            fields, body = render.parse_role((ROOT / ".agents/agents" / f"{sa['name']}.md").read_text(encoding="utf-8"))
+            self.assertEqual(sa["tools"], fields["tools"])
+            self.assertEqual(sa["description"], fields["description"])
+
+    def test_role_frontmatter_fails_closed(self):
+        with self.assertRaises(ValueError):
+            render.parse_role("no frontmatter\n")
+        with self.assertRaises(ValueError):
+            render.parse_role(ROLE_SAMPLE.replace("model: inherit", "permissionMode: bypass"))
+        with self.assertRaises(ValueError):
+            render.render_roles({"other": ROLE_SAMPLE})
+
+    def test_devcontainer_projects_canonical_workflows_to_opencode(self):
+        setup = ROOT / ".devcontainer/setup-devcontainer.sh"
+        sources = sorted((ROOT / ".agents/workflows").glob("*.md"))
+        self.assertTrue(sources)
+        with tempfile.TemporaryDirectory(prefix="mios-opencode-output-") as directory:
+            root = Path(directory)
+            (root / ".devcontainer").mkdir()
+            shutil.copy2(setup, root / ".devcontainer/setup-devcontainer.sh")
+            source_bytes = {}
+            for source in sources:
+                relative = source.relative_to(ROOT)
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = source.read_bytes()
+                source_bytes[relative] = content
+                target.write_bytes(content)
+            result = subprocess.run(
+                ["bash", str(root / ".devcontainer/setup-devcontainer.sh"), "--render-shims"],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for relative, content in source_bytes.items():
+                self.assertEqual((root / relative).read_bytes(), content)
+                self.assertEqual((root / ".claude/commands" / relative.name).read_bytes(), content)
+                self.assertEqual((root / ".opencode/commands" / relative.name).read_bytes(), content)
+
+    def test_opencode_workspace_dispatch_stays_in_current_visible_session(self):
+        outputs = render.render("Canonical workspace role.\n")
+        agent = outputs[".opencode/agents/mios-workspace.md"].split("---")[1]
+        command = outputs[".opencode/commands/agent.md"].split("---")[1]
+        self.assertIn('mode: "primary"', agent)
+        self.assertNotIn('mode: "subagent"', agent)
+        self.assertIn('agent: "mios-workspace"', command)
+        self.assertIn("subagent: false", command)
+        self.assertIn("subtask: false", command)
+        self.assertIn("$ARGUMENTS", outputs[".opencode/commands/agent.md"])
+
+    def test_opencode_status_stays_in_current_session_and_is_read_only(self):
+        command = render.render("Canonical role.\n")[".opencode/commands/agents.md"]
+        self.assertIn("subagent: false", command)
+        self.assertIn("subtask: false", command)
+        self.assertIn("mios_agent_observe", command)
+        self.assertIn("Do not start, stop, or refill", command)
+        self.assertNotIn("restore", command)
 
 
 if __name__ == "__main__":

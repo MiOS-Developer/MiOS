@@ -106,6 +106,15 @@ class TestAgyAgentPipeline(unittest.TestCase):
         missing = required_roles - found_names
         self.assertFalse(missing, f"Missing required canonical subagents: {missing}")
 
+        # subagents.json is a projection of .agents/agents/<role>.md (one source per
+        # role), and every role is also projected as a native Claude Code agent.
+        self.assertIn("Generated from .agents/agents/", data.get("$comment", ""))
+        for name in found_names:
+            self.assertTrue((REPO_ROOT / ".agents" / "agents" / f"{name}.md").is_file(), name)
+            claude = REPO_ROOT / ".claude" / "agents" / f"{name}.md"
+            self.assertTrue(claude.is_file(), f"Missing Claude projection {claude}")
+            self.assertIn(f'name: "{name}"', claude.read_text(encoding="utf-8"))
+
     def test_workflows_exist_and_formatted(self):
         """Verifies .agents/skills/ (or .agents/workflows/) has valid dev-loop, pipeline, and artifacting skills/workflows."""
         skills_dir = REPO_ROOT / ".agents" / "skills"
@@ -145,17 +154,22 @@ class TestAgyAgentPipeline(unittest.TestCase):
         self.assertFalse(duplicate_dir.exists(), f"Duplicate directory {duplicate_dir} should not exist; keep commands/antigravity as canonical owner")
 
     def test_github_agent_definitions(self):
-        """Verifies .github/agents/ definitions for agy-pipeline and agy-subagents."""
+        """Verifies the .github/agents/ profile and that its pipeline and subagent
+        workflows come from the shared skills (read natively from .agents/skills)."""
         gh_agents_dir = REPO_ROOT / ".github" / "agents"
         self.assertTrue(gh_agents_dir.is_dir(), f"Missing {gh_agents_dir}")
-
-        for ag_file in ["agy-pipeline.agent.md", "agy-subagents.agent.md"]:
-            path = gh_agents_dir / ag_file
-            self.assertTrue(path.is_file(), f"Missing {path}")
-            txt = path.read_text(encoding="utf-8")
-            self.assertTrue(txt.startswith("---"))
-            self.assertIn("name:", txt)
-            self.assertIn("description:", txt)
+        path = gh_agents_dir / "mios-workspace.agent.md"
+        self.assertTrue(path.is_file(), f"Missing {path}")
+        txt = path.read_text(encoding="utf-8")
+        self.assertTrue(txt.startswith("---"))
+        self.assertIn("name:", txt)
+        self.assertIn("description:", txt)
+        # The former agy-pipeline / agy-subagents profiles restated these skills.
+        for skill in ("pipeline", "agents"):
+            skill_md = REPO_ROOT / ".agents" / "skills" / skill / "SKILL.md"
+            self.assertTrue(skill_md.is_file(), f"Missing {skill_md}")
+        for retired in ("agy-pipeline.agent.md", "agy-subagents.agent.md", "goal.agent.md", "dev-loop.agent.md"):
+            self.assertFalse((gh_agents_dir / retired).exists(), f"{retired} duplicates a shared skill or workflow")
 
     def test_plugin_bundle_structure(self):
         """Verifies .agents/plugins/mios-cicd/ bundle manifest, rules, and skills."""
