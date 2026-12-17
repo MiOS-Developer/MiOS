@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1774 |
+| pending | 1775 |
 | in_progress | 78 |
 | completed | 1929 |
 | incomplete | 20 |
 | cancelled | 22 |
-| total | 3823 |
+| total | 3824 |
 
 48 record(s) carry at least one override.
 
@@ -1468,6 +1468,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3545` P0-9 phase B: MiOS-DEV runs on the Hyper-V provider as a MiOS VM with real bootc upgrade and rollback; the WSL provider stays supported (WS-DEPLOY | P0 | L) -- pending · P0 · size L · depends_on task_3526
 - `task_3580` P2-11: GCE runs MiOS natively via an SSOT-generated Ignition auto-rebase from Fedora CoreOS (WS-DEPLOY | P2 | M) -- pending · P2 · size M
 - `task_3692` Deploy Bazzite VM with RTX 4090 and verified Looking Glass Wayland capture -- in_progress · owner mios-session-continuity · P0 · size L
+- `task_3824` Qualify MiOS PS5 as the first OCI build and deployment target -- pending · P0 · size L
 
 ### Epic task_3524
 
