@@ -69,6 +69,9 @@ pub fn apply(
     // version under [resolver].config_history_dir, which `mios-resolver rollback` restores.
     let history = History::from_merged(Some(&layers.base), Some(&layers.root));
     atomic_write::write_tier(path, new_text.as_bytes(), &history).map_err(|e| e.to_string())?;
+    // write_tier keeps the mode a tier already has; the user tier is secret-bearing, so this writer tightens it.
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let written = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if written != new_text {
         return Err(format!(

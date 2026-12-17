@@ -1,4 +1,4 @@
-// AI-hint: Durable tier-file writes for mios.toml layers -- a uniquely named temp file in the target directory, fsync, rename, directory fsync, mode 0600; the content each write replaces is kept as one of the newest [resolver].config_history_keep versions under [resolver].config_history_dir, and rollback restores one.
+// AI-hint: Durable tier-file writes for mios.toml layers -- a uniquely named temp file in the target directory, fsync, rename, directory fsync, mode preserved from the file it replaces (0644 for a new host tier, 0600 otherwise); the content each write replaces is kept as one of the newest [resolver].config_history_keep versions under [resolver].config_history_dir, and rollback restores one.
 // AI-related: tools/native/mios-resolver/src/main.rs (rollback), tools/native/mios-controls/src/apply.rs, usr/share/mios/mios.toml ([resolver])
 // AI-functions: write_tier, rollback, versions, lock_tier, History::from_merged
 use std::fs::{self, File};
@@ -66,6 +66,19 @@ impl History {
         std::iter::once(&self.dir).chain(self.fallback.iter())
     }
 
+    /// Every base a version of `target` may live under, in search order: the system store, this login's own
+    /// fallback, then the fallback of the account whose user tier `target` is (derived from the path, so a
+    /// root rollback of /home/u/.config/mios/mios.toml sees what u saved unprivileged).
+    fn read_bases(&self, target: &Path) -> Vec<PathBuf> {
+        let mut bases: Vec<PathBuf> = self.candidates().cloned().collect();
+        if let Some(owner_state) = owner_state_dir(target) {
+            if !bases.contains(&owner_state) {
+                bases.push(owner_state);
+            }
+        }
+        bases
+    }
+
     /// The per-file store to write into: the first candidate that can be created and written.
     fn store_for(&self, target: &Path) -> io::Result<PathBuf> {
         let key = key_of(target);
@@ -80,14 +93,16 @@ impl History {
         }
         Err(last.unwrap_or_else(|| io::Error::other("no config history directory")))
     }
+}
 
-    /// The per-file store to read from: the first candidate that holds any version.
-    fn existing_store(&self, target: &Path) -> Option<PathBuf> {
-        let key = key_of(target);
-        self.candidates()
-            .map(|base| base.join(&key))
-            .find(|store| !versions_in(store).is_empty())
+/// The per-user history store of the account owning a user tier at `<home>/.config/mios/<file>`.
+fn owner_state_dir(target: &Path) -> Option<PathBuf> {
+    let mios = target.parent()?;
+    let config = mios.parent()?;
+    if mios.file_name()? != "mios" || config.file_name()? != ".config" {
+        return None;
     }
+    Some(config.parent()?.join(".local/state/mios/config-history"))
 }
 
 fn user_state_dir() -> Option<PathBuf> {
@@ -133,13 +148,75 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-fn set_private(file: &File) -> io::Result<()> {
+/// The mode (and, when known, owner) a written file ends up with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Perm {
+    mode: u32,
+    owner: Option<(u32, u32)>,
+}
+
+impl Perm {
+    const PRIVATE: Perm = Perm {
+        mode: 0o600,
+        owner: None,
+    };
+}
+
+/// Default mode of a tier file that does not exist yet. The host tier /etc/mios/mios.toml is read by
+/// unprivileged services and users (launchers, the shell-settings path unit, the doctor) and is installed
+/// 0644, so it stays world-readable; every other tier (the user tier, anything unrecognised) may carry
+/// secrets and is 0600.
+fn default_mode(target: &Path) -> u32 {
+    let host = target.file_name().is_some_and(|n| n == "mios.toml")
+        && target
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "mios")
+        && target
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "etc");
+    if host {
+        0o644
+    } else {
+        0o600
+    }
+}
+
+/// An existing tier keeps its mode and owner; a new one gets the per-tier default.
+fn perm_for(target: &Path) -> Perm {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata(target) {
+            return Perm {
+                mode: meta.mode() & 0o7777,
+                owner: Some((meta.uid(), meta.gid())),
+            };
+        }
+    }
+    Perm {
+        mode: default_mode(target),
+        owner: None,
+    }
+}
+
+fn set_perm(file: &File, perm: Perm) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        if let Some((uid, gid)) = perm.owner {
+            // Only root can hand a file to another owner; an owner rewriting its own file already matches.
+            if let Err(e) = std::os::unix::fs::fchown(file, Some(uid), Some(gid)) {
+                if e.kind() != io::ErrorKind::PermissionDenied {
+                    return Err(e);
+                }
+            }
+        }
+        file.set_permissions(fs::Permissions::from_mode(perm.mode))?;
     }
-    let _ = file;
+    let _ = (file, perm);
     Ok(())
 }
 
@@ -171,14 +248,15 @@ enum Stage {
 
 /// Replace `path` with `bytes` so that a reader, or a crash at any point, sees either the previous file or
 /// the new one in full: a uniquely named temp file beside it, fsync, rename over it, fsync the directory.
-/// The result is mode 0600 whatever the umask or the previous mode.
+/// The result is mode 0600 whatever the umask or the previous mode (use `write_tier` for a tier file).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_with(path, bytes, &mut |_| Ok(()))
+    write_atomic_with(path, bytes, Perm::PRIVATE, &mut |_| Ok(()))
 }
 
 fn write_atomic_with(
     path: &Path,
     bytes: &[u8],
+    perm: Perm,
     fault: &mut dyn FnMut(Stage) -> io::Result<()>,
 ) -> io::Result<()> {
     let dir = parent_of(path);
@@ -191,7 +269,7 @@ fn write_atomic_with(
     tmp.write_all(head).map_err(|e| ctx(path, e))?;
     fault(Stage::MidWrite)?;
     tmp.write_all(tail).map_err(|e| ctx(path, e))?;
-    set_private(tmp.as_file()).map_err(|e| ctx(path, e))?;
+    set_perm(tmp.as_file(), perm).map_err(|e| ctx(path, e))?;
     tmp.as_file().sync_all().map_err(|e| ctx(path, e))?;
     fault(Stage::BeforePersist)?;
     tmp.persist(path).map_err(|e| ctx(path, e.error))?;
@@ -219,11 +297,17 @@ fn versions_in(store: &Path) -> Vec<Version> {
 }
 
 /// The kept versions of the tier file at `path`, oldest first.
+/// Versions from every store (`History::read_bases` order) are merged and ordered by id, so the newest wins
+/// wherever it was kept.
 pub fn versions(path: &Path, history: &History) -> Vec<Version> {
-    history
-        .existing_store(&target_of(path))
-        .map(|store| versions_in(&store))
-        .unwrap_or_default()
+    let key = key_of(&target_of(path));
+    let mut all: Vec<Version> = history
+        .read_bases(&target_of(path))
+        .iter()
+        .flat_map(|base| versions_in(&base.join(&key)))
+        .collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all
 }
 
 fn snapshot(store: &Path, previous: &[u8]) -> io::Result<String> {
@@ -259,6 +343,7 @@ fn prune(store: &Path, keep: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// The file keeps the mode and owner it has; a new one gets the per-tier default (0644 host tier, else 0600).
 /// Write a tier file durably (`write_atomic`) and keep the content it replaces as the newest of
 /// `history.keep` versions. Returns the id of that version, or None when there was nothing to keep.
 /// The previous content is stored before the tier is touched, so a failed write loses neither.
@@ -285,7 +370,7 @@ fn write_tier_with(
         }
         _ => None,
     };
-    write_atomic_with(&target, bytes, fault)?;
+    write_atomic_with(&target, bytes, perm_for(&target), fault)?;
     match kept {
         Some((id, store)) => {
             prune(&store, history.keep)?;
@@ -366,24 +451,97 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn atomic_write_is_mode_0600_over_a_world_readable_file() {
+    fn atomic_write_keeps_the_mode_of_an_existing_tier() {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, tier, history) = fixture();
-        fs::write(&tier, "a = 1\n").unwrap();
-        fs::set_permissions(&tier, fs::Permissions::from_mode(0o644)).unwrap();
-        let id = write_tier(&tier, b"a = 2\n", &history).unwrap().unwrap();
-        assert_eq!(fs::read_to_string(&tier).unwrap(), "a = 2\n");
-        assert_eq!(mode(&tier), 0o600);
+        for keep_mode in [0o644, 0o640, 0o600] {
+            fs::write(&tier, format!("a = {keep_mode}\n")).unwrap();
+            fs::set_permissions(&tier, fs::Permissions::from_mode(keep_mode)).unwrap();
+            let id = write_tier(&tier, b"a = 2\n", &history).unwrap().unwrap();
+            assert_eq!(fs::read_to_string(&tier).unwrap(), "a = 2\n");
+            assert_eq!(mode(&tier), keep_mode, "the write must not change the mode");
+            let kept = versions(&tier, &history);
+            assert_eq!(kept.last().unwrap().id, id);
+            assert_eq!(mode(&kept[0].path), 0o600, "a kept version is private");
+        }
         let kept = versions(&tier, &history);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].id, id);
-        assert_eq!(mode(&kept[0].path), 0o600, "a kept version is private");
-        assert_eq!(
-            mode(kept[0].path.parent().unwrap()),
-            0o700,
-            "the store is private"
-        );
+        assert_eq!(mode(kept[0].path.parent().unwrap()), 0o700);
         assert!(leftovers(tier.parent().unwrap()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_new_tier_mode_depends_on_the_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::at(dir.path().join("h"), 2);
+        let host = dir.path().join("etc/mios/mios.toml");
+        let user = dir.path().join("home/u/.config/mios/mios.toml");
+        let other = dir.path().join("etc/mios/secrets.toml");
+        for p in [&host, &user, &other] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            write_tier(p, b"a = 1\n", &history).unwrap();
+        }
+        assert_eq!(
+            mode(&host),
+            0o644,
+            "the host tier is read by unprivileged consumers"
+        );
+        assert_eq!(mode(&user), 0o600);
+        assert_eq!(
+            mode(&other),
+            0o600,
+            "an unrecognised tier is treated as secret-bearing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_the_owner_of_an_existing_tier() {
+        use std::os::unix::fs::MetadataExt;
+        let (_dir, tier, history) = fixture();
+        fs::write(&tier, "a = 1\n").unwrap();
+        let before = fs::metadata(&tier).unwrap();
+        write_tier(&tier, b"a = 2\n", &history).unwrap();
+        let after = fs::metadata(&tier).unwrap();
+        assert_eq!((before.uid(), before.gid()), (after.uid(), after.gid()));
+    }
+
+    #[test]
+    fn atomic_write_rollback_finds_versions_kept_in_a_users_fallback_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let tier = dir.path().join("home/u/.config/mios/mios.toml");
+        fs::create_dir_all(tier.parent().unwrap()).unwrap();
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, "a file").unwrap();
+        // The unprivileged account cannot use the system store, so its version lands in its state dir.
+        let user = History {
+            dir: blocked.join("config-history"),
+            fallback: Some(dir.path().join("home/u/.local/state/mios/config-history")),
+            keep: 3,
+        };
+        fs::write(&tier, "a = 1\n").unwrap();
+        write_tier(&tier, b"a = [broken\n", &user).unwrap();
+        // Root has the system store and a different home, so its own fallback is elsewhere.
+        let root = History {
+            dir: dir.path().join("var/lib/mios/config-history"),
+            fallback: Some(dir.path().join("root/.local/state/mios/config-history")),
+            keep: 3,
+        };
+        assert_eq!(
+            versions(&tier, &root).len(),
+            1,
+            "root sees the user's fallback version"
+        );
+        rollback(&tier, &root, None).unwrap();
+        assert_eq!(fs::read_to_string(&tier).unwrap(), "a = 1\n");
+        // Merged across stores, newest first wins: the rollback itself was kept in the system store.
+        let all = versions(&tier, &root);
+        assert_eq!(all.len(), 2);
+        assert!(all[1].path.starts_with(dir.path().join("var/lib/mios")));
+        // Negative: a tier outside any .config/mios location has no derived store to search.
+        let stray = dir.path().join("elsewhere/mios.toml");
+        fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        assert!(rollback(&stray, &root, None).is_err());
     }
 
     #[test]
