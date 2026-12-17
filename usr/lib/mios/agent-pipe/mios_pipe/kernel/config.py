@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import NamedTuple
 
@@ -165,6 +166,98 @@ ROUTER_ENDPOINT = os.environ.get(
 ).rstrip("/")
 ROUTER_TIMEOUT_S = int(os.environ.get("MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S", "30"))
 ROUTER_MAX_TOKENS = int(os.environ.get("MIOS_AGENT_PIPE_ROUTER_MAX_TOKENS", "200"))
+
+# [routing] keys read by the layer-1 classifiers (mios_pipe/routing/classify.py:
+# classify_intent and _route_domain). Each key resolves from its canonical env
+# name (install.env), then the resolver's alias env name, then the layered
+# mios.toml [routing] table. A layer that holds an unusable value is logged and
+# skipped. When no layer is usable, the legacy default applies, so a bad value
+# can neither crash the plane nor take effect.
+_ROUTING_TOML = _toml_section("routing") or {}
+
+def _routing_value(key: str, envs: tuple, accept):
+    """The first usable [routing].<key>: each name in envs, then the table.
+    accept(raw) returns the resolved value, or None to reject raw. An empty env
+    value counts as unset. Returns None when no layer is usable."""
+    layers = [(name, os.environ.get(name)) for name in envs]
+    layers.append(("[routing]." + key, _ROUTING_TOML.get(key)))
+    for where, raw in layers:
+        if raw is None or (where in envs and not str(raw).strip()):
+            continue
+        value = accept(raw)
+        if value is not None:
+            return value
+        log.warning("routing: rejected %s=%r; falling back to the next layer "
+                    "or the legacy default", where, raw)
+    return None
+
+def _accept_timeout_s(raw):
+    """A positive, finite number of seconds; bools are not numbers here."""
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+def _accept_ctx_tokens(raw):
+    """A positive whole token count: the domain mios-model-router accepts for
+    this key, so the two consumers agree on what is valid. Digits must be ASCII:
+    "²".isdigit() is True but int("²") raises, which the router does not guard."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    text = str(raw).strip()
+    if not (text.isascii() and text.isdigit()):
+        return None
+    return int(text) if int(text) > 0 else None
+
+_BYPASS_MODES = ("model", "off")
+
+def _accept_bypass_mode(raw):
+    """One of _BYPASS_MODES, case- and whitespace-insensitive."""
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().lower()
+    return value if value in _BYPASS_MODES else None
+
+# [routing].prefilter_classify_timeout_s: the HTTP budget, in seconds, of each
+# layer-1 classify call. None means no usable value, and each call keeps its
+# legacy budget (ROUTER_TIMEOUT_S for classify_intent, PLANNER_TIMEOUT_S for
+# _route_domain). A classify that runs out of time degrades open: no verdict.
+PREFILTER_CLASSIFY_TIMEOUT_S = _routing_value(
+    "prefilter_classify_timeout_s",
+    ("MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S", "MIOS_PREFILTER_CLASSIFY_TIMEOUT_S"),
+    _accept_timeout_s)
+
+# [routing].router_ctx: the context window, in tokens, that mios-model-router
+# advertises for every logical model. Here it caps how much of the user's turn
+# the classifiers send: half the window at a worst case of one character per
+# token, never more than the legacy 2000-character head and never under 256
+# characters. At the shipped 16384 the cap is the legacy 2000; it only shrinks
+# for a window under 4000 tokens. No usable value restores the legacy cap.
+_ROUTER_CTX_DEFAULT = 16384
+_CLASSIFY_INPUT_CHARS_LEGACY = 2000
+_CLASSIFY_INPUT_CHARS_FLOOR = 256
+ROUTER_CTX = _routing_value(
+    "router_ctx", ("MIOS_ROUTING_ROUTER_CTX", "MIOS_ROUTER_CTX"),
+    _accept_ctx_tokens) or _ROUTER_CTX_DEFAULT
+PREFILTER_CLASSIFY_INPUT_CHARS = max(
+    _CLASSIFY_INPUT_CHARS_FLOOR,
+    min(_CLASSIFY_INPUT_CHARS_LEGACY, ROUTER_CTX // 2))
+
+# [routing].prefilter_conversational_bypass_mode: whether classify_intent's
+# conversational verdict (action == "chat") may skip the agent pipeline.
+# "model" trusts that verdict, which is the legacy behaviour and the shipped
+# value. "off" turns every "chat" verdict into "agent". Any other value is
+# rejected and the legacy "model" applies.
+PREFILTER_CONVERSATIONAL_BYPASS_MODE = _routing_value(
+    "prefilter_conversational_bypass_mode",
+    ("MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE",
+     "MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE"),
+    _accept_bypass_mode) or "model"
 
 PLANNER_ENABLED = os.environ.get(
     "MIOS_AGENT_PIPE_PLANNER_ENABLED", "true",
