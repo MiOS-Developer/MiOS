@@ -47,7 +47,7 @@ def split_frontmatter(text: str) -> tuple[dict, str]:
 
 def audit_one(path: str) -> list[str]:
     findings: list[str] = []
-    rel = os.path.basename(os.path.dirname(path))
+    rel = os.path.relpath(os.path.dirname(path) if path.endswith("SKILL.md") else path, SKILLS_DIR)
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     front, body = split_frontmatter(text)
@@ -95,7 +95,8 @@ def audit_ai_doc(path: str) -> list[str]:
 
 def main() -> int:
     skill_paths = sorted(
-        glob.glob(os.path.join(SKILLS_DIR, "*", "SKILL.md")))
+        glob.glob(os.path.join(SKILLS_DIR, "*", "SKILL.md"))
+        + glob.glob(os.path.join(SKILLS_DIR, "*", "references", "*.md")))
     ai_paths = sorted(
         p for p in glob.glob(os.path.join(AI_DOCS_DIR, AI_DOC_PATTERN))
         if os.path.basename(p) not in AI_DOC_SKIP)
@@ -105,7 +106,7 @@ def main() -> int:
     print(f"=== {len(skill_paths)} SKILL.md + {len(ai_paths)} "
           f"AI-doc files ===")
     for p in skill_paths:
-        rel = os.path.basename(os.path.dirname(p))
+        rel = os.path.relpath(os.path.dirname(p) if p.endswith("SKILL.md") else p, SKILLS_DIR)
         size = os.path.getsize(p)
         print(f"  skill/{rel:<24} {size:>6} bytes")
     for p in ai_paths:

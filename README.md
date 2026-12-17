@@ -18,12 +18,12 @@ Application → AI → Skills; anywhere the `npx skills add` convention works). 
 **folder**, never the whole repository — the repo is large:
 
 - Agent skills — `https://github.com/MiOS-Developer/MiOS/tree/main/.agents/skills/<name>`
-  with `<name>` one of `dev-loop`, `agents`, `artifacting`, `pipeline`, `source-command-loop-grill`
+  with `<name>` one of `dev-loop`, `agents`, `artifacting`, `pipeline`, `mios-workspace`
   (or point at [`.../tree/main/.agents/skills`](https://github.com/MiOS-Developer/MiOS/tree/main/.agents/skills) and pick).
 - Hermes skills — `https://github.com/MiOS-Developer/MiOS/tree/main/usr/share/mios/hermes/skills/<name>`
-  with `<name>` one of `mios-environment`, `app-launch`, `find-files-and-apps`, `linux-control`,
+  with `<name>` one of `mios-environment`, `find-and-launch`, `desktop-control`,
   `mios-skill-catalog`, `opencode-delegation`, `package-management`, `parallel-fanout`,
-  `self-improvement`, `windows-control`
+  `self-improvement`
   (folder root: [`.../tree/main/usr/share/mios/hermes/skills`](https://github.com/MiOS-Developer/MiOS/tree/main/usr/share/mios/hermes/skills)).
 
 ## System shape

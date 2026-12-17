@@ -8,8 +8,8 @@ argument-hint: [target_ref]
 Convene an independent maker-checker review panel to audit staged or committed changes.
 
 ## Execution Protocol
-1. Transition state machine: `python3 reference/lifecycle.py set pre_approval_gate`.
-2. Execute the multi-perspective critic engine: `python3 reference/critic.py ${ARGUMENTS:-HEAD}`.
+1. Transition state machine: `python3 .agents/skills/dev-loop/reference/lifecycle.py set pre_approval_gate`.
+2. Execute the multi-perspective critic engine: `python3 .agents/skills/dev-loop/reference/critic.py ${ARGUMENTS:-HEAD}`.
 3. Review code across four independent dimensions:
    - **DRY:** Identify redundant abstractions and duplicate implementations.
    - **KISS / YAGNI:** Strip unnecessary complexity and speculative generalizations.

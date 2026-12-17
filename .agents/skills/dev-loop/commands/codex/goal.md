@@ -6,7 +6,7 @@ Define and enforce autonomous goal lifecycles with stopping conditions:
    - Initialize `GOALS.md` defining objective, non-goals, and concrete stopping criteria.
    - Decompose into `tasks.jsonl`.
    - Run iterative execution turns in isolated git worktrees (`.worktrees/<worker_id>`).
-   - Run `python3 reference/goal.py eval` after each turn. Loop until ALL criteria pass.
+   - Run `python3 .agents/skills/dev-loop/reference/goal.py eval` after each turn. Loop until ALL criteria pass.
 2. **Invariants:**
    - Enforce two-sided verification: positive control passes, negative control fails as expected.
    - Atomic writes (`.tmp` -> rename); zero-byte truncations prohibited.

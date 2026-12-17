@@ -285,15 +285,4 @@ the dGPU rather than 400-ing on an unknown model. When a heavier model is needed
 and the GPU lane is enabled, dispatch routes to `mios-llm-heavy` (port key `vllm`,
 served-name `mios-heavy`).
 
-## MiOS workspace routing
-
-For a verified MiOS workspace, use the installed head skill at
-`/usr/share/mios/ai/skills/mios-workspace-head/SKILL.md` and the native
-MCP tools for this role. The head accepts direct plain-English requests
-and `/dev-loop` with the same scope. Only an operator instruction starts
-a run. Startup, status, a quoted example and timer wakes never grant it.
-Use the full task tool and skill inventory in each assigned pane. Workers
-request nested work through the head. Keep children visible and accountable.
-Use this route instead of generic terminal, detached or succession examples
-below. Publish to main and install live when included in the instruction,
-after tests and review. Verify the remote revision and live health.
+**MiOS workspace routing:** in a verified MiOS workspace, follow `/usr/share/mios/ai/system.md` § "MiOS workspace routing"; it takes precedence over generic terminal, detached or succession examples.
