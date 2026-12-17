@@ -3509,7 +3509,10 @@ def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict
             if not workspace:
                 raise ValueError("Empty shared MiOS workspace contract")
             brief = brief.replace(marker, workspace)
-    return [a.replace("{prompt}", brief) for a in template], env
+    launch = (head.get("launch_args") or {}).get(name, [])
+    if not isinstance(launch, list) or not all(isinstance(a, str) and "{prompt}" not in a for a in launch):
+        raise ValueError(f"[mcp.tmux.workspace.head].launch_args.{name} must be a list of strings without {{prompt}}")
+    return list(launch) + [a.replace("{prompt}", brief) for a in template], env
 
 
 def _run_monitor_ui(mode, *, chooser_only=False):

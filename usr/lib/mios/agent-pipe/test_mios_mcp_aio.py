@@ -899,9 +899,18 @@ class TestAgentProjection(unittest.TestCase):
         brief_path = ROOT / workspace["head"]["prompt_file"].lstrip("/")
         brief = brief_path.read_text(encoding="utf-8").strip()
         args, _ = relay._head_brief_args("claude", dict(workspace["head"], prompt_file=str(brief_path)), [])
-        self.assertEqual(args[:2], ["--append-system-prompt", brief])
-        self.assertEqual(len(args), 3)
-        self.assertNotIn("{prompt}", args[2])
+        launch = workspace["head"]["launch_args"]["claude"]
+        self.assertEqual(launch[:2], ["--model", "sonnet[1m]"])
+        self.assertEqual(args[:len(launch)], launch)
+        rest = args[len(launch):]
+        self.assertEqual(rest[:2], ["--append-system-prompt", brief])
+        self.assertEqual(len(rest), 3)
+        self.assertNotIn("{prompt}", rest[2])
+        # Launch args never leak into an explicit `mios agent claude ARGS` launch.
+        self.assertEqual(relay._head_brief_args("claude", dict(workspace["head"], prompt_file=str(brief_path)), ["--help"])[0], [])
+        with self.assertRaises(ValueError):
+            relay._head_brief_args("claude", {"prompt_file": str(brief_path), "prompt_args": {"claude": ["{prompt}"]},
+                                              "launch_args": {"claude": "--model x"}}, [])
         self.assertEqual(workspace["worker_prompt_args"]["claude"], ["{prompt}"])
         # Negative: without the worker override, a Claude worker would inherit the head flag.
         self.assertNotEqual(workspace["head"]["prompt_args"]["claude"], ["{prompt}"])
