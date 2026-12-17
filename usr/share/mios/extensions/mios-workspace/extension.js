@@ -20,7 +20,7 @@ exports.activate = context => {
       cwd:root.uri, location:vscode.TerminalLocation.Panel
     })
     if (!native) window.showWarningMessage('MiOS tmux is unavailable. Opened a recovery shell.')
-    await run('workbench.action.closeSidebar')
+    await run('workbench.view.explorer')
     term.show()
   }
   const actions = new Map([

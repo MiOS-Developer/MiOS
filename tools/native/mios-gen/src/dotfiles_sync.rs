@@ -1053,22 +1053,27 @@ fn project_home_and_skel(ctx: &Ctx) {
             }
         }
     }
-    let theme = ctx.root.join(THEME_EXTENSION);
-    if !theme.is_dir() {
-        return;
-    }
-    for rel in SKEL_EXTENSION_TARGETS {
-        let target = ctx.root.join(rel);
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
+    for source in [THEME_EXTENSION, "usr/share/mios/extensions/mios-workspace"] {
+        let extension = ctx.root.join(source);
+        if !extension.is_dir() {
+            continue;
         }
-        replace_tree(&theme, &target);
-    }
-    if let Some(home) = home {
-        for rel in HOME_EXTENSION_TARGETS {
-            let target = home.join(rel);
-            if target.parent().is_some_and(Path::is_dir) {
-                replace_tree(&theme, &target);
+        let Some(name) = extension.file_name() else {
+            continue;
+        };
+        for rel in SKEL_EXTENSION_TARGETS {
+            let target = ctx.root.join(rel).with_file_name(name);
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            replace_tree(&extension, &target);
+        }
+        if let Some(home) = home {
+            for rel in HOME_EXTENSION_TARGETS {
+                let target = home.join(rel).with_file_name(name);
+                if target.parent().is_some_and(Path::is_dir) {
+                    replace_tree(&extension, &target);
+                }
             }
         }
     }

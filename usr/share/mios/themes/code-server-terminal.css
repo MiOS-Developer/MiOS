@@ -92,6 +92,12 @@ html, body, .monaco-workbench {
     right: 0px !important;
 }
 
+/* Resolve terminal percentage heights against the native split view. */
+.monaco-workbench .part.panel:has(.integrated-terminal) {
+    height: 100% !important;
+    box-sizing: border-box;
+}
+
 /* Panel header hidden to give the terminal the whole card */
 .monaco-workbench .part.panel > .composite.title,
 .monaco-workbench .part.panel .pane-composite-part > .title,
