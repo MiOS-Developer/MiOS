@@ -158,7 +158,7 @@ asserts).
 | Kernel Stage-2 hot-path rewire | WS-A11/#15 | central-path: delegate `chat_completions`→`kernel.handle()`; VM-verify (staged, see ws-decompose-stage2-plan) |
 | RR time-slice preemption wiring | WS-A12/#16 | wire `mios_preempt` to engine (snapshot/restore via `/slots`); VM-verify |
 | Remote SmartRouting + quality gate | WS-A16/#20 | implement remote lane adapters + orchestrate score gate; needs remote keys |
-| Risk-tier sandbox **enforcement** | WS-A13/#22 | argv-builder `mios_sandbox.build_bwrap_argv` DONE (web-verified flags, 14 asserts); remaining = `exec` it + seccomp + workspace mkdir from dispatch; VM-verify (security-critical) |
+| Risk-tier sandbox **enforcement** | WS-A13/#22 | `mios-sandbox-exec` is the single confined-argv authority (`--ro-bind / /`, `--unshare-all`, `--cap-drop ALL`, `--seccomp 9`, `--share-net` only with `--net`; inspect with `--print-argv`); policy module only builds its prefix (manual ch62) |
 | Principal `enforce` + inbound auth | WS-A10/#25 | ASGI auth middleware + `principal_mode=enforce` path; VM-verify |
 | Multi-tenant RLS app-wiring | WS-5/#27 | `SET LOCAL mios.owner_user` per request + principal extraction |
 | Per-user quota keying/persistence | WS-6/#26 | key `mios_quota` on verified principal + persist |

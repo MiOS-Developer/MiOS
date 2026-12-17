@@ -69,21 +69,3 @@ def sandbox_exec_prefix(profile: "SandboxProfile", *,
         out += ["--workspace", workspace]
     out.append("--")
     return out
-
-def build_bwrap_argv(profile: "SandboxProfile", cmd: Sequence[str], *,
-                     workspace: Optional[str] = None,
-                     bwrap: str = "bwrap") -> "list[str]":
-    argv = list(cmd or [])
-    if not profile.confined:
-        return argv                               # 'none' tier -> run direct
-    out = [bwrap, "--die-with-parent", "--new-session", "--unshare-all"]
-    if profile.network:
-        out.append("--share-net")
-    out += (["--ro-bind", "/", "/"] if profile.read_only_root
-            else ["--bind", "/", "/"])
-    out += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-    if profile.workspace and workspace:
-        out += ["--bind", workspace, workspace, "--chdir", workspace]
-    out.append("--")
-    out += argv
-    return out

@@ -10,6 +10,7 @@ ALLOW_NET=0
 MEM=2G
 CPU=200%
 TIMEOUT=120
+PRINT_ARGV=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -19,14 +20,42 @@ while [ $# -gt 0 ]; do
         --mem)       MEM="$2"; shift 2 ;;
         --cpu)       CPU="$2"; shift 2 ;;
         --timeout)   TIMEOUT="$2"; shift 2 ;;
+        --print-argv) PRINT_ARGV=1; shift ;;
         --)          shift; break ;;
         *)           echo "Mios-sandbox-exec: unknown opt '$1'" >&2; exit 2 ;;
     esac
 done
 
-if [ $# -eq 0 ]; then
+if [ $# -eq 0 ] && [ "$PRINT_ARGV" != "1" ]; then
     echo "Usage: mios-sandbox-exec [opts]" >&2
     exit 2
+fi
+
+# The ONE definition of the confined bubblewrap flag set (task_253). Nothing
+# else in the tree restates it; `--print-argv` dumps it for docs and tests.
+BWRAP_ARGS=(
+    --ro-bind / /
+    --dev /dev
+    --proc /proc
+    --tmpfs /tmp
+    --bind "$WORKSPACE" "$WORKSPACE"
+    --chdir "$WORKSPACE"
+    --unshare-all
+    --die-with-parent
+    --new-session
+)
+BWRAP_ARGS+=( --cap-drop ALL )
+if [ "$ALLOW_NET" = "1" ]; then
+    BWRAP_ARGS+=( --share-net )
+fi
+
+
+if [ "$PRINT_ARGV" = "1" ]; then
+    # Dry run: no log line, no mkdir, no exec. One flag per line; enforce adds
+    # the seccomp fd the real run attaches (`--seccomp 9`) when armed.
+    [ "$LEVEL" = "enforce" ] && BWRAP_ARGS+=( --seccomp 9 )
+    printf '%s\n' "${BWRAP_ARGS[@]}"
+    exit 0
 fi
 
 LOG="${MIOS_SANDBOX_LOG:-/var/log/mios/ai/sandbox.log}"
@@ -49,22 +78,6 @@ if ! command -v bwrap >/dev/null 2>&1; then
 fi
 
 mkdir -p "$WORKSPACE" 2>/dev/null || true
-
-BWRAP_ARGS=(
-    --ro-bind / /
-    --dev /dev
-    --proc /proc
-    --tmpfs /tmp
-    --bind "$WORKSPACE" "$WORKSPACE"
-    --chdir "$WORKSPACE"
-    --unshare-all
-    --die-with-parent
-    --new-session
-)
-BWRAP_ARGS+=( --cap-drop ALL )
-if [ "$ALLOW_NET" = "1" ]; then
-    BWRAP_ARGS+=( --share-net )
-fi
 
 # fd 9 keeps the unlinked filter alive across the exec. Manual ch62.
 _seccomp_arm() {

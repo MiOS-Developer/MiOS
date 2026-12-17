@@ -97,12 +97,23 @@ netns fallback is a second probe of the same kind. What is left running on a
 restricted runner still fails when the refusals are removed, which is the
 property that makes the skip safe rather than convenient.
 
-#### <a name="62_two_argv_builders"></a>62.Two Argv Builders, One Executor
+#### <a name="62_two_argv_builders"></a>62.One Argv, One Executor
 
-`mios_sandbox.build_bwrap_argv` predates the wrapper and describes a *different*
-confinement from the one that runs: `--unshare-all` where the wrapper unshares
-pid/ipc/uts, and no `--cap-drop ALL` or `--seccomp`. It is a reference shape,
-not the argv anything executes, and it is now labelled as such at its
-definition. Reconciling the two is recorded as task_253 rather than done here —
-quietly changing the flag set of a security wrapper that cannot be VM-verified
-from this environment would be a worse outcome than a documented divergence.
+The confined bubblewrap flag set is defined once, in `mios-sandbox-exec`
+(`BWRAP_ARGS`). The former reference argv builder in `mios_pipe/access/sandbox.py`
+described a different confinement and had no caller; it was deleted (task_253),
+so the policy module now only decides *whether* a verb is confined and builds
+the `mios-sandbox-exec` prefix. The real flag set, from
+`mios-sandbox-exec --print-argv --net --workspace <ws>`:
+
+```
+--ro-bind / /  --dev /dev  --proc /proc  --tmpfs /tmp
+--bind <ws> <ws>  --chdir <ws>
+--unshare-all  --die-with-parent  --new-session
+--cap-drop ALL  [--share-net  only with --net]  --seccomp 9  (enforce only)
+```
+
+`--unshare-all` unshares user, ipc, pid, net, uts and cgroup namespaces;
+`--share-net` re-adds the network only for tiers with `network = true`.
+`tests/test-task-253-sandbox-one-argv.py` fails if a second hand-written flag
+list reappears or this block drifts from `--print-argv`.
