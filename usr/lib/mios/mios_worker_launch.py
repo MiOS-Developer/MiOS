@@ -30,7 +30,11 @@ PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
                  "task_id", "current_task_id", "agent", "state", "blocker", "pane", "relay_status",
                  "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status",
-                 "execution", "headless_status")
+                 "execution", "headless_status",
+                 # Adopted external lanes (read-only viewer tiles, never counted as workers).
+                 "adopted", "viewer", "counted", "lane_state", "lane_pid", "model", "caption", "log_path")
+RECEIPT_STATES = ("dispatching", "admitted", "bootstrapping", "bootstrap_registered",
+                  "cli_started", "viewing", "exited", "blocked", "outcome_unknown")
 
 
 class Blocked(ValueError):
@@ -554,7 +558,19 @@ SELF = "mios_agent_worker_context"
 STOP_WORKER = "mios_tmux_worker_stop"
 START = "mios_tmux_fleet_start"
 STOP = "mios_tmux_fleet_stop"
-TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP, STOP_WORKER))
+ADOPT = "mios_tmux_worker_adopt"
+TOOL_NAMES = frozenset((CONTEXT, LAUNCH, STATUS, SELF, START, STOP, STOP_WORKER, ADOPT))
+# Externally run lanes (dev-loop dispatch and similar) adopted by a witnessed head.
+# Their tile runs only this read-only viewer, with the lane worktree as its single
+# argument. Default for the SSOT key [mcp.tmux.workspace].lane_viewer.
+LANE_VIEWER = "/usr/libexec/mios/mios-lane-view"
+# The native allocator's hard slot bound. Viewer tiles allocate within it, and a
+# worker launch widens its own budget by the live viewer tiles, so a viewer never
+# takes a worker position.
+VIEWER_SLOT_BUDGET = 64
+ADOPT_FIELDS = frozenset(("lane_id", "worktree", "pid", "log_path", "harness", "model", "caption"))
+MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,63}\Z")
+RELEASE_SETTLE_S = 3.0
 WORKER_MAIL = frozenset(("mios_agent_send", "mios_agent_receive", "mios_agent_ack"))
 WORKER_READ = frozenset(("mios_agent_list", "mios_agent_observe", "mios_agent_probe"))
 # Listed only for a session that witnessed the workspace head (project_relay_rows).
@@ -572,10 +588,14 @@ def worker_receipt_schema():
     """MCP structured outputs describe launch evidence, never task completion."""
     properties = {k: {"type": "string"} for k in PUBLIC_FIELDS}
     properties.update({
-        "state": {"type": "string", "enum": [
-            "dispatching", "admitted", "bootstrapping", "bootstrap_registered",
-            "cli_started", "exited", "blocked", "outcome_unknown",
-        ]},
+        "state": {"type": "string", "enum": list(RECEIPT_STATES),
+                  "description": "viewing: an adopted lane's read-only viewer tile is open."},
+        "adopted": {"type": "boolean", "description": "External lane adopted as a read-only viewer tile."},
+        "viewer": {"type": "boolean"},
+        "counted": {"type": "boolean", "description": "Counts toward worker capacity and the concurrent-worker target."},
+        "lane_state": {"type": "string", "enum": ["running", "finished"],
+                       "description": "Kernel evidence for the adopted lane PID; not task completion."},
+        "lane_pid": {"type": "integer", "minimum": 1},
         "provider_auth": {"type": "string", "description":
                           "Provider evidence, independent of pane admission and process start."},
         "relay_status": {"type": "string", "enum": [
@@ -609,8 +629,10 @@ def tool_rows():
                 "blocker": {"type": "string"}, "launch_id": {"type": "string"},
                 "request_id": {"type": "string"}, "requested_ns": {"type": "integer"},
                 "resolved_ns": {"type": "integer"}, "duplicate": {"type": "boolean"},
+                "lane_state": {"type": "string", "enum": ["finished"]},
+                "layout_status": {"type": "string"},
             }, "required": ["state"], "additionalProperties": False}
-        if name in {LAUNCH, STATUS}:
+        if name in {LAUNCH, STATUS, ADOPT}:
             result["outputSchema"] = worker_receipt_schema()
         return result
     return [
@@ -639,6 +661,18 @@ def tool_rows():
         row(STATUS, "Read a durable launch receipt from this head. Admission, relay queueing and process exit are not task completion.",
             {"launch_id": "Launch receipt ID."}),
         row(SELF, "Read current_task_id for the head-approved assignment. task_id is immutable launch identity. No credentials.", {}),
+        row(ADOPT, "Head only. Adopt one running external lane as a read-only viewer tile in the Agents area. "
+            "The PID owner and kernel cwd, the worktree root and the log owner are verified, never trusted. "
+            "The lane is never signalled and never counts toward worker capacity. Repeating a lane_id returns "
+            "its receipt. Status reports lane_state finished once the PID exits; then release the tile with "
+            "mios_tmux_worker_stop.", {
+                "lane_id": "Lane identifier: letters, digits, '_', '.', '-'.",
+                "worktree": "Absolute owned Git worktree root that is the lane process's current directory.",
+                "pid": "Decimal PID of the running lane process, owned by this account.",
+                "log_path": "Absolute path of the lane transcript or log: an owned regular file.",
+                "harness": "Harness kind (catalogued CLI name).",
+                "model": "Model label shown on the tile.",
+                "caption": "Short task caption shown on the tile."}),
     ]
 
 
@@ -766,21 +800,29 @@ def native_slot(ledger, ui, pane, info, launch, generation):
             or info["workerHead"] != ui["pane"] or not info["slot"].isdigit()):
         return None
     row = ledger.get(launch)
+    # An adopted lane's tile runs a viewer child, not a worker CLI.
+    adopted = bool(row) and row.get("adopted") is True
     if (not row or row.get("launch_id") != launch or row.get("generation") != generation
-            or row.get("state") != "cli_started" or row.get("pane") != pane
+            or row.get("state") != ("viewing" if adopted else "cli_started") or row.get("pane") != pane
             or row.get("head_pane") != ui["pane"] or row.get("socket") != ui["socket"]
             or row.get("session") != ui["session"] or row.get("window") != ui["window"]
             or str(row.get("bootstrap_pid")) != info["pid"]):
         return None
     try:
         pid = row["bootstrap_pid"]
-        if process_identity(pid)[1] != row["bootstrap_start"] or not descendant(row["cli_pid"], pid):
+        child = row["viewer_pid"] if adopted else row["cli_pid"]
+        if process_identity(pid)[1] != row["bootstrap_start"] or not descendant(child, pid):
             return None
-    except (OSError, KeyError, ValueError, IndexError):
+    except (OSError, KeyError, ValueError, IndexError, TypeError):
         return None
-    return {"slot": int(info["slot"]), "paneId": pane, "pid": info["pid"], "size": info["size"],
+    slot = {"slot": int(info["slot"]), "paneId": pane, "pid": info["pid"], "size": info["size"],
             "dynamic": True, "isAlive": True, "busy": True, "agentKind": row["agent"],
             "workerId": row["worker_id"], "taskId": row["task_id"], "source": "fleet"}
+    if adopted:
+        running = _lane_running(row)
+        slot.update(source="adopted", viewer=True, counted=False, busy=running,
+                    laneState="running" if running else "finished", caption=row.get("caption"))
+    return slot
 
 
 def _worker_window_allowed(ui, row):
@@ -887,7 +929,8 @@ def _head_mail(api, binding, name, args):
 def project_relay_rows(api, rows):
     if _find_worker(api) is None:
         if api.get("_VERIFIED_WORKSPACE") != "workspace_head":
-            return rows
+            # Adoption is for a witnessed head only; never offer it to another session.
+            return [row for row in rows if row.get("name") != ADOPT]
         projected = json.loads(json.dumps(rows))
         for tool in projected:
             name = tool.get("name", "")
@@ -899,7 +942,8 @@ def project_relay_rows(api, rows):
                                         f'"{LIST_LIMIT_DEFAULT}", at most {LIST_LIMIT_MAX}); the reply '
                                         'counts returned, truncated, registered and offline_hidden.')
                 continue
-            if name not in WORKER_MAIL | {START, STOP, LAUNCH, "mios_agent_register", "mios_agent_unregister"}:
+            if name not in WORKER_MAIL | {START, STOP, LAUNCH, STOP_WORKER,
+                                          "mios_agent_register", "mios_agent_unregister"}:
                 continue
             schema = tool["inputSchema"]
             for key in ("token", "head_token"):
@@ -932,7 +976,7 @@ def project_relay_rows(api, rows):
     result = []
     for row in rows:
         name = row.get("name", "")
-        if name in (CONTEXT, LAUNCH, STATUS, START, STOP):
+        if name in (CONTEXT, LAUNCH, STATUS, START, STOP, ADOPT):
             continue
         if name.startswith("mios_agent_") and name not in WORKER_MAIL | WORKER_READ | {SELF}:
             continue
@@ -1415,6 +1459,8 @@ def _handoff_check(row, ctx, item, registry, relay, now, *, allow_claim=False):
     if (not row or not _matches_head(row, ctx) or row["launch_id"] != item["launch_id"]
             or row["worker_id"] != item["worker_id"] or not ctx.get("visible")):
         raise Blocked("handoff_workspace_changed")
+    if row.get("adopted") is True:
+        raise Blocked("adopted_lane_not_dispatchable")
     head, worker = row["head_id"], row["worker_id"]
     agents = relay["agents"]
     for key in (head, worker):
@@ -1570,7 +1616,8 @@ def worker_next(api, *, brief=False, recovery=False):
         if not HEX.fullmatch(file.stem):
             continue
         row = ledger._read(file.stem)
-        if not row or not _matches_head(row,ctx):
+        # Adopted viewer tiles are not workers: no refill, no target accounting.
+        if not row or not _matches_head(row,ctx) or row.get("adopted") is True:
             continue
         w = row["worker_id"]
         active = row.get("current_task_id",row["task_id"])
@@ -2096,10 +2143,16 @@ def _stop_worker(api, ctx, args):
         raise Blocked("stale_generation")
     _fleet_lease(api, ctx, args["head_token"])
     ledger = _ledger(api)
+    peek = ledger.get(args["launch_id"])
+    if isinstance(peek, dict) and peek.get("adopted") is True:
+        # An adopted lane's tile: release the viewer only, never the lane.
+        return _release_viewer(api, ctx, ledger, args["launch_id"], args["request_id"])
     with ledger.locked():
         row = ledger._read(args["launch_id"])
         if not row or not _matches_head(row, ctx):
             raise Blocked("receipt_not_in_workspace")
+        if row.get("adopted") is True:
+            raise Blocked("receipt_changed")
         if prior := row.get("stop"):
             if prior["request_id"] != args["request_id"]:
                 raise Blocked("stop_already_recorded")
@@ -2149,6 +2202,357 @@ def _stop_worker(api, ctx, args):
             os.close(fd)
 
 
+# Adopted external lanes. A head adopts a lane that something else started
+# (a detached dev-loop dispatch, for example) so the workspace can show it. The
+# record lives in the same launch ledger as native workers, in its own "viewing"
+# state, so every cli_started consumer (refill, plans, handoff, the dispatch
+# daemon) leaves it alone. Nothing here signals, pauses or messages the lane.
+
+def _lane_viewer(cfg):
+    workspace = ((cfg.get("mcp") or {}).get("tmux") or {}).get("workspace") or {}
+    value = workspace.get("lane_viewer", LANE_VIEWER)
+    try:
+        if not isinstance(value, str) or not os.path.isabs(value) or "\n" in value or "\x00" in value:
+            raise OSError
+        info = os.stat(value)
+    except OSError:
+        raise Blocked("lane_viewer_not_installed") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or not os.access(value, os.X_OK):
+        raise Blocked("lane_viewer_not_installed")
+    return value
+
+
+def _adopt_shape(args):
+    if set(args) != ADOPT_FIELDS or any(not isinstance(v, str) for v in args.values()):
+        raise Blocked("invalid_adopt_arguments")
+    caption = args["caption"]
+    if (not ID.fullmatch(args["lane_id"]) or not ID.fullmatch(args["harness"])
+            or not MODEL_LABEL.fullmatch(args["model"])
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", args["pid"])
+            or not caption.strip() or len(caption.encode()) > 256
+            or any(ord(c) < 32 or ord(c) == 127 for c in caption)
+            or any(not os.path.isabs(args[k]) or len(args[k].encode()) > 4096
+                   or "\x00" in args[k] or "\n" in args[k] for k in ("worktree", "log_path"))):
+        raise Blocked("invalid_adopt_arguments")
+    return int(args["pid"])
+
+
+def _lane_identity(pid):
+    """Kernel evidence for an external lane: alive, this account, its start time."""
+    root = Path("/proc") / str(pid)
+    try:
+        if root.stat().st_uid != os.getuid():
+            raise Blocked("adopt_pid_not_owned")
+        fields = (root / "stat").read_text().rsplit(") ", 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        raise Blocked("adopt_pid_not_running") from None
+    except (OSError, IndexError):
+        raise Blocked("adopt_pid_unverified") from None
+    if fields[0] in ("Z", "X"):
+        raise Blocked("adopt_pid_not_running")
+    return int(fields[19])
+
+
+def _lane_running(row):
+    try:
+        return _lane_identity(row["lane_pid"]) == row["lane_start"]
+    except (Blocked, KeyError, TypeError, ValueError):
+        return False
+
+
+def _verify_lane(args, pid, ctx):
+    """Verify rather than trust: PID owner and liveness, kernel cwd, worktree root, log owner."""
+    start = _lane_identity(pid)
+    if descendant(os.getpid(), pid):
+        raise Blocked("adopt_pid_is_head")
+    worktree = args["worktree"]
+    revision, _ = worktree_identity(worktree)
+    if worktree == ctx.get("head_worktree"):
+        raise Blocked("adopt_worktree_is_head")
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except FileNotFoundError:
+        raise Blocked("adopt_pid_not_running") from None
+    except OSError:
+        raise Blocked("adopt_cwd_unverified") from None
+    if cwd != worktree:
+        raise Blocked("adopt_cwd_mismatch")
+    log = args["log_path"]
+    try:
+        info = os.lstat(log)
+    except FileNotFoundError:
+        raise Blocked("adopt_log_missing") from None
+    except OSError:
+        raise Blocked("adopt_log_unverified") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise Blocked("adopt_log_not_regular")
+    if Path(log).resolve() != Path(log):
+        raise Blocked("adopt_log_not_canonical")
+    if info.st_uid != os.getuid():
+        raise Blocked("adopt_log_not_owned")
+    # The cwd and log reads happened between two identity samples of one process.
+    if _lane_identity(pid) != start:
+        raise Blocked("adopt_pid_changed")
+    return start, revision
+
+
+def _split_tile(api, ctx, ledger, row, max_slots):
+    """Open one Agents tile through the native slot allocator, which runs this module's bootstrap."""
+    # A failed bootstrap can leave the monitor one row high. Reflow
+    # the witnessed workspace before splitting it for another tile.
+    layout = api["_workspace_call"]("resize", ctx["ui"],
+                                     observer_command=api["_WORKSPACE_OBSERVER_COMMAND"])
+    if not layout.get("managed"):
+        return {"managed": False, "blocker": "workspace_not_visible"}
+    return api["_workspace_call"](
+        "launch-worker", ctx["ui"], generation=row["generation"], launch_id=row["launch_id"],
+        ledger=str(ledger.root), directory=row["worktree"], max_slots=max_slots)
+
+
+def _viewer_tiles(ledger, ctx):
+    """Adopted viewer panes of this head, counted the way the native allocator counts slots."""
+    count = 0
+    for line in _tmux(ctx["ui"], "list-panes", "-a", "-F",
+                      "#{@mios-workspace-worker}|#{@mios-worker-launch-id}").splitlines():
+        head, _, launch = line.partition("|")
+        if head == ctx["head_pane"] and HEX.fullmatch(launch):
+            row = ledger.get(launch)
+            if row and row.get("adopted") is True and _matches_head(row, ctx):
+                count += 1
+    return count
+
+
+def _worker_slot_budget(ledger, ctx, max_slots):
+    """Widen the worker slot budget by live viewer tiles; on doubt count none (fewer workers)."""
+    if type(max_slots) is not int:
+        return max_slots
+    try:
+        viewers = _viewer_tiles(ledger, ctx)
+    except (Blocked, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        viewers = 0
+    return min(VIEWER_SLOT_BUDGET, max_slots + viewers)
+
+
+def adopted_status(ledger, row):
+    """Public adopted receipt refreshed from kernel evidence; an exited lane reads finished."""
+    if row.get("state") == "viewing":
+        try:
+            alive = process_identity(row["bootstrap_pid"])[1] == row["bootstrap_start"]
+        except (Blocked, OSError, KeyError, TypeError, ValueError, IndexError):
+            alive = False
+        if not alive:
+            row = ledger.update(row["launch_id"], {"viewing"}, state="exited", blocker="viewer_tile_closed")
+    if row.get("lane_state") != "finished" and not _lane_running(row):
+        row = ledger.update(row["launch_id"], set(RECEIPT_STATES), lane_state="finished",
+                            lane_finished_ns=time.time_ns())
+    return public(row)
+
+
+def adopt(api, ctx, args):
+    """Record one running external lane for this witnessed head and open its viewer tile."""
+    pid = _adopt_shape(args)
+    lane = args["lane_id"]
+    if lane == ctx["head_id"]:
+        raise Blocked("worker_is_head")
+    ledger = _ledger(api)
+    request_id = "adopt-" + lane
+    prior = ledger.get(digest([ctx["head_id"], request_id]))
+    if prior is not None:
+        if prior.get("adopted") is not True or not _matches_head(prior, ctx):
+            raise Blocked("receipt_not_in_workspace")
+        if prior.get("worktree") != args["worktree"] or prior.get("lane_pid") != pid:
+            raise Blocked("lane_id_conflict")
+        return {**adopted_status(ledger, prior), "duplicate": True}
+    if not ctx["visible"]:
+        raise Blocked("workspace_not_visible")
+    viewer = _lane_viewer(_config(api))
+    start, revision = _verify_lane(args, pid, ctx)
+    payload = {"request_id": request_id, "generation": ctx["generation"], "worker_id": lane,
+               "task_id": lane, "agent": args["harness"], "worktree": args["worktree"],
+               "revision": revision, "model": args["model"], "caption": args["caption"],
+               "log_path": args["log_path"], "lane_pid": pid, "lane_start": start,
+               "lane_state": "running", "adopted": True, "viewer": True, "counted": False,
+               "execution": "adopted", "viewer_command": [viewer, args["worktree"]],
+               "head_id": ctx["head_id"], "head_pane": ctx["head_pane"], "socket": ctx["socket"],
+               "window": ctx["window"], "session": ctx["session"], "profile": ctx["profile"]}
+    return admit(ledger, payload, lambda row: _split_tile(api, ctx, ledger, row, VIEWER_SLOT_BUDGET))
+
+
+def _settle_released_tile(api, ctx, pane):
+    """The viewer's exit ends its bootstrap and tmux closes the tile; then reflow like a released slot."""
+    end = time.monotonic() + RELEASE_SETTLE_S
+    while True:
+        try:
+            if _tmux(ctx["ui"], "display-message", "-p", "-t", pane, "#{pane_id}") != pane:
+                break
+        except (OSError, subprocess.SubprocessError):
+            break
+        if time.monotonic() >= end:
+            return "tile_closing"
+        time.sleep(0.1)
+    try:
+        layout = api["_workspace_call"]("resize", ctx["ui"],
+                                         observer_command=api["_WORKSPACE_OBSERVER_COMMAND"])
+    except Exception:
+        return "reflow_deferred"
+    return "managed" if layout.get("managed") else "reflow_deferred"
+
+
+def _release_viewer(api, ctx, ledger, launch_id, request_id):
+    """Close one finished adopted lane's tile. Only its verified viewer child is signalled."""
+    if not ctx.get("visible"):
+        raise Blocked("workspace_not_visible")
+    if (not callable(getattr(os, "pidfd_open", None))
+            or not callable(getattr(signal, "pidfd_send_signal", None))):
+        raise Blocked("pidfd_unavailable")
+    with ledger.locked():
+        row = ledger._read(launch_id)
+        if not row or row.get("adopted") is not True or not _matches_head(row, ctx):
+            raise Blocked("receipt_not_in_workspace")
+        if prior := row.get("stop"):
+            if prior["request_id"] != request_id:
+                raise Blocked("stop_already_recorded")
+            return {"launch_id": launch_id, **prior, "duplicate": True}
+        if _lane_running(row):
+            raise Blocked("adopted_lane_running")
+        if row.get("lane_state") != "finished":
+            row.update(lane_state="finished", lane_finished_ns=time.time_ns())
+        viewer, boot, lane = row.get("viewer_pid"), row.get("bootstrap_pid"), row.get("lane_pid")
+        if (row.get("state") != "viewing" or any(type(p) is not int or p <= 1 for p in (viewer, boot))
+                or type(row.get("viewer_start")) is not int or len({viewer, boot, lane}) != 3
+                or not PANE.fullmatch(str(row.get("pane", "")))):
+            raise Blocked("viewer_not_running")
+        _stop_pane_witness(row, ctx)
+        expected = (boot, row["viewer_start"])
+        try:
+            if process_identity(viewer) != expected or process_identity(boot)[1] != row["bootstrap_start"]:
+                raise Blocked("viewer_identity_unverified")
+            fd = os.pidfd_open(viewer)
+        except OSError as exc:
+            raise Blocked("pidfd_open_failed") from exc
+        try:
+            # Re-read after opening the stable handle; never signal a bare PID.
+            if process_identity(viewer) != expected or process_identity(boot)[1] != row["bootstrap_start"]:
+                raise Blocked("viewer_identity_unverified")
+            prior = {"request_id": request_id, "state": "stop_outcome_unknown",
+                     "requested_ns": time.time_ns()}
+            row["stop"] = prior
+            ledger._write(row)
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                prior["state"] = "target_exited_before_signal"
+            except OSError:
+                prior["state"] = "signal_failed"
+            else:
+                prior["state"] = "signal_requested"
+            prior["resolved_ns"] = time.time_ns()
+            ledger._write(row)
+        finally:
+            os.close(fd)
+    layout = (_settle_released_tile(api, ctx, row["pane"])
+              if prior["state"] != "signal_failed" else "unchanged")
+    return {"launch_id": launch_id, **prior, "lane_state": "finished", "layout_status": layout}
+
+
+def release_adopted_slot(api, slot):
+    """Hook for mios_workspace_release_slot: release a finished adopted lane's tile by slot.
+
+    Returns None when the slot is not an adopted viewer tile of this witnessed head,
+    so the caller keeps its own helper-slot path and errors.
+    """
+    if (type(slot) is not int or not 1 <= slot <= VIEWER_SLOT_BUDGET
+            or api.get("_VERIFIED_WORKSPACE") != "workspace_head" or _find_worker(api) is not None):
+        return None
+    ctx = _head_context(api, require_worktree=False)
+    ledger = _ledger(api)
+    found = []
+    for line in _tmux(ctx["ui"], "list-panes", "-a", "-F",
+                      "#{@mios-workspace-worker}|#{@mios-workspace-slot}|#{@mios-worker-launch-id}").splitlines():
+        parts = line.split("|")
+        if len(parts) == 3 and parts[0] == ctx["head_pane"] and parts[1] == str(slot) and HEX.fullmatch(parts[2]):
+            found.append(parts[2])
+    if len(found) != 1:
+        return None
+    row = ledger.get(found[0])
+    if not row or row.get("adopted") is not True:
+        return None
+    return _release_viewer(api, ctx, ledger, found[0], "release-" + found[0][:40])
+
+
+def _viewer_title(row, finished=False):
+    caption = re.sub(r"[#{}\x00-\x1f\x7f]", "", row.get("caption", "")).strip()[:48]
+    return " · ".join(filter(None, (row["worker_id"], row.get("model"), caption,
+                                    "finished" if finished else "viewer")))
+
+
+def _viewer_bootstrap(api, ledger, row, launch_id):
+    """Run an adopted lane's read-only viewer in its witnessed tile and watch the lane PID."""
+    claimed = False
+    try:
+        ui, head_ui = _startup_witness(api, row, launch_id)
+        row = ledger.claim_bootstrap(launch_id, ui["pane"], os.getpid())
+        claimed = True
+        check_profile(row["profile"], profile(), pwd.getpwuid(os.getuid()).pw_dir)
+        cfg = _config(api)
+        if (Path.cwd().resolve() != Path(row["worktree"])
+                or row.get("viewer_command") != [_lane_viewer(cfg), row["worktree"]]):
+            raise Blocked("viewer_contract_changed")
+        worktree_identity(row["worktree"])
+        poll = cfg["mcp"]["tmux"]["workspace"]["dispatch"]["poll_s"]
+        if type(poll) not in (int, float) or poll <= 0:
+            raise Blocked("invalid_viewer_poll_interval")
+        layout = api["_workspace_call"]("resize", head_ui, observer_command=api["_WORKSPACE_OBSERVER_COMMAND"])
+        if not layout.get("managed"):
+            raise Blocked("workspace_layout_unverified")
+        ledger.update(launch_id, {"bootstrapping"}, layout_status="managed")
+        for key, value in (("@mios-workspace-viewer", "1"), ("@mios-agent-kind", row["agent"])):
+            _tmux(ui, "set-option", "-p", "-t", ui["pane"], key, value)
+        _tmux(ui, "select-pane", "-t", ui["pane"], "-T", _viewer_title(row))
+        child = subprocess.Popen(row["viewer_command"], stdin=subprocess.DEVNULL)
+        start = None
+        try:
+            parent, child_start = process_identity(child.pid)
+            start = child_start if parent == os.getpid() else None
+        except (Blocked, OSError, ValueError, IndexError):
+            pass
+        current = ledger.update(launch_id, {"bootstrapping"}, state="viewing", viewer_pid=child.pid,
+                                viewer_start=start)
+        if current.get("state") != "viewing" or current.get("viewer_pid") != child.pid:
+            # Our own viewer child only; the lane is a separate, unrelated process.
+            child.terminate()
+            child.wait(timeout=10)
+            raise Blocked("viewer_receipt_changed")
+        finished = row.get("lane_state") == "finished"
+        while True:
+            try:
+                code = child.wait(timeout=poll)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if not finished and not _lane_running(row):
+                try:
+                    ledger.update(launch_id, {"viewing"}, lane_state="finished", lane_finished_ns=time.time_ns())
+                except Blocked:
+                    continue  # receipt store busy: keep viewing, record on the next poll
+                finished = True
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    _tmux(ui, "select-pane", "-t", ui["pane"], "-T", _viewer_title(row, True))
+        ledger.update(launch_id, {"viewing"}, state="exited", exit_code=code)
+        return 0 if code == 0 or code == -signal.SIGTERM else 2
+    except Blocked as error:
+        if claimed:
+            ledger.update(launch_id, {"bootstrapping", "viewing"}, state="blocked", blocker=error.code)
+        print("[mios-viewer] " + error.code, file=sys.stderr)
+        return 2
+    except Exception:
+        if claimed:
+            ledger.update(launch_id, {"bootstrapping", "viewing"}, state="outcome_unknown",
+                          blocker="viewer_startup_unverified")
+        print("[mios-viewer] viewer_startup_unverified", file=sys.stderr)
+        return 2
+
+
 def call(api, name, args):
     try:
         if name == SELF:
@@ -2158,14 +2562,22 @@ def call(api, name, args):
             if binding is None:
                 raise Blocked("worker_context_unavailable")
             return public(binding[1])
-        ctx = _head_context(api, require_worktree=(name in {LAUNCH, START}))
-        if name in (START, STOP, LAUNCH) and api.get("_VERIFIED_WORKSPACE") == "workspace_head":
+        if name == ADOPT:
+            # Witnessed head only: refuse a worker pane or an unwitnessed session first.
+            if _find_worker(api) is not None:
+                raise Blocked("not_workspace_head")
+            if api.get("_VERIFIED_WORKSPACE") != "workspace_head":
+                raise Blocked("verified_head_required")
+        ctx = _head_context(api, require_worktree=(name in {LAUNCH, START, ADOPT}))
+        if name in (START, STOP, LAUNCH, STOP_WORKER) and api.get("_VERIFIED_WORKSPACE") == "workspace_head":
             key = (ctx["head_id"], ctx["generation"], ctx["socket"], ctx["head_pane"])
             with _HEAD_LOCK:
                 token = _HEAD_LEASES.get(key)
             if not token or args.get("head_token", token) != token:
                 raise Blocked("head_registration_required")
             args = dict(args, head_token=token)
+        if name == ADOPT:
+            return adopt(api, ctx, args)
         if name in (START, STOP):
             return _fleet_control(api, ctx, name, args)
         if name == CONTEXT:
@@ -2208,10 +2620,11 @@ def call(api, name, args):
         if name == STATUS:
             if set(args) != {"launch_id"}:
                 raise Blocked("invalid_status_arguments")
-            row = _ledger(api).get(args["launch_id"])
+            ledger = _ledger(api)
+            row = ledger.get(args["launch_id"])
             if row is None or not _matches_head(row, ctx):
                 raise Blocked("receipt_not_in_workspace")
-            return public(row)
+            return adopted_status(ledger, row) if row.get("adopted") is True else public(row)
         if name != LAUNCH:
             raise Blocked("unknown_worker_tool")
         validate_shape(args)
@@ -2269,15 +2682,8 @@ def call(api, name, args):
                     return {"managed": False, "blocker": "fleet_claim_failed"}
             return native_launch(row)
         def native_launch(row):
-            # A failed bootstrap can leave the monitor one row high. Reflow
-            # the witnessed workspace before splitting it for another worker.
-            layout = api["_workspace_call"]("resize", ctx["ui"],
-                                             observer_command=api["_WORKSPACE_OBSERVER_COMMAND"])
-            if not layout.get("managed"):
-                return {"managed": False, "blocker": "workspace_not_visible"}
-            return api["_workspace_call"](
-                "launch-worker", ctx["ui"], generation=row["generation"], launch_id=row["launch_id"],
-                ledger=str(ledger.root), directory=row["worktree"], max_slots=cfg["mcp"]["tmux"]["max_slots"])
+            return _split_tile(api, ctx, ledger, row,
+                               _worker_slot_budget(ledger, ctx, cfg["mcp"]["tmux"]["max_slots"]))
         return admit(ledger, payload, dispatch)
     except Blocked as error:
         return {"state": "blocked", "blocker": error.code}
@@ -2320,6 +2726,8 @@ def bootstrap(api, argv):
         row = ledger._read(launch_id)
     if row is None:
         raise Blocked("receipt_not_found")
+    if row.get("adopted") is True:
+        return _viewer_bootstrap(api, ledger, row, launch_id)
     token = None
     claimed = False
     try:
