@@ -23538,6 +23538,12 @@ max_key_divergence = 0
 # Python's repr of nested arrays/tables, which needs preserve_order on
 # the toml crate to match -- task_2317, with a toolchain that can link.
 max_value_divergence = 0
+# Every tier-file write keeps the content it replaces here, one folder per tier file, mode 0600;
+# `mios-resolver rollback` restores one. A login that may not write here (its own user tier) keeps
+# its versions under $XDG_STATE_HOME/mios/config-history instead.
+config_history_dir = "/var/lib/mios/config-history"
+# Versions kept per tier file; 0 keeps none.
+config_history_keep = 10
 
 [tasks]
 # AGY task hygiene ratchet over the frozen AGY-TASKS.md. Duplicate task IDs make dependencies ambiguous.

@@ -6331,6 +6331,8 @@ _mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES 
 : "${MIOS_REPOS_FEDORA_UPDATES_SKIP_IF_UNAVAILABLE:=true}"
 : "${MIOS_REPOS_FEDORA_UPDATES_TIMEOUT:=10}"
 : "${MIOS_REPO_URL:=https://github.com/mios-developer/MiOS.git}"
+: "${MIOS_RESOLVER_CONFIG_HISTORY_DIR:=/var/lib/mios/config-history}"
+: "${MIOS_RESOLVER_CONFIG_HISTORY_KEEP:=10}"
 : "${MIOS_RESOLVER_MAX_KEY_DIVERGENCE:=0}"
 : "${MIOS_RESOLVER_MAX_VALUE_DIVERGENCE:=0}"
 [ -n "${MIOS_ROLE+x}" ] || MIOS_ROLE='the ONE name you go by on EVERY surface (the `@`/`mios` CLI, OWUI, Discord, the desktop app, the API)'

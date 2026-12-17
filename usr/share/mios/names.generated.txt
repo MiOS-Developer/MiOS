@@ -15008,6 +15008,8 @@ templates.placeholders.filename  MIOS_TEMPLATES_PLACEHOLDERS_FILENAME
 templates.placeholders.path  MIOS_TEMPLATES_PLACEHOLDERS_PATH
 resolver.max_key_divergence  MIOS_RESOLVER_MAX_KEY_DIVERGENCE
 resolver.max_value_divergence  MIOS_RESOLVER_MAX_VALUE_DIVERGENCE
+resolver.config_history_dir  MIOS_RESOLVER_CONFIG_HISTORY_DIR
+resolver.config_history_keep  MIOS_RESOLVER_CONFIG_HISTORY_KEEP
 tasks.schema_from  MIOS_TASKS_SCHEMA_FROM
 tasks.schema_also  MIOS_TASKS_SCHEMA_ALSO
 tasks.max_duplicate_ids  MIOS_TASKS_MAX_DUPLICATE_IDS

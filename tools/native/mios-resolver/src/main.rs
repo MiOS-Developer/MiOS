@@ -1,7 +1,8 @@
 // AI-hint: CLI entry point for mios-resolver -- selects an --emit target (shell, powershell, json, install-env) over the merged SSOT.
 // AI-related: usr/lib/mios/userenv.sh, automation/lib/globals.ps1, /etc/mios/install.env
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use miette::Result;
+use mios_resolver::atomic_write::{self, History};
 use mios_resolver::emit_install_env::emit_install_env;
 use mios_resolver::emit_json::emit_json;
 use mios_resolver::emit_ps::emit_powershell;
@@ -22,8 +23,11 @@ struct Args {
     )]
     emit: Option<String>,
 
-    #[arg(long, help = "Repository or root directory path")]
+    #[arg(long, global = true, help = "Repository or root directory path")]
     root: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
 
     #[arg(long, help = "Include DB authoritative overlay if enabled")]
     db_overlay: bool,
@@ -35,9 +39,80 @@ struct Args {
     _require_mons_layer_normalization: bool,
 }
 
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Restore a kept version of a tier file ([resolver].config_history_dir)
+    Rollback {
+        #[arg(
+            long,
+            default_value = "user",
+            help = "Tier to restore: 'user' or 'host'"
+        )]
+        tier: String,
+
+        #[arg(long, help = "Tier file to restore instead of --tier")]
+        file: Option<PathBuf>,
+
+        #[arg(long, help = "Version id to restore (default: the newest kept)")]
+        to: Option<String>,
+
+        #[arg(
+            long,
+            help = "List the kept versions, oldest first, and restore nothing"
+        )]
+        list: bool,
+    },
+}
+
+fn rollback(
+    root: Option<&std::path::Path>,
+    tier: &str,
+    file: Option<PathBuf>,
+    to: Option<&str>,
+    list: bool,
+) -> Result<()> {
+    let path = match (file, tier) {
+        (Some(file), _) => file,
+        (None, "user") => mios_resolver::user_toml_path(root),
+        (None, "host") => mios_resolver::layers::resolve_tier_dirs(root).2,
+        (None, other) => {
+            return Err(miette::miette!(
+                "unknown tier '{other}': use 'user' or 'host'"
+            ))
+        }
+    };
+    // A tier that no longer parses is the case a rollback exists for: the store then comes from the defaults.
+    let merged = mios_resolver::resolve_merged(root, false).ok();
+    let history = History::from_merged(merged.as_ref(), root);
+    if list {
+        for version in atomic_write::versions(&path, &history) {
+            println!("{}\t{}", version.id, version.path.display());
+        }
+        return Ok(());
+    }
+    let _lock = atomic_write::lock_tier(&path).map_err(|e| miette::miette!("{e}"))?;
+    let restored =
+        atomic_write::rollback(&path, &history, to).map_err(|e| miette::miette!("{e}"))?;
+    println!(
+        "[mios-resolver] restored {} to version {restored}",
+        path.display()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let root = args.root.as_deref();
+
+    if let Some(Command::Rollback {
+        tier,
+        file,
+        to,
+        list,
+    }) = args.command
+    {
+        return rollback(root, &tier, file, to.as_deref(), list);
+    }
 
     if args.check_parse {
         match load_model(root) {
@@ -159,5 +234,38 @@ mod tests {
         .unwrap();
         assert!(args._require_mons_layer_normalization);
         assert_eq!(args.emit.as_deref(), Some("json"));
+    }
+
+    #[test]
+    fn atomic_write_rollback_command_restores_a_tier_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tier = root.join("etc/mios/mios.toml");
+        std::fs::create_dir_all(tier.parent().unwrap()).unwrap();
+        std::fs::write(&tier, "a = 1\n").unwrap();
+        let history = History::from_merged(None, Some(root));
+        atomic_write::write_tier(&tier, b"a = [broken\n", &history).unwrap();
+        let args = Args::try_parse_from([
+            "mios-resolver",
+            "rollback",
+            "--file",
+            tier.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Some(Command::Rollback {
+            tier: name,
+            file,
+            to,
+            list,
+        }) = args.command
+        else {
+            panic!("rollback parses as a subcommand");
+        };
+        // The broken tier does not resolve; the rollback still finds the default store under the root.
+        rollback(args.root.as_deref(), &name, file, to.as_deref(), list).unwrap();
+        assert_eq!(std::fs::read_to_string(&tier).unwrap(), "a = 1\n");
+        assert!(rollback(args.root.as_deref(), "vendor", None, None, false).is_err());
     }
 }

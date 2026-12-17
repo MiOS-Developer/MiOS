@@ -13,6 +13,7 @@ mios-ssot-walk = { path = "../mios-ssot-walk" }
 serde.workspace = true
 serde_json.workspace = true
 shlex = "2.0.1"
+tempfile.workspace = true
 thiserror.workspace = true
 # Document order: a later table must win over an earlier one exactly as in
 # mios_toml.py, whatever other crates a build happens to unify features with.
@@ -23,4 +24,3 @@ libc = "0.2"
 
 [dev-dependencies]
 proptest = "1.4"
-tempfile.workspace = true
