@@ -95,8 +95,7 @@ def audit_ai_doc(path: str) -> list[str]:
 
 def main() -> int:
     skill_paths = sorted(
-        glob.glob(os.path.join(SKILLS_DIR, "*", "SKILL.md"))
-        + glob.glob(os.path.join(SKILLS_DIR, "*", "references", "*.md")))
+        glob.glob(os.path.join(SKILLS_DIR, "*", "SKILL.md")) + glob.glob(os.path.join(SKILLS_DIR, "*", "references", "*.md")))
     ai_paths = sorted(
         p for p in glob.glob(os.path.join(AI_DOCS_DIR, AI_DOC_PATTERN))
         if os.path.basename(p) not in AI_DOC_SKIP)
