@@ -43,9 +43,9 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Source and scope |
 |---|---:|---|
 | Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |
-| Tracked files | 4,669 | Git index entries. |
+| Tracked files | 4,675 | Git index entries. |
 | Tracked size | 451 MiB | Indexed Git blob sizes, rounded to MiB. |
-| Shell / Python / PowerShell / Rust | 77k / 427k / 46k / 420k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
+| Shell / Python / PowerShell / Rust | 77k / 427k / 46k / 421k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
 | Drift checks | 250 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
 | Units reproducing from SSOT | 363 faithful of 363 | System and session units and drop-ins compared by `mios-unit-gen`. 0 drifted, 0 undeclared, 0 declared but missing. |
 <!-- ROADMAP_METRICS_END -->
