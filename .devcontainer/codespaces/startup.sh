@@ -13,6 +13,15 @@ grep -qx 'ID=fedora' /etc/os-release
 [[ "$root" == /workspaces/MiOS && -f "$root/mios.code-workspace" ]]
 bash -n "$root/.devcontainer/install-root-overlay.sh"
 sudo -n bash "$root/.devcontainer/install-root-overlay.sh"
+# The shared base ships regular files. cp -as leaves those in place, so
+# make the mounted checkout authoritative for the source overlay on rebuilds.
+if [[ -x /usr/libexec/mios/tmux-mcp ]]; then
+    for src in "$root"/usr/share/mios/mios.toml "$root"/usr/lib/mios/mios_toml.py \
+        "$root"/usr/libexec/mios/{mios-mcp-server,mios-terminal} "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
+        [[ -f "$src" ]] || continue
+        sudo -n ln -sfnT -- "$src" "${src#"$root"}"
+    done
+fi
 sudo -n visudo -c >/dev/null
 test -r /usr/share/mios/mios.toml
 test -r "$HOME/.config/mios/mios.toml"

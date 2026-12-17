@@ -78,6 +78,26 @@ The Fedora source profile is a userspace development environment, not a boot
 of a signed MiOS image. It does not promise host systemd, hardware services,
 or cluster sidecars.
 
+### Reuse the shared service base
+
+The source profile defaults to Fedora 45. To reuse a verified Fedora-based
+`mios-base`, set `build.args.MIOS_CODESPACES_BASE` in the source profile to the
+approved image reference including its digest. For a local image check, use
+
+```sh
+podman build --build-arg "MIOS_CODESPACES_BASE=${MIOS_BASE_REF:?set the verified image reference}" \
+  -f .devcontainer/codespaces/Containerfile .devcontainer/codespaces
+```
+
+The parent must identify as Fedora, provide DNF 5 and leave the developer
+name and UID 1000 free. The shared image must also provide the MCP server,
+its Python runtime and the native tmux-mcp executable. The profile clears a service entrypoint, installs its
+development tools and exercises the unprivileged account before editor
+attachment. The existing Codespaces startup still builds the native tools
+and checks Tmux OS from the mounted checkout. A successful image build
+alone does not qualify that runtime. Keep the full published MiOS image
+for the primary profile and artifact builder.
+
 ## Recovering a missing-account startup
 
 An error such as `unable to find user user: no matching entries in passwd file`

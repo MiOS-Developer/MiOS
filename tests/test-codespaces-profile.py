@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import tomllib
 import unittest
 
@@ -31,7 +32,9 @@ class TestCodespacesProfile(unittest.TestCase):
     def test_codespaces_selection_resolves_fedora_image_and_hook(self):
         build = self.config["build"]
         self.assertEqual((PROFILE / build["context"] / build["dockerfile"]).resolve(), PROFILE / "Containerfile")
-        self.assertRegex(self.container, r"(?m)^FROM registry\.fedoraproject\.org/fedora:\d+$")
+        self.assertIn("ARG MIOS_CODESPACES_BASE=registry.fedoraproject.org/fedora:45\nFROM ${MIOS_CODESPACES_BASE}", self.container)
+        self.assertNotIn("MIOS_CODESPACES_BASE", build.get("args", {}))
+        self.assertIn('USER 0\nWORKDIR /\nENTRYPOINT []\nCMD ["/bin/bash"]', self.container)
         self.assertRegex(self.container, r"(?m)^USER user$")
         self.assertNotIn("remoteUser", self.config)
         workspace = "/workspaces/MiOS"
@@ -43,6 +46,53 @@ class TestCodespacesProfile(unittest.TestCase):
         self.assertIn("install-root-overlay.sh", self.startup)
         self.assertIn("terminal-runtime-check --root /", self.startup)
         self.assertIn("opencode-ai@", self.container)
+
+    def test_shared_base_preflight(self):
+        # Exercise only the preflight RUN, with an isolated fake OS and tools.
+        preflight = self.container.split("\nRUN ", 2)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("grep", "dnf5"):
+                (root / name).symlink_to("/usr/bin/grep" if name == "grep" else "/bin/true")
+            release = root / "os-release"
+            release.write_text("ID=fedora\n")
+            script = preflight.replace("/etc/os-release", str(release)).replace("/usr/", tmp + "/usr/")
+
+            def check(image="localhost/mios-base:latest"):
+                result = subprocess.run(
+                    ["/bin/sh", "-c", script], capture_output=True, text=True,
+                    env={"PATH": tmp, "MIOS_CODESPACES_BASE": image},
+                )
+                return result.returncode
+
+            self.assertEqual(check("registry.fedoraproject.org/fedora:45"), 0)
+            for tool in ("libexec/mios/mios-mcp-server", "lib/mios/mcp/.venv/bin/python3", "libexec/mios/tmux-mcp"):
+                self.assertNotEqual(check(), 0, tool)
+                dest = root / "usr" / tool
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.symlink_to("/bin/true")
+            self.assertEqual(check(), 0)
+            release.write_text("ID=debian\n")
+            self.assertNotEqual(check(), 0)
+            release.write_text("ID=fedora\n")
+            (root / "dnf5").unlink()
+            self.assertNotEqual(check(), 0)
+
+    def test_shared_overlay_refreshes_inherited_config(self):
+        start = self.startup.index("if [[ -x /usr/libexec/mios/tmux-mcp")
+        block = self.startup[start:self.startup.index("\nfi", start) + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "repo"
+            image = Path(tmp) / "image"
+            conf = Path("usr/share/mios/mios.toml")
+            for prefix in (tree, image):
+                (prefix / conf).parent.mkdir(parents=True)
+                (prefix / conf).write_text(prefix.name)
+            block = block.replace("/usr/libexec/mios/tmux-mcp", "/bin/true")
+            block = block.replace("sudo -n ln", "ln").replace('"${src#', '"$image${src#')
+            for _ in range(2):
+                subprocess.run(["bash", "-ec", block], env={"root": str(tree), "image": str(image)}, check=True)
+                self.assertTrue((image / conf).samefile(tree / conf))
 
     def test_startup_refuses_to_overlay_a_non_codespace_host(self):
         env = dict(os.environ, CODESPACES="")
