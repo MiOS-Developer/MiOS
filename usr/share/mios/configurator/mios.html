@@ -4831,14 +4831,14 @@ transports = [
 { id = "sunshine", label = "Sunshine stream (Moonlight)", roles = ["blade", "windows"], stream_host = "mios-sunshine" },
 { id = "steam", label = "Steam Remote Play", roles = ["blade", "windows"], stream_host = "mios-steam-remote-play" },
 { id = "guacamole-browser", label = "Browser stream (Guacamole)", roles = ["blade", "dev", "windows"], relay_roles = ["windows"] },
-{ id = "terminal", label = "Terminal (ssh, web terminal)", roles = ["blade", "dev", "node", "windows"], port = "ssh", route = "ttyd_bash" },
+{ id = "terminal", label = "Terminal (ssh, web terminal)", roles = ["blade", "device", "dev", "node", "windows"], port = "ssh", route = "ttyd_bash" },
 { id = "code-server", label = "Browser IDE (tailnet HTTPS or ssh tunnel)", roles = ["blade", "dev", "node"], port = "code_server", route = "code_server", client_label = "Blink Shell", client_command = "code {url}" },
 ]
 entries = [
 { id = "mios", label = "Native MiOS desktop", type = "graphical", session_key = "desktop.greeter.default_session", roles = ["blade", "dev"], transports = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"] },
 { id = "mios-live", label = "MiOS, the screen of the machine (shared)", type = "graphical", port = "vnc_live", roles = ["blade"], transports = ["guacamole-browser", "vnc"], note = "Shows {host}'s own screen, with the pointer and keyboard of whoever is there. The MiOS desktop above is a desktop of your own." },
 { id = "gnome", label = "GNOME remote login (separate RDP credentials)", type = "graphical", session = "gnome", port = "rdp_gnome", roles = ["blade", "dev"], transports = ["rdp", "guacamole-browser"] },
-{ id = "tmux-os", label = "MiOS-Tmux / tmux-os sessions, apps and TUIs", type = "terminal", roles = ["blade", "dev", "node", "windows"], transports = ["terminal"] },
+{ id = "tmux-os", label = "MiOS-Tmux / tmux-os sessions, apps and TUIs", type = "terminal", roles = ["blade", "device", "dev", "node", "windows"], transports = ["terminal"] },
 { id = "ide", label = "IDE (code-server)", type = "ide", roles = ["blade", "dev", "node"], transports = ["code-server"], account_key = "identity.username", account_format = "{account}", note = "code-server asks for its own login on {host}: usr/share/doc/mios/guides/blink-shell.md names the root-only command that reads it there." },
 { id = "windows", label = "Windows desktop (console user)", type = "graphical", roles = ["windows"], transports = ["sunshine", "steam", "guacamole-browser", "rdp"], port = "windows_rdp", account_key = "identity.username", account_format = "{host}\\{account}", note = "The live console session of {account} on {host}: a stream shows it as it is and RDP reconnects to it; nothing is signed out." },
 { id = "windows-admin", label = "Windows RDP as another user", type = "graphical", roles = ["windows"], transports = ["rdp", "guacamole-browser"], port = "windows_rdp", account_key = "identity.admin_username", account_format = ".\\{account}", console_key = "identity.username", warning = "Signing in as {account} disconnects the console session of {console} on {host}; it stays signed in and resumes when {console} signs in again." },

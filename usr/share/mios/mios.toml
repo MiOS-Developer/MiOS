@@ -10979,7 +10979,7 @@ relay_roles = ["windows"]
 [[remote.sessions.transports]]
 id    = "terminal"
 label = "Terminal (ssh, web terminal)"
-roles = ["blade", "dev", "node", "windows"]
+roles = ["blade", "device", "dev", "node", "windows"]
 port  = "ssh"
 route = "ttyd_bash"
 
@@ -11026,7 +11026,7 @@ transports = ["rdp", "guacamole-browser"]
 id         = "tmux-os"
 label      = "MiOS-Tmux / tmux-os sessions, apps and TUIs"
 type       = "terminal"
-roles      = ["blade", "dev", "node", "windows"]
+roles      = ["blade", "device", "dev", "node", "windows"]
 transports = ["terminal"]
 
 # One IDE row per MiOS host ([units].code_server); its tunnel signs in over ssh as the
