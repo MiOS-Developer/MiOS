@@ -29,6 +29,7 @@ ENV LANG=C.UTF-8 \
 # base, independent of which optional model, desktop or GPU layers are enabled.
 # The named mios context is the installed root, supplied by the native builder.
 COPY --from=mios /usr/lib/mios/mcp/ /usr/lib/mios/mcp/
+COPY --from=mios /usr/lib/mios/mios_callers.py /usr/lib/mios/mios_worker_launch.py /usr/lib/mios/mios_mcp_federation.py /usr/lib/mios/mios_agent_tui.py /usr/lib/mios/mios_translate.py /usr/lib/mios/
 COPY --from=mios /usr/lib/mios/mios_toml.py /usr/lib/mios/mios_toml.py
 COPY --from=mios /usr/libexec/mios/mios-mcp-server /usr/libexec/mios/mios-mcp-server
 COPY --from=mios /usr/libexec/mios/tmux-mcp /usr/libexec/mios/tmux-mcp
