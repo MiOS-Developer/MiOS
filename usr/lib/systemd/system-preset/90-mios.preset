@@ -37,6 +37,8 @@ enable mios-libexec-perms.path
 # open, silently breaking ALL Windows->WSL bridging (3033/8642/8899/
 # 9090). Idempotent.
 enable mios-firewall-ports.service
+# Renders [registry] mirrors and pull-retry drop-ins into /etc/containers.
+enable mios-registry-config.service
 # WSL only (ConditionVirtualization=wsl): trusts the mirrored-mode loopback0.
 enable mios-wsl-firewall-loopback.service
 enable sshd.service
