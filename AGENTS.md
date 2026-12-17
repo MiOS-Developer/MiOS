@@ -45,6 +45,31 @@ Agent roles: `.agents/agents/<role>.md`, projected to each CLI by
 
 ## 0. What MiOS is (so this repo's job makes sense)
 
+**Purpose.** MiOS is a Linux distribution for *using machines*: this one and
+every other computer the operator owns, local or remote. Each node (Blade, VM,
+WSL2 dev machine, desktop session) joins one mesh VPN / k3s cluster, and the
+operator reaches all of them through two front doors: the **MiOS Portal**
+(the signed-in web/desktop app that lists every node's services, desktops and
+consoles) and the **graphical MiOS desktop**. **MiOS AI** is the agent layer
+over the same surfaces: one OpenAI-compatible endpoint (`MIOS_AI_ENDPOINT`),
+one tool server (MiOS-MCP), one skill set, and the **MiOS AI Workspace** (the
+tmux head + pane agents) that develops and operates the fleet.
+
+**One agent schema, every CLI, every depth.** Agents converge on these sources
+and nothing else defines agent behaviour:
+
+| Layer | Single source | Reaches each CLI as |
+|---|---|---|
+| Repo contract | this `AGENTS.md` (nearest wins; nested ones only narrow it) | read natively; `CLAUDE.md` / `GEMINI.md` import it |
+| Identity ("soul") | `/MiOS.md`; Hermes delta `usr/share/mios/ai/hermes-soul.md` | injected by agent-pipe; synced to Hermes homes |
+| Grounding + routing | `usr/share/mios/ai/system.md` | loaded by every MiOS prompt layer |
+| Roles | `.agents/agents/<role>.md` + `usr/share/mios/ai/mios-workspace-agent.md` | `tools/render-mios-workspace-agent.py` → `.claude/` `.codex/` `.opencode/` `.gemini/` `.vibe/` `.github/agents` + `.agents/subagents.json` |
+| Skills | Agent Skills trees: `-dev-loop/skills`, `.agents/skills`, `/usr/share/mios/ai/skills` | `[agent_cli.skills]`: linked into every CLI's user skill dir on each agent launch (`/dev-loop` included) |
+| Tools | MiOS-MCP (`usr/libexec/mios/mios-mcp-server`, `[verbs.*]`) | `_project_agent_clients` registers `mios-control` in every CLI |
+
+Never add a per-CLI or per-directory copy of any of these: change the source
+and re-render.
+
 MiOS is one thing built two ways at once: an **immutable, bootc/OCI-shaped
 Fedora workstation** (the whole OS is a single container image — boot it,
 `bootc upgrade` it like a `git pull`, `bootc rollback` it like a Ctrl-Z) that
