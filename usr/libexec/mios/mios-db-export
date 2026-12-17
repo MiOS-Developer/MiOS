@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# AI-hint: Materialize CLI for the DB-SSOT export contract (task_225): turns config_kv rows (PostgreSQL, or a JSON fixture file) into the stamped mios.toml export, or checks a file against the rows and exits non-zero naming the drift.
+# AI-related: usr/lib/mios/mios_db_ssot_export.py, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/mios-db, usr/lib/mios/mios_db_login.py, automation/98-drift-checks.sh, tests/test-task-225-vector-db-ssot-export.py
+# AI-functions: load_rows, cmd_export, cmd_check, main
+"""mios-db-export export --out PATH (--fixture FILE | --pg) [--layer N]
+mios-db-export check  --file PATH (--fixture FILE | --pg) [--layer N]
+
+export  writes the generated mios.toml to PATH. There is no default PATH: the
+        tracked usr/share/mios/mios.toml is never written unless named.
+check   compares PATH with the rows and exits non-zero on drift.
+
+Row sources: --pg reads ``config_kv`` through the shared MiOS database login
+(same path as seed-db-config.py); --fixture reads a JSON list of
+``[scope, key, value, layer]`` (value is the plain JSON value) so the CLI is
+testable with no database.
+
+Exit codes: 0 ok / in sync; 1 drift (status and key paths on stderr, never
+values); 2 usage or unreadable input or export refused; 3 a credential would
+be exported (leaf paths only); 4 no row source available (callers may skip).
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+
+OK, DRIFT, ERROR, SECRET, NO_SOURCE = 0, 1, 2, 3, 4
+QUERY = "SELECT scope, key, value::text, layer FROM config_kv"
+
+
+def _lib():
+    here = pathlib.Path(__file__).resolve().parent
+    for cand in (here.parent.parent / "lib" / "mios", pathlib.Path("/usr/lib/mios")):
+        path = cand / "mios_db_ssot_export.py"
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("mios_db_ssot_export", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+            return mod, cand
+    raise FileNotFoundError("mios_db_ssot_export.py not found next to or under /usr/lib/mios")
+
+
+class NoSource(Exception):
+    pass
+
+
+def load_rows(args, libdir: pathlib.Path) -> list:
+    """Rows shaped ``(scope, key, value_json_text, layer)``."""
+    if args.fixture:
+        data = json.loads(pathlib.Path(args.fixture).read_text(encoding="utf-8"))
+        if not isinstance(data, list) or not all(isinstance(r, list) and len(r) == 4 for r in data):
+            raise ValueError("fixture must be a JSON list of [scope, key, value, layer]")
+        return [(s, k, json.dumps(v), layer) for s, k, v, layer in data]
+    try:
+        import psycopg
+    except ImportError as exc:
+        raise NoSource("psycopg is not installed") from exc
+    sys.path.insert(0, str(libdir))
+    from mios_db_login import url
+    try:
+        with psycopg.connect(url(), connect_timeout=5) as conn, conn.cursor() as cur:
+            cur.execute(QUERY)
+            return [tuple(r) for r in cur.fetchall()]
+    except psycopg.OperationalError as exc:
+        raise NoSource(f"database unreachable: {type(exc).__name__}") from exc
+
+
+def _run(args) -> int:
+    lib, libdir = _lib()
+    try:
+        rows = lib.decode_rows(load_rows(args, libdir))
+    except NoSource as exc:
+        print(f"mios-db-export: no row source: {exc}", file=sys.stderr)
+        return NO_SOURCE
+    except (OSError, ValueError, lib.ExportError) as exc:
+        print(f"mios-db-export: cannot read rows: {exc}", file=sys.stderr)
+        return ERROR
+    try:
+        if args.cmd == "export":
+            text = lib.export(rows, layer=args.layer)
+            out = pathlib.Path(args.out)
+            tmp = out.with_name(out.name + ".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, out)
+            print(f"mios-db-export: wrote {out}")
+            return OK
+        text = pathlib.Path(args.file).read_text(encoding="utf-8")
+        report = lib.check_export(rows, text, layer=args.layer)
+    except lib.SecretLeakError as exc:
+        print(f"mios-db-export: refused, credential leaves in rows: {exc}", file=sys.stderr)
+        return SECRET
+    except (lib.ExportError, OSError) as exc:
+        print(f"mios-db-export: {exc}", file=sys.stderr)
+        return ERROR
+    if report.ok:
+        print("mios-db-export: in sync")
+        return OK
+    print(f"mios-db-export: DRIFT {report.status}: {report.detail}", file=sys.stderr)
+    for label, paths in (("added", report.added), ("removed", report.removed), ("changed", report.changed)):
+        for p in paths:
+            print(f"mios-db-export:   {label}: {p}", file=sys.stderr)
+    return DRIFT
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="mios-db-export", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, flag in (("export", "--out"), ("check", "--file")):
+        p = sub.add_parser(name)
+        p.add_argument(flag, required=True)
+        src = p.add_mutually_exclusive_group(required=True)
+        src.add_argument("--fixture")
+        src.add_argument("--pg", action="store_true")
+        p.add_argument("--layer", type=int)
+    return _run(ap.parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

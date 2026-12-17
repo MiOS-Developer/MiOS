@@ -4283,6 +4283,7 @@ main() {
     check_unit_dependency_closure
     check_docs_ratchet
     check_header_integrity
+    check_db_ssot_export
     check_legibility_ratchet
     check_legacy_archive
     check_docs_ratchet_monotone
@@ -5266,6 +5267,33 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- the generated mios.toml export matches the config_kv rows (DB-SSOT, task 225) ---
+# Enforces only when a row source is named: MIOS_DB_EXPORT_FIXTURE=<json rows file>
+# or MIOS_DB_EXPORT_PG=1 (live database). The file checked is MIOS_DB_EXPORT_FILE
+# (default usr/share/mios/mios.toml). With no source it SKIPS with a message; a
+# named-but-unreachable database is also a skip (exit 4 of the CLI).
+check_db_ssot_export() {
+    echo "[98-drift-checks] generated mios.toml export matches the config_kv rows"
+    _need_python || return 0
+    local cli="$ROOT/usr/libexec/mios/mios-db-export" src=() file="${MIOS_DB_EXPORT_FILE:-$ROOT/usr/share/mios/mios.toml}"
+    [[ -f "$cli" ]] || { _violation "check_db_ssot_export: $cli is missing"; return; }
+    if [[ -n "${MIOS_DB_EXPORT_FIXTURE:-}" ]]; then
+        src=(--fixture "$MIOS_DB_EXPORT_FIXTURE")
+    elif [[ "${MIOS_DB_EXPORT_PG:-0}" == "1" ]]; then
+        src=(--pg)
+    else
+        echo "[98-drift-checks]   SKIPPED: no row source (set MIOS_DB_EXPORT_FIXTURE=<rows.json> or MIOS_DB_EXPORT_PG=1); export drift not checked"
+        return 0
+    fi
+    local out rc=0
+    out="$(python3 "$cli" check --file "$file" "${src[@]}" 2>&1)" || rc=$?
+    case "$rc" in
+        0) echo "[98-drift-checks]   $out" ;;
+        4) echo "[98-drift-checks]   SKIPPED: row source unavailable ($out); export drift not checked" ;;
+        *) _violations_from "check_db_ssot_export: " "$out" ;;
+    esac
 }
 
 main "$@"
