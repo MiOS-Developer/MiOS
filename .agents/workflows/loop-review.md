@@ -5,4 +5,4 @@ argument-hint: [target_ref]
 
 # /loop-review: Multi-Perspective Critic Panel
 
-Execute independent maker-checker review using `python3 reference/critic.py $ARGUMENTS`.
+Execute independent maker-checker review using `python3 .agents/skills/dev-loop/reference/critic.py $ARGUMENTS`.

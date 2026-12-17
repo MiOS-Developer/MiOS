@@ -15,9 +15,9 @@ You are executing a goal-oriented engineering workflow for the input:
      a. Initialize `GOALS.md` with explicit, verifiable stopping conditions and acceptance invariants.
      b. Decompose acceptance criteria into `tasks.jsonl`.
      c. Launch the `/dev-loop` heartbeat orchestrator across isolated git worktrees (`.worktrees/<worker_id>`).
-     d. Iterate until `python3 reference/goal.py eval` confirms all stopping conditions pass.
+     d. Iterate until `python3 .agents/skills/dev-loop/reference/goal.py eval` confirms all stopping conditions pass.
      e. Execute atomic merge gates, verify two-sided tests, and commit with cryptographic artifact proofs.
-   - Otherwise, evaluate or display the current repository goal stopping conditions (`python3 reference/goal.py status`).
+   - Otherwise, evaluate or display the current repository goal stopping conditions (`python3 .agents/skills/dev-loop/reference/goal.py status`).
 
 2. **Stopping Condition Discipline:**
    - Never consider a task complete merely because a command exited with code 0.

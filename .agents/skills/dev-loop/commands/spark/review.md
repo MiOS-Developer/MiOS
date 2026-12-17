@@ -8,7 +8,7 @@ argument-hint: [target_ref]
 Audit codebase diffs against contract specifications, invariants, and security policies.
 
 ## Execution Protocol
-1. Execute review engine: `python3 reference/review.py ${ARGUMENTS:-HEAD}`.
+1. Execute review engine: `python3 .agents/skills/dev-loop/reference/review.py ${ARGUMENTS:-HEAD}`.
 2. Inspect for credential exposures, unsafe shell evaluations, and breaking contract drift.
 3. Verify that all modified files are non-empty and syntactically valid.
 4. Export audit report to `REVIEW.md`. Block merge on critical findings.

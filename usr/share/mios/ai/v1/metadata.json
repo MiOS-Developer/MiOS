@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 4593,
-  "total_metadata_entries": 3865,
-  "total_hints": 3857,
-  "total_functions_indexed": 3238,
-  "total_related_links": 8492,
+  "total_metadata_entries": 3866,
+  "total_hints": 3858,
+  "total_functions_indexed": 3253,
+  "total_related_links": 8486,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -42,6 +42,15 @@
         "usr/share/mios/mios.toml",
         "tools/sync-generated.sh"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": ".agents/skills/dev-loop/references/protocol.md",
+      "hint": "Full MiOS dev-loop protocol moved out of SKILL.md for progressive disclosure: iteration lifecycle, worktree hygiene, verification discipline, phantom triage, merge gate, disambiguation, artifacts, templates, goal engine, 7-phase state machine, two-clock ratchet, MCP role profiles and MiOS conformance invariants.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -2741,18 +2750,6 @@
       "related": [
         "commands/",
         ".agents/skills/pipeline/SKILL.md",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "commands/gemini/dev-loop.toml",
-      "hint": "Dev-loop command definition for multi-harness CLI dispatch.",
-      "related": [
-        "commands/",
         "usr/share/mios/mios.toml"
       ],
       "functions": [],
@@ -11313,8 +11310,7 @@
         "usr/libexec/mios/mios-owui-install-skills",
         "usr/share/mios/mios.toml [owui.skills]",
         ".agents/skills",
-        "usr/share/mios/hermes/skills",
-        ".agents/plugins/mios-cicd/skills"
+        "usr/share/mios/hermes/skills"
       ],
       "functions": [],
       "doc": null,
@@ -34505,7 +34501,6 @@
         "usr/share/mios/mios.toml [owui.skills]",
         ".agents/skills",
         "usr/share/mios/hermes/skills",
-        ".agents/plugins/mios-cicd/skills",
         "usr/libexec/mios/mios-hermes-firstboot",
         "tests/test-owui-canonical-skills.py"
       ],
@@ -46029,14 +46024,50 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hermes/skills/app-launch/SKILL.md",
-      "hint": "Defines the canonical `app-launch` skill for the Hermes agent, mandating the use of the `launch_windows_app` tool to resolve and execute any application, game, or service via the MiOS broker instead of direct shell commands.",
+      "path": "usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+      "hint": "Hermes skill for desktop control under MiOS: Windows-host window management and windows_desktop_* input through the Win32 broker, and Linux/Wayland linux_desktop_* control (AT-SPI first, vision fallback, WSLg and federated remote nodes); per-OS detail lives in references/windows.md and references/linux.md.",
       "related": [
-        "/usr/share/mios/hermes/skills/app-launch/SKILL.md._",
-        "mios-launch",
-        "mios-hermes",
-        "mios-launcher",
-        "localhost:9090"
+        "/usr/share/mios/hermes/skills/desktop-control/SKILL.md._",
+        "/etc/mios/ai/v1/mcp.json",
+        "/etc/mios/ai/v1/a2a-peers.json",
+        "mios-computer-use",
+        "mios-pc-control",
+        "mios-pc-vision",
+        "mios-grounding",
+        "mios-computer-use-server",
+        "mios-env-probe"
+      ],
+      "functions": [
+        "list_windows",
+        "window_state",
+        "screen_layout",
+        "focus_window",
+        "move_window_to_region",
+        "place_window_at_pixel",
+        "resize_window",
+        "minimize_window",
+        "maximize_window",
+        "restore_window",
+        "close_window",
+        "windows_desktop_click_element",
+        "linux_desktop_locate_element",
+        "linux_desktop_click"
+      ],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hermes/skills/desktop-control/references/linux.md",
+      "hint": "Linux/Wayland reference for the desktop-control Hermes skill: environment-adaptive linux_desktop_* backends, the AT-SPI semantic path and the vision fallback, write-class input verbs, decision tree, worked examples and driving a federated remote desktop over MCP or A2A.",
+      "related": [
+        "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+        "/etc/mios/ai/v1/mcp.json",
+        "/etc/mios/ai/v1/a2a-peers.json",
+        "usr/share/doc/mios/concepts/computer-use-federation.md",
+        "mios-computer-use-server",
+        "mios-pc-vision",
+        "mios-grounding"
       ],
       "functions": [],
       "doc": null,
@@ -46044,38 +46075,53 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md",
-      "hint": "Defines the logic for locating files and applications across Linux and Windows filesystems by mapping user intent to specific discovery tools (find_file_fast, app_search, list_installed_apps, linux_file_search, windows_file_search) to resolve concrete paths; the NTFS file index (windows_file_search / find_file_fast) is the authoritative answer for whether a file/app exists on any Windows drive, so never fabricate a negative without querying it.",
+      "path": "usr/share/mios/hermes/skills/desktop-control/references/windows.md",
+      "hint": "Windows-host reference for the desktop-control Hermes skill: window-management verb table, multi-window arrangements, windows_desktop_* element/click/type/key verbs, the reliable click loop and hardening, all routed through the Win32 helper via the launcher broker.",
       "related": [
-        "/usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md._",
+        "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+        "list_windows",
+        "focus_window",
+        "move_window_to_region",
+        "place_window_at_pixel",
+        "resize_window",
+        "windows_desktop_click_element"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hermes/skills/find-and-launch/SKILL.md",
+      "hint": "Hermes skill that locates files and apps across the Linux FHS and the Windows drives (find_file_fast, app_search, list_installed_apps, linux_file_search, windows_file_search) and launches anything through launch_windows_app plus verify_launch via the operator-side launcher broker; query syntax, resolution order and examples live in references/.",
+      "related": [
+        "/usr/share/mios/hermes/skills/find-and-launch/SKILL.md._",
+        "/usr/share/mios/hermes/skills/find-and-launch/references/locate-and-examples.md",
+        "mios-launch",
+        "mios-launcher",
         "/usr/lib/mios/agent-pipe"
       ],
       "functions": [
+        "launch_windows_app",
+        "resolve_launch_command",
+        "verify_launch",
         "app_search",
         "find_file_fast",
         "windows_file_search",
         "linux_file_search",
-        "list_installed_apps",
-        "resolve_launch_command",
-        "verify_launch"
+        "list_installed_apps"
       ],
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hermes/skills/linux-control/SKILL.md",
-      "hint": "Defines the linux-control skill for interacting with Linux/Wayland desktops via the linux_desktop_* verbs, providing an environment-adaptive interface for UI automation using AT-SPI semantic trees or vision-based fallbacks.",
+      "path": "usr/share/mios/hermes/skills/find-and-launch/references/locate-and-examples.md",
+      "hint": "Reference for the find-and-launch Hermes skill: NTFS index query syntax, generative app-name resolution on Linux and Windows, the shell launch paths that fail from the agent uid, the locate anti-patterns and worked examples.",
       "related": [
-        "/etc/mios/ai/v1/mcp.json",
-        "/etc/mios/ai/v1/a2a-peers.json",
-        "mios-computer-use",
-        "mios-pc-control",
-        "mios-env-probe",
-        "mios-environment",
-        "mios-grounding",
-        "mios-pc-vision",
-        "mios-computer-use-server"
+        "/usr/share/mios/hermes/skills/find-and-launch/SKILL.md",
+        "mios-launch",
+        "mios-launcher"
       ],
       "functions": [],
       "doc": null,
@@ -46170,33 +46216,6 @@
         "mios-tool-clone",
         "mios-windows",
         "mios-windows-extended"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/hermes/skills/windows-control/SKILL.md",
-      "hint": "Defines the windows-control skill for the Hermes agent to manage Windows host window state (focus/move/resize/minimize/maximize/restore/close/query) and drive the Windows desktop (click UI elements, type text, press keys) via native Win32-backed broker dispatch verbs, resolving windows by title and elements by name rather than by raw hwnd or coordinates.",
-      "related": [
-        "list_windows",
-        "focus_window",
-        "move_window_to_region",
-        "place_window_at_pixel",
-        "resize_window",
-        "minimize_window",
-        "maximize_window",
-        "restore_window",
-        "close_window",
-        "window_state",
-        "screen_layout",
-        "windows_desktop_click",
-        "windows_desktop_click_element",
-        "windows_desktop_find_element_by_name",
-        "windows_desktop_list_elements",
-        "windows_desktop_type_text",
-        "windows_desktop_press_key"
       ],
       "functions": [],
       "doc": null,

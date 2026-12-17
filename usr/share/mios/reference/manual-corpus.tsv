@@ -3010,7 +3010,6 @@ build-mios.ps1	9556	9556	1	8	062111253253	STAY	local-scoped		0				0
 commands/antigravity/agents.toml	1	2	2	15	14df7df153de	STAY	ai-header		0				0
 commands/antigravity/dev-loop.toml	1	2	2	13	5f58d19b519b	STAY	ai-header		0				0
 commands/antigravity/pipeline.toml	1	2	2	13	9b97c99b0954	STAY	ai-header		0				0
-commands/gemini/dev-loop.toml	1	2	2	11	5eacffc7693b	STAY	ai-header		0				0
 config/artifacts/bib.toml	1	1	1	24	a647fd6d4c27	STAY	ai-header		0				0
 config/artifacts/iso.toml	1	1	1	22	1749c2d37fb0	STAY	ai-header		0				0
 config/artifacts/wsl2.toml	1	1	1	23	c36aca0a95b2	STAY	ai-header		0				0

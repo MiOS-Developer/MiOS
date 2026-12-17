@@ -8,7 +8,7 @@ argument-hint: [failing_command]
 Diagnose failing tests, isolate environment/cache artifacts from real regressions, and generate standalone reproduction scripts.
 
 ## Execution Protocol
-1. Execute triage engine: `python3 reference/triage.py "$ARGUMENTS" --runs 3`.
+1. Execute triage engine: `python3 .agents/skills/dev-loop/reference/triage.py "$ARGUMENTS" --runs 3`.
 2. Follow the 5-step triage runbook:
    - Check local vs CI path mismatches.
    - Invalidate stale build artifacts (`__pycache__`, `.pytest_cache`).

@@ -37,7 +37,7 @@ desktop -- the executor adapts by environment, never the caller.
 | **Verbs** | `mios.toml [verbs.cu_*]` | `cu_screenshot`, `cu_ground`, `cu_atspi_query`, `cu_window_list`, `cu_click`, `cu_type`, `cu_key`, `cu_key_combo`. Each enters `_VERB_CATALOG` and auto-projects to **MCP** (`/v1/verbs`), **OpenAI tools** (the agent loop), and **A2A skills** (the agent card) -- one SSOT, three projections, no per-protocol code. |
 | **Grounding** | `/usr/libexec/mios/mios-pc-vision` | AT-SPI-first; vision fallback on `qwen3-vl:4b` (served by `mios-llm-light` on `:11450`, JSON coords) or the gated vLLM `mios-grounding` lane (`mios-llm-heavy-alt`, UI-TARS-1.5-7B, Action-DSL). Auto-selects parser by model name. |
 | **Node server** | `/usr/libexec/mios/mios-computer-use-server` | Dual **MCP + A2A + REST-executor** server (FastAPI/uvicorn) that a desktop runs so the central pipe CONSUMES it. `systemd --user` service gated to `graphical-session.target`. |
-| **Skill** | `usr/share/mios/hermes/skills/linux-control/SKILL.md` | The agent-facing decision tree (AT-SPI first, vision fallback, cu_* vs pc_*). |
+| **Skill** | `usr/share/mios/hermes/skills/desktop-control/SKILL.md` | The agent-facing decision tree (AT-SPI first, vision fallback, cu_* vs pc_*). |
 
 ## Three shapes, one surface
 
@@ -173,7 +173,7 @@ flip the served name. All model/endpoint choices are SSOT (`mios.toml`
 
 ## See also
 
-* `usr/share/mios/hermes/skills/linux-control/SKILL.md` -- agent decision tree.
+* `usr/share/mios/hermes/skills/desktop-control/SKILL.md` -- agent decision tree.
 * `usr/share/mios/hermes/skills/pc-control/SKILL.md` -- the Windows-host peer.
 * `usr/share/mios/docs/agents/PC-CONTROL-LOCAL.md` -- the original local-only
   proposal this realises (now shipped, cross-platform + federated).

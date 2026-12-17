@@ -170,10 +170,14 @@ class TestAgyAgentPipeline(unittest.TestCase):
         rules = plugin_dir / "rules" / "AGENTS.md"
         self.assertTrue(rules.is_file(), f"Missing {rules}")
 
-        skill = plugin_dir / "skills" / "dev-pipeline" / "SKILL.md"
-        self.assertTrue(skill.is_file(), f"Missing {skill}")
-        skill_txt = skill.read_text(encoding="utf-8")
-        self.assertIn("name: dev-pipeline", skill_txt)
+        # The plugin's procedures live in the one canonical pipeline skill (dev-pipeline was folded
+        # into it); a second copy under the plugin would make the OWUI catalog slug ambiguous.
+        self.assertFalse((plugin_dir / "skills").exists(), "fold plugin skills into .agents/skills/pipeline")
+        skill_txt = (REPO_ROOT / ".agents" / "skills" / "pipeline" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("name: pipeline", skill_txt)
+        for gate in ("phase-registry", "ratchet-direction", "credential-literals", "version-literals-ssot",
+                     "signature-policy", "ci-suites.py --check", "sync-generated.sh", "artifacting"):
+            self.assertIn(gate, skill_txt)
 
     def test_wrapper_scripts_and_installer(self):
         """Verifies mios-agent-agy wrapper and install-mios-agents.sh integration."""
