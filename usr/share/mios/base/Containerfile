@@ -6,6 +6,7 @@ ARG MIOS_MCP_PACKAGES
 # [packages.agent_cli_build]: present only inside the agent CLI install step below.
 ARG MIOS_AGENT_CLI_BUILD_PACKAGES
 
+LABEL org.opencontainers.image.source="https://github.com/MiOS-Developer/MiOS"
 LABEL org.opencontainers.image.title="mios-base"
 LABEL org.opencontainers.image.description="MiOS shared minimal Fedora base -- every MiOS service container derives FROM this so the bound-image store dedupes the base once."
 LABEL org.mios.consolidation.role="shared-service-base"
@@ -59,7 +60,7 @@ COPY --from=mios /usr/share/fonts/nerd-symbols/ /usr/share/fonts/nerd-symbols/
 # The agent CLI install builds native node modules (node-pty) with node-gyp, so
 # the [packages.agent_cli_build] toolchain is installed for this step only, and
 # every package it added is removed again in the same layer.
-RUN install -d -m 0700 "$(realpath -m /root)" \
+RUN --mount=type=tmpfs,target=/root/.cache --mount=type=tmpfs,target=/root/.npm --mount=type=tmpfs,target=/root/.local/share/pnpm/store install -d -m 0700 "$(realpath -m /root)" \
     && /usr/lib/mios/mcp/.venv/bin/python3 -c 'from mcp import Client; import uvicorn' \
     && /usr/libexec/mios/tmux-mcp --version \
     && rpm -qa --qf '%{NAME}\n' | sort -u > /tmp/mios-rpms-before \
