@@ -10,7 +10,10 @@ _read_security_array() {
     [[ -r "$_toml" ]] || _toml="$(dirname "${BASH_SOURCE[0]}")/../../usr/share/mios/mios.toml"
     [[ -r "$_toml" ]] || return 0
     awk -v sec="$_sec" '/^\[/ { _in = (index($0, "[security." sec "]") == 1); next }
-        _in && match($0, /"MIOS_[A-Z0-9_]*"/) { print substr($0, RSTART + 1, RLENGTH - 2) }' "$_toml"
+        _in { while (match($0, /"MIOS_[A-Z0-9_]*"/)) {
+            print substr($0, RSTART + 1, RLENGTH - 2)
+            $0 = substr($0, RSTART + RLENGTH)
+        } }' "$_toml"
 }
 
 DRY_RUN=0
@@ -38,7 +41,24 @@ fi
 # shellcheck disable=SC1090  # resolver path is a variable by design (vendor/host/user cascade)
 . "$RESOLVER"
 
+USE_RUST_INSTALL_ENV=1
+case "${MIOS_MIGRATION_USE_RUST_RESOLVER_INSTALL_ENV:-true}" in
+    false|0) USE_RUST_INSTALL_ENV=0 ;;
+esac
+NATIVE_RESOLVER="${MIOS_RESOLVER_BIN:-}"
+if [[ -z "$NATIVE_RESOLVER" ]]; then
+    command -v mios-resolver >/dev/null 2>&1 && NATIVE_RESOLVER="$(command -v mios-resolver)"
+fi
+if [[ -z "$NATIVE_RESOLVER" && -x "${_CALLER_ROOT}/usr/libexec/mios/mios-resolver" ]]; then
+    NATIVE_RESOLVER="${_CALLER_ROOT}/usr/libexec/mios/mios-resolver"
+fi
+if [[ "$USE_RUST_INSTALL_ENV" -eq 1 && ( -z "$NATIVE_RESOLVER" || ! -x "$NATIVE_RESOLVER" ) ]]; then
+    echo "Mios-sync-env: Rust install.env resolver is enabled but mios-resolver is unavailable" >&2
+    exit 1
+fi
+
 _ENV_UNSAFE='[[:space:]"'"'"'$`#]'
+_NATIVE_BARE_VALUE='[][[:alnum:]_./,:+=%@-]*'
 
 # Law 10 declares install.env bare KEY=value. Keys that legitimately cannot be bare
 # are declared in SSOT [security.non_bare_env]; anything else is fatal (task_997).
@@ -54,6 +74,79 @@ emit() {
         return 1
     fi
     printf '%s=%s\n' "$_k" "$_v"
+}
+
+# The native emitter walks the merged export map; the legacy writer below is
+# an explicit bridge-key projection. Safe native-only MIOS_ keys are intentional
+# and stay in install.env. Native rows use a data-only key/value grammar and are
+# never sourced for validation; unsafe declared non-bare values are skipped,
+# undeclared unsafe values fail, and [security.secret_keys] fail closed.
+generate_rust_env() {
+    local _line _key _value _secret _required_key
+    local -a _required_keys=(
+        MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME
+        MIOS_AI_ENDPOINT MIOS_AI_MODEL MIOS_AI_EMBED_MODEL
+    )
+    local -A _seen_keys=()
+    local _raw
+    if [[ -n "$_CALLER_ROOT" ]]; then
+        _raw="$("$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT")" || return
+    else
+        _raw="$("$NATIVE_RESOLVER" --emit=install-env)" || return
+    fi
+    if [[ -z "$_raw" ]]; then
+        printf 'Mios-sync-env: ERROR native resolver emitted no install.env assignments\n' >&2
+        return 1
+    fi
+    while IFS= read -r _line; do
+        [[ -z "$_line" || "$_line" == \#* ]] && continue
+        if [[ "$_line" != *=* ]]; then
+            printf 'Mios-sync-env: ERROR native resolver emitted a malformed install.env line\n' >&2
+            return 1
+        fi
+        _key="${_line%%=*}"
+        _value="${_line#*=}"
+        if [[ ! "$_key" =~ ^MIOS_[A-Z0-9_]+$ ]]; then
+            printf 'Mios-sync-env: ERROR native resolver emitted a key outside the MIOS_ bridge namespace\n' >&2
+            return 1
+        fi
+        for _required_key in "${_required_keys[@]}"; do
+            if [[ "$_key" == "$_required_key" && ( -z "$_value" || ! "$_value" =~ ^${_NATIVE_BARE_VALUE}$ ) ]]; then
+                printf 'Mios-sync-env: ERROR required bridge key %s needs a nonempty bare value\n' "$_key" >&2
+                return 1
+            fi
+        done
+        while IFS= read -r _secret; do
+            if [[ "$_key" == "$_secret" ]]; then
+                printf 'Mios-sync-env: ERROR native resolver emitted a secret key (%s); output withheld\n' "$_key" >&2
+                return 1
+            fi
+        done < <(_read_security_array "secret_keys")
+        if [[ ! "$_value" =~ ^${_NATIVE_BARE_VALUE}$ ]]; then
+            if [[ "$_NON_BARE_OK" == *",${_key},"* ]]; then
+                printf 'mios-sync-env: skip %s (declared in [security.non_bare_env])\n' "$_key" >&2
+                continue
+            fi
+            printf 'Mios-sync-env: ERROR native resolver emitted a non-bare value for %s\n' "$_key" >&2
+            return 1
+        fi
+        emit "$_key" "$_value" || return
+        _seen_keys["$_key"]=1
+    done <<< "$_raw"
+    for _required_key in "${_required_keys[@]}"; do
+        if [[ -z "${_seen_keys[$_required_key]:-}" ]]; then
+            printf 'Mios-sync-env: ERROR native resolver omitted required bridge key %s\n' "$_required_key" >&2
+            return 1
+        fi
+    done
+}
+
+generate_selected_env() {
+    if [[ "$USE_RUST_INSTALL_ENV" -eq 1 ]]; then
+        generate_rust_env
+    else
+        generate_env
+    fi
 }
 
 generate_env() {
@@ -177,13 +270,17 @@ if [[ "$SHOW_SOURCE" -eq 1 ]]; then
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    generate_env
+    generate_selected_env
     exit 0
 fi
 
 TMP="$(mktemp /etc/mios/install.env.XXXXXX)"
 trap 'rm -f "$TMP"' EXIT
-generate_env > "$TMP"
+generate_selected_env > "$TMP"
+if [[ "$USE_RUST_INSTALL_ENV" -eq 1 && ! -s "$TMP" ]]; then
+    echo "Mios-sync-env: ERROR native resolver produced an empty install.env; existing file was not changed" >&2
+    exit 1
+fi
 chown root:root "$TMP" 2>/dev/null || true
 chmod 0640 "$TMP"
 
@@ -199,7 +296,11 @@ if [[ "$_sk_re" != "^()=" ]] && grep -qE "$_sk_re" "$TMP"; then
     grep -nE "$_sk_re" "$TMP" | sed -E 's/^([0-9]+):([A-Z0-9_]+)=.*/  line \1: \2/' >&2
     exit 1
 fi
-if ! bash -u -c ". '$TMP'" >/dev/null 2>&1; then
+if [[ "$USE_RUST_INSTALL_ENV" -eq 1 ]]; then
+    if grep -qEv "^MIOS_[A-Z0-9_]+=${_NATIVE_BARE_VALUE}$" "$TMP"; then
+        echo "Mios-sync-env: SELFTEST native output violates the data-only MIOS_ key/value contract" >&2; _st=1
+    fi
+elif ! bash -u -c ". '$TMP'" >/dev/null 2>&1; then
     echo "Mios-sync-env: SELFTEST $OUT does not source clean under 'set -u'" >&2; _st=1
 fi
 if [[ "$_st" -ne 0 ]]; then
