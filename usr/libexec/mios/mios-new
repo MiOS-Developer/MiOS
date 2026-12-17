@@ -139,7 +139,8 @@ def get_registered_types():
 import subprocess
 
 def _try_native_bin(args_list):
-    if len(args_list) < 2 or args_list[0] == "--list":
+    # Native scaffold accepts a type and a name. The Python handler owns CLI options.
+    if len(args_list) != 2 or any(arg.startswith("-") for arg in args_list):
         return
     bin_path = os.environ.get("MIOS_MIOSD")
     if not bin_path:
