@@ -137,7 +137,7 @@ def _content_type_for(path: str) -> str:
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     safe_table = safe_ident(table, KNOWLEDGE_TABLES_ALLOWLIST)
-    return [r[1] for r in conn.execute(f"PRAGMA table_info({safe_table})").fetchall()]
+    return [r[1] for r in conn.execute(f'PRAGMA table_info("{safe_table}")').fetchall()]
 
 
 def _admin_user_id(conn: sqlite3.Connection) -> str | None:
@@ -207,7 +207,7 @@ def main() -> int:
         for tbl in ("file", "knowledge", "knowledge_file", "model"):
             try:
                 safe_tbl = safe_ident(tbl, KNOWLEDGE_TABLES_ALLOWLIST)
-                conn.execute(f"SELECT 1 FROM {safe_tbl} LIMIT 1")
+                conn.execute(f'SELECT 1 FROM "{safe_tbl}" LIMIT 1')
             except sqlite3.OperationalError:
                 _log(f"FATAL: table {tbl!r} missing in {DB}")
                 return 3
