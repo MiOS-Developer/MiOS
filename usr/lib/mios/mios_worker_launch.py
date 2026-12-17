@@ -2711,20 +2711,39 @@ class PaneServer:
             elif any(prior.get(k) != v for k, v in identity.items()):
                 raise Blocked("worker_goal_dispatch_changed")
 
-        if first:
-            self.ensure_goal(task, brief, replace=True)
-        actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
-        status = actual.get("status")
-        if (actual.get("threadId") != self.thread or actual.get("objective") != objective
-                or status not in ("active", "complete")):
-            raise Blocked("worker_goal_reconciliation_required")
-
-        with ledger.locked():
+        def current_binding():
             row = ledger._read(launch)
             if (not matches(row) or row.get("handoff_message_id") != mid
                     or any((row.get("goal_dispatch") or {}).get(k) != v
                            for k, v in identity.items())):
                 raise Blocked("worker_goal_binding_changed")
+            return row
+
+        protected = ("paused", "blocked", "usageLimited", "budgetLimited")
+        deferred = prior.get("reason") if prior.get("state") == "deferred_no_write" else None
+        if first:
+            preserved = self.ensure_goal(task, brief, replace=True)
+            if preserved in protected:
+                # ensure_goal returns these statuses before issuing any write.
+                # Exceptions or failures after dispatch must stay unconfirmed.
+                with ledger.locked():
+                    row = current_binding()
+                    if row["goal_dispatch"].get("state") != "unconfirmed":
+                        raise Blocked("worker_goal_binding_changed")
+                    row.update(goal_dispatch=dict(identity, state="deferred_no_write", reason=preserved),
+                               native_goal="goal_dispatch_deferred_" + preserved, updated=time.time_ns())
+                    ledger._write(row)
+                raise Blocked("goal_dispatch_deferred_" + preserved)
+        actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
+        status = actual.get("status")
+        if (actual.get("threadId") != self.thread or actual.get("objective") != objective
+                or status not in ("active", "complete")):
+            if deferred in protected:
+                raise Blocked("goal_dispatch_deferred_" + deferred)
+            raise Blocked("worker_goal_reconciliation_required")
+
+        with ledger.locked():
+            row = current_binding()
             row.update(goal_dispatch=dict(identity, state="verified"), native_goal=status,
                        goal_message_id=mid, goal_task_id=task, updated=time.time_ns())
             ledger._write(row)
