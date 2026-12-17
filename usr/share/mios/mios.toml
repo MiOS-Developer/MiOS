@@ -16897,6 +16897,7 @@ cursor_shape        = "vintage"    # steady half-block; thin "bar" was almost to
 scrollbar_state     = "hidden"           # EVERY terminal surface (WT, code-server, VTE, Portal): visible|hidden|always; parsed only by mios_toml.edge_insets()
 padding             = "0"                # EVERY terminal surface: WT grammar "#" | "#, #" (left-right, top-bottom) | "#, #, #, #" (left, top, right, bottom), non-negative integers; "0" = edge to edge
 suppress_app_title  = true               # WT doesn't override our title
+palette_name        = "mios"             # the named palette laid over [colors]: "mios" = [colors] as written; else a [theme.palettes.<name>] (a person picks theirs in their own tier, ~/.config/mios/mios.toml)
 launch_mode         = "focus"            # frame-less / border-less / no-titlebar / no-tab-row -- forces WT to measure the viewport at the actual cell count cols × rows from FIRST PAINT (no titlebar to strip later, no off-by-1/2 cell-count window before scrollbarState='hidden' applies). Required for true edge-to-edge in mios-bootstrap's Install-MiOSTerminalProfile.
 
 # ONE design language (operator 2026-10-30: "UNIFY THE DESIGN LANGUAGE TO USE THE SAME CURVE VECTORS AND RADII ...
@@ -16941,6 +16942,70 @@ ansi_11_bright_yellow = "#895B3D"
 ansi_12_bright_blue = "#536F90"
 ansi_13_bright_magenta = "#786053"
 ansi_14_bright_cyan = "#4B6873"
+
+# Named palettes. [theme].palette_name picks one; the resolver (mios-resolver palette.rs, mios_toml.py
+# apply_named_palette) lays its colour keys over [colors] and its dark / light tables over [theme.palette.dark] /
+# [theme.palette.light] after every tier has merged, so every surface that reads [colors] -- Portal, Quickshell,
+# Hyprland, terminals, TmuxOS, the web stylesheet -- renders it. Keys are the [colors] names; "label" is the name people see.
+#
+# soft-warm-autumn-16: Gaboo's desktop palette (MiOS 16-Color Theme Studio, "Soft & Warm Autumn", Kabu 17 December).
+# Sixteen non-overlapping swatches; ANSI slots 0..15 are its c00..c15, the named roles follow its dark / light window maps.
+[theme.palettes.soft-warm-autumn-16]
+label           = "Soft & Warm Autumn 16"
+canvas          = "#23384A"   # c04 warm navy    (desktop wallpaper)
+ink             = "#3E2A22"   # c00 espresso     (dark text on pastel controls)
+primary_surface = "#A8C3BC"   # c14 seafoam
+bg              = "#3E2A22"   # c00 espresso     (window background)
+fg              = "#F5EFE2"   # c15 warm ivory   (primary text, 11.76:1)
+accent          = "#26636B"   # c06 warm teal    (active titlebar, primary action, focus)
+cursor          = "#DF9B76"   # c09 apricot
+success         = "#8FA08C"   # c10 sage
+warning         = "#D6A85A"   # c11 honey gold
+error           = "#DF9B76"   # c09 apricot      (dark-mode error text)
+info            = "#A8C3BC"   # c14 seafoam      (links, info)
+muted           = "#B2ABA1"   # c12 greige       (borders, muted text)
+subtle          = "#C9ABB5"   # c13 soft mauve   (secondary UI text)
+earth           = "#8C5230"   # c03 cognac
+silver          = "#DFD5C5"   # c07 oatmeal      (body text)
+ansi_0_black           = "#3E2A22"   # c00 espresso
+ansi_1_red             = "#943630"   # c01 brick red
+ansi_2_green           = "#5E643B"   # c02 olive
+ansi_3_yellow          = "#8C5230"   # c03 cognac
+ansi_4_blue            = "#23384A"   # c04 warm navy
+ansi_5_magenta         = "#7A4458"   # c05 mulberry
+ansi_6_cyan            = "#26636B"   # c06 warm teal
+ansi_7_white           = "#DFD5C5"   # c07 oatmeal
+ansi_8_bright_black    = "#42403E"   # c08 charcoal
+ansi_9_bright_red      = "#DF9B76"   # c09 apricot
+ansi_10_bright_green   = "#8FA08C"   # c10 sage
+ansi_11_bright_yellow  = "#D6A85A"   # c11 honey gold
+ansi_12_bright_blue    = "#B2ABA1"   # c12 greige
+ansi_13_bright_magenta = "#C9ABB5"   # c13 soft mauve
+ansi_14_bright_cyan    = "#A8C3BC"   # c14 seafoam
+ansi_15_bright_white   = "#F5EFE2"   # c15 warm ivory
+
+[theme.palettes.soft-warm-autumn-16.dark]
+canvas = "#23384A"   # warm navy wallpaper under espresso windows
+
+# Light windows from the same sixteen: ivory windows, oatmeal surfaces, the deep swatches as text accents.
+[theme.palettes.soft-warm-autumn-16.light]
+bg                     = "#F5EFE2"   # c15 warm ivory
+fg                     = "#3E2A22"   # c00 espresso
+canvas                 = "#DFD5C5"   # c07 oatmeal
+accent                 = "#26636B"   # c06 warm teal
+info                   = "#26636B"   # c06 warm teal (links)
+muted                  = "#42403E"   # c08 charcoal
+ansi_1_red             = "#943630"   # c01 brick red
+ansi_2_green           = "#5E643B"   # c02 olive
+ansi_3_yellow          = "#8C5230"   # c03 cognac
+ansi_6_cyan            = "#26636B"   # c06 warm teal
+ansi_8_bright_black    = "#42403E"   # c08 charcoal
+ansi_9_bright_red      = "#943630"   # c01 brick red
+ansi_10_bright_green   = "#5E643B"   # c02 olive
+ansi_11_bright_yellow  = "#8C5230"   # c03 cognac
+ansi_12_bright_blue    = "#23384A"   # c04 warm navy
+ansi_13_bright_magenta = "#7A4458"   # c05 mulberry
+ansi_14_bright_cyan    = "#26636B"   # c06 warm teal
 
 [theme.shell]
 fill_opacity_pct = 22
