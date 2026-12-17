@@ -44,7 +44,7 @@ pub(crate) fn absolute_directory(path: &Path) -> Result<(), String> {
                 return Err(format!(
                     "{} must be a directory without symlinks",
                     part.display()
-                ))
+                ));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(format!("{}: {e}", part.display())),
@@ -148,16 +148,32 @@ fn container_name(marker: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 /// The build contexts [keybindings.tmux.desktop.source].admit may name.
-const ADMISSIONS: [&str; 3] = ["podman-MiOS-DEV", "image-bake", "drift-gate"];
+const ADMISSIONS: [&str; 4] = [
+    "podman-MiOS-DEV",
+    "image-bake",
+    "drift-gate",
+    "hosted-workspace",
+];
 /// Which admitted context this build runs in, from the observed environment:
 /// the MiOS-DEV container by its actual name, an OCI image build by buildah's
 /// working-container marker, or the CI drift-gate job inside its container.
 /// Only contexts the SSOT `admit` list names are accepted.
+#[cfg(test)]
 fn admission(
     admit: &[String],
     containerenv: Option<&str>,
     github_actions: bool,
     dockerenv: bool,
+) -> Result<String, String> {
+    admission_with_workspace(admit, containerenv, github_actions, dockerenv, false)
+}
+
+fn admission_with_workspace(
+    admit: &[String],
+    containerenv: Option<&str>,
+    github_actions: bool,
+    dockerenv: bool,
+    hosted: bool,
 ) -> Result<String, String> {
     if admit.is_empty() || admit.iter().any(|a| !ADMISSIONS.contains(&a.as_str())) {
         return Err(format!(
@@ -184,6 +200,9 @@ fn admission(
         {
             return Ok("image-bake".into());
         }
+    }
+    if allowed("hosted-workspace") && dockerenv && hosted {
+        return Ok("hosted-workspace".into());
     }
     if allowed("drift-gate") && github_actions && (dockerenv || containerenv.is_some()) {
         return Ok("drift-gate".into());
@@ -411,11 +430,14 @@ pub(crate) fn admitted(source: &Value) -> Result<String, String> {
                 .ok_or("admit entries must be strings")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    admission(
+    admission_with_workspace(
         &admit,
         fs::read_to_string("/run/.containerenv").ok().as_deref(),
         std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
         Path::new("/.dockerenv").exists(),
+        Path::new("/workspaces/MiOS/.devcontainer/codespaces/startup.sh").is_file()
+            && (std::env::var("CODESPACES").as_deref() == Ok("true")
+                || std::env::var("MIOS_CLOUD_SHELL_DEV").as_deref() == Ok("1")),
     )
 }
 
@@ -992,6 +1014,10 @@ mod tests {
     #[test]
     fn only_ssot_admitted_build_contexts_run() {
         let all: Vec<String> = ADMISSIONS.iter().map(|a| a.to_string()).collect();
+        let hosted = vec!["hosted-workspace".to_owned()];
+        assert!(admission_with_workspace(&hosted, None, false, true, true).is_ok());
+        assert!(admission_with_workspace(&hosted, None, false, false, true).is_err());
+        assert!(admission_with_workspace(&hosted, None, false, true, false).is_err());
         let dev = "engine=\"podman-5\"\nname=\"podman-MiOS-DEV\"\n";
         let bake = "engine=\"buildah-1.33.7\"\nname=\"machine-os-working-container\"\n";
         let other = "engine=\"podman-5\"\nname=\"some-dev-box\"\n";

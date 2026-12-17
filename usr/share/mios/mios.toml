@@ -6389,7 +6389,7 @@ patch = "tools/patches/tmux-desktop.patch"
 # Where `mios-gen build-tmux-desktop` may build: the podman-MiOS-DEV container (by its actual name),
 # the OCI image bake (buildah's working container; automation/59-tools.sh) and CI's drift-gate job,
 # which installs the same binary so the relay's float-pane placement test runs against what ships.
-admit = ["podman-MiOS-DEV", "image-bake", "drift-gate"]
+admit = ["podman-MiOS-DEV", "image-bake", "drift-gate", "hosted-workspace"]
 configure_args = ["--prefix=/usr", "--libexecdir=/usr/libexec/mios", "--enable-sixel", "--disable-systemd", "--disable-utempter", "--disable-utf8proc", "--disable-jemalloc"]
 make_jobs = 2
 

@@ -38,9 +38,9 @@ test "$(opencode --version)" = 1.19.6
 export CARGO_TARGET_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/mios/codespaces-native"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --locked --manifest-path "$root/tools/native/Cargo.toml" \
-    -p mios-gen -p mios-unit-gen -p mios-toml-get -p mios-agent-relay
+    -p mios-gen -p mios-bake-plan -p mios-unit-gen -p mios-toml-get -p mios-agent-relay
 cargo build --locked --manifest-path "$root/src/mios-rs/Cargo.toml" -p miosd
-for program in mios-gen mios-toml-get miosd; do
+for program in mios-gen mios-bake-plan mios-toml-get miosd; do
     sudo -n install -m 0755 "$CARGO_TARGET_DIR/debug/$program" "/usr/bin/$program"
 done
 sudo -n ln -sfn /usr/bin/mios-gen /usr/libexec/mios/mios-gen
@@ -77,6 +77,7 @@ if ! command -v oh-my-posh >/dev/null; then
     sudo -n bash "$root/automation/62-oh-my-posh.sh"
 fi
 command -v oh-my-posh >/dev/null
+bash "$root/.devcontainer/codespaces/native-terminal.sh"
 tmux -V
 /usr/bin/miosd terminal-runtime-check --root /
 test -x /usr/libexec/mios/mios-terminal
