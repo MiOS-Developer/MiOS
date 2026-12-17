@@ -3679,6 +3679,25 @@ allow_ssh              = true
 allow_cockpit          = true   # opens 9090/tcp
 allow_libvirt_bridge   = true   # for VM networking
 
+# ----------------------------------------------------------------------------
+# [registry] -- how image pulls survive anonymous-registry rate limits (HTTP 429).
+# mios-registry-config renders these into /etc/containers/registries.conf.d and
+# containers.conf.d at first boot, and `mios-registry-config pull` is the bounded
+# retry wrapper for service pulls. Credentials are NEVER stored here: auth_file
+# names a podman auth.json path (login once with `podman login --authfile`).
+# ----------------------------------------------------------------------------
+[registry]
+enable      = true
+# Operator-selected pull-through mirrors, tried before the origin registry:
+#   mirrors = [{ location = "docker.io", mirror = "mirror.example.net/dockerhub", insecure = false }]
+mirrors     = []
+auth_file   = ""     # "" = podman default; else an auth.json path (a reference, never a value)
+retries     = 3      # podman --retry: bounded attempts per pull (0 disables)
+retry_delay = "10s"  # podman --retry-delay between attempts
+# After the bounded retries fail on a 429, the recovery policy: "use-local" accepts an
+# already-present local image, "fail" stops with a diagnostic.
+on_rate_limit = "use-local"
+
 # K3s advertises this host's address via its explicit --node-ip CLI flag.
 # Empty retains upstream detection. Set a node's mesh address in its host
 # overlay; never derive it from the machine building the image. A dual-stack
