@@ -16529,10 +16529,18 @@ require_node_probe = true
 # Internal sessions the selector, choose-tree pickers and session cycling never list. Must include
 # [keybindings.tmux.float].session_prefix; "mios-workspace-" (agent worker parking) is always hidden as well.
 hidden_session_prefixes = ["mios-float-"]
+# The selector draws the mesh as a tree: each Blade (or Windows host) with the nodes it runs
+# nested under it. A node sharing a hardware host's tailnet address, and a WSL guest
+# ("<host>" + [guacamole].guest_suffix, reached on its forward of [ports].ssh_wsl) nest by
+# themselves; any other hosted node is named here: "<node>" = "<the Blade or host running it>",
+# both as the selector lists them (tailnet machine names). Every tailnet peer carrying one of
+# [tailscale.services].host_tags is listed, offline or not; a device whose MiOS node service
+# does not answer is listed SSH-only in a closed "Other tailnet devices" group.
+[terminal.sessions.hosted_on]
 
 # The login selector exposes the complete native registry and fresh execution sessions.
 [terminal.sessions.menu]
-tabs = ["Systems", "Apps", "All"]
+tabs = ["Systems", "Remote desktop", "Apps", "All"]   # MenuView order; a three-label list gets "Remote desktop" second
 title = "MiOS Session Selector"
 apps_title = "Global apps"
 systems_title = "Systems and sessions"
@@ -22625,6 +22633,15 @@ ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
 hosts             = []
 key_type          = "ed25519"             # ssh-keygen -t: ed25519 | ecdsa | rsa
 login_source      = "identity.username"   # dotted SSOT path of the login the keys are authorized for
+# The other mesh nodes, one host-tier table each ([ssh.mesh.peers.<node>], so each node's
+# file merges beside the others'): `mios-ssh-ca mesh-share` on a node prints its table --
+# login_key (its [terminal.sessions].mesh_identity_file .pub), host_key (its sshd ed25519
+# host key), names and port (its tailnet name and addresses, [terminal.sessions].ssh_port).
+# Saved on every OTHER node as /etc/mios/mios.d/45-mesh-peer-<node>.toml, the next
+# mesh-identity there authorizes login_key for the login (restrict,pty) and trusts host_key
+# in [terminal.sessions].known_hosts_file: the selector's queries and hops then work both
+# ways over the tailnet without a password or a first-use prompt. Public keys only.
+[ssh.mesh.peers]
 
 
 # Windows uses the same [ports].ssh value as the Linux service.
