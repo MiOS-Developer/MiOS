@@ -24380,7 +24380,6 @@ mirror_files = [
   "installation/mios-common.sh",
   "installation/mios-install.sh",
   "installation/mios-install.ps1",
-  "installation/bin/7z.dll",
   # The Linux installer names the login with it before this repo is on the machine.
   "usr/libexec/mios/user/uid_enforce.py",
   # The one MiOS dev image; the same bytes build from either repo root.
@@ -24463,7 +24462,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 451
+max_tracked_mb    = 450
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
