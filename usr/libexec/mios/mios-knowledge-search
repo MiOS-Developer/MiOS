@@ -51,33 +51,9 @@ DEFAULT_TOP_K = int(os.environ.get("MIOS_KNOWLEDGE_SEARCH_TOP_K", "5"))
 DEFAULT_THRESHOLD = float(
     os.environ.get("MIOS_KNOWLEDGE_SEARCH_THRESHOLD", "0.0"))
 
-_KB_EMBED_ENDPOINT = os.environ.get("MIOS_RAG_EMBED_ENDPOINT",
-                                    f"http://localhost:{os.environ.get('MIOS_PORTS_LLM_LIGHT', '8500')}").rstrip("/")
-_KB_EMBED_MODEL = os.environ.get("MIOS_RAG_EMBED_MODEL", "nomic-embed-text")
-
-
-def _kb_embed(text: str) -> list:
-    import time
-    base = _KB_EMBED_ENDPOINT if _KB_EMBED_ENDPOINT.endswith("/v1") \
-        else _KB_EMBED_ENDPOINT + "/v1"
-    for _attempt in range(3):
-        try:
-            payload = {"model": _KB_EMBED_MODEL, "input": text[:4000]}
-            req = urllib.request.Request(
-                f"{base}/embeddings",
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"}
-            )
-            r = json.loads(urllib.request.urlopen(req, timeout=15).read())
-            d = r.get("data") or []
-            if d:
-                return d[0].get("embedding") or []
-            if r.get("embedding"):
-                return r.get("embedding")
-        except Exception:
-            pass
-        time.sleep(1)
-    return []
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+from mios_kb_common import kb_embed as _kb_embed  # noqa: E402  -- the ONE shared embed call
 
 
 def _kb_pg(sql: str) -> list:

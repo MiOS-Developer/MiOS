@@ -1,7 +1,7 @@
 #!/bin/bash
 # AI-hint: Wraps winget.exe via WSL interop to provide a unified JSON-structured interface for MiOS agents to search, install, upgrade, and manage Windows-side packages from the Linux-side agent stack.
 # AI-related: /usr/libexec/mios/mios-winget, /usr/share/mios/mios.toml, mios-wg-out-XXXXXX, mios-wg-err-XXXXXX
-# AI-functions: usage, _find_winget, _emit_json_error, _run_winget, _emit_envelope
+# AI-functions: usage, _find_winget, _emit_json_error, _run_winget
 set -euo pipefail
 set -u
 
@@ -108,21 +108,8 @@ PYWINGET
     return 0
 }
 
-_emit_envelope() {
-    local verb="$1" id="${2:-}"
-    python3 - "$verb" "$id" "$_WG_RC" <<'PYEOF'
-import json, os, sys
-verb, ident, rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
-print(json.dumps({
-    "ok": rc == 0,
-    "verb": verb,
-    "id": ident or None,
-    "exit_code": rc,
-    "stdout": os.environ.get("_WG_OUT", ""),
-    "stderr": os.environ.get("_WG_ERR", ""),
-}))
-PYEOF
-}
+# shellcheck source=/dev/null  # the ONE shared envelope emitter
+for _menv in "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../lib/mios/mios-envelope.sh" /usr/lib/mios/mios-envelope.sh; do [ -r "$_menv" ] && . "$_menv" && break; done
 
 case "$sub" in
     search)
@@ -185,14 +172,14 @@ PYEOF
     list|ls)
         _run_winget list --disable-interactivity \
             --accept-source-agreements
-        _emit_envelope "list"
+        mios_emit_envelope "list" "" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         ;;
     show)
         id="${1:-}"
         [[ -z "$id" ]] && { _emit_json_error "show" "id required"; exit 2; }
         _run_winget show "$id" --disable-interactivity \
             --accept-source-agreements
-        _emit_envelope "show" "$id"
+        mios_emit_envelope "show" "$id" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         ;;
     install)
         id="${1:-}"
@@ -200,19 +187,19 @@ PYEOF
         _run_winget install --id "$id" --exact --silent \
             --disable-interactivity --accept-source-agreements \
             --accept-package-agreements
-        _emit_envelope "install" "$id"
+        mios_emit_envelope "install" "$id" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         ;;
     upgrade)
         id="${1:-}"
         if [[ -z "$id" ]] || [[ "$id" == "--all" ]] || [[ "${id,,}" == "all" ]]; then
             _run_winget upgrade --all --silent --disable-interactivity \
                 --accept-source-agreements --accept-package-agreements
-            _emit_envelope "upgrade" "ALL"
+            mios_emit_envelope "upgrade" "ALL" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         else
             _run_winget upgrade --id "$id" --exact --silent \
                 --disable-interactivity --accept-source-agreements \
                 --accept-package-agreements
-            _emit_envelope "upgrade" "$id"
+            mios_emit_envelope "upgrade" "$id" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         fi
         ;;
     uninstall|remove|rm)
@@ -220,11 +207,11 @@ PYEOF
         [[ -z "$id" ]] && { _emit_json_error "uninstall" "id required"; exit 2; }
         _run_winget uninstall --id "$id" --exact --silent \
             --disable-interactivity
-        _emit_envelope "uninstall" "$id"
+        mios_emit_envelope "uninstall" "$id" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         ;;
     sources)
         _run_winget source list
-        _emit_envelope "sources"
+        mios_emit_envelope "sources" "" "$_WG_RC" "$_WG_OUT" "$_WG_ERR"
         ;;
     *)
         _emit_json_error "$sub" "unknown subcommand"

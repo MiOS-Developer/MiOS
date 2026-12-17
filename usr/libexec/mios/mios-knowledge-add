@@ -76,11 +76,9 @@ DEFAULT_DESCRIPTION = (
 MANAGED_MARKER = "mios-knowledge-add"
 
 
-def _admin_user_id(c: sqlite3.Connection) -> str | None:
-    row = c.execute(
-        "SELECT id FROM user WHERE role='admin' ORDER BY created_at LIMIT 1"
-    ).fetchone()
-    return row[0] if row else None
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+from mios_kb_common import admin_user_id as _admin_user_id  # noqa: E402  -- the ONE shared helper
 
 
 def _sha256(b: bytes) -> str:

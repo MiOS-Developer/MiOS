@@ -3667,6 +3667,7 @@ sys.modules["mios_knowledge"].configure(   # noqa: E402
     knowledge_evict_interval_s=KNOWLEDGE_EVICT_INTERVAL_S,
     knowledge_rag_hybrid=(os.environ.get("MIOS_RAG_HYBRID", "").strip().lower() not in ("0", "false", "no") if "MIOS_RAG_HYBRID" in os.environ else _toml_section("ai").get("rag_hybrid", False)),
     knowledge_rag_rerank=(os.environ.get("MIOS_RAG_RERANK", "").strip().lower() not in ("0", "false", "no") if "MIOS_RAG_RERANK" in os.environ else _toml_section("ai").get("rag_rerank", False)),
+    turn_tenant=_turn_tenant,
 )
 
 sys.modules["mios_web_research"].configure(   # noqa: E402

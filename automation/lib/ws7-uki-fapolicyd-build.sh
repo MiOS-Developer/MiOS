@@ -7,33 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/common.sh"
 source "${SCRIPT_DIR}/packages.sh"
 
-_ws7_scalar() {
-    local table="$1" key="$2" toml_path
-    toml_path="$(_resolve_mios_toml 2>/dev/null || true)"
-    [[ -n "$toml_path" && -f "$toml_path" ]] || return 0
-    awk -v table="$table" -v key="$key" '
-        /^\[/ {
-            in_section = 0
-            line = $0
-            sub(/^\[/, "", line); sub(/\][[:space:]]*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line == table) in_section = 1
-            next
-        }
-        in_section {
-            if (match($0, "^[[:space:]]*" key "[[:space:]]*=")) {
-                value = $0
-                sub(/^[^=]*=[[:space:]]*/, "", value)
-                sub(/[[:space:]]*#.*$/, "", value)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                gsub(/^"|"$/, "", value)
-                print value
-                exit 0
-            }
-        }
-    ' "$toml_path"
-}
-
 _ws7_is_true() {
     case "${1:-}" in
         true|TRUE|True|1|yes|YES|on|ON) return 0 ;;
@@ -43,7 +16,7 @@ _ws7_is_true() {
 
 ws7_install_fapolicyd_observe() {
     local enable
-    enable="$(_ws7_scalar security.fapolicyd_observe enable)"
+    enable="$(mios_toml_scalar security.fapolicyd_observe enable)"
     enable="${enable:-${MIOS_FAPOLICYD_OBSERVE_ENABLE:-false}}"
     if ! _ws7_is_true "$enable"; then
         log "[ws7] fapolicyd observe drop-in disabled"
@@ -66,9 +39,9 @@ ws7_install_fapolicyd_observe() {
     local rules_src="/usr/lib/fapolicyd/rules.d/80-mios-agent-codegen.rules"
     if [[ -f "$rules_src" ]]; then
         local work snap scratch
-        work="$(_ws7_scalar paths coderun_workspace_root)";   work="${work:-/var/home/mios/coderuns}"
-        snap="$(_ws7_scalar paths coderun_snapshots_root)";   snap="${snap:-/var/home/mios/.coderun-snapshots}"
-        scratch="$(_ws7_scalar paths ai_scratch_dir)";        scratch="${scratch:-/var/lib/mios/ai/scratch}"
+        work="$(mios_toml_scalar paths coderun_workspace_root)";   work="${work:-/var/home/mios/coderuns}"
+        snap="$(mios_toml_scalar paths coderun_snapshots_root)";   snap="${snap:-/var/home/mios/.coderun-snapshots}"
+        scratch="$(mios_toml_scalar paths ai_scratch_dir)";        scratch="${scratch:-/var/lib/mios/ai/scratch}"
         [[ "$work"    == */ ]] || work="${work}/"
         [[ "$snap"    == */ ]] || snap="${snap}/"
         [[ "$scratch" == */ ]] || scratch="${scratch}/"
@@ -88,7 +61,7 @@ ws7_install_fapolicyd_observe() {
 
 ws7_build_verity_uki() {
     local enable
-    enable="$(_ws7_scalar uki verity_uki_build)"
+    enable="$(mios_toml_scalar uki verity_uki_build)"
     enable="${enable:-${MIOS_UKI_VERITY_UKI_BUILD:-false}}"
     if ! _ws7_is_true "$enable"; then
         log "[ws7] verity-rooted UKI build disabled"

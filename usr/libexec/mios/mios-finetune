@@ -35,27 +35,7 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
-VENDOR_TOML = "/usr/share/mios/mios.toml"
-ETC_TOML = "/etc/mios/mios.toml"
-USER_TOML = os.path.expanduser("~/.config/mios/mios.toml")
-
-
-def load_cfg(role: str | None = None) -> dict:
-    cfg = mios_toml.load_merged(layers=[VENDOR_TOML, ETC_TOML, USER_TOML])
-    if role and role == "micro" and isinstance(cfg.get("finetune", {}).get("micro"), dict):
-        ft = dict(cfg["finetune"]["micro"])
-    else:
-        ft = dict(mios_toml.section(cfg, "finetune"))
-    prefix = f"MIOS_FINETUNE_{role.upper()}_" if role and role != "refiner" else "MIOS_FINETUNE_"
-    for k in list(ft.keys()):
-        env = os.environ.get(prefix + k.upper())
-        if env is not None:
-            ft[k] = env
-        elif not role or role == "refiner":
-            env_generic = os.environ.get("MIOS_FINETUNE_" + k.upper())
-            if env_generic is not None:
-                ft[k] = env_generic
-    return ft
+from mios_kb_common import load_finetune_cfg as load_cfg  # noqa: E402  -- the ONE shared config loader
 
 
 def _ci(v, d):

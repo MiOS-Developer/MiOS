@@ -105,21 +105,9 @@ def _format_context_history(ctx_resp: dict, max_msgs: int = 12,
     return "\n".join(lines)[:max_chars]
 
 
-def _extract_artifact_text(task: dict) -> str:
-    for art in (task.get("artifacts") or []):
-        for part in (art.get("parts") or []):
-            if isinstance(part, dict) and part.get("kind") == "text":
-                t = part.get("text")
-                if t:
-                    return str(t)
-    for msg in reversed(task.get("history") or []):
-        if isinstance(msg, dict) and str(msg.get("role")) == "agent":
-            for part in (msg.get("parts") or []):
-                if isinstance(part, dict) and part.get("kind") == "text":
-                    t = part.get("text")
-                    if t:
-                        return str(t)
-    return ""
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+from mios_kb_common import extract_artifact_text as _extract_artifact_text  # noqa: E402  -- the ONE shared helper
 
 
 def main() -> int:

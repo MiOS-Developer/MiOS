@@ -11,6 +11,7 @@ import sys
 import subprocess
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+from mios_db_login import login as get_pg_config  # noqa: E402  -- the ONE shared PG settings resolver
 
 logging.basicConfig(level=logging.INFO, format="[seed-db-config] %(levelname)s: %(message)s")
 log = logging.getLogger("seed-db-config")
@@ -67,10 +68,6 @@ def config_kv_rows(data: dict) -> list:
     return [(sec, k, json.dumps(val)) for sec in get_seeded_sections(data)
             if isinstance(data.get(sec), dict)
             for k, val in data[sec].items() if not (sec == "routing" and k == "domains")]
-
-def get_pg_config():
-    from mios_db_login import login
-    return login()
 
 def get_build_phases(toml_path):
     """Read the Rust phase registry; unavailable native policy fails before SQL."""

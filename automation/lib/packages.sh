@@ -21,6 +21,34 @@ _resolve_mios_toml() {
     return 1
 }
 
+# One mios.toml scalar reader for every automation script: mios_toml_scalar TABLE KEY (WS-DEDUP task_3479).
+mios_toml_scalar() {
+    local table="$1" key="$2" toml_path
+    toml_path="$(_resolve_mios_toml 2>/dev/null || true)"
+    [[ -n "$toml_path" && -f "$toml_path" ]] || return 0
+    awk -v table="$table" -v key="$key" '
+        /^\[/ {
+            in_section = 0
+            line = $0
+            sub(/^\[/, "", line); sub(/\][[:space:]]*$/, "", line)
+            gsub(/[[:space:]]/, "", line)
+            if (line == table) in_section = 1
+            next
+        }
+        in_section {
+            if (match($0, "^[[:space:]]*" key "[[:space:]]*=")) {
+                value = $0
+                sub(/^[^=]*=[[:space:]]*/, "", value)
+                sub(/[[:space:]]*#.*$/, "", value)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+                gsub(/^"|"$/, "", value)
+                print value
+                exit 0
+            }
+        }
+    ' "$toml_path"
+}
+
 _get_package_list_from_toml() {
     local category="$1"
     local file="$2"

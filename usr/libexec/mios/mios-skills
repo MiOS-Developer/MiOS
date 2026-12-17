@@ -113,26 +113,9 @@ def _pg_exec(sql: str, params: list | None = None) -> None:
         pass
 
 
-def _pg_rows(sql_inner: str, params: list | None = None) -> list:
-    """Read rows from pgvector as list[dict] via parameterized mios-db --pg-json.
-
-    `sql_inner` is the inner SELECT (with $1..$n placeholders); it is wrapped in
-    json_agg INSIDE the envelope so the values bind out-of-band. Degrade-open ->
-    []."""
-    try:
-        envelope = {
-            "sql": (
-                "SELECT coalesce(json_agg(row_to_json(t)),'[]') "
-                f"FROM ({sql_inner}) t;"),
-            "params": params or [],
-        }
-        out = subprocess.run(
-            [_MIOS_DB, "--pg-json"],
-            input=json.dumps(envelope),
-            capture_output=True, text=True, timeout=15).stdout.strip()
-        return json.loads(out) if out else []
-    except Exception:  # noqa: BLE001
-        return []
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+from mios_kb_common import pg_rows as _pg_rows  # noqa: E402  -- the ONE shared PG row fetch
 
 
 AGENT_PIPE_ENDPOINT = os.environ.get(

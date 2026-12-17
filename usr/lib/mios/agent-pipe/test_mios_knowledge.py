@@ -125,25 +125,26 @@ class _FakeVar:
 
 def t_rls_owner():
     """_rls_owner: None unless [pgvector].rls_mode == 'enforce' AND a principal was
-    forwarded. Drive _toml_section + _client_env_var directly (module globals)."""
+    forwarded. The principal comes ONLY from the injected server._turn_tenant
+    (configure(turn_tenant=...)); _toml_section is driven directly."""
     _orig_toml = k._toml_section
-    _orig_env = k._client_env_var
+    _orig_tenant = k._turn_tenant
     try:
         k._toml_section = lambda _s: {}
-        k._client_env_var = _FakeVar({"user_name": "zqxprincipal"})
+        k.configure(turn_tenant=lambda: "zqxprincipal")
         check("rls_owner off -> None", k._rls_owner() is None, repr(k._rls_owner()))
         k._toml_section = lambda _s: {"rls_mode": "enforce"}
         check("rls_owner enforce+principal -> owner",
               k._rls_owner() == "zqxprincipal", repr(k._rls_owner()))
-        k._client_env_var = _FakeVar({})
+        k.configure(turn_tenant=lambda: None)
         check("rls_owner enforce+no-principal -> None",
               k._rls_owner() is None, repr(k._rls_owner()))
-        k._client_env_var = _FakeVar({"user_email": "wbz@vorp"})
-        check("rls_owner falls back to user_email",
+        k.configure(turn_tenant=lambda: "wbz@vorp")
+        check("rls_owner uses the one turn_tenant principal (email form)",
               k._rls_owner() == "wbz@vorp", repr(k._rls_owner()))
     finally:
         k._toml_section = _orig_toml
-        k._client_env_var = _orig_env
+        k._turn_tenant = _orig_tenant
 
 def t_recall_agent_memory():
     """_recall_agent_memory: default-off -> ''; enabled -> an injectable block of

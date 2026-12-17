@@ -59,20 +59,9 @@ def build_message(text: str, context_id: str, message_id: str) -> dict:
     return msg
 
 
-def extract_artifact_text(task: dict) -> str:
-    """A2A: artifacts[].parts[].text is the peer's final answer; fall back to
-    the last agent-role history message text (pure). Matches mios-a2a-delegate.
-    """
-    for art in (task.get("artifacts") or []):
-        for part in (art.get("parts") or []):
-            if isinstance(part, dict) and part.get("kind") == "text" and part.get("text"):
-                return str(part["text"])
-    for msg in reversed(task.get("history") or []):
-        if isinstance(msg, dict) and str(msg.get("role")) == "agent":
-            for part in (msg.get("parts") or []):
-                if isinstance(part, dict) and part.get("kind") == "text" and part.get("text"):
-                    return str(part["text"])
-    return ""
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+from mios_kb_common import extract_artifact_text  # noqa: E402  -- the ONE shared helper
 
 
 def classify_task(task: dict) -> dict:

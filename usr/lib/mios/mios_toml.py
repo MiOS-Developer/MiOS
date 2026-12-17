@@ -719,6 +719,12 @@ def section(data, name):
         cur = cur.get(part, {})
     return cur if isinstance(cur, dict) else {}
 
+def port_keys(data):
+    """Numeric [ports] keys (stack_id is an offset, not a port): the ONE derivation both
+    tools/check-ssot.py and tools/check-runtime.py gate on (WS-DEDUP task_3479)."""
+    ports = (data or {}).get("ports") or {}
+    return {k for k, v in ports.items() if isinstance(v, int) and k != "stack_id"}
+
 def get(sect, key, default=None, data=None):
     """One [sect].key value from the merged overlay (or a supplied `data`)."""
     if data is None:

@@ -105,7 +105,8 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
               knowledge_evict_min_access=None, knowledge_evict_ttl_days=None,
               knowledge_evict_max_rows=None, knowledge_evict_batch=None,
               knowledge_evict_interval_s=None,
-              knowledge_rag_hybrid=None, knowledge_rag_rerank=None) -> None:
+              knowledge_rag_hybrid=None, knowledge_rag_rerank=None,
+              turn_tenant=None) -> None:
     """Inject server.py runtime helpers, request contextvars and config consts.
 
     Constants are mapped to the EXACT original server-side global names; injected
@@ -126,7 +127,8 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     global KNOWLEDGE_RANK_AGE, KNOWLEDGE_RECALL_HALFLIFE_DAYS, KNOWLEDGE_HOT_THRESHOLD
     global KNOWLEDGE_EVICT_ENABLE, KNOWLEDGE_EVICT_MIN_ACCESS, KNOWLEDGE_EVICT_TTL_DAYS
     global KNOWLEDGE_EVICT_MAX_ROWS, KNOWLEDGE_EVICT_BATCH, KNOWLEDGE_EVICT_INTERVAL_S
-    global KNOWLEDGE_RAG_HYBRID, KNOWLEDGE_RAG_RERANK
+    global KNOWLEDGE_RAG_HYBRID, KNOWLEDGE_RAG_RERANK, _turn_tenant
+    if turn_tenant is not None: _turn_tenant = turn_tenant
     if db_fire is not None: _db_fire = db_fire
     if db_post is not None: _db_post = db_post
     if db_create is not None: _db_create = db_create
@@ -655,14 +657,13 @@ async def _knowledge_evict_loop() -> None:
         except Exception:  # noqa: BLE001
             await asyncio.sleep(60)
 
+_turn_tenant = None  # injected by configure(turn_tenant=server._turn_tenant)
+
 def _rls_owner() -> "Optional[str]":
     try:
         if str(_toml_section("pgvector").get("rls_mode", "off")).strip().lower() != "enforce":
             return None
-        env = _client_env_var.get()
-        env = env if isinstance(env, dict) else {}
-        owner = str(env.get("user_name") or env.get("user_email") or "").strip()
-        return owner or None
+        return _turn_tenant() if _turn_tenant else None  # the ONE principal path: server._turn_tenant
     except Exception:  # noqa: BLE001 -- degrade-open: never break recall
         return None
 

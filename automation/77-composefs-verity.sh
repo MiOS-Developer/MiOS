@@ -9,36 +9,9 @@ SCRIPT_DIR="${AUTOMATION_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 source "${SCRIPT_DIR}/lib/common.sh"
 source "${SCRIPT_DIR}/lib/packages.sh"
 
-_read_mios_scalar() {
-    local table="$1" key="$2" toml_path
-    toml_path="$(_resolve_mios_toml 2>/dev/null || true)"
-    [[ -n "$toml_path" && -f "$toml_path" ]] || return 0
-    awk -v table="$table" -v key="$key" '
-        /^\[/ {
-            in_section = 0
-            line = $0
-            sub(/^\[/, "", line); sub(/\][[:space:]]*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line == table) in_section = 1
-            next
-        }
-        in_section {
-            if (match($0, "^[[:space:]]*" key "[[:space:]]*=")) {
-                value = $0
-                sub(/^[^=]*=[[:space:]]*/, "", value)
-                sub(/[[:space:]]*#.*$/, "", value)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                gsub(/^"|"$/, "", value)
-                print value
-                exit 0
-            }
-        }
-    ' "$toml_path"
-}
-
-MODE="$(_read_mios_scalar security composefs_mode)"
+MODE="$(mios_toml_scalar security composefs_mode)"
 MODE="${MODE:-verity}"
-MASK_REMOUNT="$(_read_mios_scalar security mask_systemd_remount_fs)"
+MASK_REMOUNT="$(mios_toml_scalar security mask_systemd_remount_fs)"
 MASK_REMOUNT="${MASK_REMOUNT:-true}"
 
 case "$MODE" in

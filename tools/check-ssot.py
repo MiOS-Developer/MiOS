@@ -614,8 +614,15 @@ pb_SKIP_PREFIXES = (
 
 def pb_port_keys(data: dict) -> set:
     """Numeric [ports] keys. stack_id is an offset, not a port."""
-    ports = data.get("ports") or {}
-    return {k for k, v in ports.items() if isinstance(v, int) and k != "stack_id"}
+    return pb_shared_port_keys(data)
+
+def pb_shared_port_keys(data: dict) -> set:
+    """Delegates to the ONE mios_toml.port_keys shared with the other gate."""
+    _lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "usr", "lib", "mios")
+    if _lib not in sys.path:
+        sys.path.insert(0, _lib)
+    import mios_toml
+    return mios_toml.port_keys(data)
 
 def pb_register(data: dict) -> list:
     """The shrink-only unbound register, in declaration order."""
