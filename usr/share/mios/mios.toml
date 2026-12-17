@@ -5734,6 +5734,11 @@ python = "/usr/lib/mios/mcp/.venv/bin/python3"
 wheelhouse = "usr/share/mios/vendored/wheels"
 python_packages = ["mcp", "uvicorn", "openai"]
 
+# Tools approved via MCP elicitation/create (2026-07-28 HITL primitive) before dispatch; empty = none.
+# Degrade-open: a client without the elicitation capability falls through to the agent-pipe arbiter gates.
+[mcp.elicitation]
+confirm_tools = []
+
 # https://<service>.<tailnet>/mcp: the MCP servers of the machine that answers for the name, behind the Portal's
 # sign-in (mios-mcp-gateway.service on [ports].mcp_gateway). `service` and `sign_in` are [tailscale.services.*]
 # labels and `portal` is this machine's Portal, which the gateway asks about every request. mios-tailscale-sync

@@ -81,6 +81,7 @@ if "/usr/lib/mios" not in sys.path and os.path.isdir("/usr/lib/mios"):
     sys.path.append("/usr/lib/mios")
 import mios_callers  # noqa: E402
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
+import mios_mcp_wire  # noqa: E402  -- 2026-07-28 structured output / Server Cards / elicitation
 import mios_worker_launch  # noqa: E402
 
 
@@ -262,6 +263,26 @@ def _ssot_protocol_version() -> str:
 
 
 PROTOCOL_VERSION = _ssot_protocol_version()
+
+
+def _elicit_confirm_tools() -> tuple:
+    """[mcp.elicitation].confirm_tools -- tools that need operator approval via elicitation/create."""
+    layers = [os.environ.get("MIOS_TOML") or os.environ.get("MIOS_VENDOR_TOML") or "/usr/share/mios/mios.toml",
+              "/etc/mios/mios.toml", os.path.expanduser("~/.config/mios/mios.toml")]
+    val = mios_toml.get("mcp.elicitation", "confirm_tools", [], data=mios_toml.load_merged(layers))
+    return tuple(str(v) for v in (val or []))
+
+
+def _elicit_sender(ctx):
+    """Bound elicitation/create sender when the client declared the capability, else None."""
+    try:
+        from mcp import types
+        session = ctx.session
+        if not session.check_client_capability(types.ClientCapabilities(elicitation=types.ElicitationCapability())):
+            return None
+        return session.elicit_form
+    except Exception:  # noqa: BLE001 -- stdio legacy peers / older SDK shape
+        return None
 SERVER_INFO = {"name": "mios-mcp-server", "version": "0.1.0"}
 TIMEOUT_S = 60
 
@@ -593,14 +614,7 @@ def _handle_tools_call(mid, params: dict) -> dict:
         return _err(mid, -32000, f"agent-pipe unreachable: {e.reason}")
     except Exception as e:
         return _err(mid, -32000, f"dispatch failed: {e}")
-    is_error = not result.get("success", False)
-    return _ok(mid, {
-        "content": [{
-            "type": "text",
-            "text": json.dumps(result, ensure_ascii=False),
-        }],
-        "isError": is_error,
-    })
+    return _ok(mid, mios_mcp_wire.structured_result(result))
 
 
 def _handle_resources_list(mid, _params: dict) -> dict:
@@ -2729,7 +2743,8 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
              }, "required": ["slot"], "additionalProperties": False}},
             ])
         extra_tools = [] if terminal_only else _translation_tools()
-        rows = [*(payload.get("tools") or []), *terminal, *_agent_relay_tools(), *extra_tools]
+        catalog = mios_mcp_wire.with_output_schema(payload.get("tools") or [])
+        rows = [*catalog, *terminal, *_agent_relay_tools(), *extra_tools]
         local_worker_tools = _local_worker_tools(terminal_only, http, _ctx.request)
         if local_worker_tools:
             rows.extend(mios_worker_launch.tool_rows())
@@ -2830,6 +2845,11 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                 return types.CallToolResult(content=[types.TextContent(type="text", text=str(error))], isError=True)
         if terminal_only:
             return types.CallToolResult(content=[types.TextContent(type="text", text="unknown terminal tool")], isError=True)
+        refusal = await mios_mcp_wire.elicit_gate(
+            _elicit_sender(_ctx), params.name, _elicit_confirm_tools())
+        if refusal:
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=refusal)], isError=True)
         reply = await asyncio.to_thread(
             _handle_tools_call, 0,
             {"name": params.name, "arguments": params.arguments or {}},
@@ -2903,6 +2923,18 @@ def _serve_http(server, port: int, host: str = "127.0.0.1") -> None:
             "protocolVersion": PROTOCOL_VERSION,
         })
 
+    def _card():
+        tools = mios_mcp_wire.with_output_schema(_tools_cache_load() or [])
+        return mios_mcp_wire.server_card(
+            SERVER_INFO["name"], SERVER_INFO["version"], f"http://{host}:{port}",
+            protocol_version=PROTOCOL_VERSION, tools=tools)
+
+    async def server_card(_request):
+        return JSONResponse(_card())
+
+    async def local_registry(_request):
+        return JSONResponse(mios_mcp_wire.registry([_card()]))
+
     app = server.streamable_http_app(
         streamable_http_path="/mcp",
         json_response=True,
@@ -2910,6 +2942,8 @@ def _serve_http(server, port: int, host: str = "127.0.0.1") -> None:
         host=host,
         custom_starlette_routes=[
             Route("/health", health), Route("/healthz", health),
+            Route(mios_mcp_wire.WELL_KNOWN_CARD, server_card),
+            Route(mios_mcp_wire.WELL_KNOWN_REGISTRY, local_registry),
         ],
     )
     sys.stderr.write(
