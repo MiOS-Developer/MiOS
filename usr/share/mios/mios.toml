@@ -5741,7 +5741,7 @@ python_packages = ["mcp", "uvicorn", "openai"]
 # that reach outside this machine (MCP annotations.openWorldHint).
 [mcp.catalog]
 desc_max_chars = 240
-max_bytes = 87813
+max_bytes = 88363
 open_world_verbs = ["web_search", "web_scrape", "crawl", "web_extract", "fetch_page", "open_url"]
 open_world_sections = ["Messaging"]
 
@@ -7503,6 +7503,7 @@ cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
   default = ""
 
 [verbs.verify_launch]
+permission = "read"
 hidden = true
 section    = "Window / app launch"
 sig        = "app"
@@ -7682,6 +7683,7 @@ cmd        = "mios-window {action} {title}"
   aliases = ["name", "window", "app"]
 
 [verbs.list_windows]
+permission = "read"
 hidden = true
 section    = "Window / app launch"
 sig        = ""
@@ -7696,6 +7698,7 @@ cmd        = "mios-pc-control window-list --json"
 max_result_chars = 6000
 
 [verbs.screen_layout]
+permission = "read"
 section    = "Window / app launch"
 sig        = ""
 desc       = "Report Windows monitor geometry: each display's resolution, position and which is primary. Use before place_window_at_pixel. For open windows use list_windows."
@@ -7818,6 +7821,7 @@ cmd        = "mios-cron-schedule add --prompt {prompt} --every {every}"
 
 # ─── Section: Discovery / resolution ──────────────────────────────────
 [verbs.mios_find]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "name"
@@ -7831,6 +7835,7 @@ cmd        = "mios-find --json {name}"
   aliases = ["query", "app", "target"]
 
 [verbs.mios_apps]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "filter?"
@@ -7850,6 +7855,7 @@ max_result_chars = 30000
   aliases = ["query", "search", "name"]
 
 [verbs.everything_search]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, limit=10?, ext?"
@@ -7869,6 +7875,7 @@ cmd        = "mios-everything --json -n {limit=10} {query}{ext?-ext}"
   desc = "Filter to extension (e.g. 'exe')."
 
 [verbs.fs_search]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, limit=20?, ext?, path?, type?"
@@ -7893,6 +7900,7 @@ cmd        = "mios-locate --json -n {limit=20} {query}{ext?-ext}{path?-path}{typ
   enum = ["f", "d", "l"]
 
 [verbs.list_dir]
+permission = "read"
 section    = "Discovery / resolution"
 sig        = "path?, depth=1?"
 desc       = "LIST the immediate entries of a directory, like `ls <path>`; defaults to the current working directory. Use this to list a directory's files and subdirectories."
@@ -7911,6 +7919,7 @@ cmd        = "mios-text-edit view {path=.} --depth {depth=1}"
   desc    = "Recursion depth: 1 for immediate children (ls), higher for recursive tree."
 
 [verbs.knowledge_search]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, collection?, top_k=5?"
@@ -7931,6 +7940,7 @@ cmd        = "mios-knowledge-search --json --top-k {top_k=5} {query}{collection?
   aliases = ["k", "limit"]
 
 [verbs.directory_lookup]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, root?, ext?, kind?, limit=20?"
@@ -7955,6 +7965,7 @@ cmd        = "mios-directory-lookup --json --limit {limit=20} {query}{root?--roo
   default = 20
 
 [verbs.web_search]
+permission = "read"
 section    = "Discovery / resolution"
 sig        = "query, limit=5?"
 desc       = "Search the web (local SearXNG) for current or general facts not on this machine; returns {title,url,content} to cite, never invent. Not file search. For current news set time_range (day/week/month), optionally category=news."
@@ -7985,6 +7996,7 @@ cmd        = "mios-web-search -n {limit=5} --fanout {fanout=$MIOS_WEB_FANOUT:2}{
   aliases = ["topic", "source"]
 
 [verbs.web_scrape]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "url, limit=20000?"
@@ -8002,6 +8014,7 @@ cmd        = "mios-firecrawl --max-chars {limit=20000} {url}"
   aliases = ["max_chars", "chars", "n"]
 
 [verbs.crawl]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "url, limit=20000?"
@@ -8019,6 +8032,7 @@ cmd        = "mios-crawl --json --max-chars {limit=20000} {url}"
   aliases = ["max_chars", "chars", "n"]
 
 [verbs.web_extract]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "url, limit=4000?"
@@ -8106,6 +8120,7 @@ permission = "write"
   default = "left"
 
 [verbs.pc_find_element]
+permission = "read"
 hidden = true
 section    = "PC input"
 sig        = "name"
@@ -8133,6 +8148,7 @@ cmd        = "mios-pc-control ui-click {name}"
   aliases = ["element", "label", "control", "button"]
 
 [verbs.pc_list_elements]
+permission = "read"
 hidden = true
 section    = "PC input"
 sig        = ""
@@ -8143,6 +8159,7 @@ tier = "rare"
 cmd        = "mios-pc-control ui-list"
 
 [verbs.pc_uia_tree]
+permission = "read"
 section    = "PC input"
 sig        = ""
 desc       = "Dump the foreground window's full UI Automation tree as JSON (node types, names, bounds, parent/child links) to understand its structure for UIA grounding."
@@ -8168,6 +8185,7 @@ cmd        = "mios-pc-control ui-set-value {name} {text}"
   aliases = ["value", "content"]
 
 [verbs.pc_screenshot]
+permission = "read"
 section    = "Computer-use"
 sig        = "path"
 desc       = "Capture the host Windows desktop (the operator's real screen) to a PNG via the in-session UIA executor. Linux VM screen: linux_desktop_screenshot. Read-class. Pair with windows_desktop_* or a vision grounder."
@@ -8180,6 +8198,7 @@ cmd        = "mios-pc-control screenshot {path}"
   aliases = ["out", "file"]
 
 [verbs.cu_screenshot]
+permission = "read"
 hidden = true
 section    = "Computer-use"
 sig        = "path"
@@ -8193,6 +8212,7 @@ cmd        = "mios-computer-use screenshot {path}"
   aliases = ["out", "file"]
 
 [verbs.cu_verify]
+permission = "read"
 hidden = true
 section    = "Computer-use"
 sig        = "query"
@@ -8223,6 +8243,7 @@ cmd        = "mios-computer-use cu_act {query} {button} --json"
   aliases = ["btn"]
 
 [verbs.cu_ground]
+permission = "read"
 hidden = true
 section    = "Computer-use"
 sig        = "query"
@@ -8236,6 +8257,7 @@ cmd        = "mios-computer-use ground {query} --json"
   aliases = ["target", "element", "description"]
 
 [verbs.cu_atspi_query]
+permission = "read"
 hidden = true
 section    = "Computer-use"
 sig        = "query"
@@ -8249,6 +8271,7 @@ cmd        = "mios-computer-use atspi-query {query} --json"
   aliases = ["target", "element"]
 
 [verbs.cu_window_list]
+permission = "read"
 hidden = true
 section    = "Computer-use"
 sig        = 'session=""?'
@@ -8326,6 +8349,7 @@ cmd        = "mios-computer-use key-combo {combo}"
 
 # ─── Section: Text editor (native; replaces pc_type save chain) ──────
 [verbs.text_view]
+permission = "read"
 section    = "Text editor"
 sig        = "path, start?, end?"
 desc       = "Read a local file with 1-indexed line numbers and an optional start/end range. Files already on disk only: no web or name search. Directory contents: list_directory."
@@ -8438,6 +8462,7 @@ sandbox_profile = "workspace"   # opt-in sandbox confinement (see [dispatch].san
 # prefer the unified `pkg` verb above. Dispatcher branches still wire
 # them so any in-flight chains keep working.
 [verbs.winget_search]
+permission = "read"
 section = "Package management"
 sig = "query, limit=10?"
 desc = "[legacy: use pkg(action='search', backend='winget')]"
@@ -8452,6 +8477,7 @@ cmd = "mios-winget search {query} -n {limit=10}"
   default = 10
 
 [verbs.winget_list]
+permission = "read"
 section = "Package management"
 sig = ""
 desc = "[legacy: use pkg(action='list', backend='winget')]"
@@ -8460,6 +8486,7 @@ tier = "rare"
 cmd = "mios-winget list"
 
 [verbs.winget_show]
+permission = "read"
 section = "Package management"
 sig = "id"
 desc = "[legacy: use pkg(action='show', backend='winget', id=...)]"
@@ -8510,6 +8537,7 @@ cmd = "mios-winget uninstall {id}"
   aliases = ["package", "name"]
 
 [verbs.flatpak_search]
+permission = "read"
 section = "Package management"
 sig = "query, limit=10?"
 desc = "[legacy: use pkg(action='search', backend='flatpak')]"
@@ -8524,6 +8552,7 @@ cmd = "mios-flatpak search {query} -n {limit=10}"
   default = 10
 
 [verbs.flatpak_list]
+permission = "read"
 section = "Package management"
 sig = ""
 desc = "[legacy: use pkg(action='list', backend='flatpak')]"
@@ -8532,6 +8561,7 @@ tier = "rare"
 cmd = "mios-flatpak list"
 
 [verbs.flatpak_show]
+permission = "read"
 section = "Package management"
 sig = "id"
 desc = "[legacy: use pkg(action='show', backend='flatpak', id=...)]"
@@ -8586,6 +8616,7 @@ cmd = "mios-flatpak uninstall {id}"
   aliases = ["ref", "name"]
 
 [verbs.flatpak_preflight]
+permission = "read"
 section = "Package management"
 sig = "id"
 desc = "[legacy: use pkg(action='preflight', backend='flatpak', id=...)]"
@@ -8598,6 +8629,7 @@ cmd = "mios-flatpak-preflight {id}"
 
 # ─── Section: System ──────────────────────────────────────────────────
 [verbs.system_status]
+permission = "read"
 hidden = true
 section    = "System"
 sig        = ""
@@ -8608,6 +8640,7 @@ cmd        = "mios-system-status"
 max_result_chars = 5000   # the full dashboard JSON (GPU/RAM/disk/services/models) > the 1500 default; fit it whole so the model never invents missing values
 
 [verbs.sys_env]
+permission = "read"
 hidden = true
 section    = "System"
 sig        = ""
@@ -8628,6 +8661,7 @@ permission = "write"
 cmd        = "mios-sys-env refresh"
 
 [verbs.system_logs]
+permission = "read"
 hidden = true
 section    = "System"
 sig        = 'unit?, since="10m"?, lines=50?, level?'
@@ -8655,6 +8689,7 @@ max_result_chars = 12000
   desc = "Minimum severity (journalctl -p)"
 
 [verbs.service_status]
+permission = "read"
 hidden = true
 section    = "System"
 sig        = "name"
@@ -8678,6 +8713,7 @@ cmd        = "mios-restart {name}"
   aliases = ["service", "unit"]
 
 [verbs.process_list]
+permission = "read"
 hidden = true
 section    = "System"
 sig        = 'filter?, sort="rss"?, limit=20?'
@@ -8699,6 +8735,7 @@ max_result_chars = 6000   # fit the default 20-process list whole (1500 cut it m
 
 
 [verbs.container_status]
+permission = "read"
 hidden = true
 section    = "System"
 sig        = "name?"
@@ -8726,6 +8763,7 @@ cmd        = "mios-sysview container-restart --name {name}"
 # ─── Section: OS shell verbs (mios.toml-driven recipes) ───────────────
 # ─── Section: Semantic app discovery ──────────────────────────────────
 [verbs.app_search]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, limit=5?"
@@ -8744,6 +8782,7 @@ cmd        = "mios-app-search --json --limit {limit=5} {query!}"
 
 # ─── Section: Verb discovery (progressive disclosure) ────────────────
 [verbs.tool_search]
+permission = "read"
 section    = "Verb discovery"
 sig        = "query, limit=5?"
 desc       = "Find catalog verbs by natural-language query when no listed tool fits; embedding search over names and descriptions returns {name, sig, desc, score}. Not web search (web_search) or file search."
@@ -8816,6 +8855,7 @@ cmd        = "mios-a2a-delegate {peer?--peer} {skill?--skill} {context_id?--cont
   aliases = ["contextId", "ctx", "thread"]
 
 [verbs.summarize]
+permission = "read"
 section    = "Discovery / resolution"
 sig        = "text?, file?, tiers=l0,l1?"
 desc       = "Summarize supplied text or a file path at tier L0 (one sentence), L1 (~2k-token overview) or L2 (raw, char count). CPU lane. Does not search or store; persist with notes_vault_ingest."
@@ -8947,6 +8987,7 @@ cmd        = "mios-remember add {fact!} {scope?--scope} {key?--key}"
   aliases = ["id", "name", "label"]
 
 [verbs.recall]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "scope=global?, limit=30?"
@@ -9051,6 +9092,7 @@ cmd        = "mios-remember update --key {key!} {fact!}"
   aliases = ["text", "new", "value", "content", "memory"]
 
 [verbs.viking_ls]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "ns, query?, limit=20?"
@@ -9074,6 +9116,7 @@ cmd        = "mios-viking ls {ns} {query?--query} --limit {limit=20}"
   aliases = ["n", "top_k"]
 
 [verbs.viking_cat]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "node, tier=l0?"
@@ -9095,6 +9138,7 @@ cmd        = "mios-viking cat {node} --tier {tier=l0}"
   aliases = ["level", "depth"]
 
 [verbs.viking_find]
+permission = "read"
 hidden = true
 section    = "Discovery / resolution"
 sig        = "query, ns?, limit=20?"
@@ -19239,6 +19283,7 @@ describe    = "Run manifest, JSON valid against the OpenAI strict json_schema be
 
 
 [verbs.find_file]
+permission = "read"
 section = "Discovery / resolution"
 sig = "query, scope"
 desc = "Search for files on disk. scope='fast' (cached DB, sub-100ms, use FIRST), 'windows' (NTFS exhaustive search), or 'linux' (exhaustive Linux search). Use 'fast' unless a recent file is missing."
@@ -19253,6 +19298,7 @@ cmd = "if [ {scope} = 'fast' ]; then mios-directory-lookup --json --limit 20 {qu
   enum = ["fast", "windows", "linux"]
 
 [verbs.apps]
+permission = "read"
 section = "Discovery / resolution"
 sig = "mode, query?"
 desc = "Query applications. mode='list' (inventory of all installed apps), 'semantic' (fuzzy app capability search), or 'resolve' (get exact CLI launch command for an app without launching it)."
@@ -19268,6 +19314,7 @@ cmd = "if [ {mode} = list ]; then mios-apps --json || true; elif [ {mode} = sema
   type = "string"
 
 [verbs.fetch_page]
+permission = "read"
 section = "Discovery / resolution"
 sig = "url, format"
 desc = "Fetch one target page (never a search-engine URL). format: text (~4k chars), article-md (crawl4ai), index-md (Firecrawl, listing pages), stealth-md (Camoufox, only after a bot check or empty result)."
@@ -19282,6 +19329,7 @@ cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {fo
   enum = ["text", "article-md", "index-md", "stealth-md"]
 
 [verbs.search_store]
+permission = "read"
 section = "Discovery / resolution"
 sig = "query, store"
 desc = "Search stored information. store='knowledge' (curated OWUI RAG document collections) or 'vault' (the local notes/skills vault)."

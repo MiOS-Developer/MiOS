@@ -292,7 +292,9 @@ class TestMcpCatalogBudget(unittest.TestCase):
                 continue
             name = str(cfg.get("model_name") or "").strip() or key
             hints = self.by_name[name]["annotations"]
-            read = str(cfg.get("permission") or "read") == "read" and cfg.get("tier") != "destructive"
+            # Only a declared read verb is advertised read-only: clients may
+            # auto-approve on readOnlyHint, so an undeclared tier stays conservative.
+            read = cfg.get("permission") == "read" and cfg.get("tier") != "destructive"
             self.assertIs(hints["readOnlyHint"], read, name)
             if not read:
                 self.assertIs(hints["destructiveHint"], cfg.get("tier") == "destructive", name)
@@ -312,7 +314,7 @@ class TestMcpCatalogBudget(unittest.TestCase):
         # "value for <arg>" property descriptions; both are dropped on the wire.
         mod = _load_mcp("mios_mcp_server_live_rows", None)
         rows = mod._build_mcp_tools({"tools": [
-            {"type": "function", "x-mios-verb": "crawl", "x-mios-permission": "read",
+            {"type": "function", "x-mios-verb": "crawl", "x-mios-permission": "read", "x-mios-read-only": True,
              "x-mios-section": "Discovery / resolution",
              "function": {"name": "fetch_url_markdown", "description": "d", "parameters": {
                  "type": "object", "properties": {"url": {"type": "string", "description": ""},
@@ -331,6 +333,13 @@ class TestMcpCatalogBudget(unittest.TestCase):
         self.assertEqual(wipe["annotations"],
                          {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
         self.assertEqual(skill["annotations"], {"readOnlyHint": False})
+        # Negative control: a row whose tier defaults to read for RBAC but was
+        # never declared read (e.g. handoff) must not be advertised read-only.
+        undeclared, = mod._build_mcp_tools({"tools": [
+            {"type": "function", "x-mios-verb": "handoff", "x-mios-permission": "read",
+             "function": {"name": "transfer_session_to_agent", "description": "d",
+                          "parameters": {"type": "object", "properties": {}}}}]})
+        self.assertIs(undeclared["annotations"]["readOnlyHint"], False)
 
     def test_relay_arguments_stay_bare_strings(self):
         # _agent_relay_call validates against these properties and accepts strings only.

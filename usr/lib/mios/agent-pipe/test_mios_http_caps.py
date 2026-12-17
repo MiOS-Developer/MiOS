@@ -160,8 +160,8 @@ def main():
     check("verbs: non-read verb is not read-only",
           rv and rv["annotations"] == {"readOnlyHint": False, "destructiveHint": False})
     nv = next((t for t in b["tools"] if t["name"] == "noperm_verb"), None)
-    check("verbs: missing permission is read, as x-mios-permission says",
-          nv and nv["annotations"]["readOnlyHint"] is True
+    check("verbs: missing permission is read for RBAC but not advertised read-only",
+          nv and nv["annotations"]["readOnlyHint"] is False
           and nv["_meta"]["mios/permission"] == "read")
     dv = next((t for t in b["tools"] if t["name"] == "wipe_verb"), None)
     check("verbs: tier destructive sets destructiveHint",

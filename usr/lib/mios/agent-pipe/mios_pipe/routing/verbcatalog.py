@@ -648,4 +648,9 @@ def _verb_to_openai_tool(vname: str, vcfg: dict) -> dict:
     # for tier="destructive" (or destructive=true) so other rows stay unchanged.
     if vcfg.get("tier") == "destructive" or vcfg.get("destructive") is True:
         row["x-mios-destructive"] = True
+    # readOnlyHint is a promise an MCP client may auto-approve on, so only an
+    # explicitly declared read verb earns it; an unset permission stays a
+    # read for RBAC (x-mios-permission) but is not advertised as read-only.
+    if vcfg.get("permission") == "read":
+        row["x-mios-read-only"] = True
     return row

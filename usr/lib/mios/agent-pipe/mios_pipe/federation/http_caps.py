@@ -175,11 +175,10 @@ async def list_verbs_logic(include_rare: bool = True) -> JSONResponse:
                 "required": required,
                 "additionalProperties": False,
             },
-            # MCP ToolAnnotations carry only spec hints. A verb with no
-            # permission is a read verb everywhere else (x-mios-permission,
-            # the RBAC tiers), so it is read-only here too. MiOS-specific
-            # fields live in _meta under the "mios/" prefix.
-            "annotations": _verb_annotations(perm, destructive),
+            # MCP ToolAnnotations carry only spec hints, and readOnlyHint only
+            # for an explicitly declared read verb: clients may auto-approve on
+            # it. MiOS-specific fields live in _meta under the "mios/" prefix.
+            "annotations": _verb_annotations(vcfg.get("permission"), destructive),
             "_meta": {
                 "mios/section": vcfg.get("section", ""),
                 "mios/tier": vcfg.get("tier", "common"),
