@@ -2546,19 +2546,11 @@ def _parse_allowlist_hosts(value):
 
 
 _env_allowlist = os.environ.get("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()
-_LEGACY_ALLOWLIST_HOSTS = {
-    "localhost", "127.0.0.1", "::1",
-    "host.containers.internal",
-    "mios-llm-light", "mios-open-webui", "mios-hermes", "mios-pgvector",
-    "mios-forge", "mios-searxng", "mios-agents",
-}
 if _env_allowlist:
     _DEFAULT_ALLOWLIST_HOSTS = _parse_allowlist_hosts(_env_allowlist)
 else:
-    _DEFAULT_ALLOWLIST_HOSTS = (
-        _parse_allowlist_hosts(
-            (_toml_section("security") or {}).get("allowlist_hosts")
-        ) & _LEGACY_ALLOWLIST_HOSTS
+    _DEFAULT_ALLOWLIST_HOSTS = _parse_allowlist_hosts(
+        (_toml_section("security") or {}).get("allowlist_hosts")
     )
 _ALLOWLIST_HOSTS = set(_DEFAULT_ALLOWLIST_HOSTS)
 

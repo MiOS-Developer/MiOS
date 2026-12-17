@@ -1628,8 +1628,6 @@ allowlist_hosts = [
     "mios-pgvector",
     "mios-forge",
     "mios-searxng",
-    "mios-crawl4ai",
-    "mios-code-server",
 ]
 
 provenance_taint = true
@@ -11500,7 +11498,7 @@ build_catalog_authoritative = false
 # the port; set a full URL only to point at an arbiter elsewhere.
 # hitl_arbiter_fail = open (a down/erroring arbiter proceeds) or closed
 # (default; fail-safe-deny).
-hitl_arbiter_url    = ""
+hitl_arbiter_url    = "http://127.0.0.1:8760"   # = [ports].arbiter; a down arbiter is a logged DEGRADED state and refuses dangerous verbs
 hitl_arbiter_fail   = "closed"
 pdp_audit_allow     = false
 tokenizer_backend   = "tiktoken"
