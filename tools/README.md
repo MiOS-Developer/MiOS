@@ -150,11 +150,9 @@ its own layout.
 |--------|---------|
 | `generate-ai-manifest.py` | Parse Markdown + metadata blocks into a JSON manifest of the project structure (searchable index for agents) |
 | `generate-unified-knowledge.py` | Compile a redacted, compressed `repo-rag-snapshot.json.gz` — a unified semantic knowledge base for RAG |
-| `journal-sync.py` | Convert legacy Markdown memory logs into structured JSONL for the MiOS memory system |
 | `sync-wiki.py` | Inject current version + RAG-sync timestamps into wiki Markdown metadata |
 | `standardize-docs.py` | Enforce uniform legal headers/footers across `specs/` Markdown |
 | `ascii-sweep.py` | Normalize non-ASCII typography/emoji in MiOS-owned text to ASCII for consistent rendering |
-| `refresh-env.py` | Sync `.ai-environment.json` with editor (`.vscode/settings.json`) preferences |
 | `log-to-bootstrap.sh` | Sync AI/RAG artifacts + wiki docs to the `mios-bootstrap` repo for distribution |
 | `mios-upstream-monitor.sh` | Track upstream versions (Fedora, bootc, Cockpit, NVIDIA, CrowdSec, Waydroid, …) for available updates |
 | `compile-templates.py` | Golden round-trip template validator to verify all templates parse and compile cleanly |

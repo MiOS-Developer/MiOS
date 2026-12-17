@@ -29,7 +29,6 @@ fi
 
 if [[ -f "usr/libexec/mios/mios-manual" ]]; then
     echo "[ai-bootstrap] Generating manual audit index"
-    [[ -f "tools/journal-sync.py" ]] && { python3 tools/journal-sync.py || true; }
     python3 usr/libexec/mios/mios-manual audit --json > usr/share/mios/reference/audit-index.json || echo "[ai-bootstrap] WARN: manual audit index generation failed"
 fi
 
@@ -37,13 +36,6 @@ if [[ -d "agents/research" ]]; then
     echo "[ai-bootstrap] Initializing agents/research scratchpad"
 else
     echo "[ai-bootstrap] WARN: agents/research directory not found"
-fi
-
-echo "[ai-bootstrap] Refreshing environment configs and dotfiles via tools/refresh-env.py"
-if [[ -f "tools/refresh-env.py" ]]; then
-    python3 tools/refresh-env.py
-else
-    echo "[ai-bootstrap] WARN: tools/refresh-env.py not found"
 fi
 
 echo "[ai-bootstrap] Workspace initialization complete"

@@ -3,10 +3,8 @@
 tools/ascii-sweep.py
 tools/audit-image-provisioning.py
 tools/compile-dashboard-binary.py
-tools/journal-sync.py
 tools/pipe-parity-check.py
 tools/provision-agent-mtls.py
-tools/refresh-env.py
 tools/verb-template-check.py
 usr/libexec/mios/mios-mon.py
 usr/libexec/mios/materialize-build-ctx.py

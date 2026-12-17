@@ -25857,7 +25857,6 @@ description = "Authoritative layered SSOT configuration reader and emitter"
 replaces = []
 scope = [
   "usr/lib/mios/mios_toml.py", "tools/lib/userenv.sh", "tools/read-ssot-key.py",
-  "tools/refresh-env.py",
   "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
   "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py",
   "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_access.py",
