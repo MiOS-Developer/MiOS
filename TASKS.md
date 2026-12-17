@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1769 |
+| pending | 1767 |
 | in_progress | 78 |
-| completed | 1933 |
+| completed | 1935 |
 | incomplete | 20 |
 | cancelled | 23 |
 | total | 3823 |
@@ -857,7 +857,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_975` PHASELIST-01: the phase list omits the stage that builds the Rust tier -- completed · P0 · size M
 - `task_976` BAKEPLAN-01: the live Rust tier drops every locally-built image from the bake plan -- completed · P0 · size M
 - `task_977` ENVSUB-01: envsubst eats systemd's escaped runtime references -- completed · P0 · size M
-- `task_978` FIREWALL-01: a malformed SSOT silently opens the wrong ports -- pending · P1 · size M
+- `task_978` FIREWALL-01: a malformed SSOT silently opens the wrong ports -- completed · P1 · size M
 - `task_994` BAKEPARITY-01: the bake stage prefers a generator two fixes behind the one the gate checks -- completed · P1 · size M · depends_on task_962
 - `task_995` SOCKETREND-01: a shipped socket unit carried an unsubstituted placeholder -- completed · P0 · size S
 - `task_2277` Make the firstboot tier's contents provable -- completed · P1 · size M
@@ -1195,7 +1195,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1710` Harden sqlite identifier interpolation in the CLIs behind a validated table allowlist -- pending · P1 · size M
 - `task_1711` Make ruff lint+format a mandatory Python drift-gate across libexec, lib and tools -- pending · P1 · size M
 - `task_1712` Pin and audit the Python third-party dependency surface with a constraints lock + pip-audit gate -- pending · P1 · size M
-- `task_1713` Wire the already-written Rust generate-names-registry into the build and check 30; demote the .py to a toggled fallback, then delete it -- pending · P1 · size M
+- `task_1713` Wire the already-written Rust generate-names-registry into the build and check 30; demote the .py to a toggled fallback, then delete it -- completed · P1 · size M
 - `task_1714` Replace `eval "$@"` on agent-controlled args in mios-ai-clear/reset/launch/window with hardened dispatch (TD-1) -- pending · P1 · size M
 - `task_1715` Replace the SourceFileLoader dynamic-import hacks with clean `mios_tools.*` package imports -- pending · P2 · size M
 - `task_1716` Fold mios_toml.py, mios_env.py and mios_db_config.py into one typed `mios_tools.config` surface -- pending · P2 · size M
