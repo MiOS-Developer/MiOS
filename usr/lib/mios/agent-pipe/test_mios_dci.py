@@ -261,6 +261,40 @@ def t_flow_gate():
         e.DCI_ENABLED = orig_enabled
         e.DCI_FLOW_ENABLED = orig_flow_enabled
 
+def t_consequential_packet():
+    """task_3219: consequential prompt -> deliberation -> Decision Packet in fact_ledger;
+    benign prompt -> no deliberation, no row (negative control)."""
+    rows = []
+    async def stub_flow(user_text, envelope, *, session_id=None, r_max=None):
+        return {"decision": {"content": "proceed with backup first"}, "converged": True,
+                "dissents": [{"content": "data loss risk"}], "rounds_used": 2}
+    async def fake_post(sql):
+        rows.append(sql)
+    def fake_create(table, fields, now_fields=()):
+        return (table, fields)
+    saved = (e.run_dci_flow, e._db_post, e._db_create, e.DCI_DELIBERATE_ENABLED)
+    e.run_dci_flow, e._db_post, e._db_create, e.DCI_DELIBERATE_ENABLED = (
+        stub_flow, fake_post, fake_create, True)
+    try:
+        pkt = asyncio.run(e.deliberate_consequential("delete the production database", {}, session_id="s9"))
+        check("packet: returned with required keys", bool(pkt) and
+              {"chosen_actions", "residual_objections", "reopen_conditions",
+               "round_count", "consensus_score"} <= set(pkt))
+        check("packet: persisted to fact_ledger",
+              len(rows) == 1 and rows[0][0] == "fact_ledger"
+              and rows[0][1]["source"] == "dci_decision_packet"
+              and "proceed with backup first" in rows[0][1]["claim"])
+        check("packet: dissent kept as residual objection", pkt["residual_objections"] == ["data loss risk"])
+        rows.clear()
+        check("negative: benign prompt -> no deliberation",
+              asyncio.run(e.deliberate_consequential("what is the weather", {}, session_id="s9")) is None
+              and rows == [])
+        e.DCI_DELIBERATE_ENABLED = False
+        check("negative: disabled -> none",
+              asyncio.run(e.deliberate_consequential("delete everything", {}, session_id="s9")) is None)
+    finally:
+        e.run_dci_flow, e._db_post, e._db_create, e.DCI_DELIBERATE_ENABLED = saved
+
 def main():
     t_acts()
     t_schema()
@@ -272,6 +306,7 @@ def main():
     t_dissent_acts_ssot()
     t_act_type_emitted()
     t_flow_gate()
+    t_consequential_packet()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

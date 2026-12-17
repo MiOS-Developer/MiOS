@@ -116,6 +116,12 @@ DCI_FLOW_ENABLED = str(
     os.environ.get("MIOS_AGENT_PIPE_DCI_FLOW_ENABLED")
     or _toml_section("dci").get("flow_enabled", "false")
 ).strip().lower() not in {"false", "0", "no"}
+DCI_DELIBERATE_ENABLED = str(
+    os.environ.get("MIOS_AGENT_PIPE_DCI_DELIBERATE_ENABLED")
+    or _toml_section("dci").get("deliberate_enabled", "true")
+).strip().lower() not in {"false", "0", "no"}
+DCI_DELIBERATE_R_MAX = int(_toml_section("dci").get("deliberate_r_max", 2))
+_DCI_CONSEQ_PATTERNS = tuple(_toml_section("dci").get("consequential_patterns") or ()) or None
 DCI_FLOW_R_MAX = int(os.environ.get("MIOS_AGENT_PIPE_DCI_FLOW_R_MAX", "3"))
 DCI_FLOW_TIMEOUT_S = int(os.environ.get(
     "MIOS_AGENT_PIPE_DCI_FLOW_TIMEOUT_S", "20"))
@@ -384,12 +390,43 @@ async def run_dci_flow(
 DCI_FLOW_TRIGGER_CONF = float(os.environ.get(
     "MIOS_AGENT_PIPE_DCI_FLOW_TRIGGER_CONF", "0.7"))
 
+async def deliberate_consequential(
+    user_text: str,
+    envelope: dict,
+    *,
+    session_id: Optional[str] = None,
+) -> Optional[dict]:
+    """task_3219: for a consequential prompt run the 4-archetype deliberation
+    and persist the Decision Packet as a fact_ledger row. Returns the packet
+    dict, or None when not applicable / disabled."""
+    from mios_deliberate import is_consequential, packet_from_flow
+    if not (DCI_DELIBERATE_ENABLED and session_id
+            and is_consequential(user_text, _DCI_CONSEQ_PATTERNS)):
+        return None
+    result = await run_dci_flow(user_text, envelope, session_id=session_id,
+                                r_max=DCI_DELIBERATE_R_MAX)
+    packet = packet_from_flow(result, session_id).to_dict()
+    if _db_create is not None and _db_post is not None:
+        try:
+            await _db_post(_db_create("fact_ledger", {
+                "session_id": session_id,
+                "claim": json.dumps(packet, sort_keys=True),
+                "source": "dci_decision_packet",
+            }, now_fields=("ts",)))
+        except Exception as e:
+            log.warning("decision packet persist failed: %s", e)
+    return packet
+
 async def critic_then_maybe_flow(
     user_text: str,
     envelope: dict,
     *,
     session_id: Optional[str] = None,
 ) -> None:
+    try:
+        await deliberate_consequential(user_text, envelope, session_id=session_id)
+    except Exception as e:
+        log.warning("consequential deliberation failed: %s", e)
     if not (DCI_ENABLED or DCI_FLOW_ENABLED):
         return
     act = await dci_critic_pass(user_text, envelope, session_id=session_id)

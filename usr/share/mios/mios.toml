@@ -5412,6 +5412,11 @@ head_frac = 0.6    # fraction of the char/line budget kept as head; the rest is 
 
 [dci]
 flow_enabled = false
+# task_3219: consequential prompts run the 4-archetype deliberation and persist the
+# Decision Packet to fact_ledger (source = "dci_decision_packet").
+deliberate_enabled = true
+deliberate_r_max   = 2
+# consequential_patterns = []   # regexes overriding the built-in high-consequence set
 
 [verity]
 sentence_abbreviations = [
