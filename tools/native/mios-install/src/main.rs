@@ -209,11 +209,14 @@ fn ssot(name: &str) -> Result<String, String> {
 
 /// Resolve the install answer: --answer-file, else the MiOS-Repo partition,
 /// else [install.answer].url, else a prompt on a TTY.
-fn resolve_answer(a: &Args) -> Result<(answer::Answer, answer::Via), String> {
+fn resolve_answer(a: &Args) -> Result<answer::Resolved, String> {
     if let Some(p) = &a.answer_file {
         let text = std::fs::read_to_string(p)
             .map_err(|e| format!("install answer file {}: {e}", p.display()))?;
-        return Ok((answer::parse(&text)?, answer::Via::Partition));
+        return Ok(answer::Resolved::Found(
+            answer::parse(&text)?,
+            answer::Via::Partition,
+        ));
     }
     let label = ssot("MIOS_INSTALL_ANSWER_LABEL")?;
     let file = ssot("MIOS_INSTALL_ANSWER_FILE")?;
@@ -223,7 +226,9 @@ fn resolve_answer(a: &Args) -> Result<(answer::Answer, answer::Via), String> {
         .map_err(|_| {
             "[install.answer].url_timeout_s is not a whole number of seconds".to_string()
         })?;
-    answer::resolve(
+    answer::resolve_or_plan(
+        a.dry_run || a.mock,
+        || answer::planned_sources(&label, &file, &url),
         || match &a.answer_dir {
             Some(d) => answer::read_answer_file(d, &file),
             None => answer::read_from_partition(&label, &file),
@@ -326,13 +331,17 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
         } else {
             None
         };
+        let planned = match &resolved {
+            Some(answer::Resolved::Planned(v)) => Some(v.clone()),
+            _ => None,
+        };
         let mut credentials: Vec<String> = Vec::new();
         if run_it {
             if a.yes {
                 apply_preload(&preload, &mut command)?;
             }
             execute(&command, a.yes, format!("this deploys {image} into {root}"))?;
-            if let Some((ans, _)) = &resolved {
+            if let Some(answer::Resolved::Found(ans, _)) = &resolved {
                 credentials = answer::write_credentials(
                     std::path::Path::new(&root),
                     ans,
@@ -341,7 +350,11 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
             }
         }
         return Ok(serde_json::json!({
-            "answer_source": resolved.as_ref().map(|(_, v)| format!("{v:?}").to_lowercase()),
+            "answer_source": match &resolved {
+                Some(answer::Resolved::Found(_, v)) => Some(format!("{v:?}").to_lowercase()),
+                _ => None,
+            },
+            "answer_planned": planned,
             "credentials": credentials,
             "status": "success",
             "mode": "filesystem",
