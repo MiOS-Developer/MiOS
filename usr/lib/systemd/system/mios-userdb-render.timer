@@ -1,0 +1,11 @@
+# AI-hint: systemd timer that re-runs mios-userdb-render.service, so a person added to or switched off in the login database resolves (or stops resolving) through the name service within one interval.
+# AI-related: /usr/lib/systemd/system/mios-userdb-render.service, /usr/share/mios/mios.toml [accounts]
+[Unit]
+Description='MiOS' userdb render schedule
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target

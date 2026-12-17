@@ -53,8 +53,10 @@ if [[ "${MIOS_ACCOUNTS_DB_BACKED:-false}" =~ ^(true|1|yes)$ ]]; then
     mios_log "Enable account-sync daemon"
     systemctl enable mios-account-sync.service || true
     systemctl enable mios-people.timer || true
+    systemctl enable mios-userdb-render.timer || true
 else
     mios_skip "account sync flag-gated off (db_backed=false)"
     systemctl disable mios-account-sync.service || true
     systemctl disable mios-people.timer || true
+    systemctl disable mios-userdb-render.timer || true
 fi

@@ -1441,8 +1441,10 @@ bio = ""
 [accounts]
 db_backed = true
 db_render_prefs = false
-# What PostgreSQL really changes: "logins" (the Linux logins of this machine) and "image" (an image built
-# here carries the list of people). Everything else is only reported: sudo /usr/libexec/mios/mios-account-sync
+# What PostgreSQL really changes: "logins" (the Linux logins of this machine), "userdb" (the people of the login database
+# resolve through the name service: getent passwd <name>, via /etc/userdb records of mios-userdb-render) and "image" (an
+# image built here carries the list of people). Everything else is only reported: sudo /usr/libexec/mios/mios-account-sync
+# or sudo /usr/libexec/mios/mios-userdb-render --check
 apply = []
 # The Linux groups PostgreSQL decides about. wheel, docker and libvirt give full control of the machine:
 # name them only once PostgreSQL asks every program for a password.

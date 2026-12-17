@@ -1,0 +1,22 @@
+# AI-hint: Oneshot that renders the people of the login database as systemd-userdb records in /etc/userdb, so the Linux name service resolves them; it only reports until [accounts].apply names "userdb".
+# AI-related: /usr/libexec/mios/mios-userdb-render, mios-userdb-render.timer, mios-people.service, /usr/share/mios/mios.toml [accounts]
+[Unit]
+Description='MiOS' login database people into systemd-userdb
+Documentation=file:///usr/libexec/mios/mios-userdb-render
+After=mios-pgvector.service mios-people.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-userdb-render
+TimeoutStartSec=60s
+SuccessExitStatus=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/etc/userdb /var/lib/mios
+StateDirectory=mios
+ConfigurationDirectory=userdb
+
+[Install]
+WantedBy=multi-user.target
