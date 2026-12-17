@@ -188,8 +188,7 @@
             "path": "/usr/sbin/runuser",
             "args": [
               "-u", "user", "--", "/usr/libexec/mios/mios-terminal",
-              "--action",
-              "terminal"
+              "--bare"
             ],
             "env": {
               "MIOS_TERMINAL_DIRECTORY": "/workspaces/MiOS",

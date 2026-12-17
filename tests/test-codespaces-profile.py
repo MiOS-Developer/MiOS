@@ -87,7 +87,7 @@ class TestCodespacesProfile(unittest.TestCase):
         default = self.settings["terminal.integrated.defaultProfile.linux"]
         terminal = self.settings["terminal.integrated.profiles.linux"][default]
         self.assertEqual(terminal["path"], "/usr/sbin/runuser")
-        self.assertEqual(terminal["args"], ["-u", "user", "--", "/usr/libexec/mios/mios-terminal", "--action", "terminal"])
+        self.assertEqual(terminal["args"], ["-u", "user", "--", "/usr/libexec/mios/mios-terminal", "--bare"])
         for var in ("TMUX", "TMUX_PANE"):
             self.assertIn(var, terminal["env"])
             self.assertIsNone(terminal["env"][var])
