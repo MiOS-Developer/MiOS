@@ -1102,6 +1102,7 @@ function homeSheet(phone        , style                   , glass        )      
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:where(:root){--mh-g-edge:0 0 transparent}
 :root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
