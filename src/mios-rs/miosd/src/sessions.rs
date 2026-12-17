@@ -1,4 +1,4 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), drawn as a mesh tree (each Blade or host with the nodes it runs nested under it: [terminal.sessions.hosted_on], shared addresses, WSL guests; every [tailscale.services].host_tags peer listed, silent devices SSH-only in a closed group) on four tabs (Systems, Remote desktop, Apps, All; Left/Right fold), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
 //! Global tmux session selector (`miosd sessions`): the default entry of every interactive
 //! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
@@ -99,6 +99,17 @@ struct Config {
     /// The account's mesh SSH identity ([terminal.sessions].mesh_identity_file, "~/" = $HOME)
     /// when it exists: a peer that names no identity_file, and the web terminal hop, use it.
     mesh_identity: Option<String>,
+    /// [tailscale.services].host_tags: a tailnet peer carrying one is a MiOS host and is
+    /// always listed (offline, Windows, or with no MiOS node service answering), never dropped.
+    host_tags: Vec<String>,
+    /// [guacamole].guest_suffix: a tagged Windows peer holding a WSL-guest role also carries its
+    /// MiOS-DEV guest, listed under it as "<host><guest_suffix>" ("" = none).
+    guest_suffix: String,
+    /// [ports].ssh_wsl: the port a Windows host forwards to its WSL guest's sshd.
+    guest_ssh_port: Option<u16>,
+    /// [terminal.sessions.hosted_on]: node name -> the Blade or host that runs it (the tree's
+    /// explicit nesting; shared tailnet addresses and WSL guests nest by themselves).
+    hosted_on: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -138,18 +149,41 @@ struct MenuConfig {
     title: String,
     apps_title: String,
     systems_title: String,
+    /// Tab labels in MenuView::ORDER: Systems, Remote desktop, Apps, All. An older three-label
+    /// list (Systems, Apps, All) still loads: config() puts "Remote desktop" second.
     #[serde(default)]
-    tabs: Option<[String; 3]>,
+    tabs: Option<Vec<String>>,
     inventory_program: String,
     launch_program: String,
     probe_program: String,
 }
+
+/// The selector's tabs, in display order (see MenuView::index).
+const TABS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 enum MenuView {
     All,
     Apps,
     Systems,
+    /// Remote desktops and streams of every host, nested by Blade and hosted node.
+    Remote,
+}
+
+impl MenuView {
+    const ORDER: [MenuView; TABS] = [
+        MenuView::Systems,
+        MenuView::Remote,
+        MenuView::Apps,
+        MenuView::All,
+    ];
+
+    fn index(&self) -> usize {
+        Self::ORDER
+            .iter()
+            .position(|view| view == self)
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -229,6 +263,23 @@ pub struct Node {
     /// why it sees none (interop off, no Windows tailscale, the interop account).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tailnet: Option<String>,
+    /// The ssh port this host is dialled on when it is not [terminal.sessions].ssh_port (a WSL
+    /// guest behind its Windows host's forward of [ports].ssh_wsl).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ssh_port: Option<u16>,
+    /// The name its sshd host key is trusted under when the address is another host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_key_alias: Option<String>,
+    /// The host that runs this one, when discovery itself knows (a synthesized WSL guest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    /// Listed, but asked for no MiOS session inventory, and why: a Windows host, or a tailnet
+    /// device whose MiOS node service did not answer. It still offers an SSH shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ssh_only: Option<String>,
+    /// It carries one of [tailscale.services].host_tags (a MiOS host by the tailnet's word).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tagged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -287,6 +338,12 @@ enum Choice {
     RemoteOptions,
     /// Options: pair a Moonlight client with a host's Sunshine by the PIN Moonlight shows.
     PairStream,
+    /// Open or close one branch of the mesh tree (a host, its remote desktop submenu, a group).
+    Toggle(String),
+    /// A plain ssh login on a host that has no MiOS session inventory.
+    SshShell {
+        node: usize,
+    },
 }
 
 /// Glyphs that the Linux console font cannot draw get ASCII stand-ins there.
@@ -295,19 +352,26 @@ struct Glyphs {
     more: &'static str,
     pick: &'static str,
     help: &'static str,
+    /// Tree branch marks: an open branch, a closed one.
+    open: &'static str,
+    closed: &'static str,
 }
 
 const UNICODE: Glyphs = Glyphs {
     sep: "  \u{b7}  ",
     more: "\u{2026}",
     pick: "\u{203a} ",
-    help: "\u{2191}\u{2193} PgUp PgDn select \u{b7} Enter open \u{b7} / search \u{b7} e apps \u{b7} Tab/n new \u{b7} S-Tab section \u{b7} r refresh \u{b7} s shell",
+    help: "\u{2191}\u{2193} PgUp PgDn select \u{b7} Enter open \u{b7} \u{2190}\u{2192} fold \u{b7} / search \u{b7} e apps \u{b7} Tab/n new \u{b7} S-Tab section \u{b7} r refresh \u{b7} s shell",
+    open: "\u{25be} ",
+    closed: "\u{25b8} ",
 };
 const ASCII: Glyphs = Glyphs {
     sep: "  -  ",
     more: "...",
     pick: "> ",
-    help: "Up/Down PgUp/PgDn select - Enter open - / search - e apps - Tab/n new - S-Tab section - r refresh - s shell",
+    help: "Up/Down PgUp/PgDn select - Enter open - Left/Right fold - / search - e apps - Tab/n new - S-Tab section - r refresh - s shell",
+    open: "[-] ",
+    closed: "[+] ",
 };
 
 fn text<'a>(v: &'a Value, path: &str) -> Result<&'a Value, String> {
@@ -402,12 +466,20 @@ fn config(root: &Path) -> Result<Config, String> {
     {
         return Err("terminal.sessions.menu fields must be nonempty printable strings".into());
     }
+    let mut menu = menu;
+    if let Some(tabs) = menu.tabs.as_mut() {
+        if tabs.len() == TABS - 1 {
+            tabs.insert(1, "Remote desktop".into());
+        }
+    }
     if menu.tabs.as_ref().is_some_and(|tabs| {
-        tabs.iter()
-            .any(|label| label.trim().is_empty() || label.chars().any(char::is_control))
+        tabs.len() != TABS
+            || tabs
+                .iter()
+                .any(|label| label.trim().is_empty() || label.chars().any(char::is_control))
     }) {
         return Err(
-            "terminal.sessions.menu.tabs must contain three nonempty printable labels".into(),
+            "terminal.sessions.menu.tabs must contain four nonempty printable labels (Systems, Remote desktop, Apps, All)".into(),
         );
     }
     let peers: Vec<PeerConfig> = v
@@ -478,7 +550,64 @@ fn config(root: &Path) -> Result<Config, String> {
         Err(error) => (None, remote_error.or(Some(error))),
     };
     let host = remote_avail::HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
+    let host_tags = v
+        .get("tailscale")
+        .and_then(|t| t.get("services"))
+        .and_then(|s| s.get("host_tags"))
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .filter(|tag| tag.starts_with("tag:"))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let hosted_on = match v
+        .get("terminal")
+        .and_then(|t| t.get("sessions"))
+        .and_then(|s| s.get("hosted_on"))
+    {
+        None => std::collections::BTreeMap::new(),
+        Some(table) => {
+            let map: std::collections::BTreeMap<String, String> = table
+                .clone()
+                .try_into()
+                .map_err(|e| format!("invalid terminal.sessions.hosted_on: {e}"))?;
+            if map.iter().any(|(child, parent)| {
+                child == parent
+                    || [child, parent].iter().any(|name| {
+                        name.is_empty()
+                            || name.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+                    })
+            }) {
+                return Err(
+                    "terminal.sessions.hosted_on maps node names to other node names".into(),
+                );
+            }
+            map
+        }
+    };
     Ok(Config {
+        host_tags,
+        hosted_on,
+        guest_suffix: v
+            .get("guacamole")
+            .and_then(|g| g.get("guest_suffix"))
+            .and_then(Value::as_str)
+            .filter(|suffix| {
+                suffix
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+            })
+            .unwrap_or_default()
+            .to_owned(),
+        guest_ssh_port: v
+            .get("ports")
+            .and_then(|p| p.get("ssh_wsl"))
+            .and_then(Value::as_integer)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p > 0),
         windows_accounts: remote
             .as_ref()
             .map(Catalogue::windows_accounts)
@@ -767,6 +896,18 @@ fn peer_config<'a>(c: &'a Config, name: &str, address: &str) -> Option<&'a PeerC
         .find(|peer| peer.label.as_deref().unwrap_or(&peer.node) == name || peer.node == address)
 }
 
+/// [`ssh_args`] for a listed host: its own port and host key name where discovery fixed them
+/// (a WSL guest behind its Windows host's forward).
+fn node_ssh_args(c: &Config, node: &Node) -> Vec<String> {
+    ssh_args_with(
+        c,
+        &node.address,
+        &node.name,
+        node.ssh_port,
+        node.host_key_alias.as_deref(),
+    )
+}
+
 fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
     ssh_args_with(c, address, name, None, None)
 }
@@ -933,7 +1074,7 @@ fn windows_sessions(
         .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
     let out = match run_bounded(
         Command::new("ssh")
-            .args(ssh_args(c, &node.address, &node.name))
+            .args(node_ssh_args(c, node))
             .arg(if native {
                 native_windows_command(c, None)
             } else {
@@ -1112,9 +1253,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
         .unwrap_or(&c.inventory_program);
     let remote = format!("{} sessions --root / --list --local", shell_quote(program));
     let out = run_bounded(
-        Command::new("ssh")
-            .args(ssh_args(c, &node.address, &node.name))
-            .arg(remote),
+        Command::new("ssh").args(node_ssh_args(c, node)).arg(remote),
         deadline,
     )
     .map_err(|e| format!("ssh: {e}"))?;
@@ -1139,9 +1278,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
         shell_quote(FORMAT)
     );
     let out = run_bounded(
-        Command::new("ssh")
-            .args(ssh_args(c, &node.address, &node.name))
-            .arg(legacy),
+        Command::new("ssh").args(node_ssh_args(c, node)).arg(legacy),
         deadline,
     )
     .map_err(|e| format!("legacy session inventory: {e}"))?;
@@ -1531,8 +1668,12 @@ fn collect_tailscale_candidates(c: &Config, status_stdout: &[u8]) -> Vec<(Node, 
 }
 
 /// One tailnet node as `(Node, configured)` candidates: one per [[terminal.sessions.peers]]
-/// route naming it, else itself. An unconfigured peer that is offline, or whose OS or HostName
-/// is no MiOS node's, is dropped; a WSL guest's Windows host (`windows_host`) never is.
+/// route naming it, else itself. A peer carrying one of [tailscale.services].host_tags is a
+/// MiOS host and is always kept (offline, or Windows: then listed without a MiOS inventory),
+/// and a tagged Windows host holding a role that is reached through it (MiOS-DEV) also brings
+/// its WSL guest, "<host><guest_suffix>", on its forward of [ports].ssh_wsl. Any other
+/// unconfigured peer that is offline, or whose OS or HostName is no MiOS node's, is dropped; a
+/// WSL guest's Windows host (`windows_host`) never is.
 fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> Vec<(Node, bool)> {
     let field = |k: &str| {
         peer.get(k)
@@ -1547,8 +1688,11 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
         .and_then(|value| value.as_bool())
         .unwrap_or(windows_host);
     let configured = !routes.is_empty();
+    let tags = string_list(peer, "Tags");
+    let tagged = tags.iter().any(|tag| c.host_tags.contains(tag));
     if !configured
         && !windows_host
+        && !tagged
         && (!online
             || !(c.node_os.iter().any(|os| *os == field("OS"))
                 && glob(&c.node_glob, &field("HostName"))))
@@ -1570,9 +1714,11 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
             })
             .collect()
     };
-    let tags = string_list(peer, "Tags");
     let os = field("OS");
-    names
+    // An unconfigured tagged peer that runs no MiOS node OS (a Windows host) is listed with its
+    // rows, but no MiOS session inventory is asked of it.
+    let foreign = !configured && !windows_host && !c.node_os.contains(&os);
+    let mut out: Vec<(Node, bool)> = names
         .into_iter()
         .map(|(name, backend)| {
             (
@@ -1589,11 +1735,64 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
                     availability: None,
                     windows_host,
                     tailnet: None,
+                    ssh_only: foreign
+                        .then(|| format!("{os} host: no MiOS session inventory; SSH shell only")),
+                    tagged,
+                    ..Node::default()
                 },
                 configured,
             )
         })
-        .collect()
+        .collect();
+    // Its WSL guest (MiOS-DEV) has no tailnet address of its own: it is reached through this
+    // host's forward of [ports].ssh_wsl, its host key trusted under the guest's own name.
+    if foreign && !windows_host && !c.guest_suffix.is_empty() {
+        if let (Some(port), Some(catalogue)) = (c.guest_ssh_port, c.remote.as_ref()) {
+            let guest_roles: Vec<String> = catalogue
+                .roles
+                .iter()
+                .filter(|role| !role.reach_via.is_empty())
+                .filter(|role| {
+                    (!role.tailscale_tag.is_empty() && tags.contains(&role.tailscale_tag))
+                        || role.tailscale_tags.iter().any(|tag| tags.contains(tag))
+                })
+                .map(|role| role.id.clone())
+                .collect();
+            let parent = out.first().map(|(node, _)| node.name.clone());
+            if let (false, Some(parent)) = (guest_roles.is_empty(), parent) {
+                // The guest's roles are the guest's: its host keeps only its own.
+                for (host, _) in out.iter_mut() {
+                    if host.roles.iter().any(|role| !guest_roles.contains(role)) {
+                        host.roles.retain(|role| !guest_roles.contains(role));
+                    }
+                }
+                let guest = format!("{parent}{}", c.guest_suffix);
+                if !c
+                    .peers
+                    .iter()
+                    .any(|route| route.label.as_ref().unwrap_or(&route.node) == &guest)
+                {
+                    out.push((
+                        Node {
+                            name: guest.clone(),
+                            address: address.clone(),
+                            online,
+                            dns_name: String::new(),
+                            host_name: guest.clone(),
+                            roles: guest_roles,
+                            ssh_port: Some(port),
+                            host_key_alias: Some(guest),
+                            parent: Some(parent),
+                            tagged,
+                            ..Node::default()
+                        },
+                        true,
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The view's tailnet peers as `(Node, configured)` candidates, then -- on a WSL guest -- its
@@ -1673,14 +1872,12 @@ where
     Q: Fn(&Config, &Node, Instant) -> Result<R, String> + Sync,
     R: Into<PeerInventory>,
 {
-    let mut slots: Vec<(Node, bool, bool)> = candidates
-        .into_iter()
-        .map(|(node, configured)| (node, configured, true))
-        .collect();
+    let mut slots = candidates;
     std::thread::scope(|s| {
-        for (node, configured, keep) in slots.iter_mut() {
-            // A WSL guest's Windows host runs no MiOS inventory: only a configured endpoint is asked.
-            if !node.online || (node.windows_host && !*configured) {
+        for (node, configured) in slots.iter_mut() {
+            // A WSL guest's Windows host runs no MiOS inventory: only a configured endpoint is
+            // asked; neither is a host listed SSH-only.
+            if !node.online || (node.windows_host && !*configured) || node.ssh_only.is_some() {
                 continue;
             }
             s.spawn(|| {
@@ -1688,8 +1885,15 @@ where
                     && c.require_node_probe
                     && !probe_fn(&node.address, c.node_port, deadline)
                 {
-                    *keep = false;
-                    return;
+                    // No MiOS node service answered: a tagged MiOS host is still listed (its
+                    // inventory is asked anyway); any other device is listed SSH-only.
+                    if !node.tagged {
+                        node.ssh_only = Some(format!(
+                            "no MiOS node service answered on port {}; SSH shell only",
+                            c.node_port
+                        ));
+                        return;
+                    }
                 }
                 match query_fn(c, node, deadline).map(Into::into) {
                     Ok(PeerInventory {
@@ -1710,10 +1914,8 @@ where
             });
         }
     });
-    let mut remote: Vec<Node> = slots
-        .into_iter()
-        .filter_map(|(node, _, keep)| keep.then_some(node))
-        .collect();
+    // Nobody is dropped here: a device that does not answer is listed with its reason.
+    let mut remote: Vec<Node> = slots.into_iter().map(|(node, _)| node).collect();
     // Blades, then Nodes, then hosted nodes ([[remote.sessions.roles]] order); online first.
     let rank = |node: &Node| {
         c.remote
@@ -1943,16 +2145,118 @@ struct MenuContext<'a> {
     selected: Option<&'a DesktopSystem>,
     g: &'a Glyphs,
     delivery: Delivery,
+    /// Tree headers flipped from their default open/closed state.
+    toggled: &'a std::collections::BTreeSet<String>,
+}
+
+/// One selector row: what Enter does (None = a heading), its text, its style.
+type Row = (Option<Choice>, Line<'static>, Style);
+
+/// `rows` with every line moved right by `indent`.
+fn indented(rows: Vec<Row>, indent: &str) -> Vec<Row> {
+    rows.into_iter()
+        .map(|(choice, line, style)| (choice, Line::from(format!("{indent}{line}")), style))
+        .collect()
+}
+
+/// One host's [remote.sessions] rows, unindented: every entry and transport its roles offer,
+/// each resolved now so an unreachable target is a notice with its reason. Also the options
+/// entry this host's roles carry (offered once, by the selector's own node).
+fn host_offer_rows(
+    c: &Config,
+    catalogue: &Catalogue,
+    hosts: &[Host],
+    index: usize,
+    delivery: Delivery,
+    g: &Glyphs,
+) -> (Vec<Row>, Option<String>) {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let mesh = Mesh {
+        gateway: hosts.first(),
+        hosts,
+    };
+    let host = &hosts[index];
+    let mut out = Vec::new();
+    let mut options = None;
+    for offer in catalogue.offers(&host.roles, delivery) {
+        let Some(kind) = offer.transport else {
+            options = Some(offer.entry);
+            continue;
+        };
+        let label = menu_text(
+            &format!(
+                "{} {} {}",
+                catalogue.entry_label(&offer.entry),
+                g.sep.trim(),
+                catalogue.transport_label(kind)
+            ),
+            c.console,
+        );
+        match catalogue.resolve(&offer.entry, Some(kind), host, &mesh) {
+            Ok(target) => out.push((
+                Some(Choice::Remote {
+                    node: index,
+                    entry: offer.entry,
+                    transport: Some(kind),
+                }),
+                Line::from(if target.warning.is_some() {
+                    format!("{label} [warning: confirm first]")
+                } else {
+                    label
+                }),
+                Style::default(),
+            )),
+            Err(reason) => out.push((
+                Some(Choice::Notice(reason.clone())),
+                Line::from(format!("{label} [unavailable: {reason}]")),
+                dim,
+            )),
+        }
+    }
+    (out, options)
+}
+
+/// The options rows (where graphical sessions open; Moonlight pairing where a host streams).
+fn options_rows(
+    c: &Config,
+    catalogue: &Catalogue,
+    hosts: &[Host],
+    entry: &str,
+    delivery: Delivery,
+    g: &Glyphs,
+) -> Vec<Row> {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let label = menu_text(catalogue.entry_label(entry), c.console);
+    let mut out = vec![(
+        Some(Choice::RemoteOptions),
+        Line::from(format!(
+            "{label}{}open graphical sessions in: {}",
+            g.sep,
+            delivery.label()
+        )),
+        bold,
+    )];
+    // Pairing is one step here, never Sunshine's web UI: offered where a host streams.
+    if hosts
+        .iter()
+        .any(|host| catalogue.pairs_moonlight(&host.roles))
+    {
+        out.push((
+            Some(Choice::PairStream),
+            Line::from(format!(
+                "{label}{}Pair a Moonlight client (enter the PIN Moonlight shows)",
+                g.sep
+            )),
+            bold,
+        ));
+    }
+    out
 }
 
 /// [remote.sessions] rows: per host, every entry and transport its roles offer, each resolved
 /// now so an unreachable target is a notice with its reason; then the options row once.
-fn remote_rows(
-    c: &Config,
-    nodes: &[Node],
-    delivery: Delivery,
-    g: &Glyphs,
-) -> Vec<(Option<Choice>, Line<'static>, Style)> {
+#[cfg(test)]
+fn remote_rows(c: &Config, nodes: &[Node], delivery: Delivery, g: &Glyphs) -> Vec<Row> {
     let mut out = Vec::new();
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
@@ -1967,104 +2271,338 @@ fn remote_rows(
         return out;
     };
     let hosts: Vec<Host> = nodes.iter().map(|node| remote_host(c, node)).collect();
-    let mesh = Mesh {
-        gateway: hosts.first(),
-        hosts: &hosts,
-    };
     let mut options = None;
-    for (index, (node, host)) in nodes.iter().zip(&hosts).enumerate() {
-        let offers = catalogue.offers(&host.roles, delivery);
-        let mut header = false;
-        for offer in offers {
-            let Some(kind) = offer.transport else {
-                if index == 0 {
-                    options = Some(offer.entry);
-                }
-                continue;
-            };
-            if !header {
-                let roles: Vec<_> = host
-                    .roles
-                    .iter()
-                    .map(|role| catalogue.role_label(role))
-                    .collect();
-                out.push((
-                    None,
-                    Line::from(menu_text(
-                        &format!(
-                            "{}{}{} ({})",
-                            catalogue.title,
-                            g.sep,
-                            node.name,
-                            roles.join(", ")
-                        ),
-                        c.console,
-                    )),
-                    bold,
-                ));
-                header = true;
-            }
-            let label = menu_text(
+    for (index, node) in nodes.iter().enumerate() {
+        let (offers, entry) = host_offer_rows(c, catalogue, &hosts, index, delivery, g);
+        if index == 0 {
+            options = entry;
+        }
+        if offers.is_empty() {
+            continue;
+        }
+        let roles: Vec<_> = hosts[index]
+            .roles
+            .iter()
+            .map(|role| catalogue.role_label(role))
+            .collect();
+        out.push((
+            None,
+            Line::from(menu_text(
                 &format!(
-                    "    {} {} {}",
-                    catalogue.entry_label(&offer.entry),
-                    g.sep.trim(),
-                    catalogue.transport_label(kind)
+                    "{}{}{} ({})",
+                    catalogue.title,
+                    g.sep,
+                    node.name,
+                    roles.join(", ")
                 ),
                 c.console,
-            );
-            match catalogue.resolve(&offer.entry, Some(kind), host, &mesh) {
-                Ok(target) => out.push((
-                    Some(Choice::Remote {
-                        node: index,
-                        entry: offer.entry,
-                        transport: Some(kind),
-                    }),
-                    Line::from(if target.warning.is_some() {
-                        format!("{label} [warning: confirm first]")
-                    } else {
-                        label
-                    }),
-                    Style::default(),
-                )),
-                Err(reason) => out.push((
-                    Some(Choice::Notice(reason.clone())),
-                    Line::from(format!("{label} [unavailable: {reason}]")),
-                    dim,
-                )),
-            }
-        }
-    }
-    if let Some(entry) = options {
-        let label = menu_text(catalogue.entry_label(&entry), c.console);
-        out.push((
-            Some(Choice::RemoteOptions),
-            Line::from(format!(
-                "{label}{}open graphical sessions in: {}",
-                g.sep,
-                delivery.label()
             )),
             bold,
         ));
-        // Pairing is one step here, never Sunshine's web UI: offered where a host streams.
-        if hosts
-            .iter()
-            .any(|host| catalogue.pairs_moonlight(&host.roles))
-        {
-            out.push((
-                Some(Choice::PairStream),
-                Line::from(format!(
-                    "{label}{}Pair a Moonlight client (enter the PIN Moonlight shows)",
-                    g.sep
-                )),
-                bold,
-            ));
-        }
+        out.extend(indented(offers, "    "));
+    }
+    if let Some(entry) = options {
+        out.extend(options_rows(c, catalogue, &hosts, &entry, delivery, g));
     }
     out
 }
 
-fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, Style)> {
+/// The mesh tree: each node's parent (the Blade or host that runs it), or None for a root.
+/// In order: [terminal.sessions.hosted_on]; the host discovery names (a WSL guest synthesized
+/// under its Windows host); this WSL guest's own Windows host; "<host><guest_suffix>"; and a
+/// node sharing a display-owning host's tailnet address (a second OS on the same machine).
+fn hosting(c: &Config, nodes: &[Node]) -> Vec<Option<usize>> {
+    let by_name = |name: &str| nodes.iter().position(|node| node.name == name);
+    let owns = |node: &Node| {
+        c.remote
+            .as_ref()
+            .is_some_and(|catalogue| catalogue.owns_display(&node.roles))
+    };
+    let mut parent: Vec<Option<usize>> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| {
+            c.hosted_on
+                .get(&node.name)
+                .and_then(|host| by_name(host))
+                .or_else(|| node.parent.as_deref().and_then(by_name))
+                .or_else(|| {
+                    node.local
+                        .then(|| nodes.iter().position(|n| n.windows_host))
+                        .flatten()
+                })
+                .or_else(|| {
+                    (!c.guest_suffix.is_empty())
+                        .then(|| node.name.strip_suffix(&c.guest_suffix))
+                        .flatten()
+                        .filter(|host| !host.is_empty())
+                        .and_then(by_name)
+                })
+                .or_else(|| {
+                    (!node.address.is_empty() && !owns(node))
+                        .then(|| {
+                            nodes
+                                .iter()
+                                .enumerate()
+                                .position(|(j, n)| j != i && n.address == node.address && owns(n))
+                        })
+                        .flatten()
+                })
+                .filter(|&p| p != i)
+        })
+        .collect();
+    // A loop in the map (a hosted on b, b hosted on a) leaves the node that closes it a root.
+    for i in 0..parent.len() {
+        let mut seen = vec![false; parent.len()];
+        seen[i] = true;
+        let mut at = i;
+        while let Some(p) = parent[at] {
+            if seen[p] {
+                parent[i] = None;
+                break;
+            }
+            seen[p] = true;
+            at = p;
+        }
+    }
+    parent
+}
+
+/// What the selector's tree is drawn for (one tab).
+struct Tree<'a> {
+    c: &'a Config,
+    nodes: &'a [Node],
+    nested: &'a [NestedSession],
+    parent: Vec<Option<usize>>,
+    hosts: Vec<Host>,
+    view: &'a MenuView,
+    /// Headers the user flipped from their default (open/closed).
+    toggled: &'a std::collections::BTreeSet<String>,
+    /// A search is running: every branch is open so a nested row can match.
+    searching: bool,
+    delivery: Delivery,
+    workspace: Option<&'a str>,
+    g: &'a Glyphs,
+}
+
+impl Tree<'_> {
+    /// Remote-desktop submenus and the other-devices group start closed (except on the Remote
+    /// desktop tab, where hosts list their rows directly); hosts start open.
+    fn open(&self, key: &str) -> bool {
+        if self.searching {
+            return true;
+        }
+        let closed = key == OTHER_DEVICES || key.starts_with("rd:");
+        closed == self.toggled.contains(key)
+    }
+
+    fn mark(&self, key: &str) -> &'static str {
+        if self.open(key) {
+            self.g.open
+        } else {
+            self.g.closed
+        }
+    }
+
+    /// A device listed only because it is on the tailnet (no MiOS host tag, no route, no MiOS
+    /// node service answering) goes in the closed "Other tailnet devices" group.
+    fn other(&self, i: usize) -> bool {
+        let node = &self.nodes[i];
+        !node.local
+            && !node.tagged
+            && node.ssh_only.is_some()
+            && !self.parent.contains(&Some(i))
+            && self.parent[i].is_none()
+    }
+
+    fn children(&self, i: usize) -> Vec<usize> {
+        (0..self.nodes.len())
+            .filter(|&j| self.parent[j] == Some(i))
+            .collect()
+    }
+
+    fn state(&self, n: &Node) -> String {
+        if n.local {
+            match &n.tailnet {
+                Some(note) => format!("this node ({note})"),
+                None => "this node".to_owned(),
+            }
+        } else if !n.online {
+            "offline".to_owned()
+        } else if let Some(e) = &n.error {
+            format!("unreachable: {e}")
+        } else if n.windows_host {
+            format!("{} (this guest's Windows host)", n.address)
+        } else if let Some(port) = n.ssh_port {
+            format!("{}:{port}", n.address)
+        } else {
+            n.address.clone()
+        }
+    }
+
+    fn roles(&self, n: &Node) -> String {
+        self.c
+            .remote
+            .as_ref()
+            .map(|catalogue| {
+                n.roles
+                    .iter()
+                    .map(|role| catalogue.role_label(role).to_owned())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    }
+
+    /// This host's remote desktop rows (unindented), empty when it offers none.
+    fn offers(&self, i: usize) -> Vec<Row> {
+        match &self.c.remote {
+            Some(catalogue) => {
+                host_offer_rows(self.c, catalogue, &self.hosts, i, self.delivery, self.g).0
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Does this host, or any host it runs, have something to show on this tab?
+    fn shows(&self, i: usize) -> bool {
+        *self.view != MenuView::Remote
+            || !self.offers(i).is_empty()
+            || self.children(i).into_iter().any(|j| self.shows(j))
+    }
+
+    /// One host and, nested under it, what it runs: its sessions, an SSH shell where it has no
+    /// MiOS inventory, its remote desktops (a submenu, or directly on the Remote desktop tab),
+    /// its nested seats (this node), then the nodes it hosts, each the same way one level in.
+    fn node(&self, i: usize, depth: usize, out: &mut Vec<Row>) {
+        if !self.shows(i) {
+            return;
+        }
+        let n = &self.nodes[i];
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let pad = "    ".repeat(depth);
+        let inner = "    ".repeat(depth + 1);
+        let key = format!("node:{}", n.name);
+        let roles = self.roles(n);
+        let roles = if roles.is_empty() {
+            String::new()
+        } else {
+            format!("{roles}{}", self.g.sep)
+        };
+        out.push((
+            Some(Choice::Toggle(key.clone())),
+            Line::from(menu_text(
+                &format!(
+                    "{pad}{}{}{}{roles}{}",
+                    self.mark(&key),
+                    n.name,
+                    self.g.sep,
+                    self.state(n)
+                ),
+                self.c.console,
+            )),
+            if n.online {
+                bold
+            } else {
+                bold.add_modifier(Modifier::DIM)
+            },
+        ));
+        if !self.open(&key) {
+            return;
+        }
+        let offers = self.offers(i);
+        if *self.view == MenuView::Remote {
+            out.extend(indented(offers, &inner));
+        } else {
+            out.extend(indented(node_rows(n, i, self.workspace), &inner));
+            if let Some(reason) = &n.ssh_only {
+                if n.online && !n.local {
+                    out.push((
+                        Some(Choice::SshShell { node: i }),
+                        Line::from(format!("{inner}SSH shell{}{reason}", self.g.sep)),
+                        Style::default(),
+                    ));
+                }
+            }
+            if n.local {
+                out.extend(indented(nested_rows(self.nested), &inner));
+            }
+            if !offers.is_empty() {
+                let rd = format!("rd:{}", n.name);
+                out.push((
+                    Some(Choice::Toggle(rd.clone())),
+                    Line::from(format!(
+                        "{inner}{}Remote desktop{}{}",
+                        self.mark(&rd),
+                        self.g.sep,
+                        offers.len()
+                    )),
+                    bold,
+                ));
+                if self.open(&rd) {
+                    out.extend(indented(offers, &format!("{inner}    ")));
+                }
+            }
+            if !n.online && !n.local {
+                out.push((
+                    Some(Choice::Notice(format!("{} is offline", n.name))),
+                    Line::from(format!("{inner}offline: nothing to open until it is back")),
+                    dim,
+                ));
+            }
+        }
+        for child in self.children(i) {
+            self.node(child, depth + 1, out);
+        }
+    }
+
+    /// Every root host (the one holding this node first), then the other-devices group.
+    fn rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        let root_of = |mut i: usize| {
+            while let Some(p) = self.parent[i] {
+                i = p;
+            }
+            i
+        };
+        let local_root = self.nodes.iter().position(|n| n.local).map(root_of);
+        let mut roots: Vec<usize> = (0..self.nodes.len())
+            .filter(|&i| self.parent[i].is_none() && !self.other(i))
+            .collect();
+        if let Some(first) = local_root {
+            roots.retain(|&i| i != first);
+            roots.insert(0, first);
+        }
+        for root in roots {
+            self.node(root, 0, &mut out);
+        }
+        let others: Vec<usize> = (0..self.nodes.len()).filter(|&i| self.other(i)).collect();
+        if !others.is_empty() && *self.view != MenuView::Remote {
+            out.push((
+                Some(Choice::Toggle(OTHER_DEVICES.into())),
+                Line::from(format!(
+                    "{}Other tailnet devices{}{} (no MiOS node service answered)",
+                    self.mark(OTHER_DEVICES),
+                    self.g.sep,
+                    others.len()
+                )),
+                Style::default().add_modifier(Modifier::BOLD),
+            ));
+            if self.open(OTHER_DEVICES) {
+                for i in others {
+                    self.node(i, 1, &mut out);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The closed group of tailnet devices that are not (yet) MiOS hosts.
+const OTHER_DEVICES: &str = "group:other";
+
+fn menu_rows(context: MenuContext<'_>) -> Vec<Row> {
     let MenuContext {
         c,
         nodes,
@@ -2076,57 +2614,108 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
         selected,
         g,
         delivery,
+        toggled,
     } = context;
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let mut out = vec![
-        (
-            Some(Choice::View(MenuView::Systems)),
-            Line::from(format!(
-                "[ {} ]  {} desktops / {} nodes",
-                c.menu.systems_title,
-                discovery.systems.len(),
-                nodes.len()
-            )),
-            bold,
-        ),
-        (
-            Some(Choice::View(MenuView::Apps)),
-            Line::from(format!(
-                "[ {} ]  {} local desktop / {} TUI",
-                c.menu.apps_title,
-                discovery.apps.len(),
-                c.apps.len()
-            )),
-            bold,
-        ),
-        (
-            Some(Choice::View(MenuView::All)),
-            Line::from("[ All apps and sessions ]"),
-            bold,
-        ),
-    ];
-    let mut body = Vec::new();
-    if *view != MenuView::Apps {
-        body = rows(nodes, querying, &[], nested, Some(&c.default_session), g);
-        body.retain(|row| match &row.0 {
-            Some(Choice::New { node }) => {
-                !peer_config(c, &nodes[*node].name, &nodes[*node].address).is_some_and(|peer| {
-                    matches!(
-                        peer.backend,
-                        PeerBackend::WindowsInterop | PeerBackend::NativeWindows
-                    )
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let remote_count = {
+        let hosts: Vec<Host> = nodes.iter().map(|node| remote_host(c, node)).collect();
+        c.remote.as_ref().map_or(0, |catalogue| {
+            (0..nodes.len())
+                .map(|i| {
+                    host_offer_rows(c, catalogue, &hosts, i, delivery, g)
+                        .0
+                        .len()
                 })
+                .sum::<usize>()
+        })
+    };
+    let mut out: Vec<Row> = MenuView::ORDER
+        .iter()
+        .map(|tab| {
+            let text = match tab {
+                MenuView::Systems => format!(
+                    "[ {} ]  {} nodes / {} sessions",
+                    c.menu.systems_title,
+                    nodes.len(),
+                    nodes.iter().map(|n| n.sessions.len()).sum::<usize>()
+                ),
+                MenuView::Remote => format!("[ Remote desktop ]  {remote_count} targets"),
+                MenuView::Apps => format!(
+                    "[ {} ]  {} local desktop / {} TUI",
+                    c.menu.apps_title,
+                    discovery.apps.len(),
+                    c.apps.len()
+                ),
+                MenuView::All => "[ All apps and sessions ]".to_owned(),
+            };
+            (Some(Choice::View(tab.clone())), Line::from(text), bold)
+        })
+        .collect();
+    let tree = Tree {
+        c,
+        nodes,
+        nested,
+        parent: hosting(c, nodes),
+        hosts: nodes.iter().map(|node| remote_host(c, node)).collect(),
+        view,
+        toggled,
+        searching: !query.is_empty(),
+        delivery,
+        workspace: Some(c.default_session.as_str()),
+        g,
+    };
+    let mut body = Vec::new();
+    if matches!(view, MenuView::Systems | MenuView::All | MenuView::Remote) {
+        if *view == MenuView::Remote {
+            if let Some(error) = &c.remote_error {
+                body.push((
+                    Some(Choice::Notice(error.clone())),
+                    Line::from(format!("Remote sessions unavailable: {error}")),
+                    dim,
+                ));
             }
-            _ => true,
-        });
-        body.push((None, Line::from(c.menu.systems_title.clone()), bold));
+        }
+        body.extend(tree.rows());
+        if querying {
+            body.push((
+                None,
+                Line::from(format!("tailnet nodes{}querying{}", g.sep, g.more)),
+                dim,
+            ));
+        }
+    }
+    if matches!(view, MenuView::Remote | MenuView::All) {
+        if let Some(catalogue) = &c.remote {
+            let entry = (0..nodes.len().min(1))
+                .find_map(|i| host_offer_rows(c, catalogue, &tree.hosts, i, delivery, g).1);
+            if let Some(entry) = entry {
+                body.extend(options_rows(c, catalogue, &tree.hosts, &entry, delivery, g));
+            }
+        }
+        if *view == MenuView::Remote && remote_count == 0 && c.remote_error.is_none() {
+            body.push((
+                Some(Choice::Notice(
+                    "No remote desktop is offered on the mesh".into(),
+                )),
+                Line::from("    No host offers a remote desktop or stream right now"),
+                dim,
+            ));
+        }
+    }
+    if matches!(view, MenuView::Apps | MenuView::All) {
+        body.push((
+            None,
+            Line::from(format!("{} - run apps on", c.menu.systems_title)),
+            bold,
+        ));
         if discovery.systems.is_empty() {
             body.push((
                 Some(Choice::Notice("No ready desktop systems discovered".into())),
                 Line::from(
                     "    No ready desktop systems; configured guests are not assumed running",
                 ),
-                Style::default().add_modifier(Modifier::DIM),
+                dim,
             ));
         }
         for system in &discovery.systems {
@@ -2136,19 +2725,21 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
             } else {
                 Choice::Notice(format!("{}: {status}", system.label))
             };
+            let mark = if selected.is_some_and(|s| s.selector == system.selector) {
+                g.pick
+            } else {
+                ""
+            };
             body.push((
                 Some(action),
                 Line::from(format!(
-                    "    {} [{}]",
+                    "    {mark}{} [{}]",
                     menu_text(&system.label, c.console),
                     status
                 )),
                 Style::default(),
             ));
         }
-        body.extend(remote_rows(c, nodes, delivery, g));
-    }
-    if *view != MenuView::Systems {
         body.push((
             None,
             Line::from(format!("{} - local catalogue", c.menu.apps_title)),
@@ -2205,6 +2796,13 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
             ));
         }
     }
+    if matches!(view, MenuView::Systems | MenuView::All) {
+        body.push((
+            Some(Choice::Shell),
+            Line::from("MiOS-Tmux shell"),
+            Style::default(),
+        ));
+    }
     let query_lower = query.to_lowercase();
     let mut matches = 0;
     for row in body {
@@ -2213,7 +2811,7 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
             out.push(row);
         }
     }
-    if !query.is_empty() && *view != MenuView::Systems {
+    if !query.is_empty() && matches!(view, MenuView::Apps | MenuView::All) {
         if matches == 0 {
             out.push((
                 None,
@@ -2240,7 +2838,7 @@ fn menu_rows(context: MenuContext<'_>) -> Vec<(Option<Choice>, Line<'static>, St
         out.push((
             Some(Choice::Notice(error.clone())),
             Line::from(error.clone()),
-            Style::default().add_modifier(Modifier::DIM),
+            dim,
         ));
     }
     out
@@ -2311,6 +2909,112 @@ impl Drop for TermGuard {
     }
 }
 
+/// A node's own rows, unindented: the MiOS AI Workspace (this node), its tmux sessions and a
+/// new bare Tmux-OS session where it can start one.
+fn node_rows(n: &Node, i: usize, workspace: Option<&str>) -> Vec<Row> {
+    let mut out = Vec::new();
+    // Application entry stays first even when the default session is active.
+    // A bare session with the same name is not proof of a workspace.
+    if n.local && workspace.is_some() {
+        out.push((
+            Some(Choice::Workspace),
+            Line::from("MiOS AI Workspace"),
+            Style::default(),
+        ));
+    }
+    for s in &n.sessions {
+        let mark = if s.unavailable.is_some() {
+            "attach unavailable (Windows ConPTY required)"
+        } else if s.attached {
+            "attached"
+        } else {
+            "detached"
+        };
+        out.push((
+            Some(session_choice(i, s)),
+            Line::from(format!("{}   {} window(s), {mark}", s.name, s.windows)),
+            Style::default(),
+        ));
+    }
+    // A WSL guest's Windows host starts no bare Tmux-OS session over a MiOS node's ssh, and a
+    // host listed SSH-only has no Tmux-OS to start.
+    if n.online
+        && n.error.is_none()
+        && !n.windows_host
+        && n.ssh_only.is_none()
+        && !n
+            .sessions
+            .iter()
+            .any(|session| session.unavailable.is_some())
+    {
+        out.push((
+            Some(Choice::New { node: i }),
+            Line::from("+ new bare Tmux-OS session"),
+            Style::default(),
+        ));
+    }
+    out
+}
+
+/// This node's nested seats and their sessions, unindented.
+fn nested_rows(nested: &[NestedSession]) -> Vec<Row> {
+    let mut out = Vec::new();
+    for n in nested {
+        let label = if !n.seat.is_empty() {
+            format!("seat {}", n.seat)
+        } else {
+            format!("socket {}", n.tmux_socket)
+        };
+        let mut meta = Vec::new();
+        if !n.target.is_empty() {
+            meta.push(n.target.clone());
+        }
+        if !n.user.is_empty() {
+            meta.push(format!("user:{}", n.user));
+        }
+        let info = if meta.is_empty() {
+            label
+        } else {
+            format!("{label} ({})", meta.join(", "))
+        };
+        out.push((
+            None,
+            Line::from(format!("Nested {info}")),
+            Style::default().add_modifier(Modifier::DIM),
+        ));
+        for s in &n.sessions {
+            let mark = if s.unavailable.is_some() {
+                "attach unavailable (Windows ConPTY required)"
+            } else if s.attached {
+                "attached"
+            } else {
+                "detached"
+            };
+            out.push((
+                Some(Choice::AttachNested {
+                    socket: n.tmux_socket.clone(),
+                    session: s.name.clone(),
+                    tmux_root: n.tmux_root.clone(),
+                }),
+                Line::from(format!("    {}   {} window(s), {mark}", s.name, s.windows)),
+                Style::default(),
+            ));
+        }
+        out.push((
+            Some(Choice::NewNested {
+                socket: n.tmux_socket.clone(),
+                tmux_root: n.tmux_root.clone(),
+            }),
+            Line::from("    + new bare Tmux-OS session"),
+            Style::default(),
+        ));
+    }
+    out
+}
+
+/// The flat session list (each node's heading, then its rows; this node's TUIs after its own
+/// block): what `--list` reasons about, and the shape older callers test.
+#[cfg(test)]
 fn rows(
     nodes: &[Node],
     querying: bool,
@@ -2318,7 +3022,7 @@ fn rows(
     nested: &[NestedSession],
     workspace: Option<&str>,
     g: &Glyphs,
-) -> Vec<(Option<Choice>, Line<'static>, Style)> {
+) -> Vec<Row> {
     let mut out = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
         let state = if n.local {
@@ -2340,44 +3044,10 @@ fn rows(
             Line::from(format!("{}{}{state}", n.name, g.sep)),
             Style::default().add_modifier(Modifier::BOLD),
         ));
-        // Application entry stays first even when the default session is active.
-        // A bare session with the same name is not proof of a workspace.
-        if i == 0 && n.local && workspace.is_some() {
-            out.push((
-                Some(Choice::Workspace),
-                Line::from("    MiOS AI Workspace"),
-                Style::default(),
-            ));
-        }
-        for s in &n.sessions {
-            let mark = if s.unavailable.is_some() {
-                "attach unavailable (Windows ConPTY required)"
-            } else if s.attached {
-                "attached"
-            } else {
-                "detached"
-            };
-            out.push((
-                Some(session_choice(i, s)),
-                Line::from(format!("    {}   {} window(s), {mark}", s.name, s.windows)),
-                Style::default(),
-            ));
-        }
-        // A WSL guest's Windows host starts no bare Tmux-OS session over a MiOS node's ssh.
-        if n.online
-            && n.error.is_none()
-            && !n.windows_host
-            && !n
-                .sessions
-                .iter()
-                .any(|session| session.unavailable.is_some())
-        {
-            out.push((
-                Some(Choice::New { node: i }),
-                Line::from("    + new bare Tmux-OS session"),
-                Style::default(),
-            ));
-        }
+        out.extend(indented(
+            node_rows(n, i, workspace.filter(|_| i == 0)),
+            "    ",
+        ));
         // This node's TUIs follow its own block at once, so tailnet rows arriving later never move them.
         if i == 0 && !apps.is_empty() {
             out.push((
@@ -2400,59 +3070,7 @@ fn rows(
             Line::from(format!("Nested sessions{}this node", g.sep)),
             Style::default().add_modifier(Modifier::BOLD),
         ));
-        for n in nested {
-            let label = if !n.seat.is_empty() {
-                format!("seat {}", n.seat)
-            } else {
-                format!("socket {}", n.tmux_socket)
-            };
-            let mut meta = Vec::new();
-            if !n.target.is_empty() {
-                meta.push(n.target.clone());
-            }
-            if !n.user.is_empty() {
-                meta.push(format!("user:{}", n.user));
-            }
-            let info = if meta.is_empty() {
-                label
-            } else {
-                format!("{label} ({})", meta.join(", "))
-            };
-            out.push((
-                None,
-                Line::from(format!("    {info}")),
-                Style::default().add_modifier(Modifier::DIM),
-            ));
-            for s in &n.sessions {
-                let mark = if s.unavailable.is_some() {
-                    "attach unavailable (Windows ConPTY required)"
-                } else if s.attached {
-                    "attached"
-                } else {
-                    "detached"
-                };
-                out.push((
-                    Some(Choice::AttachNested {
-                        socket: n.tmux_socket.clone(),
-                        session: s.name.clone(),
-                        tmux_root: n.tmux_root.clone(),
-                    }),
-                    Line::from(format!(
-                        "        {}   {} window(s), {mark}",
-                        s.name, s.windows
-                    )),
-                    Style::default(),
-                ));
-            }
-            out.push((
-                Some(Choice::NewNested {
-                    socket: n.tmux_socket.clone(),
-                    tmux_root: n.tmux_root.clone(),
-                }),
-                Line::from("        + new bare Tmux-OS session"),
-                Style::default(),
-            ));
-        }
+        out.extend(indented(nested_rows(nested), "    "));
     }
     if querying {
         out.push((
@@ -2496,12 +3114,12 @@ fn navigate(
     {
         match key {
             KeyCode::Left => return cur.saturating_sub(1),
-            KeyCode::Right => return (cur + 1).min(2),
+            KeyCode::Right => return (cur + 1).min(TABS - 1),
             KeyCode::Down => {
                 return table
                     .iter()
                     .enumerate()
-                    .skip(3)
+                    .skip(TABS)
                     .find(|(_, row)| row.0.is_some())
                     .map_or(cur, |(index, _)| index)
             }
@@ -2555,7 +3173,7 @@ fn navigate(
 #[derive(Clone, Copy, Default)]
 struct SelectorHitboxes {
     viewport: Rect,
-    navigation: [Rect; 3],
+    navigation: [Rect; TABS],
     content: Rect,
     content_start: usize,
     footer: Rect,
@@ -2639,7 +3257,7 @@ fn selector_footer(
     let help = if area.width >= 180 {
         g.help
     } else if area.width >= 58 {
-        "Enter open  / Find  Tab new  PgUp/Dn page  Esc shell"
+        "Enter open  Left/Right fold  / Find  Tab new  Esc shell"
     } else if area.width >= 34 {
         "Enter open  / Find  Esc shell"
     } else if area.width >= 24 {
@@ -2750,31 +3368,27 @@ fn paint_selector(
     ])
     .areas(inner);
     let navigation = if tabs_visible {
-        Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas(navigation)
+        Layout::horizontal([Constraint::Ratio(1, TABS as u32); TABS]).areas(navigation)
     } else {
-        [Rect::default(); 3]
+        [Rect::default(); TABS]
     };
-    let content_start = if tabs_visible { 3 } else { 0 };
+    let content_start = if tabs_visible { TABS } else { 0 };
     let highlight = Style::default()
         .bg(accent)
         .fg(bg)
         .add_modifier(Modifier::BOLD);
     if tabs_visible {
-        let labels = c
-            .menu
-            .tabs
-            .as_ref()
-            .map(|tabs| tabs.each_ref().map(String::as_str))
-            .unwrap_or([
-                c.menu.systems_title.as_str(),
-                c.menu.apps_title.as_str(),
-                "All",
-            ]);
-        let active = match view {
-            MenuView::Systems => 0,
-            MenuView::Apps => 1,
-            MenuView::All => 2,
+        let defaults = [
+            c.menu.systems_title.as_str(),
+            "Remote desktop",
+            c.menu.apps_title.as_str(),
+            "All",
+        ];
+        let labels: Vec<&str> = match c.menu.tabs.as_ref() {
+            Some(tabs) if tabs.len() == TABS => tabs.iter().map(String::as_str).collect(),
+            _ => defaults.to_vec(),
         };
+        let active = view.index();
         for (index, area) in navigation.iter().enumerate() {
             let style = if state.selected() == Some(index) {
                 highlight
@@ -2797,7 +3411,10 @@ fn paint_selector(
         .skip(content_start)
         .map(|(choice, line, style)| {
             let value = menu_text(&line.to_string(), c.console);
-            let indent = if value.starts_with(' ') { "  " } else { "" };
+            // Tree depth survives the whitespace squeeze: four leading spaces are one level,
+            // drawn two cells deep.
+            let lead = value.len() - value.trim_start_matches(' ').len();
+            let indent = " ".repeat(lead.div_ceil(2));
             let value = format!(
                 "{indent}{}",
                 value.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -2809,7 +3426,7 @@ fn paint_selector(
                     .saturating_sub(Line::from(g.pick).width() as u16),
                 false,
             ))
-            .style(if choice.is_none() {
+            .style(if matches!(choice, None | Some(Choice::Toggle(_))) {
                 style.fg(accent)
             } else {
                 style.fg(fg)
@@ -2848,6 +3465,13 @@ fn paint_selector(
     }
 }
 
+/// Flip one tree branch from its default open/closed state (or back).
+fn flip(toggled: &mut std::collections::BTreeSet<String>, key: &str) {
+    if !toggled.remove(key) {
+        toggled.insert(key.to_owned());
+    }
+}
+
 fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
     let mut current = initial.clone();
     let c = &mut current;
@@ -2862,6 +3486,7 @@ fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
     let mut menu_pending = Some(spawn_menu(c));
     let mut discovery = MenuDiscovery::default();
     let mut view = MenuView::Systems;
+    let mut toggled = std::collections::BTreeSet::new();
     let mut query = String::new();
     let mut searching = false;
     let mut focus_content = false;
@@ -2949,6 +3574,7 @@ fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
             selected: target,
             g,
             delivery,
+            toggled: &toggled,
         });
         state.select(
             remembered
@@ -2961,7 +3587,7 @@ fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
                         table
                             .iter()
                             .enumerate()
-                            .skip(3)
+                            .skip(TABS)
                             .find(|(_, r)| r.0.is_some())
                             .map(|(i, _)| i)
                     }
@@ -3049,6 +3675,43 @@ fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
                     cur
                 }
                 KeyCode::Char('s') | KeyCode::Char('q') | KeyCode::Esc => break Ok(Choice::Shell),
+                // Left folds the branch the selection is in (its own, or the nearest enclosing
+                // one), Right unfolds a closed branch; elsewhere they move between tabs.
+                code @ (KeyCode::Left | KeyCode::Right)
+                    if !table
+                        .get(cur)
+                        .is_some_and(|row| matches!(row.0, Some(Choice::View(_)))) =>
+                {
+                    let open = |row: &Row| row.1.to_string().contains(g.open.trim());
+                    let lead = |row: &Row| {
+                        let text = row.1.to_string();
+                        text.len() - text.trim_start().len()
+                    };
+                    match (code, table.get(cur)) {
+                        (KeyCode::Right, Some(row @ (Some(Choice::Toggle(key)), _, _)))
+                            if !open(row) =>
+                        {
+                            flip(&mut toggled, key);
+                            cur
+                        }
+                        (KeyCode::Left, Some(row @ (Some(Choice::Toggle(key)), _, _)))
+                            if open(row) =>
+                        {
+                            flip(&mut toggled, key);
+                            cur
+                        }
+                        (KeyCode::Left, Some(row)) => {
+                            let depth = lead(row);
+                            table[..cur]
+                                .iter()
+                                .rposition(|r| {
+                                    matches!(r.0, Some(Choice::Toggle(_))) && lead(r) < depth
+                                })
+                                .unwrap_or(cur)
+                        }
+                        _ => cur,
+                    }
+                }
                 code => navigate(&table, cur, code, page),
             },
             Event::Mouse(m) => match m.kind {
@@ -3087,6 +3750,7 @@ fn pick(initial: &Config) -> Result<(Choice, Vec<Node>), String> {
                     Choice::Notice(message) => {
                         status = message;
                     }
+                    Choice::Toggle(key) => flip(&mut toggled, &key),
                     Choice::RemoteOptions => {
                         let at = deliveries.iter().position(|d| *d == delivery).unwrap_or(0);
                         delivery = deliveries
@@ -3252,9 +3916,15 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             .arg(name)
             .env("MIOS_EXECUTION_SESSION", session)
             .exec(),
-        Choice::View(_) | Choice::SelectSystem(_) | Choice::Notice(_) | Choice::RemoteOptions => {
-            return "Menu selection is not an execution request".into()
-        }
+        Choice::View(_)
+        | Choice::SelectSystem(_)
+        | Choice::Notice(_)
+        | Choice::RemoteOptions
+        | Choice::Toggle(_) => return "Menu selection is not an execution request".into(),
+        Choice::SshShell { node } => Command::new("ssh")
+            .arg("-t")
+            .args(node_ssh_args(c, &nodes[node]))
+            .exec(),
         Choice::Remote {
             node,
             entry,
@@ -3279,7 +3949,7 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             session,
         } => Command::new("ssh")
             .arg("-t")
-            .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
+            .args(node_ssh_args(c, &nodes[node]))
             .arg(format!(
                 "{} sessions --root / --attach-socket {} --attach-session {}",
                 shell_quote(
@@ -3321,18 +3991,18 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
         {
             Command::new("ssh")
                 .arg("-tt")
-                .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
+                .args(node_ssh_args(c, &nodes[node]))
                 .arg(native_windows_command(c, Some(&session)))
                 .exec()
         }
         Choice::Attach { node, session } => Command::new("ssh")
             .arg("-t")
-            .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
+            .args(node_ssh_args(c, &nodes[node]))
             .arg(format!("{TERMINAL} --session {}", shell_quote(&session)))
             .exec(),
         Choice::New { node } => Command::new("ssh")
             .arg("-t")
-            .args(ssh_args(c, &nodes[node].address, &nodes[node].name))
+            .args(node_ssh_args(c, &nodes[node]))
             .arg(format!("{TERMINAL} --bare"))
             .exec(),
         Choice::Shell => Command::new(TERMINAL).arg("--bare").exec(),
@@ -3640,7 +4310,7 @@ fn pair_command(
                 .collect();
             let mut command = Command::new("ssh");
             command
-                .args(ssh_args(c, &node.address, &node.name))
+                .args(node_ssh_args(c, node))
                 .arg(remote.join(" "));
             Ok(command)
         }
@@ -4332,6 +5002,7 @@ mod tests {
             selected: None,
             g: &ASCII,
             delivery: Delivery::Both,
+            toggled: &Default::default(),
         })
     }
 
@@ -4607,10 +5278,13 @@ mod tests {
             selected: Some(&system),
             g: &ASCII,
             delivery: Delivery::Both,
+            toggled: &Default::default(),
         });
-        // Systems lead (Blades, Nodes, hosted nodes); the app catalogue follows.
+        // Systems lead (Blades, Nodes, hosted nodes); remote desktops, then the app catalogue.
         assert_eq!(table[0].0, Some(Choice::View(MenuView::Systems)));
-        assert_eq!(table[1].0, Some(Choice::View(MenuView::Apps)));
+        assert_eq!(table[1].0, Some(Choice::View(MenuView::Remote)));
+        assert_eq!(table[2].0, Some(Choice::View(MenuView::Apps)));
+        assert_eq!(table[3].0, Some(Choice::View(MenuView::All)));
         assert!(table.iter().any(|r| r.0
             == Some(Choice::GlobalLaunch {
                 name: "org.fixture.Any".into(),
@@ -4632,6 +5306,7 @@ mod tests {
             selected: None,
             g: &ASCII,
             delivery: Delivery::Both,
+            toggled: &Default::default(),
         });
         assert!(
             !blocked
@@ -4674,6 +5349,7 @@ mod tests {
             selected: Some(&system),
             g: &ASCII,
             delivery: Delivery::Both,
+            toggled: &Default::default(),
         });
         assert!(table.iter().any(|r| r.0
             == Some(Choice::GlobalLaunch {
@@ -4691,6 +5367,7 @@ mod tests {
             selected: Some(&system),
             g: &ASCII,
             delivery: Delivery::Both,
+            toggled: &Default::default(),
         });
         assert!(requested.iter().any(|r| r.0
             == Some(Choice::GlobalLaunch {
@@ -4711,6 +5388,7 @@ mod tests {
             selected: Some(&unavailable),
             g: &ASCII,
             delivery: Delivery::Both,
+            toggled: &Default::default(),
         });
         assert!(!blocked
             .iter()
@@ -4850,11 +5528,20 @@ mod tests {
             windows_host_probe: String::new(),
             tailnet: Ok(tailnet::Settings::default()),
             mesh_identity: None,
+            host_tags: vec!["tag:mios-blade".into(), "tag:mios-dev".into()],
+            guest_suffix: "-dev".into(),
+            guest_ssh_port: Some(22),
+            hosted_on: Default::default(),
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
                 apps_title: "Global apps".into(),
                 systems_title: "Systems and sessions".into(),
-                tabs: Some(["Systems".into(), "Apps".into(), "All".into()]),
+                tabs: Some(vec![
+                    "Systems".into(),
+                    "Remote desktop".into(),
+                    "Apps".into(),
+                    "All".into(),
+                ]),
                 inventory_program: "mios-gen".into(),
                 launch_program: "/usr/libexec/mios/mios-launch".into(),
                 probe_program: "/usr/libexec/mios/mios-computer-use".into(),
@@ -5264,7 +5951,10 @@ mod tests {
             navigate(&t, mios, KeyCode::PageDown, 2),
             at(Choice::New { node: 0 })
         );
-        assert_eq!(navigate(&t, at(Choice::Shell), KeyCode::PageUp, 100), workspace);
+        assert_eq!(
+            navigate(&t, at(Choice::Shell), KeyCode::PageUp, 100),
+            workspace
+        );
         for r in &t {
             assert!(r.0.is_some() || r.1.to_string().contains("this node"));
         }
@@ -5529,7 +6219,8 @@ mod tests {
     }
 
     #[test]
-    fn filter_discovered_non_mios_peers_keeps_configured_errors_and_drops_unconfigured_non_mios() {
+    fn filter_discovered_non_mios_peers_keeps_configured_errors_and_lists_silent_devices_ssh_only()
+    {
         let c = cfg(3);
         let candidates = vec![
             (
@@ -5589,7 +6280,11 @@ mod tests {
                 }
             },
         );
-        assert!(!result.iter().any(|n| n.name == "kvm-0000"));
+        // A device whose MiOS node service is silent is listed SSH-only, never asked for an
+        // inventory (its query would have failed) and never dropped.
+        let kvm = result.iter().find(|n| n.name == "kvm-0000").unwrap();
+        assert!(kvm.ssh_only.as_deref().unwrap().contains("SSH shell only"));
+        assert!(kvm.error.is_none() && kvm.sessions.is_empty());
         let ps5 = result.iter().find(|n| n.name == "mios-ps5").unwrap();
         assert_eq!(ps5.sessions.len(), 1);
         let win = result
@@ -6589,4 +7284,312 @@ mod tests {
         );
         assert!(view.status.is_some() || view.reason.is_some());
     }
+
+    /// Tagged MiOS hosts are always listed: an offline Blade, and a Windows host (SSH-only) that
+    /// also brings its WSL guest (MiOS-DEV) on its forward of [ports].ssh_wsl, nested under it.
+    #[test]
+    fn tagged_hosts_are_listed_and_a_windows_host_brings_its_wsl_guest() {
+        let c = remote_cfg();
+        let status = serde_json::json!({
+            "Peer": {
+                "p1": {
+                    "DNSName": "blade-x.example.ts.net.",
+                    "HostName": "blade-x",
+                    "OS": "linux",
+                    "Online": false,
+                    "Tags": ["tag:mios-blade"],
+                    "TailscaleIPs": ["100.64.0.20"]
+                },
+                "p2": {
+                    "DNSName": "win-a.example.ts.net.",
+                    "HostName": "win-a",
+                    "OS": "windows",
+                    "Online": true,
+                    "Tags": ["tag:mios-dev"],
+                    "TailscaleIPs": ["100.64.0.30"]
+                },
+                "p3": {
+                    "DNSName": "phone.example.ts.net.",
+                    "HostName": "phone",
+                    "OS": "android",
+                    "Online": true,
+                    "TailscaleIPs": ["100.64.0.40"]
+                }
+            }
+        });
+        let candidates = collect_tailscale_candidates(&c, status.to_string().as_bytes());
+        let blade = candidates
+            .iter()
+            .find(|(n, _)| n.name == "blade-x")
+            .unwrap();
+        assert!(!blade.0.online && blade.0.tagged);
+        assert!(blade.0.roles.contains(&"blade".to_owned()));
+        let win = candidates.iter().find(|(n, _)| n.name == "win-a").unwrap();
+        assert!(win.0.ssh_only.as_deref().unwrap().contains("windows host"));
+        assert!(win.0.roles.contains(&"windows".to_owned()));
+        assert!(
+            !win.0.roles.contains(&"dev".to_owned()),
+            "the guest's role is the guest's"
+        );
+        let (guest, configured) = candidates
+            .iter()
+            .find(|(n, _)| n.name == "win-a-dev")
+            .unwrap();
+        assert!(*configured, "the guest is asked without the node probe");
+        assert_eq!(guest.address, "100.64.0.30");
+        assert_eq!(guest.ssh_port, Some(22));
+        assert_eq!(guest.host_key_alias.as_deref(), Some("win-a-dev"));
+        assert_eq!(guest.parent.as_deref(), Some("win-a"));
+        assert_eq!(guest.roles, vec!["dev".to_owned()]);
+        assert!(!candidates.iter().any(|(n, _)| n.name == "phone"));
+        // The guest's queries dial the forward and trust the guest's own key name.
+        let args = node_ssh_args(&c, guest).join(" ");
+        assert!(
+            args.contains("-p 22") && args.contains("HostKeyAlias=win-a-dev"),
+            "{args}"
+        );
+        // The SSH-only host is never asked for an inventory; the guest is.
+        let nodes = query_candidate_nodes(
+            &c,
+            candidates,
+            Instant::now() + Duration::from_secs(2),
+            |_, _, _| false,
+            |_c, node, _deadline| {
+                assert_ne!(node.name, "win-a", "a Windows host has no MiOS inventory");
+                Ok(Vec::<Session>::new())
+            },
+        );
+        assert!(nodes
+            .iter()
+            .any(|n| n.name == "win-a-dev" && n.error.is_none()));
+    }
+
+    fn host(name: &str, address: &str, roles: &[&str]) -> Node {
+        Node {
+            name: name.into(),
+            address: address.into(),
+            online: true,
+            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+            ..Node::default()
+        }
+    }
+
+    fn texts(table: &[Row]) -> Vec<String> {
+        table.iter().map(|row| row.1.to_string()).collect()
+    }
+
+    fn tree_table(
+        c: &Config,
+        nodes: &[Node],
+        view: MenuView,
+        toggled: &[&str],
+        query: &str,
+    ) -> Vec<Row> {
+        let toggled = toggled.iter().map(|k| (*k).to_owned()).collect();
+        menu_rows(MenuContext {
+            c,
+            nodes,
+            querying: false,
+            nested: &[],
+            discovery: &MenuDiscovery::default(),
+            view: &view,
+            query,
+            selected: None,
+            g: &ASCII,
+            delivery: Delivery::Both,
+            toggled: &toggled,
+        })
+    }
+
+    /// The Systems tab is one tree: each Blade with what it runs nested under it (hosted_on,
+    /// a shared address, a WSL guest), this node's branch first, remote desktops in a closed
+    /// submenu per host, devices that are not MiOS hosts in a closed group of their own.
+    #[test]
+    fn systems_tab_nests_hosted_nodes_under_their_blade() {
+        let mut c = remote_cfg();
+        c.hosted_on.insert("vm-1".into(), "blade-b".into());
+        let mut win = host("win-a", "100.64.0.30", &["windows"]);
+        win.ssh_only = Some("windows host: no MiOS session inventory; SSH shell only".into());
+        win.tagged = true;
+        let mut guest = host("win-a-dev", "100.64.0.30", &["dev"]);
+        guest.parent = Some("win-a".into());
+        guest.ssh_port = Some(22);
+        let mut kvm = host("kvm-1", "100.64.0.50", &["node"]);
+        kvm.ssh_only = Some("no MiOS node service answered on port 8650; SSH shell only".into());
+        let nodes = vec![
+            local(&["mios"]),
+            host("blade-b", "100.64.0.10", &["blade"]),
+            win,
+            guest,
+            host("vm-1", "100.64.0.60", &["node"]),
+            host("second-os", "100.64.0.10", &["node"]),
+            kvm,
+        ];
+        let parent = hosting(&c, &nodes);
+        assert_eq!(
+            parent,
+            vec![None, None, None, Some(2), Some(1), Some(1), None]
+        );
+        let table = tree_table(&c, &nodes, MenuView::Systems, &[], "");
+        let lines = texts(&table);
+        let at = |prefix: &str| {
+            lines
+                .iter()
+                .position(|l| l.trim_start().starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix} in {lines:#?}"))
+        };
+        let depth = |i: usize| (lines[i].len() - lines[i].trim_start().len()) / 4;
+        // This node first, then the Blade with its hosted nodes one level in.
+        assert!(at("[-] here") < at("[-] blade-b"));
+        assert!(at("[-] blade-b") < at("[-] vm-1") && at("[-] vm-1") < at("[-] win-a  "));
+        assert_eq!(depth(at("[-] blade-b")), 0);
+        assert_eq!(depth(at("[-] vm-1")), 1);
+        assert_eq!(depth(at("[-] second-os")), 1);
+        assert_eq!(depth(at("[-] win-a-dev")), 1);
+        assert!(lines[at("[-] win-a-dev")].contains("100.64.0.30:22"));
+        // The Windows host offers an SSH shell, not a Tmux-OS session.
+        let win_at = at("[-] win-a  ");
+        assert_eq!(table[win_at + 1].0, Some(Choice::SshShell { node: 2 }));
+        // Remote desktops are a closed submenu; the other-devices group is closed.
+        assert!(lines
+            .iter()
+            .any(|l| l.trim_start().starts_with("[+] Remote desktop")));
+        assert!(!table
+            .iter()
+            .any(|r| matches!(r.0, Some(Choice::Remote { .. }))));
+        assert!(lines[at("[+] Other tailnet devices")].contains("1"));
+        assert!(!lines.iter().any(|l| l.contains("kvm-1")));
+        // Opening them shows their rows, each one level deeper than its header.
+        let open = tree_table(
+            &c,
+            &nodes,
+            MenuView::Systems,
+            &["rd:blade-b", OTHER_DEVICES],
+            "",
+        );
+        let open_lines = texts(&open);
+        let rd = open_lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("[-] Remote desktop"))
+            .unwrap();
+        assert!(matches!(
+            open[rd + 1].0,
+            Some(Choice::Remote { node: 1, .. }) | Some(Choice::Notice(_))
+        ));
+        assert!(open_lines.iter().any(|l| l.contains("[-] kvm-1")));
+        // Closing a host hides everything it runs.
+        let closed = texts(&tree_table(
+            &c,
+            &nodes,
+            MenuView::Systems,
+            &["node:blade-b"],
+            "",
+        ));
+        assert!(closed.iter().any(|l| l.starts_with("[+] blade-b")));
+        assert!(!closed.iter().any(|l| l.contains("vm-1")));
+        // A search opens every branch so nested rows can match.
+        let found = tree_table(&c, &nodes, MenuView::Systems, &[], "kvm");
+        assert!(texts(&found).iter().any(|l| l.contains("kvm-1")));
+    }
+
+    /// The Remote desktop tab lists each host's remote desktops directly under it, by Blade
+    /// and hosted node, and leaves out hosts (and the device group) with nothing to offer.
+    #[test]
+    fn remote_desktop_tab_lists_offers_by_host() {
+        let c = remote_cfg();
+        let mut kvm = host("kvm-1", "100.64.0.50", &["node"]);
+        kvm.ssh_only = Some("silent".into());
+        let mut here = local(&[]);
+        here.roles = vec!["blade".into()];
+        let nodes = vec![here, host("blade-b", "100.64.0.10", &["blade"]), kvm];
+        let table = tree_table(&c, &nodes, MenuView::Remote, &[], "");
+        let lines = texts(&table);
+        let blade = lines
+            .iter()
+            .position(|l| l.starts_with("[-] blade-b"))
+            .expect("the Blade offers remote desktops");
+        assert!(matches!(
+            table[blade + 1].0,
+            Some(Choice::Remote { node: 1, .. }) | Some(Choice::Notice(_))
+        ));
+        assert!(!lines.iter().any(|l| l.contains("Other tailnet devices")));
+        assert!(!table
+            .iter()
+            .any(|r| matches!(r.0, Some(Choice::New { .. }))));
+        assert!(table.iter().any(|r| r.0 == Some(Choice::RemoteOptions)));
+        // The Systems tab offers no app catalogue, the Apps tab no hosts.
+        let apps = tree_table(&c, &nodes, MenuView::Apps, &[], "");
+        assert!(!apps.iter().any(|r| matches!(r.0, Some(Choice::Toggle(_)))));
+    }
+
+    #[test]
+    fn tabs_keep_their_order_and_a_loop_in_hosted_on_is_cut() {
+        assert_eq!(MenuView::Systems.index(), 0);
+        assert_eq!(MenuView::Remote.index(), 1);
+        assert_eq!(MenuView::Apps.index(), 2);
+        assert_eq!(MenuView::All.index(), 3);
+        let mut c = remote_cfg();
+        c.hosted_on.insert("a".into(), "b".into());
+        c.hosted_on.insert("b".into(), "a".into());
+        let nodes = vec![
+            host("a", "100.64.0.1", &["node"]),
+            host("b", "100.64.0.2", &["node"]),
+        ];
+        let parent = hosting(&c, &nodes);
+        assert!(parent.iter().any(Option::is_none), "{parent:?}");
+    }
+
+    /// The painted tree keeps its depth: a hosted node is drawn deeper than its Blade, and each
+    /// tab has its own cell in the tab row.
+    #[test]
+    fn painted_tree_keeps_nesting_and_four_tabs() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut c = remote_cfg();
+        c.hosted_on.insert("vm-1".into(), "blade-b".into());
+        let nodes = vec![
+            local(&["mios"]),
+            host("blade-b", "100.64.0.10", &["blade"]),
+            host("vm-1", "100.64.0.60", &["node"]),
+        ];
+        let table = tree_table(&c, &nodes, MenuView::Systems, &["rd:blade-b"], "");
+        let mut terminal = Terminal::new(TestBackend::new(90, 30)).unwrap();
+        let mut state = ListState::default();
+        state.select(Some(TABS));
+        let context = SelectorFrame {
+            c: &c,
+            table: &table,
+            view: &MenuView::Systems,
+            target: None,
+            query: "",
+            searching: false,
+            status: "Select Apps or Systems; / searches the complete menu",
+            g: &ASCII,
+        };
+        let mut hit = SelectorHitboxes::default();
+        terminal
+            .draw(|frame| hit = paint_selector(frame, context, &mut state))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: Vec<String> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect();
+        if let Ok(path) = std::env::var("MIOS_SELECTOR_PREVIEW") {
+            std::fs::write(path, screen.join("\n")).unwrap();
+        }
+        let column = |name: &str| {
+            screen
+                .iter()
+                .find_map(|line| line.find(name))
+                .unwrap_or_else(|| panic!("{name} in {screen:#?}"))
+        };
+        assert!(column("[-] vm-1") > column("[-] blade-b"));
+        assert!(screen.iter().any(|l| l.contains("Remote desktop")));
+        assert_eq!(hit.navigation.len(), TABS);
+        assert!(hit.navigation[3].x > hit.navigation[1].x);
+    }
 }
+

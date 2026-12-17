@@ -979,6 +979,14 @@ impl Catalogue {
         roles
     }
 
+    /// A host holding one of these roles owns its hardware (a Blade, a bare-metal Node, a
+    /// Windows host): the selector nests the hosts that share its tailnet address under it.
+    pub fn owns_display(&self, roles: &[String]) -> bool {
+        self.roles
+            .iter()
+            .any(|role| role.owns_display && roles.contains(&role.id))
+    }
+
     /// Display rank of a host: the position of its first role in [[remote.sessions.roles]], so
     /// the selector lists Blades, then Nodes, then hosted nodes, in the catalogue's order.
     pub fn rank(&self, roles: &[String]) -> usize {

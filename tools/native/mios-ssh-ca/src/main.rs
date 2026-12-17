@@ -20,7 +20,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str =
-    "usage: mios-ssh-ca [--root DIR] <init|pubkey|init-host|pubkey-host|serve|request --dir DIR [--socket PATH] [--force] [--quiet]|host-cert [--socket PATH] [--force] [--quiet] [--reload-sshd]|mesh-identity [--quiet]|mesh-login --identity PATH --key-type TYPE --comment TEXT [--authorize LINE]...>";
+    "usage: mios-ssh-ca [--root DIR] <init|pubkey|init-host|pubkey-host|serve|request --dir DIR [--socket PATH] [--force] [--quiet]|host-cert [--socket PATH] [--force] [--quiet] [--reload-sshd]|mesh-identity [--quiet]|mesh-share|mesh-login --identity PATH --key-type TYPE --comment TEXT [--authorize LINE]...>";
 
 fn main() -> ExitCode {
     match run() {
@@ -51,6 +51,12 @@ fn run() -> Result<(), String> {
     }
     if command == "mesh-identity" {
         return mesh_identity(root.as_deref(), rest);
+    }
+    if command == "mesh-share" {
+        if !rest.is_empty() {
+            return Err(USAGE.into());
+        }
+        return mesh_share(root.as_deref());
     }
     if !matches!(command.as_str(), "request" | "host-cert") && !rest.is_empty() {
         return Err(USAGE.into());
@@ -535,6 +541,110 @@ fn mesh_identity(root: Option<&Path>, rest: &[String]) -> Result<(), String> {
     if report.is_empty() && !quiet {
         println!("mios-ssh-ca: the mesh SSH trust is current");
     }
+    Ok(())
+}
+
+/// `mesh-share`: this node's public half of the mesh SSH trust as a host-tier TOML table
+/// ([ssh.mesh.peers.<node>]: the login's mesh identity, this sshd's host key, the names and
+/// port the other nodes dial it by). Saved on every other node as its own file under
+/// /etc/mios/mios.d/, the next `mesh-identity` there authorizes the identity and trusts the
+/// host key. Public keys only: no private key is read or printed.
+fn mesh_share(root: Option<&Path>) -> Result<(), String> {
+    let doc = mios_resolver::resolve_below_user(root).map_err(|e| e.to_string())?;
+    let base = root.unwrap_or(Path::new("/"));
+    let wsl =
+        mios_service_core::remote_avail::HostFacts::probe(&base.join("sys"), &base.join("proc"))
+            .wsl;
+    let hostname = std::fs::read_to_string(if base == Path::new("/") {
+        PathBuf::from("/proc/sys/kernel/hostname")
+    } else {
+        base.join("etc/hostname")
+    })
+    .unwrap_or_default();
+    let hostname = hostname.trim();
+    let plan = mesh::Plan::from_doc(&doc, base, wsl, hostname)?;
+    let account = mesh::Account::lookup(&plan.login)?;
+    let identity = plan.identity_in(&account.home);
+    let public = |path: PathBuf| -> Result<String, String> {
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            format!(
+                "{}: {e} (run mios-ssh-ca mesh-identity first)",
+                path.display()
+            )
+        })?;
+        mesh::peer_key(text.trim())
+            .ok_or_else(|| format!("{} is not one public key", path.display()))
+    };
+    let login_key = public(identity.with_extension(match identity.extension() {
+        Some(ext) => format!("{}.pub", ext.to_string_lossy()),
+        None => "pub".into(),
+    }))?;
+    let host_key = public(plan.host_keys_dir.join("ssh_host_ed25519_key.pub"))?;
+    let settings = mios_service_core::tailnet::Settings::from_doc(&doc, wsl)?;
+    let view = mios_service_core::tailnet::View::discover(&settings);
+    let reach = view.reach();
+    let suffix = doc
+        .get("guacamole")
+        .and_then(|g| g.get("guest_suffix"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default();
+    let port = doc
+        .get("terminal")
+        .and_then(|t| t.get("sessions"))
+        .and_then(|s| s.get("ssh_port"))
+        .and_then(toml::Value::as_integer)
+        .unwrap_or(22);
+    let mut table = toml::Table::new();
+    table.insert("login_key".into(), login_key.into());
+    table.insert("host_key".into(), host_key.into());
+    // A WSL guest is dialled on its Windows host's address and checked by its own name
+    // (HostKeyAlias "<host><guest_suffix>", the selector's name for it): no names, no port.
+    let node = if plan.guest_alias.is_some() {
+        format!("{}{suffix}", reach.host)
+    } else {
+        let mut names: Vec<toml::Value> = Vec::new();
+        if let Some(own) = view.own() {
+            if let Some(dns) = own.get("DNSName").and_then(serde_json::Value::as_str) {
+                let dns = dns.trim_end_matches('.');
+                if !dns.is_empty() {
+                    names.push(dns.into());
+                }
+            }
+            for ip in own
+                .get("TailscaleIPs")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+            {
+                names.push(ip.into());
+            }
+        }
+        table.insert("names".into(), names.into());
+        table.insert("port".into(), port.into());
+        if reach.host.is_empty() {
+            hostname.to_owned()
+        } else {
+            reach.host.clone()
+        }
+    };
+    if node.is_empty() || !mios_ssh_ca::valid_label(&node) {
+        return Err(format!(
+            "this node has no plain name to share under ({node:?})"
+        ));
+    }
+    let mut peers = toml::Table::new();
+    peers.insert(node.clone(), table.into());
+    let mut mesh = toml::Table::new();
+    mesh.insert("peers".into(), peers.into());
+    let mut ssh = toml::Table::new();
+    ssh.insert("mesh".into(), mesh.into());
+    let mut doc_out = toml::Table::new();
+    doc_out.insert("ssh".into(), ssh.into());
+    println!(
+        "# mios-ssh-ca mesh-share of {node}: save on every OTHER MiOS node as\n# /etc/mios/mios.d/45-mesh-peer-{node}.toml, then run: systemctl start mios-ssh-mesh-identity\n{}",
+        toml::to_string(&doc_out).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 
