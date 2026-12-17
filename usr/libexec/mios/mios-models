@@ -20,6 +20,16 @@ MODELS_DIR = pathlib.Path("/var/lib/mios/llamacpp/models")
 if os.name == 'nt':
     MODELS_DIR = pathlib.Path("C:/var/lib/mios/llamacpp/models")
 
+# Model names are bare GGUF filenames: no separators, no leading dash/dot.
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+# Values written into TOML string literals must not break out of the quotes.
+_VALUE_RE = re.compile(r'^[^\x00-\x1f"\\]*$')
+
+
+def _valid_name(name):
+    return bool(_NAME_RE.match(name)) and ".." not in name
+
+
 def _user_toml_path():
     """The user overlay `add`/`rm` write. Highest tier of the cascade, so a
     per-user model set never edits the vendor file."""
@@ -124,6 +134,13 @@ def do_add(name, source=None, sha256=None, lane=None):
     if not source:
         print("Usage: mios models add <name> <source-url> [sha256] [lane]")
         return 2
+    if not _valid_name(name):
+        print(f"Invalid model name {name!r}: use letters, digits, '.', '_', '+', '-' only.")
+        return 2
+    for label, val in (("source", source), ("sha256", sha256), ("lane", lane)):
+        if val and not _VALUE_RE.match(val):
+            print(f"Invalid {label}: control characters, quotes and backslashes are not allowed.")
+            return 2
     path = _user_toml_path()
     existing = {str(m.get("name")) for m in _declared_models()}
     if name in existing:
@@ -157,6 +174,9 @@ def do_rm(name):
 
     Both halves are reported separately: dropping the declaration without
     deleting the weight (or the reverse) is a legitimate thing to want."""
+    if not _valid_name(name):
+        print(f"Invalid model name {name!r}: use letters, digits, '.', '_', '+', '-' only.")
+        return 2
     rc = 1
     path = _user_toml_path()
     if path.exists():

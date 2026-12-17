@@ -62,6 +62,14 @@ output_storage = v2v_cfg.get("output_storage", "default")
 output_network = v2v_cfg.get("output_network", "default")
 output_format = v2v_cfg.get("output_format", "qcow2")
 
+import re
+if guest_name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", guest_name):
+    print(f"[mios-v2v-import] invalid guest name {guest_name!r}: letters, digits, '.', '_', '-' only.", file=sys.stderr)
+    sys.exit(2)
+if input_path and (input_path.startswith("-") or "\n" in input_path or "\0" in input_path):
+    print("[mios-v2v-import] invalid input path.", file=sys.stderr)
+    sys.exit(2)
+
 target_name = guest_name or "imported-guest"
 target_input = input_path or "/var/lib/libvirt/images/sample.ova"
 
