@@ -23301,7 +23301,7 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 "legibility.file_budget.domains.data.max_files" = "Operator decision in the 12-10 main-red census: re-baselined to main's measured count at 3a5a2f758 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged"
 "legibility.file_budget.domains.tools.max_files" = "Operator decision in the 12-10 main-red census: re-baselined to main's measured count at 3a5a2f758 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged"
 "legibility.file_budget.domains.misc.max_files" = "Operator decision in the 12-10 main-red census: re-baselined to main's measured count at 3a5a2f758 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged"
-"ci.max_exempt_suites" = "Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling to 6, once Hermes supports 3.15"
+"ci.max_exempt_suites" = "Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling drops by one, once Hermes supports 3.15. Lowered 7 -> 6 when tests/test-directory-dispatch.sh entered the unit tier (task_2329)"
 "laws.projection_registry.max_exempt" = "Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)"
 
 # Global relay capacity can scale within this explicit bound. The ratchet gate
@@ -24659,7 +24659,7 @@ source = "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen
 [ci]
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
-max_exempt_suites = 7
+max_exempt_suites = 6
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -24798,6 +24798,7 @@ unit = [
     "tests/powershell/run-pester.sh",
     "tests/test-baresafe-emit.py",
     "tests/test-sandbox-seccomp.sh",
+    "tests/test-directory-dispatch.sh",
     "tests/test-powershell-flatten.sh",
     "tests/test-pgvector-major-upgrade.sh",
     "tests/test-mios-manual-harvest.sh",
@@ -25306,7 +25307,6 @@ tier = "unit"
 "tests/bake-smoke.sh" = "takes an image reference as its argument; the build and smoke jobs invoke it against the image they just produced"
 "tests/drift-gate-readonly.sh" = "a developer convenience wrapper over the gate tier; running it would duplicate that tier"
 "tests/drift-parity.sh" = "compares the bash gate against miosd drift-check --parity and needs the miosd binary built"
-"tests/test-directory-dispatch.sh" = "dispatch returns no hits without a populated directory index, and the suite indexes hits[0] unguarded -- task_2329"
 "tests/test-expand-from.py" = "the open-url-fallback-chain skill resolves to not_found, so the suite sees 0 steps where it expects 3 -- task_2330"
 "tests/test-reflection.py" = "needs a reachable refine backend; every connection attempt fails and reflection returns None -- task_2331"
 "tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier"
