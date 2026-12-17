@@ -30,7 +30,7 @@ Three properties make the design coherent:
 
 ```
                          ┌─────────────────────────────────────────────┐
-   WAN / uplink ─── NIC ─┤  MiOS-MINI  (small bootc host, headless)     │
+   WAN / uplink ─── NIC ─┤  MiOS-Metal host plane (bootc, headless)     │
    Wi-Fi 7 radio ── PHY ─┤  hostapd · nft inet(+flowtable) · headscale  │
                          │  tailscaled (subnet-router/exit) · dnsmasq   │
                          │  libvirt/KVM · driverctl→vfio-pci ALL dGPUs  │
@@ -45,6 +45,8 @@ Three properties make the design coherent:
                          │  └──────────────────────────────────────┘   │
                          └─────────────────────────────────────────────┘
 ```
+
+**Diagram label (deliberate).** The outer box is the *appliance* (the Blade, the hardware); the diagram labels the *plane* drawn inside it, "MiOS-Metal host plane", because this document describes that plane: the metal-owning bootc image that boots the MiOS guest. The name "MiOS-Metal" is used in this document for that host plane only. The retired `MiOS-MINI` label is not used anywhere in the text.
 
 ### 1.1 On property #1 ("tiny host") — quantified, not hand-waved
 
