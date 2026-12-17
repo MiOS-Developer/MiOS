@@ -1380,7 +1380,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql STABLE;
 
--- LSFS-01: Agent tasks protocol for durable cross-turn execution state
+-- LSFS-01: Agent tasks protocol for durable cross-turn execution state.
+-- Read/written ONLY through the `lsfs_tasks` verb (mios-lsfs tasks ...); nothing
+-- here is ever auto-prepended to a prompt (no-injection rule).
 CREATE TABLE IF NOT EXISTS tasks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     title TEXT NOT NULL,
@@ -1388,6 +1390,27 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS agent TEXT NOT NULL DEFAULT 'global';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS tasks_agent_status ON tasks (agent, status, updated_at DESC);
+
+-- LSFS-01: versioned semantic-filesystem index. The bytes live under
+-- [lsfs].root_dir; this table holds each version's text + embedding so
+-- lsfs_search ranks by meaning. rollback re-appends an old version.
+CREATE TABLE IF NOT EXISTS lsfs_entries (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    path        text NOT NULL,
+    version     integer NOT NULL,
+    content     text NOT NULL,
+    emb         vector(768),
+    emb_model   varchar(128),
+    ts          timestamptz DEFAULT now(),
+    origin_node text NOT NULL DEFAULT 'local',
+    UNIQUE (path, version)
+);
+CREATE INDEX IF NOT EXISTS lsfs_entries_emb_hnsw
+    ON lsfs_entries USING hnsw (emb vector_cosine_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX IF NOT EXISTS lsfs_entries_path ON lsfs_entries (path, version DESC);
 
 -- ── system_logs: unified journald stream with pgvector semantic indexing (task_355) ───
 CREATE TABLE IF NOT EXISTS system_logs (

@@ -7939,6 +7939,121 @@ cmd        = "mios-directory-lookup --json --limit {limit=20} {query}{root?--roo
   type = "integer"
   default = 20
 
+[verbs.lsfs_mount]
+section    = "Memory / semantic filesystem"
+sig        = ""
+desc       = "Ensure the semantic filesystem root exists and return its path."
+examples   = []
+tier       = "rare"
+cmd        = "mios-lsfs mount"
+
+[verbs.lsfs_create]
+section    = "Memory / semantic filesystem"
+sig        = "path"
+desc       = "Create an empty versioned file in the semantic filesystem."
+examples   = []
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs create {path}"
+  [verbs.lsfs_create.params.path]
+  type = "string"
+
+[verbs.lsfs_write]
+section    = "Memory / semantic filesystem"
+sig        = "path, content"
+desc       = "Write content as a NEW version of a semantic-filesystem file; prior versions are kept and the text is embedded for meaning-based search."
+examples   = ["save these meeting notes to notes/standup.md"]
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs write {path} {content}"
+  [verbs.lsfs_write.params.path]
+  type = "string"
+  [verbs.lsfs_write.params.content]
+  type = "string"
+
+[verbs.lsfs_search]
+section    = "Memory / semantic filesystem"
+sig        = "query, top_k=5?"
+desc       = "Search semantic-filesystem files BY MEANING (pgvector + nomic-embed; lexical fallback). Returns {path, version, score, snippet}."
+examples   = ["find my notes about the nightly backup"]
+tier       = "rare"
+cmd        = "mios-lsfs search --top-k {top_k=5} {query}"
+  [verbs.lsfs_search.params.query]
+  type = "string"
+  [verbs.lsfs_search.params.top_k]
+  type = "integer"
+  default = 5
+
+[verbs.lsfs_rollback]
+section    = "Memory / semantic filesystem"
+sig        = "path, version?"
+desc       = "Restore a prior version of a semantic-filesystem file (default: the previous one) as a new version."
+examples   = []
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs rollback {path}{version?--version}"
+  [verbs.lsfs_rollback.params.path]
+  type = "string"
+  [verbs.lsfs_rollback.params.version]
+  type = "integer"
+
+[verbs.lsfs_share]
+section    = "Memory / semantic filesystem"
+sig        = "path"
+desc       = "Return a file:// URI for a semantic-filesystem file."
+examples   = []
+tier       = "rare"
+cmd        = "mios-lsfs share {path}"
+  [verbs.lsfs_share.params.path]
+  type = "string"
+
+[verbs.lsfs_tasks]
+section    = "Memory / semantic filesystem"
+sig        = "status?, agent?"
+desc       = "READ your durable cross-turn task state (backlog | in-progress | done). Call this at the start of a turn to recover your plan; it is never auto-injected into the prompt."
+examples   = ["list my in-progress tasks", "what is left in my backlog"]
+tier       = "rare"
+cmd        = "mios-lsfs tasks list{status?--status}{agent?--agent}"
+  [verbs.lsfs_tasks.params.status]
+  type = "string"
+  enum = ["backlog", "in-progress", "done"]
+  [verbs.lsfs_tasks.params.agent]
+  type = "string"
+
+[verbs.lsfs_task_add]
+section    = "Memory / semantic filesystem"
+sig        = "title, status?, notes?, agent?"
+desc       = "Record a new durable task (default status backlog) so it survives agent-pipe restarts."
+examples   = ["add a backlog task to rotate the logs"]
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs tasks add {title}{status?--status}{notes?--notes}{agent?--agent}"
+  [verbs.lsfs_task_add.params.title]
+  type = "string"
+  [verbs.lsfs_task_add.params.status]
+  type = "string"
+  enum = ["backlog", "in-progress", "done"]
+  [verbs.lsfs_task_add.params.notes]
+  type = "string"
+  [verbs.lsfs_task_add.params.agent]
+  type = "string"
+
+[verbs.lsfs_task_set]
+section    = "Memory / semantic filesystem"
+sig        = "id, status?, notes?"
+desc       = "Update a durable task's status and/or notes by id."
+examples   = ["mark task 3f2a... done"]
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs tasks set {id}{status?--status}{notes?--notes}"
+  [verbs.lsfs_task_set.params.id]
+  type = "string"
+  [verbs.lsfs_task_set.params.status]
+  type = "string"
+  enum = ["backlog", "in-progress", "done"]
+  [verbs.lsfs_task_set.params.notes]
+  type = "string"
+
 [verbs.web_search]
 section    = "Discovery / resolution"
 sig        = "query, limit=5?"
