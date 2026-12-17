@@ -272,6 +272,7 @@ class TestTerminalRouting(unittest.TestCase):
             "ROUTE_LOG": str(self.log),
             "ROUTE_ROOT": str(self.root),
             "ROUTE_SELECTOR": "true",
+            "ROUTE_DEFAULT": "ai",
             "ROUTE_DESKTOP": "true",
         }
         backend = self.bin / "backend"
@@ -290,15 +291,18 @@ if kind == "toml":
         "keybindings.tmux.desktop.enabled": os.environ["ROUTE_DESKTOP"],
         "keybindings.tmux.desktop.binary": str(pathlib.Path(sys.argv[0]).with_name("tmux")),
         "terminal.sessions.new_session_name": "MiOS-Test",
-        "mcp.python": "/usr/bin/python3", "mcp.agents.binary": "/bin/true",
+        "mcp.python": str(pathlib.Path(sys.argv[0]).with_name("python")), "mcp.agents.binary": "/bin/true",
     }
     print(values.get(key, "false"))
 elif kind == "gen":
     if args[0] == "tmux-client-env" and os.environ.get("SSH_CONNECTION"):
         print("TERM=xterm-256color\\nCOLORTERM=truecolor")
     elif args[0] == "terminal-config":
+        action = args[args.index("--action") + 1] or os.environ["ROUTE_DEFAULT"]
+        if action not in ("ai", "terminal", "agents", "system"):
+            sys.exit(64)
         print("\\n".join(["private-test", "existing", "Agents", "/bin/true",
-                         "/bin/true", "System", "terminal", os.environ["ROUTE_ROOT"],
+                         "/bin/true", "System", action, os.environ["ROUTE_ROOT"],
                          os.environ["ROUTE_ROOT"]]))
     elif args[0] == "render-tmux-theme":
         out = pathlib.Path(args[args.index("--runtime") + 1])
@@ -309,7 +313,7 @@ elif kind == "tmux" and "has-session" in args:
     sys.exit(1 if os.environ.get("ROUTE_CREATE") else 0)
 """)
         backend.chmod(0o700)
-        for name in ("toml", "gen", "native", "tmux"):
+        for name in ("toml", "gen", "native", "tmux", "python"):
             (self.bin / name).symlink_to(backend)
         source = TERMINAL.read_text()
         for old, new in [
@@ -339,17 +343,42 @@ elif kind == "tmux" and "has-session" in args:
         self.assertEqual(result.returncode, 0, getattr(result, "stderr", "PTY entry failed"))
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def test_selector_precedes_desktop_and_normalizes_remote_client(self):
-        local = self.run_entry(tty=True)
-        native = [row for row in local if row[0] == "native"]
-        self.assertEqual(native[0][1], ["sessions", "--root", "/"])
-        self.assertEqual(native[0][2]["TERM"], "linux", "local console capability is retained")
-        calls = self.run_entry(SSH_CONNECTION="fixture", SSH_TTY="")
-        native = [row for row in calls if row[0] == "native"]
-        self.assertEqual(native[0][1], ["sessions", "--root", "/"])
-        self.assertEqual(native[0][2]["TERM"], "xterm-256color")
-        self.assertEqual(native[0][2]["COLORTERM"], "truecolor")
-        self.assertFalse(any(row[0] == "tmux" for row in calls))
+    def test_default_app_precedes_selector_and_desktop(self):
+        for action in ("ai", "terminal"):
+            for selector in ("true", "false"):
+                with self.subTest(action=action, selector=selector):
+                    calls = self.run_entry(ROUTE_DEFAULT=action, ROUTE_SELECTOR=selector)
+                    self.assertFalse(any(row[0] == "native" and row[1][0] in
+                                         ("sessions", "desktop") for row in calls))
+                    workspace = [row for row in calls if row[0] == "python"]
+                    self.assertEqual(bool(workspace), action == "ai")
+                    if workspace:
+                        self.assertIn("--workspace", workspace[0][1])
+                    self.assertTrue(any(row[0] == "tmux" and "attach-session" in row[1]
+                                        for row in calls))
+
+    def test_default_normalizes_remote_client_without_changing_local_console(self):
+        for env, term in [({}, "linux"), ({"SSH_CONNECTION": "fixture", "SSH_TTY": ""}, "xterm-256color")]:
+            calls = self.run_entry(tty=True, **env)
+            workspace = next(row for row in calls if row[0] == "python")
+            self.assertEqual(workspace[2]["TERM"], term)
+            if env:
+                self.assertEqual(workspace[2]["COLORTERM"], "truecolor")
+
+    def test_authenticated_default_never_reenters_remote_login(self):
+        calls = self.run_entry("--default", tty=True, SSH_CONNECTION="fixture",
+                               SSH_TTY="/dev/pts/fixture")
+        self.assertTrue(any(row[0] == "python" and "--workspace" in row[1] for row in calls))
+        self.assertFalse(any(row[0] == "native" and row[1][0] in
+                             ("desktop", "sessions") for row in calls))
+
+    def test_explicit_picker_and_shell_ignore_ai_default(self):
+        calls = self.run_entry("--picker")
+        self.assertEqual([row[1] for row in calls if row[0] == "native"],
+                         [["sessions", "--root", "/"]])
+        calls = self.run_entry("--shell", ROUTE_CREATE="1")
+        self.assertFalse(any(row[0] == "python" for row in calls))
+        self.assertTrue(any(row[0] == "tmux" and "new-session" in row[1] for row in calls))
 
     def test_interactive_ssh_obeys_native_auth_entry(self):
         calls = self.run_entry(tty=True, SSH_CONNECTION="fixture", SSH_TTY="/dev/pts/fixture")
@@ -378,10 +407,9 @@ elif kind == "tmux" and "has-session" in args:
                         # rename (471c7ef35): it is no SSOT export, so it carries no MIOS_ name.
                         self.assertIn("TMUXOS_SESSION_BARE=1", created[1])
 
-    def test_explicit_desktop_and_disabled_selector_remain_supported(self):
-        for args, env in [(("--desktop",), {}), ((), {"ROUTE_SELECTOR": "false"})]:
-            calls = self.run_entry(*args, **env)
-            self.assertEqual([row[1] for row in calls if row[0] == "native"], [["desktop"]])
+    def test_explicit_desktop_remains_supported(self):
+        calls = self.run_entry("--desktop")
+        self.assertEqual([row[1] for row in calls if row[0] == "native"], [["desktop"]])
 
     def test_noninteractive_profile_never_executes_selector(self):
         source = (ROOT / "etc/profile.d/50-mios.sh").read_text()

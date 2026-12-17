@@ -1,7 +1,7 @@
-// AI-hint: miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), drawn as a mesh tree (each Blade or host with the nodes it runs nested under it: [terminal.sessions.hosted_on], shared addresses, WSL guests; every [tailscale.services].host_tags peer listed, silent devices SSH-only in a closed group) on four tabs (Systems, Remote desktop, Apps, All; Left/Right fold), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-hint: miosd sessions: explicit global tmux session selector (local and tailnet nodes), drawn as a mesh tree (each Blade or host with the nodes it runs nested under it: [terminal.sessions.hosted_on], shared addresses, WSL guests; every [tailscale.services].host_tags peer listed, silent devices SSH-only in a closed group) on four tabs (Systems, Remote desktop, Apps, All; Left/Right fold), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
-//! Global tmux session selector (`miosd sessions`): the default entry of every interactive
-//! MiOS login. Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
+//! Global tmux session selector (`miosd sessions`): the explicit picker (`mios-terminal --picker`).
+//! Lists [keybindings].socket_name sessions on this node and on tailnet MiOS
 //! nodes ([terminal.sessions]), starts new bare Tmux-OS sessions, opens the MiOS AI workspace
 //! and the TUIs of [[terminal.tuis]] in Tmux-OS. The complete native desktop catalogue and\n//! freshly witnessed local/registered execution targets are searchable from the first screen.
 
@@ -4541,8 +4541,8 @@ fn web_hop(c: &Config, view: &tailnet::View, os_hostname: &str) -> Result<Hop, S
 /// Portal terminal run it). ttyd's own login authenticated only the browser transport, so this
 /// hops over this node's own sshd on its tailnet address with the account's mesh SSH identity
 /// (as for [terminal.sessions] peers, never a password): there the unchanged SSH-origin remote
-/// login runs tuigreet over real PAM, the single sign-on, and its session command opens this
-/// selector. A WSL guest (MiOS-DEV) has no tailnet address of its own: it hops through its
+/// login runs tuigreet over real PAM, the single sign-on, and its session command opens the
+/// user's configured default app (`mios-terminal --default`). A WSL guest (MiOS-DEV) has no tailnet address of its own: it hops through its
 /// Windows host's port forward to its own sshd (see [`web_hop`]). Policy is read only from the
 /// trusted vendor and host tiers.
 pub fn web_entry(root: &Path) -> Result<(), String> {
