@@ -185,8 +185,9 @@
         "dev.containers.dockerComposePath": "podman-compose",
         "terminal.integrated.profiles.linux": {
           "MiOS TmuxOS": {
-            "path": "/usr/libexec/mios/mios-terminal",
+            "path": "/usr/sbin/runuser",
             "args": [
+              "-u", "user", "--", "/usr/libexec/mios/mios-terminal",
               "--action",
               "terminal"
             ],

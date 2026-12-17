@@ -86,8 +86,8 @@ class TestCodespacesProfile(unittest.TestCase):
         self.assertFalse(self.settings["terminal.integrated.enablePersistentSessions"])
         default = self.settings["terminal.integrated.defaultProfile.linux"]
         terminal = self.settings["terminal.integrated.profiles.linux"][default]
-        self.assertEqual(terminal["path"], "/usr/libexec/mios/mios-terminal")
-        self.assertEqual(terminal["args"], ["--action", "terminal"])
+        self.assertEqual(terminal["path"], "/usr/sbin/runuser")
+        self.assertEqual(terminal["args"], ["-u", "user", "--", "/usr/libexec/mios/mios-terminal", "--action", "terminal"])
         for var in ("TMUX", "TMUX_PANE"):
             self.assertIn(var, terminal["env"])
             self.assertIsNone(terminal["env"][var])
