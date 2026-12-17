@@ -7,6 +7,8 @@
 //               "streams only"), from `mios-gen dock targets` (tools/native/mios-gen/src/dock.rs); never a fake move
 //   windows     previews of every window, minimized ones included (DockPreview.qml: flat, edge to edge, capture-safe);
 //               select one, then pick a target (or drag the preview onto a chip) to move it
+//   panes       the Apps | Services | Swarm | Terminals chips: in the Tab cycle, Left/Right move, Return or Space activates,
+//               Escape returns focus to the app grid
 //   apps        the installed apps, labels on up to label_lines lines shrunk to fit, the full name in a tooltip on
 //               hover and on keyboard/controller focus
 //   keyboard    the slot the Phosh on-screen keyboard (stevia, `mios-gen dock osk`) is placed into, shown by the
@@ -33,7 +35,12 @@ FocusScope {
 
     readonly property real gap: Glass.gap          // the design language gap (Glass.qml)
     readonly property string query: search.text.trim().toLowerCase()
-    property int section: 0                 // 0 search, 1 targets, 2 windows, 3 apps
+    property int section: 0                 // 0 search, 1 targets, 2 windows, 3 apps, 4 pane chips
+    readonly property var sectionOrder: [0, 1, 2, 4, 3]   // Tab order = visual order: search, targets, windows, pane chips, apps
+    function stepSection(d) { return sectionOrder[(sectionOrder.indexOf(section) + d + sectionOrder.length) % sectionOrder.length] }
+    readonly property var paneItem: portalPaneLoader.item        // the live Services/Swarm view, if one is showing
+    readonly property int paneFocusIndex: paneRow.activeFocus ? paneRow.currentIndex : -1
+    readonly property QtObject portalData: PortalSession.portal   // the shell's single Portal client, shared by every output
     property var selectedWindow: null
     property string status: ""
     property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
@@ -62,7 +69,7 @@ FocusScope {
         return e && e.icon ? e.icon : appId
     }
     function focusSection() {
-        if (open && visible) [search, targetRow, windowRow, appGrid][section].forceActiveFocus()
+        if (open && visible) (section === 4 ? paneRow : [search, targetRow, windowRow, appGrid][section]).forceActiveFocus()
     }
     onOpenChanged: if (open) {
         Hyprland.refreshToplevels(); targetsProc.refresh(); search.text = ""; section = 0
@@ -112,8 +119,8 @@ FocusScope {
     }
 
     Keys.onEscapePressed: ex.closeRequested()
-    Keys.onTabPressed: ex.section = (ex.section + 1) % 4
-    Keys.onBacktabPressed: ex.section = (ex.section + 3) % 4
+    Keys.onTabPressed: ex.section = ex.stepSection(1)
+    Keys.onBacktabPressed: ex.section = ex.stepSection(-1)
     onSectionChanged: Qt.callLater(ex.focusSection)
 
     Column {
@@ -240,7 +247,7 @@ FocusScope {
             Keys.onEnterPressed: activateWindow(ex.windows[currentIndex])
             Keys.onMenuPressed: ex.section = 1
             Keys.onPressed: event => { if (event.key === Qt.Key_M) { ex.section = 1; event.accepted = true } }
-            Keys.onDownPressed: ex.section = 3
+            Keys.onDownPressed: ex.section = 4
             Keys.onUpPressed: ex.section = 1
             function activateWindow(w) {
                 if (!w) return
@@ -302,44 +309,61 @@ FocusScope {
         }
 
         // panes: Services and Swarm render natively from PortalData; Terminals opens the configured terminal emulator
-        Row {
+        FocusScope {
             id: paneRow
-            spacing: ex.gap
-            Repeater {
-                model: [{id: "apps", label: "Apps"}, {id: "services", label: "Services"}, {id: "swarm", label: "Swarm"}, {id: "terminals", label: "Terminals"}]
-                delegate: Item {
-                    id: paneChip
-                    required property var modelData
-                    width: paneText.implicitWidth + 2 * ex.gap
-                    height: ex.theme.smallFontSize * 2
-                    GlassSurface {
-                        anchors.fill: parent
-                        radius: Glass.cornerFor(height)
-                        color: ex.pane === paneChip.modelData.id ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
-                             : paneHit.containsMouse ? ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity) : "transparent"
-                    }
-                    Text {
-                        id: paneText
-                        anchors.centerIn: parent
-                        text: paneChip.modelData.label
-                        color: ex.theme.fg
-                        font.family: ex.theme.fontFamily
-                        font.pixelSize: ex.theme.smallFontSize
-                    }
-                    MouseArea {
-                        id: paneHit
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (paneChip.modelData.id === "terminals") { if (AppLaunch.openTerminal("MiOS")) ex.closeRequested() }
-                            else ex.pane = paneChip.modelData.id
+            readonly property var panes: [{id: "apps", label: "Apps"}, {id: "services", label: "Services"}, {id: "swarm", label: "Swarm"}, {id: "terminals", label: "Terminals"}]
+            property int currentIndex: Math.max(0, panes.findIndex(p => p.id === ex.pane))
+            width: parent.width
+            height: ex.theme.smallFontSize * 2
+            function activate(id) {
+                if (id === "terminals") { if (AppLaunch.openTerminal("MiOS")) ex.closeRequested() }
+                else ex.pane = id
+            }
+            Keys.onLeftPressed: currentIndex = Math.max(0, currentIndex - 1)
+            Keys.onRightPressed: currentIndex = Math.min(panes.length - 1, currentIndex + 1)
+            Keys.onReturnPressed: activate(panes[currentIndex].id)
+            Keys.onEnterPressed: activate(panes[currentIndex].id)
+            Keys.onSpacePressed: activate(panes[currentIndex].id)
+            Keys.onEscapePressed: ex.section = 3
+            Keys.onUpPressed: ex.section = 2
+            Keys.onDownPressed: ex.section = 3
+            Row {
+                spacing: ex.gap
+                Repeater {
+                    model: paneRow.panes
+                    delegate: Item {
+                        id: paneChip
+                        required property var modelData
+                        required property int index
+                        readonly property bool focused: paneRow.activeFocus && paneRow.currentIndex === index
+                        width: paneText.implicitWidth + 2 * ex.gap
+                        height: paneRow.height
+                        GlassSurface {
+                            anchors.fill: parent
+                            radius: Glass.cornerFor(height)
+                            color: paneChip.focused ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
+                                 : ex.pane === paneChip.modelData.id ? ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity)
+                                 : paneHit.containsMouse ? ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity) : "transparent"
+                        }
+                        Text {
+                            id: paneText
+                            anchors.centerIn: parent
+                            text: paneChip.modelData.label
+                            color: ex.theme.fg
+                            font.family: ex.theme.fontFamily
+                            font.pixelSize: ex.theme.smallFontSize
+                        }
+                        MouseArea {
+                            id: paneHit
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { paneRow.currentIndex = paneChip.index; paneRow.activate(paneChip.modelData.id) }
                         }
                     }
                 }
             }
         }
-        PortalData { id: portalData }
         PortalLoginPopup { portal: portalData; hostActive: ex.open }
         Loader {
             id: portalPaneLoader
@@ -372,7 +396,7 @@ FocusScope {
             }
             Keys.onReturnPressed: ex.dockRoot.launch(model[currentIndex], null)
             Keys.onEnterPressed: ex.dockRoot.launch(model[currentIndex], null)
-            Keys.onUpPressed: event => { if (currentIndex < Math.floor(width / cellWidth)) ex.section = 2; else moveCurrentIndexUp() }
+            Keys.onUpPressed: event => { if (currentIndex < Math.floor(width / cellWidth)) ex.section = 4; else moveCurrentIndexUp() }
             delegate: Item {
                 id: tile
                 required property var modelData
@@ -497,12 +521,12 @@ FocusScope {
     IpcHandler {
         target: "dock"
         enabled: ex.open
-        function next(): void { ex.section = (ex.section + 1) % 4 }
-        function previous(): void { ex.section = (ex.section + 3) % 4 }
+        function next(): void { ex.section = ex.stepSection(1) }
+        function previous(): void { ex.section = ex.stepSection(-1) }
         function osk(): void { ex.oskToggled() }
         function state(): string {
             return JSON.stringify({ open: ex.open, section: ex.section, windows: ex.windows.length, targets: ex.targets.map(t => t.id),
-                                    selected: ex.selectedWindow ? ex.selectedWindow.address : "", osk: ex.oskShown, status: ex.status,
+                                    selected: ex.selectedWindow ? ex.selectedWindow.address : "", pane: ex.pane, paneFocus: paneRow.activeFocus ? paneRow.currentIndex : -1, osk: ex.oskShown, status: ex.status,
                                     width: ex.width, height: ex.height })
         }
         function select(address: string): void {

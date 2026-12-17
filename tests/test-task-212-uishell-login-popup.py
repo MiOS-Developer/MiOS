@@ -234,7 +234,10 @@ class PortalLoginPopupStaticControls(unittest.TestCase):
 
     def test_popup_binds_the_shared_portal_instance(self):
         dock = strip_qml_comments(DOCK_QML.read_text(encoding="utf-8"))
-        self.assertEqual(len(re.findall(r"\bPortalData\s*\{", dock)), 1, "host must own exactly one PortalData")
+        self.assertEqual(len(re.findall(r"\bPortalData\s*\{", dock)), 0, "host must not own a PortalData")
+        self.assertRegex(dock, r"portalData:\s*PortalSession\.portal\b")
+        session = strip_qml_comments((QML_DIR / "PortalSession.qml").read_text(encoding="utf-8"))
+        self.assertEqual(len(re.findall(r"\bPortalData\s*\{", session)), 1, "PortalSession owns the one PortalData")
         self.assertRegex(dock, r"PortalLoginPopup\s*\{[^}]*portal:\s*portalData\b")
         popup = strip_qml_comments(PORTAL_POPUP_QML.read_text(encoding="utf-8"))
         self.assertRegex(popup, r"required property QtObject portal")

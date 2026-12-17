@@ -215,8 +215,10 @@ def validate_shell_host(host: str, apps: str) -> list[str]:
     for view in ("ServicesView", "SwarmView"):
         if not re.search(rf"\b{view}\s*\{{[^}}]*portal:\s*portalData\b", code):
             errors.append(f"host must instantiate {view} bound to the shared PortalData")
-    if not re.search(r"\bPortalData\s*\{\s*id:\s*portalData\b", code):
-        errors.append("host must instantiate PortalData")
+    if not re.search(r"\bportalData:\s*PortalSession\.portal\b", code):
+        errors.append("host must bind portalData to the shell-wide PortalSession.portal")
+    if re.search(r"\bPortalData\s*\{", code):
+        errors.append("host must not create a private PortalData (one shared instance per shell)")
     if "AppLaunch.openTerminal(" not in code:
         errors.append("Terminals entry must call AppLaunch.openTerminal()")
     acode = strip_qml_comments(apps)
@@ -432,6 +434,10 @@ class TestTask211UiShellServicesSwarm(unittest.TestCase):
             with self.subTest(view=view):
                 errs = validate_shell_host(host.replace(f"{view} {{", f"Item /*{view}*/ {{"), apps)
                 self.assertTrue(any(view in e for e in errs), errs)
+        errs = validate_shell_host(host + "\nItem { PortalData { id: own } }\n", apps)
+        self.assertTrue(any("private PortalData" in e for e in errs), errs)
+        errs = validate_shell_host(host.replace("PortalSession.portal", "null"), apps)
+        self.assertTrue(any("PortalSession" in e for e in errs), errs)
         errs = validate_shell_host(host.replace("AppLaunch.openTerminal(", "Other.open("), apps)
         self.assertTrue(any("openTerminal" in e for e in errs), errs)
         errs = validate_shell_host(host, apps.replace("cfg.terminal_command", 'cfg.other || ["xterm"]'))
