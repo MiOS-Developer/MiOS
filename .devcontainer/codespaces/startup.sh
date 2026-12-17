@@ -2,8 +2,8 @@
 # Codespaces source overlay: use the checked-out MiOS tree, not a MiOS image.
 set -euo pipefail
 root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
-[[ -n "${CODESPACES:-}" && -f /.dockerenv ]] || {
-    echo 'This startup hook only runs inside a GitHub Codespace.' >&2
+[[ -f /.dockerenv && ( -n "${CODESPACES:-}" || "${MIOS_CLOUD_SHELL_DEV:-}" == 1 ) ]] || {
+    echo 'This startup hook only runs inside a GitHub Codespace or the MiOS Cloud Shell devcontainer.' >&2
     exit 1
 }
 [[ $(id -u) == 1000 && $(id -un) == user ]]

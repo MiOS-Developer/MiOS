@@ -327,3 +327,22 @@ Run `/usr/local/libexec/mios-codex-cloud start` at task startup; run its `check`
 mode to repeat readiness checks. A saved cloud filesystem does not imply that
 background services or containers survived a restart. No credentials are added
 to images or automatically read from the private `.secrets` repository.
+
+## Google Cloud Shell Editor with the shared service base
+
+Open the checkout with `cloudshell workspace "$HOME/MiOS"`. In its terminal
+run these commands from the repository root. The editor and container use
+the same working tree. Only the container runs the MiOS startup hook.
+
+```sh
+npm install --prefix "$HOME/.local" --no-audit --no-fund @devcontainers/cli@0.93.0
+export PATH="$HOME/.local/node_modules/.bin:$PATH"
+bash .devcontainer/cloud-shell/source-dev.sh up
+bash .devcontainer/cloud-shell/source-dev.sh check
+bash .devcontainer/cloud-shell/source-dev.sh shell
+```
+
+The CLI uses the Codespaces profile and the current Docker login. Private
+GHCR packages need read access. Keep credentials outside the checkout.
+After a Cloud Shell VM recycle, restore PATH and rerun up and check. The
+editor runs on Cloud Shell. Use shell to run commands in the container.
