@@ -448,12 +448,12 @@ def get_sys_info():
                 with open("/proc/uptime") as f:
                     u_sec = float(f.read().split()[0])
                     uptime_str = f"{int(u_sec // 3600)}h {int((u_sec % 3600) // 60)}m"
-            except: pass
+            except (OSError, ValueError, IndexError): pass
         else:
             try:
                 u_sec = time.time() - psutil.boot_time()
                 uptime_str = f"{int(u_sec // 3600)}h {int((u_sec % 3600) // 60)}m"
-            except: pass
+            except (OSError, ValueError, AttributeError, psutil.Error): pass
         res = dict(_SYS_INFO_CACHE)
         res["uptime"] = uptime_str
         return res
@@ -471,19 +471,19 @@ def get_sys_info():
                 for line in f:
                     if line.startswith("PRETTY_NAME="):
                         os_name = line.split("=")[1].strip().strip('"')
-        except: pass
+        except (OSError, ValueError, IndexError): pass
         try:
             with open("/proc/uptime") as f:
                 u_sec = float(f.read().split()[0])
                 uptime_str = f"{int(u_sec // 3600)}h {int((u_sec % 3600) // 60)}m"
-        except: pass
+        except (OSError, ValueError, IndexError): pass
         try:
             with open("/proc/cpuinfo") as f:
                 for line in f:
                     if "model name" in line:
                         cpu_model = line.split(":")[1].strip()
                         break
-        except: pass
+        except (OSError, IndexError): pass
     else:
         os_name = "Windows"
         try:
@@ -491,7 +491,7 @@ def get_sys_info():
             out = subprocess.check_output(["wmic", "cpu", "get", "name"], text=True, stderr=subprocess.DEVNULL, timeout=1.5)
             lines = [l.strip() for l in out.splitlines() if l.strip()]
             if len(lines) > 1: cpu_model = lines[1]
-        except: pass
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError): pass
 
     _SYS_INFO_CACHE = {"os": os_name, "host": host, "kernel": kernel, "user": user, "uptime": uptime_str, "cpu_model": cpu_model}
     return _SYS_INFO_CACHE
@@ -506,11 +506,11 @@ def get_telemetry():
         m_path = 'M:\\' if IS_WINDOWS else '/mnt/m'
         if os.path.exists(m_path):
             m_pct = psutil.disk_usage(m_path).percent
-    except: pass
+    except (OSError, ValueError, AttributeError, psutil.Error): pass
     load_avg = "-"
     if not IS_WINDOWS and hasattr(os, "getloadavg"):
         try: load_avg = f"{os.getloadavg()[0]:.2f}"
-        except: pass
+        except (OSError, ValueError): pass
     return cpu, ram, c_pct, m_pct, load_avg
 
 def _bg_update_usb():
