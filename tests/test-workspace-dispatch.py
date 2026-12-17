@@ -309,6 +309,29 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(mod["activity"](dict(mcp_verified=True,
             native_goal="goal_dispatch_deferred_blocked")), "blocked")
 
+    def test_review_completion_alongside_blockers_without_automatic_release(self):
+        team = mod["Roster"]()
+        team["w"] = ("%9", "headless-waiting")
+        team["b"] = ("%4", "headless-waiting")
+        team.activity.update(w="done", b="blocked")
+        team.launches["w"] = "current-launch"
+        row = dict(worker_id="w", pane="%9", launch_id="current-launch", from_task_id="original",
+                   checkout="updated", acknowledged=True)
+        snapshot = dict(waiting=[row], completed=[("w", "original", "current-launch")])
+        hint = mod["rotation_review"](snapshot, team, set(team))
+        msg = mod["recovery_prompt"](team, set(team), 1, 2, hint)
+        self.assertIn("Review %9", msg)
+        self.assertIn("Blocked %4", msg)
+        self.assertNotIn("first", msg)
+        self.assertNotIn("original", msg)
+        self.assertIn("before release", msg)
+        self.assertEqual(mod["rotation_review"](snapshot, team, {"b"}), "")
+        for delta in (dict(checkout="edit-conflict"), dict(acknowledged=False),
+                      dict(launch_id="stale"), dict(from_task_id="other"), dict(pane="%44")):
+            old = dict(snapshot, waiting=[dict(row, **delta)])
+            self.assertEqual(mod["rotation_review"](old, team, set(team)), "")
+        self.assertEqual(mod["rotation_review"](None, team, set(team)), "")
+
     def test_head_refills_use_native_goal_format(self):
         for msg in (mod["REFILL_WAKE"], mod["prompt"](True, 1, "review")):
             self.assertIn("/goal <current_task_id> <objective>", msg)
