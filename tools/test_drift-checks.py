@@ -1223,6 +1223,44 @@ class TestFileBudgetFailsClosed(unittest.TestCase):
                 self.assertIn(expect, r.stdout)
 
 
+class TestDocsRatchetCeilings(unittest.TestCase):
+    def test_each_docs_ceiling_is_required(self):
+        ceilings = {
+            "max_unmigrated_narrative": 0,
+            "max_overlong_hints": 0,
+            "max_stale_refs": 0,
+            "max_undocumented_components": 0,
+        }
+        with tempfile.TemporaryDirectory(prefix="mios-docs-ceilings-") as directory:
+            root = Path(directory)
+            config = root / "usr/share/mios/mios.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text("[docs]\n", encoding="utf-8")
+            classifier = root / "usr/lib/mios/mios_comments.py"
+            classifier.parent.mkdir(parents=True)
+            shutil.copyfile(Path(_ROOT) / "usr/lib/mios/mios_comments.py", classifier)
+            (root / "README.md").write_text("# Fixture\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(
+                ["git", "-C", directory, "add", "README.md", "usr/share/mios/mios.toml"],
+                check=True,
+            )
+            env = dict(os.environ, MIOS_DRIFT_ROOT=directory)
+            for omitted in ((), *((key,) for key in ceilings), tuple(ceilings)):
+                with self.subTest(omitted=omitted):
+                    values = "".join(f"{key} = {value}\n" for key, value in ceilings.items()
+                                     if key not in omitted)
+                    config.write_text("[docs]\n" + values, encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-B", _MOD_PATH, "docs-ratchet"],
+                        env=env, capture_output=True, text=True,
+                    )
+                    self.assertEqual(1 if omitted else 0, result.returncode,
+                                     result.stdout + result.stderr)
+                    for key in omitted:
+                        self.assertIn(f"[docs].{key} is absent", result.stdout)
+
+
 def _native(name):
     """The mios-gen this tree builds (the newest of release and debug), else the installed one."""
     exe = ".exe" if sys.platform == "win32" else ""

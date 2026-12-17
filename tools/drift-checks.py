@@ -4879,16 +4879,15 @@ def check_docs_ratchet() -> int:
     docs = data.get("docs", {}) or {}
     pol = mc.Policy.from_toml(data)
 
-    ceil_narr = docs.get("max_unmigrated_narrative")
-    ceil_hint = docs.get("max_overlong_hints")
-    ceil_stale = docs.get("max_stale_refs", 0)
-    ceil_undoc = docs.get("max_undocumented_components", 16)
-    viol = []
-    if ceil_narr is None or ceil_hint is None or ceil_stale is None or ceil_undoc is None:
-        viol.append("mios.toml [docs] is missing max_unmigrated_narrative/max_overlong_hints/max_stale_refs/max_undocumented_components"
-                    " -- the ratchet has no floor and would pass vacuously")
-        print("\n".join(viol))
+    ceilings = ("max_unmigrated_narrative", "max_overlong_hints",
+                "max_stale_refs", "max_undocumented_components")
+    missing = [key for key in ceilings if key not in docs]
+    if missing:
+        for key in missing:
+            print(f"[docs].{key} is absent -- no ceiling is configured")
         return 1
+    ceil_narr, ceil_hint, ceil_stale, ceil_undoc = (docs[key] for key in ceilings)
+    viol = []
 
     try:
         refindex = mc.RefIndex.build(root)
