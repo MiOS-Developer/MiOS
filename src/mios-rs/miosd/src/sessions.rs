@@ -74,6 +74,8 @@ struct Config {
     apps: Vec<App>,
     /// This terminal is a Linux console: named colours, plain borders, ASCII glyphs, argv_vt TUIs.
     console: bool,
+    /// The TERM a nested tmux client on that console attaches with ([theme.tmux] console terms).
+    console_term: String,
     root: PathBuf,
     menu: MenuConfig,
     discovery_timeout_ms: u64,
@@ -424,16 +426,48 @@ pub(crate) fn color(hex: &str) -> Color {
     Color::Rgb(byte(0), byte(2), byte(4))
 }
 
+/// The terminal this selector is really drawn on. Inside a tmux pane TERM is tmux's own
+/// (tmux-256color), which says nothing about the screen: the tmux client attached to that pane
+/// may be the Linux console. Ask that client (bounded) and fall back to TERM.
+fn effective_term(tmux: &str) -> String {
+    effective_term_from(
+        std::env::var("TERM").unwrap_or_default(),
+        std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()),
+        tmux,
+    )
+}
+
+fn effective_term_from(term: String, in_tmux: bool, tmux: &str) -> String {
+    if !in_tmux {
+        return term;
+    }
+    run_bounded(
+        Command::new(tmux).args(["display-message", "-p", "#{client_termname}"]),
+        Instant::now() + LOCAL_DEADLINE,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    .filter(|client| !client.is_empty())
+    .unwrap_or(term)
+}
+
+/// The TERM a nested tmux client drawn on the Linux console attaches with, so the inner theme's
+/// console test (client_termname) holds and it draws ASCII, not glyphs the console font lacks.
+fn console_term(v: &Value) -> String {
+    mios_unit_gen::tmux_os::console_terms(v)
+        .ok()
+        .and_then(|terms| terms.into_iter().find(|t| !t.contains(['*', '?'])))
+        .unwrap_or_else(|| "linux".into())
+}
+
 fn config(root: &Path) -> Result<Config, String> {
     let v = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
     let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
-    let console = mios_unit_gen::tmux_os::console_client(
-        &v,
-        &std::env::var("TERM").unwrap_or_default(),
-        ssh,
-    )?;
+    let tmux_binary = string(&v, "keybindings.tmux.desktop.binary")?;
+    let console = mios_unit_gen::tmux_os::console_client(&v, &effective_term(&tmux_binary), ssh)?;
     let launcher = mios_resolver::terminal_tuis::launcher(&v)?;
     let catalog = mios_resolver::terminal_tuis::runtime_catalog(&v)?;
     let apps = if launcher.enabled {
@@ -660,7 +694,8 @@ fn config(root: &Path) -> Result<Config, String> {
             .unwrap_or(0),
         peers,
         inventory_program: inventory_program(&v)?,
-        tmux_binary: PathBuf::from(string(&v, "keybindings.tmux.desktop.binary")?),
+        tmux_binary: PathBuf::from(tmux_binary),
+        console_term: console_term(&v),
         powershell: string(&v, "paths.powershell_exe")?,
         windows_tmux: string(&v, "terminal.windows.executable")?,
         windows_socket: string(&v, "terminal.windows.socket_name")?,
@@ -4847,10 +4882,17 @@ fn portal_selection(c: &Config) -> Result<Selection, String> {
         .map_err(|error| error.to_string())?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let _signals = SelectorSignals::arm()?;
-        let mut client = Command::new(&c.tmux_binary)
+        let mut client = Command::new(&c.tmux_binary);
+        client
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
-            .env("MIOS_OMP_THEME", directory.join("mios.omp.json"))
+            .env("MIOS_OMP_THEME", directory.join("mios.omp.json"));
+        // Drawn on the Linux console (even through an outer tmux pane): the private selector
+        // server's client says so, or its theme draws Nerd/powerline glyphs the console lacks.
+        if c.console {
+            client.env("TERM", &c.console_term);
+        }
+        let mut client = client
             .args(["-S"])
             .arg(&socket)
             .arg("-f")
@@ -5685,6 +5727,7 @@ mod tests {
             hidden: vec!["mios-float-".into(), "mios-workspace-".into()],
             apps: vec![],
             console: false,
+            console_term: "linux".into(),
             root: PathBuf::from("/"),
             discovery_timeout_ms: 15000,
             known_hosts_file: None,
@@ -5890,6 +5933,32 @@ mod tests {
         let (code, _, err) = run_inventory(&[("chatty", "echo hello")]);
         assert_eq!(code, Some(3));
         assert!(err.contains("no session inventory"));
+    }
+
+    #[test]
+    fn a_selector_inside_tmux_takes_the_attached_clients_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("tmux");
+        std::fs::write(&fake, "#!/bin/sh\necho linux\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = fake.display().to_string();
+        // Inside a pane on the Linux console: the client's terminal, not tmux's own TERM.
+        assert_eq!(
+            effective_term_from("tmux-256color".into(), true, &fake),
+            "linux"
+        );
+        // Controls: outside tmux TERM stands; a tmux that cannot answer keeps TERM.
+        assert_eq!(
+            effective_term_from("xterm-256color".into(), false, &fake),
+            "xterm-256color"
+        );
+        let gone = dir.path().join("missing").display().to_string();
+        assert_eq!(
+            effective_term_from("tmux-256color".into(), true, &gone),
+            "tmux-256color"
+        );
+        assert_eq!(console_term(vendor_doc()), "linux");
     }
 
     #[test]
