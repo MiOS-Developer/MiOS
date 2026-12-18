@@ -2556,6 +2556,7 @@ version = "0.3.0"
 dependencies = [
  "miette",
  "mios-resolver",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
