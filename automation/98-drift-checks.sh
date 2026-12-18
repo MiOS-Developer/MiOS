@@ -4283,6 +4283,7 @@ main() {
     check_unit_dependency_closure
     check_docs_ratchet
     check_header_integrity
+    check_migration_toggles
     check_legibility_ratchet
     check_legacy_archive
     check_docs_ratchet_monotone
@@ -5266,6 +5267,23 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- [migration] exists and every inert Rust-cutover toggle still defaults to the bash/legacy path ---
+check_migration_toggles() {
+    echo "[98-drift-checks] [migration] table present; inert cutover toggles default to false"
+    _need_python || return 0
+    local out; out="$(python3 - "${MIOS_VENDOR_TOML:-$ROOT/usr/share/mios/mios.toml}" <<'PYEOF' 2>&1
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb")).get("migration")
+if not isinstance(t, dict):
+    sys.exit("check_migration_toggles: [migration] table is missing")
+bad = [k for k in ("use_rust_names_registry", "use_rust_version_check") if t.get(k) is not False]
+if bad:
+    sys.exit("check_migration_toggles: inert toggle(s) not false: " + ", ".join(bad))
+PYEOF
+    )" || { _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   [migration] inert toggles default false"
 }
 
 main "$@"

@@ -11,6 +11,8 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+use_rust_names_registry = false # inert: the Rust generate-names-registry port is not the default until flipped here
+use_rust_version_check = false # inert: the Rust mios-version-check port is not the default until flipped here
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
