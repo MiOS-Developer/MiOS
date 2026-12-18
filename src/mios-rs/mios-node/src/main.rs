@@ -218,7 +218,7 @@ async fn run_offload_demo() -> Result<()> {
         target_arch: 0,
         memory_limit_bytes: 64 * 1024 * 1024,
         execution_timeout_ms: 5000,
-        code_bytes: b"WASM_BYTECODE_PLACEHOLDER".to_vec(),
+        code_bytes: mios_node::sandbox::wasm::ECHO_MODULE.to_vec(),
         input_data: b"sensor_readings=[24.5, 24.8, 25.1]".to_vec(),
         signature: None,
         public_key: None,

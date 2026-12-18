@@ -33,10 +33,12 @@ const TERMINAL: &str = "/usr/libexec/mios/mios-terminal";
 const FORMAT: &str = "#{session_name}\t#{session_windows}\t#{session_attached}";
 
 // Bounds on remote discovery. The selector runs with the terminal in raw mode, so no peer
-// query may block it: [terminal.sessions] has no dedicated overall-deadline key, so the
-// deadline for the whole tailnet sweep is ssh_timeout_s (the SSOT connect timeout) plus
-// PEER_DEADLINE_GRACE for the remote `tmux list-sessions` round trip. Every ssh child still
-// running at the deadline is killed (its whole process group) and reported as timed out.
+// query may block it (it lists this node at once and polls for the peers): the deadline for
+// the whole tailnet sweep is [terminal.sessions].query_timeout_s, never less than ssh_timeout_s
+// (the SSOT connect timeout) plus PEER_DEADLINE_GRACE for the remote inventory round trip. A
+// loaded peer (MiOS-DEV under a build) needs seconds to log in AND seconds to answer, so the
+// connect timeout alone timed every such peer out. Every ssh child still running at the
+// deadline is killed (its whole process group) and reported as timed out.
 const PEER_DEADLINE_GRACE: Duration = Duration::from_secs(2);
 /// Local `tmux list-sessions` bound (a wedged local tmux server must not freeze the selector).
 const LOCAL_DEADLINE: Duration = Duration::from_secs(2);
@@ -55,6 +57,9 @@ struct Config {
     ssh_user: String,
     ssh_port: i64,
     ssh_timeout: i64,
+    /// [terminal.sessions].query_timeout_s: the whole tailnet sweep's budget (0 = connect
+    /// timeout + PEER_DEADLINE_GRACE).
+    query_timeout: i64,
     peers: Vec<PeerConfig>,
     inventory_program: String,
     tmux_binary: PathBuf,
@@ -69,6 +74,8 @@ struct Config {
     apps: Vec<App>,
     /// This terminal is a Linux console: named colours, plain borders, ASCII glyphs, argv_vt TUIs.
     console: bool,
+    /// The TERM a nested tmux client on that console attaches with ([theme.tmux] console terms).
+    console_term: String,
     root: PathBuf,
     menu: MenuConfig,
     discovery_timeout_ms: u64,
@@ -344,6 +351,12 @@ enum Choice {
     SshShell {
         node: usize,
     },
+    /// Sign in to a host whose sessions this account could not list (its key refused, the
+    /// query timed out): an interactive ssh login that may ask for a password or second factor,
+    /// landing in that host's own session selector (a Windows host: its MiOS-Tmux).
+    SignIn {
+        node: usize,
+    },
 }
 
 /// Glyphs that the Linux console font cannot draw get ASCII stand-ins there.
@@ -413,16 +426,48 @@ pub(crate) fn color(hex: &str) -> Color {
     Color::Rgb(byte(0), byte(2), byte(4))
 }
 
+/// The terminal this selector is really drawn on. Inside a tmux pane TERM is tmux's own
+/// (tmux-256color), which says nothing about the screen: the tmux client attached to that pane
+/// may be the Linux console. Ask that client (bounded) and fall back to TERM.
+fn effective_term(tmux: &str) -> String {
+    effective_term_from(
+        std::env::var("TERM").unwrap_or_default(),
+        std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()),
+        tmux,
+    )
+}
+
+fn effective_term_from(term: String, in_tmux: bool, tmux: &str) -> String {
+    if !in_tmux {
+        return term;
+    }
+    run_bounded(
+        Command::new(tmux).args(["display-message", "-p", "#{client_termname}"]),
+        Instant::now() + LOCAL_DEADLINE,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    .filter(|client| !client.is_empty())
+    .unwrap_or(term)
+}
+
+/// The TERM a nested tmux client drawn on the Linux console attaches with, so the inner theme's
+/// console test (client_termname) holds and it draws ASCII, not glyphs the console font lacks.
+fn console_term(v: &Value) -> String {
+    mios_unit_gen::tmux_os::console_terms(v)
+        .ok()
+        .and_then(|terms| terms.into_iter().find(|t| !t.contains(['*', '?'])))
+        .unwrap_or_else(|| "linux".into())
+}
+
 fn config(root: &Path) -> Result<Config, String> {
     let v = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
     let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
-    let console = mios_unit_gen::tmux_os::console_client(
-        &v,
-        &std::env::var("TERM").unwrap_or_default(),
-        ssh,
-    )?;
+    let tmux_binary = string(&v, "keybindings.tmux.desktop.binary")?;
+    let console = mios_unit_gen::tmux_os::console_client(&v, &effective_term(&tmux_binary), ssh)?;
     let launcher = mios_resolver::terminal_tuis::launcher(&v)?;
     let catalog = mios_resolver::terminal_tuis::runtime_catalog(&v)?;
     let apps = if launcher.enabled {
@@ -641,9 +686,16 @@ fn config(root: &Path) -> Result<Config, String> {
         },
         ssh_port: integer(&v, "terminal.sessions.ssh_port")?,
         ssh_timeout: integer(&v, "terminal.sessions.ssh_timeout_s")?,
+        query_timeout: v
+            .get("terminal")
+            .and_then(|t| t.get("sessions"))
+            .and_then(|s| s.get("query_timeout_s"))
+            .and_then(Value::as_integer)
+            .unwrap_or(0),
         peers,
         inventory_program: inventory_program(&v)?,
-        tmux_binary: PathBuf::from(string(&v, "keybindings.tmux.desktop.binary")?),
+        tmux_binary: PathBuf::from(tmux_binary),
+        console_term: console_term(&v),
         powershell: string(&v, "paths.powershell_exe")?,
         windows_tmux: string(&v, "terminal.windows.executable")?,
         windows_socket: string(&v, "terminal.windows.socket_name")?,
@@ -906,6 +958,22 @@ fn node_ssh_args(c: &Config, node: &Node) -> Vec<String> {
         node.ssh_port,
         node.host_key_alias.as_deref(),
     )
+}
+
+/// [`node_ssh_args`] for an interactive sign-in: the same host, port, keys and host-key trust,
+/// but ssh may prompt (BatchMode off), so a password or keyboard-interactive login works where
+/// the mesh key alone was refused.
+fn sign_in_ssh_args(c: &Config, node: &Node) -> Vec<String> {
+    node_ssh_args(c, node)
+        .into_iter()
+        .map(|arg| {
+            if arg == "BatchMode=yes" {
+                "BatchMode=no".into()
+            } else {
+                arg
+            }
+        })
+        .collect()
 }
 
 fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
@@ -1248,10 +1316,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
         return Ok(windows_peer(c, node, deadline));
     }
 
-    let program = peer_config(c, &node.name, &node.address)
-        .and_then(|peer| peer.inventory_program.as_deref())
-        .unwrap_or(&c.inventory_program);
-    let remote = format!("{} sessions --root / --list --local", shell_quote(program));
+    let remote = inventory_command(&inventory_programs(c, node));
     let out = run_bounded(
         Command::new("ssh").args(node_ssh_args(c, node)).arg(remote),
         deadline,
@@ -1288,9 +1353,39 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
     Ok(visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout))).into())
 }
 
-/// Deadline for one whole tailnet sweep (see PEER_DEADLINE_GRACE).
+/// The programs a peer's native inventory is asked of, in order: its own route's
+/// `inventory_program`, then this node's ([terminal.remote_login].worker), deduplicated. A route
+/// can name a helper that falls behind the peer's SSOT (an old miosd copy that can no longer
+/// parse [terminal.sessions.menu]); the peer's installed worker then still answers.
+fn inventory_programs(c: &Config, node: &Node) -> Vec<String> {
+    let mut programs: Vec<String> = Vec::new();
+    let own =
+        peer_config(c, &node.name, &node.address).and_then(|peer| peer.inventory_program.clone());
+    for program in own.into_iter().chain([c.inventory_program.clone()]) {
+        if !programs.contains(&program) {
+            programs.push(program);
+        }
+    }
+    programs
+}
+
+/// One remote shell command trying each program in turn: the first whose `sessions --list
+/// --local` prints a JSON object answers (exit 0); a missing program is skipped, and a failing
+/// one leaves its stderr and status, so the last failure is what the selector reports (and an
+/// older miosd's "unexpected argument '--local'" still selects the legacy listing).
+fn inventory_command(programs: &[String]) -> String {
+    let list: Vec<String> = programs.iter().map(|p| shell_quote(p)).collect();
+    format!(
+        "s=127; for p in {}; do [ -x \"$p\" ] || continue; o=$(\"$p\" sessions --root / --list --local); s=$?; if [ $s -eq 0 ]; then case $o in '{{'*) printf '%s\\n' \"$o\"; exit 0;; esac; echo \"$p: no session inventory in its answer\" >&2; s=3; fi; done; exit $s",
+        list.join(" ")
+    )
+}
+
+/// Deadline for one whole tailnet sweep (see PEER_DEADLINE_GRACE): query_timeout_s, but never
+/// less than the connect timeout plus the round-trip grace.
 fn peer_deadline(c: &Config) -> Duration {
-    Duration::from_secs(c.ssh_timeout.clamp(1, 60) as u64) + PEER_DEADLINE_GRACE
+    let floor = Duration::from_secs(c.ssh_timeout.clamp(1, 60) as u64) + PEER_DEADLINE_GRACE;
+    floor.max(Duration::from_secs(c.query_timeout.clamp(0, 120) as u64))
 }
 
 /// This node only (bounded; shown before any peer answers).
@@ -1744,6 +1839,50 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
             )
         })
         .collect();
+    // A Windows peer named by several [[terminal.sessions.peers]] routes (its native-windows
+    // shell AND a native ssh route to its WSL guest on the forwarded port) is one machine: the
+    // native route is the guest and keeps only the roles reached through a host (MiOS-DEV),
+    // the Windows routes keep the rest, and the guest nests under the Windows route -- one
+    // host with its MiOS-DEV inside, not two look-alike roots carrying the same roles.
+    if configured && !windows_host && !c.node_os.contains(&os) {
+        let guest_roles: Vec<String> = c
+            .remote
+            .as_ref()
+            .map(|catalogue| {
+                catalogue
+                    .roles
+                    .iter()
+                    .filter(|role| !role.reach_via.is_empty())
+                    .map(|role| role.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let host = routes
+            .iter()
+            .zip(out.iter())
+            .find(|(route, _)| route.backend != PeerBackend::Native)
+            .map(|(_, (node, _))| node.name.clone());
+        if let Some(host) = host {
+            for (route, (node, _)) in routes.iter().zip(out.iter_mut()) {
+                if route.backend == PeerBackend::Native {
+                    let mine: Vec<String> = node
+                        .roles
+                        .iter()
+                        .filter(|role| guest_roles.contains(role))
+                        .cloned()
+                        .collect();
+                    if !mine.is_empty() {
+                        node.roles = mine;
+                    }
+                    if node.parent.is_none() && !c.hosted_on.contains_key(&node.name) {
+                        node.parent = Some(host.clone());
+                    }
+                } else if node.roles.iter().any(|role| !guest_roles.contains(role)) {
+                    node.roles.retain(|role| !guest_roles.contains(role));
+                }
+            }
+        }
+    }
     // Its WSL guest (MiOS-DEV) has no tailnet address of its own: it is reached through this
     // host's forward of [ports].ssh_wsl, its host key trusted under the guest's own name.
     if foreign && !windows_host && !c.guest_suffix.is_empty() {
@@ -1881,10 +2020,12 @@ where
                 continue;
             }
             s.spawn(|| {
+                let mut silent = false;
                 if !*configured
                     && c.require_node_probe
                     && !probe_fn(&node.address, c.node_port, deadline)
                 {
+                    silent = true;
                     // No MiOS node service answered: a tagged MiOS host is still listed (its
                     // inventory is asked anyway); any other device is listed SSH-only.
                     if !node.tagged {
@@ -1908,6 +2049,16 @@ where
                         if !roles.is_empty() {
                             node.roles = roles;
                         }
+                    }
+                    // A tagged host that runs neither the MiOS node service nor the session
+                    // sshd (an etcd VM carrying a MiOS tag) has no MiOS sessions to list: say
+                    // that, not a raw ssh error.
+                    Err(e) if silent && e.contains("Connection refused") => {
+                        node.error = Some(format!(
+                            "no MiOS session service (nothing on MiOS node port {} or session SSH port {})",
+                            c.node_port,
+                            node.ssh_port.map(i64::from).unwrap_or(c.ssh_port)
+                        ))
                     }
                     Err(e) => node.error = Some(e),
                 }
@@ -2392,7 +2543,7 @@ impl Tree<'_> {
         if self.searching {
             return true;
         }
-        let closed = key == OTHER_DEVICES || key.starts_with("rd:");
+        let closed = key == OTHER_DEVICES || key == OFFLINE_HOSTS || key.starts_with("rd:");
         closed == self.toggled.contains(key)
     }
 
@@ -2413,6 +2564,12 @@ impl Tree<'_> {
             && node.ssh_only.is_some()
             && !self.parent.contains(&Some(i))
             && self.parent[i].is_none()
+    }
+
+    /// A remote host that is offline, and so is every node nested under it.
+    fn offline(&self, i: usize) -> bool {
+        let node = &self.nodes[i];
+        !node.local && !node.online && self.children(i).into_iter().all(|j| self.offline(j))
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
@@ -2574,8 +2731,33 @@ impl Tree<'_> {
             roots.retain(|&i| i != first);
             roots.insert(0, first);
         }
-        for root in roots {
+        // Hosts that are offline with everything they run go in one closed group at the end, so
+        // the hosts that can be opened now lead the list.
+        let (offline, live): (Vec<usize>, Vec<usize>) =
+            roots.into_iter().partition(|&i| self.offline(i));
+        for root in live {
             self.node(root, 0, &mut out);
+        }
+        if !offline.is_empty() {
+            out.push((
+                Some(Choice::Toggle(OFFLINE_HOSTS.into())),
+                Line::from(format!(
+                    "{}Offline{}{}",
+                    self.mark(OFFLINE_HOSTS),
+                    self.g.sep,
+                    offline
+                        .iter()
+                        .map(|&i| self.nodes[i].name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                Style::default().add_modifier(Modifier::BOLD | Modifier::DIM),
+            ));
+            if self.open(OFFLINE_HOSTS) {
+                for i in offline {
+                    self.node(i, 1, &mut out);
+                }
+            }
         }
         let others: Vec<usize> = (0..self.nodes.len()).filter(|&i| self.other(i)).collect();
         if !others.is_empty() && *self.view != MenuView::Remote {
@@ -2601,6 +2783,8 @@ impl Tree<'_> {
 
 /// The closed group of tailnet devices that are not (yet) MiOS hosts.
 const OTHER_DEVICES: &str = "group:other";
+/// The closed group of hosts that are offline with every node they run.
+const OFFLINE_HOSTS: &str = "group:offline";
 
 fn menu_rows(context: MenuContext<'_>) -> Vec<Row> {
     let MenuContext {
@@ -2950,6 +3134,15 @@ fn node_rows(n: &Node, i: usize, workspace: Option<&str>) -> Vec<Row> {
         out.push((
             Some(Choice::New { node: i }),
             Line::from("+ new bare Tmux-OS session"),
+            Style::default(),
+        ));
+    }
+    // Sessions are listed with this account's mesh key and no prompt; where that did not work
+    // the host is still one login away, and its own selector lists every session there.
+    if !n.local && n.online && n.error.is_some() && n.ssh_only.is_none() {
+        out.push((
+            Some(Choice::SignIn { node: i }),
+            Line::from("\u{2192} sign in to list and open its sessions"),
             Style::default(),
         ));
     }
@@ -3925,6 +4118,20 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             .arg("-t")
             .args(node_ssh_args(c, &nodes[node]))
             .exec(),
+        Choice::SignIn { node } => {
+            let windows = peer_config(c, &nodes[node].name, &nodes[node].address)
+                .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
+            let remote = if windows {
+                native_windows_command(c, None)
+            } else {
+                format!("{TERMINAL} --picker")
+            };
+            Command::new("ssh")
+                .arg(if windows { "-tt" } else { "-t" })
+                .args(sign_in_ssh_args(c, &nodes[node]))
+                .arg(remote)
+                .exec()
+        }
         Choice::Remote {
             node,
             entry,
@@ -4675,10 +4882,17 @@ fn portal_selection(c: &Config) -> Result<Selection, String> {
         .map_err(|error| error.to_string())?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let _signals = SelectorSignals::arm()?;
-        let mut client = Command::new(&c.tmux_binary)
+        let mut client = Command::new(&c.tmux_binary);
+        client
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
-            .env("MIOS_OMP_THEME", directory.join("mios.omp.json"))
+            .env("MIOS_OMP_THEME", directory.join("mios.omp.json"));
+        // Drawn on the Linux console (even through an outer tmux pane): the private selector
+        // server's client says so, or its theme draws Nerd/powerline glyphs the console lacks.
+        if c.console {
+            client.env("TERM", &c.console_term);
+        }
+        let mut client = client
             .args(["-S"])
             .arg(&socket)
             .arg("-f")
@@ -5501,6 +5715,7 @@ mod tests {
             ssh_user: "u".into(),
             ssh_port: 22,
             ssh_timeout,
+            query_timeout: 0,
             peers: Vec::new(),
             inventory_program: "/usr/bin/miosd".into(),
             tmux_binary: "/usr/libexec/mios/mios-tmux".into(),
@@ -5512,6 +5727,7 @@ mod tests {
             hidden: vec!["mios-float-".into(), "mios-workspace-".into()],
             apps: vec![],
             console: false,
+            console_term: "linux".into(),
             root: PathBuf::from("/"),
             discovery_timeout_ms: 15000,
             known_hosts_file: None,
@@ -5661,6 +5877,157 @@ mod tests {
         assert_eq!(peer_deadline(&cfg(3)), Duration::from_secs(5));
         assert_eq!(peer_deadline(&cfg(0)), Duration::from_secs(3));
         assert_eq!(peer_deadline(&cfg(100_000)), Duration::from_secs(62));
+        // query_timeout_s widens the sweep for slow peers; it never shrinks it below the floor.
+        let mut slow = cfg(3);
+        slow.query_timeout = 12;
+        assert_eq!(peer_deadline(&slow), Duration::from_secs(12));
+        slow.query_timeout = 1;
+        assert_eq!(peer_deadline(&slow), Duration::from_secs(5));
+    }
+
+    /// Runs `inventory_command` in a real sh with fake programs: the first that prints a JSON
+    /// object answers; a stale one that refuses the SSOT, or prints no JSON, falls through.
+    fn run_inventory(programs: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for (i, (name, body)) in programs.iter().enumerate() {
+            let path = dir.path().join(format!("{i}-{name}"));
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paths.push(path.display().to_string());
+        }
+        paths.insert(
+            1.min(paths.len()),
+            dir.path().join("missing").display().to_string(),
+        );
+        let out = Command::new("sh")
+            .args(["-c", &inventory_command(&paths)])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn inventory_falls_through_a_stale_helper_to_the_installed_worker() {
+        let stale =
+            "echo '[miosd] sessions: invalid terminal.sessions.menu: invalid length 4' >&2; exit 1";
+        let good = r#"echo '{"nodes":[]}'"#;
+        let (code, out, _) = run_inventory(&[("stale", stale), ("miosd", good)]);
+        assert_eq!(code, Some(0));
+        assert_eq!(out.trim(), r#"{"nodes":[]}"#);
+        // Non-JSON on success is not an inventory either.
+        let (code, out, _) = run_inventory(&[("chatty", "echo hello"), ("miosd", good)]);
+        assert_eq!((code, out.trim()), (Some(0), r#"{"nodes":[]}"#));
+        // Control: when every program fails, the last failure's status and stderr survive
+        // (so an old miosd's "unexpected argument '--local'" still selects the legacy listing).
+        let old = "echo \"error: unexpected argument '--local' found\" >&2; exit 2";
+        let (code, out, err) = run_inventory(&[("stale", stale), ("old", old)]);
+        assert_eq!(code, Some(2));
+        assert!(out.is_empty());
+        assert!(err.contains("unexpected argument '--local'"));
+        let (code, _, err) = run_inventory(&[("chatty", "echo hello")]);
+        assert_eq!(code, Some(3));
+        assert!(err.contains("no session inventory"));
+    }
+
+    #[test]
+    fn a_selector_inside_tmux_takes_the_attached_clients_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("tmux");
+        std::fs::write(&fake, "#!/bin/sh\necho linux\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = fake.display().to_string();
+        // Inside a pane on the Linux console: the client's terminal, not tmux's own TERM.
+        assert_eq!(
+            effective_term_from("tmux-256color".into(), true, &fake),
+            "linux"
+        );
+        // Controls: outside tmux TERM stands; a tmux that cannot answer keeps TERM.
+        assert_eq!(
+            effective_term_from("xterm-256color".into(), false, &fake),
+            "xterm-256color"
+        );
+        let gone = dir.path().join("missing").display().to_string();
+        assert_eq!(
+            effective_term_from("tmux-256color".into(), true, &gone),
+            "tmux-256color"
+        );
+        assert_eq!(console_term(vendor_doc()), "linux");
+    }
+
+    #[test]
+    fn a_host_whose_sessions_could_not_be_listed_offers_a_sign_in() {
+        let c = cfg(3);
+        let refused = Node {
+            name: "x570".into(),
+            address: "100.1.2.3".into(),
+            online: true,
+            error: Some("Permission denied (publickey)".into()),
+            ..Node::default()
+        };
+        let rows = node_rows(&refused, 4, None);
+        assert!(rows
+            .iter()
+            .any(|(choice, _, _)| *choice == Some(Choice::SignIn { node: 4 })));
+        let args = sign_in_ssh_args(&c, &refused);
+        assert!(args.iter().any(|a| a == "BatchMode=no"));
+        assert!(!args.iter().any(|a| a == "BatchMode=yes"));
+        // Controls: a listed host, an offline one and this node get no sign-in row.
+        for node in [
+            Node {
+                error: None,
+                ..refused.clone()
+            },
+            Node {
+                online: false,
+                ..refused.clone()
+            },
+            Node {
+                local: true,
+                ..refused.clone()
+            },
+        ] {
+            assert!(!node_rows(&node, 4, None)
+                .iter()
+                .any(|(choice, _, _)| matches!(choice, Some(Choice::SignIn { .. }))));
+        }
+    }
+
+    #[test]
+    fn inventory_programs_put_the_route_helper_first_then_the_worker_once() {
+        let mut c = cfg(3);
+        let node = Node {
+            name: "x570-dev".into(),
+            address: "100.1.2.3".into(),
+            ..Node::default()
+        };
+        assert_eq!(
+            inventory_programs(&c, &node),
+            vec!["/usr/bin/miosd".to_owned()]
+        );
+        c.peers.push(PeerConfig {
+            node: "x570-dev".into(),
+            inventory_program: Some("/usr/libexec/mios/mios-session-inventory".into()),
+            ..PeerConfig::default()
+        });
+        assert_eq!(
+            inventory_programs(&c, &node),
+            vec![
+                "/usr/libexec/mios/mios-session-inventory".to_owned(),
+                "/usr/bin/miosd".to_owned()
+            ]
+        );
+        c.peers[0].inventory_program = Some("/usr/bin/miosd".into());
+        assert_eq!(
+            inventory_programs(&c, &node),
+            vec!["/usr/bin/miosd".to_owned()]
+        );
     }
 
     fn through_sh(word: &str) -> String {
@@ -6779,6 +7146,90 @@ mod tests {
         assert_eq!(windows.roles, ["windows"]);
         assert_eq!(windows.host_name, "MIOS-1");
         assert_eq!(windows.dns_name, "mios-1.t.ts.net");
+    }
+
+    #[test]
+    fn a_windows_peers_two_routes_are_one_host_with_its_mios_dev_inside() {
+        let mut c = remote_cfg();
+        c.peers = vec![
+            PeerConfig {
+                node: "mios-x570".into(),
+                label: Some("mios-x570 dev".into()),
+                ssh_port: Some(22),
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: "mios-x570".into(),
+                label: Some("mios-x570 windows".into()),
+                backend: PeerBackend::NativeWindows,
+                ..PeerConfig::default()
+            },
+        ];
+        let status = serde_json::json!({ "Peer": {
+            "c": { "DNSName": "mios-x570.t.ts.net.", "HostName": "X570", "OS": "windows",
+                   "Online": true, "Tags": ["tag:mios-dev"], "TailscaleIPs": ["100.64.0.3"] }
+        }});
+        let nodes: Vec<Node> = collect_tailscale_candidates(&c, status.to_string().as_bytes())
+            .into_iter()
+            .map(|(node, _)| node)
+            .collect();
+        let dev = nodes.iter().find(|n| n.name == "mios-x570 dev").unwrap();
+        let win = nodes
+            .iter()
+            .find(|n| n.name == "mios-x570 windows")
+            .unwrap();
+        assert_eq!(dev.roles, ["dev"]);
+        assert!(win.roles.contains(&"windows".to_owned()), "{:?}", win.roles);
+        assert!(!win.roles.contains(&"dev".to_owned()), "{:?}", win.roles);
+        assert_eq!(dev.parent.as_deref(), Some("mios-x570 windows"));
+        let mut all = vec![local(&["mios"])];
+        all.extend(nodes);
+        let parent = hosting(&c, &all);
+        let (d, w) = (
+            all.iter().position(|n| n.name == "mios-x570 dev").unwrap(),
+            all.iter()
+                .position(|n| n.name == "mios-x570 windows")
+                .unwrap(),
+        );
+        assert_eq!(parent[d], Some(w));
+        // Control: an unconfigured Windows peer keeps its own roles and nests nothing.
+        c.peers.clear();
+        let alone = collect_tailscale_candidates(&c, status.to_string().as_bytes());
+        assert!(alone
+            .iter()
+            .all(|(node, _)| node.parent.is_none() || node.name.ends_with(&c.guest_suffix)));
+    }
+
+    #[test]
+    fn offline_hosts_close_into_one_group_after_the_live_ones() {
+        let c = remote_cfg();
+        let f = Fleet::new();
+        let (up, down) = (f.name("blade", 1), f.name("blade", 2));
+        let mut gone = f.host(&down, 2, &["blade"]);
+        gone.online = false;
+        let nodes = vec![local(&["mios"]), gone, f.host(&up, 1, &["blade"])];
+        let lines = texts(&tree_table(&c, &nodes, MenuView::Systems, &[], ""));
+        let find = |needle: &str| lines.iter().position(|l| l.contains(needle));
+        let group = find("Offline").unwrap_or_else(|| panic!("{lines:#?}"));
+        assert!(find(&up).unwrap() < group, "{lines:#?}");
+        assert!(lines[group].contains(&down));
+        // Closed by default: the offline host has no row of its own until the group opens.
+        assert_eq!(
+            lines.iter().filter(|l| l.contains(&down)).count(),
+            1,
+            "{lines:#?}"
+        );
+        let opened = texts(&tree_table(
+            &c,
+            &nodes,
+            MenuView::Systems,
+            &[OFFLINE_HOSTS.to_owned()],
+            "",
+        ));
+        assert!(
+            opened.iter().filter(|l| l.contains(&down)).count() > 1,
+            "{opened:#?}"
+        );
     }
 
     /// The selector with the vendor catalogue and the vendor Windows judge, as config() builds it.

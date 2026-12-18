@@ -58,15 +58,17 @@ mod node_mesh_test {
             target_arch: 0,
             memory_limit_bytes: 32 * 1024 * 1024,
             execution_timeout_ms: 2000,
-            code_bytes: b"WASM_INTERPRETER_BYTECODE".to_vec(),
+            code_bytes: mios_node::sandbox::wasm::ECHO_MODULE.to_vec(),
             input_data: b"temperature=22.4".to_vec(),
             signature: None,
             public_key: None,
         };
 
         let result = engine.execute_task(&task_payload);
-        assert!(result.success);
+        assert!(result.success, "{:?}", result.error_msg);
         assert_eq!(result.exit_code, 0);
+        // The guest ran: it read the input through mios_sys_read and returned it.
+        assert_eq!(result.output_data, b"temperature=22.4");
 
         let store = state_store.lock().unwrap();
         assert_eq!(store.get("task.5001.status"), Some(&b"COMPLETED".to_vec()));

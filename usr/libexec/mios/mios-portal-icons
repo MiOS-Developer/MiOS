@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# AI-hint: Writes (or with --check verifies) the baked MiOS Portal app icons usr/share/mios/portal/icon-192.png and icon-512.png from portal_assets.icon_png, the PNG twin of the Portal's SVG mark in the vendor [colors] palette. Those two files feed the desktop launcher ([desktop.launchers.mios-portal].icon), the Gecko branding set ([desktop.portal.gecko].icon_source via mios-portal-tree derive_icons), the Windows .ico (mios-portal-winpack) and the Xbox home tile, so a palette or mark change is one run of this tool.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py, usr/share/mios/portal/icon-512.png, usr/libexec/mios/mios-portal-tree, usr/lib/mios/agent-pipe/test_mios_portal_pwa.py
+"""mios-portal-icons [--root DIR] [--check]
+
+Draw the Portal icon PNGs in the vendor palette into DIR/usr/share/mios/portal (DIR defaults to the tree this tool
+sits in). --check writes nothing and exits 1 when a baked PNG is not in the vendor palette's colours."""
+
+import argparse
+import io
+import os
+import sys
+
+_TREE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+SIZES = (192, 512)
+
+
+def _imports(root):
+    for p in (os.path.join(root, "usr/lib/mios"), os.path.join(root, "usr/lib/mios/agent-pipe")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import mios_toml
+    from mios_pipe.routing import portal_assets
+    return mios_toml, portal_assets
+
+
+def palette_mismatches(png: bytes, colors: dict, size: int) -> list:
+    """Sample the tile, the wave and the word mark of a baked icon; name each role whose colour is not the palette's."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(png)).convert("RGBA")
+    if im.size != (size, size):
+        return [f"size {im.size} != {size}"]
+    k = size / 512
+    want = {"bg": (256, 40), "cursor": (116, 329), "fg": (354, 200)}   # tile; wave crest; the i stem
+    bad = []
+    for role, (x, y) in want.items():
+        got = im.getpixel((round(x * k), round(y * k)))[:3]
+        hexv = colors[role].lstrip("#")
+        ref = tuple(int(hexv[i:i + 2], 16) for i in (0, 2, 4))
+        if max(abs(a - b) for a, b in zip(got, ref)) > 8:
+            bad.append(f"{role}: #{''.join(f'{v:02X}' for v in got)} != {colors[role]}")
+    return bad
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", default=_TREE)
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args(argv)
+    mios_toml, portal_assets = _imports(a.root)
+    vendor = mios_toml.load_vendor()
+    colors = mios_toml.colors(vendor)
+    out_dir = os.path.join(a.root, "usr/share/mios/portal")
+    rc = 0
+    for size in SIZES:
+        path = os.path.join(out_dir, f"icon-{size}.png")
+        if a.check:
+            try:
+                with open(path, "rb") as f:
+                    bad = palette_mismatches(f.read(), colors, size)
+            except OSError as e:
+                bad = [str(e)]
+            if bad:
+                print(f"[mios-portal-icons] {path} is not the vendor palette's mark: {'; '.join(bad)}", file=sys.stderr)
+                rc = 1
+            continue
+        os.makedirs(out_dir, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(portal_assets.icon_png(vendor, size))
+        print(f"[mios-portal-icons] wrote {path}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

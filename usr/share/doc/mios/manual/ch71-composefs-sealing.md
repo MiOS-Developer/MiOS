@@ -141,3 +141,48 @@ The build pipeline script `automation/93-composefs-seal.sh` automates filesystem
 1. **Verify Before Deploying**: Always run `mios-composefs-validator verify <image.cfs> --digest <hash>` before committing images into OCI registries.
 2. **Preserve Immutability**: Maintain `transient = false` in `prepare-root.conf` to avoid ephemeral writable overlays on production nodes.
 3. **Automated Testing**: Execute `tests/test-composefs-seal.sh` in preflight CI to catch corrupt inode tables or regression in tooling.
+
+#### Boot Chain Verification (task_3245)
+
+A signed UKI shows that firmware accepted the kernel, initramfs and command line. It does not show that the deployed OSTree commit, or the objects behind it, were verified. `mios-boot-chain-verify report` measures each trust boundary on the running host and reports them separately:
+
+| Boundary | What is measured | Passes when |
+|---|---|---|
+| `secure_boot` | The `SecureBoot` and `SetupMode` EFI variables | Secure Boot is on and firmware is in user mode |
+| `uki` | The `StubInfo` EFI variable; the booted UKI's sections, baked command line and, with `uki_cert`, its signature | The kernel was started by systemd-stub and the running command line is the baked one |
+| `composefs` | `prepare-root.conf` against the root mount | `/` is a composefs mount, with `verity=require` when `enabled = verity` or `signed` |
+| `commit_signature` | The `composefs.signed` key ostree-prepare-root records in `/run/ostree-booted` | The boot recorded a verified commit signature |
+| `fsverity` | `FS_IOC_MEASURE_VERITY` on the booted `.ostree.cfs` and on its backing objects, against the commit's `ostree.composefs.digest.v0` | The kernel holds the digest, it matches the commit, and the objects match the image |
+
+Each boundary is `pass`, `fail`, `inactive` (not configured), `unmeasurable` (no EFI, no permission, no tool) or `not-applicable` (not a booted bootc/ostree deployment). A `pass` is always a measurement. A digest recomputed in userspace (`--userspace-digest`) is reported but never counts as a pass: it is not kernel enforcement.
+
+With the shipped `enabled = verity`, `commit_signature` is `inactive`: the composefs digest is not bound to a signed commit. The report says so rather than letting the UKI signature stand in for it.
+
+Policy lives in `mios.toml`:
+
+```toml
+[security.boot_chain]
+require = ["composefs", "fsverity"]   # boundaries a boot must hold
+strict = false                        # true: an unmeasurable required boundary also fails
+uki_cert = ""                         # PEM the booted UKI's signature must verify against
+object_sample = 64                    # backing objects measured per boot (0 = all)
+```
+
+The greenboot check `52-mios-composefs.sh` runs `report --enforce`. A required boundary that is measured and does not hold (or is switched off) fails the boot, so greenboot retries and rolls back. A verifier that cannot measure logs a warning and does not roll back.
+
+Off a bootc host (package mode, a container, WSL) the report is headed `SUBSTRATE-ONLY OBSERVATION`, the ostree boundaries are `not-applicable`, and nothing is enforced. Such a report is not evidence about a deployed host.
+
+Out-of-tree module signing (MOK) is a separate trust path. The report shows `module.sig_enforce` and whether a MOK list is enrolled, and never folds them into the chain verdict.
+
+MiOS does not stage or sign a UKI itself: task_3575 removed the hand-rolled staging path, and the bake-time `[uki].verity_uki_build` artifact is unsigned and not installed. The `uki` boundary therefore only observes the boot that happened; it is not in the default `require`, and `uki_cert` stays empty until an operator boots a UKI signed outside the image build. The `composefs`, `commit_signature` and `fsverity` boundaries read the ostree backend recorded in `[security.composefs]` (task_3574): `prepare-root.conf`, the overlay-backed composefs root, the booted deployment's `.ostree.cfs` and the ostree object store.
+
+Negative controls, each failing at one named boundary:
+
+```sh
+# wrong key: a UKI checked against a certificate that did not sign it -> uki-signature
+mios-boot-chain-verify uki-verify --uki /boot/EFI/Linux/mios.efi --cert other.crt
+# corrupted object: a backing object altered under an intact image -> backing-objects
+mios-boot-chain-verify objects --image image.cfs --basedir objects/
+```
+
+`tests/test-boot-chain-verify.py` runs both with real tools (the system `ukify`, `sbsign`, `sbverify`, `mkcomposefs`) on unprivileged files, and the per-boundary verdict logic over fixture hosts.

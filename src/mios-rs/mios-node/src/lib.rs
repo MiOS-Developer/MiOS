@@ -8,6 +8,7 @@ pub mod exec;
 pub mod heartbeat;
 pub mod mesh;
 pub mod node;
+pub mod sandbox;
 pub mod state_sync;
 pub mod wire;
 

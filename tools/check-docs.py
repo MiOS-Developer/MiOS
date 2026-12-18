@@ -36,12 +36,8 @@ def drm_main() -> int:
 
     docs = ssot.get("docs", {}) or {}
     ai_tag = ssot.get("ai_tag", {}) or {}
-    ceilings = {
-        "max_unmigrated_narrative": int(docs.get("max_unmigrated_narrative", 0)),
-        "max_stale_refs": int(docs.get("max_stale_refs", 0)),
-        "max_overlong_hints": int(ai_tag.get("max_overlong_hints", docs.get("max_overlong_hints", 0))),
-        "max_undocumented_components": int(docs.get("max_undocumented_components", 0)),
-    }
+    ceilings = {k: int(docs.get(k, 0)) for k in ("max_unmigrated_narrative", "max_stale_refs", "max_undocumented_components", "max_stub_verb_pages")}
+    ceilings["max_overlong_hints"] = int(ai_tag.get("max_overlong_hints", docs.get("max_overlong_hints", 0)))
 
     floor_path = os.path.join(drm_ROOT, "usr", "share", "mios", "reference", "doc-ratchet-floor.tsv")
     floors = drm_read_floor(floor_path)

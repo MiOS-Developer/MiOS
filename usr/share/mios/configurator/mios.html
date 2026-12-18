@@ -70,8 +70,8 @@ upstream_license = "AGPL-3.0-only"
 replacement = "devpod"
 replacement_license = "MPL-2.0"
 [security.credential_literals]
-max_literals = 1
-grandfathered = ["usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop"]
+max_literals = 0
+grandfathered = []
 [security.redact]
 enable = true
 fail_closed = true
@@ -8366,6 +8366,7 @@ node_host_glob = "*"
 ssh_user = ""
 ssh_port = 8100
 ssh_timeout_s = 3
+query_timeout_s = 20
 known_hosts_file = "/etc/ssh/ssh_known_hosts"
 mesh_identity_file = "~/.ssh/mios_mesh_ed25519"
 require_node_probe = true

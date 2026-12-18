@@ -1578,6 +1578,8 @@ pub mod render_manpages {
 
     const MAN: &str = "usr/share/man";
     const DASH: &str = "\\-";
+    /// What a verb page says when [verbs.<n>] carries no description at all.
+    pub const STUB_DESCRIPTION: &str = "A MiOS verb.";
 
     pub fn roff(text: &str) -> String {
         let mut out = Vec::new();
@@ -1663,6 +1665,155 @@ pub mod render_manpages {
         paras
     }
 
+    /// A verb's own words. The 18 CLI verbs carry `description`; the 114 tool
+    /// verbs carry `desc`. Reading only the first left every tool verb's page
+    /// as the stub "A MiOS verb." while its real text sat one key away.
+    pub fn verb_description(spec: Option<&toml::value::Table>) -> String {
+        for key in ["description", "desc"] {
+            let text = spec
+                .and_then(|s| s.get(key))
+                .and_then(|d| d.as_str())
+                .unwrap_or("");
+            let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !one.is_empty() {
+                return one;
+            }
+        }
+        String::new()
+    }
+
+    /// The whatis line: first sentence, capped, because apropos(1) and the
+    /// mios(1) index show it on one row.
+    pub fn summary_line(description: &str) -> String {
+        const CAP: usize = 110;
+        let first = description
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('.');
+        if first.chars().count() <= CAP {
+            return first.to_string();
+        }
+        let cut: String = first.chars().take(CAP).collect();
+        let cut = cut.rsplit_once(' ').map(|(head, _)| head).unwrap_or(&cut);
+        format!("{}...", cut.trim_end_matches([',', ';', ':', '(']))
+    }
+
+    fn scalar(value: &Value) -> String {
+        match value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    }
+
+    /// PARAMETERS and EXAMPLES from the same [verbs.<n>] table the dispatcher
+    /// reads, so the page cannot describe an argument the verb does not take.
+    fn verb_detail(spec: Option<&toml::value::Table>) -> Vec<String> {
+        let mut out = Vec::new();
+        let params = spec
+            .and_then(|s| s.get("params"))
+            .and_then(|p| p.as_table());
+        if let Some(params) = params.filter(|p| !p.is_empty()) {
+            let mut names: Vec<&String> = params.keys().collect();
+            names.sort_unstable();
+            out.push(".SH PARAMETERS\n".to_string());
+            for name in names {
+                let param = params.get(name).and_then(|p| p.as_table());
+                let field = |key: &str| param.and_then(|p| p.get(key));
+                let mut text = Vec::new();
+                if let Some(kind) = field("type").and_then(|t| t.as_str()) {
+                    text.push(format!("({kind})"));
+                }
+                if let Some(desc) = field("desc").and_then(|d| d.as_str()) {
+                    text.push(desc.split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+                if let Some(values) = field("enum").and_then(|e| e.as_array()) {
+                    let values: Vec<String> = values.iter().map(scalar).collect();
+                    text.push(format!("One of: {}.", values.join(", ")));
+                }
+                if let Some(default) = field("default") {
+                    text.push(format!("Default: {}.", scalar(default)));
+                }
+                if let Some(aliases) = field("aliases").and_then(|a| a.as_array()) {
+                    let aliases: Vec<String> = aliases.iter().map(scalar).collect();
+                    if !aliases.is_empty() {
+                        text.push(format!("Also accepted as: {}.", aliases.join(", ")));
+                    }
+                }
+                if text.is_empty() {
+                    text.push("(undocumented)".to_string());
+                }
+                out.push(format!(
+                    ".TP\n.B {}\n{}\n",
+                    roff(name),
+                    roff(&text.join(" "))
+                ));
+            }
+        }
+        let examples = spec
+            .and_then(|s| s.get("examples"))
+            .and_then(|e| e.as_array());
+        if let Some(examples) = examples.filter(|e| !e.is_empty()) {
+            out.push(".SH EXAMPLES\nRequests this verb answers:\n".to_string());
+            for example in examples {
+                out.push(format!(".IP \\(bu 2\n{}\n", roff(&scalar(example))));
+            }
+        }
+        out
+    }
+
+    /// Markdown is the manual's source form; a man page shows the words. Drops
+    /// the syntax that roff would print literally and the navigation lines
+    /// that only mean something inside the rendered manual.
+    pub fn plain(markdown: &str) -> String {
+        let mut text = markdown.trim().to_string();
+        for prefix in ["> ", "- ", "* "] {
+            if let Some(rest) = text.strip_prefix(prefix) {
+                text = rest.to_string();
+            }
+        }
+        // [label](target) -> label
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(open) = rest.find('[') {
+            let after = &rest[open + 1..];
+            let link = after.find("](").and_then(|mid| {
+                after[mid + 2..]
+                    .find(')')
+                    .map(|end| (&after[..mid], mid + 2 + end + 1))
+            });
+            match link {
+                Some((label, consumed)) if !label.contains('[') => {
+                    out.push_str(&rest[..open]);
+                    out.push_str(label);
+                    rest = &after[consumed..];
+                }
+                _ => {
+                    out.push_str(&rest[..=open]);
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out.replace("**", "").replace('`', "")
+    }
+
+    fn concept_paragraphs(path: &Path, limit: usize) -> Vec<String> {
+        prose(path, usize::MAX)
+            .into_iter()
+            .filter(|p| {
+                !(p.starts_with("> Path Reference:")
+                    || p.starts_with("> Part ")
+                    || p.starts_with("This section links back to the authoritative")
+                    || p.chars().all(|c| c == '-' || c == ' '))
+            })
+            .map(|p| plain(&p))
+            .filter(|p| !p.is_empty())
+            .take(limit)
+            .collect()
+    }
+
     pub fn render_pages(root: &Path, ssot: &Value) -> BTreeMap<String, String> {
         let v = version_of(root);
         let mut out = BTreeMap::new();
@@ -1689,16 +1840,17 @@ pub mod render_manpages {
     ];
 
         for &n in &names {
-            let desc = verbs_table
-                .get(n)
-                .and_then(|spec| spec.get("description"))
-                .and_then(|d| d.as_str())
-                .unwrap_or("")
-                .trim();
+            // A one-sentence description is shown as written; a longer one
+            // is cut to its first sentence so the index stays one row a verb.
+            let full = verb_description(verbs_table.get(n).and_then(|spec| spec.as_table()));
+            let desc = match summary_line(&full) {
+                first if first == full.trim_end_matches('.') => full,
+                first => first,
+            };
             let fallback_desc = if desc.is_empty() {
                 "(no description)"
             } else {
-                desc
+                desc.as_str()
             };
             idx.push(format!(".TP\n.B {}\n{}\n", roff(n), roff(fallback_desc)));
         }
@@ -1712,28 +1864,45 @@ pub mod render_manpages {
         // 2. usr/share/man/man1/mios-<n>.1
         for &n in &names {
             let spec = verbs_table.get(n).and_then(|s| s.as_table());
-            let desc = spec
-                .and_then(|s| s.get("description"))
+            let desc = verb_description(spec);
+            let d = if desc.is_empty() {
+                STUB_DESCRIPTION
+            } else {
+                desc.as_str()
+            };
+
+            let summary = summary_line(d);
+            let sig = spec
+                .and_then(|s| s.get("sig"))
                 .and_then(|d| d.as_str())
                 .unwrap_or("")
                 .trim();
-            let d = if desc.is_empty() {
-                "A MiOS verb."
+            let synopsis = if sig.is_empty() {
+                format!(".SH SYNOPSIS\n.B mios {}\n", roff(n))
             } else {
-                desc
+                format!(".SH SYNOPSIS\n.B mios {}\n{}\n", roff(n), roff(sig))
             };
-
-            let d_trimmed_dot = d.trim_end_matches('.');
             let mut body = vec![
                 th(&format!("mios-{n}"), "1", &v, "MiOS Verbs"),
                 format!(
                     ".SH NAME\nmios{DASH}{} {DASH} {}\n",
                     roff(n),
-                    roff(d_trimmed_dot)
+                    roff(&summary)
                 ),
-                format!(".SH SYNOPSIS\n.B mios {}\n", roff(n)),
+                synopsis,
                 format!(".SH DESCRIPTION\n{}\n", roff(d)),
             ];
+            body.extend(verb_detail(spec));
+            for (key, heading) in [("section", "CATEGORY"), ("permission", "PERMISSION")] {
+                let value = spec
+                    .and_then(|s| s.get(key))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !value.is_empty() {
+                    body.push(format!(".SH {heading}\n{}\n", roff(value)));
+                }
+            }
 
             let surface = spec
                 .and_then(|s| s.get("surface"))
@@ -1794,7 +1963,7 @@ pub mod render_manpages {
         let ch01_path = root
             .join("usr/share/doc/mios/manual")
             .join("ch01-introduction-and-core-concepts.md");
-        let mut ps = prose(&ch01_path, 14);
+        let mut ps = concept_paragraphs(&ch01_path, 14);
         if ps.is_empty() {
             ps.push(
                 "The distilled manual is installed under /usr/share/doc/mios/manual/.".to_string(),
@@ -2020,6 +2189,37 @@ pub mod render_manpages {
             }
         }
 
+        // Thin-coverage ratchet: a verb page whose whole description is the
+        // stub documents nothing. [docs].max_stub_verb_pages is the ceiling,
+        // shrink-only (doc-ratchet-floor.tsv); an absent key means zero.
+        let ceiling = ssot
+            .get("docs")
+            .and_then(|d| d.get("max_stub_verb_pages"))
+            .and_then(|m| m.as_integer())
+            .unwrap_or(0)
+            .max(0) as usize;
+        let stub_marker = format!(".SH DESCRIPTION\n{STUB_DESCRIPTION}\n");
+        let stubs: Vec<&String> = first
+            .iter()
+            .filter(|(rel, body)| {
+                rel.starts_with(&format!("{MAN}/man1/mios-")) && body.contains(&stub_marker)
+            })
+            .map(|(rel, _)| rel)
+            .collect();
+        if stubs.len() > ceiling {
+            let mut lines = vec![format!(
+                "{} verb man page(s) carry only the stub description, over the [docs].max_stub_verb_pages ceiling of {ceiling} -- give each verb a description or desc in [verbs.<name>]:",
+                stubs.len()
+            )];
+            for rel in stubs.iter().take(10) {
+                lines.push(format!("  {rel}"));
+            }
+            if stubs.len() > 10 {
+                lines.push(format!("  ... and {} more", stubs.len() - 10));
+            }
+            return Err(lines.join("\n"));
+        }
+
         if !missing_declared.is_empty() {
             let mut lines = vec!["missing declared man page(s):".to_string()];
             for m in missing_declared.iter().take(10) {
@@ -2134,7 +2334,13 @@ pub mod render_manpages {
 
         let mut drift = Vec::new();
 
+        // An unrendered tree is verified by render; a rendered one must match in full.
+        let materialized = rendered.keys().any(|rel| root.join(rel).is_file());
+
         for (rel, body) in &rendered {
+            if check && !materialized {
+                break;
+            }
             let full = root.join(rel);
             let body_lf = body.replace("\r\n", "\n");
             let current = fs::read_to_string(&full).ok();
@@ -2252,7 +2458,13 @@ pub mod render_manpages {
             ));
         }
 
-        let action = if check { "verified" } else { "rendered" };
+        let action = if !check {
+            "rendered"
+        } else if materialized {
+            "verified"
+        } else {
+            "verified by render (projection not materialized)"
+        };
         messages.push(format!(
             "[render-manpages] {} page(s) {action}",
             rendered.len()
@@ -2351,6 +2563,199 @@ manpages = ["usr/share/man/man1/mios.1", "usr/share/man/man1/mios-test.1"]
                 foreign_page.exists(),
                 "foreign page ls.1 was deleted by write mode!"
             );
+        }
+
+        fn pages_for(ssot_str: &str) -> (BTreeMap<String, String>, Value) {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let ssot: Value = ssot_str.parse().unwrap();
+            (render_pages(temp_dir.path(), &ssot), ssot)
+        }
+
+        #[test]
+        fn test_tool_verb_page_reads_desc_sig_params_and_examples() {
+            let (pages, ssot) = pages_for(
+                r#"
+[verbs.sync_to_root]
+section = "MiOS-DEV / self-development"
+sig = 'mode="apply"?'
+desc = "Apply the workspace edits onto the dev root. Only works on a mutable deploy."
+examples = ["dry-run what a sync-to-root would change"]
+permission = "write"
+[verbs.sync_to_root.params.mode]
+type = "string"
+desc = "apply or check."
+enum = ["apply", "check"]
+default = "apply"
+aliases = ["action"]
+"#,
+            );
+            let page = &pages["usr/share/man/man1/mios-sync_to_root.1"];
+            assert!(!page.contains(STUB_DESCRIPTION), "{page}");
+            assert!(
+                page.contains(
+                    "mios\\-sync_to_root \\- Apply the workspace edits onto the dev root\n"
+                ),
+                "{page}"
+            );
+            assert!(page.contains("Only works on a mutable deploy."), "{page}");
+            assert!(
+                page.contains(".B mios sync_to_root\nmode=\"apply\"?\n"),
+                "{page}"
+            );
+            assert!(page.contains(".SH PARAMETERS\n.TP\n.B mode\n(string) apply or check. One of: apply, check. Default: apply. Also accepted as: action.\n"), "{page}");
+            assert!(page.contains(".SH EXAMPLES\n"), "{page}");
+            assert!(
+                page.contains("dry\\-run what a sync\\-to\\-root would change"),
+                "{page}"
+            );
+            assert!(
+                page.contains(".SH CATEGORY\nMiOS\\-DEV / self\\-development\n"),
+                "{page}"
+            );
+            assert!(page.contains(".SH PERMISSION\nwrite\n"), "{page}");
+            let index = &pages["usr/share/man/man1/mios.1"];
+            assert!(
+                index.contains(".B sync_to_root\nApply the workspace edits onto the dev root\n"),
+                "{index}"
+            );
+            assert!(verify(&pages, &pages, &ssot).is_ok());
+        }
+
+        #[test]
+        fn test_description_wins_over_desc() {
+            let (pages, _) =
+                pages_for("[verbs.build]\ndescription = \"Build the image\"\ndesc = \"other\"\n");
+            let page = &pages["usr/share/man/man1/mios-build.1"];
+            assert!(
+                page.contains(".SH DESCRIPTION\nBuild the image\n"),
+                "{page}"
+            );
+        }
+
+        #[test]
+        fn test_stub_verb_pages_are_held_to_the_ceiling() {
+            let bare = "[verbs.alpha]\ntier = \"common\"\n[verbs.beta]\ntier = \"rare\"\n";
+            let (pages, ssot) = pages_for(bare);
+            let err = verify(&pages, &pages, &ssot).unwrap_err();
+            assert!(
+                err.contains("2 verb man page(s) carry only the stub"),
+                "{err}"
+            );
+            assert!(err.contains("usr/share/man/man1/mios-alpha.1"), "{err}");
+
+            let (pages, ssot) = pages_for(&format!("{bare}[docs]\nmax_stub_verb_pages = 1\n"));
+            assert!(verify(&pages, &pages, &ssot).is_err());
+
+            let (pages, ssot) = pages_for(&format!("{bare}[docs]\nmax_stub_verb_pages = 2\n"));
+            assert!(verify(&pages, &pages, &ssot).is_ok());
+        }
+
+        #[test]
+        fn test_summary_line_is_one_capped_sentence() {
+            assert_eq!(
+                summary_line("Build the image. Then boot it."),
+                "Build the image"
+            );
+            assert_eq!(summary_line("Build the image."), "Build the image");
+            let long = format!("{} tail. Second.", "word ".repeat(40));
+            let line = summary_line(&long);
+            assert!(line.ends_with("..."), "{line}");
+            assert!(line.chars().count() <= 113, "{line}");
+            assert_eq!(summary_line(""), "");
+        }
+
+        #[test]
+        fn test_plain_drops_markdown_syntax_and_keeps_the_words() {
+            assert_eq!(
+                plain("> See the [MiOS manual](../manual.md) and **bold** `code`."),
+                "See the MiOS manual and bold code."
+            );
+            assert_eq!(
+                plain("an [unclosed bracket stays"),
+                "an [unclosed bracket stays"
+            );
+            assert_eq!(plain("index a[0] and [x](y)"), "index a[0] and x");
+        }
+
+        #[test]
+        fn test_concept_page_carries_no_markdown_or_navigation_lines() {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let manual = temp_dir.path().join("usr/share/doc/mios/manual");
+            fs::create_dir_all(&manual).unwrap();
+            fs::write(
+                manual.join("ch01-introduction-and-core-concepts.md"),
+                "# Title\n\n> Part I of the [MiOS manual](../manual.md).\n\n> Path Reference: `/x#y`\n\nMiOS is an **immutable** [workstation](a.md).\n\n---\n\nThis section links back to the authoritative [x](y): rows\n",
+            )
+            .unwrap();
+            let ssot: Value = "".parse().unwrap();
+            let pages = render_pages(temp_dir.path(), &ssot);
+            let page = &pages["usr/share/man/man7/mios.7"];
+            assert!(
+                page.contains(".PP\nMiOS is an immutable workstation.\n"),
+                "{page}"
+            );
+            for leak in [
+                "Path Reference",
+                "Part I",
+                "](",
+                "**",
+                "links back",
+                "\n---\n",
+            ] {
+                assert!(!page.contains(leak), "{leak:?} leaked into {page}");
+            }
+        }
+
+        fn fixture_root() -> tempfile::TempDir {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let toml_dir = temp_dir.path().join("usr/share/mios");
+            fs::create_dir_all(&toml_dir).unwrap();
+            fs::write(
+                toml_dir.join("mios.toml"),
+                "[verbs.test]\ndescription = \"test\"\n",
+            )
+            .unwrap();
+            temp_dir
+        }
+
+        #[test]
+        fn test_check_passes_on_unmaterialized_projection() {
+            let temp_dir = fixture_root();
+            let root = temp_dir.path();
+            let (msg, rc) = run_render_manpages(root, true, true, None, false)
+                .expect("a clean checkout holds no man page and must not read as drift");
+            assert_eq!(rc, 0);
+            assert!(msg.contains("projection not materialized"), "{msg}");
+            assert!(
+                !root.join("usr/share/man").exists(),
+                "check mode wrote into the tree"
+            );
+        }
+
+        #[test]
+        fn test_check_fails_on_stale_or_partial_materialized_projection() {
+            let temp_dir = fixture_root();
+            let root = temp_dir.path();
+            run_render_manpages(root, false, false, None, false).unwrap();
+
+            let page = root.join("usr/share/man/man1/mios-test.1");
+            let good = fs::read_to_string(&page).unwrap();
+            fs::write(
+                &page,
+                format!("{good}.PP\nan edit the SSOT does not describe\n"),
+            )
+            .unwrap();
+            let (err, _) = run_render_manpages(root, true, false, None, false).unwrap_err();
+            assert!(err.contains("usr/share/man/man1/mios-test.1"), "{err}");
+
+            // One page gone while the rest are on disk is drift, not "unrendered".
+            fs::remove_file(&page).unwrap();
+            let (err, _) = run_render_manpages(root, true, false, None, false).unwrap_err();
+            assert!(err.contains("usr/share/man/man1/mios-test.1"), "{err}");
+
+            fs::write(&page, good).unwrap();
+            let (msg, _) = run_render_manpages(root, true, false, None, false).unwrap();
+            assert!(!msg.contains("not materialized"), "{msg}");
         }
     }
 }

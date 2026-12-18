@@ -9,7 +9,7 @@ if [[ -e /run/ostree-booted ]]; then /usr/libexec/mios/verify-root.sh || rc=$?
 else echo "[greenboot] INFO: not booted under ostree/bootc -- skipping ostree composefs check"; exit 0; fi
 grep -q "enabled = verity" /usr/lib/ostree/prepare-root.conf 2>/dev/null || { echo "[greenboot] INFO: composefs verity not requested - skipping deep check"; exit "$rc"; }
 echo "[greenboot] composefs verity is enabled in configuration"
-mount | grep "type composefs" >/dev/null || { echo "[greenboot] ERROR: composefs requested but not active"; exit 1; }
+mount | grep -E "^composefs on / type overlay|type composefs" >/dev/null || { echo "[greenboot] ERROR: composefs requested but not active"; exit 1; }
 echo "[greenboot] SUCCESS: root is mounted as composefs"
 if command -v composefs-info >/dev/null; then
     fsverity digest /usr/bin/bash >/dev/null 2>&1 || { echo "[greenboot] FAILURE: fsverity missing on critical binary"; exit 1; }

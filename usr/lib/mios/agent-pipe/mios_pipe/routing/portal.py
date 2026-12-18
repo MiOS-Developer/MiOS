@@ -593,17 +593,25 @@ async def portal_offline() -> Response:
     """The page the service worker shows while the network is gone (static: no host, person or data in it)."""
     return HTMLResponse(portal_assets.offline_html(_layered()), headers={"Cache-Control": "no-cache"})
 
+def _icon_png_response(size: int, baked: bytes) -> Response:
+    """The PNG icon in the layered [colors] palette (portal_assets.icon_png, the SVG's twin), so a palette change
+    reaches every install without a rebuild; the baked file when Pillow cannot draw it, the SVG when neither exists."""
+    try:
+        return Response(portal_assets.icon_png(_layered(), size), media_type="image/png",
+                        headers={"Cache-Control": "no-cache"})
+    except Exception:  # noqa: BLE001 -- no Pillow on this host: the baked file
+        pass
+    if not baked:
+        return Response(_PORTAL_ICON, media_type="image/svg+xml")
+    return Response(baked, media_type="image/png")
+
 @portal_router.get("/portal/icon-192.png")
 async def portal_icon_192() -> Response:
-    if not _PORTAL_ICON_192:
-        return Response(_PORTAL_ICON, media_type="image/svg+xml")
-    return Response(_PORTAL_ICON_192, media_type="image/png")
+    return _icon_png_response(192, _PORTAL_ICON_192)
 
 @portal_router.get("/portal/icon-512.png")
 async def portal_icon_512() -> Response:
-    if not _PORTAL_ICON_512:
-        return Response(_PORTAL_ICON, media_type="image/svg+xml")
-    return Response(_PORTAL_ICON_512, media_type="image/png")
+    return _icon_png_response(512, _PORTAL_ICON_512)
 
 @portal_router.get("/portal/manifest.webmanifest")
 async def portal_manifest() -> Response:

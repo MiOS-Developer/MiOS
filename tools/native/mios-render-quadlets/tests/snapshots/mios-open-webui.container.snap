@@ -37,7 +37,6 @@ Environment=ENABLE_RAG_HYBRID_SEARCH=True
 Environment=RAG_EMBEDDING_ENGINE=openai
 Environment=RAG_EMBEDDING_MODEL=nomic-embed-text
 Environment=RAG_OPENAI_API_BASE_URL=http://host.containers.internal:8500/v1
-Environment=RAG_OPENAI_API_KEY=sk-noop
 Environment=AUDIO_STT_ENGINE=openai
 Environment=AUDIO_STT_MODEL=whisper-1
 Environment=AUDIO_STT_OPENAI_API_BASE_URL=http://host.containers.internal:8700/v1
@@ -54,6 +53,7 @@ EnvironmentFile=/etc/mios/hermes/api.env
 EnvironmentFile=/etc/mios/install.env
 EnvironmentFile=/etc/mios/secrets/open-webui.env
 EnvironmentFile=/etc/mios/secrets/open-webui-signin.env
+EnvironmentFile=/etc/mios/secrets/open-webui-rag.env
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=817
 GroupAdd=850

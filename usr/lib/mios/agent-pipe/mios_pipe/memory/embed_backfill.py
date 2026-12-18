@@ -118,7 +118,10 @@ _BACKFILL_EXEMPT: list[str] = [
     "capability_removal",
     "component_removal",
     "person_pref",
-    "mios_rag"
+    "mios_rag",
+    # The manifest sync embeds these itself, with the document prefix a query expects.
+    "manifest_node",
+    "manifest_leaf"
 ]
 
 def get_embed_config() -> tuple[str, str]:

@@ -577,6 +577,219 @@ class TestDBSSOTMaterialize(unittest.TestCase):
             mios_toml.clear_cache()
 
 
+class _FailingCursor(_MockCursor):
+    """A database whose verb table cannot be read."""
+
+    def execute(self, query, params=None):
+        if "from verb" in query.lower():
+            raise RuntimeError("relation verb is unreadable")
+        super().execute(query, params)
+
+
+class _FailingConnection(_MockConnection):
+    def cursor(self):
+        return _FailingCursor(self.query_results)
+
+
+class TestAuthorityInversion(unittest.TestCase):
+    """task_3236: the database is the authority and mios.toml is its atomically replaced,
+    drift-gated artifact (materialize-config-toml.py --output / --check)."""
+
+    _VERB = ("find_file", "find_file <query>", "Find files", "common", "read", "mios-find",
+             json.dumps({}), None, json.dumps(None), None, False, json.dumps(None), None, 0, 0)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mios-authority-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.artifact = os.path.join(self.tmp, "mios.toml")
+
+    def _db(self, **extra):
+        data = {
+            "config_kv": [
+                ("ports", "forge_http", 8080, 0),
+                ("security", "secret_keys", json.dumps({"keys": ["MIOS_IDENTITY_DEFAULT_PASSWORD"]}), 0),
+                ("identity", "username", "mios", 0),
+                ("routing", "domains", json.dumps({
+                    "files": {"desc": "Files", "verbs": ["text_view", "find_file", "retired"]},
+                    "ghost": {"desc": "No rows", "verbs": ["find_file"]},
+                }), 0),
+                ("verbs", "_defaults", json.dumps({"tier": "common", "permission": "read"}), 0),
+                ("verbs", "find_file", json.dumps({
+                    "sig": "find_file <query>", "desc": "Find files", "cmd": "mios-find",
+                    "tier": "common", "sandbox_profile": "ro", "surface": ["cli"],
+                }), 0),
+                ("packages", "sections", json.dumps(["base"]), 0),
+                ("packages", "base", json.dumps({
+                    "enable": True, "pkgs": ["audit"], "requires_sections": ["security"]}), 0),
+            ],
+            "package_set": [("base", "System", json.dumps(["audit", "firewalld"]), True, 0, "")],
+            "domain_verb": [("files", "Files", ["find_file", "list_dir", "text_view"])],
+            "verb": [self._VERB],
+        }
+        data.update(extra)
+        return data
+
+    def _write(self, text, mode=0o640):
+        with open(self.artifact, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(self.artifact, mode)
+
+    def _load(self):
+        with open(self.artifact, "rb") as fh:
+            return tomllib.load(fh)
+
+    def test_emitter_escapes_every_character_toml_forbids(self):
+        doc = {"t": {"dotted.key": "tab\there", "ctl": "bell\x07 del\x7f nul\x00", "q": 'a "b" \\ c',
+                     "nl": "one\ntwo\r\n", "uni": "caf\u00e9 \u2713", "f": 1e-07, "big": 1e+20,
+                     "list": [{"a": 1, "b": [True, 2.5, "x"]}], "empty": {}}}
+        self.assertEqual(tomllib.loads(mat.emit_toml(doc, canonical_sections=[])), doc)
+
+    def test_null_is_omitted_and_unrepresentable_values_raise(self):
+        self.assertEqual(tomllib.loads(mat.emit_toml({"t": {"a": None, "b": 1}}, [])), {"t": {"b": 1}})
+        with self.assertRaises(TypeError):
+            mat.format_toml_value([1, None])
+        with self.assertRaises(TypeError):
+            mat.format_toml_value(object())
+
+    def test_strict_reads_the_database_only(self):
+        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        self.assertEqual(sorted(cfg), ["identity", "packages", "ports", "routing", "security", "verbs"])
+        # Best-effort mode still restores every vendor table for a sparse database.
+        loose = mat.materialize_from_db(_MockConnection(self._db()))
+        self.assertEqual(len(loose), _VENDOR_TABLES)
+
+    def test_verb_fields_without_a_column_survive_and_the_table_wins_its_columns(self):
+        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        self.assertEqual(cfg["verbs"]["find_file"], {
+            "sig": "find_file <query>", "desc": "Find files", "cmd": "mios-find",
+            "tier": "common", "sandbox_profile": "ro", "surface": ["cli"]})
+        edited = list(self._VERB)
+        edited[3], edited[5] = "advanced", None
+        cfg = mat.materialize_from_db(_MockConnection(self._db(verb=[tuple(edited)])), strict=True)
+        self.assertEqual(cfg["verbs"]["find_file"], {
+            "sig": "find_file <query>", "desc": "Find files",
+            "tier": "advanced", "sandbox_profile": "ro", "surface": ["cli"]})
+        # A verb deleted from the table is gone, whatever config_kv still says about it.
+        cfg = mat.materialize_from_db(_MockConnection(self._db(verb=[])), strict=True)
+        self.assertNotIn("find_file", cfg["verbs"])
+
+    def test_domain_verb_decides_membership_and_keeps_written_order(self):
+        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        self.assertEqual(cfg["routing"]["domains"],
+                         {"files": {"desc": "Files", "verbs": ["text_view", "find_file", "list_dir"]}})
+
+    def test_package_set_overlays_the_written_table(self):
+        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        self.assertEqual(cfg["packages"]["base"], {
+            "enable": True, "pkgs": ["audit", "firewalld"], "requires_sections": ["security"]})
+        self.assertEqual(cfg["packages"]["sections"], ["base"])
+
+    def test_output_replaces_atomically_and_keeps_mode_and_credentials(self):
+        self._write('[identity]\ndefault_password = "s3cret"\nusername = "stale"\n')
+        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        doc = self._load()
+        self.assertEqual(doc["identity"], {"default_password": "s3cret", "username": "mios"})
+        self.assertEqual(doc["ports"]["forge_http"], 8080)
+        self.assertEqual(os.stat(self.artifact).st_mode & 0o777, 0o640)
+        self.assertEqual(os.listdir(self.tmp), ["mios.toml"])
+        inode = os.stat(self.artifact).st_ino
+        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        self.assertEqual(os.stat(self.artifact).st_ino, inode, "an unchanged database must not rewrite the file")
+
+    def test_output_creates_a_missing_artifact(self):
+        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        self.assertEqual(self._load()["ports"]["forge_http"], 8080)
+        self.assertEqual(os.stat(self.artifact).st_mode & 0o777, 0o644)
+
+    def test_check_gates_drift_and_names_keys_not_values(self):
+        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        self.assertEqual(mat.main(["--check", self.artifact], conn=_MockConnection(self._db())), 0)
+        before = open(self.artifact, "rb").read()
+        db = self._db()
+        db["config_kv"][0] = ("ports", "forge_http", 9191, 0)
+        with self.assertLogs("materialize-config-toml", level="ERROR") as logs:
+            self.assertEqual(mat.main(["--check", self.artifact], conn=_MockConnection(db)), 1)
+        report = "\n".join(logs.output)
+        self.assertIn("drift: ports.forge_http (file integer -> database integer)", report)
+        self.assertNotIn("9191", report)
+        self.assertNotIn("8080", report)
+        self.assertEqual(open(self.artifact, "rb").read(), before, "--check must never write")
+        os.unlink(self.artifact)
+        with self.assertLogs("materialize-config-toml", level="ERROR"):
+            self.assertEqual(mat.main(["--check", self.artifact], conn=_MockConnection(self._db())), 1)
+
+    def test_diff_is_type_strict(self):
+        self.assertEqual(mat.diff_paths({"a": {"b": 1, "c": True}}, {"a": {"b": 1.0, "c": 1}}),
+                         [("a.b", "integer", "float"), ("a.c", "boolean", "integer")])
+        self.assertEqual(mat.diff_paths({"a": [1, 2]}, {"a": [1, 2]}), [])
+
+    def test_unreadable_table_never_reaches_the_artifact(self):
+        self._write('[ports]\nforge_http = 1\n')
+        before = open(self.artifact, "rb").read()
+        with self.assertLogs("materialize-config-toml", level="ERROR"):
+            self.assertEqual(mat.main(["--output", self.artifact], conn=_FailingConnection(self._db())), 1)
+        self.assertEqual(open(self.artifact, "rb").read(), before)
+        self.assertEqual(os.listdir(self.tmp), ["mios.toml"])
+        # Without --output the same failure is tolerated: stdout is for reading, not for the artifact.
+        self.assertIn("ports", mat.materialize_from_db(_FailingConnection(self._db())))
+
+    def test_best_effort_queries_are_isolated_in_savepoints(self):
+        """One unreadable table must not abort the transaction for the tables read after it
+        (PostgreSQL refuses every later statement of an aborted transaction)."""
+        import contextlib
+        entered = []
+
+        class _Tx:
+            @contextlib.contextmanager
+            def transaction(self):
+                entered.append(1)
+                yield
+
+        class _Cursor(_MockCursor):
+            connection = _Tx()
+
+        class _Conn(_MockConnection):
+            def cursor(self):
+                return _Cursor(self.query_results)
+
+        mat.materialize_from_db(_Conn(self._db()))
+        self.assertEqual(len(entered), 3, "package_set, domain_verb and verb each get a savepoint")
+        del entered[:]
+        mat.materialize_from_db(_Conn(self._db()), strict=True)
+        self.assertEqual(entered, [], "strict mode fails as a whole; it needs no savepoint")
+
+    def test_unreachable_database_is_degraded_not_a_file_fallback(self):
+        self._write('[ports]\nforge_http = 1\n')
+        before = open(self.artifact, "rb").read()
+
+        class _Down:
+            @staticmethod
+            def connect(*_a, **_k):
+                raise OSError("connection refused")
+
+        with patch.dict(sys.modules, {"psycopg": _Down}):
+            for flag in ("--output", "--check"):
+                with self.assertLogs("materialize-config-toml", level="ERROR") as logs:
+                    self.assertEqual(mat.main([flag, self.artifact]), 2)
+                self.assertIn("DEGRADED", "\n".join(logs.output))
+        self.assertEqual(open(self.artifact, "rb").read(), before)
+
+    def test_empty_database_never_empties_the_artifact(self):
+        self._write('[ports]\nforge_http = 1\n')
+        with self.assertLogs("materialize-config-toml", level="ERROR"):
+            self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection({})), 1)
+        self.assertEqual(self._load(), {"ports": {"forge_http": 1}})
+
+    def test_write_atomic_replaces_a_symlink_target_not_the_link(self):
+        real = os.path.join(self.tmp, "real.toml")
+        with open(real, "w", encoding="utf-8") as fh:
+            fh.write("old = 1\n")
+        os.symlink(real, self.artifact)
+        self.assertTrue(mat.write_atomic(self.artifact, "new = 2\n"))
+        self.assertTrue(os.path.islink(self.artifact))
+        self.assertEqual(open(real, encoding="utf-8").read(), "new = 2\n")
+
+
 
 class TestNativeResolverDBOverlay(unittest.TestCase):
     """The optional native baseline must obey the same DB precedence as TOML."""
