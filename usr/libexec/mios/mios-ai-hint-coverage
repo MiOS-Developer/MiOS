@@ -27,8 +27,6 @@ Usage:
 """
 from __future__ import annotations
 import argparse
-import importlib.machinery
-import importlib.util
 import json
 import os
 import subprocess
@@ -38,21 +36,19 @@ _FALLBACK_CEILING = 10 ** 9  # no source found -> report-only, never false-fail
 
 
 def _load_tagger(explicit: str | None):
-    """Load mios-ai-tag (the taggability SSOT) as a module. Sibling by default."""
-    cand = []
+    """Import mios_tools.ai_tag (the taggability SSOT). `explicit` is the
+    --tagger flag: a path whose usr/lib/mios (two levels above its libexec dir)
+    supplies the package when the sibling one is not importable."""
     if explicit:
-        cand.append(explicit)
-    here = os.path.dirname(os.path.abspath(__file__))
-    cand.append(os.path.join(here, "mios-ai-tag"))
-    cand.append("/usr/libexec/mios/mios-ai-tag")
-    for p in cand:
-        if p and os.path.isfile(p):
-            loader = importlib.machinery.SourceFileLoader("mios_ai_tag", p)
-            spec = importlib.util.spec_from_loader("mios_ai_tag", loader)
-            mod = importlib.util.module_from_spec(spec)
-            loader.exec_module(mod)
-            return mod, p
-    return None, None
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.abspath(explicit)), "..", "..", "lib", "mios"))
+    if "/usr/lib/mios" not in sys.path:
+        sys.path.append("/usr/lib/mios")
+    try:
+        from mios_tools import ai_tag
+    except ImportError:
+        return None, None
+    return ai_tag, ai_tag.__file__
 
 
 sys.path.insert(0, os.path.join(
