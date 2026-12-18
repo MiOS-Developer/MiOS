@@ -23639,6 +23639,31 @@ alias_br            = "branch"
 alias_ci            = "commit"
 alias_st            = "status"
 
+# [git_pre_commit] -- tools run by usr/libexec/mios/mios-git-pre-commit over
+# staged files (concurrently). fix = auto-formatter (output re-staged),
+# check = gate (nonzero blocks the commit), required = block when binary missing.
+[git_pre_commit]
+enabled = true
+
+[git_pre_commit.tools.ruff]
+match = "\\.py$"
+fix = ["ruff", "check", "--fix", "--quiet"]
+check = ["ruff", "check", "--quiet"]
+
+[git_pre_commit.tools.taplo]
+match = "\\.toml$"
+fix = ["taplo", "format"]
+check = ["taplo", "check"]
+
+[git_pre_commit.tools.shellcheck]
+match = "\\.sh$"
+check = ["shellcheck", "--severity=error"]
+
+[git_pre_commit.tools.clippy]
+match = "\\.rs$"
+scope = "crate"
+check = ["cargo", "clippy", "--quiet", "--", "-D", "warnings"]
+
 # ----------------------------------------------------------------------------
 # [templates] -- global template schema configurations.
 # ----------------------------------------------------------------------------

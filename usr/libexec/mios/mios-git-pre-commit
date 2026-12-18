@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# AI-hint: Git pre-commit hook. Runs the [git_pre_commit.tools.*] linters/formatters from mios.toml (ruff, taplo, cargo clippy, shellcheck) concurrently over the staged files, re-stages fixer output, blocks the commit on any remaining failure.
+# AI-related: usr/share/mios/mios.toml [git_pre_commit], usr/libexec/mios/git/pre_commit.py, tests/test-task-2760-hermetic-multi-language-pre.py
+# AI-functions: load_cfg, staged_files, run_tool, main
+"""Install with: ln -sf ../../usr/libexec/mios/mios-git-pre-commit .git/hooks/pre-commit
+
+Env: MIOS_TOML overrides the SSOT path (default: layered ~/.config, /etc, /usr/share).
+A tool whose binary is absent is skipped with a notice unless require_tools = true.
+Files with unstaged edits are checked but never auto-fixed or re-staged.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+def load_cfg():
+    cands = [os.environ.get("MIOS_TOML")] if os.environ.get("MIOS_TOML") else [
+        str(Path.home() / ".config/mios/mios.toml"), "/etc/mios/mios.toml",
+        "/usr/share/mios/mios.toml",
+        str(Path(__file__).resolve().parents[2] / "share/mios/mios.toml")]
+    for c in cands:
+        if c and os.path.isfile(c):
+            with open(c, "rb") as fh:
+                cfg = tomllib.load(fh).get("git_pre_commit")
+            if cfg:
+                return cfg
+    return {"enabled": False, "tools": {}}
+
+
+def git(*a, cwd=None):
+    return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
+
+
+def staged_files(root):
+    out = git("diff", "--cached", "--name-only", "--diff-filter=ACM", "-z", cwd=root).stdout
+    return [f for f in out.split("\0") if f]
+
+
+def run_tool(name, spec, files, root, fix_ok):
+    """Returns (name, ok, output, skipped). `fix_ok` = files safe to auto-fix."""
+    cmd0 = spec["fix"][0] if spec.get("fix") else spec["check"][0]
+    if not shutil.which(cmd0):
+        return name, not spec.get("required", False), f"{cmd0} not installed", True
+    out = []
+    ok = True
+    if spec.get("scope") == "crate":
+        dirs = set()
+        for f in files:
+            d = (root / f).parent
+            while d != root.parent and not (d / "Cargo.toml").is_file():
+                d = d.parent
+            if (d / "Cargo.toml").is_file():
+                dirs.add(d)
+        for d in sorted(dirs):
+            r = subprocess.run(spec["check"], cwd=d, capture_output=True, text=True)
+            ok &= r.returncode == 0
+            out.append(r.stdout + r.stderr)
+        return name, ok, "".join(out), False
+    for key, targets in (("fix", [f for f in files if f in fix_ok]), ("check", files)):
+        if spec.get(key) and targets:
+            r = subprocess.run(spec[key] + targets, cwd=root, capture_output=True, text=True)
+            if key == "check" or spec.get("fix_fails_commit", False):
+                ok &= r.returncode == 0
+                out.append(r.stdout + r.stderr)
+    return name, ok, "".join(out), False
+
+
+def main():
+    root = Path(git("rev-parse", "--show-toplevel").stdout.strip() or ".")
+    cfg = load_cfg()
+    if not cfg.get("enabled", True):
+        return 0
+    staged = staged_files(root)
+    dirty = set(git("diff", "--name-only", "-z", cwd=root).stdout.split("\0"))
+    jobs = []
+    for name, spec in cfg.get("tools", {}).items():
+        rx = re.compile(spec["match"])
+        files = [f for f in staged if rx.search(f)]
+        if files:
+            jobs.append((name, spec, files, {f for f in files if f not in dirty}))
+    if not jobs:
+        return 0
+    with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+        results = list(ex.map(lambda j: run_tool(j[0], j[1], j[2], root, j[3]), jobs))
+    fixed = sorted({f for j in jobs if j[1].get("fix") for f in j[3]})
+    if fixed:
+        git("add", "--", *fixed, cwd=root)
+    bad = 0
+    for name, ok, output, skipped in results:
+        if skipped:
+            print(f"[pre-commit] {name}: skipped ({output})", file=sys.stderr)
+            bad += not ok
+        elif not ok:
+            bad += 1
+            print(f"[pre-commit] {name}: FAILED\n{output}", file=sys.stderr)
+        else:
+            print(f"[pre-commit] {name}: ok")
+    if bad:
+        print("[pre-commit] commit blocked; fix the errors above (do not use --no-verify).", file=sys.stderr)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
