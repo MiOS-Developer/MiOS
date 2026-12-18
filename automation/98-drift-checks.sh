@@ -2189,6 +2189,35 @@ check_ai_artifacts() {
         || _violation "mios-gate artifact found AI-artifact violations (datasets, weight headers, or OCI descriptor closure) -- see its findings above"
 }
 
+# check_migration_ratchet (task_2183): strangler-fig direction gate. Non-shim bash may only fall and
+# Cargo tests may only rise against the [migration] baseline in mios.toml. A shim is a bash file of
+# at most 12 lines that exec's a native binary. Prints "<bash> <tests>" with --count.
+check_migration_ratchet() {
+    local root="${1:-$ROOT}" toml f n bash_n=0 test_n=0 max_b min_t
+    toml="$root/usr/share/mios/mios.toml"
+    while IFS= read -r f; do
+        head -n1 "$f" | grep -Eq '^#!.*(bash|/sh|env sh)( |$)' || continue
+        n=$(wc -l <"$f")
+        if [[ "$n" -le 12 ]] && grep -Eq '^[[:space:]]*exec ' "$f"; then continue; fi
+        bash_n=$((bash_n + 1))
+    done < <(find "$root/automation" "$root/usr/libexec/mios" -type f 2>/dev/null)
+    test_n=$(find "$root" \( -name target -o -name .git -o -name .devloop \) -prune -o -type f \( -name '*.rs' -o -name '*.trycmd' \) -print0 2>/dev/null \
+        | xargs -0 -r grep -hE '^[[:space:]]*#\[(tokio::|rstest::)?test\b|proptest!|^[[:space:]]*```(console|trycmd)' 2>/dev/null | wc -l)
+    [[ "${2:-}" == "--count" ]] && { echo "$bash_n $test_n"; return 0; }
+    max_b=$(awk '/^\[migration\]/{m=1;next} /^\[/{m=0} m&&/^max_bash_scripts[ ]*=/{print $3}' "$toml")
+    min_t=$(awk '/^\[migration\]/{m=1;next} /^\[/{m=0} m&&/^min_cargo_tests[ ]*=/{print $3}' "$toml")
+    if [[ -z "$max_b" || -z "$min_t" ]]; then
+        _violation "[migration] max_bash_scripts / min_cargo_tests baseline missing from mios.toml"; return
+    fi
+    if (( bash_n > max_b )); then
+        _violation "migration ratchet: $bash_n non-shim bash scripts under automation/ and usr/libexec/mios/ exceeds the baseline $max_b -- port it to Rust instead of adding bash"
+    elif (( test_n < min_t )); then
+        _violation "migration ratchet: $test_n cargo tests is below the baseline $min_t -- a test was deleted"
+    else
+        echo "[98-drift-checks]   migration ratchet: bash $bash_n <= $max_b, cargo tests $test_n >= $min_t"
+    fi
+}
+
 check_ratchet_direction() {
     local bin; bin="$(_gate_bin)" || bin=""
     if [[ -z "$bin" ]]; then
@@ -4615,6 +4644,7 @@ main() {
     check_root_toml_subset
     check_toml_projection
     check_ratchet_direction
+    check_migration_ratchet
     check_size_ceiling
     check_task_store
     check_task_ids
