@@ -43,6 +43,8 @@ COPY automation/55-native-build.sh /build/automation/55-native-build.sh
 # dependencies belong to the separate cross-build lane. The
 # shared native installer selects Linux binaries and FHS paths from the SSOT;
 # Windows-only artifacts belong to the MiOS-DEV cross-build lane.
+# This stage has no .git, so the native build takes its commit time from the build.
+ARG SOURCE_DATE_EPOCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mios-rustup-downloads,target=/usr/local/rustup/downloads \
     --mount=type=cache,target=/build/tools/native/target \
