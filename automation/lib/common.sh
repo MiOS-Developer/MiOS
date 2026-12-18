@@ -45,6 +45,15 @@ warn() { printf '[%s] WARN: %s\n' "$(log_ts)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(log_ts)" "$*" >&2; exit 1; }
 diag() { printf '[%s] DIAG: %s\n' "$(log_ts)" "$*"; }
 
+# Opt-in native logging: MIOS_PHASE_RT names a `miosd` binary whose `phase-rt`
+# verbs emit byte-identical lines; unset keeps the bash definitions above.
+if [[ -n "${MIOS_PHASE_RT:-}" && -x "${MIOS_PHASE_RT}" ]]; then
+    log()  { "$MIOS_PHASE_RT" phase-rt log "$@"; }
+    warn() { "$MIOS_PHASE_RT" phase-rt warn "$@"; }
+    die()  { "$MIOS_PHASE_RT" phase-rt die "$@"; exit 1; }
+    diag() { "$MIOS_PHASE_RT" phase-rt diag "$@"; }
+fi
+
 # Native configuration projections share one resolver and fail on older tools.
 mios_project_config() {
     local root="$1" mode="$2" candidate binary=""
