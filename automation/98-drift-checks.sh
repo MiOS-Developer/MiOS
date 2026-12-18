@@ -4433,7 +4433,7 @@ check_native_lint() {
     # mios-wallpaperd is Windows-only (windows-sys) and cannot build on Linux,
     # which is why mios-ci.yml excludes it from both fmt and clippy. Without the
     # same exclusion this check failed on every Linux runner -- and swallowed
-    # the compiler output, so it just said "cargo check failed".
+    # the compiler output, so it reported no cause.
 
     # Both roots: src/mios-rs is 12k lines the gate never compiled.
     local ws out excl
@@ -4448,11 +4448,21 @@ check_native_lint() {
         if grep -q 'mios-wallpaperd' "$ROOT/$ws/Cargo.toml"; then
             excl=(--exclude mios-wallpaperd)
         fi
-        if out=$(cd "$ROOT/$ws" && cargo check --workspace "${excl[@]}" 2>&1); then
-            echo "[98-drift-checks]   $ws workspace cargo check passed"
+        # SOFT-skip when the lint components are absent (same shape as the
+        # python3-missing skip in check_var_closure); never a silent pass.
+        if ! cargo clippy --version >/dev/null 2>&1 || ! cargo fmt --version >/dev/null 2>&1; then
+            echo "[98-drift-checks]   SOFT: cargo clippy/fmt not installed -- $ws native lint skipped"
+            continue
+        fi
+        if ! out=$(cd "$ROOT/$ws" && cargo fmt --all -- --check 2>&1); then
+            printf '%s\n' "$out" | head -n 10 >&2
+            _violation "$ws cargo fmt --check failed"
+        fi
+        if out=$(cd "$ROOT/$ws" && RUSTFLAGS="${RUSTFLAGS:-} -Dwarnings" cargo clippy --workspace "${excl[@]}" --all-targets -- -D warnings 2>&1); then
+            echo "[98-drift-checks]   $ws workspace clippy -D warnings + fmt --check passed"
         else
             printf '%s\n' "$out" | grep -E '^(error|warning)' | head -n 10 >&2
-            _violation "$ws cargo check failed"
+            _violation "$ws cargo clippy -D warnings failed"
         fi
     done
 }

@@ -1,6 +1,9 @@
 // AI-hint: Rust implementation of SSOT lint checks for mios.toml structure and invariants.
 // tools/native/mios-ssot-lint/src/main.rs
 // Rust port of 97-ssot-lint.sh (task_1201)
+#![deny(clippy::unwrap_used, clippy::panic, clippy::todo)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
