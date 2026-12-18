@@ -21,6 +21,7 @@ mod head_feed;
 mod render_cdi;
 #[cfg(target_os = "linux")]
 mod headless;
+mod portal_spec;
 #[cfg(target_os = "linux")]
 mod ide;
 #[cfg(target_os = "linux")]
@@ -642,6 +643,12 @@ enum Commands {
     Ide {
         #[command(subcommand)]
         action: ide::Action,
+    },
+    /// Write the Portal status view's spec.json (mios.status.spec.v1): the ExecStopPost=- of mios-podman-ps.service
+    #[cfg(target_os = "linux")]
+    PortalSpec {
+        #[arg(long, default_value = "/")]
+        root: String,
     },
     /// Headless-Blade toggle ([blade.headless]): on, off, toggle (asks first), status.
     /// From a WSL guest it toggles the Windows host (mios-launch --headless) unless --platform linux.
@@ -2435,6 +2442,13 @@ async fn main() {
             if let Err(error) = console_session::run() {
                 eprintln!("[miosd] console session: {error}");
                 std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::PortalSpec { root } => {
+            let code = portal_spec::run(std::path::Path::new(root));
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         #[cfg(target_os = "linux")]

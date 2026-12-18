@@ -884,11 +884,10 @@ After = "podman.socket"
 Wants = "podman.socket"
 
 [units."mios-podman-ps.service".Service]
-comment = "# The root-only `podman ps` snapshot for non-root readers (manual/system.md), then\n# the Portal status spec.json as ExecStopPost=-, run whatever podman returned; -P keeps\n# / off sys.path. 2 x [portal.status].probe_timeout_s < TimeoutStopSec (portal_spec._cfg)."
+comment = "# The root-only `podman ps` snapshot for non-root readers (manual/system.md), then\n# the Portal status spec.json as ExecStopPost=- (the static `miosd portal-spec` verb), run whatever podman\n# returned. 2 x [portal.status].probe_timeout_s < TimeoutStopSec."
 Type = "oneshot"
 ExecStart = "/bin/sh -c '/usr/bin/podman ps -a --format json > /var/lib/mios/podman-ps.json.tmp 2>/dev/null && mv -f /var/lib/mios/podman-ps.json.tmp /var/lib/mios/podman-ps.json && chmod 0644 /var/lib/mios/podman-ps.json'"
-Environment = "PYTHONPATH=/usr/lib/mios/agent-pipe:/usr/lib/mios"
-ExecStopPost = "-/usr/lib/mios/agents/.venv/bin/python3 -P -m mios_pipe.portal_spec --write-spec"
+ExecStopPost = "-/usr/bin/miosd portal-spec"
 TimeoutStopSec = "60s"
 
 [units."mios-podman-ps.service".Install]
