@@ -2267,6 +2267,7 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "flate2",
+ "miette",
  "mios-inputd",
  "mios-resolver",
  "mios-service-core",
@@ -2278,6 +2279,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tempfile",
+ "thiserror 1.0.69",
  "toml",
  "toml_edit 0.20.2",
  "walkdir",

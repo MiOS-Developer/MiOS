@@ -19,6 +19,7 @@ mod display_scale;
 mod distributed_inference;
 mod dock;
 mod docs;
+mod egress_firewall;
 mod dotfiles_sync;
 mod env_snapshot;
 mod flatpak_overrides;
@@ -1656,7 +1657,7 @@ fn get_agent_user(root: &Path) -> String {
     "mios-ai".to_string()
 }
 
-fn build_egress_ruleset(mode: &str, allow: &[String], user: &str) -> (String, &'static str) {
+fn build_egress_ruleset(mode: &str, allow: &[egress_firewall::AllowNet], user: &str) -> (String, &'static str) {
     let (final_rule, note, normalized_mode) = match mode {
         "enforce" => (
             "        log prefix \"mios-egress-drop \" drop",
@@ -1676,18 +1677,7 @@ fn build_egress_ruleset(mode: &str, allow: &[String], user: &str) -> (String, &'
     };
 
     let mut allow_rules = String::new();
-    let mut v4: Vec<&str> = allow
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|s| !s.contains(':'))
-        .collect();
-    let mut v6: Vec<&str> = allow
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|s| s.contains(':'))
-        .collect();
-    v4.sort_unstable();
-    v6.sort_unstable();
+    let (v4, v6) = egress_firewall::split_sorted(allow);
 
     if !v4.is_empty() {
         allow_rules.push_str(&format!(
@@ -1766,6 +1756,7 @@ fn run_egress_firewall(root: &Path, check: bool) -> Result<(), (String, i32)> {
         }
     }
 
+    let allow = egress_firewall::parse_all(&allow).map_err(|report| (report, 1))?;
     let user = get_agent_user(root);
     let (ruleset, normalized_mode) = build_egress_ruleset(&mode, &allow, &user);
 
