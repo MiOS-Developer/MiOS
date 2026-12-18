@@ -17009,6 +17009,15 @@ launch_mode         = "focus"            # frame-less / border-less / no-titleba
 #   tab offset = R + min(R, bar) / 2 + inset_px     where the controls tab's first button starts inside its window
 # tests/test-design-language.py fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
 # parameter instead of these tokens; tests/test-design-language-live.py measures the bar row in a nested session.
+[theme.wsl_bridge]
+# usr/libexec/mios/wsl-theme-bridge.sh: the Windows AppsUseLightTheme poll -> GNOME mapping. Read directly by the bridge.
+poll_interval_s     = 15                 # seconds between registry polls
+dark_color_scheme   = "prefer-dark"      # org.gnome.desktop.interface color-scheme when Windows apps are dark
+dark_gtk_theme      = "adw-gtk3-dark"    # gtk-theme when dark
+light_color_scheme  = "default"          # color-scheme when Windows apps are light
+light_gtk_theme     = "adw-gtk3"         # gtk-theme when light
+reproject_cmd       = "/usr/libexec/mios/mios-sync-theme --apply-home"  # run once on every light/dark flip so the SSOT theme surfaces re-project; empty disables
+
 [theme.palette.dark]
 canvas = "colors.bg" # deep ink canvas; MiOS blue stays the accent
 
