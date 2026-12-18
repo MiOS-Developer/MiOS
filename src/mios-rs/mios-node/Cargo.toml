@@ -23,7 +23,11 @@ curve25519-dalek = "4.1"
 sha2.workspace = true
 clap.workspace = true
 mios-resolver = { path = "../../../tools/native/mios-resolver" }
+# Tier-1 sandbox engine (task_3251). Cranelift only: no WASI, component model,
+# threads, cache or async, so a guest reaches the host through mios_sys_* alone.
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+wat = "1.264"
 
