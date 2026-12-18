@@ -34683,3 +34683,9 @@ posture = "audit-as-needed"          # existing registry crates are exempted (sa
 workspaces = ["tools/native", "src/mios-rs"]
 imports = ["mozilla", "google", "bytecode-alliance"]
 command = "cargo vet --locked"
+
+[snapshots]
+# Pending-accept artifacts the golden producers leave behind (insta, trycmd, goldenfile); none may be tracked or committable.
+pending_globs = ["*.snap.new", "*.snap.pending", "*.pending-snap", "*.trycmd.new", "*.stdout.new", "*.stderr.new"]
+# The sole refresh path: `just test-accept` runs insta accept, trycmd overwrite and goldenfile regeneration in one pass.
+accept_recipe = "test-accept"
