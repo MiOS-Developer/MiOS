@@ -29,7 +29,8 @@ def literal_ports(data):
             by_value.setdefault(v, []).append(k)
     hits = []
     for path, s in strings(data["units"], ["units"]):
-        if path.rsplit(".", 1)[-1].startswith("comment"):
+        last = path.rsplit(".", 1)[-1]
+        if last.startswith("comment") or last.endswith("_comment"):
             continue
         bare = re.sub(r"\$\{[^}]*\}", "", s)
         for m in re.findall(r"(?<![\w.\-/])(\d{4,5})(?![\w.])", bare):
