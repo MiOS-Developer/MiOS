@@ -1,36 +1,92 @@
-# AI-hint: Supply-chain security & license policy for native Rust crates.
+# AI-hint: Supply-chain gate for the native Rust tier, run by `cargo deny --manifest-path tools/native/Cargo.toml check`.
+# AI-doc: automation/98-drift-checks.sh check_cargo_deny
 # AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh
 
+[graph]
+all-features = false
+
 [licenses]
+# FOSS posture: permissive licenses only; copyleft (GPL/AGPL/LGPL/MPL) is not listed, so it is denied.
 allow = [
-    "MIT",
-    "Apache-2.0",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "Unicode-3.0",
-    "CC0-1.0",
-    "ISC",
-    "Zlib",
+    "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "Zlib", "BSL-1.0",
+    "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "Unlicense",
 ]
 confidence-threshold = 0.8
 
+[licenses.private]
+# First-party workspace crates carry the repository license, not a registry one.
+ignore = true
+
 [bans]
-multiple-versions = "warn"
+# Ratchet: the duplicates already in Cargo.lock are skipped by name; a NEW
+# duplicate crate fails the gate. Shrink this list, never grow it.
+multiple-versions = "deny"
 wildcards = "allow"
 highlight = "all"
-skip = []
-skip-tree = []
+skip = [
+    { crate = "bitflags" },
+    { crate = "compact_str" },
+    { crate = "convert_case" },
+    { crate = "crossterm" },
+    { crate = "derive_more" },
+    { crate = "foldhash" },
+    { crate = "getrandom" },
+    { crate = "hashbrown" },
+    { crate = "heck" },
+    { crate = "indexmap" },
+    { crate = "itertools" },
+    { crate = "itoa" },
+    { crate = "jni-sys" },
+    { crate = "linux-raw-sys" },
+    { crate = "lru" },
+    { crate = "miniz_oxide" },
+    { crate = "phf" },
+    { crate = "phf_codegen" },
+    { crate = "phf_generator" },
+    { crate = "phf_shared" },
+    { crate = "proc-macro-crate" },
+    { crate = "quick-error" },
+    { crate = "r-efi" },
+    { crate = "rand" },
+    { crate = "rand_chacha" },
+    { crate = "rand_core" },
+    { crate = "ratatui" },
+    { crate = "rustix" },
+    { crate = "siphasher" },
+    { crate = "strum" },
+    { crate = "strum_macros" },
+    { crate = "supports-color" },
+    { crate = "supports-unicode" },
+    { crate = "syn" },
+    { crate = "thiserror" },
+    { crate = "thiserror-impl" },
+    { crate = "toml_datetime" },
+    { crate = "toml_edit" },
+    { crate = "unicode-truncate" },
+    { crate = "unicode-width" },
+    { crate = "wasi" },
+    { crate = "windows-sys" },
+    { crate = "windows-targets" },
+    { crate = "windows_aarch64_gnullvm" },
+    { crate = "windows_aarch64_msvc" },
+    { crate = "windows_i686_gnu" },
+    { crate = "windows_i686_msvc" },
+    { crate = "windows_x86_64_gnu" },
+    { crate = "windows_x86_64_gnullvm" },
+    { crate = "windows_x86_64_msvc" },
+    { crate = "winnow" },
+]
 
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-vulnerability = "deny"
-unmaintained = "warn"
-notice = "warn"
+unmaintained = "workspace"
+yanked = "deny"
 ignore = []
 
 [sources]
 unknown-registry = "deny"
-unknown-git = "warn"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []

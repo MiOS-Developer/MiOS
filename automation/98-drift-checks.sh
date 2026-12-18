@@ -4491,15 +4491,29 @@ check_resolver_ps_equivalence() {
     fi
 }
 
-# --- tools/native/deny.toml supply-chain policy is present ---
+# --- cargo-deny supply-chain gate (licenses, bans, sources, advisories) ---
 check_cargo_deny() {
-    # Presence of the policy file is the whole assertion: no step in this
-    # repo runs it, so advisories, licenses and bans stay unenforced.
-    echo "[98-drift-checks] tools/native/deny.toml supply-chain policy is present"
-    if [[ -f "$ROOT/tools/native/deny.toml" ]]; then
-        echo "[98-drift-checks]   tools/native/deny.toml present -- the policy is NOT executed, so advisories/licenses/bans stay unenforced"
-    else
+    echo "[98-drift-checks] cargo-deny supply-chain gate: tools/native/deny.toml is enforced"
+    if [[ ! -f "$ROOT/tools/native/deny.toml" ]]; then
         _violation "tools/native/deny.toml missing"
+        return
+    fi
+    if ! command -v cargo-deny >/dev/null 2>&1; then
+        # Degrade open ONLY when the tool is genuinely absent (as check_shellcheck does).
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "cargo-deny is not installed and MIOS_DRIFT_REQUIRE_TOOLS=1"
+        else
+            echo "[98-drift-checks]   WARNING: cargo-deny absent; supply-chain gate not run" >&2
+        fi
+        return
+    fi
+    local out rc=0
+    out="$(cargo deny --manifest-path "$ROOT/tools/native/Cargo.toml" check 2>&1)" || rc=$?
+    if (( rc == 0 )); then
+        echo "[98-drift-checks]   cargo deny check passed (licenses, bans, sources, advisories)"
+    else
+        printf '%s\n' "$out" | tail -40 >&2
+        _violation "cargo deny check failed (exit $rc) -- fix the dependency or the policy in tools/native/deny.toml"
     fi
 }
 
