@@ -161,9 +161,10 @@ def _scratchpad_render() -> str:
 
 import hashlib
 import os
+from mios_pipe.kernel.config import env_str
 from pathlib import Path
 
-SQLITE_VEC_ENABLE = os.environ.get("MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+SQLITE_VEC_ENABLE = env_str("MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE", "false").lower() in ("true", "1", "yes", "on")
 
 
 def _scratchpad_path(session_id: str, scratchpad_dir: str) -> Path:

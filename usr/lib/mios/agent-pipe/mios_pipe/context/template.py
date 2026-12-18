@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+from mios_pipe.kernel.config import env_str
 import re
 import shlex
 from typing import Optional, NamedTuple, Union
@@ -69,7 +70,7 @@ class CompiledTemplate:
                     dflt = rest if rest is not None else ""
                     if dflt.startswith("$"):
                         envname, _sep, fallback = dflt[1:].partition(":")
-                        dflt = os.environ.get(envname, fallback)
+                        dflt = env_str(envname, fallback)
                     out_parts.append(shlex.quote(str(dflt)))
                 else:
                     out_parts.append(_quote_val(val))

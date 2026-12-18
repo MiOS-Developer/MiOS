@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from mios_pipe.kernel.config import env_str
 from typing import Optional
 
 from mios_config import _DISPATCH_TOML, _toml_section
@@ -36,7 +37,7 @@ def _binding_api(cfg: dict, engine: Optional[str]) -> str:
     return str(cfg.get("api") or "").strip().lower()
 
 _NO_TOOL_CHOICE_API = {"llamacpp", "llama.cpp", "llama-server", "vulkan"}
-_NO_TOOL_CHOICE_HINTS = _port_hints(os.environ.get("MIOS_NO_TOOL_CHOICE_HINTS")
+_NO_TOOL_CHOICE_HINTS = _port_hints(env_str("MIOS_NO_TOOL_CHOICE_HINTS")
                                   or _DISPATCH_TOML.get("no_tool_choice_hints", "llm_igpu"))
 
 def _endpoint_supports_tool_choice(ep: str, cfg: dict,
@@ -53,7 +54,7 @@ def _endpoint_supports_tool_choice(ep: str, cfg: dict,
         return False
     return not any(h and h in (ep or "") for h in _NO_TOOL_CHOICE_HINTS)
 
-_PARALLEL_TOOLS_HINTS = _port_hints(os.environ.get("MIOS_PARALLEL_TOOLS_HINTS")
+_PARALLEL_TOOLS_HINTS = _port_hints(env_str("MIOS_PARALLEL_TOOLS_HINTS")
                                     or _DISPATCH_TOML.get("parallel_tools_hints", "llm_heavy"))
 
 def _endpoint_supports_parallel_tools(ep: str) -> bool:
@@ -63,7 +64,7 @@ def _endpoint_supports_parallel_tools(ep: str) -> bool:
     return any(h and h in (ep or "") for h in _PARALLEL_TOOLS_HINTS)
 
 _LLAMACPP_API = {"llamacpp", "llama.cpp", "llama-server", "vulkan"}
-_KV_PAGING_HINTS = _port_hints(os.environ.get("MIOS_KV_PAGING_HINTS")
+_KV_PAGING_HINTS = _port_hints(env_str("MIOS_KV_PAGING_HINTS")
                              or _DISPATCH_TOML.get("kv_paging_hints", "llm_igpu"))
 
 def _endpoint_is_llamacpp(ep: str, cfg: dict, engine: Optional[str] = None) -> bool:

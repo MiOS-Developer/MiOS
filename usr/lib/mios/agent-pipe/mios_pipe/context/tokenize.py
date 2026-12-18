@@ -15,6 +15,7 @@ class Backend(Protocol):
     def name(self) -> str: ...
 
     def count(self, text: str) -> int: ...
+from mios_pipe.kernel.config import env_str
 
 class HeuristicBackend:
     """The default ~chars/token estimate -- exactly the pipe's prior `len // 4`."""
@@ -33,7 +34,7 @@ class TiktokenBackend:
     def __init__(self, *, encoding: Optional[str], cache_dir: Optional[str] = None) -> None:
         if not encoding:
             raise ValueError("tiktoken backend needs an encoding (SSOT [ai].tokenizer_encoding)")
-        if cache_dir and not os.environ.get("TIKTOKEN_CACHE_DIR"):
+        if cache_dir and not env_str("TIKTOKEN_CACHE_DIR"):
             os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
         import tiktoken  # optional dep; ImportError -> caller degrades-open
         self._enc = tiktoken.get_encoding(str(encoding))

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 from typing import Any
 
 import httpx
@@ -19,16 +20,16 @@ audio_router = APIRouter()
 
 
 def _resolve_audio_base(url_env: str, port_env: str, port_key: str) -> str:
-    override = os.environ.get(url_env, "").strip()
+    override = env_str(url_env, "").strip()
     if override:
         return override.rstrip("/")
     net = _toml_section("network")
     loopback = (
-        os.environ.get("MIOS_NETWORK_LOOPBACK", "").strip()
+        env_str("MIOS_NETWORK_LOOPBACK", "").strip()
         or (str(net.get("loopback") or "").strip() if isinstance(net, dict) else "")
         or "127.0.0.1"
     )
-    raw_port = os.environ.get(port_env, "").strip()
+    raw_port = env_str(port_env, "").strip()
     port = int(raw_port) if raw_port.isdigit() else None
     if not port:
         ports = _toml_section("ports")
@@ -41,7 +42,7 @@ def _resolve_audio_base(url_env: str, port_env: str, port_key: str) -> str:
 
 
 def _default_piper_voice() -> str:
-    env_voice = os.environ.get("MIOS_SERVICES_PIPER_VOICE", "").strip()
+    env_voice = env_str("MIOS_SERVICES_PIPER_VOICE", "").strip()
     if env_voice:
         return env_voice
     services = _toml_section("services")

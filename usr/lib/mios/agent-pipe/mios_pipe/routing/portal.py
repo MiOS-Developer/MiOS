@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import sys
 import time
@@ -47,7 +48,7 @@ def configure(*, probe_auth_headers=None, agent_lane=None,
     if websockets is not None:
         g["websockets"] = websockets
 
-PORTAL_PUBLIC_HOST = os.environ.get("MIOS_PUBLIC_HOST", "").strip() or "localhost"
+PORTAL_PUBLIC_HOST = env_str("MIOS_PUBLIC_HOST", "").strip() or "localhost"
 
 def _portal_toml() -> dict:
     try:
@@ -69,7 +70,7 @@ def _portal_port(env: str, key: str, default: int) -> int:
     retired ports. A set-but-EMPTY env var (bare `KEY=` in install.env, which
     Law 10 permits) must not win over the config tier, and a non-numeric value
     must not 500 the portal page, so each candidate is tried in turn."""
-    for cand in (os.environ.get(env), _pcfg("ports", key, None), default):
+    for cand in (env_str(env), _pcfg("ports", key, None), default):
         if cand is None or not str(cand).strip():
             continue
         try:
@@ -84,15 +85,15 @@ def _portal_login() -> tuple:
     return mios_credentials.portal_login(_PORTAL_TOML, log)
 
 PORTAL_PASSWORD, PORTAL_USER = _portal_login()
-_portal_rl = os.environ.get("MIOS_PORTAL_REQUIRE_LOGIN")
+_portal_rl = env_str("MIOS_PORTAL_REQUIRE_LOGIN")
 if _portal_rl is None:
     _portal_rl = str(_pcfg("portal", "require_login", True))
 PORTAL_REQUIRE_LOGIN = _portal_rl.strip().lower() not in (
     "0", "false", "no", "off")
-PORTAL_SESSION_TTL = int(os.environ.get("MIOS_PORTAL_SESSION_TTL")
+PORTAL_SESSION_TTL = int(env_str("MIOS_PORTAL_SESSION_TTL")
                          or _pcfg("portal", "session_ttl") or 604800)
 PORTAL_COOKIE = "mios_portal"
-_portal_secret_cfg = (os.environ.get("MIOS_PORTAL_SECRET")
+_portal_secret_cfg = (env_str("MIOS_PORTAL_SECRET")
                       or _pcfg("portal", "secret") or "")
 
 def _portal_session_key() -> bytes:
@@ -104,7 +105,7 @@ def _portal_session_key() -> bytes:
     # Everybody can compute a key from a published password, so that machine has its own.
     if key := mios_credentials.session_key(PORTAL_PASSWORD):
         return key
-    raw = os.environ.get("MIOS_PORTAL_SESSION_KDF_ITERATIONS")
+    raw = env_str("MIOS_PORTAL_SESSION_KDF_ITERATIONS")
     if raw in (None, ""):
         raw = _pcfg("portal", "session_kdf_iterations", 600000)
     if type(raw) not in (int, str):
@@ -268,7 +269,7 @@ def _host_stats() -> dict:
         pass
     return out
 
-_PODMAN_PS_SNAPSHOT = os.environ.get(
+_PODMAN_PS_SNAPSHOT = env_str(
     "MIOS_PODMAN_PS_SNAPSHOT", "/var/lib/mios/podman-ps.json")
 
 async def _podman_ps() -> dict:

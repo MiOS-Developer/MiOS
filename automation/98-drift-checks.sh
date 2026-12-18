@@ -483,6 +483,9 @@ check_raw_toml_readers() {
         if grep -E "open\(" "$f" | grep -q -E "mios\.toml"; then
             violations+="    $base (hardcoded open of mios.toml)"$'\n'
         fi
+        if grep -q -E "^[[:space:]]*os\.environ[[:space:]]*=[^=]" "$f"; then
+            violations+="    $base (replaces os.environ; read through env_str)"$'\n'
+        fi
     done < <(find "$dir" -maxdepth 2 -type f -name '*.py' 2>/dev/null)
 
     if [[ -n "$violations" ]]; then
@@ -4898,6 +4901,7 @@ main() {
     check_migration_toggles
     check_legibility_ratchet
     check_grandfather_ceiling
+    check_no_pending_snapshots
     check_legacy_archive
     check_cat_ssot
     check_no_blocking_in_async
@@ -4961,6 +4965,7 @@ main() {
     check_blade_coverage
     check_blade_karg
     check_blade_reconcile_schema
+    check_no_tailnet_ip_literal
     check_role_ssot
     check_port_fallbacks
     check_node_pool
@@ -6294,6 +6299,83 @@ if bad:
 PYEOF
     )" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   [migration] inert toggles default false"
+}
+
+# --- no tailnet (100.64.0.0/10) host literal outside the SSOT-declared ones ---
+# mios-hardcode-lint treats the CGNAT range as non-routable, so it never flags a
+# floated tailscale IP; this scan is what keeps one from creeping back. Permitted:
+# [network].win_tailscale_ip and [network].tailnet_literal_allow. CIDRs (/N) and
+# test files are exempt.
+check_no_tailnet_ip_literal() {
+    echo "[98-drift-checks] no tailnet IP literal other than the SSOT-declared ones"
+    _need_python || return 0
+    local out; out="$(python3 - "$ROOT" "${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml" 2>&1 <<'PYEOF'
+import ipaddress, os, re, sys, tomllib
+root, toml = sys.argv[1:3]
+with open(toml, "rb") as fh:
+    net = tomllib.load(fh).get("network", {})
+ok = {str(net.get("win_tailscale_ip", "")).strip(), *map(str, net.get("tailnet_literal_allow", []))}
+ok.discard("")
+cg = ipaddress.ip_network("100.64.0.0/10")
+pat = re.compile(r"(?<![0-9.])(100(?:\.[0-9]{1,3}){3})(?![0-9])(?!\.[0-9])(?!/[0-9])")
+skip = re.compile(r"(^|/)(test[-_][^/]*|[^/]*[-_]test\.[a-z]+|manifest\.json)$|\.md$|/reference/|/tests?/")
+bad = []
+for top in ("automation", "usr", "etc"):
+    for d, _, files in os.walk(os.path.join(root, top)):
+        for f in files:
+            path = os.path.join(d, f)
+            rel = os.path.relpath(path, root)
+            if skip.search(rel) or os.path.realpath(path) == os.path.realpath(toml):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for n, line in enumerate(lines, 1):
+                for m in pat.finditer(line):
+                    try:
+                        inside = ipaddress.ip_address(m.group(1)) in cg
+                    except ValueError:
+                        continue
+                    if inside and m.group(1) not in ok:
+                        bad.append("%s:%d: tailnet literal %s is not [network].win_tailscale_ip or tailnet_literal_allow" % (rel, n, m.group(1)))
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYEOF
+)" || { _violations_from "check_no_tailnet_ip_literal: " "$out"; return; }
+    echo "[98-drift-checks]   every tailnet literal is SSOT-declared"
+}
+
+# --- no pending-accept snapshot artifact is tracked or committable; `just test-accept` is the only refresh ---
+check_no_pending_snapshots() {
+    echo "[98-drift-checks] no *.snap.new or other pending-accept golden artifact is tracked"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 - "$ROOT" <<'PYEOF' 2>&1
+import fnmatch, os, subprocess, sys, tomllib
+root = sys.argv[1]
+with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+    cfg = tomllib.load(fh).get("snapshots", {})
+globs = cfg.get("pending_globs") or []
+recipe = cfg.get("accept_recipe", "test-accept")
+if not globs:
+    print("[snapshots].pending_globs is empty or missing in mios.toml"); sys.exit(1)
+try:
+    # tracked plus untracked-not-ignored: what a commit could carry
+    names = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                           capture_output=True, check=True).stdout.decode("utf-8", "replace").split("\0")
+except (OSError, subprocess.CalledProcessError):
+    names = []
+    for d, ds, fs in os.walk(root):
+        ds[:] = [x for x in ds if x not in (".git", "target", ".devloop")]
+        names += [os.path.relpath(os.path.join(d, f), root) for f in fs]
+bad = sorted(n for n in names if n and os.path.exists(os.path.join(root, n))
+             and any(fnmatch.fnmatch(os.path.basename(n), g) for g in globs))
+for n in bad:
+    print("pending snapshot artifact: %s -- accept or discard it with `just %s`" % (n, recipe))
+sys.exit(1 if bad else 0)
+PYEOF
+)" || { _violations_from "check_no_pending_snapshots: " "$out"; return; }
+    echo "[98-drift-checks]   no pending snapshot artifacts"
 }
 
 main "$@"

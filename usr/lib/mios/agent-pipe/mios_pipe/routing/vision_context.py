@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import Optional
 
@@ -65,7 +66,7 @@ def _tool_ctx() -> int:
     An unparsable or non-positive value falls back to the default instead of
     raising out of the degrade path."""
     try:
-        val = int(os.environ.get("MIOS_AGENT_PIPE_TOOL_CTX", "") or _DEFAULT_TOOL_CTX)
+        val = int(env_str("MIOS_AGENT_PIPE_TOOL_CTX", "") or _DEFAULT_TOOL_CTX)
         return val if val > 0 else _DEFAULT_TOOL_CTX
     except (TypeError, ValueError):
         return _DEFAULT_TOOL_CTX
@@ -74,7 +75,7 @@ def _tool_ctx() -> int:
 def _ssot_tool_ctx() -> int | None:
     """Read layered SSOT [llamacpp].heavy_context and [memory].n_ctx (>= 16384)."""
     cands: list[int] = []
-    mem_env = os.environ.get("MIOS_MEMORY_N_CTX", "")
+    mem_env = env_str("MIOS_MEMORY_N_CTX", "")
     if mem_env:
         try:
             v = int(mem_env)
@@ -102,7 +103,7 @@ def effective_tool_ctx(url: str = "") -> int:
     `meta.n_ctx`, layered SSOT `[llamacpp].heavy_context`/`[memory].n_ctx`, then default."""
     key = _norm_url(url)
     cached = _BACKEND_CTX_CACHE.get(key) if key else None
-    if os.environ.get("MIOS_AGENT_PIPE_TOOL_CTX"):
+    if env_str("MIOS_AGENT_PIPE_TOOL_CTX"):
         base = _tool_ctx()
         return min(base, cached) if (cached and cached >= 2048) else base
     if cached and cached >= 2048:

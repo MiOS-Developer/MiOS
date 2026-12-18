@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import secrets
 import socket
@@ -40,7 +41,7 @@ def _asked_by(number, device, waiting):
 
 def _same_tab_url(request, *, back=False):
     """Fixed, opt-in HTTPS destinations. Query data never supplies an origin or a credential."""
-    suffix = os.environ.get("MIOS_DEVICE_APPROVAL_TAILNET", "").strip().lower()
+    suffix = env_str("MIOS_DEVICE_APPROVAL_TAILNET", "").strip().lower()
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net", suffix):
         return ""
     if request.scope["scheme"] != "https" or not request.scope.get("mios_tailnet"):
@@ -48,7 +49,7 @@ def _same_tab_url(request, *, back=False):
     # A node-local request cannot be approved on a load-balanced Portal name.
     # Pin the approval page to the backend that issued the request, or enable
     # the shared name only where the login database is actually shared.
-    node = os.environ.get("MIOS_DEVICE_APPROVAL_NODE", "").strip().lower()
+    node = env_str("MIOS_DEVICE_APPROVAL_NODE", "").strip().lower()
     if node:
         if node == "portal" or node == "open-webui" or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", node):
             return ""

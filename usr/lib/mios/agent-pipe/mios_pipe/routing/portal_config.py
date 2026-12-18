@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from mios_pipe.kernel.config import env_str
 import sys
 
 from fastapi import APIRouter, BackgroundTasks, Request
@@ -40,7 +41,7 @@ def run_db_reseed_bg():
         env["MIOS_TOML"] = tmp_path
         env["MIOS_VENDOR_TOML"] = tmp_path
 
-        seeder_path = os.environ.get("MIOS_SEED_DB_CONFIG", "/usr/libexec/mios/seed-db-config.py")
+        seeder_path = env_str("MIOS_SEED_DB_CONFIG", "/usr/libexec/mios/seed-db-config.py")
 
         subprocess.run([sys.executable, seeder_path], env=env, check=True)
     except Exception:
@@ -124,16 +125,16 @@ async def post_portal_config(request: Request, background_tasks: BackgroundTasks
         log.error("Failed to save configuration")
         return JSONResponse({"error": UNRESOLVED_REFUSAL if isinstance(e, TiersUnresolved) else "Unable to save configuration"}, status_code=500)
 
-_THEME_RENDER_BIN = os.environ.get(
+_THEME_RENDER_BIN = env_str(
     "MIOS_THEME_RENDER", "/usr/libexec/mios/mios-dotfiles-render")
 
 def _portal_user_toml_path() -> str:
     """The user-layer override path, resolved exactly like mios_toml's USER
     layer: $MIOS_USER_TOML, else $XDG_CONFIG_HOME/mios/mios.toml, else
     ~/.config/mios/mios.toml. Read-only -- used only to report presence."""
-    return (os.environ.get("MIOS_USER_TOML")
+    return (env_str("MIOS_USER_TOML")
             or os.path.join(
-                os.environ.get("XDG_CONFIG_HOME",
+                env_str("XDG_CONFIG_HOME",
                                os.path.expanduser("~/.config")),
                 "mios", "mios.toml"))
 

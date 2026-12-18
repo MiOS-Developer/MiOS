@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 import uuid
 import logging
@@ -68,7 +69,7 @@ def configure(*, a2a_peers=None, a2a_peer_skills=None, a2a_peers_lock=None,
         g["_invalidate_worker_cache"] = invalidate_worker_cache
 
 def _a2a_self_peer_url(url: str) -> bool:
-    _self_port = str(os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700")).strip()
+    _self_port = str(env_str("MIOS_PORTS_AGENT_PIPE", "8700")).strip()
     u = (url or "").lower()
     return (f":{_self_port}" in u) and (
         "127.0.0.1" in u or "localhost" in u or "://[::1]" in u or "0.0.0.0" in u)
@@ -131,12 +132,12 @@ async def _a2a_fetch_models_card(url: str, headers: dict, timeout_s: float = 10.
                 has_embed = False
                 has_image = False
                 _routing_cfg = _toml_section("routing") or {}
-                _embed_kw = (os.environ.get("MIOS_ROUTING_MODEL_MODALITIES_EMBEDDINGS")
+                _embed_kw = (env_str("MIOS_ROUTING_MODEL_MODALITIES_EMBEDDINGS")
                              or _routing_cfg.get("model_modalities_embeddings")
                              or ["embed", "bert", "text-embedding", "bge"])
                 if isinstance(_embed_kw, str):
                     _embed_kw = [x.strip() for x in _embed_kw.split(",") if x.strip()]
-                _image_kw = (os.environ.get("MIOS_ROUTING_MODEL_MODALITIES_IMAGE")
+                _image_kw = (env_str("MIOS_ROUTING_MODEL_MODALITIES_IMAGE")
                              or _routing_cfg.get("model_modalities_image")
                              or ["diffuse", "flux", "dall", "midjourney", "sd"])
                 if isinstance(_image_kw, str):
@@ -184,11 +185,11 @@ async def _a2a_fetch_models_card(url: str, headers: dict, timeout_s: float = 10.
 
 async def _a2a_tailnet_candidates() -> list:
     try:
-        port = int(os.environ.get("MIOS_A2A_DISCOVER_PORT") or (_toml_section("a2a") or {}).get("discover_port") or 8700)
+        port = int(env_str("MIOS_A2A_DISCOVER_PORT") or (_toml_section("a2a") or {}).get("discover_port") or 8700)
     except ValueError:
         port = 8700
     urls: list = []
-    for u in (os.environ.get("MIOS_A2A_DISCOVER_URLS", "") or "").split(","):
+    for u in (env_str("MIOS_A2A_DISCOVER_URLS", "") or "").split(","):
         u = u.strip().rstrip("/")
         if u:
             urls.append(u)
@@ -317,7 +318,7 @@ async def _a2a_probe_peer(cfg: dict) -> None:
              pid, len(skills), state.get("protocolVersion"))
 
 async def _a2a_autodiscover_peers(known_urls: set) -> list:
-    if os.environ.get("MIOS_A2A_TAILNET_DISCOVER", "").strip().lower() \
+    if env_str("MIOS_A2A_TAILNET_DISCOVER", "").strip().lower() \
             not in {"1", "true", "yes"}:
         return []
     cands = [u for u in await _a2a_tailnet_candidates()
@@ -344,7 +345,7 @@ async def _a2a_client_startup() -> None:
     """Read the peer registry (+ optional tailnet auto-discovery), probe every
     enabled peer concurrently. Errors per peer are captured in state; total
     startup never blocks on a slow peer."""
-    if os.environ.get("MIOS_A2A_CLIENT_DISABLED",
+    if env_str("MIOS_A2A_CLIENT_DISABLED",
                       "").strip().lower() in {"1", "true", "yes"}:
         log.info("a2a client: disabled by env (MIOS_A2A_CLIENT_DISABLED)")
         return
