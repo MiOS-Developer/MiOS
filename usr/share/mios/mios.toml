@@ -11955,6 +11955,12 @@ branch         = "main"
 # can swap to a different upstream (e.g. ucore-minimal, fedora-bootc) via
 # mios.html without touching code.
 base           = "ghcr.io/ublue-os/ucore-hci:stable-nvidia"   # default (NVIDIA preferred)
+# Digest-pin the base at bake (automation/02-materialize-build-ctx.sh --pin-base):
+# resolve tag->digest, require a cosign signature, build FROM repo@digest.
+# base_pin=false keeps the floating tag (the :latest-intent fallback).
+base_pin       = true
+base_allowed_namespace = "ghcr.io/ublue-os"
+base_cosign_key = "/usr/share/pki/containers/ublue-cosign.pub"
 base_nvidia    = "ghcr.io/ublue-os/ucore-hci:stable-nvidia"
 base_no_nvidia = "ghcr.io/ublue-os/ucore-hci:stable"
 # bootc-image-builder image (BIB). Used inside MiOS-DEV to convert the
