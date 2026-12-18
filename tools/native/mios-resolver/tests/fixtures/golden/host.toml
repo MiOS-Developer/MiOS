@@ -1,0 +1,6 @@
+# AI-hint: Golden fixture -- host overlay tier for the mios-resolver scenario goldens.
+[identity]
+role = "blade"
+
+[ports]
+hermes = 8081
