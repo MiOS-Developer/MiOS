@@ -746,6 +746,35 @@ check_container_ports() {
     fi
 }
 
+# --- ADR-0012 (floats from the SSOT): no [ports].*_internal equals its published sibling ---
+# The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
+check_internal_ports_distinct() {
+    _need_python || return 0
+    local out
+    if out="$(python3 - "$ROOT/usr/share/mios/mios.toml" <<'PY' 2>&1
+import sys, tomllib
+ports = tomllib.load(open(sys.argv[1], 'rb')).get('ports', {})
+pairs = ports.get('internal_pairs')
+bad = []
+if not isinstance(pairs, dict) or not pairs:
+    bad.append("[ports.internal_pairs] is missing or empty in mios.toml")
+else:
+    for internal, published in sorted(pairs.items()):
+        if published not in ports:
+            bad.append(f"[ports].{published} (published sibling of {internal}) is not defined")
+        elif internal in ports and ports[internal] == ports[published]:
+            bad.append(f"[ports].{internal} = {ports[internal]} equals its published sibling {published}")
+if bad:
+    print("\n".join(bad)); sys.exit(1)
+print(f"{len(pairs)} internal/published pairs distinct")
+PY
+    )"; then
+        echo "[98-drift-checks]   $out"
+    else
+        _violations_from "" "$out"
+    fi
+}
+
 # --- every SSOT budget key has a consumer or an itemised shrink-only exemption ---
 check_agent_pipe_budgets() {
     local lint_bin output
@@ -4165,6 +4194,7 @@ main() {
     check_converge_ssot
     check_hummingbird
     check_container_ports
+    check_internal_ports_distinct
     check_bootstrap_sync
     check_agent_pipe_budgets
     check_no_bare_port_literals

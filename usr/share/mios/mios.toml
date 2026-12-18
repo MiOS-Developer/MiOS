@@ -14596,6 +14596,19 @@ stale_fallbacks = []
 # with llm_heavy in the same unit) this register does not measure.
 unbound = ["field_live_chat"]
 
+# check_internal_ports_distinct (task_2103, ADR-0012 float-from-SSOT): each
+# <internal key> = "<published key>" below must hold DIFFERENT values in [ports];
+# an internal listener collapsed onto its published port breaks only at runtime.
+# A pair whose internal key is absent is skipped (searxng has no internal key by
+# design), so declaring it here guards a future one. Declare new pairs here only.
+[ports.internal_pairs]
+searxng_internal   = "searxng"
+firecrawl_internal = "firecrawl"
+crawl4ai_internal  = "crawl4ai"
+cockpit_internal   = "cockpit"
+registry_internal  = "registry"
+pgvector_internal  = "pgvector"
+
 [ports.categories.edge]
 base    = 8050
 stride  = 1
