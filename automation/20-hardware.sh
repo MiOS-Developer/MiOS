@@ -100,6 +100,9 @@ fi
 # shellcheck source=automation/lib/module-sign.sh
 source "${SCRIPT_DIR}/lib/module-sign.sh"
 mios_sign_modules "$KVER" "/usr/lib/modules/$KVER/extra"
+# shellcheck source=automation/lib/gpu-driver-verify.sh
+source "${SCRIPT_DIR}/lib/gpu-driver-verify.sh"
+mios_verify_gpu_modules "$KVER" || { mios_err "Host GPU driver verification failed ([build.host_gpu_drivers].strict)"; exit 1; }
 
 # The official refresh service owns the canonical NVIDIA specification.
 # Its hardware-owner condition skips VFIO-owned and absent GPUs without

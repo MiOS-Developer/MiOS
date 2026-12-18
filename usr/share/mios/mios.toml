@@ -15591,6 +15591,21 @@ signing_cert = "/usr/share/mios/pki/mios-module-signing.der"
 secret_name = "mios_module_signing_key"
 authority = "MiOS Module Signing CA"
 
+# Host GPU kernel drivers verified at image build (automation/lib/gpu-driver-verify.sh, called from
+# automation/20-hardware.sh after module signing). Each vendor lists the modules the image must carry
+# for its GPUs. Out-of-tree modules (NVIDIA akmod) must end up signed by the [build.module_signing]
+# key; in-tree modules (amdgpu, xe, i915) must carry the distribution kernel signature. Loading at
+# boot is by PCI modalias, so a module is present on first boot without a modules-load.d entry, and
+# a VFIO-owned or absent GPU is never forced to load a host driver. strict = true fails the build
+# on a missing or unsigned module; false only warns (the default while the signing secret is optional).
+[build.host_gpu_drivers]
+strict = false
+nvidia = ["nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"]
+amd    = ["amdgpu"]
+intel  = ["xe", "i915"]
+# Modules that must be MiOS-signed (out of tree); the rest need any module signature.
+mios_signed = ["nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"]
+
 [build.artifacts]
 output_dir = "build"
 
