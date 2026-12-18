@@ -2262,6 +2262,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-flatpaks"
+version = "0.3.0"
+
+[[package]]
 name = "mios-gen"
 version = "0.3.0"
 dependencies = [
