@@ -7,8 +7,6 @@ import os
 import sys
 import re
 import argparse
-import importlib.machinery
-import importlib.util
 
 ROOT = os.environ.get("MIOS_THEME_ROOT") or os.path.abspath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
@@ -20,16 +18,11 @@ sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios"))
 import mios_toml
 
 def _load_tagger(root=ROOT):
-    tagger_path = os.path.join(root, "usr/libexec/mios/mios-ai-tag")
+    tagger_path = os.path.join(root, "usr/lib/mios/mios_tools/ai_tag.py")
     if not os.path.isfile(tagger_path):
         return None
     try:
-        loader = importlib.machinery.SourceFileLoader("mios_ai_tag", tagger_path)
-        spec = importlib.util.spec_from_loader("mios_ai_tag", loader)
-        if spec is None or spec.loader is None:
-            raise ImportError("Python could not create a module loader")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        from mios_tools import ai_tag as mod
         missing = [name for name in ("walk", "existing_hint")
                    if not callable(getattr(mod, name, None))]
         if missing:

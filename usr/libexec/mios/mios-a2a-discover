@@ -17,19 +17,16 @@ Each candidate is probed for a valid MiOS A2A AgentCard; only responders are
 written. Run on a timer / firstboot so node-spanning tracks the real fleet.
 Every MiOS node ships the A2A server, so a live card == a delegable peer.
 """
-import importlib.util
 import ipaddress
 import json
 import os
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from importlib.machinery import SourceFileLoader
 
 PEERS_OUT = os.environ.get("MIOS_A2A_PEERS", "/etc/mios/ai/v1/a2a-peers.json")
 CARD_PATHS = ("/.well-known/agent-card.json", "/.well-known/agent.json")
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_MDNS_PATH = os.path.join(_HERE, "mios-a2a-mdns")
 
 
 sys.path.insert(0, os.path.join(_HERE, "..", "..", "lib", "mios"))
@@ -53,17 +50,13 @@ def _resolve_port(cfg):
 
 
 def _mdns_candidates(cfg):
-    """Load the sibling mios-a2a-mdns module by path (hyphenated, extensionless
-    filename) and return its mDNS browse candidates. Fully degrade-open: missing
+    """Import mios_tools.a2a_mdns and return its mDNS browse candidates. Fully degrade-open: missing
     module / avahi absent / [a2a].mdns_discovery off -> []. Each candidate is
     card-probed below exactly like an explicit node, so a non-MiOS responder on the
     wire is never trusted blindly."""
     try:
-        loader = SourceFileLoader("mios_a2a_mdns", _MDNS_PATH)
-        spec = importlib.util.spec_from_loader("mios_a2a_mdns", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        return list(mod.browse(cfg))
+        from mios_tools import a2a_mdns
+        return list(a2a_mdns.browse(cfg))
     except Exception:  # noqa: BLE001
         return []
 
