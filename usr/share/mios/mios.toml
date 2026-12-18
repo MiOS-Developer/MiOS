@@ -15337,6 +15337,10 @@ curl_trigger_fallback = true
 
 # Search canonical driver logs and the temporary fallback without moving them.
 # Image identity and engine come from [image].local_tag and [build.images].engine.
+# Native render toggle: false makes miosd render-{sshd,dropins,hostname,locale} (phases 46, 48, 12, 10) log and skip.
+[build.native_render]
+enable = true
+
 [build.monitor]
 log_directories = ["/var/log/mios", "/tmp"]
 user_log_directory = "mios/log"
