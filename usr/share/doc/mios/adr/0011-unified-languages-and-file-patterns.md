@@ -1,5 +1,5 @@
 <!-- AI-hint: Unify the codebase to language-per-domain (Rust/Go for resilient native tooling — build driver, drift-runner, the verb dispatcher that removes the eval surface; Bun/TS for the Portal/configurator; Python stays for the AI plane; TOML SSOT; YAML pipelines; Markdown docs) with bash demoted to thin glue; PLUS a global compiled-template system (one template per file type + `mios new <type>` scaffolder + a conformance drift-check) that formalizes/extends the AI-hint convention so an agent learns MiOS formatting from a few files. Proposes Law 14 ONE-TEMPLATE-PER-TYPE (registry row + enforcement PLANNED, operator-gated). Read before writing a new tool, choosing a language, or adding a file type. -->
-<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (8961 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-theme-render, C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
+<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (5042 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-theme-render, C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
 ---
 adr: 0011
 title: Unified languages & compiled file-patterns — language-per-domain + one-template-per-type
@@ -36,10 +36,10 @@ compounding structural debts, and the language inventory itself is a debt.
 
 Re-measured ground truth (the older reports and the operator brief carried drift):
 
-- `usr/lib/mios/agent-pipe/server.py` is **8,961 lines** (not "~26k") — a
+- `usr/lib/mios/agent-pipe/server.py` is **5,042 lines** (not "~26k" -- the 26k was an over-claim; doc-metric: ignore) — a
   god-module (VRAM scheduler + `_db_*` + auth middleware + agent streaming
   intermixed).
-- `automation/98-drift-checks.sh` is **~3,098 lines, 44 `check_*` functions** (not
+- `automation/98-drift-checks.sh` is **5,271 lines, 44 `check_*` functions** (not
   "101 checks").
 - `automation/build.sh` is **579 lines** — smaller and more tractable to port than
   claimed.
@@ -209,7 +209,7 @@ Costs / honest status:
   CI job + `set -euo pipefail` on the 23 unguarded verbs + audit the 9 `eval` sites
   (task_247); collapse the 3× `mios.toml` + the 0.2.4 root + the 37× hardcoded headers
   to one projected version token (task_246); split `mios_dispatch.py` / finish the
-  `server.py` (8,961 ln) decomposition (task_251).
+  `server.py` (5,042 ln) decomposition (task_251).
 - **WS-LANG** — the cargo workspace (location an OPEN QUESTION: `C:\MiOS\src\` is
   occupied by `mios-launch.cs` + `autounattend/`, so the workspace goes elsewhere,
   e.g. `C:\MiOS\tools\native\` or `src\mios-rs\`, not clobbering `src/`); the early
@@ -231,9 +231,9 @@ Costs / honest status:
 - ADR-0008 (MiOS-Field unified entry point) — the installer-core unification the Rust
   `miosd cat` completes (retiring `.bat` + `mios-launch.cs`):
   `0008-mios-cat-unified-entry-and-minification.md`.
-- Re-measured ground truth: `usr/lib/mios/agent-pipe/server.py` (8,961 ln),
+- Re-measured ground truth: `usr/lib/mios/agent-pipe/server.py` (5,042 ln),
   `automation/98-drift-checks.sh` (44 `check_*`), `automation/build.sh` (579 ln),
-  `usr/share/mios/mios.toml` (10,869 ln) vs `C:\MiOS\mios.toml`/`C:\mios-bootstrap\mios.toml`
+  `usr/share/mios/mios.toml` (32,000 ln) vs `C:\MiOS\mios.toml`/`C:\mios-bootstrap\mios.toml`
   (~1.4k ln, root=0.2.4), `C:\MiOS\src\mios-launch.cs` (C#).
 - Pattern seeds: `usr/libexec/mios/mios-ai-tag` (header machinery),
   `usr/libexec/mios/mios-theme-render` (Law-8 projector),

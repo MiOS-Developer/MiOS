@@ -4193,6 +4193,7 @@ main() {
     check_resolver_twin_parity
     check_resolver_twin_equivalence
     check_template_conformance
+    check_doc_metric_derivation
     check_kargs_projection
     check_greenboot_enablement
     check_greenboot
@@ -5085,6 +5086,7 @@ check_agy_tasks() { _run_py_check check_agy_tasks "tools/check-tasks.py agy"; }
 check_mios_toml_integrity() { _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"; }
 check_privileged_quadlets_minimal() { _run_py_check check_privileged_quadlets_minimal "tools/check-runtime.py privileged-quadlets"; }
 check_container_names() { _run_py_check check_container_names "tools/check-runtime.py container-names"; }
+check_doc_metric_derivation() { _run_py_check check_doc_metric_derivation "tools/check-doc-metrics.py"; }
 check_service_urls() { _run_py_check check_service_urls "tools/check-runtime.py service-urls" ""; }
 check_ports_bound() { _run_py_check check_ports_bound "tools/check-ssot.py ports-bound" ""; }
 check_blade_coverage() { _run_py_check check_blade_coverage "tools/check-ssot.py blade-coverage" ""; }

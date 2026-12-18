@@ -23410,6 +23410,15 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
+[drift.doc_metrics]
+# check_doc_metric_derivation (TD-8): a doc line-count claim ("~26k", "8,961 lines",
+# "9k-ln") written next to a tracked file path must match the real `wc -l`.
+tolerance_pct = 25
+scan_globs = ["*.md"]
+scan_roots = ["usr/share/doc/mios/adr/0011-unified-languages-and-file-patterns.md", "usr/share/doc/mios/reference/audit-tech-debt.md"]
+exempt_marker = "doc-metric: ignore"
+window_chars = 90
+
 [drift.lint]
 python = "python3"
 shellcheck = "shellcheck"
