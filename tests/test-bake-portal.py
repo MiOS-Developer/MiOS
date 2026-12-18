@@ -23,6 +23,8 @@ NEEDED = [
     "usr/lib/mios/log.sh",
     "usr/lib/mios/mios_toml.py",
     "usr/share/mios/mios.toml",
+    "usr/share/mios/reference/alias-derivation.tsv",
+    "usr/libexec/mios/mios_cli.py",
     "usr/libexec/mios/mios-dotfiles-render",
     "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
