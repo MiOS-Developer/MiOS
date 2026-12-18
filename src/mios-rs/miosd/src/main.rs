@@ -17,6 +17,7 @@ mod drift;
 mod framerate;
 #[cfg(target_os = "linux")]
 mod head_feed;
+mod ssot_regen;
 #[cfg(target_os = "linux")]
 mod headless;
 #[cfg(target_os = "linux")]
@@ -537,6 +538,12 @@ enum Commands {
     HeadFeed {
         #[command(subcommand)]
         action: head_feed::HeadFeedCommand,
+    },
+    /// Regenerate every mios.toml-derived projection; exit non-zero if any generator fails
+    SsotRegen {
+        /// Repository / system root (default: MIOS_ROOT, else /)
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
     },
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
@@ -2075,6 +2082,12 @@ async fn main() {
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
                 eprintln!("[miosd] head-feed: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::SsotRegen { root } => {
+            if let Err(error) = ssot_regen::run(root.clone()) {
+                eprintln!("[miosd] ssot-regen: {error}");
                 std::process::exit(1);
             }
         }
