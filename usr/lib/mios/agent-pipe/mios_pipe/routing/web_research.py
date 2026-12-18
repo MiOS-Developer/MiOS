@@ -186,23 +186,44 @@ def _load_anchor_stopwords() -> frozenset:
     return frozenset()
 
 _ANCHOR_STOPWORDS = _load_anchor_stopwords()
+
+def _locale_lang() -> str:
+    """Primary language subtag of [locale].language ('en_US.UTF-8' -> 'en'); 'en' when unset."""
+    _l = str(_toml_section("locale").get("language") or "en")
+    return (re.split(r"[_.\-@]", _l.strip().lower(), maxsplit=1)[0] or "en")
+
+def _anchor_stopwords_for(lang: Optional[str] = None) -> frozenset:
+    """Per-language anchor stopword screen. English (the default locale) is the
+    [search].anchor_stopwords table above; any other language reads
+    [search.anchor_stopwords_i18n].<lang>. An absent table means NO screen
+    (degrade-open, same contract as English) -- never the English list, which would
+    drop content words of other languages ('die', 'sie', 'van', 'con')."""
+    lang = (lang or _locale_lang()).strip().lower()
+    if lang == "en":
+        return _ANCHOR_STOPWORDS
+    _t = _toml_section("search").get("anchor_stopwords_i18n")
+    _v = _t.get(lang) if isinstance(_t, dict) else None
+    if isinstance(_v, list):
+        return frozenset(str(x).strip().lower() for x in _v if str(x).strip())
+    return frozenset()
 _CJK = ("぀-ヿ㄀-ㄯ㐀-䶿一-鿿"
         "豈-﫿가-힯")
 _ANCHOR_TOKEN_RE = re.compile(rf"[{_CJK}]|[^\W_{_CJK}]+")
 
-def _anchor_tokens(text: str) -> set:
+def _anchor_tokens(text: str, lang: Optional[str] = None) -> set:
     """Content tokens of `text` for topical-overlap anchoring: unicode-aware word tokens
     (CJK per-ideograph, other scripts whole), lowercased, bare numbers + the SSOT stopword
     screen removed, sub-3 ASCII fragments dropped (never length-gate non-Latin), Latin
-    trailing-s plural fold."""
+    trailing-s plural fold. `lang` (default [locale].language) selects the stopword screen."""
     out: set = set()
+    stop = _anchor_stopwords_for(lang)
     for t in _ANCHOR_TOKEN_RE.findall(text or ""):
         t = t.lower()
         if t.isdigit():
             continue                            # a bare number / year is too weak an anchor
         if t.isascii() and len(t) < 3:
             continue                            # ASCII noise floor; never gate non-Latin
-        if t in _ANCHOR_STOPWORDS:
+        if t in stop:
             continue
         if len(t) >= 5 and t.endswith("s"):     # Latin plural fold (trailing -s)
             t = t[:-1]
