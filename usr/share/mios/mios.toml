@@ -35179,7 +35179,7 @@ ignore = ["var/cache/*", "var/log/*", "run/*", "tmp/*", "usr/share/mios/build-in
 compare_mtime = true
 [namespace_bijection]
 comment = "# AI-hint: Env names intentionally derived from more than one SSOT path; tools/namespace-bijection.py fails any other shared name and any stale entry.\n"
-allowed = ["MIOS_FIELD_LIVE_CHAT_PORT", "MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_SSH_PORT", "MIOS_USER_FULLNAME"]
+allowed = ["MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_USER_FULLNAME"]
 [verify_snapshot]
 # AI-hint: Isolated verification trees: tools/mios-verify-snapshot adds a detached scratch worktree at a named commit so measurements never read a tree another agent is editing.
 # AI-related: tools/mios-verify-snapshot, tests/test-task-2439-concurrent-agent-shares-this.py
