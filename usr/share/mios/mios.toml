@@ -34317,3 +34317,24 @@ blocked_aliases = [
   "MIOS_FRONTIER_STREAM_PATH",
   "MIOS_TOML",
 ]
+# AI-hint: cargo-mutants mutation testing (task_2181); survivors = behaviour no test observes.
+# AI-related: tests/test-task-2181-cargo-mutants-mutation-testing.py
+# Scheduled only (never per-PR: mutants is slow). max_survivors is a shrink-only ratchet:
+# it may be lowered, never raised, relative to the base tree. Recipe/job read this table.
+[ci.mutants]
+version = "27.1.0"
+schedule_cron = "17 3 * * 0"
+per_pr = false
+max_survivors = 9999   # provisional ceiling until the first scheduled run measures the baseline; then lower it to the measured count
+baseline_measured = false
+command = "cargo mutants --no-shuffle --json --output /var/tmp/mios-mutants"
+
+[[ci.mutants.crates]]
+name = "mios-resolver"
+manifest = "tools/native/Cargo.toml"
+package = "mios-resolver"
+
+[[ci.mutants.crates]]
+name = "miosd"
+manifest = "src/mios-rs/Cargo.toml"
+package = "miosd"
