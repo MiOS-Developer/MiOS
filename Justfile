@@ -622,3 +622,32 @@ native-clippy:
     cargo clippy --manifest-path src/mios-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
 
 native-lint: native-fmt native-clippy
+
+# Line-coverage ratchet for miosd + mios-resolver (task_2198). Floors live in
+# usr/share/mios/mios.toml [testing.rust_coverage]; `just gate-rust-coverage ratchet`
+# raises them, never lowers. Needs cargo-llvm-cov (rustup llvm-tools-preview).
+gate-rust-coverage mode="check":
+    #!/usr/bin/env python3
+    import json, re, subprocess, sys, tomllib
+    mode = "{{mode}}"
+    path = "usr/share/mios/mios.toml"
+    text = open(path).read()
+    crates = tomllib.loads(text)["testing"]["rust_coverage"]["crates"]
+    bad = 0
+    for name, c in crates.items():
+        r = subprocess.run(["cargo", "llvm-cov", "--summary-only", "--json", "-p", c["package"]],
+                           cwd=c["workspace"], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"gate-rust: cargo llvm-cov failed for {name}:\n{r.stderr[-800:]}")
+        got = json.loads(r.stdout)["data"][0]["totals"]["lines"]["percent"]
+        floor = float(c["floor"])
+        print(f"gate-rust: {name} lines {got:.1f}% (floor {floor:.1f}%)")
+        if got + 1e-9 < floor:
+            print(f"gate-rust: FAIL {name} fell below its floor"); bad = 1
+        elif mode == "ratchet" and int(got * 10) / 10 > floor:
+            new = int(got * 10) / 10
+            text = re.sub(r'(\[testing\.rust_coverage\.crates\.%s\][^\[]*?floor\s*=\s*)[0-9.]+' % re.escape(name),
+                          lambda m: f"{m.group(1)}{new:.1f}", text, count=1)
+    if mode == "ratchet" and not bad:
+        open(path, "w").write(text)
+    sys.exit(bad)

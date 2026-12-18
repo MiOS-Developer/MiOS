@@ -748,6 +748,20 @@ def suite_timeout(ci: dict):
     v = ci.get("suite_timeout_s")
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
 
+def cmd_tag_plan(root: str, date: str = "") -> int:
+    """Print the image tags CI publishes, from [image.streams]; fail if a stream is missing."""
+    import datetime
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        st = ((tomllib.load(fh).get("image") or {}).get("streams")) or {}
+    missing = [k for k in ("testing", "stable", "dated") if not isinstance(st.get(k), dict) or not st[k].get("tag")]
+    if missing:
+        print(f"[image.streams] lacks {', '.join(missing)}: the tag plan needs testing, stable and dated streams", file=sys.stderr)
+        return 1
+    day = date or datetime.datetime.now(datetime.timezone.utc).strftime(st.get("dated_format") or "%Y%m%d")
+    for k in ("testing", "stable", "dated"):
+        print(st[k]["tag"].replace("{date}", day))
+    return 0
+
 def main(argv: list) -> int:
     root = _root()
     if "--require-host-cpus" in argv:
@@ -771,6 +785,9 @@ def main(argv: list) -> int:
         return 1
     if "--matrix" in argv:
         return cmd_matrix(ci)
+    if "--tag-plan" in argv:
+        rest = [a for a in argv if a != "--tag-plan"]
+        return cmd_tag_plan(root, rest[0] if rest else "")
     if "--check" in argv:
         return cmd_check(root, ci)
     if "--python-packages" in argv:
@@ -805,7 +822,7 @@ def main(argv: list) -> int:
             return cmd_list(root, ci, argv[i + 1])
         if a.startswith("--tier="):
             return cmd_list(root, ci, a.split("=", 1)[1])
-    print("usage: ci-suites.py --tier <name> | --matrix | --check | --python-packages | --dnf-repos | --dnf-options | --dnf-packages | --fedora-image | --tool-skips | --suite-timeout | --require-cpus <allocation> | --require-host-cpus",
+    print("usage: ci-suites.py --tier <name> | --matrix | --check | --python-packages | --dnf-repos | --dnf-options | --dnf-packages | --fedora-image | --tag-plan [YYYYMMDD] | --tool-skips | --suite-timeout | --require-cpus <allocation> | --require-host-cpus",
           file=sys.stderr)
     return 2
 
