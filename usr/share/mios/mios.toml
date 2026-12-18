@@ -11568,6 +11568,44 @@ provided_by = "remote.rdp"
 wsl_live_session = true
 binaries    = ["/usr/sbin/xrdp"]
 
+# Selkies (WebRTC + NVENC) remote-desktop lane (task_193): a-la-carte Quadlet gated by
+# `enabled`. `mode = "auto"` needs no manual switch: the unit's ConditionPathExists on
+# `gpu_device` starts the lane only where an NVIDIA GPU exists; a host without one skips
+# it and keeps the VNC transport below ([remote.vnc], wayvnc) as the desktop path.
+[remote.selkies]
+enabled     = false                    # a-la-carte gate; true wires mios-selkies.container
+mode        = "auto"                   # "auto" = GPU host streams, others fall back to VNC | "always" | "off"
+gpu_device  = "/dev/nvidia0"           # presence of this node selects the NVENC lane
+encoder     = "nvh264enc"              # GStreamer NVENC H.264 encoder
+fallback    = "vnc"                    # transport used when the lane is skipped ([remote.transports.vnc])
+port        = 8082                     # selkies web/signalling port (loopback; fronted by the Portal)
+image       = "ghcr.io/selkies-project/nvidia-egl-desktop:latest"
+unit        = "mios-selkies.service"
+
+[containers.mios-selkies.Unit]
+After = "network-online.target mios-cdi-detect.service"
+Description = "'MiOS' Selkies WebRTC + NVENC remote desktop (GPU hosts; VNC fallback elsewhere)"
+Documentation = "https://github.com/selkies-project/selkies"
+ConditionPathExists = "/dev/nvidia0"
+Wants = "network-online.target"
+
+[containers.mios-selkies.Container]
+ContainerName = "mios-selkies"
+AddDevice = "nvidia.com/gpu=all"
+EnvironmentFile = "/etc/mios/install.env"
+Environment = ["SELKIES_ENCODER=nvh264enc", "SELKIES_ENABLE_BASIC_AUTH=false"]
+Image = "ghcr.io/selkies-project/nvidia-egl-desktop:latest"
+PublishPort = "127.0.0.1:8082:8080"
+Label = ["org.opencontainers.image.title=mios-selkies"]
+
+[containers.mios-selkies.Install]
+WantedBy = "multi-user.target"
+
+[containers.mios-selkies.Service]
+Restart = "on-failure"
+RestartSec = "5s"
+TimeoutStartSec = "300s"
+
 [remote.transports.vnc]
 protocol    = "vnc"
 port        = "vnc"
