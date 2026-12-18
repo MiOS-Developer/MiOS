@@ -25670,12 +25670,7 @@ retired_code_exemptions = [
 # (enforcement | cleanup | upstream-compat | history). A listed file that stops naming the token
 # fails too, so the register only shrinks. Gate: tests/test-task-2495-ai-plane-v1-only.py.
 retired_backend_tokens = ["ollama"]
-retired_backend_sites = {
-  "usr/libexec/mios/test_mios_owui_websearch.py" = "enforcement",
-  "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat",
-  "usr/libexec/mios/mios-mcp-server" = "upstream-compat",
-  "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat",
-}
+retired_backend_sites = { "usr/libexec/mios/test_mios_owui_websearch.py" = "enforcement", "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat", "usr/libexec/mios/mios-mcp-server" = "upstream-compat", "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
 
 # Ratchet floors, monotone decreasing. Measured, not guessed.
 # Method + full census: docs/design/doc-generative-documentation.md

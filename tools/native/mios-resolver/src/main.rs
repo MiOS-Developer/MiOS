@@ -48,10 +48,7 @@ fn main() -> Result<()> {
                 );
                 Ok(())
             }
-            Err(e) => {
-                eprintln!("[mios-resolver] Parse error: {:?}", e);
-                std::process::exit(1);
-            }
+            Err(e) => Err(miette::Report::new(e)),
         }
     } else if let Some(format) = args.emit {
         // A host fragment this account may not read (secrets kept root:mios-ai 0640)
@@ -67,13 +64,7 @@ fn main() -> Result<()> {
                 }
                 val
             }
-            Err(e) => {
-                eprintln!(
-                    "[mios-resolver] Failed to extract merged TOML value: {:?}",
-                    e
-                );
-                std::process::exit(1);
-            }
+            Err(e) => return Err(miette::Report::new(e)),
         };
 
         if format != "names" {
