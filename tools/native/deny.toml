@@ -1,11 +1,14 @@
 # AI-hint: Supply-chain gate for the native Rust tier, run by `cargo deny --manifest-path tools/native/Cargo.toml check`.
-# AI-doc: automation/98-drift-checks.sh check_cargo_deny
-# AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh
+# AI-doc: automation/98-drift-checks.sh check_cargo_deny; task_2030 -- cargo-deny >= 0.16 schema, also run by `just supply-chain`.
+# AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh, src/mios-rs/deny.toml, usr/share/mios/mios.toml [rust.supply_chain]
+# Cargo.lock is the committed reproducibility SSOT; digests are recorded at build, never hand-pinned.
 
 [graph]
+targets = ["x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"]
 all-features = false
 
 [licenses]
+version = 2
 # FOSS posture: permissive licenses only; copyleft (GPL/AGPL/LGPL/MPL) is not listed, so it is denied.
 allow = [
     "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
@@ -24,6 +27,12 @@ ignore = true
 multiple-versions = "deny"
 wildcards = "allow"
 highlight = "all"
+# Static musl binaries: no C TLS stack linked into the boot path.
+deny = [
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+]
 skip = [
     { crate = "bitflags" },
     { crate = "compact_str" },
@@ -80,6 +89,7 @@ skip = [
 ]
 
 [advisories]
+version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 unmaintained = "workspace"

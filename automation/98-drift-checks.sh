@@ -5297,6 +5297,8 @@ check_resolver_ps_equivalence() {
 
 # --- cargo-deny supply-chain gate (licenses, bans, sources, advisories) ---
 check_cargo_deny() {
+    # `just supply-chain` also runs cargo deny + cargo audit over every
+    # [rust.supply_chain] workspace (task_2030); this check enforces tools/native here.
     echo "[98-drift-checks] cargo-deny supply-chain gate: tools/native/deny.toml is enforced"
     if [[ ! -f "$ROOT/tools/native/deny.toml" ]]; then
         _violation "tools/native/deny.toml missing"
