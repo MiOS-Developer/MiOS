@@ -2,6 +2,7 @@
 # AI-hint: Task 2132 gate -- the trycmd + insta golden-master crate (tools/native/mios-golden) exists, declares both dev-dependencies, and carries a fixture for every migration target.
 # AI-related: tools/native/Cargo.toml, tools/native/mios-golden/Cargo.toml, automation/test_generate-sbom.sh
 """Run as `python3 tests/test-task-2132-stand-up-trycmd-insta.py`."""
+import os
 import re
 import subprocess
 import sys
@@ -65,13 +66,19 @@ class GoldenHarness(unittest.TestCase):
 
     def test_mios_toml_registers_crate(self):
         t = (ROOT / "usr/share/mios/mios.toml").read_text()
-        self.assertIn('crates = ["mios-wl-fixtures", "mios-golden"]', t)
+        self.assertRegex(t, r'crates = \[[^\]]*"mios-wl-fixtures", "mios-golden"')
 
     def test_enroll_mok_log_dir_override_and_live_status(self):
-        self.assertIn("MIOS_MOK_LOG_DIR", (ROOT / "automation/enroll-mok.sh").read_text())
+        # enroll-mok.sh is a shim over the compiled `mios-mok` (task_2152); the log dir
+        # comes from [security.secureboot].log_dir, so the harness runs the built binary.
+        self.assertIn("mios-mok", (ROOT / "automation/enroll-mok.sh").read_text())
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+        binary = next((target / p / "mios-mok" for p in ("debug", "release") if (target / p / "mios-mok").is_file()), None)
+        self.assertIsNotNone(binary, f"mios-mok not built under {target}")
         run = CRATE / "tests" / "run.sh"
+        env = {**os.environ, "PATH": f"{binary.parent}:{os.environ['PATH']}"}
         for case, want in (("enrolled", "Enrolled"), ("pending", "Pending"), ("conflict", "Conflict")):
-            r = subprocess.run(["bash", str(run), "enroll-mok", case, "--status"], capture_output=True, text=True)
+            r = subprocess.run(["bash", str(run), "enroll-mok", case, "--status"], capture_output=True, text=True, env=env)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
 
     def test_stubs_and_runner_refuse_real_system(self):
