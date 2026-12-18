@@ -1934,7 +1934,18 @@ def check_no_bare_port_literals() -> int:
     import os, sys, re, ast
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
-    banned_ports = ["11450", "11441", "11440", "11451", "11434", "11435"]
+    import tomllib
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            _ssot = tomllib.load(fh)
+        _ports = _ssot["ports"]
+        _docs = _ssot["docs"]
+        banned_ports = sorted({str(_ports[k]) for k in _docs["bare_port_lane_keys"]}
+                              | {str(p) for p in _docs["bare_port_extra_banned"]})
+    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as e:
+        sys.stderr.write("    mios.toml [ports]/[docs].bare_port_* unreadable (%s: %s), so the banned "
+                         "port list cannot be derived\n" % (type(e).__name__, e))
+        return 1
     scan_dirs = [
         os.path.join(root, "usr/lib/mios/agent-pipe"),
         os.path.join(root, "usr/libexec/mios"),

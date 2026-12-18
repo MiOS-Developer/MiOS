@@ -23835,6 +23835,10 @@ render_extra           = ["llms.txt"]   # non-.md files mios-manual render also 
 
 # Retired AI-plane port numbers: every one has a [ports] successor key.
 retired_ports = [11434, 11450, 11441, 3030, 8432, 8441, 8442, 8633, 8640, 8641, 8642, 8888, 8899]
+# check_no_bare_port_literals bans, in execution paths, the value of each [ports] key named here
+# (so a moved lane moves its ban) plus these numbers that have no [ports] home any more.
+bare_port_lane_keys = ["win_llm_light", "igpu"]
+bare_port_extra_banned = [11441, 11440, 11451, 11434, 11435]
 # Living contract docs that must reference [ports] KEYS, never the numbers above.
 port_clean = [
   "README.md", "CLAUDE.md", "GEMINI.md", "AGENTS.md", "MiOS.md", "SECURITY.md",
