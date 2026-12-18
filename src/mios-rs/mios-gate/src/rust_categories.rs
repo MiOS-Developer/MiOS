@@ -342,6 +342,20 @@ pub fn check(root: &Path) -> Report {
                     .join("Cargo.toml")
                     .is_file()
         };
+        // A destination binary no crate builds is a claim with nothing behind
+        // it: it must be marked `planned = "task_N"` (the task that builds it).
+        if !is_exempt && !binary.trim().is_empty() && !crate_exists(binary) {
+            let planned = table
+                .get("planned")
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .trim();
+            if planned.is_empty() {
+                findings.push(format!(
+                    "category '{cat_name}' names binary '{binary}', which no crate builds (not built) -- mark the entry planned = \"task_N\" with the task that builds it"
+                ));
+            }
+        }
         let mut owned_crates = 0usize;
         if !is_exempt && !binary.trim().is_empty() && crate_exists(binary) {
             cataloged_crates.insert(binary.to_string());

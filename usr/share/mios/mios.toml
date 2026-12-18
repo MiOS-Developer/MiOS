@@ -26065,6 +26065,7 @@ crates = ["mios-toml-get", "mios-ai-config", "mios-ssot-walk", "mios-config"]
 
 [rust.categories.serve]
 binary = "mios-serve"
+planned = "task_3206"  # no crate builds mios-serve yet; task_3206 and task_3505 plan it
 description = "System daemons, MCP runner, and background workers"
 replaces = []
 scope = [
