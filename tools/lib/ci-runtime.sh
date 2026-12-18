@@ -89,6 +89,14 @@ mios_ci_require_cpus() {
 
 # Verify downloaded bytes in the producer's development userspace. Ubuntu's
 # Pillow/zlib emits different PNG/ICO bytes; source binding must stay byte exact.
+# A unique builder container name per run. A fixed name collided with any
+# container already holding it (another build, or a stopped one left behind),
+# and the run failed with "name already in use" (exit 125). The
+# podman-MiOS-DEV- prefix keeps the dev-builder identity other tools match.
+mios_ci_container_name() {
+    printf 'podman-MiOS-DEV-%s-%s-%s\n' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$$"
+}
+
 mios_ci_verify_portal() (
     set -euo pipefail
     local root run image config
@@ -116,7 +124,7 @@ PY
     mios_ci_require_cpus "$root" "$PV_CPUS"
     # Both mounts are read-only; the complete original verify-run still checks
     # the package digest, source-derived branding, overlay, and smoke receipts.
-    sudo podman run --rm --name podman-MiOS-DEV --user 0:0 \
+    sudo podman run --rm --name "$(mios_ci_container_name portal-verify)" --user 0:0 \
         --cpus "$PV_CPUS" --memory "$PV_MEMORY" --memory-swap "$PV_MEMORY" \
         -v "$root:/ctx:ro" -v "$run:/run/mios-portal:ro" --workdir /ctx \
         -e MIOS_PORTAL_VERIFY_PACKAGES="$PV_PACKAGES" \
@@ -199,14 +207,15 @@ PY
         systemd-udev-settle.service systemd-hwdb-update.service; do
         host_masks+=(-v "/dev/null:/etc/systemd/system/$u:ro")
     done
-    sudo podman run --detach --name podman-MiOS-DEV --privileged --user 0:0 \
+    builder_name="$(mios_ci_container_name portal-build)"
+    sudo podman run --detach --name "$builder_name" --privileged --user 0:0 \
         "${host_masks[@]}" \
         --cgroupns private --systemd always --memory "$PB_SCOPE_MEM" \
         --memory-swap "$PB_SCOPE_MEM" --cpus "$PB_CPUS" \
         -v "$root:$workspace:rw" -v "$state:/var/lib/mios-build:rw" \
         -v "$state/tmp:/var/tmp:rw" -v "$icon_source:$PB_ICON_SRC:ro" \
         --workdir "$workspace" --entrypoint /sbin/init "$image"
-    trap 'sudo podman rm --force podman-MiOS-DEV >/dev/null' EXIT
+    trap 'sudo podman rm --force "$builder_name" >/dev/null' EXIT
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     sudo podman exec \
         -e CONTAINERS_CONF_OVERRIDE=/var/lib/mios-build/containers.conf \
@@ -217,7 +226,7 @@ PY
         -e MIOS_THEME_ROOT="$workspace" -e MIOS_TOML_ROOT="$workspace" \
         -e MIOS_PORTAL_BUILD_SCOPED=1 -e MIOS_PORTAL_BUILD_TS="$ts" \
         -e XDG_RUNTIME_DIR=/run/mios-portal-build \
-        podman-MiOS-DEV bash --noprofile --norc -c '
+        "$builder_name" bash --noprofile --norc -c '
             set -euo pipefail
             # No cgroup writes from here: the container --memory cap above is
             # the build cap (MIOS_PORTAL_BUILD_SCOPED=1 skips the inner scope),
