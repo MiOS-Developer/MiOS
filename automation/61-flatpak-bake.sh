@@ -95,6 +95,25 @@ mios_log "System-wide install"
 
 INSTALLED=0
 FAILED=0
+# [desktop].runtime_preseed: each runtime prerequisite is installed once, ahead of the applications.
+PRESEED="${MIOS_DESKTOP_RUNTIME_PRESEED-}"
+if [[ -z "${MIOS_DESKTOP_RUNTIME_PRESEED+x}" && -r /tmp/build/mios.toml ]]; then
+    PRESEED="$(awk '/^\[desktop\]/{d=1;next} d&&/^\[/{exit} d&&/^runtime_preseed *= *\[/{p=1;next} p&&/^\]/{exit} p{print}' \
+        /tmp/build/mios.toml | grep -oE '"[^"]+"' | tr -d '"' | tr '\n' ',' | sed 's/,*$//')"
+fi
+if [[ -n "$PRESEED" ]]; then
+    IFS=',' read -ra _RT <<< "$PRESEED"
+    for _r in "${_RT[@]}"; do
+        _r="$(echo "$_r" | xargs)"; [[ "$_r" == *:* ]] || continue
+        mios_log "[runtime] Installing ${_r#*:} once from ${_r%%:*}"
+        flatpak remote-modify --system --enable -- "${_r%%:*}" 2>/dev/null || true
+        if [[ "$(flatpak remote-list --system --show-disabled --columns=name,url | awk -v r="${_r%%:*}" '$1==r{print $2}')" == oci+* ]]; then
+            _start_oci_authenticator
+        fi
+        flatpak install --system --noninteractive --assumeyes --or-update "${_r%%:*}" "${_r#*:}" ||
+            mios_warn "[runtime] ${_r} install returned non-zero"
+    done
+fi
 IFS=',' read -ra REFS <<< "$FLATPAK_LIST"
 for raw in "${REFS[@]}"; do
     ref="$(echo "$raw" | xargs)"
@@ -150,7 +169,7 @@ for raw in "${REFS[@]}"; do
         fi
     fi
 
-    mios_log "Installing ${app}"
+    mios_log "[application] Installing ${app}"
     if [ -n "$local_flatpak" ]; then
         mios_log "Offline vendored flatpak file: ${local_flatpak}"
         install_cmd=(flatpak install --system --noninteractive --assumeyes --or-update "$local_flatpak")

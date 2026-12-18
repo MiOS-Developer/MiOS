@@ -11817,6 +11817,19 @@ flatpaks      = [
     "org.gnome.Showtime",                              # video (video, [[desktop.app_types]] media)
     "org.gnome.Decibels",                              # audio (music)
 ]
+# Runtime prerequisites installed ONCE, before any application, so each application install
+# stops re-pulling its runtime from the OCI registry. Entries are "<remote>:<runtime id>".
+# automation/61-flatpak-bake.sh logs this phase as [runtime] and the applications as [application].
+runtime_preseed = [
+    "fedora:org.fedoraproject.Platform",               # runtime of fedora:org.gnome.Epiphany
+]
+
+# One owner per browser service: the Flatpak below and the RPM share the same D-Bus WebAppProvider
+# name, so they must never be co-installed. No [packages.*] section may list the rpm.
+[desktop.exclusive_owners.epiphany]
+flatpak = "org.gnome.Epiphany"
+rpm     = "epiphany-runtime"
+owner   = "flatpak"
 
 
 [[desktop.apps]]
