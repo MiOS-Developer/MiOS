@@ -22,13 +22,17 @@ def to_pascal_case(s):
 
 import argparse
 
-def render_template(content, name, type_name, description=None, ordinal=None):
+def render_template(content, name, type_name, description=None, ordinal=None, rel_path=None):
     date_str = datetime.now().strftime("%Y-%m-%d")
     pascal_name = to_pascal_case(name)
     
     content = content.replace("{{name}}", name)
     content = content.replace("{{PascalName}}", pascal_name)
     content = content.replace("{{date}}", date_str)
+    # {{path}}: the produced file's own absolute-from-root path, so a scaffold's
+    # AI-related points at itself rather than at the template it came from.
+    if rel_path:
+        content = content.replace("{{path}}", rel_path)
     
     if type_name == "adr":
         # The ordinal comes from whoever knows it: the caller if they numbered
@@ -234,8 +238,14 @@ def main():
         m = re.match(r"^(\d+)-", os.path.basename(dest_path))
         if m:
             ordinal = m.group(1)
+    rel_path = None
+    if dest_path:
+        absd = os.path.abspath(dest_path)
+        rel = os.path.relpath(absd, os.path.abspath(repo_root)).replace(os.sep, "/")
+        rel_path = absd if rel.startswith("../") else "/" + rel
     rendered = render_template(template_content, name, type_name,
-                               description=args.description, ordinal=ordinal)
+                               description=args.description, ordinal=ordinal,
+                               rel_path=rel_path)
 
     if dest_path:
         dest_path = os.path.abspath(dest_path)
@@ -245,7 +255,7 @@ def main():
             sys.exit(1)
         with open(dest_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(rendered)
-        if type_name in ("bash-verb", "bash-tool", "bash"):
+        if rendered.startswith("#!"):  # any shebang script, whatever its type
             try:
                 os.chmod(dest_path, 0o755)
             except Exception:

@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Describe the capability of this bash verb script here.
-# AI-related: /usr/share/mios/templates/bash-verb, /usr/share/mios/mios.toml
+# AI-related: {{path}}, /usr/share/mios/mios.toml
 # AI-functions: main, parse_args, log_info, log_error
 
 set -euo pipefail

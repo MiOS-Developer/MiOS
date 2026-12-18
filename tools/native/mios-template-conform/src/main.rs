@@ -17,6 +17,10 @@ struct CompiledTemplate {
     required_header: bool,
     required_markers: Vec<String>,
     required_ordered: Vec<String>,
+    /// [template_script_rules]: first-line shebang + LF-only endings.
+    shebang_lf: bool,
+    /// [template_script_rules]: exec bit (POSIX only).
+    exec_bit: bool,
     /// Repo-relative unit path -> the ruling that forbids its `[Install]` section.
     install_exemptions: HashMap<String, String>,
 }
@@ -424,6 +428,57 @@ fn candidate_files(root: &Path, ignore_dirs: &HashSet<&str>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// [template_script_rules] shebang_lf / exec_bit: lists of registered template names.
+/// Twin of check-template-conformance's script_rules; an unregistered name is a config error.
+fn script_rules(
+    val: &toml::Value,
+    tmpls: &toml::map::Map<String, toml::Value>,
+) -> Result<(HashSet<String>, HashSet<String>), String> {
+    let mut out = [HashSet::new(), HashSet::new()];
+    for (i, key) in ["shebang_lf", "exec_bit"].iter().enumerate() {
+        let Some(list) = val.get("template_script_rules").and_then(|r| r.get(*key)) else {
+            continue;
+        };
+        let list = list
+            .as_array()
+            .ok_or_else(|| format!("[template_script_rules].{key} must be a list of template names"))?;
+        for item in list {
+            let name = item.as_str().filter(|n| tmpls.contains_key(*n)).ok_or_else(|| {
+                format!("[template_script_rules].{key} names {item}, which is not a [templates.*] type")
+            })?;
+            out[i].insert(name.to_string());
+        }
+    }
+    let [a, b] = out;
+    Ok((a, b))
+}
+
+/// Shebang on line 1, no CR anywhere, exec bit on POSIX; None when the file conforms.
+fn script_violation(path: &Path, content: &str, ct: &CompiledTemplate) -> Option<String> {
+    if ct.shebang_lf {
+        if !content.starts_with("#!") {
+            return Some(format!("Missing first-line shebang (required by {})", ct.name));
+        }
+        if content.contains('\r') {
+            return Some(format!(
+                "CR or CRLF line ending; scripts must be LF-only (required by {})",
+                ct.name
+            ));
+        }
+    }
+    #[cfg(unix)]
+    if ct.exec_bit {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).map(|m| m.permissions().mode()).unwrap_or(0);
+        if mode & 0o111 == 0 {
+            return Some(format!("Missing executable bit (required by {})", ct.name));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    None
+}
+
 fn run_conformance(
     root_path: &Path,
     cli_ceiling: Option<usize>,
@@ -456,6 +511,7 @@ fn run_conformance(
     // silently disappear from the conformance set.
     let registry_patterns = check_template_registry(root_path, tmpls)?;
 
+    let script_rules = script_rules(&val, tmpls)?;
     let mut compiled_templates: Vec<CompiledTemplate> = Vec::new();
     for (tname, tval) in tmpls {
         if tname == "placeholders" {
@@ -489,6 +545,8 @@ fn run_conformance(
         }
         let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
+            shebang_lf: script_rules.0.contains(tname),
+            exec_bit: script_rules.1.contains(tname),
             name: tname.clone(),
             pattern: re,
             required_header,
@@ -578,6 +636,10 @@ fn run_conformance(
                         rel_path.clone(),
                         format!("Missing AI-hint header (required by {})", ct.name),
                     ));
+                    break;
+                }
+                if let Some(problem) = script_violation(p, &content, ct) {
+                    unconforming.push((rel_path.clone(), problem));
                     break;
                 }
                 let exempt_install = match ct.install_exemptions.get(&rel_path) {

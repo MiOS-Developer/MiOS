@@ -77,6 +77,34 @@ def install_exemptions(tname, tcfg, pattern):
     return out
 
 
+def script_rules(merged, templates_cfg):
+    """[template_script_rules]: shebang_lf / exec_bit = [template names]. Twin of the
+    native script_rules: a name that is not a registered template is a config error."""
+    rules = merged.get("template_script_rules") or {}
+    out = {}
+    for key in ("shebang_lf", "exec_bit"):
+        names = rules.get(key, [])
+        if not isinstance(names, list):
+            raise ValueError(f"[template_script_rules].{key} must be a list of template names")
+        for n in names:
+            if n not in templates_cfg:
+                raise ValueError(f"[template_script_rules].{key} names '{n}', which is not a [templates.*] type")
+        out[key] = set(names)
+    return out
+
+
+def script_violation(path, data, rules, tname):
+    """First-line shebang, LF-only endings, exec bit (POSIX only) for a registered script type."""
+    if tname in rules["shebang_lf"]:
+        if not data.startswith(b"#!"):
+            return f"Missing first-line shebang (required by {tname})"
+        if b"\r" in data:
+            return f"CR or CRLF line ending; scripts must be LF-only (required by {tname})"
+    if tname in rules["exec_bit"] and os.name != "nt" and not os.access(path, os.X_OK):
+        return f"Missing executable bit (required by {tname})"
+    return None
+
+
 def _root_argument(args_list):
     target_root = ROOT
     for i, a in enumerate(args_list):
@@ -158,6 +186,12 @@ def main():
         sys.stderr.write("FAIL: [templates] section in mios.toml is missing or empty\n")
         return 1
 
+    try:
+        rules = script_rules(merged, templates_cfg)
+    except ValueError as e:
+        sys.stderr.write(f"FAIL: {e}\n")
+        return 1
+
     compiled_templates = []
     for tname, tcfg in templates_cfg.items():
         if tname == "placeholders":
@@ -203,6 +237,16 @@ def main():
                 if ct["required_header"]:
                     if not tagger.existing_hint(head):
                         unconforming.append((rel_path, f"Missing AI-hint header (required by {ct['name']})"))
+                        break
+                if ct["name"] in rules["shebang_lf"] or ct["name"] in rules["exec_bit"]:
+                    try:
+                        with open(p, "rb") as bf:
+                            raw = bf.read()
+                    except OSError:
+                        raw = b""
+                    problem = script_violation(p, raw, rules, ct["name"])
+                    if problem:
+                        unconforming.append((rel_path, problem))
                         break
                 ruling = ct["install_exemptions"].get(rel_path)
                 if ruling is not None:

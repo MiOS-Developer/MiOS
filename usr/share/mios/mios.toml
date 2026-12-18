@@ -22952,6 +22952,13 @@ name_prefix = "mios-"
 name_suffix = ".py"
 emit = "file"
 
+# Script-file rules the conformance gate enforces beyond the header: a first-line
+# shebang and LF-only endings (shebang_lf), the exec bit on POSIX (exec_bit).
+# Each entry must be a [templates.*] type; mios-new chmods every shebang scaffold 0755.
+[template_script_rules]
+shebang_lf = ["python-tool", "bash-verb", "bash-tool", "bash", "automation-step"]
+exec_bit   = ["python-tool", "bash-verb"]
+
 [templates.pam]
 match = "^(?:etc|usr/lib)/pam\\.d/[\\w-]+$"
 comment = "hash"

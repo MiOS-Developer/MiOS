@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Describe the helper shell script logic here.
-# AI-related: /usr/share/mios/templates/bash
+# AI-related: {{path}}
 # AI-functions: main
 
 set -euo pipefail
