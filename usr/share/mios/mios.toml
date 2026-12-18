@@ -24973,6 +24973,34 @@ artifact-plan = 15     # median 0.3 min, longest observed 10.5 min
 artifact-boot = 330    # the value it already carried; never yet run
 check-urls = 15        # longest observed 0.4 min
 
+[ci.scheduled]
+# Every scheduled or on-demand CI job, declared once. MiOS is the one repository that
+# schedules jobs (operator ruling); a workflow carries the `cron` below verbatim and runs
+# `command` verbatim, so a developer running `command` locally gets the same result CI
+# gets. A job with no `cron` is manual-dispatch only: live runs are on demand, never timed.
+# `secrets` names the repository secrets a job may read; they reach the step as environment
+# variables and are never echoed (no `set -x`, no `env` dump in a command).
+[ci.scheduled.fleet-health]
+workflow = "fleet-health.yml"
+cron = "23 4 * * *"
+command = "bash usr/libexec/mios/mios-oscontrol-health"
+timeout_minutes = 15
+secrets = []
+
+[ci.scheduled.live-harness]
+workflow = "live-harness.yml"
+# No cron on purpose: workflow_dispatch only.
+command = "python3 tests/test-live-stages.py"
+timeout_minutes = 60
+secrets = []
+
+[ci.scheduled.artifact-prompt]
+workflow = "artifact-prompt.yml"
+cron = "41 3 * * *"
+command = "cargo run -q -p xtask -- artifact-prompt --check"
+timeout_minutes = 30
+secrets = []
+
 [ci.artifacts]
 # Disk formats the artifact-boot job (.github/workflows/mios-ci.yml) builds and
 # boots on every run: a second image build, a BIB run and a QEMU boot, about an
