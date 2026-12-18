@@ -38,6 +38,7 @@ ENV CARGO_TARGET_DIR=/build/tools/native/target
 COPY src/mios-rs /build/src/mios-rs
 COPY tools/native /build/tools/native
 COPY usr/share/mios/mios.toml /build/usr/share/mios/mios.toml
+COPY usr/share/mios/reference/alias-derivation.tsv /build/usr/share/mios/reference/alias-derivation.tsv
 COPY automation/55-native-build.sh /build/automation/55-native-build.sh
 # Fetch locked host-platform graphs before offline metadata inspection; Windows
 # dependencies belong to the separate cross-build lane. The
