@@ -2302,6 +2302,17 @@ check_portal_product() {
     fi
 }
 
+# Hex-literal-leak (task_2036): no [colors] palette #RRGGBB outside theme templates/fixtures/[security.hex_literal_allowlist].
+check_hex_literal_leak() {
+    _need_python || return 0
+    local out
+    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" hex-literal-leak 2>&1)"; then
+        echo "[98-drift-checks]   ${out}"
+    else
+        _violations_from "check_hex_literal_leak: " "$out"
+    fi
+}
+
 # Law 8: usr/share/mios/portal/home.js and usr/share/mios/configurator/mios.html (the Settings page as a file) are what
 # usr/lib/mios/ts/portal/bundle.ts builds from the TypeScript beside it and [settings_page]; regenerate and diff. Node strips the types (nodejs is in the image).
 check_portal_home_bundle() {
@@ -4797,6 +4808,7 @@ main() {
     check_leaked_fixtures
     check_native_twinless
     check_portal_product
+    check_hex_literal_leak
     check_portal_home_bundle
     check_llms_txt
     check_native_workspace_gated

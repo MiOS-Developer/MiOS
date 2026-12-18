@@ -5072,6 +5072,82 @@ values  = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
 lines   = ["auth.existing_ssh_key"]
 toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tailscale.services.enabled", "tailscale.services.*.enabled", "network.vpn.killswitch"]
 
+[security.hex_literal_allowlist]
+# Hex-literal-leak gate (task_2036): a [colors] palette value written as #RRGGBB in a tracked file is a hardcode.
+# Exempt without listing: usr/share/mios/theme/templates/*.tmpl and usr/share/mios/theme/fixtures/*.
+# exempt_files are regexes on the repo-relative path; each entry below is a literal that pre-dates the gate
+# (projections, generated mirrors, tests, docs). Drain it by templatizing the file, never extend it for new code.
+# Gate: tools/drift-checks.py hex-literal-leak.
+exempt_files = [
+  '^Get-MiOS\.ps1$',
+  '^automation/lib/globals\.ps1$',
+  '^automation/lib/globals\.sh$',
+  '^automation/manifest\.json$',
+  '^build-mios\.ps1$',
+  '^etc/btop/themes/mios\.theme$',
+  '^etc/skel/\.config/alacritty/alacritty\.toml$',
+  '^etc/skel/\.config/gtk-3\.0/mios-colors\.css$',
+  '^etc/skel/\.config/gtk-4\.0/mios-colors\.css$',
+  '^src/mios-portal/install/mios-autoconfig\.cfg$',
+  '^src/mios-portal/src/browser/themes/custom/shared/shared\.inc\.css$',
+  '^src/mios-portal/surfer\.json$',
+  '^src/mios-rs/miosd/src/dotfiles/template\.rs$',
+  '^tasks\.jsonl$',
+  '^tests/test-mios-generate-icons\.py$',
+  '^tests/test-mobile-controls-tab\.py$',
+  '^tests/test-portal-product\.py$',
+  '^tests/test-portal-terminal-init\.py$',
+  '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
+  '^tests/test-task-211-uishell-services-swarm\.py$',
+  '^tools/native/mios-agent-relay/src/main\.rs$',
+  '^tools/native/mios-gen/src/grub\.rs$',
+  '^tools/native/mios-gen/src/terminal\.rs$',
+  '^tools/native/mios-gen/tests/btop_theme\.rs$',
+  '^tools/native/mios-resolver/src/palette\.rs$',
+  '^tools/native/mios-resolver/tests/golden/s[0-9]_[a-z_]+\.txt$',
+  '^tools/patches/tuigreet-login-account\.patch$',
+  '^usr/lib/mios/agent-pipe/mios_pipe/routing/portal\.py$',
+  '^usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets\.py$',
+  '^usr/lib/mios/agent-pipe/mios_pipe/kernel/config\.py$',
+  '^usr/lib/mios/agent-pipe/test_mios_portal\.py$',
+  '^usr/lib/mios/mios_toml\.py$',
+  '^usr/lib/mios/portal/mios-autoconfig\.cfg$',
+  '^usr/libexec/mios/mios-theme-broadcast$',
+  '^usr/libexec/mios/mios-theme-render$',
+  '^usr/libexec/mios/ux/biometric_lock\.py$',
+  '^usr/libexec/mios/ux/gnome_extension\.py$',
+  '^usr/libexec/mios/ux/living_wallpaper\.py$',
+  '^usr/libexec/mios/ux/status_bar\.py$',
+  '^usr/libexec/mios/ux/theme_sync\.py$',
+  '^usr/share/cockpit/branding/mios/branding\.css$',
+  '^usr/share/doc/mios/concepts/mios-app-browser-portal-dashboard-design-2026-07-03\.md$',
+  '^usr/share/doc/mios/manual/root\.md$',
+  '^usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas\.html$',
+  '^usr/share/doc/mios/reference/mios-design\.html$',
+  '^usr/share/mios/branding/mios-app-shell\.css$',
+  '^usr/share/mios/configurator/mios\.html$',
+  '^usr/share/mios/displays/Theme\.qml$',
+  '^usr/share/mios/fastfetch/config\.jsonc$',
+  '^usr/share/mios/greeter/Theme\.qml$',
+  '^usr/share/mios/mios\.toml$',
+  '^usr/share/mios/oh-my-posh/mios\.omp\.json$',
+  '^usr/share/mios/quickshell/Theme\.qml$',
+  '^usr/share/mios/reference/env-baseline\.txt$',
+  '^usr/share/mios/reference/value-dup-baseline\.tsv$',
+  '^usr/share/mios/rofi/config\.rasi$',
+  '^usr/share/mios/sway/config$',
+  '^usr/share/mios/theme/gecko-userChrome\.css$',
+  '^usr/share/mios/theme/mios-colors\.sh$',
+  '^usr/share/mios/theme/mios-web\.css$',
+  '^usr/share/mios/theme/oh-my-posh\.omp\.json$',
+  '^usr/share/mios/theme/vscode-colorCustomizations\.json$',
+  '^usr/share/mios/themes/code-server-terminal\.css$',
+  '^usr/share/mios/tmux/mios-theme\.tmux\.conf$',
+  '^usr/share/mios/ventoy/autorun/glass/palette\.json$',
+  '^usr/share/mios/windows/Set-MiOSWallpaper\.ps1$',
+  '^usr/share/mios/wsl/terminal-profile\.json$',
+]
+
 [security.nohc_allowlist]
 # SSOT Allowlist for legitimate exceptions to the ports/IPs hardcode check (task_126).
 exempt_files = [
