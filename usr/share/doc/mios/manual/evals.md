@@ -13,7 +13,7 @@ Mirrors the testing_criteria from mios-knowledge.eval.json:
 
 Day-0 compatible. Set MIOS_AI_ENDPOINT to:
   http://localhost:8700/v1   (MiOS AI — canonical)
-  http://localhost:11434/v1  (Ollama)
+  http://localhost:8500/v1   (llama.cpp / mios-llm-light)
   http://localhost:8000/v1   (vLLM)
   http://localhost:1234/v1   (LM Studio)
   http://localhost:4000/v1   (LiteLLM — use this for routing to vendor clouds)

@@ -24052,6 +24052,33 @@ ref_allowlist = [
 ]
 link_base = "repo"
 
+[docs.removed_components]
+# Reading-material gate (task_2270): a doc that names a component this SSOT no longer declares teaches a
+# reader something false. A line naming one of these tokens must either carry a retirement marker (it says
+# the thing is retired / compat-only / history) or sit in a path listed under allow with its reason.
+# Enforced by tests/test-task-2270-purge-stale-references-docs.py; nothing is mass-deleted.
+scan = ["README.md", "CONTRIBUTING.md", "llms.txt", "usr/share/doc/mios/README.md",
+        "usr/share/doc/mios/guides", "usr/share/doc/mios/reference", "usr/share/doc/mios/upstream",
+        "usr/share/doc/mios/finetune.md", "usr/share/doc/mios/manual"]
+# Marker words: a line holding one of these is describing retirement, compatibility or history.
+markers = ["retired", "removed", "no longer", "not a ", "never", "legacy", "history", "historical", "formerly",
+           "former ", "replaces", "replaced", "api-compat", "ollama-compat", "conversion", "survives",
+           "swap-in", "bare tokens", "named nothing", "was the", "was ", "gone"]
+[[docs.removed_components.component]]
+name    = "ollama"
+pattern = "(?i)ollama|localhost:11434"
+why     = "The local Ollama lane was removed when the AI plane became OpenAI /v1-only; inference is mios-llm-light."
+[docs.removed_components.allow]
+# path = reason. Only whole files whose subject is history or generated from history.
+"usr/share/doc/mios/manual/root.md"     = "generated chronicle of past commits; records what was true when each was written"
+"usr/share/doc/mios/manual/_harvest"    = "raw harvest of historical source comments, not reading material"
+"usr/share/doc/mios/manual/mios.md"     = "describes the ref-allowlist scanner and names the bare 'ollama' token it allowlists"
+"usr/share/doc/mios/manual/lib.md"      = "describes the ref-allowlist scanner and names the bare 'ollama' token it allowlists"
+"usr/share/doc/mios/finetune.md"        = "wire-format compatibility of the finetune export (GGUF / Ollama-shaped API), not an Ollama lane"
+"usr/share/doc/mios/reference/PIPE-LEAK-RELIABILITY-GAPS.md" = "dated gap audit citing the removed secondary_loop ollama variant by line number"
+"usr/share/doc/mios/manual/ch05-federation-and-computer-use.md" = "citation index pointing at the credits row, which itself states the lane is retired"
+"usr/share/doc/mios/reference/sources.md" = "upstream source list; Ollama is cited as an API-compat reference"
+
 [docs.distill]
 # The Day-N+1 pass: comments are scraped, sanitized and distilled into the
 # manual. AI-hints are NOT scraped -- they stay in source and are projected

@@ -9,7 +9,7 @@ ingest_local.py — Embed chunks.jsonl against any OpenAI-API-compatible
 
 Day-0 compatible. Works against:
   - MiOS AI              (http://localhost:8700/v1)  ← canonical (LAW 5)
-  - Ollama               (http://localhost:11434/v1)
+  - llama.cpp server     (http://localhost:8500/v1)
   - vLLM                 (http://localhost:8000/v1)
   - LM Studio            (http://localhost:1234/v1)
   - llama.cpp server     (http://localhost:8080/v1)
@@ -43,7 +43,7 @@ ingest_local.py — Embed chunks.jsonl against any OpenAI-API-compatible
 
 Day-0 compatible. Works against:
   - MiOS AI              (http://localhost:8700/v1)  ← canonical (LAW 5)
-  - Ollama               (http://localhost:11434/v1)
+  - llama.cpp server     (http://localhost:8500/v1)
   - vLLM                 (http://localhost:8000/v1)
   - LM Studio            (http://localhost:1234/v1)
   - llama.cpp server     (http://localhost:8080/v1)
