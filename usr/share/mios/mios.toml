@@ -23446,6 +23446,9 @@ shell_changed_severity = "warning"
 ratchet_bases = ["origin/main", "HEAD~1"]
 # The shipped monitor is a ZIP executable, not a Python source module.
 python_exclude = ["usr/libexec/mios/mios-dashboard"]
+# PSScriptAnalyzer Error-severity gate (automation/PSScriptAnalyzerSettings.psd1) run by the drift gate
+# beside the AST parse check: enforce | off. Ratchet severity in the settings file, not here.
+powershell_analyzer = "enforce"
 
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]

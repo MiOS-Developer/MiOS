@@ -4513,6 +4513,10 @@ check_powershell_parse() {
     else
         _violation "automation/lint-powershell.sh missing"
     fi
+    if [[ "${MIOS_DRIFT_LINT_POWERSHELL_ANALYZER:-enforce}" != off ]] \
+        && ! bash "$ROOT/automation/lint-ps-analyzer.sh"; then
+        _violation "PSScriptAnalyzer Error-severity check failed (lint-ps-analyzer.sh)"
+    fi
 }
 
 check_ps_redirectors() {
