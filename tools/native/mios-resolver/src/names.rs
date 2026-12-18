@@ -205,6 +205,21 @@ fn input_only_aliases(dotted_path: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `[ports]` key -> alias stem from `reference/alias-derivation.tsv`, the same
+/// table `mios_toml.py` reads; a key without a row emits only `MIOS_PORTS_<KEY>`.
+fn port_alias_stem(key: &str) -> Option<&'static str> {
+    include_str!("../../../../usr/share/mios/reference/alias-derivation.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .find_map(|l| {
+            let mut cols = l.split('\t');
+            match (cols.next(), cols.next()) {
+                (Some(k), Some(stem)) if k == key => Some(stem),
+                _ => None,
+            }
+        })
+}
+
 pub fn get_aliases(dotted_path: &str) -> Vec<String> {
     let mut aliases = Vec::new();
 
@@ -427,14 +442,10 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
     } else if dotted_path.starts_with("ports.categories.") {
         // Allocation schema, not a port
     } else if let Some(rest) = dotted_path.strip_prefix("ports.") {
-        let name = rest.to_uppercase().replace(['.', '-', '/'], "_");
-        let canon = if name == "GUACAMOLE_WEB" {
-            "GUACAMOLE"
-        } else {
-            &name
-        };
-        aliases.push(format!("MIOS_PORT_{}", canon));
-        aliases.push(format!("MIOS_{}_PORT", canon));
+        if let Some(stem) = port_alias_stem(rest) {
+            aliases.push(format!("MIOS_PORT_{}", stem));
+            aliases.push(format!("MIOS_{}_PORT", stem));
+        }
     } else if let Some(rest) = dotted_path.strip_prefix("image.sidecars.") {
         let name = rest.to_uppercase().replace(['.', '-', '/'], "_");
         if name.ends_with("_VERSION") {
@@ -847,13 +858,14 @@ mod tests {
     #[test]
     fn test_ports_dual_alias() {
         assert_eq!(
-            get_aliases("ports.vllm"),
-            vec!["MIOS_PORT_VLLM", "MIOS_VLLM_PORT"]
+            get_aliases("ports.llm_light"),
+            vec!["MIOS_PORT_LLM_LIGHT", "MIOS_LLM_LIGHT_PORT"]
         );
         assert_eq!(
             get_aliases("ports.guacamole_web"),
             vec!["MIOS_PORT_GUACAMOLE", "MIOS_GUACAMOLE_PORT"]
         );
+        assert!(get_aliases("ports.vnc").is_empty());
         assert!(get_aliases("ports.categories.agent.base").is_empty());
         assert!(get_aliases("ports.categories.edge.members").is_empty());
     }

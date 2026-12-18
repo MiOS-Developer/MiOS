@@ -1,0 +1,15 @@
+# AI-hint: Which [ports] keys also emit the legacy MIOS_PORT_<canon> and MIOS_<canon>_PORT names. Every [ports] key always emits the canonical MIOS_PORTS_<KEY>; a key absent here emits nothing else. Read by usr/lib/mios/mios_toml.py and tools/native/mios-resolver/src/names.rs (include_str), so both emitters agree.
+# AI-related: usr/lib/mios/mios_toml.py, tools/native/mios-resolver/src/names.rs, usr/share/mios/referenced_names.txt, usr/share/mios/reference/env-baseline.txt
+# Columns (tab separated): ports key, canonical stem. The stem differs from the upper-cased key only for the historical service rename (guacamole_web -> GUACAMOLE).
+# Rows are the ports with a consumer outside the generated projections; add a row only with a named consumer.
+agent_pipe	AGENT_PIPE
+arbiter	ARBITER
+cockpit	COCKPIT
+daemon_agent	DAEMON_AGENT
+forge_http	FORGE_HTTP
+guacamole_web	GUACAMOLE
+igpu	IGPU
+llm_light	LLM_LIGHT
+pgvector_internal	PGVECTOR_INTERNAL
+radosgw	RADOSGW
+win_llm_light	WIN_LLM_LIGHT
