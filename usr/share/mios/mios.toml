@@ -2040,6 +2040,17 @@ unreachable = []
 max_untagged = 1
 max_unconforming = 0
 
+# Sidecar AI-hint registry for compiled ports (task 1693). A binary has no
+# `# AI-hint:` header, so its hint metadata lives here and is the SSOT for it:
+# mios-ai-tag / mios-ai-hint-coverage / check-template-conformance treat a
+# registered path as tagged. Add one table per ported tool:
+#   [aihints.mios-foo]
+#   path = "usr/libexec/mios/mios-foo"
+#   hint = "one-line purpose"
+#   related = "comma, separated, paths"
+#   functions = "main, run"
+[aihints]
+
 # Hint length cap. Was hardcoded 260 in mios-ai-tag, where it also silently
 # TRUNCATED hand-written hints on every re-tag. Raised so a re-tag is lossless;
 # ratcheted down once the over-cap hints have been shortened deliberately.

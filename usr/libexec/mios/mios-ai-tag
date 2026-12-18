@@ -360,8 +360,55 @@ def _tracked(root):
     return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
+def sidecar_registry(root):
+    """Out-of-band hint registry for compiled ports: [aihints.<tool>] tables in
+    <root>/usr/share/mios/mios.toml, each {path, hint, related, functions}. A
+    binary has no header to carry AI-hint metadata, so this table is the SSOT
+    for it. Returns {repo-relative path: entry}; entries lacking a path or a
+    non-empty hint are ignored (a registration that says nothing is not a tag)."""
+    try:
+        import tomllib
+        with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            rows = tomllib.load(fh).get("aihints", {})
+    except Exception:
+        return {}
+    out = {}
+    if not isinstance(rows, dict):
+        return out
+    for name, row in rows.items():
+        if not isinstance(row, dict):
+            continue
+        rel = str(row.get("path") or "").strip().lstrip("/").replace("\\", "/")
+        hint = _clean(str(row.get("hint") or ""))
+        if rel and hint:
+            out[rel] = {"name": name, "hint": hint,
+                        "related": str(row.get("related") or ""),
+                        "functions": str(row.get("functions") or "")}
+    return out
+
+
+def hint_for(path, head, root):
+    """The file's own AI-hint header, else its sidecar-registered hint."""
+    h = existing_hint(head)
+    if h:
+        return h
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    return sidecar_registry(root).get(rel, {}).get("hint", "")
+
+
 def walk(roots):
     for root in roots:
+        seen = set()
+        for rel in sorted(sidecar_registry(root)):
+            p = os.path.join(root, rel.replace("/", os.sep))
+            if os.path.isfile(p) and not is_text(p):
+                seen.add(p)
+                yield p                  # compiled port: taggable via its sidecar
+        yield from _walk_root(root, seen)
+
+
+def _walk_root(root, seen):
+    for root in [root]:
         rels = _tracked(root)
         if rels is None:
             for dp, dns, fns in os.walk(root):

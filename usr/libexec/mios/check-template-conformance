@@ -184,6 +184,7 @@ def main():
 
     unconforming = []
     checked_count = 0
+    sidecar = tagger.sidecar_registry(root)
 
     for p in tagger.walk([root]):
         rel_path = os.path.relpath(p, root).replace("\\", "/")
@@ -201,9 +202,11 @@ def main():
         for ct in compiled_templates:
             if ct["pattern"].search(rel_path):
                 if ct["required_header"]:
-                    if not tagger.existing_hint(head):
+                    if not tagger.hint_for(p, head, root):
                         unconforming.append((rel_path, f"Missing AI-hint header (required by {ct['name']})"))
                         break
+                if rel_path in sidecar and not tagger.existing_hint(head):
+                    break                # compiled port: header-only contract, no body to check
                 ruling = ct["install_exemptions"].get(rel_path)
                 if ruling is not None:
                     if INSTALL_MARKER in content:
