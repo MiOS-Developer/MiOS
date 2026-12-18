@@ -4343,6 +4343,7 @@ main() {
     check_blade_coverage
     check_blade_karg
     check_blade_reconcile_schema
+    check_no_tailnet_ip_literal
     check_role_ssot
     check_port_fallbacks
     check_node_pool
@@ -5266,6 +5267,51 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- no tailnet (100.64.0.0/10) host literal outside the SSOT-declared ones ---
+# mios-hardcode-lint treats the CGNAT range as non-routable, so it never flags a
+# floated tailscale IP; this scan is what keeps one from creeping back. Permitted:
+# [network].win_tailscale_ip and [network].tailnet_literal_allow. CIDRs (/N) and
+# test files are exempt.
+check_no_tailnet_ip_literal() {
+    echo "[98-drift-checks] no tailnet IP literal other than the SSOT-declared ones"
+    _need_python || return 0
+    local out; out="$(python3 - "$ROOT" "${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml" 2>&1 <<'PYEOF'
+import ipaddress, os, re, sys, tomllib
+root, toml = sys.argv[1:3]
+with open(toml, "rb") as fh:
+    net = tomllib.load(fh).get("network", {})
+ok = {str(net.get("win_tailscale_ip", "")).strip(), *map(str, net.get("tailnet_literal_allow", []))}
+ok.discard("")
+cg = ipaddress.ip_network("100.64.0.0/10")
+pat = re.compile(r"(?<![0-9.])(100(?:\.[0-9]{1,3}){3})(?![0-9])(?!\.[0-9])(?!/[0-9])")
+skip = re.compile(r"(^|/)(test[-_][^/]*|[^/]*[-_]test\.[a-z]+|manifest\.json)$|\.md$|/reference/|/tests?/")
+bad = []
+for top in ("automation", "usr", "etc"):
+    for d, _, files in os.walk(os.path.join(root, top)):
+        for f in files:
+            path = os.path.join(d, f)
+            rel = os.path.relpath(path, root)
+            if skip.search(rel) or os.path.realpath(path) == os.path.realpath(toml):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for n, line in enumerate(lines, 1):
+                for m in pat.finditer(line):
+                    try:
+                        inside = ipaddress.ip_address(m.group(1)) in cg
+                    except ValueError:
+                        continue
+                    if inside and m.group(1) not in ok:
+                        bad.append("%s:%d: tailnet literal %s is not [network].win_tailscale_ip or tailnet_literal_allow" % (rel, n, m.group(1)))
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYEOF
+)" || { _violations_from "check_no_tailnet_ip_literal: " "$out"; return; }
+    echo "[98-drift-checks]   every tailnet literal is SSOT-declared"
 }
 
 main "$@"

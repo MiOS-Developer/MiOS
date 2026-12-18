@@ -3674,6 +3674,9 @@ svc_password = ""             # "" -> [identity].default_password (one SSOT secr
 loopback               = "127.0.0.1"
 bind_all               = "0.0.0.0"
 win_tailscale_ip       = ""
+# The only other tailnet (100.64.0.0/10) host literals code may carry (check_no_tailnet_ip_literal):
+# the MagicDNS resolver and the headscale coordinator address.
+tailnet_literal_allow  = ["100.100.100.100", "100.64.0.1"]
 firewalld_default_zone = "drop"
 allow_ssh              = true
 allow_cockpit          = true   # opens 9090/tcp
