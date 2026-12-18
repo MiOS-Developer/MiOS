@@ -1,0 +1,11 @@
+{
+  "hybrid": [
+    "k3s-agent.service"
+  ],
+  "k3s-master": [
+    "mios-k3s.service"
+  ],
+  "k3s-worker": [
+    "k3s-agent.service"
+  ]
+}

@@ -116,7 +116,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--list-projections") {
-        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets");
+        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units");
         return Ok(());
     }
     let deployment = match args.get(1).map(String::as_str) {
@@ -128,6 +128,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("ipa-enroll") => Some(DeploymentKind::IpaEnroll),
         Some("bootc-install") => Some(DeploymentKind::BootcInstall),
         Some("keybindings") => Some(DeploymentKind::Keybindings),
+        Some("role-units") => Some(DeploymentKind::RoleUnits),
         _ => None,
     };
     if let Some(kind) = deployment {

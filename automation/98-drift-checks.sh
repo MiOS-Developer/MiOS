@@ -3632,6 +3632,7 @@ check_cockpit_projection() {
         _violations_from "cockpit: " "$out"
     fi
     _run_deployment_projection ha-backend-preset
+    _run_deployment_projection role-units
     _run_preset_roster_check
 }
 

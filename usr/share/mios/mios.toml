@@ -35636,11 +35636,15 @@ enable = true
 [units."mios-headscale.service"]
 enable = false
 
+# roles: the blade archetypes a unit belongs to. mios-unit-gen derives each mios-<role>.target
+# Wants= and usr/share/mios/role-units.json (what role-apply reads) from this one field.
 [units."mios-k3s.service"]
 enable = true
+roles = ["k3s-master"]
 
 [units."k3s-agent.service"]
 enable = true
+roles = ["hybrid", "k3s-worker"]
 preset_comment = '''
 # Not role-gated: ConditionPathExists= on the marker mios-k3s-cluster-config writes for
 # [k3s.cluster].role = "agent" is its only switch, so it starts nowhere else.

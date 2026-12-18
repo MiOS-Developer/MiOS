@@ -10,6 +10,7 @@ use thiserror::Error;
 pub mod preset;
 pub mod tmux_desktop;
 pub mod privilege;
+pub mod role_units;
 pub mod tmux_os;
 pub mod windows_quadlet;
 use tmux_os::render_tmux_keys;
@@ -138,6 +139,9 @@ pub struct UnitDef {
     pub preset_scope: Option<String>,
     #[serde(rename = "preset_comment")]
     pub preset_comment: Option<String>,
+    /// Blade archetypes the unit belongs to (task_1994), read by `role_units.rs`.
+    #[serde(rename = "roles")]
+    pub roles: Option<Vec<String>>,
     /// Only prose may sit beside the sections; a stray table fails to parse here.
     #[serde(flatten)]
     pub comments: BTreeMap<String, String>,
@@ -644,6 +648,7 @@ pub enum DeploymentKind {
     IpaEnroll,
     BootcInstall,
     Keybindings,
+    RoleUnits,
 }
 
 /// Project only the management daemon policy. Cluster membership daemons keep
@@ -1421,6 +1426,12 @@ pub fn project_deployment(
         DeploymentKind::Keybindings => render_keybindings(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
+        DeploymentKind::RoleUnits => BTreeMap::from([(
+            role_units::ROLE_UNITS_JSON.to_owned(),
+            role_units::render_role_units(&fs::read_to_string(
+                toml_override.unwrap_or(&root.join(SSOT)),
+            )?)?,
+        )]),
         DeploymentKind::BladeDropins => render_blade_dropins(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
@@ -1824,6 +1835,7 @@ fn render_units_mode(
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
     validate_units_schema(ssot_toml)?;
+    let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
