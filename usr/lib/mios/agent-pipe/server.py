@@ -4502,7 +4502,8 @@ async def _psi_shed_load_mw(request: Request, call_next):
     return await call_next(request)
 
 
-__import__("mios_chat")
+from mios_pipe.routing import chat as _mios_chat_mod  # noqa: E402
+sys.modules.setdefault("mios_chat", _mios_chat_mod)
 sys.modules["mios_chat"].configure(
     _db_write=_db_write,
     _embed_one=_embed_one,
@@ -4665,7 +4666,8 @@ globals()["responses_api_logic"] = sys.modules["mios_chat"].responses_api_logic
 globals()["hitl_approve_logic"] = sys.modules["mios_hitlflow"].hitl_approve_logic
 globals()["v1_computer_use_logic"] = sys.modules["mios_cua"].v1_computer_use_logic
 
-__import__("mios_clusterhealth")
+from mios_pipe.kernel import clusterhealth as _mios_clusterhealth_mod  # noqa: E402
+sys.modules.setdefault("mios_clusterhealth", _mios_clusterhealth_mod)
 from mios_clusterhealth import (   # noqa: E402
     _resolve_failover_chain,
     _probe_one_endpoint,
