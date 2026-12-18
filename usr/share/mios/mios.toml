@@ -372,6 +372,35 @@ unconsumed = [
   "hwcaps",                            # rebuild script it describes is absent
 ]
 
+# [unit_bases.<name>] -- directives shared by oneshot families; a unit opts in with
+# `base = "<name>"` under [units.<file>]. The unit's own keys win. Rendered output is unchanged.
+[unit_bases.perms-fixer.Unit]
+DefaultDependencies = 'no'
+After = 'local-fs.target'
+[unit_bases.perms-fixer.Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+NoNewPrivileges = 'yes'
+ProtectSystem = 'strict'
+ProtectHome = 'yes'
+PrivateTmp = 'yes'
+ProtectKernelTunables = 'yes'
+ProtectKernelModules = 'yes'
+ProtectControlGroups = 'yes'
+RestrictNamespaces = 'yes'
+LockPersonality = 'yes'
+RestrictRealtime = 'yes'
+[unit_bases.perms-fixer.Install]
+WantedBy = 'multi-user.target'
+
+[unit_bases.wsl-oneshot.Unit]
+ConditionVirtualization = 'wsl'
+[unit_bases.wsl-oneshot.Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+[unit_bases.wsl-oneshot.Install]
+WantedBy = 'multi-user.target'
+
 # ----------------------------------------------------------------------------
 # [unit_projection] -- Shrink-only debt register for the [units] projection.
 # ----------------------------------------------------------------------------
@@ -3942,7 +3971,7 @@ rules = [
   { key = "portal.status.probe_timeout_s", times = 2, than = "units.\"mios-podman-ps.service\".Service.TimeoutStopSec" },
 ]
 # What the page as a file (configurator/mios.html) does without: large tables that nobody sets before MiOS is installed.
-not_in_file = ["units", "user_units", "unit_projection", "containers", "verbs", "windows", "ci", "laws", "rust", "docs", "templates", "spec", "drift", "generation"]
+not_in_file = ["units", "unit_bases", "user_units", "unit_projection", "containers", "verbs", "windows", "ci", "laws", "rust", "docs", "templates", "spec", "drift", "generation"]
 # Sets of colors to start from.
 palettes = [
   { label = "MiOS Hokusai", colors = { bg = "#282262", fg = "#E7DFD3", accent = "#1A407F", cursor = "#F35C15", success = "#3E7765", warning = "#F35C15", error = "#DC271B", info = "#1A407F", muted = "#948E8E", subtle = "#B7C9D7", earth = "#734F39", silver = "#E0E0E0", ansi_0_black = "#282262", ansi_1_red = "#DC271B", ansi_2_green = "#3E7765", ansi_3_yellow = "#F35C15", ansi_4_blue = "#1A407F", ansi_5_magenta = "#734F39", ansi_6_cyan = "#B7C9D7", ansi_7_white = "#E7DFD3", ansi_8_bright_black = "#948E8E", ansi_9_bright_red = "#FF6B5C", ansi_10_bright_green = "#5FAA8E", ansi_11_bright_yellow = "#FF8540", ansi_12_bright_blue = "#3D6BA8", ansi_13_bright_magenta = "#9D7660", ansi_14_bright_cyan = "#E0E0E0", ansi_15_bright_white = "#FFFFFF" } },
@@ -30804,15 +30833,12 @@ comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=)
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
 Documentation = 'https://github.com/mios-dev/MiOS'
-ConditionVirtualization = 'wsl'
 DefaultDependencies = 'no'
 After = 'systemd-tmpfiles-setup-dev.service systemd-remount-fs.service'
 Before = 'sysinit.target basic.target shutdown.target'
 Conflicts = 'shutdown.target'
 
 [units."mios-wsl-early.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
 ExecStart = '/usr/libexec/mios/wsl-early'
 comment_1 = "# Intentionally no sandboxing: this unit is what makes sandboxing possible\n# for everything else. Setting any of {PrivateTmp, ProtectSystem,\n# ReadWritePaths, ...} here would deadlock on the very issue we're fixing."
 
@@ -31400,30 +31426,15 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Ensures world-readable permissions on /usr/lib/containers/storage via a systemd oneshot to prevent permission denied errors for unprivileged podman, flatpak, and GUI tools accessing the baked-in OCI image store.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 comment_1 = "# Enforce world-readable perms on /usr/lib/containers/storage so that\n# unprivileged podman / flatpak / etc. callers can read the additional-\n# image-store baked into the OCI image.\n#\n# Why this exists: the bake step in /Containerfile chmod's the store at\n# OCI build time (commit a85925d, May 2026), but operators on stale\n# pre-fix OCI images don't have that fix in their image. The result is\n# the recurring \"configure storage: open ...overlay-images/images.lock:\n# permission denied\" symptom that breaks flatpak shims, the operator's\n# `podman info`, and any GUI launch chain. Operator-confirmed regression\n# 2026-05-15 (post-fresh-install on a stale image).\n#\n# This unit runs early in boot (Before=podman-restart.service +\n# Before=hermes-agent.service so anything that touches the store sees\n# correct perms) and is idempotent: chmod -R go+rX is a no-op on\n# already-correct dirs."
 Description = "'MiOS': enforce world-readable perms on /usr/lib/containers/storage"
-DefaultDependencies = 'no'
-After = 'local-fs.target'
 Before = 'podman-restart.service hermes-agent.service multi-user.target'
 ConditionPathIsDirectory = '/usr/lib/containers/storage'
 
 [units."mios-additionalimagestores-perms.service".Service]
-Type = 'oneshot'
 ExecStart = '/usr/bin/chmod -R go+rX /usr/lib/containers/storage'
-RemainAfterExit = 'yes'
 comment_1 = "\n# Hardening (this unit only chmods one path)."
-NoNewPrivileges = 'yes'
-ProtectSystem = 'strict'
 ReadWritePaths = '/usr/lib/containers/storage'
-ProtectHome = 'yes'
-PrivateTmp = 'yes'
-ProtectKernelTunables = 'yes'
-ProtectKernelModules = 'yes'
-ProtectControlGroups = 'yes'
-RestrictNamespaces = 'yes'
-LockPersonality = 'yes'
-RestrictRealtime = 'yes'
 
 [units."mios-additionalimagestores-perms.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-adguard-firstboot.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-adguard-firstboot to generate the AdGuardHome.yaml config from mios.toml, injecting Tailscale IPs before the AdGuard container starts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -32787,30 +32798,15 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Enforces world exec+read (go+rX) perms on /usr/libexec/mios via a systemd oneshot at early boot, so MiOS services that run as a non-owner user (mios-ai, mios-skills, mios-hermes, ...) can execute their libexec scripts instead of...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 comment_1 = "# Enforce go+rX on /usr/libexec/mios so services running as a DIFFERENT user\n# than the file owner can exec their scripts.\n#\n# Why this exists: the deployed root / is a git working tree of mios.git. A\n# checkout without core.fileMode (or a committed source lacking the exec bit)\n# strips group/other execute from the libexec scripts, leaving them mode 0744\n# owned by the operator user. Any service that ExecStart's such a script as a\n# non-owner service user (mios-ai / mios-skills / mios-hermes / ...) then fails\n# EXEC with 203/\"Permission denied\" and crash-loops (observed: hermes-browser at\n# 12k+ restarts, skills-miner failed, daemon/mcp inert). `chmod -R go+rX` is\n# idempotent and, via the capital X, only propagates EXISTING owner-execute --\n# it never makes a data file executable."
 Description = "'MiOS': enforce exec perms (go+rX) on /usr/libexec/mios"
-DefaultDependencies = 'no'
-After = 'local-fs.target'
 Before = 'multi-user.target'
 ConditionPathIsDirectory = '/usr/libexec/mios'
 
 [units."mios-libexec-perms.service".Service]
-Type = 'oneshot'
 ExecStart = '/usr/bin/chmod -R go+rX /usr/libexec/mios'
-RemainAfterExit = 'yes'
 comment_1 = "\n# Hardening (this unit only chmods one path)."
-NoNewPrivileges = 'yes'
-ProtectSystem = 'strict'
 ReadWritePaths = '/usr/libexec/mios'
-ProtectHome = 'yes'
-PrivateTmp = 'yes'
-ProtectKernelTunables = 'yes'
-ProtectKernelModules = 'yes'
-ProtectControlGroups = 'yes'
-RestrictNamespaces = 'yes'
-LockPersonality = 'yes'
-RestrictRealtime = 'yes'
 
 [units."mios-libexec-perms.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-libvirtd-setup.service".Unit]
 comment = "# AI-hint: Initializes libvirtd configuration and creates a completion flag on first boot if not in a container, ensuring virtualization services are wired and ready for MiOS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -34013,30 +34009,23 @@ WantedBy = 'multi-user.target default.target'
 [units."mios-wsl-init.service".Unit]
 comment = "# AI-hint: Systemd unit file that executes /usr/libexec/mios/wsl-init to initialize the MiOS WSL2 runtime bridge and environment during the boot sequence.\n# AI-related: /usr/libexec/mios/wsl-init, mios-role, mios-role.service, local-fs.target, multi-user.target"
 Description = "'MiOS' WSL2 Runtime Bridge"
-ConditionVirtualization = 'wsl'
 After = 'local-fs.target'
 Before = 'mios-role.service'
 
 [units."mios-wsl-init.service".Service]
-Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/wsl-init'
-RemainAfterExit = 'yes'
 
 [units."mios-wsl-init.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-wsl-interop-priority.service".Unit]
 comment = "# AI-hint: Disables WINE binfmt_misc handlers for windows/windowsPE to ensure WSL's WSLInterop handles .exe files, preventing Windows binaries from being incorrectly launched via WINE instead of the host OS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe)"
 Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers\n# `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by\n# magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`\n# (interpreter /init), running a real Windows exe (powershell.exe, cmd.exe,\n# msrdc, the OS-control executor) launches it under WINE instead of on the real\n# Windows host -- so MiOS-Agent OS-control (window-list, launch verify, the\n# Windows executor) goes BLIND (count:0, WINE fixme noise in JSON). The WSL\n# 2.8.x upgrade re-ordered binfmt so WINE won. Operator-hit 2026-06-06.\n#\n# Fix: after systemd-binfmt registers everything, DISABLE the WINE handlers so\n# WSLInterop handles .exe. WINE apps still run via explicit `wine app.exe` (and\n# their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via\n# binfmt is dropped, which is the right trade for a WSL distro whose primary job\n# is real-Windows interop."
-ConditionVirtualization = 'wsl'
 After = 'systemd-binfmt.service'
 Wants = 'systemd-binfmt.service mios-wsl-keepalive.service'
 
 [units."mios-wsl-interop-priority.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
 ExecStart = "/bin/sh -c 'for h in windows windowsPE; do [ -w /proc/sys/fs/binfmt_misc/$h ] && echo 0 > /proc/sys/fs/binfmt_misc/$h || true; done; echo \"mios-wsl-interop-priority: WINE binfmt handlers disabled; WSLInterop primary for .exe\"'"
 
 [units."mios-wsl-interop-priority.service".Install]
@@ -34047,18 +34036,14 @@ comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks 
 comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the login (uid 1000)\n# on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
 Description = "'MiOS' WSL2 user-runtime-dir fallback"
 Documentation = 'https://github.com/mios-dev/MiOS'
-ConditionVirtualization = 'wsl'
 After = 'local-fs.target systemd-sysusers.service'
 Before = 'multi-user.target'
 
 [units."mios-wsl-runtime-dir.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
 comment_1 = "# The login has uid 1000. Failures are non-fatal: a login created later gets\n# the directory at the next boot."
 ExecStart = "/bin/bash -c '\\\n    UID_=1000; GID_=$(id -g 1000) || exit 0; \\\n    install -d -m 0700 -o \"$UID_\" -g \"$GID_\" \"/run/user/$UID_\"; \\\n    # WSLg materializes /mnt/wslg/runtime-dir/wayland-0 a few seconds \\\n    # after distro init. Wait up to 30s before bailing so the symlink \\\n    # ALWAYS gets created on a healthy WSLg distro. \\\n    for _ in $(seq 1 60); do \\\n        [ -S /mnt/wslg/runtime-dir/wayland-0 ] && break; \\\n        [ -S /mnt/wslg/wayland-0 ] && break; \\\n        sleep 0.5; \\\n    done; \\\n    if [ -S /mnt/wslg/runtime-dir/wayland-0 ] || [ -S /mnt/wslg/wayland-0 ]; then \\\n        src=/mnt/wslg/runtime-dir/wayland-0; [ -S \"$src\" ] || src=/mnt/wslg/wayland-0; \\\n        ln -sfn \"$src\" \"/run/user/$UID_/wayland-0\"; \\\n        [ -S \"${src}.lock\" ] && ln -sfn \"${src}.lock\" \"/run/user/$UID_/wayland-0.lock\" || true; \\\n        chown -h \"$UID_:$GID_\" \"/run/user/$UID_/wayland-0\" \"/run/user/$UID_/wayland-0.lock\" 2>/dev/null || true; \\\n    fi; \\\n    : > \"/var/lib/systemd/linger/$(id -un 1000)\" 2>/dev/null || true; \\\n    systemctl start \"user@$UID_.service\" 2>/dev/null || true'"
 
 [units."mios-wsl-runtime-dir.service".Install]
-WantedBy = 'multi-user.target'
 
 [units."mios-wslg-permissions-fix.service".Unit]
 comment = "# AI-hint: A systemd oneshot service that enforces 0700 permissions on /mnt/wslg/runtime-dir to enable Wayland VAIL mode and replaces the /tmp/.X11-unix symlink with a physical directory to ensure Flatpak/bwrap compatibility.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -35362,6 +35347,7 @@ preset_comment = '''
 '''
 
 [units."mios-additionalimagestores-perms.service"]
+base = "perms-fixer"
 enable = true
 preset_comment = '''
 # Boot-time chmod -R go+rX on the additionalimagestores under
@@ -35379,6 +35365,7 @@ preset_comment = '''
 '''
 
 [units."mios-libexec-perms.service"]
+base = "perms-fixer"
 enable = true
 preset_comment = '''
 # Same self-healing pattern for /usr/libexec/mios exec bits: a checkout of the
@@ -35922,6 +35909,7 @@ enable = true
 external = true
 
 [units."mios-wsl-early.service"]
+base = "wsl-oneshot"
 enable = true
 preset_comment = '''
 
@@ -35936,12 +35924,15 @@ preset_comment = '''
 enable = true
 
 [units."mios-wsl-init.service"]
+base = "wsl-oneshot"
 enable = true
 
 [units."mios-wsl-runtime-dir.service"]
+base = "wsl-oneshot"
 enable = true
 
 [units."mios-wsl-interop-priority.service"]
+base = "wsl-oneshot"
 enable = true
 
 [units."mios-wsl-keepalive.service"]

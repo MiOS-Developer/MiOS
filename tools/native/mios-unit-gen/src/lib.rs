@@ -10,6 +10,7 @@ use thiserror::Error;
 pub mod ordering;
 pub mod preset;
 pub mod service_account;
+pub mod unit_bases;
 pub mod tmux_desktop;
 pub mod privilege;
 pub mod role_units;
@@ -1913,7 +1914,10 @@ fn render_units_mode(
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
     validate_units_schema(ssot_toml)?;
-    let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
+    // `base = "<name>"` (task 1979) expands first so the derivations and the
+    // ordering check see every directive; `extends` (task 1973) resolves below.
+    let expanded = unit_bases::expand(ssot_toml)?;
+    let ssot_toml = &role_units::with_derived_wants(expanded.as_str())?;
     let bound = service_account::bind(ssot_toml)?;
     let ssot_toml = bound.as_str();
     let order = ordering::check_ordering(ssot_toml, None)?;
