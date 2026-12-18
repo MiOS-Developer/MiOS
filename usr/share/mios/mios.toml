@@ -1392,6 +1392,11 @@ ExecStartPost = "/usr/libexec/mios/mios-gpu-passthrough --sunshine-only"
 comment = "# AI-hint: Memory floor for every user slice, so the kernel reclaims system services and agent work before the operator's session.\n# AI-related: usr/share/mios/mios.toml [system.memory_admission], session-.scope.d/10-mios-memory.conf, user@.service.d/10-mios-memory.conf"
 MemoryLow = "10G"
 
+[units."init.scope.d/10-oom-protect.conf".Scope]
+comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
+OOMScoreAdjust = "-1000"
+ManagedOOMPreference = "omit"
+
 [units."session-.scope.d/10-mios-memory.conf".Scope]
 comment = "# AI-hint: Memory floor for the login session scope that holds the primary compositor (Hyprland via greetd).\n# AI-related: usr/share/mios/mios.toml, user-.slice.d/10-mios-memory.conf"
 MemoryLow = "4G"
@@ -29746,6 +29751,10 @@ ExecStart = "/usr/libexec/mios/mios-sync-theme --bridge-only"
 [user_units."mios-shell.service.d/10-mios-memory.conf".Service]
 comment = "# AI-hint: Memory floor for the desktop shell so agent processes in app.slice cannot claim its share of the user manager's protection.\n# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/user@.service.d/10-mios-memory.conf"
 MemoryLow = "2G"
+
+[user_units."tmux-spawn-.scope.d/10-mios-oom.conf".Scope]
+comment = "# AI-hint: Keeps a tmux pane (and the tmux session around it) alive when one process inside it is OOM-killed: only that process dies, not the whole pane scope.\n# AI-related: usr/share/mios/mios.toml [terminal]\n# A runaway tool once grew to 34 GB inside an agent pane; the default OOMPolicy=stop then tore down\n# the whole tmux pane scope and the operator lost every session in it."
+OOMPolicy = "continue"
 
 [user_units."mios-appmenu.service".Unit]
 Description = "MiOS application menu exporter (GTK org.gtk.Menus + dbusmenu AppMenu registrar)"
