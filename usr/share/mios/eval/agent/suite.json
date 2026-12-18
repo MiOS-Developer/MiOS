@@ -1,0 +1,35 @@
+[
+ {
+  "task": "math_addition",
+  "prompt": "What is 40 + 2?",
+  "expect": "42"
+ },
+ {
+  "task": "capital_france",
+  "prompt": "What is the capital of France?",
+  "expect": "Paris"
+ },
+ {
+  "task": "fhs_binaries",
+  "prompt": "Which FHS directory holds vendor-shipped static configuration on a bootc system?",
+  "expect": [
+   "/usr",
+   "usr"
+  ]
+ },
+ {
+  "task": "bootc_rollback",
+  "prompt": "Which bootc subcommand reverts to the previous deployment?",
+  "expect": "rollback"
+ },
+ {
+  "task": "var_persist",
+  "prompt": "On bootc/ostree, does /var persist across reboots? Answer yes or no.",
+  "expect": "yes"
+ },
+ {
+  "task": "endpoint_env",
+  "prompt": "Which environment variable names the OpenAI-compatible endpoint for MiOS clients?",
+  "expect": "MIOS_AI_ENDPOINT"
+ }
+]

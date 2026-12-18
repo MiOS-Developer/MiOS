@@ -1,0 +1,10 @@
+{
+  "k": 4,
+  "suite_sha256": "00a3732a5129ff47043b854924f99185bbcdc6b3c69bada3b377ee3f4ba11d0e",
+  "metrics": {
+    "pass_at_1": 0.7083,
+    "pass_at_k": 1.0,
+    "pass_hat_k": 0.3333,
+    "pass_and_k_rate": 0.3333
+  }
+}

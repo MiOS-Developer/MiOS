@@ -261,7 +261,7 @@ usr/libexec/mios/mios-discord-status
 usr/libexec/mios/mios-docgen
 usr/libexec/mios/mios-docs-index
 usr/libexec/mios/mios-doctor
-usr/libexec/mios/mios-enroll-secure-boot
+usr/libexec/mios/sec/mios-enroll-secure-boot
 usr/libexec/mios/mios-env-probe
 usr/libexec/mios/mios-everything
 usr/libexec/mios/mios-find
@@ -270,7 +270,7 @@ usr/libexec/mios/mios-finetune-dataset
 usr/libexec/mios/mios-finetune-serve
 usr/libexec/mios/mios-firecrawl
 usr/libexec/mios/mios-flatpak
-usr/libexec/mios/mios-flatpak-beta-migrate
+usr/libexec/mios/app/mios-flatpak-beta-migrate
 usr/libexec/mios/mios-flatpak-icon-sanitize
 usr/libexec/mios/mios-flatpak-init
 usr/libexec/mios/mios-flatpak-install
@@ -302,11 +302,11 @@ usr/libexec/mios/mios-knowledge-search
 usr/libexec/mios/mios-lan-status
 usr/libexec/mios/mios-launch
 usr/libexec/mios/mios-launcher-daemon
-usr/libexec/mios/mios-living-wallpaper
+usr/libexec/mios/desktop/mios-living-wallpaper
 usr/libexec/mios/mios-locate
 usr/libexec/mios/mios-login-account
 usr/libexec/mios/mios-map
-usr/libexec/mios/mios-mcp-enable-tier0.sh
+usr/libexec/mios/mcp/mios-mcp-enable-tier0.sh
 usr/libexec/mios/mios-mcp-server
 usr/libexec/mios/mios-md
 usr/libexec/mios/mios-micro-llm

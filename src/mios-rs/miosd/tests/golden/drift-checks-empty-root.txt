@@ -515,8 +515,8 @@ python3: can't open file '<ROOT>/tools/namespace-bijection.py': [Errno 2] No suc
 [98-drift-checks] VIOLATION: check_namespace_bijection: an env name is derived from more than one SSOT path
   [pipeline-index] SKIPPED: no git work tree at $ROOT
 [98-drift-checks] VIOLATION: check_value_aliases: value-alias snapshot or reference TSV absent -- a tracked deliverable is missing, so this check cannot run
-    [phase-ratchet] mios.toml [build.ratchet].max_phase_scripts is absent, unreadable or not a count
-[98-drift-checks] VIOLATION: check_bash_phase_ratchet: the automation/NN-*.sh count is not exactly [build.ratchet].max_phase_scripts -- fold a phase, or lower the ceiling to the count
+    [phase-ratchet] mios.toml [legibility].max_automation_phases is absent, unreadable or not a count
+[98-drift-checks] VIOLATION: check_bash_phase_ratchet: the automation/NN-*.sh count is not exactly [legibility].max_automation_phases -- fold a phase, or lower the ceiling to the count
 [98-drift-checks] VIOLATION: check_libexec_bash_ratchet: [langx].libexec_bash_ceiling is absent from usr/share/mios/mios.toml -- an unbounded count is not a ratchet
 [98-drift-checks] VIOLATION: check_memory_poisoning_scan: python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
     [build-tool-dispatch] <ROOT>/Containerfile is missing, so this check cannot run

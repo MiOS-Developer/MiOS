@@ -573,6 +573,22 @@ PY
 )
 }
 
+check_k3s_workloads() {
+    # The k3s projection (usr/share/mios/k3s-workloads) renders image, port and listen args from the same
+    # mios.toml the pod Quadlets come from; a pod/port change without `mios-gen k3s` leaves it stale. SOFT-skip
+    # without a native mios-gen (off-Linux, or before the catalog is installed).
+    local nb; nb="$(native_bin mios-gen || true)"
+    if [[ -z "$nb" ]]; then
+        echo "[98-drift-checks]   k3s workload projection check skipped (no native mios-gen)"
+        return 0
+    fi
+    if "$nb" k3s --root "$ROOT" --check >/dev/null 2>&1; then
+        echo "[98-drift-checks]   k3s workload manifests in sync with mios.toml SSOT"
+    else
+        _violation "k3s workload manifests (usr/share/mios/k3s-workloads) STALE vs mios.toml ([pods.*]/[containers.*]/[ports]/[k3s.workloads.*]) -- regenerating Quadlets REQUIRES re-running: mios-gen k3s"
+    fi
+}
+
 check_egress_firewall() {
     local native
     native="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -1131,6 +1147,15 @@ check_names_registry() {
         printf '[98-drift-checks]   %s\n' "$out"
     else
         _violations_from "names-registry: " "$out"
+    fi
+}
+check_config_history() {
+    _need_python || return 0
+    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py config-history >/dev/null
+    then
+        echo "[98-drift-checks]   config_event time-travel rollback restores prior config (VECTOR-05)"
+    else
+        _violation "config-history rollback plan check failed (VECTOR-05) -- see usr/libexec/mios/config-history.py"
     fi
 }
 check_drift_projection() {
@@ -4424,7 +4449,7 @@ check_bash_phase_ratchet() {
     echo "[98-drift-checks]   bash phase script count ratchet check"
     local bin; bin="$(_gate_bin)" || { _violation "mios-gate is not built, so check_bash_phase_ratchet could not run"; return; }
     "$bin" phase-ratchet --root "$ROOT" || \
-        _violation "the automation/NN-*.sh count is not exactly [build.ratchet].max_phase_scripts -- fold a phase, or lower the ceiling to the count"
+        _violation "the automation/NN-*.sh count is not exactly [legibility].max_automation_phases -- fold a phase, or lower the ceiling to the count"
 }
 
 check_libexec_bash_ratchet() {
@@ -4907,6 +4932,7 @@ main() {
     check_no_curl_pipe_sh
     check_pod_quadlets
     check_generated_templates
+    check_k3s_workloads
     check_egress_firewall
     check_rpm_gpgcheck
     check_blade_dropins
@@ -4937,6 +4963,7 @@ main() {
     check_dag_integrity
     check_names_registry
     check_drift_projection
+    check_config_history
     check_drift_build_catalog
     check_canonical_bools
     check_etc_duplicates
