@@ -1635,6 +1635,12 @@ allowlist_hosts = [
 provenance_taint = true
 # Follow-up: promote rule_of_two_mode, quarantine_mode, principal_bind_mode from "audit" to "enforce" after one release.
 
+# Backend decision (task_3574): ostree + composefs verity (automation/77-composefs-verity.sh)
+# is the sealing mechanism. The former 93-composefs-seal.sh wrote an unverified digest and is gone.
+[security.composefs]
+backend = "ostree"
+blockers = ["bootc composefs backend blocks logically bound images (bootc #2540)", "bootc composefs backend has no boot counting"]
+
 # [security.credential_literals] -- Law-11 extension: default credentials still
 # baked into world-readable units. SHRINK-ONLY; task_176 rotates them to
 # /etc/mios/secrets.env (gate: check_credential_literals).
@@ -23681,7 +23687,6 @@ list = [
   { ordinal = "90", name = "generate-sbom", script = "90-generate-sbom.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "91", name = "strip-build-toolchain", script = "91-strip-build-toolchain.sh", fatal = false, apply_class = "bake-only" },
   { ordinal = "92", name = "export-sbom", script = "92-export-sbom.sh", fatal = false, apply_class = "bake-only" },
-  { ordinal = "93", name = "composefs-seal", script = "93-composefs-seal.sh", fatal = false, apply_class = "bake-only" },
   { ordinal = "94", name = "cleanup", script = "94-cleanup.sh", fatal = true, apply_class = "bake-only" },
   { ordinal = "97", name = "ssot-lint", script = "97-ssot-lint.sh", fatal = true, apply_class = "containerfile" },
   { ordinal = "98", name = "drift-checks", script = "98-drift-checks.sh", fatal = true, apply_class = "containerfile" },
@@ -25030,7 +25035,6 @@ unit = [
     "tests/test-theme-live-render.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
-    "tests/test-composefs-seal.sh",
     "tests/test-profile-packages.sh",
     "tests/test-build-inputs.sh",
     "tests/test-flatpak-bake.sh",
@@ -25519,7 +25523,6 @@ tier = "unit"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 
 [ci.tool_skips]
-"tests/test-composefs-seal.sh" = "mkcomposefs + composefs-info: no Ubuntu 24.04 package (noble, noble-updates, noble-backports universe)"
 
 # The MiOS product line, named once. Each variant used to be a different shape:
 # an edition entry, its own table, or only a machine name. status is measured:
