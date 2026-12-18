@@ -15383,6 +15383,12 @@ searxng = "master"
 ventulusd = "latest"   # MIT fan daemon; newest upstream release tag at bake time (forge releases/latest, else
                        # [build.float] git shapes); MiOS patches that no longer apply fail the bake
 
+# fetch-verify (task_1645): the network-fetch bakes (66, 69, 73) check what they fetched against
+# the ref they resolved and append it to the SBOM; 68 records its COPR NEVRA. Resolved refs are
+# build output (ADR-0003), never written back here. MIOS_BUILD_MODEL_SHA256 ("dest=sha,...") optionally enforces model checksums.
+[build.fetch_verify]
+sbom = "/usr/share/mios/artifacts/sbom/fetch-refs.tsv"
+
 # Compiled-output cache for the slow from-source bakes (mios-bake-plan cache). It changes
 # where a bake gets its compiled output, never what the image carries (Law 12): a hit
 # installs the stored output the way the build would have, and a miss, an entry that fails

@@ -84,4 +84,13 @@ depmod -a -b /usr "$KVER" || mios_warn "Depmod failed"
 source "$(dirname "$0")/lib/module-sign.sh"
 mios_sign_modules "$KVER" "/usr/lib/modules/$KVER/extra/kvmfr"
 
+# fetch-verify (task_1645): this bake fetches no git source; the COPR build input is recorded by NEVRA.
+_FV_SBOM="${MIOS_BUILD_FETCH_VERIFY_SBOM:-/usr/share/mios/artifacts/sbom/fetch-refs.tsv}"
+if command -v miosd >/dev/null 2>&1 && miosd fetch-verify --help >/dev/null 2>&1; then
+    miosd fetch-verify record --name kvmfr --kind rpm --source hikariknight/looking-glass-kvmfr --ref "$(rpm -q akmod-kvmfr 2>/dev/null || echo unknown)" --digest "$(rpm -q --qf '%{SIGMD5}' akmod-kvmfr 2>/dev/null || echo unknown)" --sbom "$_FV_SBOM"
+else
+mkdir -p "$(dirname "$_FV_SBOM")" && printf '%s\t%s\t%s\t%s\t%s\n' kvmfr rpm hikariknight/looking-glass-kvmfr \
+    "$(rpm -q akmod-kvmfr 2>/dev/null || echo unknown)" "$(rpm -q --qf '%{SIGMD5}' akmod-kvmfr 2>/dev/null || echo unknown)" >> "$_FV_SBOM"
+fi
+
 mios_ok "Kvmfr.ko installed under /usr/lib/modules/$KVER/extra/kvmfr/"

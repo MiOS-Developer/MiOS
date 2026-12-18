@@ -60,7 +60,10 @@ for entry in "${_entries[@]}"; do
         baked=$((baked + 1))
         continue
     fi
-    _url="https://huggingface.co/${repo}/resolve/main/${file}"
+    # fetch-verify: resolve main to its commit once and fetch that revision, so two builds read the same bytes.
+    _rev="$(curl -fsI --retry 3 "https://huggingface.co/${repo}/resolve/main/${file}" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="x-repo-commit:"{print $2; exit}')" || _rev=""
+    [[ "$_rev" =~ ^[0-9a-f]{40}$ ]] || _rev=main
+    _url="https://huggingface.co/${repo}/resolve/${_rev}/${file}"
     _vendored="/usr/share/mios/vendored/models/${dest}"
     if if [[ -f "$_vendored" ]]; then
             mios_log "Found offline vendored model ${dest}, using it"
@@ -85,6 +88,19 @@ for entry in "${_entries[@]}"; do
             sha="$(sha256sum "${SEED_DIR}/${dest}" | awk '{print $1}')"
         fi
         printf '%s\t%s\t%s\t%s\t%s\n' "$dest" "gguf" "$repo" "$file" "${sha:-unknown}" >> "${sbom_dir}/models.tsv"
+        if command -v miosd >/dev/null 2>&1 && miosd fetch-verify --help >/dev/null 2>&1; then
+            _want="$(printf '%s' "${MIOS_BUILD_MODEL_SHA256:-}" | tr ',' '\n' | awk -F= -v d="$dest" '$1==d{print $2}')"
+            miosd fetch-verify file --name "$dest" --url "$_url" --rev "$_rev" --path "${SEED_DIR}/${dest}" --expect "$_want" --sbom "${sbom_dir}/fetch-refs.tsv" || exit 1
+        else
+            printf '%s\t%s\t%s\t%s\t%s\n' "$dest" http "$_url" "$_rev" "${sha:-unknown}" >> "${sbom_dir}/fetch-refs.tsv"
+            # A recorded checksum (MIOS_BUILD_MODEL_SHA256="dest=sha,...") fails closed on mismatch.
+            _want="$(printf '%s' "${MIOS_BUILD_MODEL_SHA256:-}" | tr ',' '\n' | awk -F= -v d="$dest" '$1==d{print $2}')"
+            if [[ -n "$_want" && "$_want" != "$sha" ]]; then
+                rm -f -- "${SEED_DIR}/${dest}"
+                mios_err "fetch-verify: ${dest} sha256 ${sha} != recorded ${_want}"
+                exit 1
+            fi
+        fi
     else
         rm -f "${SEED_DIR}/${dest}.part" 2>/dev/null || true
         mios_warn "Download failed for ${repo}:${file}"

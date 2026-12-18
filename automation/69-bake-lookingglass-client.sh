@@ -32,6 +32,11 @@ else
 fi
 [[ "$LG_SHA" =~ ^[0-9a-f]{40}$ ]] || die "Looking Glass: ref '$LG_REF' could not be resolved on $LG_REPO"
 mios_log "Looking Glass: ref '$LG_REF' resolves to $LG_SHA"
+LG_EXPECT="$LG_SHA"
+# fetch-verify (task_1645): the resolved ref goes to the SBOM (ADR-0003), never back into the SSOT.
+_FV_SBOM="${MIOS_BUILD_FETCH_VERIFY_SBOM:-/usr/share/mios/artifacts/sbom/fetch-refs.tsv}"
+fetch_verify_native() { command -v miosd >/dev/null 2>&1 && miosd fetch-verify --help >/dev/null 2>&1; }
+fetch_verify_record() { mkdir -p "$(dirname "$_FV_SBOM")" && printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$_FV_SBOM"; }
 
 if [[ -x "$LG_BIN" && -r "$LG_RECORD" ]] && grep -q "\"commit\": \"$LG_SHA\"" "$LG_RECORD"; then
     mios_ok "Looking-glass-client already built from $LG_SHA"
@@ -91,6 +96,16 @@ for attempt in 1 2 3; do
     fi
     cd "$BUILD_DIR"
     LG_SHA="$(git rev-parse HEAD)"
+    if [[ "$LG_SHA" != "$LG_EXPECT" ]]; then
+        mios_warn "fetch-verify: $LG_REPO ${LG_REF} cloned as $LG_SHA, resolved as $LG_EXPECT (moved or tampered source)"
+        sleep $((attempt * 8))
+        continue
+    fi
+    if fetch_verify_native; then
+        miosd fetch-verify git --name lookingglass --url "$LG_REPO" --ref "$LG_EXPECT" --dir . --sbom "$_FV_SBOM" || { sleep $((attempt * 8)); continue; }
+    else
+        fetch_verify_record lookingglass git "$LG_REPO" "$LG_REF" "$LG_SHA"
+    fi
     # The version upstream builds report (git describe --tags --abbrev=10). A shallow clone has no tags:
     # deepen only back to the newest release tag and count the commits since it.
     LG_VERSION="$(git rev-parse --short=10 HEAD)"

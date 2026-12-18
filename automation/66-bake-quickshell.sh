@@ -23,6 +23,10 @@ PIN_REF="${MIOS_BUILD_BAKE_REFS_QUICKSHELL:-latest}"
 [ "$PIN_REF" != latest ] || PIN_REF="$(/usr/libexec/mios/mios-bake-plan latest-git "${MIOS_URL_QUICKSHELL:-https://github.com/quickshell-mirror/quickshell.git}")" || { echo "quickshell: newest release could not be resolved" >&2; exit 1; }
 mios_log "Quickshell pin ref: ${PIN_REF}"
 
+# fetch-verify (task_1645): the resolved ref goes to the SBOM (ADR-0003), never back into the SSOT.
+_FV_SBOM="${MIOS_BUILD_FETCH_VERIFY_SBOM:-/usr/share/mios/artifacts/sbom/fetch-refs.tsv}"
+fetch_verify_native() { command -v miosd >/dev/null 2>&1 && miosd fetch-verify --help >/dev/null 2>&1; }
+fetch_verify_record() { mkdir -p "$(dirname "$_FV_SBOM")" && printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$_FV_SBOM"; }
 BUILD_DIR="/tmp/quickshell-build"
 QUICKSHELL_OK=""
 QS_QMLDIR=/usr/lib64/qt6/qml
@@ -66,6 +70,19 @@ for attempt in 1 2 3; do
         mios_warn "Git checkout to $PIN_REF failed on attempt $attempt"
         sleep $((attempt * 8))
         continue
+    fi
+    # fetch-verify: the checked-out commit must be one the remote named for PIN_REF (annotated tags peel).
+    if fetch_verify_native; then
+        miosd fetch-verify git --name quickshell --url "$_qs_url" --ref "$PIN_REF" --dir . --sbom "$_FV_SBOM" || exit 1
+    else
+        _qs_head="$(git rev-parse HEAD)"
+        _qs_want="$(git ls-remote "$_qs_url" "refs/tags/${PIN_REF}^{}" "refs/tags/${PIN_REF}" "refs/heads/${PIN_REF}" | awk '{print $1}' | paste -sd, -)"
+        [[ "$PIN_REF" =~ ^[0-9a-f]{40}$ ]] && _qs_want="$PIN_REF"
+        if [[ ",${_qs_want}," != *",${_qs_head},"* ]]; then
+            mios_err "fetch-verify: quickshell ${PIN_REF} is ${_qs_head}, remote names '${_qs_want:-nothing}'; refusing a tampered or moved source"
+            exit 1
+        fi
+        fetch_verify_record quickshell git "$_qs_url" "$PIN_REF" "$_qs_head"
     fi
 
     git submodule sync --recursive || true

@@ -16,6 +16,7 @@ mod drift;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
+mod fetch_verify;
 mod head_feed;
 #[cfg(target_os = "linux")]
 mod headless;
@@ -531,6 +532,11 @@ enum Commands {
     Resume {
         #[command(subcommand)]
         action: resume::ResumeCommand,
+    },
+    /// Verify what a network-fetch bake pulled against its pinned ref or checksum and record it in the SBOM
+    FetchVerify {
+        #[command(subcommand)]
+        action: fetch_verify::FetchVerifyCommand,
     },
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
@@ -2068,6 +2074,12 @@ async fn main() {
         Commands::Resume { action } => {
             if let Err(error) = resume::run(action) {
                 eprintln!("[miosd] resume: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::FetchVerify { action } => {
+            if let Err(error) = fetch_verify::run(&action) {
+                eprintln!("[miosd] fetch-verify: {error}");
                 std::process::exit(1);
             }
         }
