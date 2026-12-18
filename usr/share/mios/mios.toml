@@ -28117,6 +28117,21 @@ sunny = 10
 refined = 9
 protective = 12
 
+# MiOS-Mons persistence and time policy (task_3706). Declarative contract the
+# native crate enforces (tools/native/mios-mons/src/save.rs, game.rs); kept out of
+# [mons] because that table is parsed with deny_unknown_fields. Game rules stay
+# independent of rendering; saves are per user (or an explicit --save instance).
+[mons_persistence]
+save_schema = 4               # current envelope version; older schemas migrate in memory only
+min_readable_schema = 1       # schemas below this, or above save_schema, are refused, never reset
+max_save_bytes = 65536        # larger files are refused
+time_source = "ticks"         # game time advances only by explicit ticks, never wall-clock catch-up
+offline_policy = "freeze"     # time while the program is closed (or the clock reverses) is not applied
+paused_policy = "freeze"      # paused games do not age, decay or sicken
+write_policy = "atomic-replace"  # temp file + durable rename; a failed write keeps the previous save
+instance_ownership = "single-writer-lock"  # OS lock on <save>.lock; a second writer is refused
+state_directory = "mios/mons" # under XDG_STATE_HOME (or ~/.local/state); one pet.json per user
+
 # Every host derives a distinct stable wire identity unless the operator selects one.
 [node]
 id = "machine"
