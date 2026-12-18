@@ -23447,6 +23447,14 @@ ratchet_bases = ["origin/main", "HEAD~1"]
 # The shipped monitor is a ZIP executable, not a Python source module.
 python_exclude = ["usr/libexec/mios/mios-dashboard"]
 
+# Differential property oracle for the shell and Python resolvers
+# (tests/test-task-1726-prove-shell-python-mios.py): random layered documents, both
+# twins, byte-identical MIOS_* projections, failing documents shrunk to a minimum.
+[drift.resolver_parity]
+cases = 120
+seed = 1726
+shrink_rounds = 200
+
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 
