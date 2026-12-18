@@ -1,10 +1,14 @@
 // AI-hint: Dock "model provisioning" tile (FBM-04). Reads the first-boot provisioner's state files -- progress
 // /var/lib/mios/.models-firstboot-progress ("Parsing config..." | "<i>/<n>\n<model>" | "Complete" | "Incomplete: a, b") and the
 // completion sentinel /var/lib/mios/.models-firstboot-done -- and renders progress / complete / failed. Hidden when neither
-// file exists (nothing was ever provisioned) and after a completed run is older than the first read. Colors come only from
-// Theme.qml (theme.json projection of mios.toml [colors]); no literal color lives here. parse() is pure so it is testable.
+// file exists (nothing was ever provisioned), and after a run this tile watched finishes it shows "ready" for linger_ms and then
+// hides; a stale "Complete" found at startup never shows. A later run (progress or failed again) shows the tile again. Colors come
+// only from Theme.qml and every label/glyph/timing from SSOT [desktop.dock.model_provision] (mios-toml-get --section, the way
+// DockConfig.qml reads [desktop.dock]; MIOS_TOML_GET overrides the resolver for tests); no literal label or color lives here.
+// parse() is pure so it is testable.
 // AI-related: usr/libexec/mios/mios-models-firstboot, usr/libexec/mios/mios-models, usr/share/mios/quickshell/Theme.qml, usr/share/mios/quickshell/Sidebar.qml
 import QtQuick
+import Quickshell
 import Quickshell.Io
 
 Item {
@@ -14,6 +18,12 @@ Item {
     property string sentinelPath: "/var/lib/mios/.models-firstboot-done"
     property string raw: ""
     property bool sentinel: false
+    property var cfg: ({})
+    property bool cfgLoaded: false
+    property bool seenRun: false      // a progress/failed state was observed since the last complete/idle
+    property bool lingerDone: false   // the "ready" display has run its course
+    function cs(k) { const v = cfg[k]; return typeof v === "string" ? v : "" }
+    readonly property int lingerMs: typeof cfg.linger_ms === "number" ? cfg.linger_ms : 0
 
     // state: "idle" (hidden) | "progress" | "complete" | "failed"
     function parse(text, done) {
@@ -33,7 +43,31 @@ Item {
     readonly property var info: parse(raw, sentinel)
     readonly property color tone: info.state === "failed" ? theme.error
                                 : info.state === "complete" ? theme.success : theme.warning
-    visible: info.state !== "idle"
+    onInfoChanged: {
+        if (info.state === "complete") {
+            if (seenRun && lingerMs > 0) lingerTimer.restart()
+            else lingerDone = true
+        } else {
+            lingerTimer.stop()
+            lingerDone = false
+            seenRun = info.state !== "idle"
+        }
+    }
+    readonly property string labelText: info.state === "failed" ? cs("label_failed")
+                                      : info.state === "complete" ? cs("label_complete")
+                                      : cs("label_progress").replace("{pct}", Math.round(info.fraction * 100))
+    visible: cfgLoaded && info.state !== "idle" && !(info.state === "complete" && lingerDone)
+    Timer { id: lingerTimer; interval: Math.max(1, tile.lingerMs); onTriggered: { tile.lingerDone = true; tile.seenRun = false } }
+    Process {
+        command: [Quickshell.env("MIOS_TOML_GET") || "/usr/bin/mios-toml-get", "--section", "desktop.dock.model_provision"]
+        running: true
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { const t = JSON.parse(text); if (t && typeof t === "object") { tile.cfg = t; tile.cfgLoaded = true } }
+                catch (e) { /* unreadable: tile stays hidden */ }
+            }
+        }
+    }
     implicitHeight: theme.dockHeight
     implicitWidth: row.implicitWidth + 16
 
@@ -69,7 +103,7 @@ Item {
         anchors.centerIn: parent
         spacing: 6
         Text {
-            text: tile.info.state === "failed" ? "󰀦" : tile.info.state === "complete" ? "󰄬" : "󰇚"
+            text: tile.info.state === "failed" ? tile.cs("icon_failed") : tile.info.state === "complete" ? tile.cs("icon_complete") : tile.cs("icon_progress")
             color: tile.tone
             font.family: tile.theme.fontFamily
             font.pixelSize: tile.theme.appIcon * 0.6
@@ -79,8 +113,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Text {
-                text: tile.info.state === "failed" ? "Models: retrying"
-                    : tile.info.state === "complete" ? "Models ready" : "Models " + Math.round(tile.info.fraction * 100) + "%"
+                text: tile.labelText
                 color: tile.theme.fg
                 font.family: tile.theme.fontFamily
                 font.pixelSize: 11
