@@ -28078,7 +28078,7 @@ comment = "# AI-hint: Ensures the cockpit.socket unit waits for libvirtd.socket 
 After = 'libvirtd.socket'
 
 [units."cockpit.socket.d/listen.conf".Socket]
-ListenStream = ['', '0.0.0.0:9090']
+ListenStream = ['', '0.0.0.0:${MIOS_PORTS_COCKPIT_INTERNAL}']
 FreeBind = 'yes'
 ReusePort = 'yes'
 
