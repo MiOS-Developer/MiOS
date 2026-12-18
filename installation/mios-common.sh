@@ -865,10 +865,16 @@ PY
         fi
 
         # Copy disk image artifacts if available
-        for art in build/*.vhdx build/*.raw build/*.qcow2 build/*.iso; do
-            if [[ -f "$art" ]]; then
-                cp "$art" "$imagesDir/" 2>/dev/null || true
-            fi
+        # [field.data_partition].artifact_dirs / artifact_exts name where `just all` leaves them.
+        local artDirs artExts artDir artExt
+        artDirs="$(mios_field_toml_value field.data_partition.artifact_dirs "$repoDir/mios.toml" "${ssotFiles[@]}")" || artDirs="build"
+        artExts="$(mios_field_toml_value field.data_partition.artifact_exts "$repoDir/mios.toml" "${ssotFiles[@]}")" || artExts="vhdx raw qcow2 iso"
+        for artDir in $artDirs; do
+            for artExt in $artExts; do
+                for art in "$artDir"/*."$artExt"; do
+                    [[ -f "$art" ]] && { cp "$art" "$imagesDir/" 2>/dev/null || true; }
+                done
+            done
         done
 
         # Stage model artifacts into MiOS-Data/models/
