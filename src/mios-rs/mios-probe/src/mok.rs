@@ -1,5 +1,5 @@
 // AI-hint: mios-mok -- one compiled verb for MOK key generation, enrollment (own key or the ublue akmods key) and status; every constant comes from [security.secureboot] in mios.toml.
-// AI-related: usr/share/mios/mios.toml, automation/generate-mok-key.sh, automation/enroll-mok.sh, usr/libexec/mios/mios-enroll-secure-boot
+// AI-related: usr/share/mios/mios.toml, automation/generate-mok-key.sh, automation/enroll-mok.sh, usr/libexec/mios/sec/mios-enroll-secure-boot
 
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

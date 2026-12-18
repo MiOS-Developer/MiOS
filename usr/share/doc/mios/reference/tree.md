@@ -640,7 +640,6 @@ artifacts have been renamed or removed in the live tree).
 |  +- get-secureboot-ovmf.sh
 |  +- init-user-space.sh
 |  +- iommu-visualizer.sh
-|  +- journal-sync.py
 |  +- log-to-bootstrap.sh
 |  +- manifest.json
 |  +- mios-overlay.sh
@@ -650,7 +649,6 @@ artifacts have been renamed or removed in the live tree).
 |  +- profile-compare.sh
 |  +- profiler-menu.sh
 |  +- quick-summary.sh
-|  +- refresh-env.py
 |  +- rtx4090-vfio-configurator.sh
 |  +- run-all-profilers.sh
 |  +- standardize-docs.py

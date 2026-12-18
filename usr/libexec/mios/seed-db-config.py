@@ -11,6 +11,7 @@ import sys
 import subprocess
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+from mios_db_login import login as get_pg_config  # noqa: E402  -- the ONE shared PG settings resolver
 
 logging.basicConfig(level=logging.INFO, format="[seed-db-config] %(levelname)s: %(message)s")
 log = logging.getLogger("seed-db-config")

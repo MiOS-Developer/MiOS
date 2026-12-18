@@ -9,6 +9,9 @@ ConditionPathExists=/usr/bin/tailscale
 
 [Service]
 Type=oneshot
+# The install answer's headscale pre-auth key (/etc/credstore.encrypted/mios.tailscale.authkey);
+# the sync reads $CREDENTIALS_DIRECTORY/mios.tailscale.authkey and runs `tailscale up` with it.
+ImportCredential=mios.tailscale.authkey
 ExecStart=/usr/libexec/mios/mios-tailscale-sync
 RuntimeDirectory=mios-tailscale-sync
 RuntimeDirectoryPreserve=yes

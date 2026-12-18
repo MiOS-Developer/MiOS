@@ -367,7 +367,7 @@ def main() -> int:
     COMPACTED_DIR.mkdir(parents=True, exist_ok=True)
     out_path = Path(args.out) if args.out else (
         COMPACTED_DIR / f"digest-{_ts()}.md")
-    out_path.write_text(out_text, encoding="utf-8")
+    out_path.write_text(out_text, encoding="utf-8", newline="\n")
     try:
         os.chmod(out_path, 0o644)
     except Exception:

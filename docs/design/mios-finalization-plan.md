@@ -25,16 +25,16 @@ Synthesized from six domain task-lists (runtime wiring, agent-pipe/config resolv
 
 The P0/P1 spine to a deployable, gap-closed MiOS. Everything below the fold (P2/P3) can proceed once the tree stays green.
 
-1. **[P0 · build/drift] Reconcile the resolver env schism** — audit `automation/98-drift-checks.sh` + `57-mios-sys-build.sh` to set `MIOS_VENDOR_TOML` alongside legacy `MIOS_TOML`. **[CLEARED: task_2446; `MIOS_VENDOR_TOML` resolution verified in `usr/lib/mios/mios_toml.py` and `userenv.sh`]**
-2. **[P0 · CI] Reconcile `mios-ci.yml` PUBLISH** vs its own capacity-gate comment. **[CLEARED: task_2447; `.github/workflows/mios-ci.yml` updated and verified clean]**
-3. **[P0 · deploy] Fix the Fedora ISO 404 stub + validity gate** (G1) and **make the kickstart Total-Root-Merge run unattended** (G2). **[CLEARED: task_2457; deploy plane documentation updated with status warnings; ISO URL & integrity checks added in `installation/mios-install.ps1`]**
-4. **[P1 · agent-pipe correctness]** Migrate raw-`MIOS_TOML` consumers + portal readers, fix user-layer delta write, `db_authoritative` per-section fallback, `to_toml` datetime, memoize resolution. **[CLEARED: `check_raw_toml_readers` (check 13 `check_cli_sql_safety`/`check_raw_toml_readers`) in `automation/98-drift-checks.sh` enforces 0 raw opens; unit tests pass]**
-5. **[P1 · registry correctness]** task_1121 globals non-clobber, both twins (D3, D4) + twin-parity check (D5); event-gate GHCR push/sign (D2); harden empty-name in GitHub + Forgejo (D7, D8). **[CLEARED: task_2448; `check_globals_parity` in `tools/render-globals.py` and `tools/test_render_globals.py` verified]**
-6. **[P1 · infra] Confirm `ghcr.io/mios-dev/mios` is a PUBLIC package** (D12). **[TASK: task_2484]**
-7. **[P1 · coordination, session-bound] Relocate the 3 scratchpad artifacts to `docs/design/`** (E1). **[CLEARED: files tracked at `docs/design/mios-finalization-plan.md#log-message-verbosity-audit`, `docs/design/doc-container-runtime.md`, `docs/design/doc-foss-upstream.md`]**
-8. **[P1 · deploy] Offline bootstrap source + integrity + real seed + E2E** (G3, G4, G5, G6). **[TASKS: task_2485, task_2486]**
-9. **[P1 · templates gate] Fix match-paths + rebaseline** (C1, C2, C3, C4, C5, C7) so check 46 targets real dirs. **[CLEARED: `check_template_conformance` (check 50 `check_template_conformance`) in `automation/98-drift-checks.sh` enforcing with green ratchet]**
-10. **[P1 · docs] Author the concept docs** (E7/E8; container-os-runtime carries corrections) and **run the full green gate** (E14). **[CLEARED: task_2451; concept docs landed and unmigrated narrative count ratcheted to 0]**
+1. **[P0 · build/drift] Reconcile the resolver env schism** — audit `automation/98-drift-checks.sh` + `57-mios-sys-build.sh` to set `MIOS_VENDOR_TOML` alongside legacy `MIOS_TOML`. **[CLEARED: `MIOS_VENDOR_TOML` resolution verified in `usr/lib/mios/mios_toml.py` and `userenv.sh`]** **Tasks: task_2487, task_3485**
+2. **[P0 · CI] Reconcile `mios-ci.yml` PUBLISH** vs its own capacity-gate comment. **[CLEARED: `.github/workflows/mios-ci.yml` updated and verified clean]** **Tasks: task_2503, task_3471**
+3. **[P0 · deploy] Fix the Fedora ISO 404 stub + validity gate** (G1) and **make the kickstart Total-Root-Merge run unattended** (G2). **[CLEARED: task_2457; deploy plane documentation updated with status warnings; ISO URL & integrity checks added in `installation/mios-install.ps1`]** **Tasks: task_2476, task_2475, task_2457**
+4. **[P1 · agent-pipe correctness]** Migrate raw-`MIOS_TOML` consumers + portal readers, fix user-layer delta write, `db_authoritative` per-section fallback, `to_toml` datetime, memoize resolution. **[CLEARED: `check_raw_toml_readers` (check 13 `check_cli_sql_safety`/`check_raw_toml_readers`) in `automation/98-drift-checks.sh` enforces 0 raw opens; unit tests pass]** **Tasks: task_3485, task_3491**
+5. **[P1 · registry correctness]** task_1121 globals non-clobber, both twins (D3, D4) + twin-parity check (D5); event-gate GHCR push/sign (D2); harden empty-name in GitHub + Forgejo (D7, D8). **[CLEARED: task_2448; `check_globals_parity` in `tools/render-globals.py` and `tools/test_render_globals.py` verified]** **Tasks: task_2448, task_3360, task_3536**
+6. **[P1 · infra] Confirm `ghcr.io/mios-dev/mios` is a PUBLIC package** (D12). **Tasks: task_3522**
+7. **[P1 · coordination, session-bound] Relocate the 3 scratchpad artifacts to `docs/design/`** (E1). **[CLEARED: files tracked at `docs/design/mios-finalization-plan.md#log-message-verbosity-audit`, `docs/design/doc-container-runtime.md`, `docs/design/doc-foss-upstream.md`]** **Tasks: task_2459**
+8. **[P1 · deploy] Offline bootstrap source + integrity + real seed + E2E** (G3, G4, G5, G6). **Tasks: task_2467, task_2475**
+9. **[P1 · templates gate] Fix match-paths + rebaseline** (C1, C2, C3, C4, C5, C7) so check 46 targets real dirs. **[CLEARED: `check_template_conformance` (check 50 `check_template_conformance`) in `automation/98-drift-checks.sh` enforcing with green ratchet]** **Tasks: task_2501, task_3207, task_3453**
+10. **[P1 · docs] Author the concept docs** (E7/E8; container-os-runtime carries corrections) and **run the full green gate** (E14). **[CLEARED: task_2451; concept docs landed and unmigrated narrative count ratcheted to 0]** **Tasks: task_2451, task_3305**
 
 ---
 

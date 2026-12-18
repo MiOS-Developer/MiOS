@@ -354,9 +354,9 @@ def main():
         env_file = os.path.join(etc_dir, "hardware-profile.env")
         json_file = os.path.join(run_dir, "hardware-profile.json")
 
-        with open(env_file, "w", encoding="utf-8") as f:
+        with open(env_file, "w", encoding="utf-8", newline="\n") as f:
             f.write(format_env(profile) + "\n")
-        with open(json_file, "w", encoding="utf-8") as f:
+        with open(json_file, "w", encoding="utf-8", newline="\n") as f:
             json.dump(profile, f, indent=2)
 
         print(f"[hardware-profile] Applied profile for tier '{tier}' to {env_file} and {json_file}")

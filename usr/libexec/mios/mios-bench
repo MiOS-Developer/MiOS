@@ -190,7 +190,7 @@ def cmd_score_suite(args: argparse.Namespace) -> int:
     if args.record_baseline:
         doc = {"k": k, "suite_sha256": _sha256(suite_p),
                "metrics": {m: rep[m] for m in mb.GATE_METRICS}}
-        with open(base_p, "w", encoding="utf-8") as fh:
+        with open(base_p, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(doc, fh, indent=2)
             fh.write("\n")
         print(f"baseline recorded: {base_p}")
@@ -314,7 +314,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if args.record:
             k = max(1, int(args.k or d.get("k", 2)))
             m = mb.baseline_metrics(records, k)
-            with open(base_p, "w", encoding="utf-8") as fh:
+            with open(base_p, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(m, fh, indent=2, sort_keys=True)
                 fh.write("\n")
             print(json.dumps(m, sort_keys=True))
@@ -398,7 +398,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     
     rep = _report(records, k, t_end - t_start)
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
+        with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"results": records}, fh, indent=2)
     _print_table(rep)
     return 0

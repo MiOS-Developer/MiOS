@@ -788,7 +788,7 @@ def cmd_export_catalog(args: argparse.Namespace) -> int:
             return 1
     try:
         tmp = target + ".new"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(payload, f, indent=2, default=str)
         os.replace(tmp, target)
     except PermissionError as e:

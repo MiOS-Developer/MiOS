@@ -47,7 +47,7 @@ def write_kernel_knob(path: str, val: str, dry_run: bool = False) -> bool:
     if dry_run:
         return True
     try:
-        with open(path, "w") as f:
+        with open(path, "w", newline="\n") as f:
             f.write(val)
         return True
     except OSError:

@@ -33,7 +33,7 @@ def refresh_env():
 
     env_data["last_refresh"] = datetime.now().isoformat()
 
-    with open(env_file, 'w') as f:
+    with open(env_file, 'w', newline="\n") as f:
         json.dump(env_data, f, indent=2)
 
     print(f"[ok] {env_file} updated and cloned as latest.")

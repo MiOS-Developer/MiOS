@@ -67,12 +67,12 @@ def main() -> int:
     try:
         if args.lang == "python":
             src = os.path.join(ws, "snippet.py")
-            with open(src, "w", encoding="utf-8") as f:
+            with open(src, "w", encoding="utf-8", newline="\n") as f:
                 f.write(code)
             inner = ["python3", src]
         else:
             src = os.path.join(ws, "snippet.sh")
-            with open(src, "w", encoding="utf-8") as f:
+            with open(src, "w", encoding="utf-8", newline="\n") as f:
                 f.write(code)
             inner = ["bash", src]
 

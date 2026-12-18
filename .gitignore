@@ -281,6 +281,9 @@ docs/design/w10-live-boot/*
 # quo -- un-ignoring them would have smuggled a fresh Law-14 violation in as a
 # side effect of rescuing mios-common.ps1.
 /installation/*.bat
+# ...and bin/: 7z.exe and 7z.dll are downloaded artifacts, not source. Bootstrap's
+# MiOS-Field.bat fetches both into bin\ when bin\7z.exe is absent (task_242).
+/installation/bin/
 !/powershell/
 !/powershell/**
 !/ROADMAP.md

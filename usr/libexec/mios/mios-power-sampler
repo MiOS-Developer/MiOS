@@ -88,7 +88,7 @@ def publish(uw):
     os.makedirs(OUT_DIR, mode=0o755, exist_ok=True)
     final = os.path.join(OUT_DIR, OUT_NAME)
     tmp = final + ".tmp"
-    with open(tmp, "w", encoding="ascii") as f:
+    with open(tmp, "w", encoding="ascii", newline="\n") as f:
         f.write("%d\n" % uw)
     os.chmod(tmp, 0o644)
     os.replace(tmp, final)

@@ -84,7 +84,7 @@ class NetflowDaemon:
 
         if self.output_path:
             os.makedirs(os.path.dirname(os.path.abspath(self.output_path)), exist_ok=True)
-            with open(self.output_path, "w", encoding="utf-8") as f:
+            with open(self.output_path, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(summary, f, indent=2)
 
         return summary

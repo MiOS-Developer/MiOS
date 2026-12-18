@@ -57,7 +57,7 @@ def configure_client(cfg: dict, ceph_conf_path: str):
         config.set("client", k, v)
         
     try:
-        with open(ceph_conf_path, "w") as f:
+        with open(ceph_conf_path, "w", newline="\n") as f:
             config.write(f)
         sys.stdout.write(f"Successfully configured [client] section in {ceph_conf_path}\n")
     except Exception as e:

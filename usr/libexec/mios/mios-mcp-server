@@ -351,7 +351,7 @@ def _tools_cache_save(tools):
         if _d and not os.path.isdir(_d):
             os.makedirs(_d, exist_ok=True)
         _tmp = _TOOLS_CACHE_FILE + ".tmp"
-        with open(_tmp, "w", encoding="utf-8") as _f:
+        with open(_tmp, "w", encoding="utf-8", newline="\n") as _f:
             json.dump(tools, _f)
         os.replace(_tmp, _TOOLS_CACHE_FILE)
     except Exception:
@@ -1571,6 +1571,7 @@ class _TmuxBridge:
                 f"printf '%s' \"$?\" >{shlex.quote(str(rc_file))}\n"
                 f"tmux -S {shlex.quote(socket)} wait-for -S {shlex.quote(channel)}\n",
                 encoding="utf-8",
+                newline="\n",
             )
             os.chmod(script_file, 0o700)
             t0 = time.monotonic()
@@ -3463,7 +3464,7 @@ def _install_zcode(cfg, input_cache=None):
             # Upstream build scripts spawn a bare "pnpm"; expose the pinned copy via a staged shim.
             pnpm_shim = stage / "pnpm-bin"
             pnpm_shim.mkdir()
-            (pnpm_shim / "pnpm").write_text("#!/bin/sh\nexec " + shlex.quote(pnpm[0]) + " " + shlex.quote(pnpm[1]) + ' "$@"\n')
+            (pnpm_shim / "pnpm").write_text("#!/bin/sh\nexec " + shlex.quote(pnpm[0]) + " " + shlex.quote(pnpm[1]) + ' "$@"\n', newline="\n")
             (pnpm_shim / "pnpm").chmod(0o755)
             env["PATH"] = str(pnpm_shim) + os.pathsep + env["PATH"]
             subprocess.run([*pnpm, "--filter", "@zcode/cli...", "--filter", "@zcode/server...",
@@ -3498,7 +3499,7 @@ def _install_zcode(cfg, input_cache=None):
             shutil.move(str(distribution), completed / "distribution")
             proof = {**expected, "version": index["version"], "distribution_sha256": index["sha256"],
                      "version_probe": result.stdout.strip()}
-            (completed / "mios-provenance.json").write_text(json.dumps(proof, indent=2) + "\n")
+            (completed / "mios-provenance.json").write_text(json.dumps(proof, indent=2) + "\n", newline="\n")
             destination.parent.mkdir(exist_ok=True)
             candidate = destination.with_name(destination.name + ".new-" + secrets.token_hex(6))
             try:
@@ -3515,7 +3516,7 @@ def _install_zcode(cfg, input_cache=None):
     os.replace(link, root / "current")
     wrapper = native / "zcode"
     wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(root / "current/node/bin/node")) + " "
-                       + shlex.quote(str(root / "current/runtime/bin/zcode.mjs")) + ' "$@"\n')
+                       + shlex.quote(str(root / "current/runtime/bin/zcode.mjs")) + ' "$@"\n', newline="\n")
     wrapper.chmod(0o755)
     return wrapper
 

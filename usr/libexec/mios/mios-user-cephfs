@@ -156,7 +156,7 @@ class CephFSUserStorageManager:
         try:
             os.makedirs(primary_dir, mode=0o755, exist_ok=True)
             test_file = os.path.join(primary_dir, ".state_check")
-            with open(test_file, "w") as f:
+            with open(test_file, "w", newline="\n") as f:
                 f.write("probe")
             os.remove(test_file)
             return primary_dir
@@ -422,7 +422,7 @@ class CephFSUserStorageManager:
         }
 
         if not self.dry_run:
-            with open(key_file, "w", encoding="utf-8") as f:
+            with open(key_file, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(payload, f, indent=2)
             os.chmod(key_file, 0o600)
             try:
@@ -527,7 +527,7 @@ class CephFSUserStorageManager:
 
         if not self.dry_run:
             meta_file = self.get_metadata_path(username)
-            with open(meta_file, "w", encoding="utf-8") as f:
+            with open(meta_file, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(metadata, f, indent=2)
 
         return metadata
@@ -649,12 +649,12 @@ class CephFSUserStorageManager:
 
         if not self.dry_run:
             snap_file = os.path.join(user_snaps_dir, f"{snap_name}.json")
-            with open(snap_file, "w", encoding="utf-8") as f:
+            with open(snap_file, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(snap_record, f, indent=2)
 
             meta["snapshots"].append(snap_name)
             meta["updated_at"] = now_utc.isoformat()
-            with open(self.get_metadata_path(username), "w", encoding="utf-8") as f:
+            with open(self.get_metadata_path(username), "w", encoding="utf-8", newline="\n") as f:
                 json.dump(meta, f, indent=2)
 
         return snap_record
@@ -730,7 +730,7 @@ class CephFSUserStorageManager:
 
             if not self.dry_run:
                 rep_file = os.path.join(user_repl_dir, f"{rep_id}.json")
-                with open(rep_file, "w", encoding="utf-8") as f:
+                with open(rep_file, "w", encoding="utf-8", newline="\n") as f:
                     json.dump(delta_envelope, f, indent=2)
 
                 replications = meta.setdefault("replications", [])
@@ -746,7 +746,7 @@ class CephFSUserStorageManager:
 
         if not self.dry_run:
             meta["updated_at"] = now_utc.isoformat()
-            with open(self.get_metadata_path(username), "w", encoding="utf-8") as f:
+            with open(self.get_metadata_path(username), "w", encoding="utf-8", newline="\n") as f:
                 json.dump(meta, f, indent=2)
 
         return {

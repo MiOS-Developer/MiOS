@@ -337,7 +337,7 @@ def _provision():
     # closing the unit's ConditionPathExists retry gate.
     SENTINEL.unlink(missing_ok=True)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    PROGRESS.write_text("Parsing config...\n")
+    PROGRESS.write_text("Parsing config...\n", newline="\n")
     entries = ai_cfg.get("firstboot_models", [])
     failures = []
     if not isinstance(entries, list):
@@ -419,7 +419,7 @@ def _provision():
         digest = model.get("sha256", "").strip().lower()
         commit = ""
         model_size = model.get("size_bytes") if isinstance(model.get("size_bytes"), int) else None
-        PROGRESS.write_text(f"{i}/{len(models)}\n{name}\n")
+        PROGRESS.write_text(f"{i}/{len(models)}\n{name}\n", newline="\n")
         directory = serving if name in required else MODELS_DIR
         dest = directory / name
         if baked and name in required:
@@ -497,11 +497,11 @@ def _provision():
         _clear_marker(_ready_marker)
     missing = sorted(expected - verified)
     if missing or failures:
-        PROGRESS.write_text("Incomplete: " + ", ".join(missing + failures) + "\n")
+        PROGRESS.write_text("Incomplete: " + ", ".join(missing + failures) + "\n", newline="\n")
         print("Sentinel NOT written -- the timer will retry.")
     else:
         SENTINEL.touch()
-        PROGRESS.write_text("Complete\n")
+        PROGRESS.write_text("Complete\n", newline="\n")
         print("First-boot model provisioning complete (sentinel written).")
 
 
