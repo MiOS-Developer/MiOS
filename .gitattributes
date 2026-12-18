@@ -44,3 +44,14 @@
 
 # Upstream patch context preserves its original tabs and blank lines.
 *.patch -whitespace
+
+# Resolver determinism (task 2077): byte-exact gates (lossless, golden-master,
+# census) read these. A Windows core.autocrlf checkout must never turn LF into
+# CRLF; `text eol=lf` wins over the global autocrlf setting.
+usr/share/mios/reference/*.txt text eol=lf
+usr/share/mios/reference/*.tsv text eol=lf
+usr/share/mios/names.generated.txt text eol=lf
+usr/share/mios/referenced_names.txt text eol=lf
+usr/share/mios/mios.toml text eol=lf
+mios.toml text eol=lf
+tools/native/**/tests/** text eol=lf

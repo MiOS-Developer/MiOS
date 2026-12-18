@@ -48,5 +48,15 @@ def test_healthy_service_changes_nothing():
         assert not os.path.exists(os.path.join(tmp, "bootc.log"))
 
 
+def test_no_pending_diff_never_gates_the_boot():
+    with tempfile.TemporaryDirectory(dir=os.environ.get("MIOS_TEST_TMP")) as tmp:
+        e = _env(tmp, "other.service")
+        os.remove(os.path.join(tmp, "diff/pending-1"))
+        r = subprocess.run(["bash", _CHECK], env=e, capture_output=True, text=True)
+        assert r.returncode == 0 and "no pending diff-bake" in r.stdout, r.stdout + r.stderr
+        assert not os.path.exists(os.path.join(tmp, "st/diff-bake-failure"))
+
+
 if __name__ == "__main__":
-    test_failing_service_queues_rollback(); test_healthy_service_changes_nothing(); print("ok")
+    test_failing_service_queues_rollback(); test_healthy_service_changes_nothing()
+    test_no_pending_diff_never_gates_the_boot(); print("ok")
