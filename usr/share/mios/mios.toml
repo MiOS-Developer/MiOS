@@ -11,6 +11,11 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+# task_2183 strangler-fig ratchet (check_migration_ratchet): non-shim bash under automation/ and
+# usr/libexec/mios/ may only fall; cargo #[test]/proptest!/trycmd cases may only rise. Lower the first
+# and raise the second when you port or add; never the reverse.
+max_bash_scripts = 294
+min_cargo_tests = 4147
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
