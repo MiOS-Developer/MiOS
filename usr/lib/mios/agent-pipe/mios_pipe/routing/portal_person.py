@@ -1,6 +1,6 @@
 # AI-hint: The per-person MiOS Portal ([desktop.portal.person]). A signed-in person who is not an administrator gets the whole Portal (apps, terminals, agents, settings) from a Portal process that runs as their OWN Linux account (mios-portal-person@<name>.service, socket-activated on a private socket only they and the owner's Portal process may open), so the kernel, not the Portal, keeps them to their own rights and files. The owner's Portal (auth.TailnetSignIn) checks the sign-in and forwards the request (HTTP and websocket) to that socket; the person's Portal (PersonGate) admits only its own account and the owner's Portal process, by SO_PEERCRED, and signs every request in as its own account. Its web terminal is the person's own ttyd (mios-ttyd-person@<name>.service). mios-account-sync starts and stops each person's socket.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn._gate, person_home), /usr/lib/mios/agent-pipe/server.py (main), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_terminal_socket), /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/libexec/mios/mios-ttyd-launch, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person], /usr/lib/mios/agent-pipe/test_mios_portal_person.py
-# AI-functions: settings, person_mode, own_name, socket_for, forward_for, terminal_socket, visible, Forward, PersonGate, guard_protocol, person_home
+# AI-functions: settings, person_mode, own_name, socket_for, forward_for, terminal_socket, visible, nav, pins, Forward, PersonGate, guard_protocol, person_home
 
 """The per-person Portal: one Portal process per person, running as that person.
 
@@ -111,6 +111,26 @@ def visible(services: list[dict]) -> list[dict]:
     terminals = {int(ports[f"ttyd_{v}"]) for v in cfg.get("terminals") or () if str(ports.get(f"ttyd_{v}", "")).isdigit()}
     return [s for s in services if (s.get("kind") == "terminal" and int(s["port"]) in terminals)
             or (s.get("kind") != "terminal" and s.get("container_name") in apps)]
+
+
+def nav(pages: list[dict]) -> list[dict]:
+    """In a person's Portal: only the sidebar pages [desktop.portal.person].nav names, each listing only its services
+    the person may open ([desktop.portal.person].services, [ports] keys). The owner's System pages (containers,
+    storage, accounts, updates) are left out: they run as the person and would only fail. Elsewhere the list as it is."""
+    if not person_mode():
+        return pages
+    cfg = settings()
+    keep, open_ = {str(p) for p in cfg.get("nav") or ()}, {str(s) for s in cfg.get("services") or ()}
+    return [{**p, "cockpit": "", "services": [s for s in p.get("services") or () if s in open_]}
+            for p in pages if p.get("id") in keep]
+
+
+def pins(keys: list[str]) -> list[str]:
+    """In a person's Portal: the default pins, without a service the person may not open."""
+    if not person_mode():
+        return keys
+    allowed = {str(s) for s in settings().get("services") or ()}
+    return [k for k in keys if k in allowed]
 
 
 def _forward_headers(scope: dict) -> list[tuple[bytes, bytes]]:

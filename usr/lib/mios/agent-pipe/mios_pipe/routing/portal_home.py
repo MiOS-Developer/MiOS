@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from mios_pipe.routing import portal_glass
+from mios_pipe.routing import portal_glass, portal_person
 
 from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
                                                 guacamole_target_available, guacamole_target_roles,
@@ -104,10 +104,10 @@ def home_config(merged: Json) -> Optional[Json]:
         return None
     return {"title": h["title"][:_MAX_TEXT], "refresh_s": h["refresh_s"], "cache_s": h["cache_s"],
             "desktops_cache_s": h["desktops_cache_s"], "probe_timeout_s": float(timeout),
-            "phone_max_px": h["phone_max_px"], "nav": nav, "lanes": _strs(h["lanes"]), "hide_apps": _strs(h["hide_apps"]),
+            "phone_max_px": h["phone_max_px"], "nav": portal_person.nav(nav), "lanes": _strs(h["lanes"]), "hide_apps": _strs(h["hide_apps"]),
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
-            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins")),
+            "hosts_show_offline": h["hosts_show_offline"], "pins": portal_person.pins(_strs(h.get("pins"))),
             "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True,
             "history_samples": mesh_limits(merged)[1]}
 
