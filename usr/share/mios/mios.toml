@@ -1532,6 +1532,12 @@ principal_mode = "off"
 # regions         = ["US"]
 # validity_days   = 90
 
+[security.kargs]
+# Tokens that MUST appear in the rendered signed-UKI cmdline
+# (usr/lib/kernel/cmdline); automation/76-uki-render.sh fails the build when
+# one is missing. "key=" matches any value; otherwise exact token.
+required = ["enforcing=1", "lockdown=", "module.sig_enforce=1"]
+
 [security]
 # TLS verification on agent-plane reachability probes. false = self-signed mesh only.
 probe_verify_tls = true

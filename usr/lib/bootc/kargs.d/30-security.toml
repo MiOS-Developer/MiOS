@@ -4,5 +4,6 @@ kargs = [
   "slab_nomerge",
   "module.sig_enforce=1",
   "lockdown=integrity",
+  "enforcing=1",
 ]
 match-architectures = ["x86_64"]
