@@ -23831,6 +23831,18 @@ stay_max_words         = 25
 migrate_min_lines      = 6      # ratchet: 6 -> 4 -> 3 as the mid-size band clears
 migrate_min_words      = 60
 landing_min_word_ratio = 0.90   # a doc passage must retain this much of the block
+# Anchor scheme: every harvested passage opens with `<!-- mios-src:<sha12> from <path>:<a>-<b> -->`,
+# sha12 = the content hash of the source comment block and the key of the corpus ledger. The anchor is
+# stamped once by harvest/distill and never edited; a passage may move between docs (landing reports
+# "moved", the ledger's landed_doc is stale) but a vanished anchor is "lost". The same `sha12 from
+# path:a-b` anchor in two places makes two passages claim one source and the landing proof ambiguous,
+# so `mios-manual landing --check` fails on it. Pre-existing pairs are grandfathered below; shrink only.
+anchor_duplicates_grandfathered = [
+  "28a9e30776f6 usr/lib/mios/mios_comments.py:85-89",
+  "4f4415e5d651 usr/lib/mios/mios_comments.py:49-57",
+  "540cc82d5b8d automation/72-hermes-agent.sh:69-74",
+  "6fc7fcbe217c usr/lib/mios/mios_comments.py:212-218",
+]
 render_extra           = ["llms.txt"]   # non-.md files mios-manual render also splices
 
 # Retired AI-plane port numbers: every one has a [ports] successor key.

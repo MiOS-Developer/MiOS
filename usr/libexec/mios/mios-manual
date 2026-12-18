@@ -897,25 +897,90 @@ def cmd_prune(args) -> int:
     return 0
 
 
+_DOC_ANCHOR_RE = re.compile(
+    r'<!--\s*mios-src:([0-9a-f]+)\s+from\s+(\S+?:\d+-\d+)\s*-->')
+
+
+def scan_anchors(root: str) -> list[tuple[str, str, str, int]]:
+    """Every (sha12, source-ref, doc, line) anchor under usr/share/doc."""
+    out = []
+    base = os.path.join(root, "usr", "share", "doc")
+    for dp, _dn, fns in os.walk(base):
+        for fn in sorted(fns):
+            if not fn.endswith(".md"):
+                continue
+            full = os.path.join(dp, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            try:
+                with open(full, encoding="utf-8", errors="replace") as fh:
+                    for i, line in enumerate(fh, 1):
+                        for m in _DOC_ANCHOR_RE.finditer(line):
+                            out.append((m.group(1), m.group(2), rel, i))
+            except OSError:
+                continue
+    return out
+
+
+def duplicate_anchors(anchors, grandfathered=()) -> dict:
+    """{'sha12 ref': [doc:line, ...]} for an identical anchor present twice."""
+    seen: dict[str, list[str]] = {}
+    for sha, ref, rel, line in anchors:
+        seen.setdefault(f"{sha} {ref}", []).append(f"{rel}:{line}")
+    ok = set(grandfathered)
+    return {k: v for k, v in seen.items() if len(v) > 1 and k not in ok}
+
+
+def _grandfathered(root: str) -> list[str]:
+    if tomllib is None:
+        return []
+    try:
+        with open(_ssot_path(root), "rb") as fh:
+            d = tomllib.load(fh)
+    except (OSError, ValueError):
+        return []
+    return list((d.get("docs") or {}).get("anchor_duplicates_grandfathered") or [])
+
+
 def cmd_landing(args) -> int:
     """Every pruned comment must still be provably present in a doc.
 
     A tombstone whose doc passage was later deleted would mean a comment was
     removed and its knowledge then silently lost -- exactly what the ledger
-    exists to make impossible. This is the gate for that.
+    exists to make impossible. This is the gate for that. A passage whose
+    anchor now sits in a different doc is reported as moved (stale ledger
+    landed_doc, nothing lost); one whose anchor is nowhere is lost. An anchor
+    present twice is ambiguous and fails.
     """
     root = args.root
     policy = _policy(root)
     rows = _read_ledger(os.path.join(root, LEDGER_REL.replace("/", os.sep)))
-    broken = [r for r in rows.values()
-              if r.get("pruned") == "1" and not landed(r, root, policy)]
-    for r in broken:
-        print(f"pruned block {r['sha12']} ({r['path']}) no longer lands in "
-              f"{r.get('landed_doc') or '<unset>'}", file=sys.stderr)
-    if broken:
+    anchors = scan_anchors(root)
+    where: dict[str, list[str]] = {}
+    for sha, _ref, rel, _ln in anchors:
+        where.setdefault(sha, []).append(rel)
+    dups = duplicate_anchors(anchors, _grandfathered(root))
+    for key, locs in sorted(dups.items()):
+        print(f"duplicate anchor mios-src:{key} claimed by {', '.join(locs)}",
+              file=sys.stderr)
+    lost = moved = 0
+    for r in rows.values():
+        if r.get("pruned") != "1" or landed(r, root, policy):
+            continue
+        elsewhere = [d for d in where.get(r["sha12"], [])
+                     if d != r.get("landed_doc")]
+        if elsewhere:
+            moved += 1
+            print(f"moved: block {r['sha12']} ({r['path']}) now lands in "
+                  f"{elsewhere[0]}, ledger says {r.get('landed_doc') or '<unset>'}")
+        else:
+            lost += 1
+            print(f"lost: pruned block {r['sha12']} ({r['path']}) no longer lands in "
+                  f"{r.get('landed_doc') or '<unset>'}", file=sys.stderr)
+    if lost or dups:
         return 1
     pruned_n = sum(1 for r in rows.values() if r.get("pruned") == "1")
-    print(f"landing proofs intact ({pruned_n} pruned block(s) still documented)")
+    print(f"landing proofs intact ({pruned_n} pruned block(s) still documented, "
+          f"{moved} moved)")
     return 0
 
 
