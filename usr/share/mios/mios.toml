@@ -16794,6 +16794,17 @@ ansi_13_bright_magenta  = "#B79A89"   # lighter brown
 ansi_14_bright_cyan     = "#D8D5D0"   # operator silver
 ansi_15_bright_white    = "#EDE8DF"   # pure white
 
+# Law 15: the literals mios-bootstrap's bootstrap.sh / bootstrap.ps1 carry (bootstrap-owned, listed in
+# [bootstrap.sync].not_mirrored, so they cannot be byte-mirrored). They are declared here so the two
+# repos cannot drift: tests/test-task-2078-law-mirror-derivation-table.py asserts each entrypoint
+# holds exactly these, and that every MIOS_* key it reads keeps a degrade-open fallback.
+# raw_install_url / raw_getmios_url are the curl|bash and irm|iex fallbacks used when no checkout exists.
+[bootstrap.entrypoints]
+raw_install_url   = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/install.sh"
+raw_getmios_url   = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1"
+# MIOS_* keys the entrypoints may read; each must be fallback-guarded (${KEY:-...} / -notin / $null-safe).
+guarded_env_keys  = ["MIOS_BOOTSTRAP_REPO", "MIOS_AGREEMENT_BANNER"]
+
 [bootstrap]
 mode             = "auto"
 windows_install_mode = "full" # full provision/build/deploy; "bootstrap" explicitly stops after host setup
