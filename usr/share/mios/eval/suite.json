@@ -1,0 +1,59 @@
+[
+ {
+  "task": "arith-sum",
+  "prompt": "What is 17 + 25? Reply with the number only.",
+  "expect": [
+   "42"
+  ]
+ },
+ {
+  "task": "fhs-etc",
+  "prompt": "Which FHS directory holds host-specific configuration?",
+  "expect": [
+   "/etc"
+  ]
+ },
+ {
+  "task": "fhs-var",
+  "prompt": "Which FHS directory holds persistent variable state on a bootc host?",
+  "expect": [
+   "/var"
+  ]
+ },
+ {
+  "task": "bootc-rollback",
+  "prompt": "Which bootc subcommand reverts to the previous deployment?",
+  "expect": [
+   "rollback"
+  ]
+ },
+ {
+  "task": "api-embed",
+  "prompt": "Which OpenAI-compatible path serves embeddings?",
+  "expect": [
+   "/v1/embeddings"
+  ]
+ },
+ {
+  "task": "ssot",
+  "prompt": "Which file is the singular SSOT for MiOS configuration?",
+  "expect": [
+   "mios.toml"
+  ]
+ },
+ {
+  "task": "law-quadlet",
+  "prompt": "Quadlet containers must run as which kind of user?",
+  "expect": [
+   "unprivileged",
+   "rootless"
+  ]
+ },
+ {
+  "task": "lint",
+  "prompt": "Which command lints a bootc container image?",
+  "expect": [
+   "bootc container lint"
+  ]
+ }
+]

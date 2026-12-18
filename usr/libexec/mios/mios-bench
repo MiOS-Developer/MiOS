@@ -204,6 +204,66 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if passes else 1
 
 
+def _eval_defaults() -> dict:
+    """[eval] table from the layered mios.toml (user > host > vendor); {} if absent."""
+    try:
+        import tomllib
+    except Exception:  # noqa: BLE001
+        return {}
+    root = os.path.abspath(os.path.join(_HERE, "..", ".."))
+    for path in (os.path.expanduser("~/.config/mios/mios.toml"), "/etc/mios/mios.toml",
+                 os.path.join(root, "share", "mios", "mios.toml")):
+        try:
+            with open(path, "rb") as fh:
+                sec = tomllib.load(fh).get("eval")
+            if isinstance(sec, dict):
+                return sec
+        except Exception:  # noqa: BLE001
+            continue
+    return {}
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """CI tier: score frozen trial records against a recorded baseline."""
+    d = _eval_defaults()
+    trials_p = args.trials or d.get("trials")
+    base_p = args.baseline or d.get("baseline")
+    suite_p = args.suite or d.get("suite")
+    if not trials_p or not base_p:
+        sys.stderr.write("mios-bench eval: --trials and --baseline are required (or set [eval])\n")
+        return 2
+    tol = float(d.get("tolerance", 0.0) if args.tolerance is None else args.tolerance)
+    try:
+        records = _records_of(_load_json(trials_p))
+        suite_tasks = None
+        if suite_p:
+            suite = _load_json(suite_p)
+            suite_tasks = [str(s.get("task")) for s in suite if isinstance(s, dict)]
+            if not suite_tasks:
+                sys.stderr.write("mios-bench eval: frozen suite is empty\n")
+                return 2
+        if args.record:
+            k = max(1, int(args.k or d.get("k", 2)))
+            m = mb.baseline_metrics(records, k)
+            with open(base_p, "w", encoding="utf-8") as fh:
+                json.dump(m, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            print(json.dumps(m, sort_keys=True))
+            return 0
+        baseline = _load_json(base_p)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"mios-bench eval: {e}\n")
+        return 2
+    if not records:
+        sys.stderr.write("mios-bench eval: no trial records\n")
+        return 2
+    ok, rep = mb.check_against_baseline(records, baseline, suite_tasks=suite_tasks, tolerance=tol)
+    print(json.dumps(rep, indent=2, sort_keys=True))
+    if not ok:
+        sys.stderr.write("mios-bench eval: FAIL " + "; ".join(rep["problems"]) + "\n")
+    return 0 if ok else 1
+
+
 def _expect_ok(answer: str, expect) -> bool:
     a = (answer or "").lower()
     if isinstance(expect, list):
@@ -303,6 +363,15 @@ def main() -> int:
     pg.add_argument("--allow-neutral", action="store_true")
     pg.add_argument("--json", action="store_true")
     pg.set_defaults(func=cmd_verify)
+
+    pe = sub.add_parser("eval", help="CI gate: score frozen trials against a recorded baseline")
+    pe.add_argument("--trials", default="", help="frozen trial-results JSON (default [eval].trials)")
+    pe.add_argument("--baseline", default="", help="recorded baseline JSON (default [eval].baseline)")
+    pe.add_argument("--suite", default="", help="frozen suite JSON (default [eval].suite)")
+    pe.add_argument("--tolerance", type=float, default=None)
+    pe.add_argument("--k", type=int, default=0)
+    pe.add_argument("--record", action="store_true", help="write the baseline instead of checking it")
+    pe.set_defaults(func=cmd_eval)
 
     pr = sub.add_parser("run", help="run a suite against the agent-pipe endpoint")
     pr.add_argument("suite", nargs="?", default=None)

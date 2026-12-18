@@ -24773,6 +24773,17 @@ source = "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen
 # The suite registry: every publisher runs this list and only this list.
 # Before it existed the two ran different sets and thirteen suites ran
 # nowhere. One reader consumes it; a gate keeps it whole.
+[eval]
+# Frozen scored evaluation gated in CI by `mios-bench eval` (task_927). The suite,
+# its recorded trials and the baseline are frozen files under /usr/share/mios/eval/;
+# a metric (pass@1, pass@k, pass^k) falling more than `tolerance` below the baseline
+# fails the tier. Re-record only through a reviewed change: mios-bench eval --record.
+suite     = "usr/share/mios/eval/suite.json"
+trials    = "usr/share/mios/eval/trials.json"
+baseline  = "usr/share/mios/eval/baseline.json"
+k         = 2
+tolerance = 0.0
+
 [ci]
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
@@ -24906,6 +24917,7 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-local-producer-sbom.py",
     "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",

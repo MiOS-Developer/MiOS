@@ -1,0 +1,17 @@
+{
+  "k": 2,
+  "pass_at_1": 0.833333,
+  "pass_at_k": 0.958333,
+  "pass_hat_k": 0.708333,
+  "tasks": [
+    "api-embed",
+    "arith-sum",
+    "bootc-rollback",
+    "fhs-etc",
+    "fhs-var",
+    "law-quadlet",
+    "lint",
+    "ssot"
+  ],
+  "trials": 24
+}

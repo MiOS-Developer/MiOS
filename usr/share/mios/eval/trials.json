@@ -1,0 +1,124 @@
+{
+ "results": [
+  {
+   "task": "arith-sum",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "arith-sum",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "arith-sum",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "fhs-etc",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "fhs-etc",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "fhs-etc",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "fhs-var",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "fhs-var",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "fhs-var",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "bootc-rollback",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "bootc-rollback",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "bootc-rollback",
+   "ok": false,
+   "error": false
+  },
+  {
+   "task": "api-embed",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "api-embed",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "api-embed",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "ssot",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "ssot",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "ssot",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "law-quadlet",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "law-quadlet",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "law-quadlet",
+   "ok": false,
+   "error": false
+  },
+  {
+   "task": "lint",
+   "ok": true,
+   "error": false
+  },
+  {
+   "task": "lint",
+   "ok": false,
+   "error": false
+  },
+  {
+   "task": "lint",
+   "ok": false,
+   "error": false
+  }
+ ]
+}
