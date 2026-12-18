@@ -77,7 +77,7 @@ class Shims(unittest.TestCase):
     def test_scripts_are_short_shims_to_the_binary(self):
         for rel, verb in (("automation/generate-mok-key.sh", "mios-mok gen"),
                           ("automation/enroll-mok.sh", "mios-mok enroll"),
-                          ("usr/libexec/mios/mios-enroll-secure-boot", "mios-mok enroll-ublue")):
+                          ("usr/libexec/mios/sec/mios-enroll-secure-boot", "mios-mok enroll-ublue")):
             lines = (REPO / rel).read_text().splitlines()
             self.assertLessEqual(len(lines), 3, rel)
             self.assertIn(verb, "\n".join(lines), rel)
