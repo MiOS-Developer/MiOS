@@ -11369,6 +11369,28 @@ tailnet_cidrs     = "remote.rdp.tailscale_cidrs"
 [streaming.encoder]
 vendors = ["0x1002", "0x8086", "0x10de"]
 
+# [streaming.requirements] -- what the streaming container needs from the machine, declared
+# once. `devices` must equal the container's AddDevice= (a unit that names a device the host
+# lacks fails to start: the start is refused, never substituted by another service). The
+# hardware-dependent `container` must be required by `capability` ([blade.requires]), and that
+# capability must be proven by [blade.hardware_caps]: service-plane alone never proves a
+# device. NVIDIA needs its CDI device ([gpu.cdi.nvidia].device, reconciled by
+# mios-gpu-passthrough --sunshine-only) only on a render node of vendor `cdi_vendor`.
+# A hosted or NIC-less guest owns none of this and never holds the capability.
+[streaming.requirements]
+container    = "mios-sunshine"
+capability   = "stream-host"
+devices      = ["/dev/dri", "/dev/uinput"]
+cdi_vendor   = "0x10de"
+cdi_device   = "gpu.cdi.nvidia.device"
+guest_shapes = "none"            # hosted guest / NIC-less guest: the capability is withheld, nothing starts
+on_missing   = "Sunshine needs {devices} and a render node of an encoder vendor ([streaming.encoder].vendors); this host lacks {missing}: run it on a Blade that owns them, not a hosted guest."
+
+# No CPU encoding path is declared: Sunshine's container is built for portal capture with a
+# hardware encoder, and no upstream-verified software path exists for that shape here.
+[streaming.requirements.software_encoding]
+supported = false
+
 # [streaming.hosts.<name>] -- one streaming host surface and the firewalld service
 # `mios-gen stream-firewall` renders for it (usr/lib/firewalld/services/<name>.xml).
 # mios-stream-firewall.service opens that service on the tailnet only -- in the zone
