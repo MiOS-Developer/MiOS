@@ -22,6 +22,7 @@ NEEDED = [
     "automation/67-bake-portal.sh",
     "usr/lib/mios/log.sh",
     "usr/lib/mios/mios_toml.py",
+    "usr/lib/mios/mios_theme_bridge.py",
     "usr/share/mios/mios.toml",
     "usr/share/mios/reference/alias-derivation.tsv",
     "usr/libexec/mios/mios_cli.py",
@@ -158,8 +159,8 @@ class TestBakePortal(unittest.TestCase):
         with open(os.path.join(REPO, "Justfile"), encoding="utf-8") as source:
             text = source.read()
         body = text.split("\n" + recipe + ":", 1)[1].split("\n\n", 1)[0]
-        start = body.index('    bash tools/stage-portal.sh')
-        end = body.index("    export MIOS_USER_PASSWORD_HASH;", start)
+        start = body.rindex("\n", 0, body.index("bash tools/stage-portal.sh")) + 1
+        end = body.index('    _gh_tok="', start)
         stage = body[start:end].replace("\\\n", "")
         # Success is observed before the recipe-owned EXIT trap removes its
         # own minimal context. No container build is invoked by this fixture.
