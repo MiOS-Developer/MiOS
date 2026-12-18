@@ -11,6 +11,19 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+use_rust_unit_gen = true # false: automation/33b-generate-units.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
+
+# Per-family override of use_rust_unit_gen: false renders that family with the Python reference.
+# A family stays true until its drift-gate is green; a flip never touches the other families.
+[migration.unit_families]
+services = true
+timers = true
+sockets = true
+paths = true
+mounts = true
+slices = true
+targets = true
+others = true # any unit outside the families above
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
