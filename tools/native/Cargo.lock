@@ -2482,6 +2482,7 @@ version = "0.3.0"
 name = "mios-ssot-walk"
 version = "0.3.0"
 dependencies = [
+ "proptest",
  "toml",
 ]
 
