@@ -2208,6 +2208,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-ascii-sweep"
+version = "0.3.0"
+
+[[package]]
 name = "mios-bake-plan"
 version = "0.3.0"
 dependencies = [

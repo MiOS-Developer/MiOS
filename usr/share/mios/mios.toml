@@ -2142,6 +2142,7 @@ windows_shared = [
   "generate-names-registry",
   "mios-ai-config",
   "mios-aiplane-lint",
+  "mios-ascii-sweep",
   "mios-bake-plan",
   "mios-browser",
   "mios-comment-lex",
@@ -26866,7 +26867,7 @@ max_tree_depth        = 9
 # Script mass that converts to Rust binaries; the AI plane is exempt.
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
 # drain goal: 80483 (floor before the step-16 re-baseline)
-max_tooling_python_lines = 104272   # module-test-coverage + static-linkage census folded into mios-gate (-618).
+max_tooling_python_lines = 104021   # module-test-coverage + static-linkage census folded into mios-gate (-618).
 
 # ADR-0030: 500 tracked files EACH per repo (dependencies included). Each tracked file counts in the
 # FIRST domain of `order` whose glob matches (fnmatch: * also crosses /). max_files only comes DOWN:
@@ -28444,7 +28445,7 @@ description = "Standing policy gates, CI verifiers, and drift checkers"
 replaces = []
 scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
-  "tools/audit-*.py", "tools/dev/ascii-sweep.py",
+  "tools/audit-*.py",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
   "usr/lib/mios/mios_comments.py",
   "automation/lib/mios_var_closure.py", "automation/validate-kargs.py",
