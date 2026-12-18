@@ -167,12 +167,10 @@ Describe "Milestone 2 Adversarial Stress & Verification Tests" {
     Context "Suite 4: Dynamic Tag Resolution from mios.toml" {
         BeforeAll {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../../build-mios.ps1'), [ref]$null, [ref]$null)
-            $resolveAst = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Resolve-MiosTomlText' }, $true)
             $layersAst = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Resolve-MiosTomlLayers' }, $true)
             . ([scriptblock]::Create($layersAst.Extent.Text))
-            $getTomlAst = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-MiosTomlValue' }, $true)
-            . ([scriptblock]::Create($resolveAst.Extent.Text))
-            . ([scriptblock]::Create($getTomlAst.Extent.Text))
+            Import-Module (Join-Path $PSScriptRoot '../../automation/lib/MiOS.Toml.psm1') -Force -DisableNameChecking
+            Set-MiosTomlLayerProvider { Resolve-MiosTomlLayers }
 
             function script:Resolve-Image([string]$Passed, [string]$Toml) {
                 $script:_MiosTomlCache = @{ '_layers' = @([pscustomobject]@{ Text = $Toml; Path = 'fixture' }) }

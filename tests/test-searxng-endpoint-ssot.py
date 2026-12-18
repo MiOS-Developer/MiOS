@@ -361,7 +361,7 @@ $ErrorActionPreference = 'Stop'
 $errs = $null; $toks = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Src, [ref]$toks, [ref]$errs)
 if ($errs.Count) { throw ("build-mios.ps1 does not parse: " + $errs[0].Message) }
-$want = 'Resolve-MiosTomlLayers', 'Get-MiosTomlValue', 'Get-MiosSsotPort', 'Resolve-MiosWslNetworkingMode', 'ConvertTo-MiosNetworkPrefix',
+$want = 'Resolve-MiosTomlLayers', 'Get-MiosSsotPort', 'Resolve-MiosWslNetworkingMode', 'ConvertTo-MiosNetworkPrefix',
     'Test-MiosPrefixWithin', 'Get-MiosVendorTomlValue', 'Get-MiosLanExposurePlan', 'Set-MiosLanFirewallRules', 'Set-MiosLanPortProxy',
     'Get-MiosVendorPortSet', 'Resolve-MiosWslVmAddress', 'Resolve-MiosBuilderDistribution'
 $fns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $want -contains $n.Name }, $false))
@@ -380,6 +380,8 @@ $linkRun = Get-Run '$_webLinks' { param($s) $s.Extent.Text -match '^\$_defaultPo
     param($s) $s -is [System.Management.Automation.Language.ForEachStatementAst] -and $s.Condition.Extent.Text -eq '$_webLinks' }
 $script:_MiosTomlCache = @{}
 foreach ($f in $fns) { . ([scriptblock]::Create($f.Extent.Text)) }
+Import-Module (Join-Path (Split-Path -Parent $Src) 'automation/lib/MiOS.Toml.psm1') -Force -DisableNameChecking
+Set-MiosTomlLayerProvider { Resolve-MiosTomlLayers }
 $script:rules = @(); $script:removed = @(); $script:warnings = @(); $script:infos = @()
 $script:proxy = @(); $script:links = @()
 function Write-Log { param($T, $L) }
@@ -2060,7 +2062,7 @@ class TestScanner(Base):
     def test_plant_at_the_repo_root(self):
         planted = "    base_url: http://mios-searxng:${MIOS_PORTS_SEARXNG:-8888}\n"
         for rel, anchor in (("build-mios.ps1", "function Get-MiosSsotPort {\n"),
-                            ("Get-MiOS.ps1", "function Get-MiosTomlValue {\n")):
+                            ("Get-MiOS.ps1", "function Get-MiosTomlLayerSet {\n")):
             with self.subTest(rel=rel):
                 got = self.plant(rel, anchor, planted + anchor)
                 self.assertTrue({"stale-hostname", "port-fallback", "retired-port"} <= got, got)

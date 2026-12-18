@@ -580,9 +580,14 @@ if (Test-Path $installModuleDir) {
     }
 }
 
+# The one mios.toml reader (Get-MiosTomlValue / Resolve-MiosTomlText); only layer sourcing lives in this script.
+$Script:MiosTomlModulePath = Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1'
+Import-Module $Script:MiosTomlModulePath -Force -DisableNameChecking -ErrorAction Stop
+Set-MiosTomlLayerProvider { Get-MiosTomlLayerSet }
+
 $script:_MiosTomlCache = @{}
 
-function Resolve-MiosTomlText {
+function Resolve-MiosOperatorTomlText {
     if ($script:_MiosTomlCache.ContainsKey('_text')) {
         return $script:_MiosTomlCache['_text']
     }
@@ -619,6 +624,13 @@ function Resolve-MiosVendorTomlText {
         $script:_MiosTomlCache['_vendor_text'] = ''
         return ''
     }
+}
+
+function Get-MiosTomlLayerSet {
+    # Layer sourcing for the shared reader (automation\lib\MiOS.Toml.psm1): operator file, then the system SSOT.
+    $op = Resolve-MiosOperatorTomlText
+    @([pscustomobject]@{ Path = [string]$script:_MiosTomlCache['_source']; Tier = 'host'; Text = $op },
+      [pscustomobject]@{ Path = '(vendor)'; Tier = 'vendor'; Text = (Resolve-MiosVendorTomlText) })
 }
 
 # Host projections contain no credential fields. This conservative lexical reader accepts bare/quoted dotted keys,
@@ -1927,7 +1939,7 @@ function Get-MiosTomlTableArray {
     # [[Name]] array-of-tables from the layered TOML text as hashtables (single-line scalar values only), first
     # layer that declares any wins. Used for SSOT lists that must carry a reason per entry.
     param([Parameter(Mandatory)][string]$Name)
-    foreach ($txt in @((Resolve-MiosTomlText), (Resolve-MiosVendorTomlText))) {
+    foreach ($txt in @((Resolve-MiosOperatorTomlText), (Resolve-MiosVendorTomlText))) {
         if (-not $txt) { continue }
         $rx = '(?ms)^\[\[' + [regex]::Escape($Name) + '\]\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)'
         $ms = [regex]::Matches($txt, $rx)
@@ -1956,95 +1968,6 @@ function Get-MiosTomlTableArray {
         return $rows   # one hashtable per entry; callers wrap in @()
     }
     return @()
-}
-
-function Get-MiosTomlValue {
-    param(
-        [Parameter(Mandatory)] [string]$Section,   # e.g. "terminal" or "bootstrap.host_storage"
-        [Parameter(Mandatory)] [string]$Key,       # e.g. "cols"
-        [Parameter(Mandatory)] [AllowEmptyString()] $Default, # returned if not found / unparseable
-        # System SSOT only: values an elevated step trusts (download pins) never come from the operator layer.
-        [switch]$VendorOnly
-    )
-    $_layers = if ($VendorOnly) { @((Resolve-MiosVendorTomlText)) } else { @((Resolve-MiosTomlText), (Resolve-MiosVendorTomlText)) }
-    foreach ($txt in $_layers) {
-    if (-not $txt) { continue }
-    # Slice the section body: from `[Section]` (line-anchored) to the next
-    # `[other.section]` header or EOF.
-    $rxSec = '(?ms)^\[' + [regex]::Escape($Section) + '\][ \t]*\r?\n(?<body>.*?)(?=^\[[^\]]+\]|\z)'
-    $mSec  = [regex]::Match($txt, $rxSec)
-    if (-not $mSec.Success) { continue }
-    $body  = $mSec.Groups['body'].Value
-    # Within the body, find `key = value` (TOML allows leading whitespace).
-    $rxKey = '(?m)^[ \t]*' + [regex]::Escape($Key) + '[ \t]*=[ \t]*(?<val>.+?)[ \t]*(?:#.*)?$'
-    $mKey  = [regex]::Match($body, $rxKey)
-    if (-not $mKey.Success) { continue }
-    $raw   = $mKey.Groups['val'].Value.Trim()
-    # Coerce by Default's type. Strings get unquoted; arrays get split.
-    if ($Default -is [int]) {
-        $n = 0
-        if ([int]::TryParse(($raw -replace '_',''), [ref]$n)) { return $n }
-        continue
-    }
-    if ($Default -is [bool]) {
-        if ($raw -match '^(?i)true$')  { return $true }
-        if ($raw -match '^(?i)false$') { return $false }
-        continue
-    }
-    if ($Default -is [double] -or $Default -is [single]) {
-        $d = 0.0
-        if ([double]::TryParse($raw, [ref]$d)) { return $d }
-        continue
-    }
-    if ($Default -is [array]) {
-        if ($raw -match '^\[(.*)\]$') {
-            $inner = $Matches[1]
-            $items = @(
-                $inner -split ',' |
-                ForEach-Object {
-                    $s = $_.Trim().Trim('"', "'", ' ', "`t", "`r", "`n")
-                    if ($s) { $s }
-                }
-            )
-            # If Default is an int[] try to coerce each item.
-            if ($Default.Length -gt 0 -and $Default[0] -is [int]) {
-                $coerced = @()
-                foreach ($it in $items) {
-                    $n = 0
-                    if ([int]::TryParse($it, [ref]$n)) { $coerced += $n } else { $coerced = $null; break }
-                }
-                if ($null -ne $coerced) { return $coerced }
-                continue
-            }
-            return $items
-        }
-        continue
-    }
-    if ($raw.Length -ge 2) {
-        $first = $raw[0]; $last = $raw[$raw.Length - 1]
-        if ($first -eq '"' -and $last -eq '"') {
-            $_bs = [string][char]0x01 + 'BS' + [string][char]0x01
-            $inner = $raw.Substring(1, $raw.Length - 2)
-            $inner = $inner -replace '\\\\', $_bs   # placeholder for literal backslash
-            $inner = $inner -replace '\\"', '"'
-            $inner = $inner -replace '\\n', "`n"
-            $inner = $inner -replace '\\t', "`t"
-            $inner = $inner -replace '\\r', "`r"
-            $inner = $inner -replace [regex]::Escape($_bs), '\'
-            if (-not [string]::IsNullOrWhiteSpace($inner)) { return $inner }
-            continue
-        }
-        if ($first -eq "'" -and $last -eq "'") {
-            # Literal string: strip; no unescaping (TOML literal-string semantics).
-            $inner = $raw.Substring(1, $raw.Length - 2)
-            if (-not [string]::IsNullOrWhiteSpace($inner)) { return $inner }
-            continue
-        }
-    }
-    # Bare value, no surrounding quotes -- return as-is.
-    if (-not [string]::IsNullOrWhiteSpace($raw)) { return $raw }
-    }
-    return $Default
 }
 
 function Resolve-MiosWslNetworkingMode {
@@ -2564,7 +2487,7 @@ function Get-MiosMachineWorkerScript {
     $ast = [Management.Automation.Language.Parser]::ParseInput($Source, [ref]$tokens, [ref]$errors)
     if ($errors.Count) { throw 'Cannot prepare an invalid installer source.' }
     $names = @('Assert-MiosNoReparsePath', 'Get-MiosTomlAssignments', 'Split-MiosTomlKeyLine', 'Get-MiosTomlCredentialKeys',
-        'ConvertTo-MiosCredentialFreeToml', 'Resolve-MiosTomlText', 'Resolve-MiosVendorTomlText', 'Get-MiosTomlValue', 'Get-MiosMachineTomlRoots',
+        'ConvertTo-MiosCredentialFreeToml', 'Resolve-MiosOperatorTomlText', 'Resolve-MiosVendorTomlText', 'Get-MiosTomlLayerSet', 'Get-MiosMachineTomlRoots',
         'Set-MiosHostTierAcl', 'Initialize-MiosHostTierDirectory', 'Write-MiosHostToml', 'Repair-MiosHostTierCredentials',
         'Assert-MiosMachineWriteBoundary', 'Initialize-MiosVendorTierDirectory', 'Write-MiosVendorToml',
         'New-MiosMachineCreationAcl', 'New-MiosProtectedMachineDirectory', 'Write-MiosPrivateMachineFile',
@@ -2591,9 +2514,10 @@ function Get-MiosMachineWorkerScript {
     foreach ($name in $names) { if (@($functions | Where-Object Name -eq $name).Count -ne 1) { throw "Missing or duplicate machine helper: $name" } }
     $credentialPattern = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Script:MiosCredentialKeyRe' }, $true))
     if ($credentialPattern.Count -ne 1) { throw 'Missing credential projection policy.' }
-    return "param([string]`$PipeName, [int]`$OriginProcessId)`r`n`$ErrorActionPreference = 'Stop'`r`n" +
+    $tomlModule = [IO.File]::ReadAllText($Script:MiosTomlModulePath) -replace '(?m)^Export-ModuleMember[^\r\n]*', ''
+    return "param([string]`$PipeName, [int]`$OriginProcessId)`r`n`$ErrorActionPreference = 'Stop'`r`n" + $tomlModule + "`r`n" +
         $credentialPattern[0].Extent.Text + "`r`n" + (($functions | ForEach-Object { $_.Extent.Text }) -join "`r`n") +
-        "`r`nInvoke-MiosMachineWorker -PipeName `$PipeName -OriginProcessId `$OriginProcessId`r`n"
+        "`r`nSet-MiosTomlLayerProvider { Get-MiosTomlLayerSet }`r`nInvoke-MiosMachineWorker -PipeName `$PipeName -OriginProcessId `$OriginProcessId`r`n"
 }
 
 function Invoke-MiosMachinePreparation {
@@ -2605,7 +2529,7 @@ function Invoke-MiosMachinePreparation {
     $vendor = Resolve-MiosVendorTomlText
     if (-not $vendor) { throw 'The full system TOML is required before machine preparation.' }
     # Only the credential-free operator projection crosses the privilege boundary.
-    $operatorProjection = ConvertTo-MiosCredentialFreeToml (Resolve-MiosTomlText)
+    $operatorProjection = ConvertTo-MiosCredentialFreeToml (Resolve-MiosOperatorTomlText)
     $pipeName = 'MiOS-Prepare-' + [guid]::NewGuid().ToString('N')
     $security = New-Object IO.Pipes.PipeSecurity
     $security.SetAccessRuleProtection($true, $false)
@@ -4436,7 +4360,7 @@ function Install-MiOSPowerShellProfile {
     $_themeFontSize = Get-MiosTomlValue -Section 'theme.font' -Key 'size' -Default 12
     if (-not ($_themeFontSize -is [int]) -or $_themeFontSize -lt 6 -or $_themeFontSize -gt 72) { $_themeFontSize = 12 }
 
-    $_eulaTomlText = Resolve-MiosTomlText
+    $_eulaTomlText = Resolve-MiosOperatorTomlText
     $_eulaLines = @(
         '',
         '  MiOS -- My Personal Operating System',
@@ -6168,7 +6092,7 @@ function Get-MiosTomlStringArray {
     # that declares the key wins, an empty array included. Returns $null when no layer declares it. -VendorOnly reads the
     # system SSOT alone: the trust anchor an elevated step bounds the operator layer with.
     param([Parameter(Mandatory)][string]$Section, [Parameter(Mandatory)][string]$Key, [switch]$VendorOnly)
-    $layers = if ($VendorOnly) { @((Resolve-MiosVendorTomlText)) } else { @((Resolve-MiosTomlText), (Resolve-MiosVendorTomlText)) }
+    $layers = if ($VendorOnly) { @((Resolve-MiosVendorTomlText)) } else { @((Resolve-MiosOperatorTomlText), (Resolve-MiosVendorTomlText)) }
     foreach ($txt in $layers) {
         if (-not $txt) { continue }
         $mSec = [regex]::Match($txt, '(?ms)^\[' + [regex]::Escape($Section) + '\][ \t]*\r?\n(?<body>.*?)(?=^\[[^\]]+\]|\z)')
@@ -6572,7 +6496,7 @@ function Publish-MiosMachineToml {
     $null = Repair-MiosHostTierCredentials -Paths @($_roots | ForEach-Object { Join-Path $_ 'etc\mios\mios.toml' })
     try {
         $_miosVendorToml = Resolve-MiosVendorTomlText
-        $_miosHostToml = Resolve-MiosTomlText
+        $_miosHostToml = Resolve-MiosOperatorTomlText
         if ($_miosVendorToml) {
             foreach ($_root in $_roots) {
                 Write-MiosVendorToml -Path (Join-Path $_root 'usr\share\mios\mios.toml') -Text $_miosVendorToml

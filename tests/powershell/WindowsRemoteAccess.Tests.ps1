@@ -7,14 +7,17 @@ BeforeAll {
     $script:UserText = ''
     $tokens = $null; $errs = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot 'Get-MiOS.ps1'), [ref]$tokens, [ref]$errs)
-    $want = @('Get-MiosTomlValue', 'Get-MiosTomlStringArray', 'Get-MiosWindowsRemotePlan', 'Set-MiosWindowsRemoteAccess')
+    $want = @('Get-MiosTomlStringArray', 'Get-MiosWindowsRemotePlan', 'Set-MiosWindowsRemoteAccess')
     foreach ($name in $want) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $false)
         if (-not $fn) { throw "Get-MiOS.ps1 has no function $name" }
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     function Resolve-MiosVendorTomlText { return $script:VendorText }
-    function Resolve-MiosTomlText { return $script:UserText }
+    function Resolve-MiosOperatorTomlText { return $script:UserText }
+    Import-Module (Join-Path $script:RepoRoot 'automation\lib\MiOS.Toml.psm1') -Force -DisableNameChecking
+    function Get-MiosTomlLayerSet { @([pscustomobject]@{ Path = '(user)'; Tier = 'host'; Text = (Resolve-MiosOperatorTomlText) }, [pscustomobject]@{ Path = '(vendor)'; Tier = 'vendor'; Text = (Resolve-MiosVendorTomlText) }) }
+    Set-MiosTomlLayerProvider { Get-MiosTomlLayerSet }
 
     function New-Fixture {
         param([hashtable]$Users, [string[]]$GroupSids = @(), $Nla = 1, [bool]$SunshineInstalled = $false, [string]$Console = '')
