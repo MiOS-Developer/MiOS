@@ -9,6 +9,7 @@ use thiserror::Error;
 
 pub mod tmux_desktop;
 pub mod tmux_os;
+pub mod unit_base;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]
@@ -1496,7 +1497,8 @@ fn render_units_mode(
         .and_then(|p| p.unconfined.clone())
         .unwrap_or_default();
 
-    if let Some(units) = root.units {
+    if let Some(mut units) = root.units {
+        unit_base::apply(&mut units, doc.get("unit_bases")).map_err(UnitGenError::GoldenMaster)?;
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
                 let mut out = String::new();
