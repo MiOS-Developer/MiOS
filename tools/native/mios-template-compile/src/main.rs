@@ -11,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod validators;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "mios-template-compile",
@@ -128,6 +130,7 @@ pub fn compile_template(
     name: &str,
     content: &str,
     mock_vals: &HashMap<String, String>,
+    unvalidated: Option<&BTreeMap<String, String>>,
 ) -> Option<String> {
     let mut rendered = content.to_string();
     for (k, v) in mock_vals {
@@ -157,6 +160,7 @@ pub fn compile_template(
                 vec!["python3", "python"]
             };
 
+            let mut ran = false;
             for cmd in candidates {
                 if let Ok(mut child) = Command::new(cmd)
                     .arg("-c")
@@ -176,12 +180,16 @@ pub fn compile_template(
                                 String::from_utf8_lossy(&output.stderr).trim().to_string();
                             return Some(format!("Python SyntaxError: {}", err_msg));
                         }
+                        ran = true;
                         break;
                     }
                 }
             }
+            if !ran {
+                return Some("python interpreter not available: cannot validate (fail-closed)".to_string());
+            }
         }
-        "bash" | "bash-verb" | "drift-check" | "automation-step" => {
+        "bash" | "bash-tool" | "bash-verb" | "drift-check" | "automation-step" => {
             if let Ok(mut child) = Command::new("bash")
                 .arg("-n")
                 .stdin(std::process::Stdio::piped())
@@ -199,12 +207,39 @@ pub fn compile_template(
                         return Some(format!("Bash syntax check failed: {}", err_msg));
                     }
                 }
+            } else {
+                return Some("bash not available: cannot validate (fail-closed)".to_string());
             }
         }
-        _ => {}
+        _ if validators::BUILTIN_TYPES.contains(&name) => {
+            if let Err(e) = validators::validate(name, &rendered) {
+                return Some(format!("{} validation failed: {}", name, e));
+            }
+        }
+        _ => match unvalidated {
+            Some(set) if set.contains_key(name) => {}
+            _ => {
+                return Some(
+                    "no validator and not in [template_validation.unvalidated] (fail-closed)"
+                        .to_string(),
+                )
+            }
+        },
     }
 
     None
+}
+
+/// `[template_validation.unvalidated]`: type -> recorded reason it has no validator.
+pub fn get_unvalidated(root_path: &Path) -> Option<BTreeMap<String, String>> {
+    let content = fs::read_to_string(root_path.join("usr/share/mios/mios.toml")).ok()?;
+    let val = toml::from_str::<toml::Value>(&content).ok()?;
+    let t = val.get("template_validation")?.get("unvalidated")?.as_table()?;
+    Some(
+        t.iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+            .collect(),
+    )
 }
 
 pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
@@ -233,9 +268,19 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
     }
 
     let mock_vals = get_mock_vals(&root_path);
-    let registered_templates = get_registered_templates(&root_path);
     let mut failures: BTreeMap<String, String> = BTreeMap::new();
-    let mut success_count = 0;
+    let registered_templates = get_registered_templates(&root_path);
+    let unvalidated = get_unvalidated(&root_path).unwrap_or_default();
+    // A recorded reason is mandatory, and a stale entry (type now validated) is drift.
+    for (k, reason) in &unvalidated {
+        if reason.trim().is_empty() {
+            failures.insert(format!("[unvalidated] {k}"), "allowlist entry has no reason".into());
+        }
+        if validators::BUILTIN_TYPES.contains(&k.as_str()) {
+            failures.insert(format!("[unvalidated] {k}"), "stale allowlist entry: type has a validator".into());
+        }
+    }
+        let mut success_count = 0;
 
     let entries = match fs::read_dir(&templates_dir) {
         Ok(e) => e,
@@ -275,7 +320,7 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
             }
         };
 
-        if let Some(err) = compile_template(fn_str, &content, &mock_vals) {
+        if let Some(err) = compile_template(fn_str, &content, &mock_vals, Some(&unvalidated)) {
             failures.insert(fn_str.clone(), err);
         } else {
             success_count += 1;
@@ -352,11 +397,11 @@ mod tests {
         let mut mocks = HashMap::new();
         mocks.insert("name".to_string(), "foo".to_string());
         let content = r#"{"key": "{{name}}"}"#;
-        let err = compile_template("json-schema", content, &mocks);
+        let err = compile_template("json-schema", content, &mocks, None);
         assert!(err.is_none());
 
         let invalid = r#"{"key": "{{name}}""#;
-        let err_inv = compile_template("json-schema", invalid, &mocks);
+        let err_inv = compile_template("json-schema", invalid, &mocks, None);
         assert!(err_inv.is_some());
     }
 
@@ -365,11 +410,11 @@ mod tests {
         let mut mocks = HashMap::new();
         mocks.insert("name".to_string(), "bar".to_string());
         let content = "key = \"{{name}}\"\n";
-        let err = compile_template("toml-config", content, &mocks);
+        let err = compile_template("toml-config", content, &mocks, None);
         assert!(err.is_none());
 
         let invalid = "key = \n";
-        let err_inv = compile_template("toml-config", invalid, &mocks);
+        let err_inv = compile_template("toml-config", invalid, &mocks, None);
         assert!(err_inv.is_some());
     }
 
@@ -378,11 +423,11 @@ mod tests {
         let mut mocks = HashMap::new();
         mocks.insert("name".to_string(), "baz".to_string());
         let content = "name: {{name}}\n";
-        let err = compile_template("yaml", content, &mocks);
+        let err = compile_template("yaml", content, &mocks, None);
         assert!(err.is_none());
 
         let invalid = ": invalid: yaml: [";
-        let err_inv = compile_template("yaml", invalid, &mocks);
+        let err_inv = compile_template("yaml", invalid, &mocks, None);
         assert!(err_inv.is_some());
     }
 }

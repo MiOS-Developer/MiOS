@@ -26161,6 +26161,15 @@ max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fa
 shim_max_lines = 15
 retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
+# [template_validation] -- golden compiler fail-closed allowlist (task 1916)
+# mios-template-compile validates every registered template type; a type with no
+# validator fails unless listed here with the reason it cannot be validated. A
+# stale entry (the type gained a validator) fails too. Kept outside [templates.*]
+# so the conformance walkers never see it as a template type.
+# ----------------------------------------------------------------------------
+[template_validation.unvalidated]
+pam = "PAM service stacks have no offline parser; the template is a fixed deny-all stack held byte-exact by template conformance"
+theme-surface = "Surface is a CSS/JSON hybrid with @MIOS:token@ placeholders; mios-dotfiles-render parses the real projection per target kind"
 
 # ----------------------------------------------------------------------------
 # [templates.placeholders] -- Unified SSOT token vocabulary for scaffolding
