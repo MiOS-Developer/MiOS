@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.request
 import urllib.error
@@ -399,6 +400,21 @@ def build(cfg: dict, limit: int | None) -> dict:
             "path": out_path, "smoke": limit is not None}
 
 
+def smoke_dataset_path(role: str) -> str:
+    """Unpredictable, owner-only (0600) smoke-output file; never a fixed /tmp name.
+
+    Anchored in XDG_RUNTIME_DIR (per-user 0700) when present, else the
+    platform temp dir; mkstemp creates it O_EXCL so a planted symlink cannot
+    redirect the write.
+    """
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    d = base if base and os.path.isdir(base) and os.access(base, os.W_OK) else None
+    fd, path = tempfile.mkstemp(prefix=f"mios-finetune-{role}-smoke-",
+                                suffix=".jsonl", dir=d)
+    os.close(fd)
+    return path
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="mios-finetune-dataset")
     ap.add_argument("--role", choices=["refiner", "micro"], default="refiner",
@@ -413,7 +429,7 @@ def main() -> int:
     if a.out:
         cfg["dataset_path"] = a.out
     if a.limit is not None and not a.out:
-        cfg["dataset_path"] = f"/tmp/mios-finetune-{a.role}-smoke.jsonl"
+        cfg["dataset_path"] = smoke_dataset_path(a.role)
     if a.dry_run:
         pipe_url = str(cfg.get("pipe_url") or "http://127.0.0.1:8700")
         catalog = fetch_catalog(pipe_url)

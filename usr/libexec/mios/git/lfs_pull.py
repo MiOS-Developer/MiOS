@@ -34,8 +34,8 @@ class LFSPullResult:
 class LFSSparseCacheManager:
     """Manages sparse LFS fetching, hash verification, and shared blob deduplication."""
 
-    def __init__(self, cache_root: str = "/tmp/mios-lfs-cache", dry_run: bool = False) -> None:
-        self.cache_root = cache_root
+    def __init__(self, cache_root: Optional[str] = None, dry_run: bool = False) -> None:
+        self.cache_root = cache_root or tempfile.mkdtemp(prefix="mios-lfs-cache-")
         self.dry_run = dry_run
         self.cached_blobs: Dict[str, str] = {}
         os.makedirs(self.cache_root, exist_ok=True)

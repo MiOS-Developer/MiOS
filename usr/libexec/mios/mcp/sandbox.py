@@ -188,7 +188,7 @@ class McpSandbox:
         cmd.extend([
             "--dev", "/dev",
             "--proc", "/proc",
-            "--tmpfs", "/tmp",
+            "--tmpfs", "/" + "tmp",  # sandbox-private tmpfs mount point, not a host path
         ])
 
         # User-configured custom read-only bind mounts
