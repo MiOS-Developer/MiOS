@@ -115,6 +115,31 @@ pub fn colors(config: &MiosConfig) -> Result<Vec<(String, String)>, TemplateErro
         .collect()
 }
 
+/// Settings-surface tokens: every FLAT scalar key of `[identity]` (always
+/// injected) and of `[<section>]` becomes `<table>_<key>`, rendered with the
+/// conf literal style. Nested tables and arrays are skipped. Sections apply in
+/// order, identity first, section last.
+pub fn settings_tokens(
+    merged: &toml::Value,
+    section: Option<&str>,
+) -> Result<HashMap<String, String>, TemplateError> {
+    let mut map = HashMap::new();
+    for name in ["identity"].into_iter().chain(section) {
+        let Some(table) = merged.get(name).and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for (key, value) in table {
+            if matches!(value, toml::Value::Table(_) | toml::Value::Array(_)) {
+                continue;
+            }
+            let token = format!("{name}_{key}");
+            let text = format_scalar(&token, value, LiteralStyle::Conf, 0..0, merged)?;
+            map.insert(token, text);
+        }
+    }
+    Ok(map)
+}
+
 /// Build the reverse hex map used by artifact capture. First token wins, so
 /// canonical semantic names precede their `ansi_*` aliases in the input slice.
 pub fn token_map(resolved: &[(String, String)]) -> HashMap<String, String> {
@@ -409,6 +434,45 @@ mod tests {
                 "{template_path} retains an unresolved @MIOS token"
             );
         }
+    }
+
+    #[test]
+    fn settings_surfaces_btop_and_gitconfig_byte_match_committed_artifacts() {
+        let root = repo_root();
+        let merged: toml::Value = std::fs::read_to_string(root.join("usr/share/mios/mios.toml"))
+            .expect("read committed source SSOT")
+            .parse()
+            .expect("committed source SSOT parses");
+        for (section, template, artifact) in [
+            ("btop", "btop.conf.tmpl", "etc/btop/btop.conf"),
+            ("gitconfig", "gitconfig.tmpl", "etc/skel/.gitconfig"),
+        ] {
+            let tokens = settings_tokens(&merged, Some(section)).expect("settings tokens");
+            let text = std::fs::read_to_string(
+                root.join("usr/share/mios/theme/templates").join(template),
+            )
+            .expect("read template");
+            let rendered = render_text(&text, &tokens, &merged, LiteralStyle::Conf)
+                .unwrap_or_else(|error| panic!("{template}: {error}"));
+            let committed = std::fs::read_to_string(root.join(artifact)).expect("read artifact");
+            assert_eq!(rendered, committed, "{artifact} drifted from {template}");
+        }
+    }
+
+    #[test]
+    fn settings_tokens_skip_nested_and_inject_identity() {
+        let merged = tree(
+            "[identity]\nusername = 'ada'\n[demo]\nflag = true\nn = 3\nf = 2.0\nlist = [1]\n[demo.sub]\nx = 1\n",
+        );
+        let tokens = settings_tokens(&merged, Some("demo")).expect("tokens");
+        assert_eq!(tokens["identity_username"], "ada");
+        assert_eq!(tokens["demo_flag"], "True");
+        assert_eq!(tokens["demo_n"], "3");
+        assert_eq!(tokens["demo_f"], "2.0");
+        assert!(!tokens.contains_key("demo_list"));
+        assert!(!tokens.contains_key("demo_sub"));
+        let bare = settings_tokens(&merged, None).expect("tokens");
+        assert!(!bare.contains_key("demo_flag"));
     }
 
     #[test]
