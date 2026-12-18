@@ -32744,13 +32744,13 @@ Documentation = 'https://github.com/mios-developer/mios'
 comment_1 = "# The image provides the exact release objects locally. Existing worktrees,\n# history and remotes are preserved; an idempotent check adds the configured\n# Forge remote after firstboot has provisioned its repository."
 After = 'mios-forge.service mios-forge-firstboot.service network-online.target'
 Wants = 'mios-forge.service network-online.target'
-ConditionPathExists = "/usr/libexec/mios/git-root-init.sh"
+ConditionPathExists = "/usr/bin/miosd"
 comment_2 = "# The helper validates image seed provenance and target topology before writing."
 
 [units."mios-git-root-init.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-ExecStart = '/usr/libexec/mios/git-root-init.sh'
+ExecStart = '/usr/bin/miosd root git-init'
 TimeoutStartSec = '180'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
@@ -34252,7 +34252,7 @@ RandomizedDelaySec = '120'
 WantedBy = 'timers.target'
 
 [units."mios-verify-root.service".Unit]
-comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/verify-root.sh to validate the integrity of the root filesystem during early boot, gated by the presence of /run/ostree-booted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that executes miosd root verify (fail-closed port of verify-root.sh) to validate the integrity of the root filesystem during early boot, gated by the presence of /run/ostree-booted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Root Filesystem Verification"
 Documentation = 'file:///usr/share/doc/mios/COMPOSEFS-VERIFICATION.md'
 DefaultDependencies = 'no'
@@ -34264,7 +34264,7 @@ ConditionPathExists = '/run/ostree-booted'
 
 [units."mios-verify-root.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/libexec/mios/verify-root.sh'
+ExecStart = '/usr/bin/miosd root verify'
 RemainAfterExit = 'yes'
 comment_1 = "\n# Hardening -- this unit runs very early and touches no writable state."
 ProtectSystem = 'strict'
