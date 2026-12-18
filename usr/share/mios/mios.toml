@@ -23,6 +23,7 @@ use_rust_tune = true # `mios tune --dry-run|--apply` is served by `miosd tune`; 
 # and raise the second when you port or add; never the reverse.
 max_bash_scripts = 297
 min_cargo_tests = 4147
+use_rust_value_dup = true # check_no_duplicate_value_key delegates to `mios-ssot-lint value-dup` when the binary exists; false keeps the Python rule
 use_rust_names_registry = false # inert: the Rust generate-names-registry port is not the default until flipped here
 use_rust_version_check = false # inert: the Rust mios-version-check port is not the default until flipped here
 use_rust_projector = false # true: mios-dotfiles-render execs `${MIOS_PROJECTOR:-miosd} dotfiles` for every surface; false: the Python path (byte-identical rollback)

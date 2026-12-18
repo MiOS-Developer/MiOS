@@ -12,6 +12,7 @@ use std::process;
 
 mod census;
 mod rpm_gpg;
+mod value_dup;
 
 fn find_root() -> PathBuf {
     if let Ok(override_root) = env::var("MIOS_SSOT_LINT_ROOT") {
@@ -165,6 +166,9 @@ fn main() {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("rpm-gpg") {
         process::exit(rpm_gpg::run(&argv[1..]));
+    }
+    if argv.first().map(String::as_str) == Some("value-dup") {
+        process::exit(value_dup::run(&argv[1..]));
     }
     let root = find_root();
     if argv.first().map(|s| s.as_str()) == Some("census") {
