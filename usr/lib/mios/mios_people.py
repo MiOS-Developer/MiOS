@@ -22,6 +22,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mios_db_login  # noqa: E402
 import mios_toml  # noqa: E402
 
 OWNER_UID = 1000
@@ -344,11 +345,39 @@ def statements(steps: list[tuple], cfg: dict) -> list[dict]:
     return out
 
 
-def read_rows(query_bin: str = PG_QUERY) -> list[dict] | None:
+def login_env(data: dict, folder: str = mios_db_login.SHARED) -> dict:
+    """What PG_QUERY needs to reach the account table that the Portal reads. Without [shared_login] that is this
+    machine's own database ({}: PG_QUERY's own login). With it, the shared login database (mios_pipe.shared_login), whose
+    machine roles may not change account: so mios-people, which runs as root, asks this machine's server of it through
+    its socket ([shared_login] server folder) as its superuser. Only the machine in charge can save; a copy says so."""
+    login = mios_toml.section(data, "shared_login")
+    if not login.get("machines"):
+        return {}
+    port = mios_toml.derive_ports(data)["ports"]["login_db"]
+    return {"MIOS_PGVECTOR_HOST": f"{folder}/server", "MIOS_PG_PORT": str(port), "MIOS_PGVECTOR_USER": "postgres",
+            "MIOS_PGVECTOR_DB": "login"}
+
+
+def _query(args: list[str], env: dict | None, query_bin: str, **kw):
+    return subprocess.run([query_bin, *args], capture_output=True, text=True, env={**os.environ, **(env or {})}, **kw)
+
+
+def holds_a_copy(env: dict | None = None, query_bin: str = PG_QUERY) -> bool:
+    """Whether this machine's server of the shared login database is a copy: only the machine in charge writes."""
+    if not env:
+        return False
+    try:
+        done = _query(["-At", "SELECT pg_is_in_recovery()"], env, query_bin, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0 and done.stdout.strip() == "t"
+
+
+def read_rows(query_bin: str = PG_QUERY, env: dict | None = None) -> list[dict] | None:
     """Every row of the account table (no password), or None while PostgreSQL does not answer or does not know the
     owner yet: a database that is being set up must not switch anyone off."""
     try:
-        done = subprocess.run([query_bin, "-At", SQL_ROWS], capture_output=True, text=True, timeout=15)
+        done = _query(["-At", SQL_ROWS], env, query_bin, timeout=15)
         rows = json.loads(done.stdout) if done.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
@@ -357,13 +386,12 @@ def read_rows(query_bin: str = PG_QUERY) -> list[dict] | None:
     return rows
 
 
-def write(stmts: list[dict], query_bin: str = PG_QUERY) -> tuple[bool, str]:
+def write(stmts: list[dict], query_bin: str = PG_QUERY, env: dict | None = None) -> tuple[bool, str]:
     """Runs the statements in one transaction; the values travel on stdin, never in the process list."""
     if not stmts:
         return True, ""
     try:
-        done = subprocess.run([query_bin, "--exec-json"], input=json.dumps({"statements": stmts}),
-                              capture_output=True, text=True, timeout=30)
+        done = _query(["--exec-json"], env, query_bin, input=json.dumps({"statements": stmts}), timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, type(exc).__name__
     return done.returncode == 0, (done.stderr or "").strip()[-300:]

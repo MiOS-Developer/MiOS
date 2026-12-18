@@ -47,7 +47,10 @@ def run(data: dict, check: bool, read=None, machine=None, write=None) -> tuple[l
     people, refused = mios_people.declared(data, cfg)
     machine = mios_people.this_machine() if machine is None else machine
     here, unknown, _elsewhere = mios_people.for_machine([p for p in people if p["enabled"]], machine)
-    rows = (read or mios_people.read_rows)()
+    env = mios_people.login_env(data) if read is None else {}
+    if mios_people.holds_a_copy(env):
+        return ["This machine holds a copy of the shared login database: the machine in charge writes the people"], 0
+    rows = read() if read else mios_people.read_rows(env=env)
     if rows is None:
         return ["The login database does not answer or does not know the owner yet: nothing changes"], 4
     steps, not_placed = mios_people.plan(here, rows, cfg, keep=set(refused) | set(unknown))
@@ -59,7 +62,7 @@ def run(data: dict, check: bool, read=None, machine=None, write=None) -> tuple[l
         lines += [f"left as it is: {name} (in the login database, not declared in mios.toml and not made from it)"
                   for name in mios_people.others(rows, cfg, people)]
         return lines + ["would " + mios_people.describe(s) for s in steps] or ["Nothing to change"], status
-    ok, why = (write or mios_people.write)(mios_people.statements(steps, cfg))
+    ok, why = write(mios_people.statements(steps, cfg)) if write else mios_people.write(mios_people.statements(steps, cfg), env=env)
     if not ok:
         return lines + [f"the login database refused the change ({why}): nothing was saved"], 7
     return lines + [mios_people.describe(s) for s in steps] or ["Nothing to change"], status
