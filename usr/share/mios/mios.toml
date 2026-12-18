@@ -34425,3 +34425,10 @@ package = "mios-resolver"
 name = "miosd"
 manifest = "src/mios-rs/Cargo.toml"
 package = "miosd"
+
+[supply_chain.cargo_vet]
+comment = "# AI-hint: cargo-vet trusted-review policy (task_2145); complements tools/native/deny.toml. Gate: `cargo vet --locked` in each workspace.\n# AI-related: tools/native/supply-chain/config.toml, src/mios-rs/supply-chain/config.toml, Justfile\n"
+posture = "audit-as-needed"          # existing registry crates are exempted (safe-to-deploy) in config.toml; a newly added unaudited crate fails the gate
+workspaces = ["tools/native", "src/mios-rs"]
+imports = ["mozilla", "google", "bytecode-alliance"]
+command = "cargo vet --locked"
