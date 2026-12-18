@@ -15350,6 +15350,21 @@ rechunk_max_layers = 67   # hhd-dev/rechunk: max OCI layer count post-rechunk
 ai_ram_floor_gb    = 12   # informational; logged by postcheck
 curl_trigger_fallback = true
 
+# One rechunk recipe (task_3557). The CI mios-build step and automation/build/
+# rechunk.sh read this table and nothing else; the layer budget stays the single
+# [build].rechunk_max_layers above. Rechunking reuses layers only against the
+# previous image, so the recipe pulls the previous :latest and rechunks to the
+# same name. user.component xattrs are set in the bake, before rechunking, so
+# the chunker can group by them.
+[build.rechunk]
+reuse_previous      = true                 # pull previous_ref first; rechunk --from the bake, reusing its layers
+previous_ref        = "ghcr.io/mios-dev/mios:latest"
+output_name         = "same"               # "same" = rechunk to the input image name, no -rechunked sibling
+fail_closed_events  = ["push", "workflow_dispatch", "schedule", "pull_request"] # any rechunk failure fails the job; main never degrades open
+xattr_stage         = "bake"               # xattrs are applied during the image bake, before the rechunk step
+xattr_key           = "user.component"
+xattr_components    = { "/usr/lib/mios/agent-pipe" = "ai-sidecar", "/usr/share/mios/llamacpp" = "ai-sidecar", "/var/lib/mios/models" = "llm-models" }
+
 # Search canonical driver logs and the temporary fallback without moving them.
 # Image identity and engine come from [image].local_tag and [build.images].engine.
 [build.monitor]
