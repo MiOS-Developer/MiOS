@@ -26438,6 +26438,9 @@ allow_orphans = [
 # Measured floor; 0 was never enforced. Ratchet DOWN only. task_2242.
 max_stale_refs              = 0
 max_undocumented_components = 16
+# Verb man pages whose whole DESCRIPTION is the stub "A MiOS verb." (task_3358).
+# The one left is [verbs._defaults], a defaults table that still renders a page.
+max_stub_verb_pages         = 1
 manual_min_verbs            = 132
 manual_min_tables           = 156
 manual_min_units            = 135

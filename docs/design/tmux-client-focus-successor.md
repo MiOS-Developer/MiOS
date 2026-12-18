@@ -1,3 +1,4 @@
+<!-- AI-hint: Source and provenance notes for the guarded client-focus successor to the sealed R7 MiOS-Tmux backend: patch hashes, focus metadata, atomic zoom, and what was not yet built or verified natively. -->
 # MiOS-Tmux guarded client focus successor
 
 This is source for a successor to the sealed R7 backend. It is not an installed

@@ -1136,7 +1136,8 @@ def cmd_audit(args) -> int:
 
 
 FLOOR_REL = "usr/share/mios/reference/doc-ratchet-floor.tsv"
-_RATCHET_KEYS = ("max_unmigrated_narrative", "max_stale_refs", "max_overlong_hints", "max_undocumented_components")
+_RATCHET_KEYS = ("max_unmigrated_narrative", "max_stale_refs", "max_overlong_hints", "max_undocumented_components",
+                 "max_stub_verb_pages")
 
 
 def read_floor(root: str) -> dict[str, int]:
@@ -1377,7 +1378,7 @@ def _derive_boilerplate(ssot: dict, arg: str) -> str:
                           f"[docs.boilerplate].{key} -->"
 
 
-def _hint_index(root: str, pattern: str) -> list[tuple[str, str]]:
+def _hint_index(root: str, pattern: str, missing: list | None = None) -> list[tuple[str, str]]:
     """(path, AI-hint) for every tracked file matching a glob.
 
     The hint header is already the one-line description of what a file is for,
@@ -1420,13 +1421,20 @@ def _hint_index(root: str, pattern: str) -> list[tuple[str, str]]:
         hint = tagmod.existing_hint(head)
         if hint:
             out.append((rel, hint))
+        elif missing is not None:
+            missing.append(rel)
     return sorted(out)
 
 
-def _derive_index(ssot: dict, arg: str) -> str:
+def _derive_index(ssot: dict, arg: str, strict: bool = False) -> str:
     if not arg:
         raise DeriverError("index: needs a glob, e.g. index:usr/libexec/mios/mios-*")
-    rows = _hint_index(_DERIVE_ROOT[0], arg)
+    missing: list[str] = []
+    rows = _hint_index(_DERIVE_ROOT[0], arg, missing if strict else None)
+    if missing:
+        raise DeriverError(
+            f"index-strict: {len(missing)} tracked file(s) matching '{arg}' have no "
+            "AI-hint header, so the index would omit them: " + ", ".join(sorted(missing)))
     if not rows:
         raise DeriverError(f"index: no tracked file with an AI-hint matches '{arg}'")
     out = ["| File | What it is |", "|---|---|"]
@@ -1439,6 +1447,11 @@ def _derive_index(ssot: dict, arg: str) -> str:
     out.append(f"<!-- derived from the AI-hint headers of {len(rows)} file(s) "
                f"matching {arg} -->")
     return "\n".join(out)
+
+
+def _derive_index_strict(ssot: dict, arg: str) -> str:
+    """`index`, but every matching tracked file must carry a hint."""
+    return _derive_index(ssot, arg, strict=True)
 
 
 def _derive_related(ssot: dict, arg: str) -> str:
@@ -1638,6 +1651,7 @@ DERIVERS = {
     "verbs": _derive_verbs,
     "boilerplate": _derive_boilerplate,
     "index": _derive_index,
+    "index-strict": _derive_index_strict,
     "related": _derive_related,
     "units": _derive_units,
     "events": _derive_events,

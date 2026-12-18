@@ -4384,18 +4384,27 @@ test_leaked_fixtures() {
 
 test_manpages() {
     log "Testing check_manpages"
-    local page="${ROOT}/usr/share/man/man1/mios.1" existed=0
-    [[ -f "$page" ]] && existed=1
-    [[ "$existed" -eq 0 ]] && (which mios-gen >/dev/null 2>&1 && mios-gen render-manpages --root "$ROOT" >/dev/null 2>&1 || true)
-    [[ -f "$page" ]] || { log "test_manpages skipped (no mios-gen)"; return 0; }
-    local bak; bak="$(mktemp)"; cp "$page" "$bak"
-    printf '.PP\nan edit the SSOT does not describe\n' >> "$page"
-    _neg_gate check_manpages && {
-        cp "$bak" "$page"; rm -f "$bak"; [[ "$existed" -eq 0 ]] && rm -f "$page"
-        die "check_manpages passed with a page that drifted from the SSOT"
-    }
-    cp "$bak" "$page"; rm -f "$bak"; [[ "$existed" -eq 0 ]] && rm -f "$page"
-    _neg_gate check_manpages || die "check_manpages failed after restoration"
+    local gen; gen="$(native_bin mios-gen)" || { log "test_manpages skipped (no mios-gen)"; return 0; }
+    local man="${ROOT}/usr/share/man" page="${ROOT}/usr/share/man/man1/mios.1" toml="${ROOT}/usr/share/mios/mios.toml" bak
+    bak="$(mktemp -d)"; cp "$toml" "$bak/mios.toml"
+    # task_3358: usr/share/man is untracked build output; the caller's copy is set aside and put back.
+    [[ -d "$man" ]] && mv "$man" "$bak/man"
+    _mp_restore() { cp "$bak/mios.toml" "$toml"; rm -rf "$man"; [[ -d "$bak/man" ]] && mv "$bak/man" "$man"; rm -rf "$bak"; }
+    _mp_die() { _mp_restore; die "$1"; }
+    _neg_gate check_manpages || _mp_die "check_manpages failed on a tree with no rendered man page: ${_NEG_GATE_OUT}"
+    [[ ! -e "$man" ]] || _mp_die "check_manpages wrote usr/share/man while checking an unrendered tree"
+    "$gen" render-manpages --root "$ROOT" >/dev/null 2>&1 || _mp_die "mios-gen render-manpages failed"
+    _neg_gate check_manpages || _mp_die "check_manpages failed on a freshly rendered tree: ${_NEG_GATE_OUT}"
+    cp "$page" "$bak/mios.1"; printf '.PP\nan edit the SSOT does not describe\n' >> "$page"
+    _neg_gate check_manpages && _mp_die "check_manpages passed with a page that drifted from the SSOT"
+    rm -f "$page"
+    _neg_gate check_manpages && _mp_die "check_manpages passed with a rendered tree missing mios.1"
+    cp "$bak/mios.1" "$page"
+    _neg_gate check_manpages || _mp_die "check_manpages failed after restoration"
+    sed -i 's|^max_stub_verb_pages  *= .*|max_stub_verb_pages = 0|' "$toml"
+    _neg_gate check_manpages && _mp_die "check_manpages passed with more stub verb pages than [docs].max_stub_verb_pages allows"
+    [[ "$_NEG_GATE_OUT" == *"carry only the stub description"* ]] || _mp_die "check_manpages failed, but not on the stub ceiling: ${_NEG_GATE_OUT}"
+    _mp_restore
     log "check_manpages negative test passed"
 }
 
@@ -5113,7 +5122,14 @@ test_manual_generated() {
     _neg_gate check_manual_generated && die "check_manual_generated passed despite a missing chapter file"
     mv "${ch}.neg-hidden" "$ch"
     _neg_gate check_manual_generated || die "check_manual_generated failed after restoring the chapter"
-    log "check_manual_generated negative test passed (all three phases)"
+
+    # Fourth phase (task_3358): a design doc with no AI-hint must fail by name.
+    local design="${ROOT}/docs/design/operating-agreement.md" dbak; dbak="$(mktemp)"; cp "$design" "$dbak"
+    sed -i '1{/AI-hint:/d}' "$design"
+    _neg_gate check_manual_generated; cp "$dbak" "$design"; rm -f "$dbak"
+    [[ "$_NEG_GATE_OUT" == *"index-strict"*"docs/design/operating-agreement.md"* ]] || die "check_manual_generated did not name the hintless design doc: ${_NEG_GATE_OUT}"
+    _neg_gate check_manual_generated || die "check_manual_generated failed after restoring the design doc"
+    log "check_manual_generated negative test passed (all four phases)"
 }
 
 test_llms_txt() {
