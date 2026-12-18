@@ -25824,7 +25824,7 @@ grandfathered = [
   "usr/libexec/mios/mios-daemon",
   "usr/libexec/mios/mios-gamepad-hypr3d",
   "usr/libexec/mios/mios-mcp-server",
-  "usr/libexec/mios/mios-mdev-define-gen",
+  "usr/libexec/mios/virt/mios-mdev-define-gen",
   "usr/libexec/mios/mios-models",
   "usr/libexec/mios/mios-registry",
   "usr/libexec/mios/mios-seccomp-filter",
@@ -27348,7 +27348,7 @@ max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from appro
 # drain goal: 27878 (floor before the step-16 re-baseline)
 max_ps_lines      = 36322  # no new PowerShell-as-program (Law 14)
 max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
-max_libexec_verbs     = 339  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
+max_libexec_verbs     = 338  # verbs only; 8 verbs folded into subdirs (task_1008); retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
 # the deepest directory chain, measured on the tracked tree. Exact ceilings; they only come down.
 max_top_level_entries = 72
@@ -37844,7 +37844,7 @@ files = [
   "usr/libexec/mios/mios-hermes-tail",
   "usr/libexec/mios/mios-ide-agents",
   "usr/libexec/mios/mios-k3s-agent-guard",
-  "usr/libexec/mios/mios-mcp-enable-tier0.sh",
+  "usr/libexec/mios/mcp/mios-mcp-enable-tier0.sh",
   "usr/libexec/mios/mios-mcp-gateway",
   "usr/libexec/mios/mios-mcp-server",
   "usr/libexec/mios/mios-micro-llm",
@@ -38058,7 +38058,7 @@ files = [
   "usr/libexec/mios/mios-dotfiles",
   "usr/libexec/mios/mios-dotfiles-render",
   "usr/libexec/mios/mios-egpu-hotplug",
-  "usr/libexec/mios/mios-enroll-secure-boot",
+  "usr/libexec/mios/sec/mios-enroll-secure-boot",
   "usr/libexec/mios/mios-env-probe",
   "usr/libexec/mios/mios-env-snapshot",
   "usr/libexec/mios/mios-everything",
@@ -38070,7 +38070,7 @@ files = [
   "usr/libexec/mios/mios-firewall-isolate",
   "usr/libexec/mios/mios-first-password",
   "usr/libexec/mios/mios-flatpak",
-  "usr/libexec/mios/mios-flatpak-beta-migrate",
+  "usr/libexec/mios/app/mios-flatpak-beta-migrate",
   "usr/libexec/mios/mios-flatpak-icon-sanitize",
   "usr/libexec/mios/mios-flatpak-init",
   "usr/libexec/mios/mios-flatpak-install",
@@ -38110,15 +38110,15 @@ files = [
   "usr/libexec/mios/mios-launch",
   "usr/libexec/mios/mios-launcher-daemon",
   "usr/libexec/mios/mios-livepatch",
-  "usr/libexec/mios/mios-living-wallpaper",
+  "usr/libexec/mios/desktop/mios-living-wallpaper",
   "usr/libexec/mios/mios-locate",
   "usr/libexec/mios/mios-login-account",
-  "usr/libexec/mios/mios-lsfs",
+  "usr/libexec/mios/storage/mios-lsfs",
   "usr/libexec/mios/mios-luks-enroll",
   "usr/libexec/mios/mios-manual",
   "usr/libexec/mios/mios-map",
   "usr/libexec/mios/mios-md",
-  "usr/libexec/mios/mios-mdev-define-gen",
+  "usr/libexec/mios/virt/mios-mdev-define-gen",
   "usr/libexec/mios/mios-mesh-lanes",
   "usr/libexec/mios/mios-metal-mesh-gen",
   "usr/libexec/mios/mios-metal-vfio-gen",
@@ -38157,7 +38157,7 @@ files = [
   "usr/libexec/mios/mios-rag",
   "usr/libexec/mios/mios-rdp",
   "usr/libexec/mios/mios-rdp-rfb-bridge",
-  "usr/libexec/mios/mios-rechunk",
+  "usr/libexec/mios/build/mios-rechunk",
   "usr/libexec/mios/mios-registry",
   "usr/libexec/mios/mios-remember",
   "usr/libexec/mios/mios-remote",
@@ -38175,7 +38175,7 @@ files = [
   "usr/libexec/mios/mios-shared-data",
   "usr/libexec/mios/mios-shell-session",
   "usr/libexec/mios/mios-show-image",
-  "usr/libexec/mios/mios-shutdown",
+  "usr/libexec/mios/boot/mios-shutdown",
   "usr/libexec/mios/mios-skill-clone",
   "usr/libexec/mios/mios-skills",
   "usr/libexec/mios/mios-smart-resize",
