@@ -3295,6 +3295,9 @@ fields = [
   { key = "desktop.hyprland.config.decoration.shadow.render_power", min = 1, max = 4 },
   { key = "desktop.hyprland.config.decoration.shadow.color", label = "Window shadow colour" },
   { key = "desktop.hyprland.config.decoration.shadow.color_inactive", label = "Inactive window shadow colour" },
+  { key = "desktop.hyprland.config.decoration.shadow.rgb", label = "Compositor shadow tint (hex RGB)" },
+  { key = "desktop.hyprland.config.decoration.shadow.alpha_active", label = "Compositor shadow alpha, focused (hex byte)" },
+  { key = "desktop.hyprland.config.decoration.shadow.alpha_inactive", label = "Compositor shadow alpha, unfocused (hex byte)" },
   { key = "theme.tmux.style", options = ["rounded", "powerline", "minimal"] },
   { key = "theme.tmux.status_position", options = ["bottom", "top"] },
   { key = "theme.tmux.glyph_mode", options = ["auto", "nerd", "ascii"] },
@@ -14170,6 +14173,9 @@ render_power = 2
 offset = "0 0"
 color = "rgba(0A0A0A55)"
 color_inactive = "rgba(0A0A0A33)"
+rgb = "#0A0A0A"            # shadow tint wm_config_gen.py projects into col.shadow / col.shadow_inactive
+alpha_active = "99"        # hex alpha byte, focused window
+alpha_inactive = "44"      # hex alpha byte, unfocused window
 [desktop.hyprland.config.decoration.blur]
 enabled = true
 size = 10
