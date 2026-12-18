@@ -43,11 +43,11 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Source and scope |
 |---|---:|---|
 | Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |
-| Tracked files | 4,675 | Git index entries. |
+| Tracked files | 4,687 | Git index entries. |
 | Tracked size | 451 MiB | Indexed Git blob sizes, rounded to MiB. |
-| Shell / Python / PowerShell / Rust | 77k / 428k / 46k / 421k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
+| Shell / Python / PowerShell / Rust | 77k / 428k / 46k / 423k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
 | Drift checks | 250 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
-| Units reproducing from SSOT | 363 faithful of 363 | System and session units and drop-ins compared by `mios-unit-gen`. 0 drifted, 0 undeclared, 0 declared but missing. |
+| Units reproducing from SSOT | 362 faithful of 364 | System and session units and drop-ins compared by `mios-unit-gen`. 1 drifted, 1 undeclared, 0 declared but missing. |
 <!-- ROADMAP_METRICS_END -->
 
 The [sync-generated plan](usr/share/mios/mios.toml) runs
@@ -63,7 +63,8 @@ measured floor, so "finished" is a number reaching zero rather than a judgement.
 
 1. **Falsifiable gates.** Audit every check for whether an edit exists that makes
    it red. Directly load-bearing: a hollow gate falsifies part 1.
-2. **Unit projection.** 39 of 66 units do not regenerate from SSOT. systemd is
+2. **Unit projection.** The drifted and undeclared units counted in the measured
+   table above do not regenerate from SSOT. systemd is
    the largest surface, so this is the biggest single gap in "one file defines
    the OS".
 3. **Documentation.** 1,724 unharvested narrative comments and 150 stale
