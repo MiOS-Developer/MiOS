@@ -22929,7 +22929,7 @@ name_suffix = ".py"
 emit = "file"
 
 [templates.python-test]
-match = "^usr/lib/mios/agent-pipe/test_mios_[\\w-]+\\.py$"
+match = "^usr/lib/mios/agent-pipe/(test_mios_[\\w-]+|tests/([\\w-]+/)*test_[\\w-]+)\\.py$"
 comment = "hash"
 required_header = true
 required_markers = []
