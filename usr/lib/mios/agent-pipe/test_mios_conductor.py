@@ -1,3 +1,5 @@
+# AI-hint: Offline checks for typed, shell-free conductor steps.
+# AI-related: usr/lib/mios/agent-pipe/, usr/share/mios/mios.toml
 """Focused offline checks for typed, shell-free conductor steps."""
 
 import asyncio

@@ -1,4 +1,6 @@
 #!/usr/bin/python3 -I
+# AI-hint: Preserves an existing native K3s agent when a server Quadlet shadows it.
+# AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container
 """Preserve an existing native K3s agent when a server Quadlet shadows it.
 
 Run --install on a running agent to project its administrator-owned systemd

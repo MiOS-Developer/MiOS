@@ -1,4 +1,6 @@
 #!/usr/bin/python3 -B
+# AI-hint: Follows a selected local image build and mirrors sanitized text to the configured workspace only.
+# AI-related: usr/share/mios/mios.toml, Containerfile
 """Follow a selected local image build. Mirror sanitized text to the configured workspace only."""
 import argparse
 import datetime

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# AI-hint: Provisions the agent catalog inside the development container only.
+# AI-related: usr/share/mios/mios.toml, .agents/COORDINATION.md
 # Provision the agent catalog inside the development container only.
 set -euo pipefail
 [[ $EUID == 0 && ${MIOS_DEVCONTAINER:-} == 1 ]]

@@ -1,4 +1,6 @@
 #!/usr/lib/mios/mcp/.venv/bin/python3 -B
+# AI-hint: Exchanges explicitly addressed workspace notes over one authenticated SSH pipe.
+# AI-related: usr/lib/systemd/user/mios-workspace-peer.service, usr/share/mios/mios.toml
 """Exchange explicitly addressed MiOS workspace notes over one authenticated SSH pipe."""
 import argparse
 import hashlib
