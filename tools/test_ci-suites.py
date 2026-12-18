@@ -937,7 +937,8 @@ sys.exit({status})
         result, args = self._verify()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(args[:3], ["podman", "run", "--rm"])
-        self.assertEqual(args[args.index("--name") + 1], "podman-MiOS-DEV")
+        # A unique per-run name: a fixed one collided with leftover containers.
+        self.assertTrue(args[args.index("--name") + 1].startswith("podman-MiOS-DEV-portal-verify-"))
         self.assertEqual(args[args.index("--cpus") + 1], "4")
         self.assertEqual(args[args.index("--memory") + 1], "2G")
         mounts = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-v"]
