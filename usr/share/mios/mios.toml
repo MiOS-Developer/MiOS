@@ -17247,6 +17247,26 @@ gdk_backend     = "x11"     # GTK apps: "x11" (Xwayland) | "wayland"
 moz_wayland     = "0"       # Firefox / mozilla: "0" (X11) | "1" (Wayland)
 qt_platform     = "xcb"     # Qt apps: "xcb" (X11) | "wayland" | "wayland;xcb"
 
+# [wsl2.distribution] -- the one WSL exporter's contract (mios-wsl-export): Microsoft's "Build a custom
+# distro" (WSL >= 2.4.4). /etc/wsl-distribution.conf in mios.wsl is rendered from this table;
+# the gate fails an archive holding a kernel, a resolv.conf, or a conf without [oobe].
+[wsl2.distribution]
+archive           = "mios.wsl"          # gzip tar; `wsl --install --from-file mios.wsl`
+forbidden_paths   = ["etc/resolv.conf", "boot/vmlinuz", "boot/vmlinuz-*", "usr/lib/modules/*/vmlinuz", "boot/initramfs-*", "boot/initrd*"]
+
+[wsl2.distribution.oobe]
+command           = "/usr/libexec/mios/wsl-setup"   # runs once as root at first launch; creates the user, sets the default
+defaultUid        = 1000
+defaultName       = "MiOS"
+
+[wsl2.distribution.shortcut]
+enabled           = true
+icon              = "/usr/share/mios/wsl/mios.ico"
+
+[wsl2.distribution.windowsterminal]
+enabled           = true
+profileTemplate   = "/usr/share/mios/wsl/terminal-profile.json"
+
 [wsl2.dev_vm]
 quadlet_network_mode = "host"   # "host" (NAT default) | "bridge" (mirrored-safe)
 
