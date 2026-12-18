@@ -708,6 +708,8 @@ gce_ignition() {
     local ref spec user keys tskey nodekey secret authfile stamp cloud_dropin gce_dropin
     ref="$(need image ref)"
     spec="$(need deployment.cloud.gce ignition_version)"
+    local refpat; refpat="$(need deployment.cloud.gce image_ref_pattern)"
+    [[ "$ref" =~ $refpat ]] || die "Ignition rebase target '$ref' is not a registry/path[:tag][@sha256:digest] image reference"
     user="$(need deployment.cloud.gce ssh_user)"
     keys="${MIOS_DEPLOYMENT_CLOUD_GCE_SSH_AUTHORIZED_KEYS_FILE:-$(ssot deployment.cloud.gce ssh_authorized_keys_file)}"
     tskey="${MIOS_DEPLOYMENT_CLOUD_GCE_TAILSCALE_AUTH_KEY_FILE:-$(ssot deployment.cloud.gce tailscale_auth_key_file)}"
