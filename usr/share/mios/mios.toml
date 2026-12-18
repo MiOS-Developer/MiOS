@@ -31989,3 +31989,7 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+[namespace_bijection]
+comment = "# AI-hint: Env names intentionally derived from more than one SSOT path; tools/namespace-bijection.py fails any other shared name and any stale entry.\n"
+allowed = ["MIOS_FIELD_LIVE_CHAT_PORT", "MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_SSH_PORT", "MIOS_USER_FULLNAME"]
