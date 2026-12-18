@@ -316,6 +316,10 @@ class ThemeSyncEngine:
 
 def render_prompt(data, remote=False):
     """Render desktop or portable prompt glyphs with the same layered palette."""
+    # The renderer imports its sibling mios_cli; this script's own folder is ux/, one level down.
+    libexec = os.path.join(_TREE, "usr/libexec/mios")
+    if libexec not in sys.path:
+        sys.path.insert(1, libexec)
     loader = importlib.machinery.SourceFileLoader(
         "mios_terminal_dotfiles", os.path.join(_TREE, "usr/libexec/mios/mios-dotfiles-render")
     )
