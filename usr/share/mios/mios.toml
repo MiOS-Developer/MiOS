@@ -21842,6 +21842,34 @@ endpoint   = []
 k3s-master = ["controller", "service-plane"]
 ha-node    = ["controller", "service-plane"]
 
+# The Blade/guest plane boundary (task_3162). A MiOS-Metal Blade is bare metal and owns the
+# NICs, radios, TPM, boot chain and dGPUs; the MiOS OCI image is a NIC-less guest obfuscated
+# from them. Every capability granted in [blade.archetypes] carries one role shape, declared
+# here and nowhere else; the shape's plane is DERIVED, never listed per capability.
+#   universal-per-Blade     every Blade runs it (radio, mesh membership, dGPU lanes)
+#   singleton-across-Blades exactly one Blade holds it at a time (WAN gateway, mesh coordinator)
+#   guest-plane             lands in the hosted image, on k3s or Pacemaker
+# A capability granted by an archetype with no shape, or a shape no archetype grants, is a
+# violation, so an entry retires with its cause. Gate: tools/check-plane-boundary.py.
+[blade.role_shapes.universal-per-Blade]
+plane = "blade"
+[blade.role_shapes.singleton-across-Blades]
+plane = "blade"
+[blade.role_shapes.guest-plane]
+plane = "guest"
+
+# capability = shape.
+[blade.capability_shapes]
+gpu-serving   = "universal-per-Blade"      # dGPU: proof-gated by [blade.hardware_caps]
+stream-host   = "universal-per-Blade"      # the Blade's GPU encoder: proof-gated likewise
+controller    = "singleton-across-Blades"  # the mesh coordinator; one control plane per fleet
+service-plane = "guest-plane"
+agent-browser = "guest-plane"
+
+# Archetypes that must never claim a Blade-plane capability, on whatever box they land.
+[blade.plane_boundary]
+guest_archetypes = ["headless", "endpoint"]
+
 # Legacy role spellings, mapped onto an archetype. This table replaces the
 # `k3s*)` / `ha*)` globs in role-apply: a glob accepted `k3sx` too, selecting a
 # target for a role that grants nothing. Every value must be an archetype key
