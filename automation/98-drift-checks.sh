@@ -4125,7 +4125,11 @@ main() {
             _RO_WHO="$1"
             # A trap, so a check that dies under errexit is still held to it.
             trap '_assert_read_only "$_RO_WHO" || exit 1' EXIT
+            # Same errexit-off posture as the full run, so a check reports every
+            # violation instead of dying at the first failing command.
+            set +e
             "$1"
+            set -e
             if [[ "$VIOLATIONS" -eq 0 ]]; then
                 exit 0
             fi
