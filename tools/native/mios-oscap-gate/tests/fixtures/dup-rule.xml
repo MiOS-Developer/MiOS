@@ -1,0 +1,2 @@
+<B><Rule id="a" severity="low"/><Rule id="a" severity="high"/><Rule severity="high"/>
+<R><rule-result idref="a"><result>fail</result></rule-result></R></B>

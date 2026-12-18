@@ -87,7 +87,7 @@ GATE_BIN="/usr/libexec/mios/mios-oscap-gate"
 [[ -f "$GATE_BIN" ]] || die "[39-oscap] severity parser missing: ${GATE_BIN}"
 
 set +e
-FAILS="$(python3 "$GATE_BIN" "$ARF" "$SEVERITY")"
+FAILS="$("$GATE_BIN" "$ARF" "$SEVERITY")"
 GRC=$?
 set -e
 mios_log "Reports baked: ${ARF} , ${HTML}"

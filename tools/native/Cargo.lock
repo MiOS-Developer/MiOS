@@ -2351,6 +2351,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-oscap-gate"
+version = "0.3.0"
+dependencies = [
+ "quick-xml",
+]
+
+[[package]]
 name = "mios-pip-gravity"
 version = "0.3.0"
 dependencies = [
