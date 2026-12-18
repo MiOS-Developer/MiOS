@@ -81,6 +81,14 @@ fi
 "$_miosd" render-repos --fedora-version "$_fver" "${_online_flag[@]}"
 mios_ok "Rendered fedora-${_fver}.repo via miosd"
 
+# Record the Fedora RPM signing key fingerprint the repos verify against (task_2146).
+_rpmkey="/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-${_fver}-x86_64"
+if [[ -r "$_rpmkey" ]] && command -v gpg >/dev/null 2>&1; then
+    mkdir -p "${MIOS_SBOM_DIR:-artifacts/sbom}"
+    gpg --show-keys --with-colons "$_rpmkey" 2>/dev/null | awk -F: '/^fpr/{print $10}' \
+        > "${MIOS_SBOM_DIR:-artifacts/sbom}/rpm-gpg-fingerprint-fedora-${_fver}.txt" || true
+fi
+
 if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
     # distro-sync would replace locally built packages (the patched compositor) with the repository
     # release, and new driver userspace would not match the running kernel's module. A live host

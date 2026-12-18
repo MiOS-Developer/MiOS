@@ -3084,7 +3084,8 @@ baseurl=file:///usr/share/mios/vendored/rpms/fedora-{ver}/$basearch
 enabled=1
 repo_gpgcheck=0
 type=rpm
-gpgcheck=0
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
 skip_if_unavailable=True
 priority=95
 
@@ -3094,7 +3095,8 @@ baseurl=file:///usr/share/mios/vendored/rpms/updates-released-f{ver}/$basearch
 enabled=1
 repo_gpgcheck=0
 type=rpm
-gpgcheck=0
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
 skip_if_unavailable=True
 priority=95
 "#,

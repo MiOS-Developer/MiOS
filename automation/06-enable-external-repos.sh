@@ -140,6 +140,47 @@ else
     mios_skip "CrowdSec repo already present"
 fi
 
+# RPM signature policy gate ([security.rpm], task_2146): no repo file may set gpgcheck=0 (or
+# repo_gpgcheck=0) outside the SSOT allowlist. Warn-only until [security.rpm].enforce = true.
+rpm_gpg_gate() {
+    local repo_dir="${1:-$REPO_DIR}" here root toml
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; root="$here/.."
+    toml="${MIOS_SSOT_TOML:-}"
+    if [[ -z "$toml" ]]; then
+        for toml in "$HOME/.config/mios/mios.toml" /etc/mios/mios.toml /usr/share/mios/mios.toml "$root/usr/share/mios/mios.toml"; do
+            [[ -r "$toml" ]] && grep -q '^\[security\.rpm\]' "$toml" && break
+            toml=""
+        done
+    fi
+    [[ -n "$toml" ]] || { mios_warn "rpm_gpg_gate: no mios.toml carries [security.rpm]; skipped"; return 0; }
+    python3 -I - "$toml" "$repo_dir" "${MIOS_RPM_GPG_ENFORCE:-}" <<'PY'
+import configparser, glob, os, sys, tomllib
+toml, d, force = sys.argv[1:4]
+pol = tomllib.load(open(toml, "rb")).get("security", {}).get("rpm", {})
+if not pol.get("require_gpgcheck", True):
+    sys.exit(0)
+def allowed(rid, lst):
+    return any(rid == a or (a.endswith("-") and rid.startswith(a)) for a in lst)
+bad = []
+for f in sorted(glob.glob(os.path.join(d, "*.repo"))):
+    cp = configparser.RawConfigParser(strict=False, interpolation=None)
+    try:
+        cp.read(f)
+    except configparser.Error:
+        continue
+    for rid in cp.sections():
+        for key, lst in (("gpgcheck", pol.get("gpgcheck_allow", [])),
+                         ("repo_gpgcheck", pol.get("repo_gpgcheck_allow", []))):
+            if cp.get(rid, key, fallback="").strip() == "0" and not allowed(rid, lst):
+                bad.append(f"{os.path.basename(f)}[{rid}] {key}=0")
+enforce = pol.get("enforce", False) or force == "1"
+for b in bad:
+    print(("ERROR" if enforce else "WARN") + ": rpm-gpg policy violation: " + b)
+sys.exit(1 if bad and enforce else 0)
+PY
+}
+rpm_gpg_gate "$REPO_DIR" || die "RPM GPG policy ([security.rpm]) violated"
+
 mios_log "External repos enabled; refreshing metadata"
 if ! $DNF_BIN "${DNF_SETOPT[@]}" makecache -y 2>&1 | tail -20; then
     die "Dnf metadata refresh failed for the selected repositories"
