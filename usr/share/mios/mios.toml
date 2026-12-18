@@ -4056,6 +4056,13 @@ token_file              = "/etc/rancher/k3s/cluster-token"
 flannel_iface           = "tailscale0"
 tls_san                 = []
 etcd_snapshot_retention = 14
+# Servers hold etcd, so only these disk classes may be one. [k3s.cluster.storage] maps a
+# [k3s].machines name to its class (nvme, ssd, hdd, usb-storage); an unlisted machine is
+# taken as ssd. A machine outside server_storage is an agent, and a server role set on it is
+# refused. Three eligible Blades form one etcd cluster; fewer run one server.
+server_storage          = ["nvme", "ssd"]
+
+[k3s.cluster.storage]
 
 # [k3s.tailscale_operator] -- svc: front doors for K-class services (ADR-0031 decision 4).
 # mios-k3s-tailscale-frontdoors renders the Tailscale Kubernetes operator (a k3s HelmChart),
