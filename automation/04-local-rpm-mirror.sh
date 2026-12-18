@@ -21,7 +21,8 @@ if [[ "$OFFLINE_BUILD" == "1" ]] || [[ -d "$MIRROR_DIR" ]]; then
 name=MiOS Local RPM Mirror
 baseurl=file://${MIRROR_DIR}
 enabled=1
-gpgcheck=0
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-${MIOS_FEDORA_VERSION:-44}-x86_64
 priority=1
 EOF
     mios_ok "Local DNF RPM mirror configured"

@@ -1532,6 +1532,17 @@ principal_mode = "off"
 # regions         = ["US"]
 # validity_days   = 90
 
+[security.rpm]
+# RPM signature policy (task_2146). Consumed by automation/06-enable-external-repos.sh
+# (rpm_gpg_gate) and the check_rpm_gpgcheck drift check.
+require_gpgcheck = true
+# Strangler: false = report violations as warnings, true = fail the stage.
+enforce = true
+# Repo ids permitted gpgcheck=0 (a trailing '-' matches as prefix). Empty: packages are always verified.
+gpgcheck_allow = []
+# Repo ids permitted repo_gpgcheck=0 (unsigned metalink metadata only; packages stay verified).
+repo_gpgcheck_allow = ["fedora", "fedora-", "fedora-updates", "updates", "updates-released"]
+
 [security]
 # TLS verification on agent-plane reachability probes. false = self-signed mesh only.
 probe_verify_tls = true

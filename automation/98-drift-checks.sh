@@ -515,6 +515,14 @@ check_pod_quadlets() {
     _violation "Native mios-gen is required for the Quadlet projection check; install the SSOT release catalog"
 }
 
+check_rpm_gpgcheck() {
+    local nb; nb="$(native_bin mios-ssot-lint || true)"
+    [[ -n "$nb" ]] || { _violation "check_rpm_gpgcheck: native mios-ssot-lint is required"; return 0; }
+    local out; out="$("$nb" rpm-gpg "${MIOS_REPO_DIR:-/etc/yum.repos.d}" --toml "$ROOT/usr/share/mios/mios.toml" --enforce 2>&1)" \
+        && { echo "[98-drift-checks]   no .repo sets gpgcheck=0 outside [security.rpm] allowlist"; return 0; }
+    _violation "check_rpm_gpgcheck: $out"
+}
+
 check_egress_firewall() {
     local native
     native="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -4159,6 +4167,7 @@ main() {
     check_no_hardcode_version
     check_pod_quadlets
     check_egress_firewall
+    check_rpm_gpgcheck
     check_blade_dropins
     check_unwired_modules
     check_cephfs_ssot
