@@ -9,6 +9,7 @@ pub mod masking;
 pub mod phase_cli;
 pub mod phase_log;
 pub mod root_merge;
+pub mod field_hypervisor;
 pub mod monitor;
 pub mod images {
     use serde::Serialize;
