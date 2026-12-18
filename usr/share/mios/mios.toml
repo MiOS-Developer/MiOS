@@ -5283,6 +5283,7 @@ offload_cpu          = false
 # ── Tool-surface shaping. Per-lane tool CAP (weak lanes
 # like the iGPU llama.cpp time out grammar-constraining all 71 verbs; they get a
 # capped REAL subset, never zero) + endpoints that 400 on tool_choice=required.
+# Decision (task 3161): the unused JSON-Schema->GBNF compiler (mios_grammar.py) was retired, not wired. Constrained decoding is not a shipped capability; tool_choice=required is honoured by the lane itself, bounded by lane_tool_cap.
 lane_tool_cap        = "igpu:12,mobile:12"
 default_tool_cap     = 16
 no_tool_choice_hints = "llm_igpu"           # [ports] keys or host:port substrings whose llama.cpp rejects tool_choice=required
@@ -25137,7 +25138,6 @@ unit = [
     "tests/test-shm-kv.py",
     "tests/test-tool-timeout.py",
     "tests/test-sample-tune.py",
-    "tests/test-json-grammar-compiler.py",
     "tests/test-tool-batch.py",
     "tests/test-drain-handler.py",
     "tests/test-route-reload.py",
