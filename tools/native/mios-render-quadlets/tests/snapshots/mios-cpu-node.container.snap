@@ -27,6 +27,7 @@ HealthTimeout=30s
 Image=ghcr.io/mostlygeek/llama-swap:cpu
 Label=org.opencontainers.image.title=mios-cpu-node
 Pod=mios-ai.pod
+RunInit=true
 User=827
 Volume=/usr/share/mios/llamacpp/models:/models:ro
 Volume=/var/lib/mios/llamacpp/slots:/var/lib/mios/llamacpp/slots:Z

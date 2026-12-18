@@ -29,6 +29,7 @@ Label=org.opencontainers.image.title=mios-whisper
 Label=org.opencontainers.image.description="Local whisper.cpp streaming server for MiOS real-time speech-to-text"
 Pod=mios-ai.pod
 ReadOnly=true
+RunInit=true
 Tmpfs=/tmp:rw,noexec,nosuid,nodev,mode=1777,size=256M
 User=832
 Volume=/run/mios:/run/mios:Z

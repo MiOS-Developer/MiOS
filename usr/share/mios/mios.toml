@@ -22219,6 +22219,8 @@ Documentation = "file:///usr/share/doc/mios/guides/ide.md"
 Wants = "network-online.target"
 
 [containers.mios-cpu-node.Container]
+# Podman runs HealthCmd inside the container; the server does not reap what that leaves.
+RunInit = "true"
 ContainerName = "mios-cpu-node"
 Entrypoint = "/app/llama-server"
 Environment = "HOME=/var/lib/mios/llamacpp"
@@ -22547,6 +22549,7 @@ Wants = "network-online.target mios-k3s-cluster-config.service"
 # engine binds ${MIOS_PORTS_LLM_HEAVY}, serves "mios-heavy" from the same
 # /var/lib/mios/vllm/model weights, and stays gated on that model existing.
 [containers.mios-llm-heavy.Container]
+RunInit = "true"
 AddDevice = "${MIOS_GPU_CDI_NVIDIA_DEVICE:-nvidia.com/gpu=all}"
 ContainerName = "mios-llm-heavy"
 Environment = [
@@ -22745,6 +22748,7 @@ Requires = "mios-heavy-engine.service"
 After = "network-online.target mios-cdi-detect.service mios-heavy-engine.service mios-webtools-firstboot.service"
 
 [containers.mios-llm-igpu.Container]
+RunInit = "true"
 AddDevice = "${MIOS_LLAMACPP_IGPU_DEVICE}"
 ContainerName = "mios-llm-igpu"
 Entrypoint = "/app/llama-server"
@@ -22779,6 +22783,7 @@ After = "network-online.target"
 ConditionPathExists = ["${MIOS_LLAMACPP_MODELS_DIR}/.ready", "${MIOS_LLAMACPP_IGPU_DEVICE}"]
 
 [containers.mios-llm-light.Container]
+RunInit = "true"
 # Static /usr data stays at its image label. Firstboot labels verified mutable
 # model targets container_ro_file_t:s0; Podman must not privately relabel a
 # symlink inode or attempt writes to a baked, immutable /usr seed.
@@ -23514,6 +23519,7 @@ Documentation = "https://github.com/ggml-org/whisper.cpp"
 Wants = "network-online.target"
 
 [containers.mios-whisper.Container]
+RunInit = "true"
 ContainerName = "mios-whisper"
 Environment = "PORT=${MIOS_PORTS_WHISPER:-8178}"
 EnvironmentFile = "/etc/mios/install.env"
