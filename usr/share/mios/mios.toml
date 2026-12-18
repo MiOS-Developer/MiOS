@@ -160,7 +160,6 @@ strict_no_write = [
   "mios-mcp-gateway.service",
   "mios-boot-display-report.service",
   "mios-cockpit-link.service",
-  "mios-embed-backfill.service",
   "mios-node.service",
   "mios-policy-arbiter.service",
   "mios-ras-check.service",
@@ -29123,6 +29122,7 @@ User = 'mios-ai'
 Group = 'mios-ai'
 NoNewPrivileges = 'true'
 ProtectSystem = 'strict'
+ReadWritePaths = '/var/lib/mios'
 ProtectHome = 'true'
 PrivateTmp = 'true'
 
@@ -30243,8 +30243,10 @@ EnvironmentFile = '-/etc/mios/userenv.sh'
 comment_2 = '# Inline-default the knobs so the unit is correct even with no env file present.'
 Environment = ['MIOS_PGVECTOR_BACKUP_ENABLE=true', 'MIOS_PGVECTOR_BACKUP_DIR=/var/lib/mios/backups', 'MIOS_PGVECTOR_BACKUP_KEEP=7', 'MIOS_PGVECTOR_USER=mios', 'MIOS_PGVECTOR_DB=mios']
 comment_3 = "# SSOT [ports].pgvector: the pgvector container's postgres listens on that\n# port (Exec=postgres -c port=...), NOT the standard 5432. The value renders from\n# [ports].pgvector, and the shell fallback below expands from it."
-"Environment#2" = 'MIOS_PORTS_PGVECTOR=8600'
-comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME\n# proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the\n# pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach\n# it (silent degrade). podman needs its runtime writable, so ProtectSystem=strict /\n# ReadWritePaths are dropped; keep the light hardening below."
+"Environment#2" = 'MIOS_PORTS_PGVECTOR=${MIOS_PORT_PGVECTOR}'
+comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME\n# proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the\n# pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach\n# it (silent degrade). podman needs its runtime and storage locks writable, so the\n# strict filesystem confinement below opens exactly those paths plus the dump dir."
+ProtectSystem = 'strict'
+ReadWritePaths = '/var/lib/mios /run /var/lib/containers'
 ProtectHome = 'true'
 PrivateTmp = 'true'
 UMask = "0077"

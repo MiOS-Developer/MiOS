@@ -25,12 +25,14 @@ Environment=MIOS_PGVECTOR_DB=mios
 # SSOT [ports].pgvector: the pgvector container's postgres listens on that
 # port (Exec=postgres -c port=...), NOT the standard 5432. The value renders from
 # [ports].pgvector, and the shell fallback below expands from it.
-Environment=MIOS_PORTS_PGVECTOR=8600
+Environment=MIOS_PORTS_PGVECTOR=${MIOS_PORT_PGVECTOR}
 # Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME
 # proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the
 # pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach
-# it (silent degrade). podman needs its runtime writable, so ProtectSystem=strict /
-# ReadWritePaths are dropped; keep the light hardening below.
+# it (silent degrade). podman needs its runtime and storage locks writable, so the
+# strict filesystem confinement below opens exactly those paths plus the dump dir.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mios /run /var/lib/containers
 ProtectHome=true
 PrivateTmp=true
 UMask=0077
