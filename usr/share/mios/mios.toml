@@ -25895,6 +25895,15 @@ gui     = "full desktop session"
 artifacts = ["raw/image/*.raw", "raw/*.raw", "image/*.raw", "*.raw"]
 status  = "shipping"
 
+# The machine `miosd artifact-boot-test raw` boots this disk in under QEMU
+# (task_3524). Same shape the vhdx VM names; the boot test refuses a format
+# that declares none, so a disk with no [.vm] could be built and never booted.
+[deploy.formats.raw.vm]
+generation = 2
+processors = 4
+memory     = "8GB"
+switch     = "default"
+
 [deploy.formats.iso]
 title   = "installer ISO"
 summary = "a bootable installer that lays MiOS onto the machine it boots"
@@ -25925,6 +25934,15 @@ medium  = "virtual machine"
 gui     = "full desktop session"
 artifacts = ["qcow2/qcow2/*.qcow2", "qcow2/*.qcow2"]
 status  = "shipping"
+
+# The machine `miosd artifact-boot-test qcow2` boots this disk in under QEMU
+# (task_3524). Same shape the vhdx VM names; the boot test refuses a format
+# that declares none, so a disk with no [.vm] could be built and never booted.
+[deploy.formats.qcow2.vm]
+generation = 2
+processors = 4
+memory     = "8GB"
+switch     = "default"
 
 # Hyper-V disk: BIB's VHD (bib_type, gated by [deployment].target_vhd) converted
 # to a `subformat` VHDX, its config rendered per build by `miosd artifact-build`.
