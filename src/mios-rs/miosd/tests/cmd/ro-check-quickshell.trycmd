@@ -1,0 +1,7 @@
+```console
+$ mios-dotfiles-render check quickshell
+? 1
+    quickshell: usr/share/mios/quickshell/Theme.qml drifted from SSOT projection (line 26: committed='property string bg:      "#282262"' projected='property string bg:      "#363450"')
+[mios-dotfiles-render] FAIL: 1 surface(s) drifted -- re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) so every surface projects from the SSOT
+
+```

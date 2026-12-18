@@ -1,0 +1,32 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+/* AI-hint: MiOS launcher palette, typography and glass derive from mios.toml. */
+configuration {
+    modi: "drun,run";
+    show-icons: true;
+    font: "GeistMono Nerd Font Mono 12";
+}
+* {
+    background-color: #36345080;
+    text-color: #E7DFD3;
+    border-color: #425780;
+    spacing: 8px;
+}
+window {
+    border: 1px;
+    border-radius: 28px;
+    padding: 14px;
+}
+element {
+    border-radius: 14px;
+    padding: 6px 8px;
+}
+mainbox, inputbar, listview, element, element-text, element-icon {
+    background-color: transparent;
+}
+element selected {
+    background-color: #425780;
+    text-color: #E7DFD3;
+}
+entry { placeholder: "Search applications"; }
