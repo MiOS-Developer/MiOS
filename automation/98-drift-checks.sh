@@ -3213,8 +3213,12 @@ check_chrony_ptp_dropin() {
         return
     fi
 
-    if ! bash -n "$dropin_script" >/dev/null 2>&1; then
-        _violation "usr/libexec/mios/mios-chrony-ptp-dropin syntax error"
+    # Compare the render (not the bash syntax) with the bytes the SSOT [network.ntp.ptp] table dictates.
+    local got_render want_render
+    got_render="$(MIOS_TOML="$ROOT/usr/share/mios/mios.toml" bash "$dropin_script" --render /dev/ptp0 2>/dev/null)" || got_render=""
+    want_render="$(python3 -c 'import sys,tomllib;t=tomllib.load(open(sys.argv[1],"rb"))["network"]["ntp"]["ptp"];print(t["owner_mark"]);print("refclock PHC /dev/ptp0 "+t["refclock_options"]);print(t["step_comment"]);print("makestep "+t["makestep"])' "$ROOT/usr/share/mios/mios.toml" 2>/dev/null)" || want_render=""
+    if [[ -z "$want_render" || "$got_render" != "$want_render" ]]; then
+        _violation "mios-chrony-ptp-dropin --render differs from the [network.ntp.ptp] projection"
         return
     fi
 

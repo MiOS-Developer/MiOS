@@ -2,3 +2,4 @@
 
 pub mod registry;
 pub mod template;
+pub mod chrony_ptp;
