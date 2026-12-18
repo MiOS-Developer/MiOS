@@ -137,6 +137,20 @@ def machines_of(data: dict) -> list:
     return names
 
 
+def agents_of(data: dict, machines: list | None = None) -> list:
+    """[k3s].agents: machines of [k3s].machines that never vote (owner, 13 December: a machine whose
+    disk fails the voter check under load works as an agent instead of being reordered out)."""
+    raw = k3s_table(data).get("agents") or []
+    if not isinstance(raw, list) or not all(isinstance(m, str) for m in raw):
+        raise Refused("[k3s].agents must be a list of tailnet names")
+    names = [m.strip() for m in raw if m.strip()]
+    machines = machines_of(data) if machines is None else machines
+    stray = [m for m in names if m not in machines]
+    if stray:
+        raise Refused(f"[k3s].agents names {stray}, which are not in [k3s].machines {machines}")
+    return names
+
+
 def port(data: dict, key: str) -> int:
     value = (data.get("ports") or {}).get(key)
     if not isinstance(value, int):
@@ -146,14 +160,25 @@ def port(data: dict, key: str) -> int:
 
 # --------------------------------------------------------------------------- roles
 
-def voters(machines: list) -> list:
-    """The machines that vote: the first alone below three machines, the first three from three on."""
+def voters(machines: list, agents: list | tuple = ()) -> list:
+    """The machines that vote: the first alone below three machines, the first three from three on.
+    Machines named in agents never vote; the rest keep their order. With three or more machines an
+    agents list may leave two voters: the owner's explicit choice (13 December), never a default."""
     if not machines:
         return []
-    return list(machines[:3]) if len(machines) >= 3 else [machines[0]]
+    eligible = [m for m in machines if m not in agents]
+    if len(machines) >= 3:
+        if len(eligible) < 2:
+            raise Refused(f"[k3s].agents leaves {len(eligible)} voter(s) of {len(machines)} machines; "
+                          "an etcd cluster needs at least two")
+        return eligible[:3]
+    if not eligible:
+        raise Refused("[k3s].agents names every machine; one must be the server")
+    return [eligible[0]]
 
 
-def compute_role(machines: list, me: str, join_via: str = "", has_data: bool = True) -> Role:
+def compute_role(machines: list, me: str, join_via: str = "", has_data: bool = True,
+                 agents: list | tuple = ()) -> Role:
     """This machine's role from the one membership list. Never two voters: a second voter
     makes the cluster fail more often than one (ADR-0032, test 2). has_data: this machine
     holds K3s data (SQLite or an etcd member); the first voter without any joins the others
@@ -164,15 +189,16 @@ def compute_role(machines: list, me: str, join_via: str = "", has_data: bool = T
         raise Refused(f"this machine ({me}) is not in [k3s].machines {machines}; add it there on every "
                       "machine, or empty the list on this one to run K3s alone")
     etcd = len(machines) >= 3
-    if me not in voters(machines):
-        return Role("agent", voter=False, etcd=etcd, cluster_init=False, server=machines[0])
-    if me == machines[0]:
+    vote = voters(machines, agents)
+    if me not in vote:
+        return Role("agent", voter=False, etcd=etcd, cluster_init=False, server=vote[0])
+    if me == vote[0]:
         if join_via:
             return Role("server", voter=True, etcd=etcd, cluster_init=False, server=join_via)
         if etcd and not has_data:
-            return Role("server", voter=True, etcd=True, cluster_init=False, server=machines[1])
+            return Role("server", voter=True, etcd=True, cluster_init=False, server=vote[1])
         return Role("server", voter=True, etcd=etcd, cluster_init=etcd, server="")
-    return Role("server", voter=True, etcd=True, cluster_init=False, server=join_via or machines[0])
+    return Role("server", voter=True, etcd=True, cluster_init=False, server=join_via or vote[0])
 
 
 # --------------------------------------------------------------------------- identity
@@ -790,8 +816,10 @@ def prepare(data: dict, paths: Paths, ident: Identity, runner=run) -> Role:
     if via and etcd_member(paths):
         os.unlink(os.path.join(paths.state, "join-via"))
         via = ""
-    role = compute_role(machines_of(data), ident.name, via, has_data(paths))
-    if role.voter and role.etcd and role.server and not via and ident.name == machines_of(data)[0]:
+    machines = machines_of(data)
+    agents = agents_of(data, machines)
+    role = compute_role(machines, ident.name, via, has_data(paths), agents)
+    if role.voter and role.etcd and role.server and not via and ident.name == voters(machines, agents)[0]:
         log(f"no K3s data here, so this first voter joins {role.server} instead of starting a second cluster")
     if role.etcd and role.voter and not etcd_member(paths):
         limit = fsync_limit(data)
@@ -910,10 +938,12 @@ def answers(host: str, ports: list, timeout: float = 3.0) -> int:
 
 def alone(data: dict, paths: Paths, probe=answers, runner=run) -> int:
     ident = tailnet_identity(data, runner)
-    role = compute_role(machines_of(data), ident.name)
+    machines = machines_of(data)
+    agents = agents_of(data, machines)
+    role = compute_role(machines, ident.name, agents=agents)
     if not (role.voter and role.etcd):
         raise Refused("only one of three voters can be made a cluster of one; this machine is not one")
-    for other in voters(machines_of(data)):
+    for other in voters(machines, agents):
         if other == ident.name:
             continue
         host = ident.peers.get(other, other)
@@ -932,13 +962,14 @@ def alone(data: dict, paths: Paths, probe=answers, runner=run) -> int:
 def rejoin(args, data: dict, paths: Paths, runner=run) -> int:
     ident = tailnet_identity(data, runner)
     machines = machines_of(data)
-    role = compute_role(machines, ident.name)
+    agents = agents_of(data, machines)
+    role = compute_role(machines, ident.name, agents=agents)
     if not (role.voter and role.etcd):
         raise Refused("only a voter of a three-voter cluster rejoins; an agent reconnects by itself")
     via = (args.via or "").strip()
-    if ident.name == machines[0] and not via:
+    if ident.name == voters(machines, agents)[0] and not via:
         raise Refused(f"{ident.name} is the first machine; name the voter it joins: mios-k3s rejoin --via NAME")
-    if via and via not in voters(machines):
+    if via and via not in voters(machines, agents):
         raise Refused(f"{via} is not a voter in [k3s].machines")
     if via == ident.name:
         raise Refused("a machine cannot join itself")
