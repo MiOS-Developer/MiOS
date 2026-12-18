@@ -4493,11 +4493,10 @@ check_resolver_ps_equivalence() {
 
 # --- tools/native/deny.toml supply-chain policy is present ---
 check_cargo_deny() {
-    # Presence of the policy file is the whole assertion: no step in this
-    # repo runs it, so advisories, licenses and bans stay unenforced.
+    # Presence only; `just drift-gate` runs the policy via `just supply-chain` (task_2030).
     echo "[98-drift-checks] tools/native/deny.toml supply-chain policy is present"
     if [[ -f "$ROOT/tools/native/deny.toml" ]]; then
-        echo "[98-drift-checks]   tools/native/deny.toml present -- the policy is NOT executed, so advisories/licenses/bans stay unenforced"
+        echo "[98-drift-checks]   tools/native/deny.toml present -- the policy is executed by `just supply-chain` (cargo deny + cargo audit)"
     else
         _violation "tools/native/deny.toml missing"
     fi

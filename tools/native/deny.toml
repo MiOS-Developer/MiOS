@@ -1,36 +1,48 @@
-# AI-hint: Supply-chain security & license policy for native Rust crates.
-# AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh
+# AI-hint: cargo-deny policy for the tools/native workspace; mirrors src/mios-rs/deny.toml (cargo-deny >= 0.16 schema).
+# AI-doc: task_2030 -- RustSec advisories, a FOSS license allow-list, banned crates, registry-only sources.
+# AI-related: src/mios-rs/deny.toml, usr/share/mios/mios.toml [rust.supply_chain], src/mios-rs/Cargo.lock
+# Cargo.lock is the committed reproducibility SSOT; digests are recorded at build, never hand-pinned.
+
+[graph]
+targets = ["x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
 
 [licenses]
+version = 2
 allow = [
     "MIT",
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
-    "Unicode-3.0",
-    "CC0-1.0",
     "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
     "Zlib",
+    "MPL-2.0",
 ]
 confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "warn"
-wildcards = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
-skip = []
-skip-tree = []
-
-[advisories]
-db-path = "~/.cargo/advisory-db"
-db-urls = ["https://github.com/rustsec/advisory-db"]
-vulnerability = "deny"
-unmaintained = "warn"
-notice = "warn"
-ignore = []
+# Static musl binaries: no C TLS stack linked into the boot path.
+deny = [
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+]
 
 [sources]
 unknown-registry = "deny"
-unknown-git = "warn"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []

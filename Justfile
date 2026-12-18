@@ -149,11 +149,26 @@ cicd:
     bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
+# task_2030: cargo deny + cargo audit per [rust.supply_chain].workspaces. Missing tools skip
+# unless MIOS_DRIFT_REQUIRE_TOOLS=1 (then they fail).
+supply-chain:
+    @for ws in $(python3 -c 'import tomllib;print(" ".join(tomllib.load(open("usr/share/mios/mios.toml","rb"))["rust"]["supply_chain"]["workspaces"]))'); do \
+        for tool in deny audit; do \
+            if ! cargo "$tool" --version >/dev/null 2>&1; then \
+                if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = 1 ]; then echo "[supply-chain] cargo-$tool missing" >&2; exit 1; fi; \
+                echo "[supply-chain] SKIP cargo-$tool (not installed) $ws"; continue; fi; \
+            echo "[supply-chain] cargo $tool $ws"; \
+            if [ "$tool" = deny ]; then (cd "$ws" && cargo deny check) || exit 1; else (cd "$ws" && cargo audit) || exit 1; fi; \
+        done; \
+    done
+
 drift-gate:
     @echo "[drift-gate] 97-ssot-lint.sh"
     bash ./automation/97-ssot-lint.sh
     @echo "[drift-gate] lint-shell"
     bash ./automation/lint-shell.sh
+    @echo "[drift-gate] supply-chain (cargo deny + cargo audit)"
+    @just supply-chain
     @echo "[drift-gate] agent-pipe unit tests"
     @cd ./usr/lib/mios/agent-pipe && fails=0; \
         py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \

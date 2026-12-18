@@ -25853,6 +25853,13 @@ ssh_key_env       = "MIOS_SSH_PUBKEY"
 [rust]
 max_untested_crates = 0
 
+# task_2030: supply-chain gate. The Justfile drift-gate runs `cargo deny check` and `cargo audit`
+# over each workspace listed here; Cargo.lock beside each manifest is the committed SSOT.
+[rust.supply_chain]
+workspaces = ["src/mios-rs", "tools/native"]
+deny_policy = "deny.toml"
+commands = ["cargo deny check", "cargo audit"]
+
 [rust.untested_crates]
 
 # ----------------------------------------------------------------------------
