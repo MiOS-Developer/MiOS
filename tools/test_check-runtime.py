@@ -761,6 +761,115 @@ class tvi_TestCheckVerifyImages(unittest.TestCase):
         self.assertIn("verify-images", line[0])
 
 
+tca__ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+tca_MOD = tvi__load()
+tca_RESOLVER = tca_MOD.ca_import(tca__ROOT)
+
+
+tca_P = "MIOS" + "_"
+
+
+class tca_TestCompatAlias(unittest.TestCase):
+    """The COMPAT-ALIAS table: its interpreter, its structural gate and the deprecation report.
+
+    Names are spelled tca_P + "..." because the names registry counts a whole legacy
+    name in a tracked .py file as a consumer, which would mark it consumed in the report.
+    """
+
+    def setUp(self):
+        self.saved = (tca_RESOLVER.COMPAT_ALIAS, tca_RESOLVER.COMPAT_ALIAS_EXACT)
+
+    def tearDown(self):
+        tca_RESOLVER.COMPAT_ALIAS, tca_RESOLVER.COMPAT_ALIAS_EXACT = self.saved
+
+    def test_the_shipped_table_is_sound(self):
+        self.assertEqual(tca_MOD.ca_table_errors(tca_RESOLVER), [])
+
+    def test_every_lookup_step_of_a_rule_is_exercised(self):
+        aliases = tca_RESOLVER.get_aliases
+        for path, expected in (
+            ("identity.username", [tca_P + "USER", tca_P + "DEFAULT_USER"]),            # exact path
+            ("ai.vllm.v1_engine", [tca_P + "VLLM_USE_V1"]),                          # keys
+            ("ai.vllm.gpu-memory.util", [tca_P + "VLLM_GPU_MEMORY_UTIL"]),           # default, folded
+            ("ai.endpoint", [tca_P + "AI_ENDPOINT", tca_P + "ENDPOINT"]),               # two names from one key
+            ("ai.opencode_model", [tca_P + "OPENCODE_MODEL"]),                       # starts
+            ("ai.temperature", []),                                               # empty default
+            ("image.sidecars.forge", [tca_P + "FORGE_IMAGE", tca_P + "FORGE_VERSION"]),
+            ("image.sidecars.k3s_version", [tca_P + "K3S_VERSION"]),                 # ends
+            ("ports.guacamole_web", [tca_P + "PORT_GUACAMOLE", tca_P + "GUACAMOLE_PORT"]),
+            ("ports.categories.ai.base", []),                                     # earlier rule wins
+            ("routing.launch_timeout", [tca_P + "LAUNCH_TIMEOUT"]),
+            ("routing.domains.code", [tca_P + "ROUTING_DOMAINS_CODE"]),              # unless
+            ("services.webtools.cdp_url", [tca_P + "CRAWL_CDP_URL"]),                # groups
+            ("services.webtools.other", []),
+            ("services.forge.image", []),
+            ("services.forge.http_port", [tca_P + "FORGE_HTTP_PORT"]),
+            ("services.open-webui.port", [tca_P + "OPEN_WEBUI_PORT"]),
+            ("services.orphan", []),                                              # leaf under [services]
+            ("offline.backup_dir", [tca_P + "PG_BACKUP_DIR", tca_P + "OFFLINE_BACKUP_DIR"]),
+            ("offline.backup.dir", [tca_P + "PG_BACKUP_DIR", tca_P + "OFFLINE_BACKUP_DIR"]),
+            ("offline.backups", []),                                              # need
+            ("paths.mios_toml", [tca_P + "TOML"]),
+            ("paths.mios-toml", [tca_P + "MIOS_TOML"]),                              # fold "" keeps the dash apart
+            ("units.var-lib-nfs-rpc_pipefs.mount", [tca_P + "UNIT_VAR_LIB_NFS_RPC_PIPEFS_MOUNT"]),
+            ("no.such.section", []),
+        ):
+            self.assertEqual(aliases(path), expected, path)
+
+    def test_an_unreachable_rule_fails(self):
+        tca_RESOLVER.COMPAT_ALIAS = self.saved[0] + ({"prefix": ("converge.",), "default": ()},)
+        errors = tca_MOD.ca_table_errors(tca_RESOLVER)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("unreachable", errors[0])
+
+    def test_the_rule_an_unless_leaves_open_is_reachable(self):
+        tca_RESOLVER.COMPAT_ALIAS = (
+            {"prefix": ("a.",), "unless": ("a.b.",), "default": ()},
+            {"prefix": ("a.b.",), "default": ()},
+            {"prefix": ("c",), "need": "_.", "default": ()},
+            {"prefix": ("cd.",), "default": ()},
+        )
+        self.assertEqual(tca_MOD.ca_table_errors(tca_RESOLVER), [])
+
+    def test_a_key_the_fold_can_never_produce_fails(self):
+        for key in ("lower", "A.B", "A-B"):
+            tca_RESOLVER.COMPAT_ALIAS = ({"prefix": ("x.",), "default": (), "keys": {key: (tca_P + "X",)}},)
+            self.assertTrue(tca_MOD.ca_table_errors(tca_RESOLVER), key)
+        tca_RESOLVER.COMPAT_ALIAS = ({"prefix": ("x.",), "fold": "", "default": (), "keys": {"A.B": (tca_P + "X",)}},)
+        self.assertEqual(tca_MOD.ca_table_errors(tca_RESOLVER), [])
+
+    def test_a_name_that_is_not_a_template_fails(self):
+        for rule in ({"prefix": ("x.",), "default": ("X_{}",)},
+                     {"prefix": ("x.",), "default": (tca_P + "{group}_{}",)},
+                     {"prefix": ("x.",), "default": tca_P + "X"},
+                     {"prefix": ("x.",), "default": (), "typo": 1},
+                     {"prefix": ("x.",)}):
+            tca_RESOLVER.COMPAT_ALIAS = (rule,)
+            self.assertTrue(tca_MOD.ca_table_errors(tca_RESOLVER), rule)
+        tca_RESOLVER.COMPAT_ALIAS, tca_RESOLVER.COMPAT_ALIAS_EXACT = (), {"a.b": ("mios_lower",)}
+        self.assertTrue(tca_MOD.ca_table_errors(tca_RESOLVER))
+
+    def test_the_report_classifies_each_legacy_name(self):
+        data = {"ports": {"ssh": 22, "forge": 3000}, "ssh": {"port": 22}, "build": {"bake": True}}
+        rows = tca_MOD.ca_rows(tca_RESOLVER, data, {tca_P + "PORT_FORGE"})
+        self.assertEqual(rows, [
+            (tca_P + "FORGE_PORT", "unconsumed", ["ports.forge"]),
+            (tca_P + "PORT_FORGE", "consumed", ["ports.forge"]),
+            (tca_P + "PORT_SSH", "unconsumed", ["ports.ssh"]),
+            (tca_P + "SSH_PORT", "shadowed", ["ports.ssh"]),
+        ])
+
+    def test_the_report_runs_on_the_shipped_tree(self):
+        os.environ[tca_P + "DRIFT_ROOT"] = tca__ROOT
+        out = subprocess.run([sys.executable, os.path.join(tca__ROOT, "tools/check-runtime.py"), "compat-alias", "--report"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        self.assertEqual(lines[0], "alias\tstatus\towner")
+        self.assertIn(tca_P + "USER\tconsumed\tidentity.username", lines)
+        self.assertTrue(any(line.split("\t")[1] == "unconsumed" for line in lines[1:]))
+
+
 def main() -> int:
     rc = 0 if unittest.main(argv=[sys.argv[0]], exit=False).result.wasSuccessful() else 1
     for fn in (tcn_main, tpq_main, tdg_main, tfdo_main, tfp_main, ):

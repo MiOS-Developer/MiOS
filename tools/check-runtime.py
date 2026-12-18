@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Runtime and unit gates in one module: container names, privileged Quadlets, service URLs, daemon governor coverage, firstboot degrade-open, firstboot provisioners, artifact verification and resolver twin equivalence. The subcommand selects the gate.
+# AI-hint: Runtime and unit gates in one module: container names, privileged Quadlets, service URLs, daemon governor coverage, firstboot degrade-open, firstboot provisioners, artifact verification, resolver twin equivalence and the COMPAT-ALIAS table with its deprecation report. The subcommand selects the gate.
 # AI-doc: usr/share/doc/mios/manual/tools.md
 # AI-related: tools/verify-images.py, usr/lib/mios/mios_toml.py, usr/lib/mios/userenv.sh
 """Runtime, unit and resolver gates. One module, one subcommand per gate."""
@@ -913,6 +913,14 @@ def rt_main():
         print(f"Error: Could not import mios_toml: {e}", file=sys.stderr)
         sys.exit(1)
 
+    # The aliases both tiers are compared on come from one table; a rule that
+    # can never match would otherwise pass as two tiers agreeing on its absence.
+    alias_errors = ca_table_errors(mios_toml)
+    for m in alias_errors:
+        print(f"  [resolver-twin] COMPAT-ALIAS {m}", file=sys.stderr)
+    if alias_errors:
+        sys.exit(1)
+
     env = os.environ.copy()
 
     _TIER_VARS = {
@@ -1133,7 +1141,147 @@ def es_main() -> int:
     return 0
 
 
-_GATES = {"container-names": cn_main, "privileged-quadlets": pq_main, "service-urls": su_main, "daemon-governor": dg_main, "firstboot-degrade-open": fdo_main, "firstboot-provisioners": fp_main, "verify-images": vi_main, "resolver-twin": rt_main, "exec-start-resolves": es_main}
+"""Gate and report: the COMPAT-ALIAS table in mios_toml.py is well formed, and which legacy names still have a reader."""
+
+ca_FIELDS = {"prefix", "unless", "need", "fold", "keys", "rename", "starts", "ends", "default", "groups"}
+ca_NAME = re.compile(r"MIOS_(?:[A-Z0-9_]|\{\}|\{group\})*\Z")
+ca_REFERENCES = "usr/share/mios/referenced_names.txt"
+
+
+def ca_import(root):
+    """mios_toml from `root`, pinned to its pure-Python tier."""
+    os.environ["MIOS_RESOLVER_NATIVE"] = "0"
+    sys.path.insert(0, os.path.join(root, "usr/lib/mios"))
+    import mios_toml
+    return mios_toml
+
+
+def ca_rule_errors(label, rule, fold, grouped):
+    """Problems in one rule (or one "groups" entry) that would make a declared name unreachable or unusable."""
+    out = []
+    name_sets = [("default", rule.get("default"))]
+    name_sets += [("keys[%s]" % k, v) for k, v in rule.get("keys", {}).items()]
+    for field in ("starts", "ends"):
+        name_sets += [("%s[%s]" % (field, k), v) for k, v in rule.get(field, ())]
+    for where, names in name_sets:
+        if not isinstance(names, tuple):
+            out.append("%s %s: names must be a tuple, got %r" % (label, where, names))
+            continue
+        for name in names:
+            if not isinstance(name, str) or not ca_NAME.match(name):
+                out.append("%s %s: %r is not a MIOS_* identifier template" % (label, where, name))
+            elif "{group}" in name and not grouped:
+                out.append("%s %s: %r uses {group} outside a \"groups\" rule" % (label, where, name))
+    for field in ("keys", "rename", "starts", "ends"):
+        entries = rule.get(field, {})
+        for key in (entries if isinstance(entries, dict) else [k for k, _ in entries]):
+            if key != key.upper() or any(c in key for c in fold):
+                out.append("%s %s[%s]: never matches, the looked-up text is upper-cased with %r folded to _"
+                           % (label, field, key, fold))
+    return out
+
+
+def ca_table_errors(mod):
+    """Every structural defect of COMPAT_ALIAS / COMPAT_ALIAS_EXACT; [] when the table is sound."""
+    out = []
+    for path, names in mod.COMPAT_ALIAS_EXACT.items():
+        out += ca_rule_errors("exact %s" % path, {"default": names}, "", False)
+    seen = []
+    for index, rule in enumerate(mod.COMPAT_ALIAS):
+        label = "rule %d %s" % (index, "|".join(rule.get("prefix", ())) or "?")
+        unknown = sorted(set(rule) - ca_FIELDS)
+        if unknown:
+            out.append("%s: unknown field(s) %s" % (label, ", ".join(unknown)))
+        if not rule.get("prefix") or "default" not in rule:
+            out.append("%s: needs a non-empty prefix tuple and a default" % label)
+            continue
+        out += ca_rule_errors(label, rule, rule.get("fold", ".-"), "groups" in rule)
+        for group, sub in rule.get("groups", {}).items():
+            if group != group.upper() or "-" in group or "default" not in sub:
+                out.append("%s group %s: must be the folded service name and carry a default" % (label, group))
+                continue
+            out += ca_rule_errors("%s group %s" % (label, group), sub, sub.get("fold", ".-"), True)
+        for prefix in rule["prefix"]:
+            for earlier_label, earlier_prefix, earlier in seen:
+                if not prefix.startswith(earlier_prefix):
+                    continue
+                if any(prefix.startswith(u) or u.startswith(prefix) for u in earlier.get("unless", ())):
+                    continue
+                need = earlier.get("need")
+                if need and prefix[len(earlier_prefix):len(earlier_prefix) + 1] not in tuple(need):
+                    continue
+                out.append("%s: prefix %r is unreachable, %s already claims it" % (label, prefix, earlier_label))
+        seen += [(label, prefix, rule) for prefix in rule["prefix"]]
+    return out
+
+
+def ca_rows(mod, data, referenced):
+    """(alias, status, owning dotted paths) per legacy name the tree's SSOT mints, sorted.
+
+    consumed: a tracked consumer reads the name (it is in referenced_names.txt).
+    shadowed: another key's canonical name is the same string, so the alias never wins.
+    unconsumed: nothing reads it -- the deprecation candidates.
+    """
+    excluded = mod.walk_rules(data)[0]
+    canonical, owners = {}, {}
+    for path, _ in mod.walk(data):
+        if path.split(".")[0] in excluded:
+            continue
+        canonical[mod.canonical_name(path)] = path
+        for alias in mod.get_aliases(path):
+            if alias != mod.canonical_name(path):
+                owners.setdefault(alias, []).append(path)
+    rows = []
+    for alias, paths in sorted(owners.items()):
+        if canonical.get(alias) not in (None, *paths):
+            status = "shadowed"
+        else:
+            status = "consumed" if alias in referenced else "unconsumed"
+        rows.append((alias, status, sorted(paths)))
+    return rows
+
+
+def ca_main():
+    root = os.environ.get("MIOS_DRIFT_ROOT") or os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    report = "--report" in sys.argv[1:]
+    try:
+        mod = ca_import(root)
+        errors = ca_table_errors(mod)
+    except (ImportError, AttributeError) as error:
+        print("[compat-alias] FAIL: mios_toml.py declares no usable COMPAT_ALIAS table (%s)" % error, file=sys.stderr)
+        return 1
+    for error in errors:
+        print("[compat-alias] FAIL: %s" % error, file=sys.stderr)
+    if errors:
+        return 1
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            data = tomllib.load(fh)
+        with open(os.path.join(root, ca_REFERENCES), encoding="utf-8") as fh:
+            referenced = {line.strip() for line in fh if line.strip()}
+    except (OSError, ValueError) as error:
+        print("[compat-alias] FAIL: cannot read the SSOT or %s (%s), so no alias is classified"
+              % (ca_REFERENCES, error), file=sys.stderr)
+        return 1
+    rows = ca_rows(mod, data, referenced)
+    if not rows or not referenced:
+        print("[compat-alias] FAIL: %d alias(es) against %d referenced name(s) -- an empty side classifies nothing"
+              % (len(rows), len(referenced)), file=sys.stderr)
+        return 1
+    if report:
+        print("alias\tstatus\towner")
+        for alias, status, paths in rows:
+            print("%s\t%s\t%s" % (alias, status, ",".join(paths)))
+    count = {s: sum(1 for _, status, _ in rows if status == s) for s in ("consumed", "unconsumed", "shadowed")}
+    print("[compat-alias] OK: %d rule(s) and %d exact path(s) are sound; %d legacy name(s): %d consumed, "
+          "%d unconsumed (deprecation candidates), %d shadowed by a canonical name%s"
+          % (len(mod.COMPAT_ALIAS), len(mod.COMPAT_ALIAS_EXACT), len(rows), count["consumed"],
+             count["unconsumed"], count["shadowed"], "" if report else " -- list them with --report"),
+          file=sys.stderr if report else sys.stdout)
+    return 0
+
+
+_GATES = {"container-names": cn_main, "privileged-quadlets": pq_main, "service-urls": su_main, "daemon-governor": dg_main, "firstboot-degrade-open": fdo_main, "firstboot-provisioners": fp_main, "verify-images": vi_main, "resolver-twin": rt_main, "exec-start-resolves": es_main, "compat-alias": ca_main}
 
 
 def main() -> int:
