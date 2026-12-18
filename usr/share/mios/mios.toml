@@ -14849,7 +14849,7 @@ open_webui         = "ghcr.io/open-webui/open-webui:main"
 # hermes_workspace sidecar REMOVED -- replaced by the
 # hermes-agent's built-in dashboard at port 9119.
 code_server        = "ghcr.io/coder/code-server:4.139.1"   # pinned (-> MIOS_CODE_SERVER_VERSION): the workbench bake patches are release-bound; a bump that moves an anchor FAILS the build
-devpod             = "ghcr.io/loft-sh/devpod:v0.6.15"      # DevPod workspace container image (MPL-2.0)
+devpod             = "ghcr.io/loft-sh/devpod:v${MIOS_RDE_DEVPOD_VERSION}"      # DevPod workspace container image (MPL-2.0); the tag derives from [rde].devpod_version, the one literal
 guacamole          = "docker.io/guacamole/guacamole:latest"
 forge_runner       = "code.forgejo.org/forgejo/runner:latest"
 crowdsec           = "docker.io/crowdsecurity/crowdsec:latest"
