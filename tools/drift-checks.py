@@ -5224,6 +5224,53 @@ def check_memory_poisoning_scan() -> int:
     print(f"[drift-checks] memory-poisoning scan enabled (mode={mode}, judge={judge_mode}) matching SSOT")
     return 0
 
+def check_hex_literal_leak() -> int:
+    """A [colors] palette value written as #RRGGBB in a tracked file is a hardcode (task_2036).
+
+    Exempt: usr/share/mios/theme/templates/*.tmpl, usr/share/mios/theme/fixtures/*, and the
+    [security.hex_literal_allowlist].exempt_files regexes. Everything else fails.
+    """
+    import re, tomllib
+    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            ssot = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"hex-literal-leak: cannot read the SSOT: {exc}", file=sys.stderr)
+        return 1
+    palette = {v.lower() for v in (ssot.get("colors") or {}).values()
+               if isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v)}
+    if not palette:
+        print("hex-literal-leak: [colors] declares no #RRGGBB palette", file=sys.stderr)
+        return 1
+    allow = [re.compile(p) for p in ((ssot.get("security") or {}).get("hex_literal_allowlist") or {}).get("exempt_files", [])]
+    files, status = _tracked(root)
+    if files is None:
+        return status
+    rx = re.compile(r"#[0-9A-Fa-f]{6}\b")
+    viol = []
+    for rel in files:
+        if rel.startswith(("usr/share/mios/theme/templates/", "usr/share/mios/theme/fixtures/")) \
+                or any(a.search(rel) for a in allow):
+            continue
+        try:
+            with open(os.path.join(root, rel), "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        if b"\0" in raw[:4096]:
+            continue
+        for n, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
+            for m in rx.finditer(line):
+                if m.group(0).lower() in palette:
+                    viol.append(f"{rel}:{n}: hardcoded palette colour {m.group(0)} -- render it from [colors] "
+                                "via a theme template, or list the file in [security.hex_literal_allowlist]")
+    for v in viol:
+        print("Violation: " + v, file=sys.stderr)
+    if not viol:
+        print(f"[drift-checks] hex-literal-leak: no palette hex outside templates, fixtures and the allowlist ({len(files)} tracked files)")
+    return 1 if viol else 0
+
 def check_portal_product() -> int:
     """MiOS-Portal (MP-1 / MP-4): one SSOT spec, a product tree that only renders from it, and an
     explicit linkage exception. Fails on a pinned version, a literal colour or port, an
@@ -5486,7 +5533,7 @@ _SUBCOMMAND_NAMES = (
     "ps-port-fallback-ssot", "ps-encoding-and-bom", "unit-security",
     "unit-dependency-closure", "docs-ratchet", "generator-host-parity",
     "doc-port-scheme", "blade-reconcile-schema", "memory-poisoning-scan",
-    "preset-roster-complete", "portal-product",
+    "preset-roster-complete", "portal-product", "hex-literal-leak",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 
