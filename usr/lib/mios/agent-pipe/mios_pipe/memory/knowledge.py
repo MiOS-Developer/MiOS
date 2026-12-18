@@ -42,6 +42,7 @@ _MEMORY = None
 _PG_PRIMARY = False
 _turn_volatile_var = None
 _client_env_var = None
+_turn_tenant = None   # server._turn_tenant: the one principal path, injected by configure()
 _RECALL_POSSESSIVE_RE = None
 _KNOWLEDGE_URL_RE = None
 EMB_MODEL = None
@@ -89,7 +90,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
               db_read=None, pg_mirror=None, recent_satisfaction_verdicts=None,
               embed_one=None, cosine=None, anchor_tokens=None, shares_anchor=None,
               memory=None, pg_primary=None, turn_volatile_var=None,
-              client_env_var=None, recall_possessive_re=None, knowledge_url_re=None,
+              client_env_var=None, turn_tenant=None, recall_possessive_re=None, knowledge_url_re=None,
               agent_memory_recall_enabled=None, agent_memory_table=None,
               agent_memory_recall_k=None, agent_memory_recall_min_score=None,
               emb_model=None, emb_version=None, knowledge_table=None,
@@ -114,7 +115,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     global _db_fire, _db_post, _db_create, _db_update, _db_read, _pg_mirror
     global _recent_satisfaction_verdicts, _embed_one, _cosine, _anchor_tokens
     global _shares_anchor, _MEMORY, _PG_PRIMARY
-    global _turn_volatile_var, _client_env_var, _RECALL_POSSESSIVE_RE, _KNOWLEDGE_URL_RE
+    global _turn_volatile_var, _client_env_var, _turn_tenant, _RECALL_POSSESSIVE_RE, _KNOWLEDGE_URL_RE
     global AGENT_MEMORY_RECALL_ENABLED, AGENT_MEMORY_TABLE
     global AGENT_MEMORY_RECALL_K, AGENT_MEMORY_RECALL_MIN_SCORE
     global EMB_MODEL, EMB_VERSION, KNOWLEDGE_TABLE, KNOWLEDGE_STORE_ENABLED
@@ -142,6 +143,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     if pg_primary is not None: _PG_PRIMARY = pg_primary
     if turn_volatile_var is not None: _turn_volatile_var = turn_volatile_var
     if client_env_var is not None: _client_env_var = client_env_var
+    if turn_tenant is not None: _turn_tenant = turn_tenant
     if recall_possessive_re is not None: _RECALL_POSSESSIVE_RE = recall_possessive_re
     if knowledge_url_re is not None: _KNOWLEDGE_URL_RE = knowledge_url_re
     if agent_memory_recall_enabled is not None: AGENT_MEMORY_RECALL_ENABLED = agent_memory_recall_enabled
@@ -659,10 +661,7 @@ def _rls_owner() -> "Optional[str]":
     try:
         if str(_toml_section("pgvector").get("rls_mode", "off")).strip().lower() != "enforce":
             return None
-        env = _client_env_var.get()
-        env = env if isinstance(env, dict) else {}
-        owner = str(env.get("user_name") or env.get("user_email") or "").strip()
-        return owner or None
+        return _turn_tenant() if _turn_tenant else None
     except Exception:  # noqa: BLE001 -- degrade-open: never break recall
         return None
 
