@@ -1,17 +1,77 @@
 #!/usr/bin/env bash
-# AI-hint: Generates vfio-pci binding kargs/modprobe configuration from mios.toml [metal] SSOT.
+# AI-hint: Projects mios.toml [metal] into vfio-pci env; with --driverctl DIR resolves [metal.gpu] class selectors against the PCI bus and writes DIR/<pci-address> = vfio-pci (/etc/driverctl.d). Exits non-zero naming the device or class on any failure.
+# AI-related: usr/share/mios/mios.toml ([metal.gpu], [metal.gpu.classes]), automation/98-drift-checks.sh (check_metal_vfio)
+# Usage: mios-metal-vfio-gen [TOML] | mios-metal-vfio-gen [TOML] --driverctl DIR   (MIOS_PCI_SYSFS overrides /sys/bus/pci/devices)
 set -euo pipefail
 
-TOML="${1:-/usr/share/mios/mios.toml}"
+TOML=/usr/share/mios/mios.toml
+OUTDIR=""
+while (( $# )); do
+    case "$1" in
+        --driverctl) OUTDIR="${2:?mios-metal-vfio-gen: --driverctl needs a directory}"; shift 2 ;;
+        *) TOML="$1"; shift ;;
+    esac
+done
 
-ENABLED="$(python3 -c "import tomllib; f=open('${TOML}','rb'); d=tomllib.load(f); print(str(d.get('metal',{}).get('enabled', False)).lower())" 2>/dev/null || echo "False")"
-CPU_PCT="$(python3 -c "import tomllib; f=open('${TOML}','rb'); d=tomllib.load(f); print(d.get('metal',{}).get('guest_cpu_percent', 80))" 2>/dev/null || echo "80")"
-RAM_PCT="$(python3 -c "import tomllib; f=open('${TOML}','rb'); d=tomllib.load(f); print(d.get('metal',{}).get('guest_ram_percent', 80))" 2>/dev/null || echo "80")"
-DGPU_MODE="$(python3 -c "import tomllib; f=open('${TOML}','rb'); d=tomllib.load(f); print(d.get('metal',{}).get('dgpumode', 'vfio-pci'))" 2>/dev/null || echo "Vfio-pci")"
+exec python3 - "$TOML" "$OUTDIR" "${MIOS_PCI_SYSFS:-/sys/bus/pci/devices}" <<'PY'
+import os, re, sys, tomllib
 
-cat <<EOF
-MIOS_METAL_ENABLED="${ENABLED}"
-MIOS_METAL_GUEST_CPU_PERCENT="${CPU_PCT}"
-MIOS_METAL_GUEST_RAM_PERCENT="${RAM_PCT}"
-MIOS_METAL_DGPU_MODE="${DGPU_MODE}"
-EOF
+toml_path, outdir, sysfs = sys.argv[1:4]
+PCI = re.compile(r"\b[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]\b")
+
+def die(msg):
+    print("mios-metal-vfio-gen: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+try:
+    with open(toml_path, "rb") as fh:
+        metal = tomllib.load(fh).get("metal", {})
+except (OSError, tomllib.TOMLDecodeError) as e:
+    die("cannot read %s: %s" % (toml_path, e))
+
+gpu = metal.get("gpu", {})
+classes = gpu.get("classes", {})
+owner = {}
+for guest, sels in gpu.get("assignments", {}).items():
+    for sel in sels:
+        if PCI.search(str(sel)):
+            die("[metal.gpu].assignments.%s holds a PCI address literal %r; assign a class from [metal.gpu.classes]" % (guest, sel))
+        if sel not in classes:
+            die("[metal.gpu].assignments.%s names class %r that [metal.gpu.classes] does not define" % (guest, sel))
+        if sel in owner and owner[sel] != guest:
+            die("GPU class %r is assigned to both %r and %r" % (sel, owner[sel], guest))
+        owner[sel] = guest
+for name, c in classes.items():
+    if PCI.search(str(c)):
+        die("[metal.gpu.classes].%s holds a PCI address literal" % name)
+
+if outdir:
+    def read(dev, f):
+        try:
+            return open(os.path.join(sysfs, dev, f)).read().strip()
+        except OSError:
+            return ""
+    devs = sorted(os.listdir(sysfs)) if os.path.isdir(sysfs) else die("PCI bus %s not readable" % sysfs)
+    os.makedirs(outdir, exist_ok=True)
+    for cls, guest in sorted(owner.items()):
+        want = str(classes[cls].get("pci_class", "0x03")).lower()
+        allow_boot = classes[cls].get("boot_vga", False)
+        hits = [d for d in devs
+                if read(d, "class").lower().startswith(want)
+                and (allow_boot or read(d, "boot_vga") != "1")]
+        if not hits:
+            die("GPU class %r (guest %s) matched no PCI device under %s" % (cls, guest, sysfs))
+        for d in hits:
+            try:
+                with open(os.path.join(outdir, d), "w") as fh:
+                    fh.write("vfio-pci\n")
+            except OSError as e:
+                die("cannot bind device %s to vfio-pci: %s" % (d, e))
+            print("%s vfio-pci" % d)
+    sys.exit(0)
+
+print('MIOS_METAL_ENABLED="%s"' % str(metal.get("enabled", False)).lower())
+print('MIOS_METAL_GUEST_CPU_PERCENT="%s"' % metal.get("guest_cpu_percent", 80))
+print('MIOS_METAL_GUEST_RAM_PERCENT="%s"' % metal.get("guest_ram_percent", 80))
+print('MIOS_METAL_DGPU_MODE="%s"' % metal.get("dgpumode", "vfio-pci"))
+PY
