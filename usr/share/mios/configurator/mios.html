@@ -2173,6 +2173,13 @@ core_gateway = "10.89.0.1"
 delays_seconds = [0, 5, 15, 30]
 http_status_retry = [502, 503, 504]
 total_timeout_sec = 120
+[registry]
+enable = true
+mirrors = []
+auth_file = ""
+retries = 3
+retry_delay = "10s"
+on_rate_limit = "use-local"
 [k3s]
 machines = []
 agents = []
@@ -6860,6 +6867,11 @@ packages = ["python3", "python3-pip", "python3-devel", "nodejs", "npm", "chromiu
 [image.cuda]
 base = "ghcr.io/ublue-os/ucore-hci:stable-nvidia"
 packages = ["python3", "python3-pip", "python3-devel"]
+[install.answer]
+label = "MiOS-Repo"
+file = "mios-answer.toml"
+url = ""
+url_timeout_s = 30
 [bootc_install]
 root_fs_type = "ext4"
 bound_images = "stored"
@@ -10218,6 +10230,8 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 [resolver]
 max_key_divergence = 0
 max_value_divergence = 0
+config_history_dir = "/var/lib/mios/config-history"
+config_history_keep = 10
 [tasks]
 schema_from = "task_2248"
 schema_also = ["task_1120", "task_1157", "task_1158", "task_1159", "task_1160", "task_1161", "task_1162", "task_1163", "task_1164", "task_1165", "task_1166", "task_1167", "task_1168", "task_1169", "task_1170", "task_1171", "task_1172", "task_1928"]
