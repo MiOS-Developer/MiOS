@@ -23,6 +23,7 @@ do
     fi
 done
 
+chmod +x /usr/lib/greenboot/check/required.d/*.sh 2>/dev/null || true
 chmod +x /etc/greenboot/check/required.d/*.sh 2>/dev/null || true
 chmod +x /etc/greenboot/check/wanted.d/*.sh   2>/dev/null || true
 chmod +x /etc/greenboot/green.d/*.sh          2>/dev/null || true
