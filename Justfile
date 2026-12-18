@@ -167,6 +167,11 @@ cicd:
     bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
+# Template toolchain in strangler-fig order (compile, scaffold, conformance, parity) with the
+# no-delete-before-parity guard; stages and producers live in [template_gate] of mios.toml.
+template-gate:
+    bash ./tools/template-gate.sh
+
 # Local twin of the CI rust-gate: fmt, clippy, test, deny, audit over both
 # workspaces. Each step degrades open when cargo (or its subcommand) is absent,
 # unless MIOS_DRIFT_REQUIRE_TOOLS=1.
