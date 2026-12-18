@@ -832,6 +832,36 @@ import json
 import subprocess
 import shlex
 
+def rt_direct_binary(root, built=None):
+    """The mios-resolver the third leg runs: the in-tree build, else the
+    configured or installed one; None when this host has none."""
+    cands = [built] if built else []
+    d = os.environ.get("MIOS_NATIVE_BIN_DIR")
+    if d:
+        cands.append(os.path.join(d, "mios-resolver"))
+    cands += ["/usr/libexec/mios/mios-resolver", "/usr/bin/mios-resolver"]
+    return next((c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+
+
+def rt_crate_json_exports(binary, root, env):
+    """The crate's `--emit json` `exports` map, run under the pinned layer env."""
+    out = subprocess.check_output([binary, "--emit", "json", "--root", root], env=env,
+                                  stderr=subprocess.DEVNULL, timeout=120).decode("utf-8")
+    return {k: str(v) for k, v in json.loads(out)["exports"].items()}
+
+
+def rt_diff_exports(want, got, ignore, label):
+    """Mismatch lines between two export maps; empty and absent are equal."""
+    out = []
+    for k in sorted(set(want) | set(got)):
+        if k in ignore:
+            continue
+        a, b = want.get(k) or "", got.get(k) or ""
+        if a != b:
+            out.append(f"[{label}] Var {k}: pure Python {a!r}, crate {b!r}")
+    return out
+
+
 def rt_main():
     root = os.environ.get("MIOS_DRIFT_ROOT")
     if not root:
@@ -1004,6 +1034,19 @@ def rt_main():
         for k in sorted(set(pure_exports) | set(on_native)):
             if k not in ignore_vars and pure_exports.get(k) != on_native.get(k):
                 mismatches.append(f"[mios_toml.py on mios-resolver's tree] Var {k}: pure Python {pure_exports.get(k)!r}, on the native tree {on_native.get(k)!r}")
+
+    # Third leg: the crate's own `--emit json` against pure Python, with no
+    # userenv.sh between them. Absent binary => the two-way python==bash result
+    # above stands. crate==python and python==bash together give crate==bash.
+    direct = rt_direct_binary(root, native)
+    if direct:
+        try:
+            crate_exp = rt_crate_json_exports(direct, root, env)
+        except Exception as e:
+            mismatches.append(f"[mios-resolver --emit json] cannot run {direct}: {e}")
+        else:
+            tiers.append(("mios-resolver --emit json", None, direct))
+            mismatches.extend(rt_diff_exports(pure_exports, crate_exp, ignore_vars, "mios-resolver --emit json"))
 
     if mismatches:
         for m in mismatches:

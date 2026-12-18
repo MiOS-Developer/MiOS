@@ -1270,7 +1270,24 @@ import mios_toml
 for k, v in sorted(mios_toml.emit_exports().items()):
     print(k + "=" + str(v))
 ' 2>/dev/null | grep -E "$sel" | sort)"
+    # Third leg: the crate's own --emit json, no userenv.sh in between.
+    local crate_out
+    crate_out="$(env -i PATH="$PATH" HOME="$fix" XDG_CONFIG_HOME="$fix/.config" \
+        MIOS_VENDOR_TOML="$fix/vendor.toml" MIOS_VENDOR_TOML_D="$fix/vendor.d" \
+        MIOS_HOST_TOML="$fix/host.toml" MIOS_HOST_TOML_D="$fix/host.d" \
+        MIOS_USER_TOML="$fix/.config/mios/mios.toml" MIOS_USER_TOML_D="$fix/.config/mios/mios.d" \
+        "$_nat" --emit json --root "$fix" 2>/dev/null | "$PYTHON" -c '
+import json, sys
+for k, v in sorted(json.load(sys.stdin)["exports"].items()):
+    print(k + "=" + str(v))
+' 2>/dev/null | grep -E "$sel" | sort)"
     rm -rf "$fix" 2>/dev/null || true
+    if [[ -n "$py_out" && "$crate_out" != "$py_out" ]]; then
+        echo "        crate json -> $(printf '%s' "$crate_out" | tr '\n' ' ')" >&2
+        echo "        mios_toml  -> $(printf '%s' "$py_out"    | tr '\n' ' ')" >&2
+        _violation "resolver twin-parity mismatch: mios-resolver --emit json and mios_toml.py disagree on the layered MIOS_AI_* set"
+        return
+    fi
     if [[ -z "$bash_out" && -z "$py_out" ]]; then
         _violation "neither resolver emitted MIOS_AI_* for the layered fixture, so twin parity is unverified"
         return
@@ -1278,7 +1295,7 @@ for k, v in sorted(mios_toml.emit_exports().items()):
     if [[ "$bash_out" == "$py_out" ]]; then
         # Name both implementations: the old line said "userenv.sh and
         # mios_toml.py" while both legs were mios_toml.py.
-        echo "[98-drift-checks]   resolver twin parity: userenv.sh via native mios-resolver agrees with mios_toml.py on the layered MIOS_AI_* set"
+        echo "[98-drift-checks]   resolver twin parity: userenv.sh via native mios-resolver and mios-resolver --emit json agree with mios_toml.py on the layered MIOS_AI_* set"
     else
         # Was a SOFT WARNING with no _violation, so a real disagreement
         # between the twins reported success. Law 13 requires agreement.
