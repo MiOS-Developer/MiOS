@@ -7984,6 +7984,15 @@ cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
   aliases = ["target_session", "execution_target_id"]
   default = ""
 
+[verbs.verify_install_image]
+permission = "read"
+section    = "System"
+sig        = ""
+desc       = "Compare the running image digest with the digest recorded from the install media at install time (offline-safe; the registry is never the source). Exit 0 match, 1 mismatch, 2 no record."
+examples   = ["is this system the image I installed from?", "verify install provenance"]
+tier = "rare"
+cmd        = "mios-install-provenance verify"
+
 [verbs.verify_launch]
 permission = "read"
 hidden = true

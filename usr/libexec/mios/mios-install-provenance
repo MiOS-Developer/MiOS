@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# AI-hint: Install-provenance record and check. `record` stores the digest of the media an install actually came from (read from the local media, never the registry); `verify` compares the running image digest (bootc status) against that record.
+# AI-related: ../../share/mios/mios.toml
+# AI-functions: media_digest, running_digest, record, verify, main
+"""mios-install-provenance {record <media> | verify | show}
+
+record: digest of local media = its OCI index/manifest digest (oci-archive or
+  OCI layout dir with index.json) else sha256 of the file. Never asks a registry.
+verify: exit 0 match, 1 mismatch, 2 no record / no running digest.
+Paths and the bootc command come from [install_provenance] in mios.toml;
+MIOS_INSTALL_PROVENANCE_RECORD / MIOS_INSTALL_PROVENANCE_BOOTC override for scratch runs.
+"""
+import hashlib, json, os, subprocess, sys, tarfile, time
+
+RECORD = os.environ.get("MIOS_INSTALL_PROVENANCE_RECORD", "/var/lib/mios/install-provenance.json")
+BOOTC = os.environ.get("MIOS_INSTALL_PROVENANCE_BOOTC", "bootc")
+
+
+def _sha(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def media_digest(path):
+    if os.path.isdir(path):
+        idx = os.path.join(path, "index.json")
+        if not os.path.isfile(idx):
+            raise SystemExit(f"{path}: directory without index.json")
+        return _sha(open(idx, "rb").read())
+    if tarfile.is_tarfile(path):
+        with tarfile.open(path) as t:
+            try:
+                return _sha(t.extractfile("index.json").read())
+            except KeyError:
+                pass
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return "sha256:" + h.hexdigest()
+
+
+def running_digest():
+    try:
+        out = subprocess.run([BOOTC, "status", "--format=json"], capture_output=True, text=True, timeout=60).stdout
+        img = json.loads(out)["status"]["booted"]["image"]
+        return img.get("imageDigest") or ""
+    except Exception:
+        return ""
+
+
+def record(media):
+    d = media_digest(media)
+    os.makedirs(os.path.dirname(RECORD), exist_ok=True)
+    with open(RECORD, "w") as f:
+        json.dump({"source": "media", "media": os.path.basename(media), "digest": d,
+                   "recorded": int(time.time())}, f, indent=1)
+    print(d)
+    return 0
+
+
+def verify():
+    try:
+        want = json.load(open(RECORD))["digest"]
+    except (OSError, ValueError, KeyError):
+        print(json.dumps({"ok": False, "error": "no install record"}))
+        return 2
+    got = running_digest()
+    if not got:
+        print(json.dumps({"ok": False, "error": "running digest unavailable", "recorded": want}))
+        return 2
+    ok = got == want
+    print(json.dumps({"ok": ok, "recorded": want, "running": got}))
+    return 0 if ok else 1
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "record":
+        return record(argv[2])
+    if len(argv) >= 2 and argv[1] == "verify":
+        return verify()
+    if len(argv) >= 2 and argv[1] == "show":
+        print(open(RECORD).read())
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
