@@ -829,6 +829,9 @@ pub mod native_build {
                 );
                 let mut cmd = Command::new("rustup");
                 cmd.args(["run", channel, "cargo"]);
+                if verb == "build" && policy.auditable {
+                    cmd.arg("auditable");
+                }
                 cmd.current_dir(root.join(&selected.workspace))
                     .args([
                         verb,
@@ -1090,6 +1093,9 @@ struct NativeLinux {
     linker: String,
     rustflags: Vec<String>,
     pie: std::collections::BTreeMap<String, bool>,
+    /// Build with `cargo auditable build` so the locked dependency tree is embedded in the ELF.
+    #[serde(default)]
+    auditable: bool,
     #[serde(default)]
     #[allow(dead_code)]
     audit_scopes: Vec<String>,
@@ -1106,6 +1112,8 @@ pub struct NativeLinuxTarget {
     pub rustflags: Vec<String>,
     /// [build.native.linux].pie for this architecture: the artifact must be static-pie.
     pub pie: bool,
+    /// [build.native.linux].auditable: embed the dependency manifest (`cargo auditable build`).
+    pub auditable: bool,
 }
 
 /// Resolve build policy from the same catalog used for executable discovery.
@@ -1133,6 +1141,7 @@ fn linux_target(config: &NativeConfig, arch: &str) -> Result<NativeLinuxTarget, 
         linker: config.linux.linker.clone(),
         rustflags: config.linux.rustflags.clone(),
         pie,
+        auditable: config.linux.auditable,
     })
 }
 

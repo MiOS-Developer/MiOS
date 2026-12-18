@@ -1897,6 +1897,10 @@ jobs = 2
 targets = { x86_64 = "x86_64-unknown-linux-musl", aarch64 = "aarch64-unknown-linux-musl" }
 linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
+# Embed the locked dependency tree in every shipped ELF (`cargo auditable build`) so
+# `cargo audit bin <binary>` can scan a deployed host; the Containerfile rust-builder
+# installs cargo-auditable and records the build in sbom/binaries.tsv.
+auditable = true
 # Required ELF shape per target: true demands a static-pie (ET_DYN + DF_1_PIE,
 # so ASLR covers the image). x86_64-unknown-linux-musl links static-pie with
 # +crt-static since Rust 1.46 (rust-lang/rust#70740). aarch64-unknown-linux-musl
