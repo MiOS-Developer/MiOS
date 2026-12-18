@@ -7,7 +7,7 @@ Documentation=file:///usr/lib/mios/agents/opencode-gateway/server.py
 # the light inference lane (mios-llm-light), NOT the boot-time model fetch.
 After=network-online.target mios-llm-light.service
 Wants=network-online.target mios-llm-light.service
-# Makes [agents.opencode] endpoint :8633/v1 a REAL OpenAI endpoint so
+# Makes [agents.opencode] endpoint ([ports].opencode_gateway, :8780/v1) a REAL OpenAI endpoint so
 # agent-pipe's multi-agent fan-out (opencode secondary) + the primary path
 # (refine target_agent=opencode) can reach it. opencode has no native /v1
 # (its `serve` is opencode's own OpenAPI on :4096); this shim wraps
