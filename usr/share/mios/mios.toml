@@ -2142,6 +2142,7 @@ windows_shared = [
   "generate-names-registry",
   "mios-ai-config",
   "mios-aiplane-lint",
+  "mios-ascii-sweep",
   "mios-bake-plan",
   "mios-browser",
   "mios-comment-lex",
@@ -2269,7 +2270,7 @@ binaries = [
   "mios-browser", "mios-comment-lex", "mios-drift-runner", "mios-edge-status", "mios-hardcode-lint", "mios-render-quadlets",
   "mios-resolver", "mios-size-ceiling", "mios-ssot-lint", "mios-task", "mios-toml-get",
   "mios-template-compile", "mios-template-conform", "mios-toolchain-pin",
-  "mios-unit-gen", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
+  "mios-unit-gen", "mios-unit-sandbox-lint", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
   "mios-install", "mios-gen", "mios-mcp-runner", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot",
   "mios-install", "mios-gen", "mios-fanctl", "mios-flatpaks", "mios-controls", "mios-displays", "mios-shot",
 ]
@@ -5057,6 +5058,75 @@ no_group_delegate = [
   "mios-coderun-sandbox@.container",        # rootless user unit -- Delegate n/a
   "mios-microvm-krun@.container",           # rootless user unit -- Delegate n/a
 ]
+
+# Systemd sandbox fitness function (task_2133): mios-unit-sandbox-lint statically
+# lints every long-running [Service] unit against this directive floor. Rules are
+# Key=value: `true` = boolean on, `bounded` = set and not ALL/~, otherwise the
+# value must appear as a token. The [security.privileged_quadlets].root roster is
+# exempt by unit stem; documented per-unit deviations live in `exempt` (name =
+# reason). `baseline` is the shrink-only grandfather list of units that predate
+# the floor: a unit absent from it that is below the floor fails the gate, and a
+# listed unit that now meets the floor must be removed.
+[security.unit_sandbox]
+dirs = ["usr/lib/systemd/system"]
+skip_types = ["oneshot"]
+floor = [
+  "NoNewPrivileges=true",
+  "ProtectSystem=strict",
+  "PrivateTmp=true",
+  "CapabilityBoundingSet=bounded",
+  "SystemCallFilter=@system-service",
+]
+max_baseline = 45
+baseline = [
+  "hermes-dashboard.service",
+  "k3s-agent.service",
+  "k3s.service",
+  "llama-rpc-server.service",
+  "mios-account-sync.service",
+  "mios-agent-pipe.service",
+  "mios-agent-share.service",
+  "mios-agents.service",
+  "mios-attest.service",
+  "mios-cockpit-link.service",
+  "mios-compositor.service",
+  "mios-cron-director.service",
+  "mios-daemon.service",
+  "mios-fhs-sync.service",
+  "mios-finetune-serve.service",
+  "mios-gdm-remote.service",
+  "mios-hermes-browser-worker.service",
+  "mios-hermes-browser.service",
+  "mios-hermes-tail.service",
+  "mios-llm-distributed.service",
+  "mios-log-streamer.service",
+  "mios-mcp-gateway.service",
+  "mios-mcp.service",
+  "mios-mdns-mesh.service",
+  "mios-model-router.service",
+  "mios-node.service",
+  "mios-open-terminal.service",
+  "mios-opencode-gateway.service",
+  "mios-owui-signin.service",
+  "mios-policy-arbiter.service",
+  "mios-portal-person@.service",
+  "mios-power-sampler.service",
+  "mios-powerd.service",
+  "mios-rdp-usb@.service",
+  "mios-registry.service",
+  "mios-self-heal.service",
+  "mios-shared-data@.service",
+  "mios-ssh-ca.service",
+  "mios-thermald.service",
+  "mios-ttyd-bash.service",
+  "mios-ttyd-person@.service",
+  "mios-ttyd-powershell.service",
+  "mios-wol-proxy.service",
+  "miosd.service",
+  "ventulusd.service",
+]
+[security.unit_sandbox.exempt]
+"hermes-worker.service" = "NoNewPrivileges=false is a documented sudo grant (unit lines 87-95)"
 
 # Law 10 BARE-SAFE-ENV: /etc/mios/install.env is bare KEY=value, readable by
 # all three parsers (systemd EnvironmentFile=, bash source, podman --env-file).
@@ -26866,7 +26936,7 @@ max_tree_depth        = 9
 # Script mass that converts to Rust binaries; the AI plane is exempt.
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
 # drain goal: 80483 (floor before the step-16 re-baseline)
-max_tooling_python_lines = 104272   # module-test-coverage + static-linkage census folded into mios-gate (-618).
+max_tooling_python_lines = 104021   # module-test-coverage + static-linkage census folded into mios-gate (-618).
 
 # ADR-0030: 500 tracked files EACH per repo (dependencies included). Each tracked file counts in the
 # FIRST domain of `order` whose glob matches (fnmatch: * also crosses /). max_files only comes DOWN:
@@ -28248,6 +28318,15 @@ status  = "shipping"
 boot_proof = "unexercised"
 boot_unexercised_reason = "BIB writes the disk and verify-images checks its size and magic bytes; no job boots it, and artifact-boot has no raw entry"
 
+# The machine `miosd artifact-boot-test raw` boots this disk in under QEMU
+# (task_3524). Same shape the vhdx VM names; the boot test refuses a format
+# that declares none, so a disk with no [.vm] could be built and never booted.
+[deploy.formats.raw.vm]
+generation = 2
+processors = 4
+memory     = "8GB"
+switch     = "default"
+
 [deploy.formats.iso]
 title   = "installer ISO"
 summary = "a bootable installer that lays MiOS onto the machine it boots"
@@ -28444,7 +28523,7 @@ description = "Standing policy gates, CI verifiers, and drift checkers"
 replaces = []
 scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
-  "tools/audit-*.py", "tools/dev/ascii-sweep.py",
+  "tools/audit-*.py",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
   "usr/lib/mios/mios_comments.py",
   "automation/lib/mios_var_closure.py", "automation/validate-kargs.py",
@@ -28728,7 +28807,8 @@ description = "Test suites port only with the surface they guard; tools/test_*.p
 replaces = []
 # mios-wl-fixtures: test-only Wayland clients for the live window tests (never installed).
 # mios-golden: trycmd + insta golden masters, the parity oracle for every script-to-Rust port (never installed).
-crates = ["mios-wl-fixtures", "mios-golden"]
+# mios-fakeroot: test-only fake-root + recorded-invocation harness proving firstboot ports match bash (never installed).
+crates = ["mios-fakeroot", "mios-wl-fixtures", "mios-golden"]
 scope = ["tests/**", "tools/test_*.py", "usr/lib/mios/test_*.py", "usr/libexec/mios/test_*.py"]
 
 # The SSOT walk every MIOS_* export projection applies: mios-resolver (and so
@@ -32314,7 +32394,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-browser-worker.service".Unit]
 comment = "# AI-hint: Systemd unit for a SECOND headless ChromeDev flatpak providing a dedicated CDP endpoint at 127.0.0.1:9223 (own profile dir profile-w2) for the Hermes WORKER (:8643), so the worker's browser_* tool loop never stomps the primary...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 comment_1 = "# /usr/lib/systemd/system/mios-hermes-browser-worker.service\n#\n# A SECOND headless ChromeDev (com.google.ChromeDev flatpak) with CDP on\n# 127.0.0.1:9223 -- the dedicated browser for the Hermes WORKER (:8643).\n# Distinct from the primary :9222 browser (mios-hermes-browser.service): the CDP\n# supervisor attaches to the FIRST page target (Target.getTargets ->\n# next(type=='page')) over a shared browser-level socket, so two workers sharing\n# one browser would stomp each other's navigation/DOM/cookies. The launcher's\n# HERMES_BROWSER_CDP_PORT + HERMES_BROWSER_PROFILE_DIR overrides + profile-scoped\n# kill_existing make a second instance cleanly isolatable."
-Description = "'MiOS' Hermes-Browser-Worker (ChromeDev CDP :9223 for the worker)"
+Description = "'MiOS' Hermes-Browser-Worker (ChromeDev CDP :${MIOS_PORTS_CHROME_CDP_WORKER} for the worker)"
 Documentation = 'https://chromedevtools.github.io/devtools-protocol/'
 After = 'hermes-worker.service'
 Wants = 'hermes-worker.service'
@@ -32877,7 +32957,7 @@ comment_2 = "# Gateway run cwd + HOME (state, owned by mios-ai; created by the\n
 WorkingDirectory = '/var/lib/mios/opencode-gateway/work'
 Environment = 'HOME=/var/lib/mios/opencode-gateway/work'
 comment_3 = "# SSOT mirrors: [ports].opencode_gateway, [ai].opencode_bin/opencode_model/\n# opencode_provider/opencode_config, [ai].opencode_gateway_timeout_s."
-"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=8780', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
+"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=${MIOS_PORTS_OPENCODE_GATEWAY}', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
 comment_4 = "# Reuse the SHARED agent-plane venv interpreter (the shim is stdlib-only, but\n# this matches the agent-pipe pattern + keeps ONE interpreter). This venv is the\n# de-facto shared interpreter for hermes-agent, agent-pipe, and this gateway\n# (mios.toml [ai].agent_venv = /usr/lib/mios/agents/.venv)."
 ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agents/opencode-gateway/server.py'
 Restart = 'on-failure'

@@ -1,0 +1,10 @@
+# AI-hint: Cargo manifest for mios-unit-sandbox-lint -- static [Service] confinement-floor lint driven by [security.unit_sandbox].
+# AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
+[package]
+name = "mios-unit-sandbox-lint"
+version.workspace = true
+edition.workspace = true
+description = "Fail systemd service units below the SSOT confinement directive floor"
+
+[dependencies]
+toml.workspace = true

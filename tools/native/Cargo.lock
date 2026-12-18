@@ -2208,6 +2208,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-ascii-sweep"
+version = "0.3.0"
+
+[[package]]
 name = "mios-bake-plan"
 version = "0.3.0"
 dependencies = [
@@ -2287,6 +2291,10 @@ dependencies = [
  "serde_json",
  "toml",
 ]
+
+[[package]]
+name = "mios-fakeroot"
+version = "0.3.0"
 
 [[package]]
 name = "mios-fanctl"
@@ -2576,6 +2584,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
+name = "mios-unit-sandbox-lint"
+version = "0.3.0"
+dependencies = [
  "toml",
 ]
 

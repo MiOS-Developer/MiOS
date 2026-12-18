@@ -4970,6 +4970,7 @@ main() {
     check_cat_ssot
     check_no_blocking_in_async
     check_codemode_no_dynamic_exec
+    check_unit_sandbox_floor
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -6442,6 +6443,18 @@ sys.exit(1 if bad else 0)
 PYEOF
 )" || { _violations_from "check_no_pending_snapshots: " "$out"; return; }
     echo "[98-drift-checks]   no pending snapshot artifacts"
+}
+
+# --- every long-running [Service] unit meets the SSOT sandbox floor (task_2133) ---
+check_unit_sandbox_floor() {
+    echo "[98-drift-checks] every long-running service unit meets the [security.unit_sandbox] floor"
+    local bin out
+    if ! bin="$(native_bin mios-unit-sandbox-lint)"; then
+        _violation "mios-unit-sandbox-lint is not built, so check_unit_sandbox_floor could not run -- build it: cd tools/native && cargo build -p mios-unit-sandbox-lint"
+        return
+    fi
+    out="$("$bin" --root "$ROOT" 2>&1)" || { _violations_from "check_unit_sandbox_floor: " "$out"; return; }
+    echo "[98-drift-checks]   no unit below the sandbox floor outside the baseline"
 }
 
 main "$@"
