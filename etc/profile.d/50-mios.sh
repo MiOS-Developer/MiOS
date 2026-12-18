@@ -833,7 +833,7 @@ unset _u_ff
 if [ "${MIOS_THEME_PROJECTED:-}" != 1 ] && [ -x /usr/libexec/mios/mios-unit-gen ] && [ -x /usr/libexec/mios/mios-gen ]; then
     _mios_projection="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/mios-terminal"
     [ -z "${MIOS_OMP_THEME:-}" ] || _mios_projection="${MIOS_OMP_THEME%/*}"
-    if /usr/libexec/mios/mios-gen render-tmux-theme --runtime "$_mios_projection"; then
+    if /usr/libexec/mios/mios-gen render-tmux-theme --root / --runtime "$_mios_projection"; then
         export MIOS_OMP_THEME="$_mios_projection/mios.omp.json"
         # Refresh only the MiOS human server ([terminal].socket_root/tmux-UID/[keybindings].socket_name), and
         # only when its loaded conf digest differs from this render: foreign tmux servers never get MiOS keys,

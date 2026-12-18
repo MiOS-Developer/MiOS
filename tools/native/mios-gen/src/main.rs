@@ -3705,7 +3705,14 @@ fn main() -> ExitCode {
             status_position,
         } => {
             if let Some(dir) = runtime {
-                let r = resolve_root(root);
+                // Terminals and login shells start this from any directory.
+                let r = tmux_os_root(
+                    root,
+                    env::var("MIOS_DRIFT_ROOT").ok().as_deref(),
+                    env::var("MIOS_ROOT").ok().as_deref(),
+                    Path::new("."),
+                    Path::new("/"),
+                );
                 (
                     "render-tmux-theme",
                     "usr/share/mios/tmux/mios-theme.tmux.conf",
