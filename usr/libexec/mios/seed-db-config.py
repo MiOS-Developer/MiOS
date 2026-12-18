@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS system and orchestration module providing seed-db-config capabilities.
 # AI-related: /usr/share/mios/mios.toml, automation/, mios-find, mios-bootstrap, https://github.com/mios-dev/mios-bootstrap/blob/main/field/autounattend/mios-debloat.json, https://github.com/mios-dev/mios-bootstrap/blob/main/field/autounattend/mios-xbox-features.txt
-# AI-functions: get_seeded_sections, secret_paths, without_secrets, config_kv_rows, main
+# AI-functions: get_seeded_sections, secret_paths, without_secrets, config_kv_rows, verb_kv_rows, main
 
 import os
 import json
@@ -21,6 +21,9 @@ _CANONICAL_SECTIONS = {
     'agent_cli', 'keybindings', 'headscale', 'tailscale', 'aliases', 'workspace', 'generation',
     'node', 'open_terminal', 'updates', 'guacamole', 'streaming', 'nanokvm',
     'autounattend', 'hardware', 'smoke_tests', 'remote', 'boot', 'host', 'rde', 'spec', 'user_units', 'system', 'mons', 'settings_page',
+    # [packages] as written: package_set holds pkgs/enable/base_image_ref and is laid over
+    # this row on the way back out, so the keys it has no column for survive the round trip.
+    'packages',
     'monitor', 'shared_login', 'k3s', 'ps5', 'ide'
 }
 
@@ -75,11 +78,24 @@ def without_secrets(data: dict) -> dict:
     return clean
 
 def config_kv_rows(data: dict) -> list:
-    """(scope, key, JSON value) for every vendor-layer config_kv row, secrets withheld."""
+    """(scope, key, JSON value) for every vendor-layer config_kv row, secrets withheld.
+    [routing.domains] is included as written: domain_verb decides membership and
+    description, and this row keeps the written order of each verbs list."""
     data = without_secrets(data)
     return [(sec, k, json.dumps(val)) for sec in get_seeded_sections(data)
             if isinstance(data.get(sec), dict)
-            for k, val in data[sec].items() if not (sec == "routing" and k == "domains")]
+            for k, val in data[sec].items()]
+
+def verb_kv_rows(data: dict) -> list:
+    """(scope, key, JSON value) for every [verbs.<name>] table as written. The verb table
+    holds the dispatch columns and is the authority for them; this row keeps the fields it
+    has no column for and which keys were spelled out rather than left to [verbs._defaults],
+    so materialize-config-toml.py can reproduce the table exactly."""
+    verbs = without_secrets(data).get("verbs")
+    if not isinstance(verbs, dict):
+        return []
+    return [("verbs", name, json.dumps(cfg)) for name, cfg in verbs.items()
+            if name != "_defaults" and isinstance(cfg, dict)]
 
 def get_build_phases(toml_path):
     """Read the Rust phase registry; unavailable native policy fails before SQL."""
@@ -168,7 +184,7 @@ def main():
                     (json.dumps(defaults),)
                 )
 
-                for sec, k, val in config_kv_rows(data):
+                for sec, k, val in config_kv_rows(data) + verb_kv_rows(data):
                     cur.execute(
                         """
                         INSERT INTO config_kv (scope, key, value, layer, description)

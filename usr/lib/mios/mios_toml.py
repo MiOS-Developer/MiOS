@@ -1035,391 +1035,243 @@ def _port_alias_stems():
     return _PORT_ALIAS_STEMS
 
 
+def _port_alias_rule():
+    """The [ports] COMPAT_ALIAS rule: a key has legacy names only when the derivation table lists it."""
+    stems = {key.upper().replace(".", "_").replace("-", "_"): stem for key, stem in _port_alias_stems().items()}
+    return {"prefix": ("ports.",), "default": (),
+            "keys": {key: ("MIOS_PORT_{}", "MIOS_{}_PORT") for key in stems},
+            "rename": {key: stem for key, stem in stems.items() if key != stem}}
+
+
+# COMPAT-ALIAS: the one declaration of every legacy MIOS_* spelling a dotted SSOT
+# path still answers to (ADR-0015). get_aliases() below only interprets it, and
+# userenv.sh carries no alias rule of its own: its Python tier prints this module's
+# exports and its native tier is the names.rs twin (Law 13), which
+# `tools/check-runtime.py resolver-twin` holds equal to this table.
+#
+# An exact path wins outright. Otherwise the FIRST rule whose prefix matches
+# decides and later rules are never consulted. Within a rule the text after the
+# prefix is upper-cased, each character of "fold" (default ".-") becomes "_", and
+# the result is looked up as: "keys" (whole name), then "starts", then "ends",
+# then "default". "{}" in a name is that folded text, after "rename" when the rule
+# has one; () means no alias. "fold"
+# only matters to a rule that names specific keys, and it is kept per rule
+# because the spellings it distinguishes are already published names.
+COMPAT_ALIAS_EXACT = {
+    "identity.username": ("MIOS_USER", "MIOS_DEFAULT_USER"),
+    "identity.uid": ("MIOS_UID", "MIOS_USER_UID"),
+    "identity.fullname": ("MIOS_USER_FULLNAME",),
+    "identity.hostname": ("MIOS_HOSTNAME", "MIOS_DEFAULT_HOST"),
+    "identity.shell": ("MIOS_USER_SHELL", "MIOS_DEFAULT_SHELL"),
+    "identity.groups": ("MIOS_USER_GROUPS", "MIOS_DEFAULT_GROUPS"),
+    "identity.default_password": ("MIOS_DEFAULT_PASSWORD",),
+    "accounts.db_backed": ("MIOS_ACCOUNTS_DB_BACKED",),
+    "locale.timezone": ("MIOS_TIMEZONE", "MIOS_DEFAULT_TIMEZONE"),
+    "locale.keyboard_layout": ("MIOS_KEYBOARD", "MIOS_DEFAULT_KEYBOARD"),
+    "locale.language": ("MIOS_LOCALE", "MIOS_DEFAULT_LOCALE"),
+    "auth.ssh_key_action": ("MIOS_SSH_KEY_ACTION",),
+    "auth.password_policy": ("MIOS_PASSWORD_POLICY",),
+    "network.firewalld_default_zone": ("MIOS_FIREWALLD_ZONE",),
+    "agents.hermes.endpoint": ("MIOS_HERMES_WORKER_ENDPOINT",),
+    "polish.timeout_seconds": ("MIOS_POLISH_TIMEOUT_S",),
+    "refine.timeout_seconds": ("MIOS_REFINE_TIMEOUT_S",),
+    "security.fapolicyd_observe.enable": ("MIOS_FAPOLICYD_OBSERVE_ENABLE",),
+    "uki.verity_uki_build": ("MIOS_UKI_VERITY_BUILD",),
+    "user.hostname": ("MIOS_HOSTNAME",),
+    "user.name": ("MIOS_USER_FULLNAME",),
+    "flatpaks.install": ("MIOS_FLATPAKS",),
+    "meta.mios_version": ("MIOS_VERSION",),
+    "fs_watcher.watch_dirs": ("MIOS_FS_WATCHER_DIRS",),
+}
+
+COMPAT_ALIAS = (
+    {"prefix": ("converge.",), "default": ("MIOS_CONV_{}",)},
+    {"prefix": ("ai.vllm.",), "default": ("MIOS_VLLM_{}",),
+     "keys": {"V1_ENGINE": ("MIOS_VLLM_USE_V1",)}},
+    {"prefix": ("ai.sglang.",), "default": ("MIOS_SGLANG_{}",),
+     "keys": {"UNIFIED_RADIX_TREE": ("MIOS_SGLANG_ENABLE_UNIFIED_RADIX_TREE",),
+              "HIERARCHICAL_CACHE": ("MIOS_SGLANG_ENABLE_HIERARCHICAL_CACHE",)}},
+    {"prefix": ("portal.",), "default": ("MIOS_PORTAL_{}",),
+     "keys": {"PUBLIC_HOST": ("MIOS_PUBLIC_HOST",)}},
+    {"prefix": ("a2a.",), "fold": ".", "default": ("MIOS_A2A_{}",),
+     "keys": {"PUBLIC_DOMAIN": ("MIOS_PUBLIC_DOMAIN",)}},
+    # Every other [ai] key has a canonical name only.
+    {"prefix": ("ai.",), "default": (),
+     "keys": {"API_KEY": ("MIOS_AI_KEY",), "KEY": ("MIOS_AI_KEY",),
+              "EMBED_MODEL": ("MIOS_VERB_EMBED_MODEL",),
+              "STACK_MODEL": ("MIOS_STACK_MODEL",),
+              "CHAT_VISION_MODEL": ("MIOS_AGENT_PIPE_VISION_MODEL",),
+              "AGENT_VENV": ("MIOS_HERMES_VENV",),
+              "AGENT_INSTALL_DIR": ("MIOS_HERMES_DIR",),
+              "MICRO_MODEL": ("MIOS_MICRO_MODEL",),
+              "MICRO_ENDPOINT": ("MIOS_MICRO_ENDPOINT",),
+              "OPENCODE_GATEWAY_WORKDIR": ("MIOS_OPENCODE_WORKDIR",),
+              "OPENCODE_GATEWAY_TIMEOUT_S": ("MIOS_OPENCODE_TIMEOUT_S",),
+              "ENDPOINT": ("MIOS_AI_{}", "MIOS_{}"), "MODEL": ("MIOS_AI_{}", "MIOS_{}"),
+              "SYSTEM_PROMPT_FILE": ("MIOS_{}",), "TOKENIZER_BACKEND": ("MIOS_{}",),
+              "TOKENIZER_ENCODING": ("MIOS_{}",), "TOKENIZER_CACHE_DIR": ("MIOS_{}",),
+              "TOKENIZER_PATH": ("MIOS_{}",), "HERMES_AGENT_REPO": ("MIOS_{}",),
+              "HERMES_AGENT_REF": ("MIOS_{}",), "HERMES_BACKEND_URL": ("MIOS_{}",),
+              "MCP_REGISTRY": ("MIOS_{}",)},
+     "starts": (("OPENCODE_", ("MIOS_{}",)),)},
+    # AI_RAM_FLOOR_GB is deliberately not special-cased: [ai].ram_floor_gb owns
+    # that name already, with a different value (task_964; names.rs twin).
+    {"prefix": ("build.",), "fold": ".", "default": ("MIOS_BUILD_{}",),
+     "keys": {"LOCAL_TAG": ("MIOS_{}",), "RECHUNK_MAX_LAYERS": ("MIOS_{}",)}},
+    {"prefix": ("code_mode.",), "default": ("MIOS_CODEMODE_{}",)},
+    {"prefix": ("colors.",), "fold": "", "default": ("MIOS_COLOR_{}",),
+     "starts": (("ANSI_", ("MIOS_{}",)),)},
+    {"prefix": ("frontier.",), "fold": "", "default": ("MIOS_A2O_{}",),
+     "keys": {"STREAM_TO_REASONING": ("MIOS_A2O_STREAM_REASONING",)}},
+    {"prefix": ("paths.",), "fold": "", "default": ("MIOS_{}",),
+     "keys": {"MIOS_TOML": ("MIOS_TOML",),
+              "WSL_FIRSTBOOT_DONE": ("MIOS_WSLBOOT_DONE",),
+              "LAUNCHER_SOCKET": ("MIOS_LAUNCHER_SOCKET",),
+              "MIOS_LAUNCHER_SOCKET": ("MIOS_LAUNCHER_SOCKET",)}},
+    # [units].forge -> MIOS_UNIT_FORGE (the name every consumer already uses).
+    # Unit names carry '-' and '.' (var-lib-nfs-rpc_pipefs.mount); get_aliases
+    # folds every alias to a shell identifier, or `export` rejects the assignment.
+    {"prefix": ("units.",), "default": ("MIOS_UNIT_{}",)},
+    # [urls].forge -> MIOS_FORGE_URL. task_957: non_addressable is a list of port
+    # KEYS, not a URL. [bootstrap].bootstrap_repo writes MIOS_BOOTSTRAP_REPO_URL,
+    # so the [urls] key of that name stays unaliased (names.rs twin).
+    {"prefix": ("urls.",), "fold": "", "default": ("MIOS_{}_URL",),
+     "keys": {"LOCAL_FORGE_REPO": ("MIOS_LOCAL_FORGE_REPO",),
+              "BOOTSTRAP_REPO": (), "NON_ADDRESSABLE": ()}},
+    {"prefix": ("pgvector.", "pg."), "default": ("MIOS_PG_{}", "MIOS_PGVECTOR_{}"),
+     "keys": {"DB_BACKEND": ("MIOS_DB_BACKEND",), "RLS_ENABLE": ("MIOS_DB_RLS_ENABLE",)}},
+    {"prefix": ("routing.",), "unless": ("routing.domains.",), "default": ("MIOS_{}",)},
+    {"prefix": ("verity.",), "default": ("MIOS_{}",)},
+    {"prefix": ("llamacpp.",), "fold": "", "default": ("MIOS_LLAMACPP_{}",),
+     "keys": {"CPU_NODE_THREADS": ("MIOS_CPU_NODE_THREADS",)}},
+    {"prefix": ("network.quadlet.",), "fold": "", "default": (),
+     "keys": {"CORE_GATEWAY": ("MIOS_CORE_NET_GATEWAY",),
+              "CORE_SUBNET": ("MIOS_CORE_NET_SUBNET",),
+              "NETWORK": ("MIOS_QUADLET_NETWORK",),
+              "SUBNET": ("MIOS_QUADLET_SUBNET",)}},
+    # Allocation SCHEMA (base/stride/members/pinned), not a port. Emitting
+    # MIOS_PORT_CATEGORIES_<CAT>_BASE would invent ports that have no
+    # [ports].<name> key and trip the globals-parity gate.
+    {"prefix": ("ports.categories.",), "default": ()},
+    # MIOS_PORT_<stem> and MIOS_<stem>_PORT, alongside the section-generic MIOS_PORTS_<x>,
+    # for the keys reference/alias-derivation.tsv lists and no other (names.rs twin).
+    _port_alias_rule(),
+    {"prefix": ("image.sidecars.",), "default": ("MIOS_{}_IMAGE", "MIOS_{}_VERSION"),
+     "ends": (("_VERSION", ("MIOS_{}",)),)},
+    # [services.<group>].<key>: "groups" selects on the folded service name, and a
+    # leaf directly under [services] has no alias. [image.sidecars].forge is
+    # MIOS_FORGE_IMAGE's one writer (names.rs twin).
+    {"prefix": ("services.",), "default": ("MIOS_{group}_{}",),
+     "groups": {
+         "WEBTOOLS": {"default": (),
+                      "keys": {"USER": ("MIOS_WEBTOOLS_{}",), "UID": ("MIOS_WEBTOOLS_{}",),
+                               "GID": ("MIOS_WEBTOOLS_{}",),
+                               "CDP_URL": ("MIOS_CRAWL_CDP_URL",),
+                               "CAMOUFOX": ("MIOS_CRAWL_CAMOUFOX",),
+                               "MIN_CHARS": ("MIOS_CRAWL_MIN_CHARS",)},
+                      "starts": (("FIRECRAWL_", ("MIOS_{}",)), ("CRAWL4AI_", ("MIOS_{}",)))},
+         "FORGE": {"default": ("MIOS_{group}_{}",), "keys": {"IMAGE": ()}},
+     }},
+    {"prefix": ("storage.cephfs.",), "default": ("MIOS_CEPHFS_{}",),
+     "keys": {"XDG_CACHE_HOME_OVERRIDE": ("MIOS_XDG_CACHE_LOCAL_PATH",)}},
+    {"prefix": ("wsl2.",), "default": ("MIOS_WSL2_{}",),
+     "keys": {"DESKTOP_COMPAT_GDK_BACKEND": ("MIOS_WSLG_GDK_BACKEND",),
+              "DESKTOP_COMPAT_MOZ_WAYLAND": ("MIOS_WSLG_MOZ_WAYLAND",),
+              "DESKTOP_COMPAT_QT_PLATFORM": ("MIOS_WSLG_QT_PLATFORM",),
+              "DEV_VM_QUADLET_NETWORK_MODE": ("MIOS_QUADLET_DEV_NETWORK_MODE",)}},
+    {"prefix": ("image.",), "default": (),
+     "keys": {"BRANCH": ("MIOS_BRANCH",), "BASE": ("MIOS_BASE_IMAGE",),
+              "BIB": ("MIOS_BIB_IMAGE",), "LOCAL_TAG": ("MIOS_LOCAL_TAG",),
+              "REF": ("MIOS_IMAGE_{}",), "NAME": ("MIOS_IMAGE_{}",),
+              "TAG": ("MIOS_IMAGE_{}",)}},
+    {"prefix": ("versions.",), "default": ("MIOS_VERSION_{}",)},
+    {"prefix": ("desktop.",), "default": (),
+     "keys": {"COLOR_SCHEME": ("MIOS_COLOR_SCHEME",), "FLATPAKS": ("MIOS_FLATPAKS",),
+              "SESSION": ("MIOS_DESKTOP_{}",)}},
+    {"prefix": ("bootstrap.dev_vm.",), "default": (),
+     "keys": {"MACHINE_NAME": ("MIOS_BUILDER_DISTRO",),
+              "WSL_DISTRO": ("MIOS_WSL_DISTRO",),
+              "DISK_SIZE_GB": ("MIOS_DEV_VM_DISK_GB",),
+              "GPU_PASSTHROUGH": ("MIOS_DEV_VM_GPU",),
+              "HOST_RESERVE_CPU_PCT": ("MIOS_DEV_VM_CPU_RESERVE_PCT",),
+              "HOST_RESERVE_CPU_MIN": ("MIOS_DEV_VM_CPU_RESERVE_MIN",),
+              "HOST_RESERVE_MEMORY_PCT": ("MIOS_DEV_VM_MEMORY_RESERVE_PCT",),
+              "HOST_RESERVE_MEMORY_GB": ("MIOS_DEV_VM_MEMORY_RESERVE_GB",),
+              "HOST_RESERVE_DISK_GB": ("MIOS_DEV_VM_DISK_RESERVE_GB",),
+              "BASE_IMAGE": ("MIOS_DEV_VM_{}",), "CPUS": ("MIOS_DEV_VM_{}",),
+              "MEMORY_MB": ("MIOS_DEV_VM_{}",)}},
+    {"prefix": ("bootstrap.host_storage.",), "default": (),
+     "keys": {"SHRINK_MB": ("MIOS_DATA_DISK_MB",),
+              "DRIVE_LETTER": ("MIOS_DATA_DISK_LETTER",)}},
+    {"prefix": ("bootstrap.",), "default": (),
+     "keys": {"MIOS_REPO": ("MIOS_REPO_URL",),
+              "BOOTSTRAP_REPO": ("MIOS_BOOTSTRAP_REPO_URL",),
+              "MODE": ("MIOS_BOOTSTRAP_{}",)}},
+    {"prefix": ("reliability.",), "default": ("MIOS_RELIABILITY_{}",)},
+    # Reached only by routing.domains.*, which the rule above leaves alone.
+    {"prefix": ("routing.",), "default": ("MIOS_ROUTING_{}",)},
+    {"prefix": ("mios-find.", "mios_find."), "default": ("MIOS_FIND_{}",)},
+    {"prefix": ("mios.",), "default": ("MIOS_{}",)},
+    {"prefix": ("code_server.",), "default": ("MIOS_CODE_SERVER_{}",)},
+    # offline.backup_<x> and offline.backup.<x> name the same alias.
+    {"prefix": ("offline.backup",), "need": "_.", "default": ("MIOS_PG_BACKUP_{}", "MIOS_OFFLINE_BACKUP_{}")},
+    {"prefix": ("postgres.", "db."),
+     "default": ("MIOS_DB_{}", "MIOS_POSTGRES_{}", "MIOS_PG_{}", "MIOS_PGVECTOR_{}")},
+)
+
+
+_ALIAS_SLOT = re.compile(r"\{(group)?\}")
+
+
+def _alias_fold(text, fold):
+    text = text.upper()
+    for char in fold:
+        text = text.replace(char, "_")
+    return text
+
+
+def _alias_names(rule, key):
+    keys = rule.get("keys", {})
+    if key in keys:
+        return keys[key]
+    for head, names in rule.get("starts", ()):
+        if key.startswith(head):
+            return names
+    for tail, names in rule.get("ends", ()):
+        if key.endswith(tail):
+            return names
+    return rule["default"]
+
+
 def get_aliases(dotted_path):
-    aliases = []
-
-    if dotted_path.startswith("converge."):
-        aliases.append("MIOS_CONV_" + dotted_path[len("converge."):].upper().replace(".", "_").replace("-", "_"))
-    elif dotted_path.startswith("ai.vllm."):
-        suffix = dotted_path[len("ai.vllm."):].upper().replace(".", "_").replace("-", "_")
-        if suffix == "V1_ENGINE":
-            aliases.append("MIOS_VLLM_USE_V1")
-        else:
-            aliases.append(f"MIOS_VLLM_{suffix}")
-    elif dotted_path.startswith("ai.sglang."):
-        suffix = dotted_path[len("ai.sglang."):].upper().replace(".", "_").replace("-", "_")
-        if suffix == "UNIFIED_RADIX_TREE":
-            aliases.append("MIOS_SGLANG_ENABLE_UNIFIED_RADIX_TREE")
-        elif suffix == "HIERARCHICAL_CACHE":
-            aliases.append("MIOS_SGLANG_ENABLE_HIERARCHICAL_CACHE")
-        else:
-            aliases.append(f"MIOS_SGLANG_{suffix}")
-
-    elif dotted_path == "identity.username":
-        aliases.extend(["MIOS_USER", "MIOS_DEFAULT_USER"])
-    elif dotted_path == "identity.uid":
-        aliases.extend(["MIOS_UID", "MIOS_USER_UID"])
-    elif dotted_path == "identity.fullname":
-        aliases.append("MIOS_USER_FULLNAME")
-    elif dotted_path == "identity.hostname":
-        aliases.extend(["MIOS_HOSTNAME", "MIOS_DEFAULT_HOST"])
-    elif dotted_path == "identity.shell":
-        aliases.extend(["MIOS_USER_SHELL", "MIOS_DEFAULT_SHELL"])
-    elif dotted_path == "identity.groups":
-        aliases.extend(["MIOS_USER_GROUPS", "MIOS_DEFAULT_GROUPS"])
-    elif dotted_path == "identity.default_password":
-        aliases.append("MIOS_DEFAULT_PASSWORD")
-    elif dotted_path == "accounts.db_backed":
-        aliases.append("MIOS_ACCOUNTS_DB_BACKED")
-
-    elif dotted_path == "locale.timezone":
-        aliases.extend(["MIOS_TIMEZONE", "MIOS_DEFAULT_TIMEZONE"])
-    elif dotted_path == "locale.keyboard_layout":
-        aliases.extend(["MIOS_KEYBOARD", "MIOS_DEFAULT_KEYBOARD"])
-    elif dotted_path == "locale.language":
-        aliases.extend(["MIOS_LOCALE", "MIOS_DEFAULT_LOCALE"])
-
-    elif dotted_path == "auth.ssh_key_action":
-        aliases.append("MIOS_SSH_KEY_ACTION")
-    elif dotted_path == "auth.password_policy":
-        aliases.append("MIOS_PASSWORD_POLICY")
-
-    elif dotted_path == "network.firewalld_default_zone":
-        aliases.append("MIOS_FIREWALLD_ZONE")
-
-    elif dotted_path.startswith("portal."):
-        suffix = dotted_path[len("portal."):].upper().replace(".", "_").replace("-", "_")
-        if suffix == "PUBLIC_HOST":
-            aliases.append("MIOS_PUBLIC_HOST")
-        else:
-            aliases.append(f"MIOS_PORTAL_{suffix}")
-
-    elif dotted_path.startswith("a2a."):
-        name = dotted_path[len("a2a."):].upper().replace(".", "_")
-        if name == "DISCOVER_PORT":
-            aliases.append("MIOS_A2A_DISCOVER_PORT")
-        elif name == "PUBLIC_DOMAIN":
-            aliases.append("MIOS_PUBLIC_DOMAIN")
-        else:
-            aliases.append(f"MIOS_A2A_{name}")
-
-    elif dotted_path == "agents.hermes.endpoint":
-        aliases.append("MIOS_HERMES_WORKER_ENDPOINT")
-
-    elif dotted_path.startswith("ai.") and not dotted_path.startswith("ai.vllm.") and not dotted_path.startswith("ai.sglang."):
-        suffix = dotted_path[len("ai."):].upper().replace(".", "_").replace("-", "_")
-        if suffix == "API_KEY" or suffix == "KEY":
-            aliases.append("MIOS_AI_KEY")
-        elif suffix == "EMBED_MODEL":
-            aliases.append("MIOS_VERB_EMBED_MODEL")
-        elif suffix == "STACK_MODEL":
-            aliases.append("MIOS_STACK_MODEL")
-        elif suffix == "CHAT_VISION_MODEL":
-            aliases.append("MIOS_AGENT_PIPE_VISION_MODEL")
-        elif suffix == "AGENT_VENV":
-            aliases.append("MIOS_HERMES_VENV")
-        elif suffix == "AGENT_INSTALL_DIR":
-            aliases.append("MIOS_HERMES_DIR")
-        elif suffix == "MICRO_MODEL":
-            aliases.append("MIOS_MICRO_MODEL")
-        elif suffix == "MICRO_ENDPOINT":
-            aliases.append("MIOS_MICRO_ENDPOINT")
-        elif suffix == "OPENCODE_GATEWAY_WORKDIR":
-            aliases.append("MIOS_OPENCODE_WORKDIR")
-        elif suffix == "OPENCODE_GATEWAY_TIMEOUT_S":
-            aliases.append("MIOS_OPENCODE_TIMEOUT_S")
-        elif suffix.startswith("OPENCODE_"):
-            aliases.append(f"MIOS_{suffix}")
-        elif suffix in {"ENDPOINT", "MODEL"}:
-            aliases.extend([f"MIOS_AI_{suffix}", f"MIOS_{suffix}"])
-        elif suffix in {"SYSTEM_PROMPT_FILE", "TOKENIZER_BACKEND",
-                        "TOKENIZER_ENCODING", "TOKENIZER_CACHE_DIR", "TOKENIZER_PATH",
-                        "HERMES_AGENT_REPO", "HERMES_AGENT_REF", "HERMES_BACKEND_URL",
-                        "MCP_REGISTRY"}:
-            aliases.append(f"MIOS_{suffix}")
-
-    elif dotted_path.startswith("build."):
-        name = dotted_path[len("build."):].upper().replace(".", "_")
-        # AI_RAM_FLOOR_GB is deliberately absent: [ai].ram_floor_gb owns that
-        # name already, with a different value (task_964; aliases.rs twin).
-        if name in {"LOCAL_TAG", "RECHUNK_MAX_LAYERS"}:
-            aliases.append(f"MIOS_{name}")
-        else:
-            aliases.append(f"MIOS_BUILD_{name}")
-
-    elif dotted_path.startswith("code_mode."):
-        name = dotted_path[len("code_mode."):].upper()
-        aliases.append(f"MIOS_CODEMODE_{name}")
-
-    elif dotted_path.startswith("colors."):
-        name = dotted_path[len("colors."):].upper()
-        if name.startswith("ANSI_"):
-            aliases.append(f"MIOS_{name}")
-        else:
-            aliases.append(f"MIOS_COLOR_{name}")
-
-    elif dotted_path.startswith("frontier."):
-        name = dotted_path[len("frontier."):].upper()
-        if name == "STREAM_TO_REASONING":
-            aliases.append("MIOS_A2O_STREAM_REASONING")
-        else:
-            aliases.append(f"MIOS_A2O_{name}")
-
-    elif dotted_path.startswith("paths."):
-        name = dotted_path[len("paths."):].upper()
-        if name == "MIOS_TOML":
-            aliases.append("MIOS_TOML")
-        elif name == "WSL_FIRSTBOOT_DONE":
-            aliases.append("MIOS_WSLBOOT_DONE")
-        elif name in ("LAUNCHER_SOCKET", "MIOS_LAUNCHER_SOCKET"):
-            aliases.append("MIOS_LAUNCHER_SOCKET")
-        else:
-            aliases.append(f"MIOS_{name}")
-
-    elif dotted_path.startswith("units."):
-        # [units].forge -> MIOS_UNIT_FORGE (the name every consumer already uses).
-        # Unit names carry '-' and '.' (var-lib-nfs-rpc_pipefs.mount), neither of
-        # which is legal in a shell identifier -- left raw, `export` rejects the
-        # whole assignment and the var is silently never emitted.
-        tail = dotted_path[len("units."):].upper()
-        aliases.append("MIOS_UNIT_" + re.sub(r"[^A-Z0-9]", "_", tail))
-
-    elif dotted_path.startswith("urls."):
-        # [urls].forge -> MIOS_FORGE_URL; the two repo URLs keep their own shape.
-        name = dotted_path[len("urls."):].upper()
-        # task_957: non_addressable is a list of port KEYS, not a URL, and no
-        # consumer reads either spelling. REPO/BOOTSTRAP_REPO matched the default.
-        if name == "LOCAL_FORGE_REPO":
-            aliases.append("MIOS_LOCAL_FORGE_REPO")
-        elif name == "BOOTSTRAP_REPO":
-            pass  # [bootstrap].bootstrap_repo writes MIOS_BOOTSTRAP_REPO_URL; this key names it (names.rs twin)
-        elif name != "NON_ADDRESSABLE":
-            aliases.append(f"MIOS_{name}_URL")
-
-    elif dotted_path.startswith("pgvector.") or dotted_path.startswith("pg."):
-        prefix_len = len("pgvector.") if dotted_path.startswith("pgvector.") else len("pg.")
-        name = dotted_path[prefix_len:].upper().replace(".", "_").replace("-", "_")
-        if name == "DB_BACKEND":
-            aliases.append("MIOS_DB_BACKEND")
-        elif name == "RLS_ENABLE":
-            aliases.append("MIOS_DB_RLS_ENABLE")
-        else:
-            aliases.append(f"MIOS_PG_{name}")
-            aliases.append(f"MIOS_PGVECTOR_{name}")
-
-    elif dotted_path.startswith("routing.") and not dotted_path.startswith("routing.domains."):
-        name = dotted_path[len("routing."):].upper().replace(".", "_")
-        aliases.append(f"MIOS_{name}")
-
-    elif dotted_path == "polish.timeout_seconds":
-        aliases.append("MIOS_POLISH_TIMEOUT_S")
-
-    elif dotted_path == "refine.timeout_seconds":
-        aliases.append("MIOS_REFINE_TIMEOUT_S")
-
-    elif dotted_path == "security.fapolicyd_observe.enable":
-        aliases.append("MIOS_FAPOLICYD_OBSERVE_ENABLE")
-
-    elif dotted_path == "uki.verity_uki_build":
-        aliases.append("MIOS_UKI_VERITY_BUILD")
-
-    elif dotted_path.startswith("verity."):
-        name = dotted_path[len("verity."):].upper()
-        aliases.append(f"MIOS_{name}")
-
-    elif dotted_path == "user.hostname":
-        aliases.append("MIOS_HOSTNAME")
-
-    elif dotted_path == "user.name":
-        aliases.append("MIOS_USER_FULLNAME")
-
-    elif dotted_path == "flatpaks.install":
-        aliases.append("MIOS_FLATPAKS")
-
-    elif dotted_path.startswith("llamacpp."):
-        name = dotted_path[len("llamacpp."):].upper()
-        if name == "CPU_NODE_THREADS":
-            aliases.append("MIOS_CPU_NODE_THREADS")
-        else:
-            aliases.append(f"MIOS_LLAMACPP_{name}")
-
-    elif dotted_path == "meta.mios_version":
-        aliases.append("MIOS_VERSION")
-
-    elif dotted_path.startswith("network.quadlet."):
-        name = dotted_path[len("network.quadlet."):].upper()
-        if name == "CORE_GATEWAY":
-            aliases.append("MIOS_CORE_NET_GATEWAY")
-        elif name == "CORE_SUBNET":
-            aliases.append("MIOS_CORE_NET_SUBNET")
-        elif name == "NETWORK":
-            aliases.append("MIOS_QUADLET_NETWORK")
-        elif name == "SUBNET":
-            aliases.append("MIOS_QUADLET_SUBNET")
-
-    elif dotted_path == "fs_watcher.watch_dirs":
-        aliases.append("MIOS_FS_WATCHER_DIRS")
-
-    elif dotted_path.startswith("ports.categories."):
-        # Allocation SCHEMA (base/stride/members/pinned), not a port. Emitting
-        # MIOS_PORT_CATEGORIES_<CAT>_BASE would invent ports that have no
-        # [ports].<name> key and trip the globals-parity gate. The derived
-        # values themselves are emitted from the flat [ports] keys.
-        pass
-
-    elif dotted_path.startswith("ports."):
-        stem = _port_alias_stems().get(dotted_path[len("ports."):])
-        if stem:
-            aliases.extend([f"MIOS_PORT_{stem}", f"MIOS_{stem}_PORT"])
-
-    elif dotted_path.startswith("image.sidecars."):
-        name = dotted_path[len("image.sidecars."):].upper().replace(".", "_").replace("-", "_")
-        if name.endswith("_VERSION"):
-            base = name[:-len("_VERSION")]
-            aliases.append(f"MIOS_{base}_VERSION")
-        else:
-            aliases.extend([f"MIOS_{name}_IMAGE", f"MIOS_{name}_VERSION"])
-
-    elif dotted_path.startswith("services."):
-        parts = dotted_path.split(".")
-        if len(parts) >= 3:
-            service = parts[1].upper().replace("-", "_")
-            key = "_".join(parts[2:]).upper().replace("-", "_")
-            if service == "WEBTOOLS":
-                if key in {"USER", "UID", "GID"}:
-                    aliases.append(f"MIOS_WEBTOOLS_{key}")
-                elif key == "CDP_URL":
-                    aliases.append("MIOS_CRAWL_CDP_URL")
-                elif key == "CAMOUFOX":
-                    aliases.append("MIOS_CRAWL_CAMOUFOX")
-                elif key == "MIN_CHARS":
-                    aliases.append("MIOS_CRAWL_MIN_CHARS")
-                elif key.startswith("FIRECRAWL_") or key.startswith("CRAWL4AI_"):
-                    aliases.append(f"MIOS_{key}")
-            elif service == "FORGE" and key == "IMAGE":
-                pass  # [image.sidecars].forge is MIOS_FORGE_IMAGE's one writer (names.rs twin)
-            else:
-                aliases.append(f"MIOS_{service}_{key}")
-
-    elif dotted_path.startswith("storage.cephfs."):
-        key = dotted_path[len("storage.cephfs."):].upper().replace(".", "_").replace("-", "_")
-        if key == "XDG_CACHE_HOME_OVERRIDE":
-            aliases.append("MIOS_XDG_CACHE_LOCAL_PATH")
-        else:
-            aliases.append(f"MIOS_CEPHFS_{key}")
-
-    elif dotted_path.startswith("wsl2."):
-        key = dotted_path[len("wsl2."):].upper().replace(".", "_").replace("-", "_")
-        if key == "DESKTOP_COMPAT_GDK_BACKEND":
-            aliases.append("MIOS_WSLG_GDK_BACKEND")
-        elif key == "DESKTOP_COMPAT_MOZ_WAYLAND":
-            aliases.append("MIOS_WSLG_MOZ_WAYLAND")
-        elif key == "DESKTOP_COMPAT_QT_PLATFORM":
-            aliases.append("MIOS_WSLG_QT_PLATFORM")
-        elif key == "DEV_VM_QUADLET_NETWORK_MODE":
-            aliases.append("MIOS_QUADLET_DEV_NETWORK_MODE")
-        else:
-            aliases.append(f"MIOS_WSL2_{key}")
-
-    elif dotted_path.startswith("converge."):
-        pass
-
-    elif dotted_path.startswith("image.") and not dotted_path.startswith("image.sidecars."):
-        key = dotted_path[len("image."):].upper().replace(".", "_").replace("-", "_")
-        if key == "BRANCH":
-            aliases.append("MIOS_BRANCH")
-        elif key == "BASE":
-            aliases.append("MIOS_BASE_IMAGE")
-        elif key == "BIB":
-            aliases.append("MIOS_BIB_IMAGE")
-        elif key == "LOCAL_TAG":
-            aliases.append("MIOS_LOCAL_TAG")
-        elif key in {"REF", "NAME", "TAG"}:
-            aliases.append(f"MIOS_IMAGE_{key}")
-
-    elif dotted_path.startswith("versions."):
-        key = dotted_path[len("versions."):].upper().replace(".", "_").replace("-", "_")
-        aliases.append(f"MIOS_VERSION_{key}")
-
-    elif dotted_path.startswith("desktop."):
-        key = dotted_path[len("desktop."):].upper().replace(".", "_").replace("-", "_")
-        if key == "COLOR_SCHEME":
-            aliases.append("MIOS_COLOR_SCHEME")
-        elif key == "FLATPAKS":
-            aliases.append("MIOS_FLATPAKS")
-        elif key == "SESSION":
-            aliases.append(f"MIOS_DESKTOP_{key}")
-
-    elif dotted_path.startswith("bootstrap.dev_vm."):
-        key = dotted_path[len("bootstrap.dev_vm."):].upper().replace(".", "_").replace("-", "_")
-        if key == "MACHINE_NAME":
-            aliases.append("MIOS_BUILDER_DISTRO")
-        elif key == "WSL_DISTRO":
-            aliases.append("MIOS_WSL_DISTRO")
-        elif key == "DISK_SIZE_GB":
-            aliases.append("MIOS_DEV_VM_DISK_GB")
-        elif key == "GPU_PASSTHROUGH":
-            aliases.append("MIOS_DEV_VM_GPU")
-        elif key == "HOST_RESERVE_CPU_PCT":
-            aliases.append("MIOS_DEV_VM_CPU_RESERVE_PCT")
-        elif key == "HOST_RESERVE_CPU_MIN":
-            aliases.append("MIOS_DEV_VM_CPU_RESERVE_MIN")
-        elif key == "HOST_RESERVE_MEMORY_PCT":
-            aliases.append("MIOS_DEV_VM_MEMORY_RESERVE_PCT")
-        elif key == "HOST_RESERVE_MEMORY_GB":
-            aliases.append("MIOS_DEV_VM_MEMORY_RESERVE_GB")
-        elif key == "HOST_RESERVE_DISK_GB":
-            aliases.append("MIOS_DEV_VM_DISK_RESERVE_GB")
-        elif key in {"BASE_IMAGE", "CPUS", "MEMORY_MB"}:
-            aliases.append(f"MIOS_DEV_VM_{key}")
-    elif dotted_path.startswith("bootstrap.host_storage."):
-        key = dotted_path[len("bootstrap.host_storage."):].upper().replace(".", "_").replace("-", "_")
-        if key == "SHRINK_MB":
-            aliases.append("MIOS_DATA_DISK_MB")
-        elif key == "DRIVE_LETTER":
-            aliases.append("MIOS_DATA_DISK_LETTER")
-    elif dotted_path.startswith("bootstrap.") and not dotted_path.startswith("bootstrap.dev_vm.") and not dotted_path.startswith("bootstrap.host_storage."):
-        key = dotted_path[len("bootstrap."):].upper().replace(".", "_").replace("-", "_")
-        if key == "MIOS_REPO":
-            aliases.append("MIOS_REPO_URL")
-        elif key == "BOOTSTRAP_REPO":
-            aliases.append("MIOS_BOOTSTRAP_REPO_URL")
-        elif key == "MODE":
-            aliases.append(f"MIOS_BOOTSTRAP_{key}")
-
-    elif dotted_path.startswith("reliability."):
-        key = dotted_path[len("reliability."):].upper().replace(".", "_").replace("-", "_")
-        aliases.append(f"MIOS_RELIABILITY_{key}")
-
-    elif dotted_path.startswith("routing."):
-        key = dotted_path[len("routing."):].upper().replace(".", "_").replace("-", "_")
-        aliases.append(f"MIOS_ROUTING_{key}")
-        if key.startswith("LAUNCH_"):
-            aliases.append(f"MIOS_{key}")
-
-    elif dotted_path.startswith("mios-find.") or dotted_path.startswith("mios_find."):
-        prefix_len = len("mios-find.") if dotted_path.startswith("mios-find.") else len("mios_find.")
-        key = dotted_path[prefix_len:].upper().replace(".", "_").replace("-", "_")
-        aliases.append(f"MIOS_FIND_{key}")
-
-    elif dotted_path.startswith("mios."):
-        key = dotted_path[len("mios."):].upper().replace(".", "_").replace("-", "_")
-        aliases.append(f"MIOS_{key}")
-
-    elif dotted_path.startswith("code_server."):
-        key = dotted_path[len("code_server."):].upper().replace(".", "_").replace("-", "_")
-        aliases.append(f"MIOS_CODE_SERVER_{key}")
-
-    elif dotted_path.startswith("offline.backup_") or dotted_path.startswith("offline.backup."):
-        key = dotted_path.split("backup", 1)[1].lstrip("_.").upper().replace(".", "_").replace("-", "_")
-        aliases.extend([f"MIOS_PG_BACKUP_{key}", f"MIOS_OFFLINE_BACKUP_{key}"])
-
-    elif dotted_path.startswith("postgres.") or dotted_path.startswith("db.") or dotted_path.startswith("pgvector."):
-        key = dotted_path.split(".", 1)[1].upper().replace(".", "_").replace("-", "_")
-        aliases.extend([f"MIOS_DB_{key}", f"MIOS_POSTGRES_{key}", f"MIOS_PG_{key}", f"MIOS_PGVECTOR_{key}"])
-
+    """Legacy names of one dotted path, read from COMPAT_ALIAS; never the canonical rule."""
+    names, key, group = COMPAT_ALIAS_EXACT.get(dotted_path), "", ""
+    if names is None:
+        names = ()
+        for rule in COMPAT_ALIAS:
+            prefix = next((p for p in rule["prefix"] if dotted_path.startswith(p)), None)
+            if prefix is None or dotted_path.startswith(rule.get("unless", ())):
+                continue
+            rest = dotted_path[len(prefix):]
+            need = rule.get("need")
+            if need:
+                # The prefix ends inside a key: the next character must be a separator.
+                if rest[:1] not in tuple(need):
+                    continue
+                rest = rest.lstrip(need)
+            if "groups" in rule:
+                head, dot, rest = rest.partition(".")
+                if not dot:
+                    break
+                group = _alias_fold(head, "-")
+                rule = rule["groups"].get(group, rule)
+            key = _alias_fold(rest, rule.get("fold", ".-"))
+            names = _alias_names(rule, key)
+            key = rule.get("rename", {}).get(key, key)
+            break
     # Metadata and exported values use one identifier grammar, including nested tables.
-    return list(dict.fromkeys(canonical_name(alias) for alias in aliases))
+    fill = lambda match: group if match.group(1) else key
+    return list(dict.fromkeys(canonical_name(_ALIAS_SLOT.sub(fill, name)) for name in names))
 
 def walk(d, prefix=""):
     results = []

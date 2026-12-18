@@ -996,10 +996,15 @@ def check_drift_projection() -> int:
             query_upper = " ".join(query.upper().split())
             self.results = []
             self.index = 0
+            fail = self.db_store.get("fail")
+            if fail and fail in query_upper:
+                raise RuntimeError("injected database failure")
             if "INSERT INTO SYSTEM_CONFIG" in query_upper:
                 pass
             elif "INSERT INTO PACKAGE_SET" in query_upper:
-                pass
+                self.db_store["package_set"][params[0]] = tuple(params)
+            elif "FROM PACKAGE_SET" in query_upper:
+                self.results = [self.db_store["package_set"][n] for n in sorted(self.db_store["package_set"])]
             elif "INSERT INTO BUILD_PHASE" in query_upper:
                 pass
             elif "INSERT INTO CONFIG_KV" in query_upper:
@@ -1128,13 +1133,16 @@ def check_drift_projection() -> int:
             self.db_store = db_store
 
         def connect(self, *args, **kwargs):
+            if self.db_store.get("unreachable"):
+                raise RuntimeError("injected connection failure")
             return MockConnection(self.db_store)
 
     def check_roundtrip(root):
         db_store = {
             "config_kv": {},
             "verb": {},
-            "domain_verb": []
+            "domain_verb": [],
+            "package_set": {}
         }
         mock_psycopg = MockPsycopgModule(db_store)
         sys.modules["psycopg"] = mock_psycopg
@@ -1289,7 +1297,110 @@ def check_drift_projection() -> int:
                     print(f"  Got:      {mat_val}")
                     sys.exit(1)
 
+        check_authority(root, db_store, orig_data)
         sys.exit(0)
+
+    def check_authority(root, db_store, orig_data):
+        """Authority inversion (task_3236): the database alone must reproduce mios.toml.
+
+        The comparisons above tolerate lost keys the verb and package_set tables have no
+        column for, and run the materializer with the vendor file open as a backfill.
+        Here it runs with --output/--check, which read the database only, against a copy
+        of the SSOT. Required: the replaced artifact parses and equals the SSOT at every
+        path (type-strict), the replace is atomic (mode kept, no temporary file left, a
+        failed or unreachable database leaves the bytes alone), an unchanged database
+        rewrites nothing, and --check goes red for exactly the key a database edit changed."""
+        import importlib.util
+        import logging
+        import shutil
+        import tempfile
+        import tomllib
+
+        materialize_path = os.path.join(root, "usr/libexec/mios/materialize-config-toml.py")
+        spec = importlib.util.spec_from_file_location("mios_materialize_config_toml", materialize_path)
+        mat = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mat)
+
+        def fail(message):
+            print(message)
+            sys.exit(1)
+
+        def run(*argv):
+            # Expected-red runs log the drift they find; keep that out of a green gate.
+            logging.disable(logging.CRITICAL)
+            try:
+                return mat.main(list(argv))
+            finally:
+                logging.disable(logging.NOTSET)
+
+        def load(path):
+            with open(path, "rb") as fh:
+                return tomllib.load(fh)
+
+        scratch = tempfile.mkdtemp(prefix="mios-authority-")
+        try:
+            artifact = os.path.join(scratch, "mios.toml")
+            shutil.copyfile(os.path.join(root, "usr/share/mios/mios.toml"), artifact)
+            os.chmod(artifact, 0o640)
+
+            rc = run("--output", artifact)
+            if rc != 0:
+                fail(f"materialize-config-toml.py --output exited {rc} against a seeded database")
+            try:
+                materialized = load(artifact)
+            except Exception as parse_err:
+                fail(f"The materialized artifact is not valid TOML: {type(parse_err).__name__}")
+            diffs = mat.diff_paths(orig_data, materialized)
+            for path, want, got in diffs[:40]:
+                print(f"Drift in materialized artifact at {path}: SSOT {want} -> artifact {got}")
+            if diffs:
+                fail(f"The database does not reproduce mios.toml: {len(diffs)} path(s) differ")
+            if os.stat(artifact).st_mode & 0o777 != 0o640:
+                fail("Atomic replace changed the artifact's mode")
+            if os.listdir(scratch) != ["mios.toml"]:
+                fail(f"Atomic replace left a temporary file beside the artifact: {sorted(os.listdir(scratch))}")
+
+            inode, pristine = os.stat(artifact).st_ino, open(artifact, "rb").read()
+            if run("--output", artifact) != 0 or os.stat(artifact).st_ino != inode:
+                fail("--output rewrote an artifact that already matched the database")
+            if run("--check", artifact) != 0:
+                fail("--check is red on an artifact just materialized from the same database")
+
+            # A table that cannot be read, or a database that cannot be reached, must
+            # never reach the artifact (and must never be papered over from the file).
+            for fault, value in (("fail", "FROM VERB"), ("unreachable", True)):
+                db_store[fault] = value
+                try:
+                    if run("--output", artifact) == 0:
+                        fail(f"--output reported success with the database {fault} injected")
+                    if run("--check", artifact) == 0:
+                        fail(f"--check passed with the database {fault} injected")
+                finally:
+                    del db_store[fault]
+                if open(artifact, "rb").read() != pristine or os.listdir(scratch) != ["mios.toml"]:
+                    fail(f"A failed materialization ({fault}) modified the artifact or left a temporary file")
+
+            # The database is the authority: edit one row there and the artifact follows.
+            scope, key = next(((s, k) for (s, k, layer), item in sorted(db_store["config_kv"].items())
+                               if layer == 0 and s != "verbs" and type(item["value"]) is int), (None, None))
+            if scope is None:
+                fail("No integer config_kv row to edit, so drift detection could not be exercised")
+            db_store["config_kv"][(scope, key, 0)]["value"] += 1
+            edited = db_store["config_kv"][(scope, key, 0)]["value"]
+            if run("--check", artifact) == 0:
+                fail(f"--check passed an artifact that differs from the database at {scope}.{key}")
+            if open(artifact, "rb").read() != pristine:
+                fail("--check modified the artifact")
+            if run("--output", artifact) != 0:
+                fail("--output failed after a database edit")
+            after = load(artifact)
+            changed = [path for path, _w, _g in mat.diff_paths(orig_data, after)]
+            if changed != [f"{scope}.{key}"] or after[scope][key] != edited:
+                fail(f"A database edit of {scope}.{key} materialized as a change at {changed}")
+            if run("--check", artifact) != 0:
+                fail("--check is red after re-materializing the edited database")
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
     if __name__ == "__main__":
         check_roundtrip(os.environ["MIOS_DRIFT_ROOT"])

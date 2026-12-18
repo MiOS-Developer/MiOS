@@ -21,6 +21,7 @@ import mios_capreg
 import mios_interop
 import mios_crl
 import mios_a2a_principal as _a2a_pp
+from mios_pipe.federation import a2a_msg as _msg, payload_negotiation as _pn
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -133,6 +134,32 @@ A2A_PROTOCOL_VERSION = str(
     or (_toml_section("a2a") or {}).get("protocol_version")
     or "1.0").strip()
 
+def _a2a_cfg(key: str, default: Any = None) -> Any:
+    """One [a2a] value: env MIOS_A2A_<KEY> overrides the layered mios.toml key."""
+    env = env_str("MIOS_A2A_" + key.upper())
+    if env.strip() != "":
+        return env
+    val = (_toml_section("a2a") or {}).get(key)
+    return default if val is None else val
+
+# Progressive payload negotiation ([a2a].payload_semantic_frame): when on, this
+# node declares the semantic-frame extension on its AgentCard, accepts frame
+# Parts inbound and replies in frames to a caller that asks for them. Off = the
+# extension is not declared and a frame Part is not a text Part, so a peer falls
+# back to plain text exactly as it does against any legacy endpoint.
+A2A_PAYLOAD_SEMANTIC_FRAME = _pn._as_bool(
+    _a2a_cfg("payload_semantic_frame", True), True)
+
+def _reasoning_profile() -> dict:
+    """This node's published reasoning profile from the [a2a].reasoning_* SSOT
+    keys (effort, style, max output tokens, context window)."""
+    return _pn.build_reasoning_profile({
+        "effort": _a2a_cfg("reasoning_effort", ""),
+        "style": _a2a_cfg("reasoning_style", ""),
+        "max_output_tokens": _a2a_cfg("reasoning_max_output_tokens", 0),
+        "context_window": _a2a_cfg("reasoning_context_window", 0),
+    })
+
 from mios_pipe.federation.a2a_msg import (  # noqa: F401 -- re-exported
     _TS_SUBMITTED, _TS_WORKING, _TS_COMPLETED, _TS_FAILED, _TS_CANCELED,
     _TS_REJECTED, _ROLE_USER, _ROLE_AGENT, _A2A_ROLE_TO_V1, _A2A_TEXT_MEDIA_TYPE,
@@ -140,9 +167,21 @@ from mios_pipe.federation.a2a_msg import (  # noqa: F401 -- re-exported
     _A2A_ERR_TASK_NOT_CANCELABLE, _A2A_ERR_UNSUPPORTED_OP,
     _A2A_REASON_TASK_NOT_FOUND, _A2A_REASON_TASK_NOT_CANCELABLE,
     _A2A_REASON_UNSUPPORTED_OP, _A2A_REASON_INVALID_ARGUMENT,
-    _a2a_role_v1, _a2a_text_part, _a2a_now, _a2a_text_from_message,
+    _a2a_role_v1, _a2a_text_part, _a2a_reply_part, _a2a_now,
     _a2a_make_task, _a2a_rpc_ok, _a2a_rpc_err,
 )
+
+# The frame-aware message readers live in a2a_msg.py; these bind them to the
+# live [a2a].payload_semantic_frame switch above (read at call time).
+def _a2a_text_from_message(msg: dict) -> str:
+    return _msg._a2a_text_from_message(msg, frames=A2A_PAYLOAD_SEMANTIC_FRAME)
+
+def _a2a_request_frame(msg: Any) -> Optional[dict]:
+    return _msg._a2a_request_frame(msg, frames=A2A_PAYLOAD_SEMANTIC_FRAME)
+
+def _a2a_reply_format(params: Any) -> str:
+    return _msg._a2a_reply_format(params, frames=A2A_PAYLOAD_SEMANTIC_FRAME)
+
 from mios_pipe.federation import a2a_crl as _crl
 from mios_pipe.federation import passport as _passport_doc
 from mios_pipe.federation.passport import (  # noqa: F401 -- re-exported
@@ -193,7 +232,9 @@ def _build_agent_card() -> dict:
             "MIOS_URLS_REPO", "https://github.com/mios-developer/MiOS.git"),
         registry=_AGENT_REGISTRY, agent_lane=_agent_lane,
         agent_skill_tags=_agent_skill_tags, verb_catalog_size=len(_VERB_CATALOG),
-        security_schemes=schemes, require_auth=bool(_API_REQUIRE_AUTH))
+        security_schemes=schemes, require_auth=bool(_API_REQUIRE_AUTH),
+        reasoning_profile=_reasoning_profile(),
+        semantic_frame=bool(A2A_PAYLOAD_SEMANTIC_FRAME))
     _sig = _agent_card_signature(card)
     if _sig:
         card["signatures"] = [_sig]
@@ -440,8 +481,10 @@ async def _a2a_fire_push_notifications(task: dict) -> None:
         except Exception as e:  # noqa: BLE001
             log.warning("a2a push notification to %s failed: %s", url, e)
 
-async def _a2a_dispatch_send(task: dict) -> dict:
-    text = _a2a_text_from_message((task.get("history") or [{}])[0])
+async def _a2a_dispatch_send(task: dict,
+                             reply_format: str = _pn.FORMAT_TEXT) -> dict:
+    _in_msg = (task.get("history") or [{}])[0]
+    text = _a2a_text_from_message(_in_msg)
     task["status"] = {"state": _TS_WORKING, "timestamp": _a2a_now()}
     await _a2a_task_record(task)
     await _a2a_fire_push_notifications(task)
@@ -451,11 +494,17 @@ async def _a2a_dispatch_send(task: dict) -> dict:
         "stream": False,
         "metadata": {"chat_id": task.get("contextId") or task["id"]},
     }
+    _budget = _pn.frame_max_tokens(
+        _a2a_request_frame(_in_msg),
+        _reasoning_profile().get("maxOutputTokens", 0))
+    if _budget:
+        body["max_tokens"] = _budget
 
-    def _agent_msg(answer: str) -> dict:
+    def _agent_msg(answer: str, ok: bool = True) -> dict:
         return {"role": _ROLE_AGENT, "messageId": str(uuid.uuid4()),
                 "contextId": task.get("contextId") or "",
-                "taskId": task.get("id") or "", "parts": [_a2a_text_part(answer)]}
+                "taskId": task.get("id") or "",
+                "parts": [_a2a_reply_part(answer, reply_format, ok=ok)]}
 
     try:
         client = await _get_client()
@@ -468,7 +517,7 @@ async def _a2a_dispatch_send(task: dict) -> dict:
         if r.status_code != 200:
             task["status"] = {
                 "state": _TS_FAILED, "timestamp": _a2a_now(),
-                "message": _agent_msg(f"chat backend {r.status_code}")}
+                "message": _agent_msg(f"chat backend {r.status_code}", False)}
         else:
             data = r.json()
             answer = (((data.get("choices") or [{}])[0].get("message") or {})
@@ -477,14 +526,14 @@ async def _a2a_dispatch_send(task: dict) -> dict:
             task.setdefault("artifacts", []).append({
                 "artifactId": str(uuid.uuid4()),
                 "name": "response",
-                "parts": [_a2a_text_part(answer)],
+                "parts": [_a2a_reply_part(answer, reply_format)],
             })
             task["status"] = {"state": _TS_COMPLETED, "timestamp": _a2a_now()}
     except Exception as e:  # noqa: BLE001 -- any failure -> task failed
         log.warning("a2a message/send failed: %s", e)
         task["status"] = {
             "state": _TS_FAILED, "timestamp": _a2a_now(),
-            "message": _agent_msg(f"a2a dispatch error: {e}")}
+            "message": _agent_msg(f"a2a dispatch error: {e}", False)}
     await _a2a_task_record(task)
     await _a2a_fire_push_notifications(task)
     return task
@@ -523,7 +572,7 @@ async def _a2a_stream_response(msg: dict) -> StreamingResponse:
             _w = dict(task)
             _w["status"] = {"state": _TS_WORKING, "timestamp": _a2a_now()}
             yield _a2a_sse(mid, {"task": _w})           # StreamResponse: Task payload
-            done = await _a2a_dispatch_send(task)
+            done = await _a2a_dispatch_send(task, _a2a_reply_format(params))
             yield _a2a_sse(mid, {"task": done})         # final Task frame (stream then closes)
         except Exception as e:  # noqa: BLE001 -- never crash the stream
             yield _a2a_sse(mid, error={"code": -32603, "message": str(e)[:160]})
@@ -752,6 +801,9 @@ async def a2a_peers_list() -> JSONResponse:
                 "protocolVersion": v.get("protocolVersion"),
                 "agent_name": v.get("agent_name"),
                 "skills_count": len(v.get("skills") or []),
+                "payload_format": v.get("payload_format") or _pn.FORMAT_TEXT,
+                "payload_fallback": v.get("payload_fallback"),
+                "reasoning_profile": v.get("reasoning_profile"),
                 "error": v.get("error"),
             })
     return JSONResponse({"object": "mios.a2a.peers", "peers": peers,

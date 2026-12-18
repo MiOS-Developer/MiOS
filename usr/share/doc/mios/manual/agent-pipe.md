@@ -1436,6 +1436,40 @@ Progressive disclosure retrieval over a manifest tree.
 
 <!-- mios-src:f36fb680fcae from usr/lib/mios/agent-pipe/mios_manifest_rag.py:49-55 -->
 
+### Manifest tree retrieval: how a query is answered (task_3221)
+
+A query walks the tree from the root. At each node the summaries of its
+children are scored against the query, by cosine when both the query and the
+child carry an embedding and by shared words otherwise. A child is followed
+only if it scores at least `manifest_branch_ratio` of the best sibling, and at
+most `manifest_beam_width` children are followed. When no child scores above
+zero there is no evidence to prune on, so every child is followed and the
+answer reports a `fallback_expansions` count. The walk stops at
+`manifest_max_depth` and never enters a node twice.
+
+Only the leaf documents of the nodes that were visited are ranked. With a
+query embedding they are ranked by cosine similarity; leaves that have no
+stored vector are embedded on demand, up to `manifest_max_leaf_embeds` per
+query. Without an embedding lane they are ranked by shared words. The answer
+holds at most `manifest_top_k` documents, each with its `node` and `score`.
+
+`POST /v1/retrieval/manifest` takes `{"query": "...", "top_k": 5}` and returns
+`documents` and `stats`. `stats.disclosed_tokens` estimates the summary text
+that was read to answer (child summaries at visited nodes plus the leaf
+summaries that were ranked) and `stats.flat_tokens` the leaf summaries a flat
+search would read; `token_savings` is their ratio and is negative on a tree
+too small for pruning to pay for the node summaries. `"flat": true` runs the
+unpruned baseline over the same tree for comparison.
+
+The tree is read from the `manifest.json` files under `manifest_root`.
+`{"action": "sync"}` mirrors that tree into the `manifest_node` and
+`manifest_leaf` tables and embeds new or changed summaries, at most
+`manifest_sync_max_embeds` per call; the response counts the summaries still
+`pending_embeds`. Once the tables hold a tree, queries prune over the stored
+node rows and run the leaf similarity search in PostgreSQL, restricted to the
+surviving nodes. If the database is unreachable or empty, the on-disk tree
+answers instead. All tunables are `[knowledge].manifest_*` in `mios.toml`.
+
 ### Convert an arbitrary JSON Schema (such as an MCP tool...
 
 Convert an arbitrary JSON Schema (such as an MCP tool inputSchema) into

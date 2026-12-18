@@ -1162,9 +1162,9 @@ check_drift_projection() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py drift-projection
     then
-        echo "[98-drift-checks]   DB->TOML materialize round-trip is lossless for config_kv and verbs"
+        echo "[98-drift-checks]   DB->TOML materialize round-trip is identical: the database alone reproduces mios.toml, the replace is atomic, and --check gates drift"
     else
-        _violation "DB->TOML materialize round-trip drift detected (check 31) -- verify seed-db-config.py and materialize-config-toml.py mappings"
+        _violation "DB->TOML materialize round-trip drift detected (check 31) -- the database does not reproduce mios.toml, or materialize-config-toml.py --output/--check is not atomic and drift-gated; verify seed-db-config.py and materialize-config-toml.py mappings"
     fi
 }
 

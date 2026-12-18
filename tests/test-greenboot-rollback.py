@@ -39,8 +39,8 @@ def _stub(path, body):
     os.chmod(path, 0o755)
 
 
-def _run_composefs(text, booted, verify_fails, verity, mounted, info, sealed):
-    """(exit status, stdout) of the check over one fixture host."""
+def _run_composefs(text, booted, verify_fails, verity, mounted, info, sealed, mount_line=None):
+    """(exit status, stdout) of the check over one fixture host. `mount_line` replaces the stub mount table."""
     with tempfile.TemporaryDirectory(prefix="mios-composefs-") as tmp:
         fixture = dict(zip(_COMPOSEFS_PATHS, (os.path.join(tmp, n) for n in ("ostree-booted", "prepare-root.conf", "verify-root.sh"))))
         bindir = os.path.join(tmp, "bin")
@@ -51,7 +51,7 @@ def _run_composefs(text, booted, verify_fails, verity, mounted, info, sealed):
         with open(fixture["/usr/lib/ostree/prepare-root.conf"], "w", encoding="utf-8") as fh:
             fh.write("[composefs]\nenabled = %s\n" % ("verity" if verity else "yes"))
         _stub(fixture["/usr/libexec/mios/verify-root.sh"], 'echo "[verify-root] probed"; exit %d' % verify_fails)
-        _stub(os.path.join(bindir, "mount"), 'echo "x on / type %s (ro)"' % ("composefs" if mounted else "xfs"))
+        _stub(os.path.join(bindir, "mount"), 'echo "%s"' % (mount_line or "x on / type %s (ro)" % ("composefs" if mounted else "xfs")))
         _stub(os.path.join(bindir, "fsverity"), "exit %d" % (not sealed))
         if info:
             _stub(os.path.join(bindir, "composefs-info"), "exit 0")
@@ -68,22 +68,27 @@ def _run_composefs(text, booted, verify_fails, verity, mounted, info, sealed):
 def _composefs_defects(text):
     """Every fixture host where the check disagrees with the two checks it folds; [] when it is faithful.
 
-    Either half failing fails the check, and both halves always report: a failed integrity probe
-    still shows the verity state.
+    Either half failing fails the check, and both halves always report on an ostree/bootc boot.
+    A host that is not ostree-booted has no composefs root: the check skips and passes there.
     """
     defects = []
     for case in itertools.product((False, True), repeat=len(_COMPOSEFS_INPUTS)):
         c = dict(zip(_COMPOSEFS_INPUTS, case))
         rc, out = _run_composefs(text, **c)
-        fails = (c["booted"] and c["verify_fails"]) or (
-            c["verity"] and (not c["mounted"] or (c["info"] and not c["sealed"])))
-        expect = ["[verify-root] probed" if c["booted"] else "skipping ostree composefs check",
-                  "composefs verity is enabled" if c["verity"] else "composefs verity not requested"]
-        if c["verity"]:
-            expect.append("root is mounted as composefs" if c["mounted"] else "composefs requested but not active")
-        if c["verity"] and c["mounted"] and c["info"]:
-            expect.append("fsverity is active" if c["sealed"] else "fsverity missing on critical binary")
+        fails = c["booted"] and (c["verify_fails"] or (
+            c["verity"] and (not c["mounted"] or (c["info"] and not c["sealed"]))))
+        if not c["booted"]:
+            expect = ["skipping ostree composefs check"]
+        else:
+            expect = ["[verify-root] probed",
+                      "composefs verity is enabled" if c["verity"] else "composefs verity not requested"]
+            if c["verity"]:
+                expect.append("root is mounted as composefs" if c["mounted"] else "composefs requested but not active")
+            if c["verity"] and c["mounted"] and c["info"]:
+                expect.append("fsverity is active" if c["sealed"] else "fsverity missing on critical binary")
         missing = [m for m in expect if m not in out]
+        if not c["booted"] and "composefs verity" in out:
+            missing.append("(no verity verdict on a host that is not ostree-booted)")
         if (rc != 0) != bool(fails) or missing:
             defects.append(f"{c}: exit {rc}, expected {'failure' if fails else 'success'}; missing {missing}")
     return defects
@@ -111,6 +116,24 @@ def test_greenboot_composefs_fold_two_sided():
     for name, (old, new) in planted.items():
         assert text.count(old) == 1, f"planted {name}: {old!r} not found once"
         assert _composefs_defects(text.replace(old, new)), f"planted {name} passed the fold check"
+
+
+def test_greenboot_composefs_mount_spellings():
+    """composefs is an overlay mount whose source is `composefs` on current kernels, and a `composefs`
+    filesystem type on older ones: both are active. RED: an ordinary root, and an overlay that is not composefs."""
+    with open(_COMPOSEFS, encoding="utf-8") as fh:
+        text = fh.read()
+    base = dict(booted=True, verify_fails=False, verity=True, mounted=True, info=False, sealed=True)
+    cases = {
+        "composefs on / type overlay (ro,relatime,lowerdir+=/run/ostree/.private/cfsroot-lower,verity=require)": True,
+        "composefs on / type composefs (ro)": True,
+        "/dev/mapper/root on / type xfs (rw)": False,
+        "overlay on / type overlay (rw,lowerdir=/a,upperdir=/b)": False,
+        "overlay on /var/lib/containers/x type overlay (rw)": False,
+    }
+    for line, active in cases.items():
+        rc, out = _run_composefs(text, mount_line=line, **base)
+        assert (rc == 0) == active, f"{line!r}: exit {rc}, expected {'active' if active else 'not active'}\n{out}"
 
 
 def test_greenboot_composefs_lints_clean():
@@ -143,6 +166,7 @@ def main() -> int:
     test_greenboot_required_checks_exist()
     test_greenboot_verity_check_failure_behavior()
     test_greenboot_composefs_fold_two_sided()
+    test_greenboot_composefs_mount_spellings()
     test_greenboot_composefs_lints_clean()
     test_greenboot_max_attempts_config()
     print("[test-greenboot-rollback] PASS: Verified greenboot health check setup.")

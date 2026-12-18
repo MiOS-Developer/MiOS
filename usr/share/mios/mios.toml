@@ -1968,6 +1968,21 @@ provenance_taint = true
 backend = "ostree"
 blockers = ["bootc composefs backend blocks logically bound images (bootc #2540)", "bootc composefs backend has no boot counting"]
 
+# Boot trust boundaries greenboot enforces (52-mios-composefs.sh), each measured
+# by mios-boot-chain-verify: secure_boot, uki, composefs, commit_signature,
+# fsverity. strict also fails a required boundary that cannot be measured.
+# composefs, commit_signature and fsverity are measured on the ostree backend
+# ([security.composefs]): prepare-root.conf, the overlay-backed composefs root,
+# the booted deployment's .ostree.cfs and the ostree object store.
+[security.boot_chain]
+require = ["composefs", "fsverity"]
+strict = false
+# PEM certificate the booted UKI's signature must verify against; empty leaves
+# that judgement to firmware alone.
+uki_cert = ""
+# Backing objects of the booted composefs image measured per boot (0 = all).
+object_sample = 64
+
 # [security.credential_literals] -- Law-11 extension: default credentials still
 # baked into world-readable units. SHRINK-ONLY; task_176 rotates them to
 # /etc/mios/secrets.env (gate: check_credential_literals).
@@ -1977,10 +1992,10 @@ blockers = ["bootc composefs backend blocks logically bound images (bootc #2540)
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 1
-grandfathered = [
-  "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
-]
+# task_3247 emptied the register: the last entry, Open WebUI's RAG_OPENAI_API_KEY
+# placeholder, now arrives from /etc/mios/secrets/open-webui-rag.env (0600).
+max_literals = 0
+grandfathered = []
 
 # [security.redact] -- task_3237 redaction on PERSIST; every schema table sits in
 # exactly one list below (gate: check_redact_coverage).
@@ -1993,7 +2008,7 @@ fail_closed = true
 tables = [
   "agent_inbox", "agent_memory", "config_event", "directory_entry", "event",
   "fact_ledger", "gateway_sessions", "kanban", "knowledge",
-  "log_digest", "mios_rag", "peer_reputation", "pending_action",
+  "log_digest", "manifest_leaf", "manifest_node", "mios_rag", "peer_reputation", "pending_action",
   "progress_ledger", "scratch", "session", "skill_invocation",
   "system_logs", "tasks", "threat_events", "tool_call",
 ]
@@ -6514,6 +6529,16 @@ evict_ttl_days      = 90     # evict evictable rows not accessed within this man
 evict_max_rows      = 50000  # hard row cap; overflow (lowest-value first) is evicted
 evict_min_access    = 1      # only evict rows recalled FEWER than this many times (1 = never recalled)
 evict_batch         = 500    # max rows removed per sweep (blast-radius bound)
+manifest_enable       = true   # POST /v1/retrieval/manifest: prune manifest.json node summaries top-down, then rank the surviving leaves
+manifest_root         = "/var/lib/mios/ai/manifest"   # directory tree of manifest.json files; an absent directory is an empty tree
+manifest_top_k        = 5      # leaf documents returned per query
+manifest_beam_width   = 3      # at most this many child branches are followed at each node
+manifest_branch_ratio = 0.5    # a child is followed only if it scores at least this fraction of the best sibling
+manifest_max_depth    = 6      # deepest level walked below the root
+manifest_min_score    = 0.0    # leaves below this cosine are dropped from a vector-ranked answer
+manifest_max_leaf_embeds = 64  # surviving leaves embedded on demand per query when no stored vector exists
+manifest_sync_max_embeds = 2000 # summaries embedded per sync; the rest stay pending until the next one
+manifest_cache_s      = 300    # seconds the on-disk tree stays cached in the gateway
 
 # ── WS-6 runtime HITL approval gate. 'enable' on by default; 'mode'
 # = 'log' (NON-BLOCKING: record + emit a hitl_request event then proceed -- the
@@ -6886,6 +6911,19 @@ discover_cidr = ""  # e.g. "192.168.1.0/24" -> auto-sweep a LAN segment (bounded
 council = false
 self_id = "local-mios"
 route_on_card_skills = false
+# Progressive payload negotiation. true = declare the semantic-frame extension
+# on the AgentCard and exchange compact semantic-frame JSON with any peer whose
+# card declares it too; a peer without it (a legacy or third-party endpoint) is
+# always addressed in plain text. false = text only, in both directions.
+payload_semantic_frame = true
+# Reasoning profile published on the AgentCard so a delegating peer can shape a
+# request to this node: effort minimal|low|medium|high, style
+# concise|balanced|detailed, and the output / context token budgets (0 = not
+# published). A request frame's output budget is clamped to the max below.
+reasoning_effort = "medium"
+reasoning_style = "balanced"
+reasoning_max_output_tokens = 0
+reasoning_context_window = 0
 
 mdns_discovery     = false              # browse the LAN for A2A peers (default OFF = inert)
 mdns_service_type  = "_mios-a2a._tcp"   # DNS-SD service type shared by advertise + browse
@@ -11144,7 +11182,7 @@ connections_without_proof = ["host   all  all  127.0.0.1/32  trust", "host   all
 mios = { account = "root" }       # the administrator: sudo, and the programs that set up the database
 
 mios_memory = { may = [
-  "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
+  "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, manifest_leaf, manifest_node, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
   "SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb",
   "SELECT (id, kind, name, uid, enabled, is_admin) ON account",      # who is an administrator, never a password
 ] }
@@ -17953,7 +17991,7 @@ max_boot_attempts = 3
 # image back, so it must never depend on the AI plane or a database. App-plane probes
 # (slow model loads, database integrity) live in wanted.d and only warn.
 [greenboot.required]
-scripts = ["10-mios-composefs.sh", "10-mios-role.sh", "20-podman.sh", "30-network.sh"]
+scripts = ["10-mios-composefs.sh", "10-mios-role.sh", "20-podman.sh", "30-network.sh", "52-mios-composefs.sh"]
 # A required.d script whose code mentions any of these is an app-plane probe.
 forbidden_markers = ["mios-db-doctor", "MIOS_GREENBOOT_CRITICAL_SERVICES", "/v1/models", "pgvector", "agent-pipe"]
 
@@ -22927,7 +22965,7 @@ Environment = [
   "RAG_EMBEDDING_ENGINE=openai",
   "RAG_EMBEDDING_MODEL=nomic-embed-text",
   "RAG_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}/v1",
-  "RAG_OPENAI_API_KEY=sk-noop",
+  # RAG_OPENAI_API_KEY is not here: it arrives from /etc/mios/secrets/open-webui-rag.env below.
   # The microphone: MiOS speech-to-text, not a model Open WebUI would download on first use.
   "AUDIO_STT_ENGINE=openai",
   "AUDIO_STT_MODEL=whisper-1",
@@ -22948,6 +22986,8 @@ EnvironmentFile = [
   "/etc/mios/secrets/open-webui.env",     # this machine's own key for sign-ins, made by mios-secret-init
   # WEBUI_AUTH_TRUSTED_EMAIL_HEADER: the secret name of the header that signs a person in ([owui.accounts]).
   "/etc/mios/secrets/open-webui-signin.env",
+  # RAG_OPENAI_API_KEY: the embeddings key for the light lane, made by mios-secret-init.
+  "/etc/mios/secrets/open-webui-rag.env",
 ]
 Image = "${MIOS_OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 Group = "${MIOS_SERVICES_OPEN_WEBUI_GID:-817}"
@@ -26439,6 +26479,9 @@ allow_orphans = [
 # Measured floor; 0 was never enforced. Ratchet DOWN only. task_2242.
 max_stale_refs              = 0
 max_undocumented_components = 16
+# Verb man pages whose whole DESCRIPTION is the stub "A MiOS verb." (task_3358).
+# The one left is [verbs._defaults], a defaults table that still renders a page.
+max_stub_verb_pages         = 1
 manual_min_verbs            = 132
 manual_min_tables           = 156
 manual_min_units            = 135
@@ -27863,7 +27906,10 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # CI-only extras the harness needs beyond that set: sandbox tests (bubblewrap),
 # composefs sealing (mkcomposefs, composefs-info), unit verification
 # (systemd-analyze), the lint tier's pwsh and a Fedora-built .NET SDK, the
-# systemd-boot EFI program test-usb-format installs, and the real OVMF firmware/descriptor
+# systemd-boot EFI program test-usb-format installs, test-boot-chain-verify's
+# real-compiler tier (system ukify + the systemd-boot EFI stub build a UKI from the
+# image's own kernel, signed with sbsign and checked against a second key with
+# sbverify: systemd-ukify, sbsigntools), and the real OVMF firmware/descriptor
 # package used by the Xbox firmware regression. A suite that cannot run its live
 # tier exits 77, which fails unless [ci.tool_skips] registers it: provide the tool here.
 # Desktop resilience runs real offscreen QML/lint and a non-activating GObject D-Bus fixture.
@@ -27877,7 +27923,7 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
-            "systemd-boot-unsigned", "lua", "edk2-ovmf",
+            "systemd-ukify", "systemd-boot-unsigned", "sbsigntools", "lua", "edk2-ovmf",
             "quickshell", "qt6-qtdeclarative-devel", "python3-gobject",
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
             "openssh", "postgresql-server"]
@@ -28054,8 +28100,10 @@ unit = [
     "tests/test-iso-credential-guard.py",
     "tests/test-greenboot-rollback.py",
     "tests/test-task-2472-repair-tooling-exists-but.py",
+    "tests/test-boot-chain-verify.py",
     "tests/test-package-registry-switch.py",
     "tests/test-diff-accrual.py",
+    "tests/test-diff-audit.py",
     "tests/test-node-mesh.py",
     "tests/test-db.py",
     "tests/test-storage-ceph.py",

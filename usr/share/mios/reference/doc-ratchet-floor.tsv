@@ -3,3 +3,4 @@ max_unmigrated_narrative	0
 max_stale_refs	0
 max_overlong_hints	0
 max_undocumented_components	16
+max_stub_verb_pages	1

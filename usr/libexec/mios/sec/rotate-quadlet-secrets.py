@@ -21,7 +21,9 @@ from typing import Dict, List, Optional, Tuple
 SERVICE_FILES = {"k3s.env": "K3S_TOKEN", "open-webui.env": "WEBUI_SECRET_KEY", "searxng.env": "SEARXNG_SECRET",
                  # The header that signs a person in to Open WebUI. Its name is the secret: only MiOS's sign-in
                  # (mios-owui-signin) and account sync (mios-owui-accounts) know it, so no client can set it.
-                 "open-webui-signin.env": "WEBUI_AUTH_TRUSTED_EMAIL_HEADER"}
+                 "open-webui-signin.env": "WEBUI_AUTH_TRUSTED_EMAIL_HEADER",
+                 # The embeddings key Open WebUI sends to the light lane: this machine's own, never a literal in the unit.
+                 "open-webui-rag.env": "RAG_OPENAI_API_KEY"}
 # A key whose value is not a bare random hex text.
 _SHAPED = {"WEBUI_AUTH_TRUSTED_EMAIL_HEADER": lambda: "X-MiOS-Signin-" + secrets.token_hex(16)}
 

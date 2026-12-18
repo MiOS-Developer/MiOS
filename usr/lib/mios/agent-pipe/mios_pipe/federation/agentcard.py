@@ -1,5 +1,5 @@
 # AI-hint: A2A v1.0 AgentCard schema (pydantic) and pure builder, extracted from federation/a2a.py.
-# AI-related: mios_pipe/federation/a2a.py, mios_pipe/federation/agentcard_sign.py
+# AI-related: mios_pipe/federation/a2a.py, mios_pipe/federation/agentcard_sign.py, mios_pipe/federation/payload_negotiation.py
 """Unsigned A2A AgentCard: pydantic model plus a pure builder.
 
 No FastAPI or server state is imported here; ``a2a.py`` injects the registry,
@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from mios_pipe.federation import payload_negotiation as _pn
 
 
 class _Strict(BaseModel):
@@ -36,9 +38,17 @@ class AgentProvider(_Strict):
     url: str
 
 
+class AgentExtension(_Strict):
+    uri: str
+    description: str
+    required: bool
+    params: dict[str, Any]
+
+
 class AgentCapabilities(_Strict):
     streaming: bool
     pushNotifications: bool
+    extensions: Optional[list[AgentExtension]] = None
 
 
 class AgentCard(_Strict):
@@ -65,8 +75,14 @@ def build_agent_card(*, base: str, protocol_version: str, name: str,
                      description: str, version: str, provider_url: str,
                      registry: dict, agent_lane: Callable,
                      agent_skill_tags: Callable, verb_catalog_size: int,
-                     security_schemes: dict, require_auth: bool) -> dict:
-    """Render the unsigned card dict; one A2A skill per registry entry."""
+                     security_schemes: dict, require_auth: bool,
+                     reasoning_profile: Optional[dict] = None,
+                     semantic_frame: bool = False) -> dict:
+    """Render the unsigned card dict; one A2A skill per registry entry.
+
+    `reasoning_profile` / `semantic_frame` publish the payload-negotiation
+    extensions (capabilities.extensions[]) and, with frames on, the frame media
+    type in the default modes. Neither given = the card carries no extensions."""
     skills = []
     for sname, cfg in registry.items():
         role = str(cfg.get("role", "general"))
@@ -81,6 +97,11 @@ def build_agent_card(*, base: str, protocol_version: str, name: str,
             "inputModes": ["text/plain", "application/json"],
             "outputModes": ["text/plain"],
         })
+    frame_modes = [_pn.SEMANTIC_FRAME_MEDIA_TYPE] if semantic_frame else []
+    capabilities: dict = {"streaming": True, "pushNotifications": True}
+    if reasoning_profile is not None or semantic_frame:
+        capabilities["extensions"] = _pn.card_extensions(
+            reasoning_profile, semantic_frame=semantic_frame)
     card = {
         "name": name, "description": description, "version": version,
         "supportedInterfaces": [
@@ -90,9 +111,10 @@ def build_agent_card(*, base: str, protocol_version: str, name: str,
              "protocolVersion": protocol_version},
         ],
         "provider": {"organization": "MiOS", "url": provider_url},
-        "capabilities": {"streaming": True, "pushNotifications": True},
-        "defaultInputModes": ["text/plain", "application/json", "image/png"],
-        "defaultOutputModes": ["text/plain"],
+        "capabilities": capabilities,
+        "defaultInputModes": ["text/plain", "application/json", "image/png"]
+                             + frame_modes,
+        "defaultOutputModes": ["text/plain"] + frame_modes,
         "skills": skills,
         "x-mios": {
             "openai_chat_completions": f"{base}/v1/chat/completions",

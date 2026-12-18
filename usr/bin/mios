@@ -447,6 +447,7 @@ KNOWN_VERBS = {
     "assess": ["/usr/libexec/mios/capability-audit.sh"],
     "theme":  ["/usr/libexec/mios/mios-sync-theme"],
     "dotfiles": ["/usr/libexec/mios/mios-dotfiles"],
+    "diff":     ["/usr/libexec/mios/mios-diff-audit"],
     "new":      ["/usr/libexec/mios/mios-new"],
     "iommu":  ["/usr/libexec/mios/hardware-iommu.sh"],
     "iommu-groups": ["/usr/libexec/mios/hardware-iommu-groups.sh"],
@@ -748,6 +749,7 @@ def main(argv: list[str]) -> int:
             "  mios flatpaks                        manage system-wide Flatpaks\n"
             "  mios theme                           sync bibata/GTK/Qt themes\n"
             "  mios dotfiles                        project the SSOT dotfiles to your LIVE HOME\n"
+            "  mios diff audit                      review, approve or reject accrued boot diffs before baking\n"
             "  mios new <type> <name>               scaffold a new file from templates\n"
             "  mios user                            initialize user space (dotfiles/XDG)\n"
             "  mios models                          manage first-boot large models (list, sync, add, rm)\n"

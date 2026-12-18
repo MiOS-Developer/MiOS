@@ -3786,9 +3786,29 @@ test_no_hardcoded_ssot_literal() {
     log "Testing check_no_hardcoded_ssot_literal"
     local inj_file="${ROOT}/automation/temp_inj_test_hardcode.sh"
     echo 'echo "hardcoded fedora-99"' > "$inj_file"
-    MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_no_hardcoded_ssot_literal >/dev/null 2>&1 && die "check_no_hardcoded_ssot_literal passed despite injected hardcoded fedora-99 literal"
+    MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_no_hardcoded_ssot_literal >/dev/null 2>&1 && { rm -f "$inj_file"; die "check_no_hardcoded_ssot_literal passed despite injected hardcoded fedora-99 literal"; }
     rm -f "$inj_file"
     _neg_gate check_no_hardcoded_ssot_literal || die "Check_no_hardcoded_ssot_literal failed after restoration"
+    # task_3273 -- the cross-surface scanner, on a planted tree so no tracked file is touched:
+    # a re-typed literal is flagged with its key, a near-miss and a marked line are not, no data is never clean.
+    local scan="${ROOT}/tools/mios-cross-surface-scan" plant out rc
+    [[ -f "$scan" ]] || die "tools/mios-cross-surface-scan is absent -- nothing measures literals re-typed outside the SSOT"
+    plant="$(mktemp -d)"; mkdir -p "$plant/docs"
+    printf 'MIOS_NEGTEST_IMAGE=ghcr.io/negtest/zzscan:edge\nMIOS_NEGTEST_VERSION=9.87.65\nMIOS_NEGTEST_BIND=127.0.0.1\n' > "$plant/snap.env"
+    printf 'near misses: 19.87.650, 9.87.65.1, ghcr.io/negtest/zzscan:edge-slim, 127.0.0.1\n' > "$plant/docs/clean.md"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" 2>&1)" || rc=$?
+    (( rc == 0 )) || { rm -rf "$plant"; die "mios-cross-surface-scan flagged a near-miss as an SSOT literal (rc=${rc}): ${out}"; }
+    printf 'pull ghcr.io/negtest/zzscan:edge then pin 9.87.65\n' > "$plant/docs/dirty.md"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" --tsv 2>&1)" || rc=$?
+    { (( rc == 1 )) && grep -q $'^docs/dirty.md\t1\timage\tMIOS_NEGTEST_IMAGE\t' <<<"$out" && grep -q $'\tversion\tMIOS_NEGTEST_VERSION\t9.87.65$' <<<"$out"; } \
+        || { rm -rf "$plant"; die "mios-cross-surface-scan missed a re-typed image ref / version pin (rc=${rc}): ${out}"; }
+    printf 'pull ghcr.io/negtest/zzscan:edge  <!-- ssot-literal-ok: upstream example -->\n' > "$plant/docs/dirty.md"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" 2>&1)" || rc=$?
+    (( rc == 0 )) || { rm -rf "$plant"; die "mios-cross-surface-scan ignored the ssot-literal-ok marker (rc=${rc}): ${out}"; }
+    : > "$plant/snap.env"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" 2>&1)" || rc=$?
+    rm -rf "$plant"
+    (( rc == 2 )) || die "mios-cross-surface-scan reported rc=${rc} with an empty snapshot -- a scanner with no literals must not report clean: ${out}"
     log "Test_no_hardcoded_ssot_literal passed"
 }
 
@@ -4364,18 +4384,27 @@ test_leaked_fixtures() {
 
 test_manpages() {
     log "Testing check_manpages"
-    local page="${ROOT}/usr/share/man/man1/mios.1" existed=0
-    [[ -f "$page" ]] && existed=1
-    [[ "$existed" -eq 0 ]] && (which mios-gen >/dev/null 2>&1 && mios-gen render-manpages --root "$ROOT" >/dev/null 2>&1 || true)
-    [[ -f "$page" ]] || { log "test_manpages skipped (no mios-gen)"; return 0; }
-    local bak; bak="$(mktemp)"; cp "$page" "$bak"
-    printf '.PP\nan edit the SSOT does not describe\n' >> "$page"
-    _neg_gate check_manpages && {
-        cp "$bak" "$page"; rm -f "$bak"; [[ "$existed" -eq 0 ]] && rm -f "$page"
-        die "check_manpages passed with a page that drifted from the SSOT"
-    }
-    cp "$bak" "$page"; rm -f "$bak"; [[ "$existed" -eq 0 ]] && rm -f "$page"
-    _neg_gate check_manpages || die "check_manpages failed after restoration"
+    local gen; gen="$(native_bin mios-gen)" || { log "test_manpages skipped (no mios-gen)"; return 0; }
+    local man="${ROOT}/usr/share/man" page="${ROOT}/usr/share/man/man1/mios.1" toml="${ROOT}/usr/share/mios/mios.toml" bak
+    bak="$(mktemp -d)"; cp "$toml" "$bak/mios.toml"
+    # task_3358: usr/share/man is untracked build output; the caller's copy is set aside and put back.
+    [[ -d "$man" ]] && mv "$man" "$bak/man"
+    _mp_restore() { cp "$bak/mios.toml" "$toml"; rm -rf "$man"; [[ -d "$bak/man" ]] && mv "$bak/man" "$man"; rm -rf "$bak"; }
+    _mp_die() { _mp_restore; die "$1"; }
+    _neg_gate check_manpages || _mp_die "check_manpages failed on a tree with no rendered man page: ${_NEG_GATE_OUT}"
+    [[ ! -e "$man" ]] || _mp_die "check_manpages wrote usr/share/man while checking an unrendered tree"
+    "$gen" render-manpages --root "$ROOT" >/dev/null 2>&1 || _mp_die "mios-gen render-manpages failed"
+    _neg_gate check_manpages || _mp_die "check_manpages failed on a freshly rendered tree: ${_NEG_GATE_OUT}"
+    cp "$page" "$bak/mios.1"; printf '.PP\nan edit the SSOT does not describe\n' >> "$page"
+    _neg_gate check_manpages && _mp_die "check_manpages passed with a page that drifted from the SSOT"
+    rm -f "$page"
+    _neg_gate check_manpages && _mp_die "check_manpages passed with a rendered tree missing mios.1"
+    cp "$bak/mios.1" "$page"
+    _neg_gate check_manpages || _mp_die "check_manpages failed after restoration"
+    sed -i 's|^max_stub_verb_pages  *= .*|max_stub_verb_pages = 0|' "$toml"
+    _neg_gate check_manpages && _mp_die "check_manpages passed with more stub verb pages than [docs].max_stub_verb_pages allows"
+    [[ "$_NEG_GATE_OUT" == *"carry only the stub description"* ]] || _mp_die "check_manpages failed, but not on the stub ceiling: ${_NEG_GATE_OUT}"
+    _mp_restore
     log "check_manpages negative test passed"
 }
 
@@ -5093,7 +5122,14 @@ test_manual_generated() {
     _neg_gate check_manual_generated && die "check_manual_generated passed despite a missing chapter file"
     mv "${ch}.neg-hidden" "$ch"
     _neg_gate check_manual_generated || die "check_manual_generated failed after restoring the chapter"
-    log "check_manual_generated negative test passed (all three phases)"
+
+    # Fourth phase (task_3358): a design doc with no AI-hint must fail by name.
+    local design="${ROOT}/docs/design/operating-agreement.md" dbak; dbak="$(mktemp)"; cp "$design" "$dbak"
+    sed -i '1{/AI-hint:/d}' "$design"
+    _neg_gate check_manual_generated; cp "$dbak" "$design"; rm -f "$dbak"
+    [[ "$_NEG_GATE_OUT" == *"index-strict"*"docs/design/operating-agreement.md"* ]] || die "check_manual_generated did not name the hintless design doc: ${_NEG_GATE_OUT}"
+    _neg_gate check_manual_generated || die "check_manual_generated failed after restoring the design doc"
+    log "check_manual_generated negative test passed (all four phases)"
 }
 
 test_llms_txt() {
@@ -5139,15 +5175,16 @@ test_credential_literals() {
     printf 'Environment=NEGATIVE_TEST_SECRET_KEY=hunter2\n' >> "$unit"
     _neg_gate check_credential_literals && die "check_credential_literals passed despite a new baked-in credential"
     cp "$backup" "$unit"
-    # A changed value on a key the register still pins. The pgvector literal this
-    # case used to rewrite is gone from the unit, so the sed matched nothing and
-    # the case went red on a clean tree; it now targets the live register entry,
-    # and a sed that matches nothing is a stale fixture, not a pass.
+    # The register is empty (task_3247): the last placeholder it pinned, Open
+    # WebUI's RAG_OPENAI_API_KEY=sk-noop, now comes from a 0600 file. Putting
+    # that exact old line back must fail and name it; an anchor that matches
+    # nothing is a stale fixture, not a pass.
     local pg="${ROOT}/usr/share/containers/systemd/mios-open-webui.container"
     local pgbak; pgbak="$(mktemp)"; cp "$pg" "$pgbak"
-    sed -i 's/^Environment=RAG_OPENAI_API_KEY=sk-noop$/Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test/' "$pg"
-    grep -qx 'Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test' "$pg" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "grandfathered-key plant did not apply; fixture is stale"; }
-    _neg_gate check_credential_literals && { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals passed with a real password on a grandfathered key"; }
+    sed -i 's|^EnvironmentFile=/etc/mios/secrets/open-webui-rag.env$|&\nEnvironment=RAG_OPENAI_API_KEY=sk-noop|' "$pg"
+    grep -qx 'Environment=RAG_OPENAI_API_KEY=sk-noop' "$pg" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "retired-placeholder plant did not apply; fixture is stale"; }
+    _neg_gate check_credential_literals && { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals passed with the retired RAG_OPENAI_API_KEY placeholder back in the unit"; }
+    grep -Fq 'mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop' <<<"$_NEG_GATE_OUT" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals failed without naming the planted RAG_OPENAI_API_KEY literal"; }
     cp "$pgbak" "$pg"; rm -f "$pgbak"
     # The hacluster password comes from /etc/mios/secrets.env; its old literal
     # default is off the register, so putting it back must fail and name it.
@@ -7346,22 +7383,47 @@ test_drift_projection() (
     trap 'rm -rf "$s"' EXIT
     miosd="$(native_bin miosd)" || die "check_drift_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_MIOSD_BIN="$miosd"
-    local mat="usr/libexec/mios/materialize-config-toml.py"
+    local mat="usr/libexec/mios/materialize-config-toml.py" seed="usr/libexec/mios/seed-db-config.py"
     _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios tools/drift-checks.py tools/mios_tracked.py \
         || die "check_drift_projection: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_drift_projection \
         || die "check_drift_projection is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) The materializer drops every verb's cmd on the way back out of the DB.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)vcfg\["cmd"\] = cmd$/\1pass/'
+    _neg_scratch_sed "$s" "$mat" 's/^( *)row\["sig"\] = row\["sig"\] or ""$/\1row["sig"] = row["sig"] or ""; row["cmd"] = None/'
     _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping verb cmd"
     grep -qE "^Drift in verb '[^']+' field 'cmd':" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming the lost cmd field: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${mat}" "${s}/${mat}"
     # (2) The materializer drops routing-domain descriptions.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = desc$/\1pass/'
+    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = descs\[domain\]$/\1dom_dict.pop("desc", None)/'
     _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping domain descriptions"
     grep -qF "Drift in routing.domains:" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming routing.domains: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (3) The seeder stops writing each verb as written, so the fields the verb table has
+    #     no column for never reach the database: the artifact is no longer identical.
+    _neg_scratch_sed "$s" "$seed" 's/^def verb_kv_rows\(data: dict\) -> list:$/&\n    return []/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${seed} losing the verb fields that have no column"
+    grep -qE "^Drift in materialized artifact at verbs\.[^:]+: SSOT [a-z]+ -> artifact absent$" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming a lost verb field: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${seed}" "${s}/${seed}"
+    # (4) The artifact is overwritten in place instead of renamed into place.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)os\.replace\(tmp, path\)$/\1open(path, "wb").write(data)/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} writing the artifact in place"
+    grep -qF "Atomic replace left a temporary file beside the artifact" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the non-atomic replace: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (5) --check no longer goes red when the artifact and the database differ.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)if diffs:$/\1if False:/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} --check blind to drift"
+    grep -qF -- "--check passed an artifact that differs from the database at" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the blind --check: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (6) A table that cannot be read is skipped instead of aborting the replace.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)if strict:$/\1if False:/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} replacing the artifact around an unreadable table"
+    grep -qF -- "--output reported success with the database fail injected" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the tolerated database failure: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${mat}" "${s}/${mat}"
     _neg_scratch_gate "$s" check_drift_projection || die "check_drift_projection failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_drift_projection negative test passed"

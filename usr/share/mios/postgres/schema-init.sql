@@ -1472,6 +1472,32 @@ CREATE INDEX IF NOT EXISTS agent_inbox_idempotency ON agent_inbox (idempotency_k
 CREATE INDEX IF NOT EXISTS agent_inbox_status_created ON agent_inbox (status, created_at);
 CREATE INDEX IF NOT EXISTS agent_inbox_source_event ON agent_inbox (source, event_type);
 
+-- ── manifest_node / manifest_leaf: progressive-disclosure retrieval tree (task_3221) ──
+CREATE TABLE IF NOT EXISTS manifest_node (
+    path        text PRIMARY KEY,                     -- manifest directory, relative to the tree root
+    parent_path text REFERENCES manifest_node (path) ON DELETE CASCADE,
+    summary     text NOT NULL DEFAULT '',             -- natural-language summary used for pruning
+    emb         vector(768),
+    emb_version varchar(64),
+    updated_at  timestamptz DEFAULT now(),
+    origin_node text NOT NULL DEFAULT 'local'
+);
+CREATE INDEX IF NOT EXISTS manifest_node_parent ON manifest_node (parent_path);
+
+CREATE TABLE IF NOT EXISTS manifest_leaf (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    node_path   text NOT NULL REFERENCES manifest_node (path) ON DELETE CASCADE,
+    doc_id      text NOT NULL,
+    doc_path    text,
+    summary     text NOT NULL DEFAULT '',
+    emb         vector(768),
+    emb_version varchar(64),
+    updated_at  timestamptz DEFAULT now(),
+    origin_node text NOT NULL DEFAULT 'local',
+    UNIQUE (node_path, doc_id)
+);
+CREATE INDEX IF NOT EXISTS manifest_leaf_emb_hnsw
+    ON manifest_leaf USING hnsw (emb vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 
 -- ===== Consumer manifest (task_941) =====
 -- One line per table that code really reads or writes: `-- consumer: <table> <file>`.
@@ -1536,3 +1562,5 @@ CREATE INDEX IF NOT EXISTS agent_inbox_source_event ON agent_inbox (source, even
 -- consumer: system_logs usr/libexec/mios/log/mios-log-streamer
 -- consumer: threat_events usr/lib/mios/agent-pipe/mios_net_anomaly.py
 -- consumer: agent_inbox usr/lib/mios/agent-pipe/mios_webhook.py
+-- consumer: manifest_node usr/lib/mios/agent-pipe/mios_manifest_rag.py
+-- consumer: manifest_leaf usr/lib/mios/agent-pipe/mios_manifest_rag.py

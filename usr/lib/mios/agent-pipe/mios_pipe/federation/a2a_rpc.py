@@ -12,7 +12,7 @@ from mios_pipe.federation.a2a_msg import (
     _A2A_ERR_UNSUPPORTED_OP, _A2A_REASON_TASK_NOT_FOUND,
     _A2A_REASON_TASK_NOT_CANCELABLE, _A2A_REASON_UNSUPPORTED_OP,
     _A2A_REASON_INVALID_ARGUMENT, _A2A_ERRINFO_TYPE, _A2A_ERROR_DOMAIN,
-    _a2a_now, _a2a_text_from_message, _a2a_make_task, _a2a_rpc_ok, _a2a_rpc_err,
+    _a2a_now, _a2a_make_task, _a2a_rpc_ok, _a2a_rpc_err,
 )
 
 log = logging.getLogger("mios-agent-pipe")
@@ -28,7 +28,7 @@ async def jsonrpc_dispatch(msg: dict) -> dict:
         if not isinstance(in_msg, dict):
             return _a2a_rpc_err(mid, -32602, "params.message must be an object",
                                 reason=_A2A_REASON_INVALID_ARGUMENT)
-        if not _a2a_text_from_message(in_msg):
+        if not A._a2a_text_from_message(in_msg):  # frame-aware when frames are on
             return _a2a_rpc_err(mid, -32602,
                                 "params.message has no text Parts",
                                 reason=_A2A_REASON_INVALID_ARGUMENT)
@@ -50,7 +50,7 @@ async def jsonrpc_dispatch(msg: dict) -> dict:
                 return _a2a_rpc_err(mid, -32600, "signed principal required: absent")
         task = _a2a_make_task(in_msg.get("contextId") or "", in_msg)
         await A._a2a_task_record(task)
-        task = await A._a2a_dispatch_send(task)
+        task = await A._a2a_dispatch_send(task, A._a2a_reply_format(params))
         return _a2a_rpc_ok(mid, {"task": task})
 
     if method in ("tasks/get", "GetTask"):

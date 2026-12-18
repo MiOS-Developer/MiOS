@@ -1,5 +1,5 @@
 // AI-hint: mios-node execution layer: the dual-tier Wasm/native task engine, the work-stealing offload scheduler and cgroup v2 core pinning and limits (task_336).
-// AI-related: src/mios-rs/mios-node/src/node.rs, usr/libexec/mios/node/cgroups.py, tests/test-node.py, usr/libexec/mios/node/scheduler.py
+// AI-related: src/mios-rs/mios-node/src/node.rs, usr/libexec/mios/node/cgroups.py, tests/test-node.py, usr/libexec/mios/node/scheduler.py, src/mios-rs/mios-node/src/sandbox/wasm.rs
 
 pub mod cgroups {
     //! MiOS Dynamic Worker CPU Affinity and Cgroup v2 Controller
@@ -302,11 +302,12 @@ pub mod cgroups {
 
 pub mod executor {
     //! MiOS Dual-Tier Task Sandboxing & Execution Engine
-    //! Tier 1: WebAssembly / Bytecode Sandboxed Execution Engine with mios_sys_* host API bindings
+    //! Tier 1: WebAssembly sandbox (crate::sandbox::wasm) with fuel, memory cap and mios_sys_* host imports
     //! Tier 2: Dynamic Native Module Loader with Ed25519 signature checks and architecture verification
 
     use crate::hardware::{HardwareAllowlist, SandboxedHardwareController};
     use crate::protocol::{TaskOffloadPayload, TaskResultPayload};
+    use crate::sandbox::wasm::{WasmLimits, WasmOutcome, WasmSandbox, DEFAULT_FUEL};
     use crate::state_sync::StateStore;
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     use serde::{Deserialize, Serialize};
@@ -321,15 +322,14 @@ pub mod executor {
     pub struct ExecutionEngine {
         state_store: Arc<Mutex<StateStore>>,
         hardware: Arc<SandboxedHardwareController>,
+        /// Tier-1 sandbox, or why this host could not build one.
+        wasm: Result<WasmSandbox, String>,
     }
 
     impl ExecutionEngine {
         pub fn new(state_store: Arc<Mutex<StateStore>>) -> Self {
             let (hw, _) = SandboxedHardwareController::new_mock(HardwareAllowlist::default());
-            Self {
-                state_store,
-                hardware: Arc::new(hw),
-            }
+            Self::with_hardware(state_store, Arc::new(hw))
         }
 
         /// Parity twin: usr/libexec/mios/node/hardware.py (ExecutionEngine with hardware controller)
@@ -337,9 +337,11 @@ pub mod executor {
             state_store: Arc<Mutex<StateStore>>,
             hardware: Arc<SandboxedHardwareController>,
         ) -> Self {
+            let wasm = WasmSandbox::new(hardware.clone());
             Self {
                 state_store,
                 hardware,
+                wasm,
             }
         }
 
@@ -362,120 +364,43 @@ pub mod executor {
             }
         }
 
+        /// Runs a Tier-1 task in the Wasm sandbox and returns the full structured
+        /// outcome (fuel, peak memory, logs), of which the wire result is a subset.
+        /// Parity twin: usr/libexec/mios/node/wasm_sandbox.py (WasmSandboxEngine.execute)
+        pub fn execute_wasm(&self, payload: &TaskOffloadPayload) -> Result<WasmOutcome, String> {
+            let sandbox = self.wasm.as_ref().map_err(String::clone)?;
+            // The task may lower the memory limit; WasmLimits holds it to the 64 MiB cap.
+            let limits = WasmLimits::new(payload.memory_limit_bytes as usize, DEFAULT_FUEL);
+            Ok(sandbox.execute(&payload.code_bytes, &payload.input_data, limits))
+        }
+
         fn execute_tier1_wasm(&self, payload: &TaskOffloadPayload) -> TaskResultPayload {
-            if payload.code_bytes.is_empty() {
-                return TaskResultPayload {
-                    task_id: payload.task_id,
-                    success: false,
-                    exit_code: 1,
-                    output_data: Vec::new(),
-                    error_msg: Some("Empty Wasm bytecode payload".to_string()),
-                };
-            }
-
-            let input_str = String::from_utf8_lossy(&payload.input_data);
-            println!(
-                "[MiOS Wasm Sandbox] Executing Task ID {} with input: '{}'",
-                payload.task_id, input_str
-            );
-
-            // Parse possible hardware command from input_data JSON
-            let mut hw_result_info = String::new();
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&payload.input_data) {
-                if let Some(action) = val.get("action").and_then(|a| a.as_str()) {
-                    match action {
-                        "gpio_read" => {
-                            let pin = val.get("pin").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
-                            match self.hardware.mios_sys_gpio_read(pin) {
-                                Ok(state) => {
-                                    hw_result_info =
-                                        format!("; GPIO pin {} value = {}", pin, state);
-                                }
-                                Err(err) => {
-                                    return TaskResultPayload {
-                                        task_id: payload.task_id,
-                                        success: false,
-                                        exit_code: err as i32,
-                                        output_data: Vec::new(),
-                                        error_msg: Some(format!(
-                                            "Hardware permission error: {:?}",
-                                            err
-                                        )),
-                                    };
-                                }
-                            }
-                        }
-                        "gpio_write" => {
-                            let pin = val.get("pin").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
-                            let pin_val =
-                                val.get("value").and_then(|p| p.as_u64()).unwrap_or(0) as u8;
-                            match self.hardware.mios_sys_gpio_write(pin, pin_val) {
-                                Ok(()) => {
-                                    hw_result_info =
-                                        format!("; GPIO pin {} set to {}", pin, pin_val);
-                                }
-                                Err(err) => {
-                                    return TaskResultPayload {
-                                        task_id: payload.task_id,
-                                        success: false,
-                                        exit_code: err as i32,
-                                        output_data: Vec::new(),
-                                        error_msg: Some(format!(
-                                            "Hardware permission error: {:?}",
-                                            err
-                                        )),
-                                    };
-                                }
-                            }
-                        }
-                        "i2c_transfer" => {
-                            let bus = val.get("bus").and_then(|b| b.as_u64()).unwrap_or(1) as u8;
-                            let addr = val.get("addr").and_then(|a| a.as_u64()).unwrap_or(0) as u16;
-                            let wdata: Vec<u8> = val
-                                .get("write")
-                                .and_then(|w| w.as_array())
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|x| x.as_u64().map(|v| v as u8))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let rlen =
-                                val.get("read_len").and_then(|r| r.as_u64()).unwrap_or(0) as usize;
-                            let mut rdata = vec![0u8; rlen];
-                            match self
-                                .hardware
-                                .mios_sys_i2c_transfer(bus, addr, &wdata, &mut rdata)
-                            {
-                                Ok(bytes_read) => {
-                                    hw_result_info = format!(
-                                        "; I2C bus {} addr 0x{:02X} read {} bytes: {:?}",
-                                        bus,
-                                        addr,
-                                        bytes_read,
-                                        &rdata[..bytes_read]
-                                    );
-                                }
-                                Err(err) => {
-                                    return TaskResultPayload {
-                                        task_id: payload.task_id,
-                                        success: false,
-                                        exit_code: err as i32,
-                                        output_data: Vec::new(),
-                                        error_msg: Some(format!(
-                                            "Hardware permission error: {:?}",
-                                            err
-                                        )),
-                                    };
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+            let outcome = match self.execute_wasm(payload) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    return TaskResultPayload {
+                        task_id: payload.task_id,
+                        success: false,
+                        exit_code: -1,
+                        output_data: Vec::new(),
+                        error_msg: Some(format!("Tier 1 Wasm sandbox unavailable: {err}")),
+                    };
                 }
+            };
+
+            println!(
+                "[MiOS Wasm Sandbox] Task ID {} ended {:?}: exit {}, fuel {}, peak memory {} bytes",
+                payload.task_id,
+                outcome.termination,
+                outcome.exit_code,
+                outcome.fuel_consumed,
+                outcome.memory_used_bytes
+            );
+            for line in &outcome.logs {
+                println!("[MiOS Wasm Sandbox] Task ID {} {}", payload.task_id, line);
             }
 
-            {
+            if outcome.success {
                 let mut store = self.state_store.lock().unwrap();
                 store.set(
                     format!("task.{}.status", payload.task_id),
@@ -483,17 +408,12 @@ pub mod executor {
                 );
             }
 
-            let output = format!(
-                "[MiOS Tier 1 Wasm Output] Processed input: '{}' under memory limit {} bytes{}",
-                input_str, payload.memory_limit_bytes, hw_result_info
-            );
-
             TaskResultPayload {
                 task_id: payload.task_id,
-                success: true,
-                exit_code: 0,
-                output_data: output.into_bytes(),
-                error_msg: None,
+                success: outcome.success,
+                exit_code: outcome.exit_code,
+                output_data: outcome.output_data,
+                error_msg: outcome.error_msg,
             }
         }
 
@@ -626,72 +546,102 @@ pub mod executor {
             assert!(result.success, "Execution failed: {:?}", result.error_msg);
         }
 
+        /// A guest whose exit code is `mios_sys_gpio_write(pin, value)`.
+        fn gpio_write_module(pin: u32, value: u32) -> Vec<u8> {
+            wat::parse_str(format!(
+                r#"(module
+                  (import "env" "mios_sys_gpio_write" (func $gw (param i32 i32) (result i32)))
+                  (func (export "mios_main") (result i32)
+                    (call $gw (i32.const {pin}) (i32.const {value}))))"#
+            ))
+            .unwrap()
+        }
+
+        /// A guest that writes the level of `pin` as one ASCII digit.
+        fn gpio_read_module(pin: u32) -> Vec<u8> {
+            wat::parse_str(format!(
+                r#"(module
+                  (import "env" "mios_sys_gpio_read" (func $gr (param i32) (result i32)))
+                  (import "env" "mios_sys_write" (func $write (param i32 i32) (result i32)))
+                  (memory (export "memory") 1)
+                  (func (export "mios_main") (result i32)
+                    (i32.store8 (i32.const 0)
+                      (i32.add (i32.const 48) (call $gr (i32.const {pin}))))
+                    (drop (call $write (i32.const 0) (i32.const 1)))
+                    (i32.const 0)))"#
+            ))
+            .unwrap()
+        }
+
+        fn tier1_payload(task_id: u64, code_bytes: Vec<u8>) -> TaskOffloadPayload {
+            TaskOffloadPayload {
+                task_id,
+                tier: 1,
+                target_arch: 0,
+                memory_limit_bytes: 1024 * 1024,
+                execution_timeout_ms: 1000,
+                code_bytes,
+                input_data: Vec::new(),
+                signature: None,
+                public_key: None,
+            }
+        }
+
         #[test]
         fn test_tier1_wasm_hardware_gpio_execution() {
             let store = Arc::new(Mutex::new(StateStore::new(1)));
-            let engine = ExecutionEngine::new(store);
+            let engine = ExecutionEngine::new(store.clone());
 
             // 1. Write GPIO 17 = 1
-            let payload_write = TaskOffloadPayload {
-                task_id: 101,
-                tier: 1,
-                target_arch: 0,
-                memory_limit_bytes: 1024 * 1024,
-                execution_timeout_ms: 1000,
-                code_bytes: b"WASM_BYTECODE".to_vec(),
-                input_data: serde_json::to_vec(&serde_json::json!({
-                    "action": "gpio_write",
-                    "pin": 17,
-                    "value": 1
-                }))
-                .unwrap(),
-                signature: None,
-                public_key: None,
-            };
-            let res_write = engine.execute_task(&payload_write);
+            let res_write = engine.execute_task(&tier1_payload(101, gpio_write_module(17, 1)));
             assert!(res_write.success, "Write failed: {:?}", res_write.error_msg);
 
-            // 2. Read GPIO 17
-            let payload_read = TaskOffloadPayload {
-                task_id: 102,
-                tier: 1,
-                target_arch: 0,
-                memory_limit_bytes: 1024 * 1024,
-                execution_timeout_ms: 1000,
-                code_bytes: b"WASM_BYTECODE".to_vec(),
-                input_data: serde_json::to_vec(&serde_json::json!({
-                    "action": "gpio_read",
-                    "pin": 17
-                }))
-                .unwrap(),
-                signature: None,
-                public_key: None,
-            };
-            let res_read = engine.execute_task(&payload_read);
-            assert!(res_read.success);
-            let out_str = String::from_utf8_lossy(&res_read.output_data);
-            assert!(out_str.contains("GPIO pin 17 value = 1"));
+            // 2. Read GPIO 17: the guest sees the level the first task set
+            let res_read = engine.execute_task(&tier1_payload(102, gpio_read_module(17)));
+            assert!(res_read.success, "Read failed: {:?}", res_read.error_msg);
+            assert_eq!(res_read.output_data, b"1");
 
             // 3. Disallowed pin rejected
-            let payload_disallowed = TaskOffloadPayload {
-                task_id: 103,
-                tier: 1,
-                target_arch: 0,
-                memory_limit_bytes: 1024 * 1024,
-                execution_timeout_ms: 1000,
-                code_bytes: b"WASM_BYTECODE".to_vec(),
-                input_data: serde_json::to_vec(&serde_json::json!({
-                    "action": "gpio_write",
-                    "pin": 999,
-                    "value": 1
-                }))
-                .unwrap(),
-                signature: None,
-                public_key: None,
-            };
-            let res_disallowed = engine.execute_task(&payload_disallowed);
+            let res_disallowed =
+                engine.execute_task(&tier1_payload(103, gpio_write_module(999, 1)));
             assert!(!res_disallowed.success);
             assert_eq!(res_disallowed.exit_code, -1);
+
+            let store = store.lock().unwrap();
+            assert_eq!(store.get("task.101.status"), Some(&b"COMPLETED".to_vec()));
+            assert_eq!(store.get("task.103.status"), None);
+        }
+
+        #[test]
+        fn test_tier1_rejects_payload_that_is_not_wasm() {
+            let store = Arc::new(Mutex::new(StateStore::new(1)));
+            let engine = ExecutionEngine::new(store.clone());
+
+            let result = engine.execute_task(&tier1_payload(104, b"WASM_BYTECODE".to_vec()));
+            assert!(!result.success);
+            assert!(result.error_msg.unwrap().contains("Invalid Wasm module"));
+            assert_eq!(store.lock().unwrap().get("task.104.status"), None);
+        }
+
+        #[test]
+        fn test_tier1_wasm_fuel_exhaustion_fails_the_task() {
+            let store = Arc::new(Mutex::new(StateStore::new(1)));
+            let engine = ExecutionEngine::new(store.clone());
+            let spin = wat::parse_str(
+                r#"(module (func (export "mios_main") (result i32)
+                     (loop $forever (br $forever)) (i32.const 0)))"#,
+            )
+            .unwrap();
+
+            let payload = tier1_payload(105, spin);
+            let result = engine.execute_task(&payload);
+            assert!(!result.success);
+            assert_eq!(result.exit_code, crate::sandbox::wasm::EXIT_FUEL_EXHAUSTED);
+            assert!(result.output_data.is_empty());
+            assert_eq!(store.lock().unwrap().get("task.105.status"), None);
+
+            let outcome = engine.execute_wasm(&payload).unwrap();
+            assert_eq!(outcome.fuel_consumed, DEFAULT_FUEL);
         }
     }
 }

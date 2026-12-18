@@ -18,6 +18,7 @@ from mios_a2a import _a2a_principal_metadata
 from mios_mcp import _mcp_render_headers
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_config import _toml_section
+from mios_pipe.federation import payload_negotiation as _pn
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -30,6 +31,9 @@ _A2A_PEER_REGISTRY_PATHS: list = []
 A2A_COUNCIL = False
 A2A_SELF_ID = "local-mios"
 ROUTE_ON_CARD_SKILLS = False
+# [a2a].payload_semantic_frame, injected by server.py: when on, a peer whose
+# AgentCard declares the semantic-frame extension is sent compact frames.
+PAYLOAD_SEMANTIC_FRAME = False
 _get_client = None
 
 def _invalidate_worker_cache() -> None:
@@ -40,7 +44,8 @@ def configure(*, a2a_peers=None, a2a_peer_skills=None, a2a_peers_lock=None,
               a2a_reputation=None, agent_registry=None,
               a2a_peer_registry_paths=None, a2a_council=None, a2a_self_id=None,
               get_client=None, route_on_card_skills=None,
-              invalidate_worker_cache=None) -> None:
+              invalidate_worker_cache=None,
+              payload_semantic_frame=None) -> None:
     """Inject server.py's runtime deps. Mutable registries (_A2A_PEERS/
     _A2A_PEER_SKILLS/_AGENT_REGISTRY) are injected BY REFERENCE so server-side
     mutation stays visible to the probe + dispatch paths."""
@@ -67,6 +72,8 @@ def configure(*, a2a_peers=None, a2a_peer_skills=None, a2a_peers_lock=None,
         g["ROUTE_ON_CARD_SKILLS"] = route_on_card_skills
     if invalidate_worker_cache is not None:
         g["_invalidate_worker_cache"] = invalidate_worker_cache
+    if payload_semantic_frame is not None:
+        g["PAYLOAD_SEMANTIC_FRAME"] = bool(payload_semantic_frame)
 
 def _a2a_self_peer_url(url: str) -> bool:
     _self_port = str(env_str("MIOS_PORTS_AGENT_PIPE", "8700")).strip()
@@ -278,6 +285,11 @@ async def _a2a_probe_peer(cfg: dict) -> None:
          for i in (card.get("supportedInterfaces") or [])
          if isinstance(i, dict) and i.get("protocolVersion")), None)
     state["agent_name"] = card.get("name")
+    # Progressive payload negotiation: decided once per probe from the peer's
+    # own card. A legacy / cardless / third-party peer declares no extension and
+    # stays on plain text; a re-probe renegotiates (and clears a fallback).
+    state["payload_format"] = _pn.negotiate(card, enabled=PAYLOAD_SEMANTIC_FRAME)
+    state["reasoning_profile"] = _pn.peer_reasoning_profile(card)
     skills = []
     if isinstance(card.get("skills"), list):
         for s in card["skills"]:
@@ -308,6 +320,8 @@ async def _a2a_probe_peer(cfg: dict) -> None:
             "a2a_peer_id": pid, "research_only": False, "engines": {},
             "strengths": [str(s.get("id") or "") for s in (skills or [])],
         }
+        if state.get("reasoning_profile"):
+            _peer_cfg["reasoning_profile"] = state["reasoning_profile"]
         if ROUTE_ON_CARD_SKILLS and skills:
             _peer_cfg["card_skills"] = skills
         _AGENT_REGISTRY[f"a2a:{pid}"] = _peer_cfg
@@ -363,12 +377,93 @@ async def _a2a_client_startup() -> None:
     await asyncio.gather(*(_a2a_probe_peer(s) for s in peers),
                          return_exceptions=True)
 
+def _a2a_peer_frame(peer: dict, text: str, frame: Optional[dict]) -> Optional[dict]:
+    """The request frame to send one peer, or None to send plain text. A frame is
+    used only when the probe negotiated it; a caller-supplied frame that fails
+    validation is dropped in favour of text rather than sent malformed. The
+    peer's declared output budget rides along so the reply is sized to the
+    identity being delegated to."""
+    if peer.get("payload_format") != _pn.FORMAT_SEMANTIC_FRAME:
+        return None
+    if frame is not None:
+        ok, reason = _pn.validate_frame(frame)
+        if not ok or frame.get("k") != _pn.FRAME_KIND_REQUEST:
+            log.warning("a2a client: dropping invalid request frame for %s (%s)",
+                        peer.get("id"), reason or "not a request frame")
+            return None
+        return frame
+    profile = peer.get("reasoning_profile") or {}
+    return _pn.request_frame(text, max_tokens=profile.get("maxOutputTokens"))
+
+async def _a2a_post_message(peer_id: str, url: str, headers: dict, text: str,
+                            context_id: Optional[str], frame: Optional[dict],
+                            timeout_s: float) -> dict:
+    """One JSON-RPC message/send round trip. `frame` selects the payload shape;
+    the delegation principal always signs the text the receiver will derive
+    (the frame's deterministic rendering, or the text itself). A failure carries
+    `_fallback` when resending as plain text could succeed."""
+    signed_text = _pn.render_frame(frame) if frame is not None else str(text or "")
+    msg: dict = {
+        "role": "ROLE_USER",
+        "messageId": uuid.uuid4().hex,
+        "parts": ([_pn.frame_part(frame)] if frame is not None
+                  else [{"text": signed_text, "mediaType": _pn.TEXT_MEDIA_TYPE}]),
+    }
+    params: dict = {"message": msg}
+    if frame is not None:
+        msg["extensions"] = [_pn.SEMANTIC_FRAME_EXTENSION_URI]
+        params["configuration"] = _pn.frame_configuration()
+    if context_id:
+        msg["contextId"] = context_id
+    _pp = _a2a_principal_metadata(signed_text, peer_id, context_id)
+    if _pp:
+        msg["metadata"] = {**(msg.get("metadata") or {}), "mios_principal": _pp}
+    body = {
+        "jsonrpc": "2.0",
+        "id": int(time.time() * 1000) & 0x7FFFFFFF,
+        "method": "message/send",
+        "params": params,
+    }
+    try:
+        client = await _get_client()
+        r = await client.post(url, json=body, headers=headers,
+                              timeout=timeout_s)
+    except httpx.HTTPError as e:
+        return {"error": f"http error: {e}", "peer_id": peer_id}
+    if r.status_code != 200:
+        return {"error": f"status {r.status_code}: {(r.text or '')[:200]}",
+                "peer_id": peer_id,
+                "_fallback": _pn.should_fallback(http_status=r.status_code)}
+    try:
+        resp = r.json()
+    except (json.JSONDecodeError, ValueError):
+        return {"error": "non-JSON response", "peer_id": peer_id}
+    if not isinstance(resp, dict):
+        return {"error": "non-object response", "peer_id": peer_id}
+    if resp.get("error"):
+        err = resp["error"] if isinstance(resp["error"], dict) else {}
+        return {"error": err.get("message") or "rpc error",
+                "code": err.get("code"), "peer_id": peer_id,
+                "_fallback": _pn.should_fallback(rpc_code=err.get("code"))}
+    res = resp.get("result")
+    if isinstance(res, dict):
+        return res.get("task") or res.get("message") or res
+    return {}
+
 async def _a2a_send_message_to_peer(peer_id: str, text: str,
                                     context_id: Optional[str] = None,
-                                    timeout_s: float = 120.0) -> dict:
+                                    timeout_s: float = 120.0,
+                                    frame: Optional[dict] = None) -> dict:
     """POST a JSON-RPC message/send to one A2A peer's /a2a endpoint and return
     the Task envelope (or {"error": …}). Used by /v1/a2a/dispatch + the
-    upcoming P2.2 live agent-to-agent delegation path."""
+    upcoming P2.2 live agent-to-agent delegation path.
+
+    The payload shape is the one negotiated at probe time: a compact semantic
+    frame for a peer that declared the extension, plain text for every other
+    peer. `frame` lets a caller supply a structured request frame (constraints,
+    context refs); it is ignored for a text-only peer, whose message is `text`.
+    A peer that rejects a frame as an invalid payload is resent the same request
+    as text ONCE and stays on text until its next probe."""
     async with _A2A_PEERS_LOCK:
         peer = _A2A_PEERS.get(peer_id)
     if not peer:
@@ -379,49 +474,23 @@ async def _a2a_send_message_to_peer(peer_id: str, text: str,
     headers = _mcp_render_headers(peer.get("headers_template") or {})
     headers.setdefault("Content-Type", "application/json")
     headers.setdefault("Accept", "application/json")
-    msg = {
-        "role": "ROLE_USER",
-        "messageId": uuid.uuid4().hex,
-        "parts": [{"text": str(text or ""), "mediaType": "text/plain"}],
-    }
-    if context_id:
-        msg["contextId"] = context_id
-    _pp = _a2a_principal_metadata(text, peer_id, context_id)
-    if _pp:
-        msg["metadata"] = {**(msg.get("metadata") or {}), "mios_principal": _pp}
-    body = {
-        "jsonrpc": "2.0",
-        "id": int(time.time() * 1000) & 0x7FFFFFFF,
-        "method": "message/send",
-        "params": {"message": msg},
-    }
-    result: dict
-    try:
-        client = await _get_client()
-        r = await client.post(url, json=body, headers=headers,
-                              timeout=timeout_s)
-    except httpx.HTTPError as e:
-        result = {"error": f"http error: {e}", "peer_id": peer_id}
-    else:
-        if r.status_code != 200:
-            result = {"error": f"status {r.status_code}: {(r.text or '')[:200]}",
-                      "peer_id": peer_id}
-        else:
-            try:
-                resp = r.json()
-            except (json.JSONDecodeError, ValueError):
-                result = {"error": "non-JSON response", "peer_id": peer_id}
-            else:
-                if resp.get("error"):
-                    err = resp["error"]
-                    result = {"error": err.get("message") or "rpc error",
-                              "code": err.get("code"), "peer_id": peer_id}
-                else:
-                    res = resp.get("result")
-                    if isinstance(res, dict):
-                        result = res.get("task") or res.get("message") or res
-                    else:
-                        result = {}
+    send_frame = _a2a_peer_frame(peer, text, frame)
+    result = await _a2a_post_message(peer_id, url, headers, text, context_id,
+                                     send_frame, timeout_s)
+    if (send_frame is not None and isinstance(result, dict)
+            and result.get("error") and result.get("_fallback")):
+        reason = str(result.get("error"))[:200]
+        log.warning("a2a client: %s rejected the semantic frame (%s) -- "
+                    "falling back to text", peer_id, reason)
+        peer["payload_format"] = _pn.FORMAT_TEXT
+        peer["payload_fallback"] = reason
+        # A structured frame has no separate prose form: its rendering IS the
+        # text request, so nothing the caller asked for is lost in the resend.
+        fallback_text = _pn.render_frame(send_frame) or str(text or "")
+        result = await _a2a_post_message(peer_id, url, headers, fallback_text,
+                                         context_id, None, timeout_s)
+    if isinstance(result, dict):
+        result.pop("_fallback", None)
     _A2A_REPUTATION.record(
         peer_id, not (isinstance(result, dict) and result.get("error")))
     return result
@@ -432,8 +501,14 @@ def _a2a_extract_text(env: dict) -> str:
  object, not plain text (P0)."""
     if not isinstance(env, dict) or env.get("error"):
         return ""
+    def _part_text(p):
+        frame = _pn.frame_from_part(p)
+        if frame is not None:           # a negotiated semantic-frame reply
+            return _pn.render_frame(frame)
+        return str(p.get("text") or "")
+
     def _parts(parts):
-        return "".join(str(p.get("text") or "") for p in (parts or [])
+        return "".join(_part_text(p) for p in (parts or [])
                        if isinstance(p, dict))
     for art in (env.get("artifacts") or []):
         t = _parts(art.get("parts"))
