@@ -3914,6 +3914,16 @@ check_no_duplicate_value_key() {
     fi
 }
 
+check_namespace_bijection() {
+    # No env name may be reachable from two distinct SSOT paths unless allowlisted.
+    _need_python || return 0
+    if python3 "${ROOT}/tools/namespace-bijection.py" "$ROOT" "${ROOT}/usr/share/mios/mios.toml"; then
+        echo "[98-drift-checks]   namespace derivation is injective (allowlist honoured)"
+    else
+        _violation "check_namespace_bijection: an env name is derived from more than one SSOT path"
+    fi
+}
+
 check_pipeline_numbering() {
     local is_bad=0
     nn=$(grep -cE '\[98-drift-checks\][[:space:]]+\([0-9]+\)' "$ROOT/automation/98-drift-checks.sh" 2>/dev/null || true)
@@ -4648,6 +4658,7 @@ main() {
     check_resolved_env_lossless
     check_install_env_parity
     check_no_duplicate_value_key
+    check_namespace_bijection
     check_pipeline_numbering
     check_value_aliases
 

@@ -33226,3 +33226,6 @@ compare_tool = "tools/mios-repro-compare.py"
 # Paths legitimately varying per build (fnmatch against the path relative to the root).
 ignore = ["var/cache/*", "var/log/*", "run/*", "tmp/*", "usr/share/mios/build-info.json"]
 compare_mtime = true
+[namespace_bijection]
+comment = "# AI-hint: Env names intentionally derived from more than one SSOT path; tools/namespace-bijection.py fails any other shared name and any stale entry.\n"
+allowed = ["MIOS_FIELD_LIVE_CHAT_PORT", "MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_SSH_PORT", "MIOS_USER_FULLNAME"]
