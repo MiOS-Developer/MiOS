@@ -16082,6 +16082,13 @@ components_name = "python-components.cyclonedx.json"
 required_imports = ["fastapi", "uvicorn", "cryptography", "websockets", "huggingface_hub", "psycopg", "tomli"]
 manifests = ["usr/lib/mios/agent-pipe/requirements.txt"]
 
+[sbom.publish_gate]
+# AI-hint: Fail-closed PUBLISH gate (task_2155). `MIOS_SBOM_ASSERT=1 automation/90-generate-sbom.sh` exits 1 unless the image carries non-empty CycloneDX + SPDX SBOMs and every listed TSV; bake stays degrade-open. Run it only when PUBLISH == 'true'.
+# AI-related: automation/90-generate-sbom.sh, tests/test-task-2155-non-empty-sbom-fail.py
+cyclonedx_glob = "mios-sbom-*.cyclonedx.json"
+spdx_glob = "mios-sbom-*.spdx.txt"
+tsvs = ["binaries.tsv", "bound-images.tsv", "models.tsv"]
+
 [packages.ai]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 # Shared agent runtime packages are resolved by pip in phase 72. Keep SDK-only
