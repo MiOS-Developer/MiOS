@@ -14894,6 +14894,8 @@ initial_repo    = "mios"       # forge-firstboot creates <admin>/<initial_repo> 
 home            = "/data/gitea"                # the forgejo CLI's HOME inside the container
 app_ini         = "/data/gitea/conf/app.ini"   # the config the forgejo CLI reads (podman exec)
 git_timeout_s   = 3600         # [git.timeout] MIGRATE and MIRROR: large pull mirrors (FORGEJO__git_0X2E_timeout__*)
+mirror_owner    = "MiOS-Developer"   # Forgejo account that owns the pull mirrors of [workspace].repos (mios-forge-mirror.sh); must not be admin_user
+mirror_interval = "8h0m0s"           # how often Forgejo re-pulls each mirror
 
 # The bake resolves latest stable source/image tags once and pins their public digests.
 base_image = "codeberg.org/forgejo/forgejo:latest"
