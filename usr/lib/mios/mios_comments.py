@@ -45,8 +45,39 @@ def _walk_error(error):
     raise error
 
 
+_MODES_MEMO: dict[tuple, dict[str, str]] = {}
+
+
 def tracked_file_modes(root: str) -> dict[str, str]:
-    """Read index modes so link placeholders and real links have one census."""
+    """Read index modes so link placeholders and real links have one census.
+
+    Git-backed roots are read once per index state (path, size, mtime); the
+    caller gets a copy."""
+    git_entry = os.path.join(root, ".git")
+    key = None
+    if os.path.isfile(git_entry) or os.path.isdir(git_entry):
+        idx = os.path.join(root, ".git", "index")
+        if os.path.isfile(git_entry):  # worktree: .git is a pointer file
+            try:
+                with open(git_entry, encoding="utf-8") as fh:
+                    gd = fh.read().strip().removeprefix("gitdir:").strip()
+                idx = os.path.join(root, gd, "index")
+            except OSError:
+                idx = ""
+        try:
+            st = os.stat(idx)
+            key = (os.path.realpath(root), st.st_size, st.st_mtime_ns)
+        except OSError:
+            key = None
+    if key is not None:
+        hit = _MODES_MEMO.get(key)
+        if hit is None:
+            hit = _MODES_MEMO[key] = _tracked_file_modes_uncached(root)
+        return dict(hit)
+    return _tracked_file_modes_uncached(root)
+
+
+def _tracked_file_modes_uncached(root: str) -> dict[str, str]:
     git_entry = os.path.join(root, ".git")
     if not os.path.lexists(git_entry):
         if _is_filesystem_root(root):
@@ -536,7 +567,75 @@ def _find_native_comment_lex() -> str | None:
     import shutil
     return shutil.which(bin_name)
 
+_LEX_MEMO: dict[tuple, tuple[Block, ...]] = {}
+_CENSUS_CACHE_ENV = "MIOS_COMMENT_CENSUS_CACHE"
+
+
+def _census_key(path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.realpath(path), st.st_size, st.st_mtime_ns)
+
+
+def _disk_cache_file(key) -> str | None:
+    cache_dir = os.environ.get(_CENSUS_CACHE_ENV)
+    if not cache_dir:
+        return None
+    digest = hashlib.sha256(repr((key, _LEXER_REV)).encode()).hexdigest()[:32]
+    return os.path.join(cache_dir, digest + ".json")
+
+
+def _lexer_rev() -> str:
+    try:
+        with open(os.path.abspath(__file__), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:12]
+    except OSError:
+        return "unknown"
+
+
+_LEXER_REV = _lexer_rev()
+
+
 def lex(path: str, raw: bytes | None = None, ai_tag=None) -> list[Block]:
+    """Comment blocks in one file, computed once per file state.
+
+    The census is memoised for the process (and, when MIOS_COMMENT_CENSUS_CACHE
+    names a directory, shared across the gate's processes), keyed on the file's
+    identity, size and mtime plus the lexer source. Callers passing `raw` or a
+    custom `ai_tag` always get a fresh lex.
+    """
+    key = _census_key(path) if raw is None and ai_tag is None else None
+    if key is None:
+        return _lex_uncached(path, raw, ai_tag)
+    hit = _LEX_MEMO.get(key)
+    if hit is None:
+        disk = _disk_cache_file(key)
+        if disk and os.path.isfile(disk):
+            try:
+                import json
+                with open(disk, encoding="utf-8") as fh:
+                    hit = tuple(Block(**b) for b in json.load(fh))
+            except (OSError, ValueError, TypeError):
+                hit = None
+        if hit is None:
+            hit = tuple(_lex_uncached(path))
+            if disk:
+                try:
+                    import json
+                    os.makedirs(os.path.dirname(disk), exist_ok=True)
+                    tmp = "%s.%d.tmp" % (disk, os.getpid())
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump([b.__dict__ for b in hit], fh)
+                    os.replace(tmp, disk)
+                except OSError:
+                    pass
+        _LEX_MEMO[key] = hit
+    return [Block(**{**b.__dict__, "path": path}) if b.path != path else b for b in hit]
+
+
+def _lex_uncached(path: str, raw: bytes | None = None, ai_tag=None) -> list[Block]:
     """Comment blocks in one file.
 
     A block is a maximal run of consecutive full-line comments; a blank line, a
