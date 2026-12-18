@@ -442,8 +442,13 @@ pub fn render_ha_backend_preset(ssot: &str, roster: &str) -> Result<String, Unit
     ) {
         (0, 0) => roster.to_owned(),
         (1, 1) => {
-            let begin = roster.find(HA_PRESET_BEGIN).unwrap();
-            let end = roster.find(HA_PRESET_END).unwrap();
+            let (Some(begin), Some(end)) =
+                (roster.find(HA_PRESET_BEGIN), roster.find(HA_PRESET_END))
+            else {
+                return Err(UnitGenError::GoldenMaster(
+                    "HA backend preset markers are missing".into(),
+                ));
+            };
             if end < begin {
                 return Err(UnitGenError::GoldenMaster(
                     "HA backend preset markers are out of order".into(),
@@ -644,10 +649,9 @@ pub fn render_keybindings_for(
         canonical.sort_all_objects();
         serde_json::to_string_pretty(&canonical).expect("JSON value serializes") + "\n"
     };
-    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
-        "workspace-extension.json"
-    ))
-    .expect("valid bundled workspace extension manifest");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(include_str!("workspace-extension.json"))
+            .expect("valid bundled workspace extension manifest");
     let mut shortcuts = Vec::new();
     let mut seen = BTreeSet::new();
     let mut assigned = BTreeSet::new();
@@ -662,15 +666,15 @@ pub fn render_keybindings_for(
                 || !assigned.insert(command.clone())
                 || !manifest["contributes"]["commands"]
                     .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row["command"] == command)
+                    .is_some_and(|rows| rows.iter().any(|row| row["command"] == command))
             {
                 return Err(UnitGenError::GoldenMaster(format!(
                     "invalid or duplicate workspace shortcut: {key} {command}"
                 )));
             }
-            shortcuts.push(serde_json::json!({"command":command,"key":key,"when":"mios.workspaceReady"}));
+            shortcuts.push(
+                serde_json::json!({"command":command,"key":key,"when":"mios.workspaceReady"}),
+            );
         }
     }
     manifest["contributes"]["keybindings"] = serde_json::Value::Array(shortcuts);
@@ -1565,9 +1569,8 @@ fn render_units_mode(
                             existing_keys.insert(k, v);
                             match v {
                                 toml::Value::String(s) => {
-                                    let s = resolve_port_placeholders(
-                                        k, s, ports, keep_bake, &exports,
-                                    );
+                                    let s =
+                                        resolve_port_placeholders(k, s, ports, keep_bake, &exports);
                                     out.push_str(&format!("{}={}\n", k, s));
                                 }
                                 toml::Value::Array(arr) => {
@@ -2120,7 +2123,7 @@ mod tests {
     fn mobile_keybindings_project_all_surfaces() {
         let ssot = include_str!("../../../../usr/share/mios/mios.toml");
         let profiles = super::render_keybindings(ssot).unwrap();
-        assert_eq!(profiles.len(), 11);
+        assert_eq!(profiles.len(), 12);
         assert!(
             profiles["usr/share/mios/tmux/mios-keys.tmux.conf"].contains(" Tab send-keys BTab\n")
         );
@@ -2239,7 +2242,7 @@ mod tests {
         assert_eq!(
             super::project_deployment(root.path(), super::DeploymentKind::Keybindings, false, None)
                 .unwrap(),
-            11
+            12
         );
         super::project_deployment(root.path(), super::DeploymentKind::Keybindings, true, None)
             .unwrap();

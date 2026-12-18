@@ -264,6 +264,10 @@ pub mod cargo_manifests {
         toml_edit = \"0.20\"\n\
         walkdir = \"2.4\"\n\
         \n\
+        [workspace.lints.clippy]\n\
+        unwrap_used = \"deny\"\n\
+        panic = \"deny\"\n\
+        \n\
         # Size-optimized release for the Windows wallpaper daemon (its profile\n\
         # previously sat in the member manifest, where cargo silently ignored\n\
         # it). lto/strip/panic are workspace-level profile knobs cargo cannot\n\

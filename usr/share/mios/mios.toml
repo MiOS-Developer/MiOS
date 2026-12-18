@@ -28044,9 +28044,18 @@ ConditionVirtualization = '!wsl'
 TimeoutStartSec = '10'
 
 [units."NetworkManager.service.d/10-mios-container-gate.conf".Unit]
-comment = '# AI-hint: Configures NetworkManager to skip execution within OCI containers via ConditionVirtualization=!container to prevent port conflicts and service overlap in containerized environments.'
+comment = "# AI-hint: Configures NetworkManager to skip execution within OCI containers via ConditionVirtualization=!container, and under WSL2 mirrored networking writes a runtime rule that leaves the WSL-owned eth*/loopback0 unmanaged."
 comment_1 = "# 'MiOS': Redundant in OCI nested containers (handled by Podman/Docker), but active in WSL host VM"
 ConditionVirtualization = ['', '|!container', '|wsl']
+
+[units."NetworkManager.service.d/10-mios-container-gate.conf".Service]
+comment_1 = "# WSL2 mirrored networking: WSL owns eth*/loopback0 (addresses mirrored from"
+comment_2 = "# Windows). NetworkManager managing them runs DHCP + rand_mac.conf's cloned MAC"
+comment_3 = "# and wipes the mirrored addresses (MiOS-DEV lost all non-loopback networking,"
+comment_4 = "# Dec 17). loopback0 exists only in mirrored mode, so this writes a runtime (tmpfs)"
+comment_5 = "# unmanaged rule there and nowhere else (Blades and VMs are untouched). Named"
+comment_6 = "# 90- so it sorts after usr/lib conf.d/00-mios-wsl-unmanaged.conf and wins."
+ExecStartPre = "-/bin/sh -c 'if [ \"$$(systemd-detect-virt 2>/dev/null)\" = wsl ] && [ -e /sys/class/net/loopback0 ]; then mkdir -p /run/NetworkManager/conf.d && printf \"[keyfile]\\\\nunmanaged-devices=interface-name:loopback0;interface-name:eth*\\\\n\" > /run/NetworkManager/conf.d/90-mios-wsl-mirrored.conf; fi'"
 
 [units."cloud-final.service.d/10-mios-wsl2.conf".Unit]
 comment = '# AI-hint: Suppresses the cloud-init final stage error in WSL2 environments by masking the cloud-final.service when the system is not running in a standard cloud/hypervisor environment.'

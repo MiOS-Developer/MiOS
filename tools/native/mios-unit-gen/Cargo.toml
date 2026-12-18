@@ -4,7 +4,11 @@ name = "mios-unit-gen"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
+miette.workspace = true
 mios-resolver = { path = "../mios-resolver" }
 serde.workspace = true
 serde_json.workspace = true

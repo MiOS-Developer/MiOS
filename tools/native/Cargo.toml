@@ -61,6 +61,10 @@ toml = "0.8"
 toml_edit = "0.20"
 walkdir = "2.4"
 
+[workspace.lints.clippy]
+unwrap_used = "deny"
+panic = "deny"
+
 # Size-optimized release for the Windows wallpaper daemon (its profile
 # previously sat in the member manifest, where cargo silently ignored
 # it). lto/strip/panic are workspace-level profile knobs cargo cannot

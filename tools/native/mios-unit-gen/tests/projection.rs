@@ -832,7 +832,8 @@ fn ipa_otp_file_that_names_the_secrets_file_projects_its_path() {
     );
     let body = render_ipa_enroll(&input).unwrap();
     assert!(
-        body.lines().any(|s| s == "MIOS_IPA_OTP_FILE=\"/etc/mios/secrets.env\""),
+        body.lines()
+            .any(|s| s == "MIOS_IPA_OTP_FILE=\"/etc/mios/secrets.env\""),
         "{body}"
     );
     let unknown = input.replace("MIOS_REMOTE_GNOME_CREDENTIALS_FILE", "MIOS_NO_SUCH_FILE");
@@ -1026,16 +1027,31 @@ ConditionPathExists = "${MIOS_NO_SUCH_KEY}"
 "#;
     let rendered = render_user_units(doc).unwrap();
     let service = &rendered["tool.service"];
-    assert!(service.contains("\nConditionFileIsExecutable=/usr/libexec/mios/tool\n"), "{service}");
     assert!(
-        service.contains("\nExecStartPost=/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}\n"),
+        service.contains("\nConditionFileIsExecutable=/usr/libexec/mios/tool\n"),
+        "{service}"
+    );
+    assert!(
+        service.contains(
+            "\nExecStartPost=/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}\n"
+        ),
         "a runtime Exec*= reference is systemd's: {service}"
     );
     let timer = &rendered["tool.timer"];
-    assert!(timer.contains("\nDocumentation=file:///usr/libexec/mios/tool\n"), "{timer}");
+    assert!(
+        timer.contains("\nDocumentation=file:///usr/libexec/mios/tool\n"),
+        "{timer}"
+    );
     // An unknown name is left as written, so the UNEXPANDABLE gate reports it.
-    assert!(timer.contains("\nConditionPathExists=${MIOS_NO_SUCH_KEY}\n"), "{timer}");
-    assert_eq!(mios_unit_gen::unexpandable_placeholders(timer).len(), 1, "{timer}");
+    assert!(
+        timer.contains("\nConditionPathExists=${MIOS_NO_SUCH_KEY}\n"),
+        "{timer}"
+    );
+    assert_eq!(
+        mios_unit_gen::unexpandable_placeholders(timer).len(),
+        1,
+        "{timer}"
+    );
 }
 
 #[test]
