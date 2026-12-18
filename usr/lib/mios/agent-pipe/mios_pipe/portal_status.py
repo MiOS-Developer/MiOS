@@ -28,7 +28,19 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from mios_pipe.portal_spec import SPEC_SCHEMA, _cfg, _file_layers, _mios_toml, _opt, _pin, _safe_rel, _text
-from mios_pipe.routing.portal_assets import _PORTAL_STATUS_JS as STATUS_JS
+
+# The renderer is Bun/TS (usr/lib/mios/ts/portal/status.ts), built to usr/share/mios/portal/status.js.
+_TREE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", ".."))
+STATUS_JS_PATH = os.path.join(_TREE, "usr", "share", "mios", "portal", "status.js")
+
+def _load_status_js() -> str:
+    try:
+        with open(STATUS_JS_PATH, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+STATUS_JS = _load_status_js()
 
 logger = logging.getLogger("mios.portal_status")
 

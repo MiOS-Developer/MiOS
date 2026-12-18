@@ -67,6 +67,11 @@ export const EDITOR_MODULES = ["facts.ts", "qr.ts", "links.ts", "styles.ts", "re
 const EDITOR_OUT = "usr/share/mios/configurator/mios.html";
 const SETTINGS = "usr/share/mios/mios.toml";
 
+/** The status & goals renderer, served as GET /portal/status.js (portal_status.status_js adds RETRY_MAX_S). */
+const STATUS_OUT = "usr/share/mios/portal/status.js";
+const STATUS_HEADER = "/* AI-hint: GENERATED -- the MiOS Portal status & goals renderer, built from " + SRC_DIR + "/status.ts by " + SRC_DIR +
+  "/bundle.ts. Do not edit: regenerate with `node " + SRC_DIR + "/bundle.ts`; check_portal_home_bundle diffs it. */\n";
+
 /** What the file knows without a Portal: the tables of the settings file but those in [settings_page].not_in_file, without comments and secrets. */
 export function editorSeed(toml: string): string {
   const m = makeModel(toml, null, null);
@@ -147,6 +152,7 @@ function main(argv: string[]): number {
   }
   const files: [string, string, () => string][] = [[OUT, out || join(root, OUT), () => buildBundle(root)]];
   if (!out) files.push([EDITOR_OUT, join(root, EDITOR_OUT), () => buildEditor(root)]);
+  if (!out) files.push([STATUS_OUT, join(root, STATUS_OUT), () => buildBundle(root, ["status.ts"], STATUS_HEADER)]);
   let bad = 0;
   for (const [name, target, build] of files) {
     let text: string;
