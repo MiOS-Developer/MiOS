@@ -23832,6 +23832,9 @@ migrate_min_lines      = 6      # ratchet: 6 -> 4 -> 3 as the mid-size band clea
 migrate_min_words      = 60
 landing_min_word_ratio = 0.90   # a doc passage must retain this much of the block
 render_extra           = ["llms.txt"]   # non-.md files mios-manual render also splices
+# Documents that cite a port as `[ports].<key>` (value); `mios-gate doc-ssot-citations`
+# fails when the key is not in [ports] or the value differs (task_3620).
+port_citation_docs = ["docs/design/mios-field-hypervisor.md"]
 
 # Retired AI-plane port numbers: every one has a [ports] successor key.
 retired_ports = [11434, 11450, 11441, 3030, 8432, 8441, 8442, 8633, 8640, 8641, 8642, 8888, 8899]
