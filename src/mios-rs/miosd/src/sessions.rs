@@ -349,6 +349,12 @@ enum Choice {
     SshShell {
         node: usize,
     },
+    /// Sign in to a host whose sessions this account could not list (its key refused, the
+    /// query timed out): an interactive ssh login that may ask for a password or second factor,
+    /// landing in that host's own session selector (a Windows host: its MiOS-Tmux).
+    SignIn {
+        node: usize,
+    },
 }
 
 /// Glyphs that the Linux console font cannot draw get ASCII stand-ins there.
@@ -917,6 +923,22 @@ fn node_ssh_args(c: &Config, node: &Node) -> Vec<String> {
         node.ssh_port,
         node.host_key_alias.as_deref(),
     )
+}
+
+/// [`node_ssh_args`] for an interactive sign-in: the same host, port, keys and host-key trust,
+/// but ssh may prompt (BatchMode off), so a password or keyboard-interactive login works where
+/// the mesh key alone was refused.
+fn sign_in_ssh_args(c: &Config, node: &Node) -> Vec<String> {
+    node_ssh_args(c, node)
+        .into_iter()
+        .map(|arg| {
+            if arg == "BatchMode=yes" {
+                "BatchMode=no".into()
+            } else {
+                arg
+            }
+        })
+        .collect()
 }
 
 fn ssh_args(c: &Config, address: &str, name: &str) -> Vec<String> {
@@ -3003,6 +3025,15 @@ fn node_rows(n: &Node, i: usize, workspace: Option<&str>) -> Vec<Row> {
             Style::default(),
         ));
     }
+    // Sessions are listed with this account's mesh key and no prompt; where that did not work
+    // the host is still one login away, and its own selector lists every session there.
+    if !n.local && n.online && n.error.is_some() && n.ssh_only.is_none() {
+        out.push((
+            Some(Choice::SignIn { node: i }),
+            Line::from("\u{2192} sign in to list and open its sessions"),
+            Style::default(),
+        ));
+    }
     out
 }
 
@@ -3975,6 +4006,20 @@ fn exec(choice: Choice, nodes: &[Node], c: &Config) -> String {
             .arg("-t")
             .args(node_ssh_args(c, &nodes[node]))
             .exec(),
+        Choice::SignIn { node } => {
+            let windows = peer_config(c, &nodes[node].name, &nodes[node].address)
+                .is_some_and(|peer| peer.backend == PeerBackend::NativeWindows);
+            let remote = if windows {
+                native_windows_command(c, None)
+            } else {
+                format!("{TERMINAL} --picker")
+            };
+            Command::new("ssh")
+                .arg(if windows { "-tt" } else { "-t" })
+                .args(sign_in_ssh_args(c, &nodes[node]))
+                .arg(remote)
+                .exec()
+        }
         Choice::Remote {
             node,
             entry,
@@ -5768,6 +5813,44 @@ mod tests {
         let (code, _, err) = run_inventory(&[("chatty", "echo hello")]);
         assert_eq!(code, Some(3));
         assert!(err.contains("no session inventory"));
+    }
+
+    #[test]
+    fn a_host_whose_sessions_could_not_be_listed_offers_a_sign_in() {
+        let c = cfg(3);
+        let refused = Node {
+            name: "x570".into(),
+            address: "100.1.2.3".into(),
+            online: true,
+            error: Some("Permission denied (publickey)".into()),
+            ..Node::default()
+        };
+        let rows = node_rows(&refused, 4, None);
+        assert!(rows
+            .iter()
+            .any(|(choice, _, _)| *choice == Some(Choice::SignIn { node: 4 })));
+        let args = sign_in_ssh_args(&c, &refused);
+        assert!(args.iter().any(|a| a == "BatchMode=no"));
+        assert!(!args.iter().any(|a| a == "BatchMode=yes"));
+        // Controls: a listed host, an offline one and this node get no sign-in row.
+        for node in [
+            Node {
+                error: None,
+                ..refused.clone()
+            },
+            Node {
+                online: false,
+                ..refused.clone()
+            },
+            Node {
+                local: true,
+                ..refused.clone()
+            },
+        ] {
+            assert!(!node_rows(&node, 4, None)
+                .iter()
+                .any(|(choice, _, _)| matches!(choice, Some(Choice::SignIn { .. }))));
+        }
     }
 
     #[test]
