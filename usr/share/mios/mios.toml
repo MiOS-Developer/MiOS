@@ -28318,6 +28318,15 @@ status  = "shipping"
 boot_proof = "unexercised"
 boot_unexercised_reason = "BIB writes the disk and verify-images checks its size and magic bytes; no job boots it, and artifact-boot has no raw entry"
 
+# The machine `miosd artifact-boot-test raw` boots this disk in under QEMU
+# (task_3524). Same shape the vhdx VM names; the boot test refuses a format
+# that declares none, so a disk with no [.vm] could be built and never booted.
+[deploy.formats.raw.vm]
+generation = 2
+processors = 4
+memory     = "8GB"
+switch     = "default"
+
 [deploy.formats.iso]
 title   = "installer ISO"
 summary = "a bootable installer that lays MiOS onto the machine it boots"
