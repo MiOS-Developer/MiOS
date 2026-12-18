@@ -22298,6 +22298,17 @@ bootstrap_client_portable_surfaces = [
     ".devcontainer/devcontainer.json",
 ]
 
+# Container engine pin (task 3581, P2-12): the Dev Containers extension drives
+# podman, not docker. settings maps each VS Code setting to its value; the
+# .dotfiles/{vscode,code-server}/settings.json surfaces and the devcontainer.json
+# settings block must carry exactly these. wslc decision recorded below.
+[dotfiles.vscode.container_engine]
+engine = "podman"
+settings = { "dev.containers.dockerPath" = "podman", "dev.containers.dockerComposePath" = "podman-compose" }
+wslc_decision = "keep the podman machine; do not adopt wslc (WSL containers, GA 2026-09-29)"
+wslc_missing = ["--privileged", "--device (GPU/VFIO/CDI passthrough)", "systemd inside the container (Quadlet, k3s, Ceph)"]
+wslc_reevaluate_when = "wslc run gains --privileged, --device and systemd support"
+
 # ----------------------------------------------------------------------------
 # [rde] -- Decentralized Remote Development Environment SSOT Configuration
 # Governs client-only DevPod orchestration, code-server IDE parameters,
