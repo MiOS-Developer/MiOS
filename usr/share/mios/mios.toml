@@ -23423,6 +23423,40 @@ ratchet_bases = ["origin/main", "HEAD~1"]
 # The shipped monitor is a ZIP executable, not a Python source module.
 python_exclude = ["usr/libexec/mios/mios-dashboard"]
 
+# Per-file ceilings for per-call httpx.AsyncClient( sites still awaiting the pool (task_1759).
+# The gate fails on a file above its ceiling or absent here; lower, never raise.
+[drift.adhoc_httpx_clients]
+factories = ["usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py", "usr/lib/mios/agent-pipe/mios_pipe/kernel/outbound.py"]
+[drift.adhoc_httpx_clients.ceilings]
+"usr/lib/mios/agent-pipe/mios_pipe/kernel/clusterhealth.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/kernel/outbound.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/lifecycle/verity.py" = 3
+"usr/lib/mios/agent-pipe/mios_pipe/access/memguard.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/access/hitlflow.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/db.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/memory/memory.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py" = 2
+"usr/lib/mios/agent-pipe/mios_pipe/scheduler/stress.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py" = 4
+"usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py" = 3
+"usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/dci.py" = 2
+"usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/swarm.py" = 2
+"usr/lib/mios/agent-pipe/mios_pipe/routing/dispatcher.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/reflect.py" = 2
+"usr/lib/mios/agent-pipe/mios_pipe/routing/chat_history.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py" = 2
+"usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py" = 3
+"usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py" = 6
+"usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py" = 1
+"usr/lib/mios/agent-pipe/mios_pipe/routing/audio.py" = 2
+"usr/lib/mios/agent-pipe/mios_httpx.py" = 1
+
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 

@@ -4405,6 +4405,38 @@ def check_adhoc_toml_parsers() -> int:
         return 1
     return 0
 
+def check_no_adhoc_httpx_client() -> int:
+    """task_1759: every outbound call rides the pooled client; ad-hoc
+    httpx.AsyncClient( sites are capped per file by a ratchet in mios.toml."""
+    import os, re, tomllib
+    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        cfg = tomllib.load(fh).get("drift", {}).get("adhoc_httpx_clients", {})
+    factories = set(cfg.get("factories", []))
+    ceilings = cfg.get("ceilings", {})
+    pat = re.compile(r"\bhttpx\.AsyncClient\(")
+    base = os.path.join(root, "usr/lib/mios/agent-pipe")
+    viol = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for fn in sorted(filenames):
+            if not fn.endswith(".py") or fn.startswith("test_"):
+                continue
+            p = os.path.join(dirpath, fn)
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            if rel in factories:
+                continue
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                n = sum(1 for ln in fh if pat.search(ln) and not ln.lstrip().startswith("#"))
+            if n > int(ceilings.get(rel, 0)):
+                viol.append("%s opens %d ad-hoc httpx.AsyncClient( (ceiling %d); route it through "
+                            "mios_pipe.kernel.outbound.post_json / _get_client()"
+                            % (rel, n, int(ceilings.get(rel, 0))))
+    if viol:
+        print("\n".join(viol))
+        return 1
+    return 0
+
 def check_install_uninstall_symmetry() -> int:
     import os, re, sys
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
@@ -5486,7 +5518,7 @@ _SUBCOMMAND_NAMES = (
     "ps-port-fallback-ssot", "ps-encoding-and-bom", "unit-security",
     "unit-dependency-closure", "docs-ratchet", "generator-host-parity",
     "doc-port-scheme", "blade-reconcile-schema", "memory-poisoning-scan",
-    "preset-roster-complete", "portal-product",
+    "preset-roster-complete", "portal-product", "no-adhoc-httpx-client",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 

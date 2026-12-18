@@ -17,6 +17,7 @@ import httpx
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_config import _STACK_MODEL, _LIGHT_BASE, _toml_section
 from mios_verbcatalog import _render_verb_catalog
+from mios_pipe.kernel import outbound as _outbound
 from mios_pipe.routing import replay as _replay   # task_205 intent-keyed replay
 
 log = logging.getLogger("mios-agent-pipe")
@@ -354,12 +355,12 @@ async def decompose_intent(user_text: str) -> Optional[dict]:
         model_env=("MIOS_AGENT_PIPE_PLANNER_MODEL",))
     url = f"{endpoint}/chat/completions"
     try:
-        async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT_S) as s:
-            r = await s.post(url, json=payload,
-                             headers=_inference_headers(endpoint))
-            if r.status_code != 200:
-                return None
-            body = r.json()
+        r = await _outbound.post_json(url, json=payload,
+                                      headers=_inference_headers(endpoint),
+                                      timeout=PLANNER_TIMEOUT_S)
+        if r.status_code != 200:
+            return None
+        body = r.json()
     except (httpx.HTTPError, asyncio.TimeoutError):
         return None
     except Exception as e:

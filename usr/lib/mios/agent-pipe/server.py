@@ -2623,9 +2623,10 @@ async def _needs_compute(user_text: str) -> bool:
         "temperature": 0.0, "max_tokens": 30, "stream": False,
     }
     try:
-        async with httpx.AsyncClient(timeout=PLANNER_TIMEOUT_S) as s:
-            r = await s.post(f"{PLANNER_ENDPOINT}/v1/chat/completions", json=payload,
-                             headers={"Content-Type": "application/json"})
+        from mios_pipe.kernel import outbound as _outbound
+        r = await _outbound.post_json(
+            f"{PLANNER_ENDPOINT}/v1/chat/completions", json=payload,
+            headers={"Content-Type": "application/json"}, timeout=PLANNER_TIMEOUT_S)
         if r.status_code != 200:
             return False
         content = ((r.json().get("choices") or [{}])[0].get("message", {})

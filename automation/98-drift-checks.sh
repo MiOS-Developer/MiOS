@@ -4276,6 +4276,7 @@ main() {
     check_os_update_timer_enabled
     check_wsl_distro_resolution
     check_adhoc_toml_parsers
+    check_no_adhoc_httpx_client
     check_install_uninstall_symmetry
     check_ps_port_fallback_ssot
     check_github_slug_casing
@@ -4715,6 +4716,14 @@ check_adhoc_toml_parsers() {
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py adhoc-toml-parsers)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   No ad-hoc regex TOML parsers outside the shared resolver"
+}
+
+# --- every outbound call rides the pooled httpx client; ad-hoc clients are ratcheted down ---
+check_no_adhoc_httpx_client() {
+    echo "[98-drift-checks] no ad-hoc httpx.AsyncClient( outside the pooled factory (per-file ratchet in mios.toml)"
+    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py no-adhoc-httpx-client)" || {
+        _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   no per-call httpx.AsyncClient( above its ceiling"
 }
 
 # Every Windows artifact MiOS creates is registered in mios.toml

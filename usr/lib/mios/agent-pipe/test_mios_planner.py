@@ -357,6 +357,8 @@ def t_planner_replay():
 
     real_httpx = P.httpx
     P.httpx = type("H", (), {"AsyncClient": _Counting, "Timeout": httpx.Timeout})
+    from mios_pipe.kernel import outbound as _O   # planner POSTs via the pooled helper
+    real_o_httpx, _O.httpx = _O.httpx, P.httpx
     prev_build = P._build_dispatch_cmd
     P.configure(replay_templates=lambda limit=50: _rows(),
                 routed_domain_var=contextvars.ContextVar("d", default=None),
@@ -408,6 +410,7 @@ def t_planner_replay():
     finally:
         os.environ.pop("MIOS_RUN_TEMPLATE_REPLAY", None)
         P.httpx = real_httpx
+        _O.httpx = real_o_httpx
         P.PLANNER_ENABLED, P.PLANNER_SHORT_PROMPT_CHARS, P.PLANNER_SHORT_PROMPT_WORDS = enabled, chars, words
         P.configure(build_dispatch_cmd=prev_build)
 
