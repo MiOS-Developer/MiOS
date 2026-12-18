@@ -28,7 +28,7 @@ class TestWrittenProjection(unittest.TestCase):
 
     DATA = {
         "security": {"secret_keys": {"keys": ["MIOS_VERBS_LOGIN_TOKEN", "MIOS_PORTAL_PASSWORD"]}},
-        "portal": {"password": "hunter2", "port": 8640},
+        "portal": {"password": "hunter2", "title": "Portal"},
         "routing": {"mode": "auto", "domains": {"files": {"desc": "Files", "verbs": ["b", "a"]}}},
         "packages": {"sections": ["base"], "base": {"enable": True, "pkgs": ["audit"], "requires_sections": ["x"]}},
         "verbs": {
@@ -44,7 +44,7 @@ class TestWrittenProjection(unittest.TestCase):
         self.assertEqual(rows[("packages", "sections")], ["base"])
         self.assertEqual(rows[("routing", "domains")]["files"]["verbs"], ["b", "a"])
         self.assertNotIn(("portal", "password"), rows)
-        self.assertEqual(rows[("portal", "port")], 8640)
+        self.assertEqual(rows[("portal", "title")], "Portal")
 
     def test_each_verb_reaches_config_kv_as_written_without_credentials(self):
         rows = {key: json.loads(value) for scope, key, value in seed_db_config.verb_kv_rows(self.DATA)
