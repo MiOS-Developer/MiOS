@@ -4638,6 +4638,30 @@ validity_days = 825
 [uki]
 verity_uki_build = false
 
+# Boot trust and rollback semantics (task_3412). UKI signing (shim -> systemd-boot -> signed UKI, kargs baked in) and
+# the ostree composefs mode are separate facts; MOK module signing is neither and is never UKI evidence.
+# measured = "" until recorded on an expendable bare-metal bootc host; a WSL observation never sets it.
+[boot_trust]
+uki_chain          = ["shim", "systemd-boot", "signed-uki"]
+uki_evidence_cmd   = "bootc status; sbverify --list /boot/EFI/Linux/*.efi"
+composefs_evidence = "/usr/lib/ostree/prepare-root.conf"
+composefs_modes    = ["off", "on", "verity", "signed"]
+mok_is_uki_evidence = false
+measured           = ""            # host id of the recorded real-host observation; empty = not yet proven
+gate               = "usr/lib/greenboot/check/required.d/10-mios-composefs.sh"
+
+# Expected fate of each tree across a transition. "survives" = same content afterwards, "merged" = three-way merge of
+# /etc by ostree, "replaced" = comes from the target image. Observed values replace these on the real-host run.
+[boot_trust.transitions.upgrade]
+usr = "replaced"
+etc = "merged"
+var = "survives"
+
+[boot_trust.transitions.rollback]
+usr = "replaced"
+etc = "merged"
+var = "survives"
+
 [fs_watcher]
 watch_dirs = [
     "/var/lib/mios/hermes-tail",
