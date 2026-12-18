@@ -3825,6 +3825,41 @@ image_key         = ""
 port_key          = "ttyd_bash"
 tailscale_service = "ttyd"
 
+# [k3s.stateful.<name>] -- the data choice of a stateful service (ADR-0031 decision 3), kept apart from
+# [k3s.workloads.*] because mios-gen k3s refuses data = "pin" there until a stateful renderer exists.
+#   data                  pin (one node + scheduled backups to another Blade) | replicate (application-level
+#                         replicas). A drain of the pinned node restores from the newest backup on a surviving
+#                         node (on_drain = "restore"); with data = "replicate" it promotes a standby ("promote").
+#   service               the [services.<service>] identity whose state this is.
+#   state_path            the persistent path (/var) the backup covers.
+#   backup_schedule       systemd OnCalendar expression; backup_keep = snapshots retained.
+#   backup_target         "other-blade": never the Blade that holds the live data.
+#   replicate_min_good_nodes  switch data to "replicate" only once this many good nodes exist.
+#   block_storage         ceph-csi is not used until task_933 (Ceph on the HCI mesh) lands; "" = none.
+[k3s.stateful]
+replicate_min_good_nodes = 3
+block_storage            = ""
+
+[k3s.stateful.pgvector]
+service         = "pgvector"
+data            = "pin"
+on_drain        = "restore"
+state_path      = "/var/lib/mios/pgvector"
+backup_schedule = "*-*-* 03:15:00"
+backup_keep     = 7
+backup_target   = "other-blade"
+replicated_by   = "streaming-standby"
+
+[k3s.stateful.forge]
+service         = "forge"
+data            = "pin"
+on_drain        = "restore"
+state_path      = "/srv/mios/forge"
+backup_schedule = "*-*-* 03:45:00"
+backup_keep     = 7
+backup_target   = "other-blade"
+replicated_by   = "git-mirror"
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is
