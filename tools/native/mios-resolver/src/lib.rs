@@ -30,6 +30,11 @@ pub mod error {
         #[diagnostic(code(mios_resolver::type_shape))]
         TypeShape { msg: String },
 
+        /// A located fault: the report highlights the offending span.
+        #[error(transparent)]
+        #[diagnostic(transparent)]
+        Located(#[from] Box<crate::diagnose::ConfigDiagnostic>),
+
         #[error("Missing expected configuration layer: {path}")]
         #[diagnostic(code(mios_resolver::missing_layer))]
         MissingLayer { path: String },
@@ -49,6 +54,7 @@ pub mod error {
         InvalidPortValue { key: String, value: String },
     }
 }
+pub mod diagnose;
 pub mod expand;
 pub mod keybindings;
 pub mod layers;
@@ -138,6 +144,9 @@ use std::path::Path;
 use toml::Value;
 
 pub fn load_model(root_dir: Option<&Path>) -> Result<MiosModel, ResolverError> {
+    // Merge first so a located fault (parse, [colors], [ports]) surfaces as its
+    // span diagnostic instead of figment's flattened text.
+    layers::merge_layer_files(&layers::resolve_layer_paths(root_dir))?;
     let fig = layers::create_figment(root_dir);
     fig.extract::<MiosModel>()
         .map_err(|e| ResolverError::TypeShape { msg: e.to_string() })

@@ -1,0 +1,10 @@
+{
+  "argv": [
+    "usr/libexec/mios/mios-dotfiles-render",
+    "--help"
+  ],
+  "id": "dotfiles-render-help",
+  "rc": 0,
+  "stderr": "",
+  "stdout": "usage: mios-dotfiles-render [--help] [--version] [args...]\n\nGlobal runtime theme + dotfiles projection: render/check/capture/apply theme+dotfile surfaces from the mios.toml SSOT.\n"
+}
