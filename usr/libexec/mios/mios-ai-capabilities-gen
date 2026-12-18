@@ -38,6 +38,11 @@ def _doc() -> dict:
             "data": man}
 
 
+def _render(doc: dict) -> str:
+    """The exact text write mode writes; --check compares against this."""
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+
 def main() -> int:
     doc = _doc()
     if "--check" in sys.argv[1:]:
@@ -48,6 +53,10 @@ def main() -> int:
             sys.stderr.write(f"[caps-gen] committed manifest unreadable ({OUT}): {e}\n")
             return 1
         diffs = cap.diff_capabilities(doc["data"], committed.get("data", []))
+        with open(OUT, encoding="utf-8", newline="") as fh:
+            raw = fh.read()
+        if not diffs and raw != _render(doc):
+            diffs = ["bytes differ from what write mode produces (summary/ceiling/formatting drift)"]
         if diffs:
             sys.stderr.write("[caps-gen] capabilities.generated.json STALE vs mios.toml:\n")
             for d in diffs[:30]:
@@ -56,9 +65,8 @@ def main() -> int:
             return 1
         print("[caps-gen] capability manifest in sync with SSOT")
         return 0
-    with open(OUT, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
+    with open(OUT, "w", encoding="utf-8", newline="") as fh:
+        fh.write(_render(doc))
     print(f"[caps-gen] wrote {len(doc['data'])} capabilities -> {OUT}")
     return 0
 
