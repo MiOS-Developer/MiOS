@@ -248,7 +248,7 @@ export GIT_CONFIG_SYSTEM=@@COPY@@/gitconfig
 branch="$(git -C @@COPY@@/repos/mios-bootstrap.git symbolic-ref --short HEAD)"
 mkdir -p @@COPY@@/mios-bootstrap
 git --git-dir=@@COPY@@/repos/mios-bootstrap.git --work-tree=@@COPY@@/mios-bootstrap checkout -f "$branch" -- .
-exec bash @@COPY@@/mios-bootstrap/build-mios.sh
+exec bash @@COPY@@/mios-bootstrap/installation/mios-install.sh fedora
 INSTALLER
 }
 
