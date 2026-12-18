@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["./no-such-root"]
+status.code = 1
+stdout = ""
+stderr = "[mios-hardcode-lint] FAIL: root(s) do not exist: ./no-such-root\n"

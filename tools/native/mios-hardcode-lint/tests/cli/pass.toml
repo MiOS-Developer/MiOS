@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["."]
+status.code = 0
+stdout = "[mios-hardcode-lint] PASS: 1 file(s) scanned; no date-in-comment/string / header crash-risk / port-IP hardcode.\n"
+stderr = ""

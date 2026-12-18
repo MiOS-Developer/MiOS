@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["."]
+status.code = 1
+stdout = ""
+stderr = "    ./p.sh:2: HARDCODED-PORT/IP: :9000\n    ./p.sh:2: HARDCODED-PORT/IP: 8.8.8.8\n    ./p.sh:3: HARDCODED-PORT/IP: localhost:5432\n    ./p.sh:3: HARDCODED-PORT/IP: :5432\n[mios-hardcode-lint] FAIL: 4 NO-HARDCODE violation(s) (strip dates/ports/IPs -> timeless comment/string / env vars; move a header below the shebang/BOM).\n"
