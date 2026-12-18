@@ -1,0 +1,15 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# Fixture for the render snapshot: the one unit that carries a digest pin, so a stripped @sha256 shows as a .snap diff.
+[Unit]
+Description=MiOS pinned-image snapshot fixture
+
+[Container]
+Image=ghcr.io/mios-dev/mios-fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+PublishPort=127.0.0.1:8200:8080
+Exec=/usr/bin/true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,46 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-forgejo-runner container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-forgejo-runner] in mios.toml.
+# /usr/share/containers/systemd/mios-forgejo-runner.container
+
+[Unit]
+After=network-online.target mios-forge.service mios-forgejo-runner-firstboot.service mios-webtools-firstboot.service
+ConditionPathExists=/srv/mios/forge-runner/.runner
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+Description='MiOS' Forgejo Runner (self-hosted CI for /=git working tree)
+Documentation=https://forgejo.org/docs/latest/admin/actions/
+Wants=network-online.target mios-forge.service mios-forgejo-runner-firstboot.service
+
+[Container]
+ContainerName=mios-forgejo-runner
+Environment=FORGEJO_RUNNER_NAME=mios-self-hosted
+Environment=FORGEJO_RUNNER_LABELS=mios-self-hosted,podman,bootc,fedora-45
+Environment=FORGEJO_RUNNER_DEFAULT_LABELS=mios-self-hosted
+EnvironmentFile=/etc/mios/forge/runner-token
+Exec=forgejo-runner daemon
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=0
+Image=code.forgejo.org/forgejo/runner:latest
+Label=org.opencontainers.image.title=mios-forgejo-runner
+Label=org.opencontainers.image.documentation=https://forgejo.org/docs/latest/admin/actions/
+Label=io.podman_desktop.openInBrowser=http://localhost:8400/-/admin/actions/runners
+Pod=mios-webtools.pod
+PodmanArgs=--privileged
+User=0
+Volume=/var/lib/containers/storage:/var/lib/containers/storage:Z
+Volume=/srv/mios/forge-runner:/data:Z
+Volume=/etc/mios/forge:/etc/mios/forge:Z,ro
+Volume=/var/lib/mios/forge-runner:/var/lib/mios/forge-runner:Z
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+Restart=on-failure
+RestartSec=15s
+TimeoutStartSec=300s

@@ -1,0 +1,49 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS Cilium Tetragon eBPF kernel enforcement plane: TracingPolicy kprobe sys_enter_connect -> Sigkill quarantines agent network egress. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-enforcer] in mios.toml.
+# /usr/share/containers/systemd/mios-enforcer.container
+
+[Unit]
+After=network-online.target local-fs.target
+ConditionDirectoryNotEmpty=/etc/tetragon/tetragon.tp.d
+ConditionPathExists=/sys/kernel/debug
+ConditionVirtualization=!wsl
+ConditionVirtualization=!container
+Description='MiOS' Tetragon eBPF Kernel Enforcement Plane (Standalone Out-of-Process Quarantine)
+Documentation=https://tetragon.io/docs/
+Wants=network-online.target
+
+[Container]
+AddCapability=CAP_BPF
+AddCapability=CAP_SYS_ADMIN
+AddCapability=CAP_SYS_RESOURCE
+AddCapability=CAP_SYS_PTRACE
+AddCapability=CAP_NET_ADMIN
+AutoUpdate=registry
+ContainerName=mios-enforcer
+Exec=--bpf-lib=/var/lib/tetragon/bpf --tracing-policy-dir=/etc/tetragon/tetragon.tp.d --export-filename=/var/run/tetragon/tetragon.log
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=mios-enforcer
+Image=quay.io/cilium/tetragon:v1.8.0
+Network=host
+PodmanArgs=--pid=host
+SecurityLabelDisable=true
+User=mios-enforcer
+Volume=/sys/kernel/debug:/sys/kernel/debug:rw
+Volume=/sys/fs/bpf:/sys/fs/bpf:rw
+Volume=/etc/tetragon/tetragon.tp.d:/etc/tetragon/tetragon.tp.d:ro
+Volume=/var/run/tetragon:/var/run/tetragon:rw
+Volume=/var/log/tetragon:/var/log/tetragon:rw
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+KillMode=mixed
+Restart=always
+RestartSec=5s
+TimeoutStopSec=15s

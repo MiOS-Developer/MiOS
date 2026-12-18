@@ -1806,6 +1806,8 @@ dirs = [
 ]
 # Matches the bash `find -maxdepth 2`; miosd's read_dir was depth 1 and missed users/.
 max_depth = 2
+# Accepted insta snapshots of the rendered Quadlet set (task_2169): a stripped @sha256 pin or drifted Exec line is a reviewable .snap diff.
+snapshot_dir = "tools/native/mios-render-quadlets/tests/snapshots"
 # Directives whose BARE ${VAR} systemd resolves at runtime from the unit's own
 # Environment=/EnvironmentFile=. The `:-` form is never protected: systemd calls
 # replace_env_full with flags=0 and does no replacement, so it must be baked.

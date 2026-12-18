@@ -1,0 +1,45 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-guacamole container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-guacamole] in mios.toml.
+# /usr/share/containers/systemd/mios-guacamole.container
+
+[Unit]
+After=network-online.target mios-pgvector.service mios-rdp-gnome.service
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+Description='MiOS' Apache Guacamole Web
+Wants=network-online.target mios-pgvector.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=mios-guacamole
+Environment=GUACD_HOSTNAME=localhost
+Environment=GUACD_PORT=8560
+Environment=CATALINA_OPTS=-Dmios.guacamole.port=8220
+Environment=GUACAMOLE_HOME=/etc/guacamole
+Environment=SKIP_IF_UNAVAILABLE=postgresql
+EnvironmentFile=/etc/mios/install.env
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=810
+Image=docker.io/guacamole/guacamole:latest
+Label=org.opencontainers.image.url=http://localhost:8220/guacamole/
+Label=org.opencontainers.image.documentation=https://guacamole.apache.org/doc/
+Label=io.podman_desktop.openInBrowser=http://localhost:8220/guacamole/
+Pod=mios-system.pod
+User=810
+Volume=/usr/share/mios/guacamole/server.xml:/usr/local/tomcat/conf/server.xml:ro
+Volume=/run/mios-guacamole:/etc/guacamole:ro,z
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+ExecStartPre=-/usr/bin/mios-gen render-guacamole --root /
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=mios-guacamole
+RuntimeDirectoryMode=0755
