@@ -651,6 +651,17 @@ pub mod emit_install_env {
 
     use crate::emit::{build_exports_map, resolve_cross_references};
 
+    /// The one bare-value grammar install.env shares with system-sync-env.sh
+    /// `_is_bare`: safe for systemd `EnvironmentFile=`, `bash source` and
+    /// `podman --env-file` alike. `~` is bare only where bash cannot expand it.
+    pub fn is_bare_env_value(v: &str) -> bool {
+        v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "[]_./,:+=%@~-".contains(c))
+            && !v.starts_with('~')
+            && !v.contains(":~")
+            && !v.contains("=~")
+    }
+
     pub fn emit_install_env(
         merged: &Value,
         stack_offset: i64,
@@ -670,7 +681,7 @@ pub mod emit_install_env {
             if k.contains("SECRET") || k.contains("TOKEN") || k.contains("PASSWORD") {
                 continue;
             }
-            if v.contains(' ') || v.contains('\n') || v.contains('$') {
+            if !is_bare_env_value(v) {
                 continue;
             }
             lines.push(format!("{}={}", k, v));
@@ -695,6 +706,14 @@ role = "mini"
             .unwrap();
             let env_str = emit_install_env(&val, 0, None);
             assert!(env_str.contains("MIOS_IDENTITY_ROLE=mini"));
+        }
+
+        #[test]
+        fn test_bare_env_value() {
+            assert!(is_bare_env_value("/a,~/b"));
+            for bad in ["a b", "a$b", "#abc", "C:\\x", "{p}/x", "~/x", "a:~/b", "a\"b"] {
+                assert!(!is_bare_env_value(bad), "{bad}");
+            }
         }
     }
 }
