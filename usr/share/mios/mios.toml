@@ -11,6 +11,7 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+use_rust_mcp_runner = false # flip after tools/native/mios-mcp-runner is installed on every node; golden in tests/test-task-1677
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
@@ -1988,7 +1989,7 @@ binaries = [
   "mios-resolver", "mios-size-ceiling", "mios-ssot-lint", "mios-task", "mios-toml-get",
   "mios-template-compile", "mios-template-conform", "mios-toolchain-pin",
   "mios-unit-gen", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
-  "mios-install", "mios-gen", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot",
+  "mios-install", "mios-gen", "mios-mcp-runner", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot",
 ]
 install_dir = "/usr/bin"
 expose_bin = false
