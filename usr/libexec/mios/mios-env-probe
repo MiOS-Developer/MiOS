@@ -3,11 +3,12 @@
 # AI-related: /usr/libexec/mios/mios-env-probe, /usr/share/mios/mios.toml, /usr/libexec/mios/mios-apps, /usr/share/mios/ai/system.md, /usr/share/mios/ai/INDEX.md, /usr/share/mios/hermes/skills/, mios-apps, mios-hermes-init-hook, mios-delegation-prefilter, mios-open-webui
 # AI-functions: _toml_get, _svc_active, _count
 set -euo pipefail
-set -eu
 
 if [ -r /etc/mios/install.env ]; then
     _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
-    set +u; set -a; . /etc/mios/install.env 2>/dev/null || true; set +a
+    set +u; set -a
+    # shellcheck source=/dev/null # host-generated file, absent at lint time
+    . /etc/mios/install.env 2>/dev/null || true; set +a
     [ "$_mios_had_u" = 1 ] && set -u
 fi
 _PORT_AGENT_PIPE="${MIOS_PORTS_AGENT_PIPE:-8700}"
@@ -86,7 +87,7 @@ SVC_BROWSER=$(_svc_active mios-hermes-browser.service)
 SVC_CROND=$(_svc_active crond.service)
 SVC_ATD=$(_svc_active atd.service)
 
-LLM_MODELS="$( (curl -sS --max-time 2 http://127.0.0.1:${MIOS_PORTS_LLM_LIGHT:-8500}/v1/models 2>/dev/null || true) \
+LLM_MODELS="$( (curl -sS --max-time 2 "http://127.0.0.1:${MIOS_PORTS_LLM_LIGHT:-8500}/v1/models" 2>/dev/null || true) \
     | python3 -c 'import sys, json
 try:
   d = json.load(sys.stdin)
@@ -110,6 +111,7 @@ case "$MODE" in
 brief)
     WIN_LINE=""
     if [ "$IS_WSL" = true ] && command -v mios-windows >/dev/null 2>&1; then
+        # shellcheck disable=SC2016 # the single-quoted body is PowerShell; its $ must not expand in bash
         WIN_LINE="$(timeout 4 mios-windows ps 'try { $o=Get-CimInstance Win32_OperatingSystem; $c=Get-CimInstance Win32_Processor | Select-Object -First 1; $m=[math]::Round($o.TotalVisibleMemorySize/1024/1024,1); "$($o.Caption) on $($o.CSName), $($c.Name), $($c.NumberOfLogicalProcessors) cores, $m GB RAM" } catch { "?" }' 2>/dev/null | tr -d '\r' | head -1)"
         [ -z "$WIN_LINE" ] && WIN_LINE="(probe failed; mios-windows ps unreachable)"
     fi
@@ -128,6 +130,7 @@ EOF
 full|markdown)
     WIN_BLOCK=""
     if [ "$IS_WSL" = true ] && command -v mios-windows >/dev/null 2>&1; then
+        # shellcheck disable=SC2016 # the single-quoted body is PowerShell; its $ must not expand in bash
         WIN_BLOCK="$(timeout 6 mios-windows ps 'try { $o=Get-CimInstance Win32_OperatingSystem; $c=Get-CimInstance Win32_Processor | Select-Object -First 1; $m=[math]::Round($o.TotalVisibleMemorySize/1024/1024,2); $g=(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name); "- Hostname (Windows): $($o.CSName)`n- OS: $($o.Caption) $($o.Version)`n- CPU: $($c.Name) ($($c.NumberOfLogicalProcessors) logical cores)`n- RAM: $m GB`n- GPU: $g" } catch { "(Windows probe error: $_)" }' 2>/dev/null | tr -d '\r')"
         [ -z "$WIN_BLOCK" ] && WIN_BLOCK="(Windows-host probe failed; mios-windows ps unreachable)"
     fi

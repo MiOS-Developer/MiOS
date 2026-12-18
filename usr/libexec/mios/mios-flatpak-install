@@ -3,7 +3,6 @@
 # AI-related: /usr/libexec/mios/mios-flatpak-install, /etc/mios/mios.toml, /usr/share/mios/mios.toml, /usr/libexec/mios/mios-flatpak-init, mios-flatpak-init
 # AI-functions: _resolve_remote_for
 set -euo pipefail
-set -eu
 
 if [ "$(id -u)" -eq 0 ]; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ "$(stat -c %u "$XDG_RUNTIME_DIR" 2>/dev/null)" != "0" ]; then

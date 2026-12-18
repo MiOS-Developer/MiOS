@@ -4,8 +4,6 @@
 # AI-functions: usage, _mios_osc_endpoint, _mios_window_hwnds, _mios_confirm_new_window
 set -euo pipefail
 
-set -u
-
 _mios_osc_endpoint() {
     _ep="${MIOS_OSCONTROL_EXECUTOR:-}"
     if [ -z "$_ep" ]; then

@@ -546,6 +546,7 @@ check_privileges() {
                 sound=$(virsh dumpxml "$vm_name" 2>/dev/null | grep -E "<sound|<audio" | head -3)
                 if [[ -n "$sound" ]]; then
                     echo "  $vm_name:"
+                    # shellcheck disable=SC2001 # prefixes every line; a parameter expansion would miss the first
                     echo "$sound" | sed 's/^/    /'
                 fi
             fi
@@ -609,7 +610,7 @@ check_privileges() {
     echo "│  ├─────────────────────────────────────────────────────────────────────────┤  │"
 
     if [[ -n "$isolated_cpus" && "$isolated_cpus" != "" ]]; then
-        host_cpus=$(comm -23 <(seq 0 $(($(nproc)-1)) | sort -n) <(echo "$isolated_cpus" | tr ',' '\n' | while read range; do
+        host_cpus=$(comm -23 <(seq 0 $(($(nproc)-1)) | sort -n) <(echo "$isolated_cpus" | tr ',' '\n' | while read -r range; do
             if [[ "$range" == *-* ]]; then
                 start=$(echo "$range" | cut -d- -f1)
                 end=$(echo "$range" | cut -d- -f2)
@@ -1045,6 +1046,7 @@ check_privileges() {
             pci_addr=$(basename "$dev")
             irq=$(cat "${dev}/irq" 2>/dev/null || echo "")
             if [[ -d "${dev}/msi_irqs" ]]; then
+                # shellcheck disable=SC2012 # irq numbers are plain digits
                 msi_irqs=$(ls "${dev}/msi_irqs" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
                 desc=$(lspci -s "$pci_addr" 2>/dev/null | cut -d: -f3- | sed 's/^ //' | cut -c1-50)
                 echo "  ${pci_addr}: IRQ=${irq}, MSI_IRQs=[${msi_irqs}] - ${desc}"
@@ -1135,7 +1137,7 @@ check_privileges() {
 
                     reset_methods=""
                     [[ -f "/sys/bus/pci/devices/${pci_addr}/reset" ]] && reset_methods="${reset_methods}sysfs,"
-                    [[ -f "/sys/bus/pci/devices/${pci_addr}/reset_method" ]] && reset_methods="${reset_methods}$(cat /sys/bus/pci/devices/${pci_addr}/reset_method 2>/dev/null),"
+                    [[ -f "/sys/bus/pci/devices/${pci_addr}/reset_method" ]] && reset_methods="${reset_methods}$(cat "/sys/bus/pci/devices/${pci_addr}/reset_method" 2>/dev/null),"
                     reset_methods=${reset_methods%,}
                     [[ -z "$reset_methods" ]] && reset_methods="none"
 
@@ -1178,7 +1180,7 @@ check_privileges() {
             loaded="YES"
             params=""
             if [[ -d "/sys/module/${mod}/parameters" ]]; then
-                for p in /sys/module/${mod}/parameters/*; do
+                for p in "/sys/module/${mod}"/parameters/*; do
                     if [[ -f "$p" ]]; then
                         pname=$(basename "$p")
                         pval=$(cat "$p" 2>/dev/null || echo "")
@@ -1292,6 +1294,7 @@ check_privileges() {
                 iommu_group_path=$(readlink "${dev}/iommu_group" 2>/dev/null)
                 if [[ -n "$iommu_group_path" ]]; then
                     iommu_group=$(basename "$iommu_group_path")
+                    # shellcheck disable=SC2012 # only counts entries in a sysfs directory
                     group_members=$(ls "/sys/kernel/iommu_groups/${iommu_group}/devices/" 2>/dev/null | wc -l)
                     desc=$(lspci -s "$pci_addr" 2>/dev/null)
                     driver=$(basename "$(readlink "${dev}/driver" 2>/dev/null)" 2>/dev/null || echo "None")
@@ -1841,6 +1844,7 @@ check_privileges() {
     fi
     echo ""
     echo "Available QEMU emulators:"
+    # shellcheck disable=SC2012 # glob of fixed qemu binary names
     ls -la /usr/bin/qemu-system-* 2>/dev/null | awk '{print $NF}' | xargs -I{} basename {} || echo "[None found]"
 
     print_subsection "Defined VMs (virsh list)"
@@ -1974,6 +1978,7 @@ check_privileges() {
             shmem=$(virsh dumpxml "$vm_name" 2>/dev/null | grep -A10 "<shmem" || true)
             if [[ -n "$shmem" ]]; then
                 echo "VM: $vm_name"
+                # shellcheck disable=SC2001 # prefixes every line; a parameter expansion would miss the first
                 echo "$shmem" | sed 's/^/  /'
                 echo ""
             fi
@@ -2408,10 +2413,6 @@ check_privileges() {
     echo "└─────────────────────────────────────────────────────────────────────────────┘"
     echo ""
     echo "├─ PASSTHROUGH CHECKLIST ────────────────────────────────────────────────────┤"
-
-    check_pass() {
-        [[ $1 == "yes" ]] && echo "✔" || echo "✔"
-    }
 
     echo "│ $ CPU Virtualization Extensions"
     echo "│ $ KVM Module Loaded"

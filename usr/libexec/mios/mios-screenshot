@@ -3,8 +3,6 @@
 # AI-related: /usr/libexec/mios/mios-screenshot, /etc/mios/mios.toml, /usr/share/mios/mios.toml, mios-pc-control, mios-find, mios-open-url, mios-window, mios-windows, /usr/bin/mios-shot, usr/share/mios/mios.toml [desktop.screenshot]
 set -euo pipefail
 
-set -u
-
 # Linux Wayland session: the native tool (tools/native/mios-shot). WSL keeps the Windows capture below.
 if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${WSL_DISTRO_NAME:-}" && ! -e /mnt/wslg ]] && command -v mios-shot >/dev/null 2>&1; then
     # Detect if any legacy flags or bare output paths exist

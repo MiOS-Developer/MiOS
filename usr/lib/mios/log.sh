@@ -44,8 +44,6 @@ mios_check_id() {
     printf '%s' "${_MIOS_CHECK_ID[$fn]:-??}"
 }
 mios_check_ok()  { printf '[%s:%s] OK %s\n'  "$(mios_tag)" "$(mios_check_id)" "$*"; }
-mios_check_err() { printf '[%s:%s] ERR %s\n' "$(mios_tag)" "$(mios_check_id)" "$*" >&2; }
-mios_check_skip(){ printf '[%s:%s] SKIP %s\n' "$(mios_tag)" "$(mios_check_id)" "$*"; }
 
 if [ "${1:-}" = "--selftest" ]; then
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -64,7 +62,7 @@ EOS
     out=$(bash "$tmp/42-chrony-render.sh")
     if [ "$out" = "[42-chrony-render] hi
 [42-chrony-render] OK done
-[42-chrony-render] WARN careful
+[42-chrony-render] WARN Careful
 [42-chrony-render:86] OK gate in sync" ]; then
         echo "Log.sh selftest: PASS"
     else

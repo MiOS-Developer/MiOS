@@ -1,10 +1,8 @@
 #!/bin/bash
 # AI-hint: Provides a unified inventory of all launchable entities (Flatpaks, RPMs, Windows apps, shims, and service URLs) across all environments, used by agents to discover and target specific applications for execution.
 # AI-related: /usr/libexec/mios/mios-apps, mios-shim, mios-launch, mios-gui, mios-windows, mios-windows-apps, mios-hermes, mios-find, mios-open-url, localhost:9090
-# AI-functions: emit, _jsonesc, _is_wsl, header
+# AI-functions: emit, _jsonesc_var, _is_wsl, header
 set -euo pipefail
-
-set -eu
 
 JSON=0
 NAMES=0
@@ -55,10 +53,6 @@ _jsonesc_var() {
     s="${s//$'\r'/}"
     s="${s//$'\n'/\\n}"
     _JESC="$s"
-}
-_jsonesc() {
-    _jsonesc_var "$1"
-    printf '%s' "$_JESC"
 }
 emit() {
     local cat="$1" name="$2" desc="$3" launch="$4"
@@ -296,9 +290,13 @@ if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ 
     if [ -f "$CACHE" ] && [ "$(( $(date +%s) - _mtime ))" -lt 300 ]; then
         :  # fresh cache; use as-is
     else
-        timeout 6 mios-windows ps 'Get-StartApps | ForEach-Object { $_.Name + "|" + $_.AppID }' \
-            2>/dev/null > "$CACHE.tmp" \
-            && mv "$CACHE.tmp" "$CACHE" || rm -f "$CACHE.tmp"
+        # shellcheck disable=SC2016 # the single-quoted body is PowerShell; its $ must not expand in bash
+        if timeout 6 mios-windows ps 'Get-StartApps | ForEach-Object { $_.Name + "|" + $_.AppID }' \
+            2>/dev/null > "$CACHE.tmp"; then
+            mv "$CACHE.tmp" "$CACHE"
+        else
+            rm -f "$CACHE.tmp"
+        fi
     fi
     if [ -f "$CACHE" ]; then
         while IFS='|' read -r win_name win_id; do
@@ -409,6 +407,7 @@ if [ "$_WIN_WANT" = "1" ] && [ -z "$_WIN_NATIVE" ] && { [ -z "$CATEGORY" ] || [ 
     if [ -f "$GAME_CACHE" ] && [ "$(( $(date +%s) - _mtime ))" -lt 600 ]; then
         :  # fresh enough; reuse
     else
+        # shellcheck disable=SC2016 # the single-quoted body is PowerShell; its $ must not expand in bash
         timeout 45 mios-windows ps '
 $out = @()
 $steamRoots = @()
@@ -577,7 +576,9 @@ header service-url
 if [ -z "$CATEGORY" ] || [ "$CATEGORY" = "service-url" ]; then
 if [ -r /etc/mios/install.env ]; then
     _mios_had_u=0; case "$-" in *u*) _mios_had_u=1;; esac
-    set +u; set -a; . /etc/mios/install.env 2>/dev/null || true; set +a
+    set +u; set -a
+    # shellcheck source=/dev/null # host-generated file, absent at lint time
+    . /etc/mios/install.env 2>/dev/null || true; set +a
     [ "$_mios_had_u" = 1 ] && set -u
 fi
 _SVC_PORT_COCKPIT="${MIOS_PORTS_COCKPIT:-8110}"

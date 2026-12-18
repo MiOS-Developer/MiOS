@@ -4,8 +4,6 @@
 # AI-functions: _log, _toml_get
 set -euo pipefail
 
-set -eu
-
 OVERRIDE_FILE=/var/lib/flatpak/overrides/global
 MARKER='# MiOS-managed: applied by /usr/libexec/mios/mios-flatpak-init'
 

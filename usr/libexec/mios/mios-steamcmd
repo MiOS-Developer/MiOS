@@ -4,8 +4,6 @@
 # AI-functions: _steamcmd_path, _ensure_steamcmd, _run_steamcmd, _install_uri, _install_cmd, _uninstall_cmd, _update_cmd, _status_cmd, _info_cmd, _login_cmd, _list_installed, _search_store
 set -euo pipefail
 
-set -u
-
 
 _steamcmd_path() {
     local cache=/var/lib/mios/steamcmd.path
@@ -201,6 +199,7 @@ USAGE
 }
 
 if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+    # shellcheck disable=SC2317 # reachable when sourced; the || true covers direct execution
     return 0 2>/dev/null || true
 fi
 
