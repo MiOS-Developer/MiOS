@@ -13783,7 +13783,7 @@ v1_engine      = true            # V1 engine (default since vLLM 0.8, V0 removed
 # [containers.mios-llm-heavy.engine.sglang]). mios.html keeps them under Advanced.
 [ai.sglang]
 enable             = false          # documents intent; the systemd unit is the real gate (disabled by default)
-bake_model         = "stelterlab/Qwen3-30B-A3B-Instruct-2507-AWQ"   # same model as [ai.vllm], served from /usr/share/mios/vllm/model. SGLang is the HiCache CPU KV-offload engine.
+bake_model         = "stelterlab/Qwen3-30B-A3B-Instruct-2507-AWQ"   # OPT-IN payload (~16 GB, ADR-0016 D7): named here, but automation/73-model-prep.sh bakes it only when [ai].heavy_engine resolves to vllm|sglang (default "auto" = not baked; first start of the heavy lane then needs egress or `cat provision`). Same model as [ai.vllm], served from /usr/share/mios/vllm/model. SGLang is the HiCache CPU KV-offload engine.
 served_name        = "mios-heavy"   # OpenAI served-model-name (= [nodes.local-heavy].model); the same lane name vLLM serves
 mem_fraction       = 0.85           # --mem-fraction-static: the ~16GB AWQ weights need >0.66; HiCache spills the rest of the 256k KV to CPU RAM.
 tool_parser        = "qwen25"       # --tool-call-parser: Qwen3-2507 emits Qwen <tool_call> blocks (qwen25 parser handles them); SGLang's qwen25 parser fits the Qwen3 family.

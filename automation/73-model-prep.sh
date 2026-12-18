@@ -130,7 +130,10 @@ SEED_DIR="/usr/share/mios/vllm/model"
 install -d -m 0755 "$(dirname "$SEED_DIR")"
 
 if [[ -z "$MODEL" ]]; then
-    mios_log "MIOS_SGLANG_BAKE_MODEL empty"
+    # Decision (ADR-0016 D7): the heavy-lane HF snapshot is OPT-IN. It is baked only when the
+    # operator selects a vllm|sglang heavy engine AND names a model; otherwise the image ships
+    # without it and the lane's first start fetches it (needs egress, or `cat provision`).
+    mios_log "heavy-lane weights not baked (opt-in: engine='${MIOS_AI_HEAVY_ENGINE:-unset}' model='${MIOS_SGLANG_BAKE_MODEL:-}'); first start of the heavy lane needs egress or cat provision"
     if ! _keep_live_seed; then
         rm -rf "$SEED_DIR" 2>/dev/null || true
         ln -sf /var/lib/mios/vllm/model "$SEED_DIR"
