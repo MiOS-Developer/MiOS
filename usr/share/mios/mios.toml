@@ -25655,7 +25655,15 @@ list = [
 [build.ratchet]
 max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 
+# ----------------------------------------------------------------------------
+# [langx] -- Strangler-fig ledger read by check_langx_shim_retirement (98-drift-checks.sh).
+# A [langx.ported.<name>] verb whose [migration] `toggle` is true must have a golden-parity
+# `fixture` and a `bash` path that is deleted or a pure-exec shim of <= shim_max_lines code lines.
+# `retired` lists deleted bash tools; append-only, and a listed path may only return as a shim.
+# ----------------------------------------------------------------------------
 [langx]
+shim_max_lines = 15
+retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
 
 # ----------------------------------------------------------------------------
