@@ -74,7 +74,7 @@ def main(argv) -> int:
             return 1
         sys.stdout.write(f"[manifest-gen] OK: {OUT} in sync ({mani['count']} verbs).\n")
         return 0
-    with open(OUT, "w", encoding="utf-8", newline="") as fh:
+    with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(_render(mani))
     sys.stdout.write(
         f"[manifest-gen] wrote {OUT} ({mani['count']} verbs, registry_kind=verb-catalog).\n")

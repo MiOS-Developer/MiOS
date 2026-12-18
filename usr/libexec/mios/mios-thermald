@@ -223,7 +223,7 @@ class ThermalActuator:
                         modified_cores += 1
                         continue
                     try:
-                        with open(epp_path, "w", encoding="utf-8") as f:
+                        with open(epp_path, "w", encoding="utf-8", newline="\n") as f:
                             f.write(f"{epp_profile}\n")
                         modified_cores += 1
                     except OSError as exc:
@@ -253,7 +253,7 @@ class ThermalActuator:
                                 logger.info(f"DRM GPU cap simulation: {cap_watts}W -> {cap_file}")
                                 return True
                             try:
-                                with open(cap_file, "w", encoding="utf-8") as f:
+                                with open(cap_file, "w", encoding="utf-8", newline="\n") as f:
                                     f.write(f"{int(cap_watts * 1000000)}\n")  # microwatts
                                 logger.info(f"DRM GPU cap written: {cap_watts}W to {cap_file}")
                                 return True
@@ -460,7 +460,7 @@ def save_state(state_data: Dict[str, Any], sysfs_root: str = "/") -> None:
     path = get_state_file_path(sysfs_root)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(state_data, f, indent=2)
     except OSError as exc:
         logger.debug(f"Unable to persist thermald state to {path}: {exc}")

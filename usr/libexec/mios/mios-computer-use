@@ -665,7 +665,7 @@ class _InputPortal:
         try:
             p = _restore_token_path()
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(tok)
+            p.write_text(tok, newline="\n")
             p.chmod(0o600)
         except OSError:
             pass

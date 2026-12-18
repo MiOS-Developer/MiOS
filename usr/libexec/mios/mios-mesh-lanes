@@ -127,7 +127,7 @@ def main() -> int:
                 others |= {str(node.get("endpoint", "")).rstrip("/") for node in nodes.values()}
     after = render(config, status, previous, others, trusted_tags=trusted_tags)
     if after != before:
-        with open(OUT + ".new", "w", encoding="utf-8") as handle:
+        with open(OUT + ".new", "w", encoding="utf-8", newline="\n") as handle:
             handle.write(after)
         os.chmod(OUT + ".new", 0o644)
         os.replace(OUT + ".new", OUT)

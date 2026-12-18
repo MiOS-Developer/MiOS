@@ -68,7 +68,7 @@ def sync_journal():
     print(f" Syncing Legacy Journal to API-Native JSONL (Deep Scan)...")
     entries = parse_markdown_journal(MD_JOURNAL)
 
-    with open(JSONL_JOURNAL, 'w', encoding='utf-8') as f:
+    with open(JSONL_JOURNAL, 'w', encoding='utf-8', newline="\n") as f:
         for entry in entries:
             f.write(json.dumps(entry) + '\n')
 

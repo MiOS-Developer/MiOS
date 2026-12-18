@@ -338,7 +338,7 @@ context.objects = [
     }}
 ]
 """
-                conf_file.write_text(conf_content, encoding="utf-8")
+                conf_file.write_text(conf_content, encoding="utf-8", newline="\n")
                 method_used = f"dropin_conf:{conf_file}"
                 sink_loaded = True
             except Exception as exc:
@@ -437,7 +437,7 @@ context.objects = [
         try:
             notif_path = Path(self.notif_log)
             notif_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(notif_path, "a", encoding="utf-8") as fh:
+            with open(notif_path, "a", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(notif_entry) + "\n")
         except Exception as exc:
             logger.warning("Could not write notification to '%s': %s", self.notif_log, exc)
@@ -524,7 +524,7 @@ context.objects = [
             try:
                 state_p = Path(self.state_file)
                 state_p.parent.mkdir(parents=True, exist_ok=True)
-                state_p.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+                state_p.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
                 if self.verbose:
                     logger.debug("Wrote fallback state to '%s'", self.state_file)
             except Exception as exc:

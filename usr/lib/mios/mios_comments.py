@@ -626,7 +626,7 @@ def lex(path: str, raw: bytes | None = None, ai_tag=None) -> list[Block]:
                     import json
                     os.makedirs(os.path.dirname(disk), exist_ok=True)
                     tmp = "%s.%d.tmp" % (disk, os.getpid())
-                    with open(tmp, "w", encoding="utf-8") as fh:
+                    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
                         json.dump([b.__dict__ for b in hit], fh)
                     os.replace(tmp, disk)
                 except OSError:

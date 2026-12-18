@@ -76,7 +76,7 @@ def _write_all(rules: list) -> None:
            "# gate? (micro-LLM YES/NO). Hand-edits are preserved on add (append).\n\n")
     body = "\n".join(_emit_rule(r) for r in rules)
     tmp = RULES_PATH + ".tmp"
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", newline="\n") as fh:
         fh.write(hdr + body)
     os.replace(tmp, RULES_PATH)
 
@@ -100,7 +100,7 @@ def cmd_add(args) -> int:
     name = args.name or ("sched-" + hashlib.md5(
         (prompt + "|" + cron).encode()).hexdigest()[:8])
     os.makedirs(PROMPT_DIR, exist_ok=True)
-    with open(os.path.join(PROMPT_DIR, name + ".txt"), "w") as fh:
+    with open(os.path.join(PROMPT_DIR, name + ".txt"), "w", newline="\n") as fh:
         fh.write(prompt)
     rules = _load_rules()
     rules = [r for r in rules if str(r.get("name")) != name]  # replace if exists

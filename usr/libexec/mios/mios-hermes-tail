@@ -119,7 +119,7 @@ class Tail:
                                        _count_recent("subagent_done", self.events),
             }
         tmp = STATE_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, separators=(",", ":")))
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), newline="\n")
         os.chmod(tmp, 0o644)
         tmp.replace(STATE_FILE)
         self.last_write = time.time()

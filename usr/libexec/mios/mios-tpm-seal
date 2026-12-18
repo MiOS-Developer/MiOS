@@ -48,7 +48,7 @@ def seal_secrets(
         # Create minimal placeholder in dev/test if missing
         try:
             os.makedirs(os.path.dirname(input_path), exist_ok=True)
-            with open(input_path, "w", encoding="utf-8") as f:
+            with open(input_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("MIOS_SECRET_KEY=dummy_placeholder_secret\n")
         except OSError:
             pass
@@ -88,7 +88,7 @@ def seal_secrets(
         }
         try:
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
-            with open(output_path, "w", encoding="utf-8") as f:
+            with open(output_path, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(envelope, f, indent=2)
         except OSError:
             pass

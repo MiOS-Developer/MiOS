@@ -1110,7 +1110,7 @@ def cmd_build(args):
         body = derive(ctx, pkg, version, sink, home)
         man = manifest_for(ctx, version, pkg_name, got, sums_url, pkg_url, files, body, home)
         man["source_commit"] = ctx.source_commit()
-        with open(os.path.join(tmp, MANIFEST), "w", encoding="utf-8") as fh:
+        with open(os.path.join(tmp, MANIFEST), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(man, fh, indent=2, sort_keys=True)
             fh.write("\n")
         if os.path.isdir(out):

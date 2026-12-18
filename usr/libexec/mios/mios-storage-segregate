@@ -185,7 +185,7 @@ def export_inert_snapshot(domain: str, key_dir: str, output_dir: str, mock_data:
         "auth_tag": auth_tag,
     }
 
-    with open(meta_file, "w", encoding="utf-8") as f:
+    with open(meta_file, "w", encoding="utf-8", newline="\n") as f:
         json.dump(meta, f, indent=2)
 
     return {

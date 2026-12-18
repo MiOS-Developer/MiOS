@@ -448,7 +448,7 @@ def check_tag(key, pane, check, stamp):
 
 
 def record(event):
-    with open(JOURNAL, "a", opener=lambda p, f: os.open(p, f, 0o600 | os.O_NOFOLLOW)) as f:
+    with open(JOURNAL, "a", opener=lambda p, f: os.open(p, f, 0o600 | os.O_NOFOLLOW), newline="\n") as f:
         f.write(json.dumps(event, separators=(",", ":")) + "\n")
         f.flush()
         os.fsync(f.fileno())
@@ -1012,7 +1012,7 @@ def main():
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if STATE.stat().st_uid != os.getuid() or STATE.stat().st_mode & 0o077:
         raise PermissionError("private relay directory required")
-    with (STATE/"workspace-delivery.lock").open("a") as lock:
+    with (STATE/"workspace-delivery.lock").open("a", newline="\n") as lock:
         if not args.check:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         seen, last = set(), {}

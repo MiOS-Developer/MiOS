@@ -184,14 +184,14 @@ def make_icon(name, category, body, _p, _s):
     cat_dir = os.path.join(OUT_BASE, category, "scalable")
     os.makedirs(cat_dir, exist_ok=True)
     path = os.path.join(cat_dir, f"{name}.svg")
-    with open(path, "w") as f:
+    with open(path, "w", newline="\n") as f:
         f.write(full_svg)
     return path
 
 def main():
     os.makedirs(OUT_BASE, exist_ok=True)
 
-    with open(os.path.join(OUT_BASE, "index.theme"), "w") as f:
+    with open(os.path.join(OUT_BASE, "index.theme"), "w", newline="\n") as f:
         f.write(INDEX)
 
     written = []

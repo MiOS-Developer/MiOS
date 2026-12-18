@@ -112,7 +112,7 @@ def _admin_users_block(ag: dict) -> str:
                          for _ in range(20))
             h = bcrypt.hashpw(pw.encode(), bcrypt.gensalt(10)).decode()
             pwfile = os.path.join(CONF_DIR, "initial-admin-password")
-            with open(pwfile, "w") as fh:
+            with open(pwfile, "w", newline="\n") as fh:
                 fh.write(f"AdGuard Home initial admin login (change it in the UI)\n"
                          f"user: {user}\npassword: {pw}\n")
             os.chmod(pwfile, 0o600)
@@ -225,7 +225,7 @@ def main() -> int:
     cfg = _load_layered_toml()
     content = _build_config(cfg)
     tmp = CONF_PATH + ".tmp"
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", newline="\n") as fh:
         fh.write(content)
     os.replace(tmp, CONF_PATH)
     try:

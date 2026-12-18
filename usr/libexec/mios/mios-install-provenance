@@ -51,7 +51,7 @@ def running_digest():
 def record(media):
     d = media_digest(media)
     os.makedirs(os.path.dirname(RECORD), exist_ok=True)
-    with open(RECORD, "w") as f:
+    with open(RECORD, "w", encoding="utf-8", newline="\n") as f:
         json.dump({"source": "media", "media": os.path.basename(media), "digest": d,
                    "recorded": int(time.time())}, f, indent=1)
     print(d)

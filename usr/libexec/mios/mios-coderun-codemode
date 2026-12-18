@@ -143,7 +143,7 @@ def main() -> int:
     host_src = os.path.join(workdir, fname)
     in_src = f"/work/{fname}"
     try:
-        with open(host_src, "w", encoding="utf-8") as f:
+        with open(host_src, "w", encoding="utf-8", newline="\n") as f:
             f.write(code)
     except OSError as e:
         return _fail(f"snippet write failed: {e}")

@@ -67,7 +67,7 @@ def main() -> int:
             return 1
         print("[caps-gen] capability manifest in sync with SSOT")
         return 0
-    with open(OUT, "w", encoding="utf-8", newline="") as fh:
+    with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(_render(doc))
     print(f"[caps-gen] wrote {len(doc['data'])} capabilities -> {OUT}")
     return 0
