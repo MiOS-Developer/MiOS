@@ -17,7 +17,10 @@ API = None
 
 def configure(data):
     global STATE, JOURNAL, SOCKET, POLL, HEAD_INTERVAL, WORKER_INTERVAL
-    global BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE
+    global BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE, IDLE_PROMPT
+    feed = data["mcp"]["tmux"]["workspace"].get("feed", {})
+    IDLE_PROMPT = [re.compile(p) for p in feed.get("idle_prompt", [])
+                   if isinstance(p, str)] or IDLE_PROMPT
     policy = data["mcp"]["tmux"]["workspace"]["dispatch"]
     values = [policy[k] for k in ("poll_s", "head_interval_s", "worker_interval_s",
                                   "busy_interval_s", "health_interval_s", "evidence_s", "deliverable_s")]
@@ -56,12 +59,22 @@ def label(task):
     return " ".join(re.findall(r"[A-Za-z][A-Za-z0-9-]{1,15}", title)[:3])[:22] or "Worker"
 
 
+# Empty input line of a line-editor CLI (box-drawn or bare prompt glyph); the
+# SSOT list [mcp.tmux.workspace.feed].idle_prompt replaces it in configure().
+IDLE_PROMPT = [re.compile(r"^\s*[│|]\s*[>❯›]\s*[│|]?\s*$"), re.compile(r"^\s*[>❯›]\s*$")]
+BUSY_MARKERS = ("esc to interrupt", "enter to submit", "would you like", "allow the mios",
+                "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires",
+                "compacting context", "making room to continue", "do you want to",
+                "waiting for permission")
+
+
 def idle(text):
-    text = " ".join(text.lower().split())
-    return "› ask codex to do anything" in text and not any(word in text for word in (
-        "esc to interrupt", "enter to submit", "would you like", "allow the mios",
-        "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires",
-        "compacting context", "making room to continue"))
+    lines = [line for line in text.splitlines() if line.strip()][-8:]
+    flat = " ".join(text.lower().split())
+    if any(word in flat for word in BUSY_MARKERS):
+        return False
+    return ("› ask codex to do anything" in flat
+            or any(p.search(line) for line in lines for p in IDLE_PROMPT))
 
 
 def queue_busy(thread, home=None, *, stale_before=None):
