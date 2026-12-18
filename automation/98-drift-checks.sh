@@ -515,6 +515,41 @@ check_pod_quadlets() {
     _violation "Native mios-gen is required for the Quadlet projection check; install the SSOT release catalog"
 }
 
+check_generated_templates() {
+    # [templates.X] generated=true must name a real `generator` and a `{root}` `generator_check` (byte-diff, --check)
+    _need_python || return 0
+    local name cmd first nb
+    while IFS=$'\t' read -r name cmd; do
+        [[ -n "$name" ]] || continue
+        if [[ "$name" == "!"* ]]; then _violation "[templates.${name#!}] generated=true: ${cmd}"; continue; fi
+        first="${cmd%% *}"; cmd="${cmd//\{root\}/$ROOT}"
+        if ! command -v "$first" >/dev/null 2>&1; then
+            nb="$(native_bin "$first" || true)"
+            [[ -n "$nb" ]] && cmd="$nb ${cmd#* }"
+        fi
+        if (cd "$ROOT" && eval "$cmd") >/dev/null 2>&1; then
+            echo "[98-drift-checks]   generated template '$name' matches its generator"
+        else
+            _violation "[templates.$name] generated=true diverges from its generator (${first}); regenerate, do not hand-edit"
+        fi
+    done < <(python3 - "$ROOT" <<'PY'
+import os, sys, tomllib
+root = sys.argv[1]
+t = tomllib.load(open(os.path.join(root, "usr/share/mios/mios.toml"), "rb")).get("templates", {})
+for n, v in sorted(t.items()):
+    if not isinstance(v, dict) or v.get("generated") is not True:
+        continue
+    g, c = v.get("generator"), v.get("generator_check")
+    if not isinstance(g, str) or not os.path.isfile(os.path.join(root, g)):
+        print(f"!{n}\tgenerator missing or not a file")
+    elif not isinstance(c, str) or "{root}" not in c or "--check" not in c:
+        print(f"!{n}\tgenerator_check must be a '{{root}}' command ending in --check")
+    else:
+        print(f"{n}\t{c}")
+PY
+)
+}
+
 check_egress_firewall() {
     local native
     native="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -4158,6 +4193,7 @@ main() {
     check_no_hardcode
     check_no_hardcode_version
     check_pod_quadlets
+    check_generated_templates
     check_egress_firewall
     check_blade_dropins
     check_unwired_modules
