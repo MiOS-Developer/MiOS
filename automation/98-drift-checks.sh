@@ -1721,6 +1721,20 @@ PY
     fi
 }
 
+# Every workspace root and member manifest under tools/native and src/mios-rs
+# must inherit the version (version.workspace = true) or carry the SSOT literal;
+# a new crate is covered by the glob, not by a hand-listed name.
+_cargo_manifest_version_drift() {
+    local root="$1" ssot="$2" m v
+    for m in "$root"/tools/native/Cargo.toml "$root"/tools/native/*/Cargo.toml \
+             "$root"/src/mios-rs/Cargo.toml "$root"/src/mios-rs/*/Cargo.toml; do
+        [[ -f "$m" ]] || continue
+        v="$(awk '/^\[/{s=($0=="[package]"||$0=="[workspace.package]")} s && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$m")"
+        [[ -n "$v" && "$v" != "$ssot" ]] && printf '    %s version = [%s], expected [%s]\n' "${m#$root/}" "$v" "$ssot"
+    done
+    return 0
+}
+
 check_version_ssot() {
     local toml="$ROOT/usr/share/mios/mios.toml"
     local ssot vfile bad=""
@@ -1761,12 +1775,7 @@ check_version_ssot() {
         fi
     fi
 
-    local _cargo_ver
-    for _toml in "$ROOT/tools/native/Cargo.toml" "$ROOT/tools/native/mios-version-check/Cargo.toml" "$ROOT/tools/native/mios-wallpaperd/Cargo.toml"; do
-        _subject_present "$_toml" || continue
-        _cargo_ver="$(grep -m1 -E '^[[:space:]]*version[[:space:]]*=' "$_toml" 2>/dev/null | sed -E 's/[^"]*"([^"]*)".*/\1/' || true)"
-        [[ -n "$_cargo_ver" && "$_cargo_ver" != "$ssot" ]] && bad+="    ${_toml#$ROOT/} version = [$_cargo_ver], expected [$ssot]"$'\n'
-    done
+    bad+="$(_cargo_manifest_version_drift "$ROOT" "$ssot")"
 
     # Ported to the native gate (ADR-0021), beside doc_refs. No python fallback:
     # certifying a program other than the one that runs is itself the defect.
