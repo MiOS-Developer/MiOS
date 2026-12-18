@@ -1,0 +1,5 @@
+```console
+$ mios-dotfiles-render render btop-conf
+[mios-dotfiles-render] rendered btop-conf -> etc/btop/btop.conf
+
+```

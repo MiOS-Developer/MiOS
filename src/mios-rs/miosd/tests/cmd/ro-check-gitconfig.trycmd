@@ -1,0 +1,7 @@
+```console
+$ mios-dotfiles-render check gitconfig
+? 1
+    gitconfig: etc/skel/.gitconfig drifted from SSOT projection (line 6: committed='name = MiOS Operator' projected='name = User')
+[mios-dotfiles-render] FAIL: 1 surface(s) drifted -- re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) so every surface projects from the SSOT
+
+```
