@@ -194,4 +194,7 @@ CMD ["/sbin/init"]
 # No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
 # so that deprecated command fails ("Not in an ostree-based container environment"). Its own
 # notice names its replacement, the lint below.
-RUN bootc container lint
+# Fatal on warnings; lint names to skip come from [build.lint].skip in the image's own SSOT.
+RUN set -eu; \
+    skips="$(python3 -c 'import tomllib;t=tomllib.load(open("/usr/share/mios/mios.toml","rb"));print(" ".join("--skip "+n for n in t.get("build",{}).get("lint",{}).get("skip",[])))')"; \
+    bootc container lint --fatal-warnings ${skips}

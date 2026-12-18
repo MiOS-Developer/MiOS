@@ -1814,6 +1814,11 @@ runtime_ref_directives = [
   "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
 ]
 
+[build.lint]
+# Lint names the bake's final `bootc container lint --fatal-warnings` skips
+# (one `--skip <name>` each). Empty by default: every warning is fatal.
+skip = []
+
 [build.toolchain]
 # The toolchain both workspaces build and lint with (task_996).
 # Projected into the root rust-toolchain.toml; rustup finds it by ascent.

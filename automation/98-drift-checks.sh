@@ -3861,6 +3861,19 @@ check_phase_registry() {
         _violation "a phase script on disk is not in [build.phases].list, or the register describes it wrongly, so build.sh silently runs a pipeline short of a stage (task_975)"
 }
 
+# --- the bake runs no source-tree gate and ends in a fatal-warnings lint (Q8) ---
+check_bake_containerfile() {
+    echo "[98-drift-checks]   Containerfile runs no drift-check and ends in bootc container lint --fatal-warnings"
+    local cf="$ROOT/Containerfile"
+    [[ -f "$cf" ]] || return 0
+    if grep -vE '^[[:space:]]*#' "$cf" | grep -qE 'drift-check|9[78]-(ssot-lint|drift-checks)'; then
+        _violation "Containerfile runs a source-tree drift-check/phase 97/98 in the bake; ruling Q8 keeps them in the CI drift-gate job (phase-registry, task_3533)"
+    fi
+    if ! grep -vE '^[[:space:]]*#' "$cf" | grep -q 'bootc container lint --fatal-warnings'; then
+        _violation "Containerfile does not end in \`bootc container lint --fatal-warnings\` (phase-registry, task_3533)"
+    fi
+}
+
 # --- every phase script's MIOS_APPLY_CLASS header matches [build.phases].list ---
 check_phase_apply_class() {
     echo "[98-drift-checks]   every phase script's MIOS_APPLY_CLASS matches [build.phases].list"
@@ -4366,6 +4379,7 @@ main() {
     check_signature_policy
     check_keybind_collisions
     check_phase_registry
+    check_bake_containerfile
     check_phase_apply_class
     check_drift_stubs
     check_negatives_are_effective

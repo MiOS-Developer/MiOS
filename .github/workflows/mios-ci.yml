@@ -37,7 +37,7 @@ jobs:
   drift-gate:
     needs: machine-os-mirror
     if: ${{ !cancelled() && (needs.machine-os-mirror.result == 'success' || (github.event_name == 'pull_request' && needs.machine-os-mirror.result == 'skipped')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     # The gate runs on the podman machine OS (Fedora CoreOS) that MiOS-DEV boots,
     # the lean CI harness, not on the runner's Ubuntu. (The dev container is the
@@ -246,7 +246,7 @@ jobs:
   portal-artifact:
     needs: machine-os-mirror
     if: ${{ !cancelled() && (needs.machine-os-mirror.result == 'success' || (github.event_name == 'pull_request' && needs.machine-os-mirror.result == 'skipped')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 330
     permissions:
       contents: read
@@ -295,7 +295,7 @@ jobs:
   build:
     needs: [drift-gate, portal-artifact]
     if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 355
     env:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
@@ -550,7 +550,7 @@ jobs:
   build-core:
     needs: [drift-gate, portal-artifact]
     if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 355
     env:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
@@ -716,7 +716,7 @@ jobs:
   smoke-test:
     needs: portal-artifact
     if: ${{ !cancelled() && needs.portal-artifact.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 355
     permissions:
       contents: read
@@ -878,7 +878,7 @@ jobs:
   artifact-plan:
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
       formats: ${{ steps.plan.outputs.formats }}
@@ -903,7 +903,7 @@ jobs:
       packages: read
     needs: [artifact-plan, portal-artifact]
     if: ${{ !cancelled() && needs.artifact-plan.result == 'success' && needs.portal-artifact.result == 'success' && needs.artifact-plan.outputs.formats != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 330
     strategy:
       fail-fast: false
