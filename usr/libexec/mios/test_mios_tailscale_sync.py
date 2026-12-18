@@ -156,6 +156,8 @@ def private_script(source: str):
         os.makedirs(os.path.join(root, "usr", "lib"))
         os.symlink(os.path.join(_ROOT, "usr", "lib", "mios"),
                    os.path.join(root, "usr", "lib", "mios"))
+        os.symlink(os.path.join(_ROOT, "usr", "libexec", "mios", "mios_cli.py"),
+                   os.path.join(script_dir, "mios_cli.py"))
         script = os.path.join(script_dir, "mios-tailscale-sync")
         with open(script, "w") as f:
             f.write(source)

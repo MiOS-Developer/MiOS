@@ -9,6 +9,9 @@ on the tailnet that has a MiOS name and belongs to the owner of this one. A lane
 its model and stays while its machine is on the tailnet: the agent pipe's health gate skips a lane that is
 off. A lane that another host file already names is left to that file.
 """
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import fnmatch

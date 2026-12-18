@@ -23,6 +23,9 @@ An agent's drop-in carries only agent keys: server, token-file, flannel-iface an
 node-ip ([k3s].node_ip; servers get that one as --node-ip on their Exec instead).
 """
 from __future__ import annotations
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 

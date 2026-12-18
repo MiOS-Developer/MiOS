@@ -2,6 +2,9 @@
 # AI-hint: CLI wrapper for A2A avahi/mDNS advertise + browse; the implementation is the importable module mios_tools.a2a_mdns in usr/lib/mios/mios_tools.
 # AI-related: ../../lib/mios/mios_tools/a2a_mdns.py, mios-a2a-discover
 """mios-a2a-mdns -- thin entry point for mios_tools.a2a_mdns (see that module)."""
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import os

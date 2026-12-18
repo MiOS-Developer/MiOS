@@ -119,6 +119,9 @@ on cooldown and the next preference is tried. --dry-run prints the command
 without running it or probing.
 """
 from __future__ import annotations
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import json

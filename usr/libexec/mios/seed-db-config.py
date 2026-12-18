@@ -24,6 +24,13 @@ _CANONICAL_SECTIONS = {
     # [packages] as written: package_set holds pkgs/enable/base_image_ref and is laid over
     # this row on the way back out, so the keys it has no column for survive the round trip.
     'packages',
+    'tune', 'unit_bases', 'unit_templates', 'aihints', 'registry', 'boot_trust', 'debt', 'agntcy', 'keymap',
+    'install', 'sbom', 'vfio', 'cat', 'git_pre_commit', 'templates_parity', 'template_exclude',
+    'template_script_rules', 'template_registry', 'langx', 'template_validation', 'template_gate', 'hostshim',
+    'namespace_census', 'eval', 'determinism', 'tools', 'user_preset', 'mons_install', 'mons_persistence',
+    'windows_quadlets', 'testlib', 'repro_gate', 'namespace_bijection', 'verify_snapshot', 'edge',
+    'security_enroll', 'typing', 'cli_contract', 'materialize', 'env_alias_guard', 'supply_chain',
+    'snapshots', 'projector_coverage', 'selinux', 'presets', 'devcontainer', 'scripts',
     'monitor', 'shared_login', 'k3s', 'ps5', 'ide'
 }
 

@@ -13,6 +13,9 @@ ever disabled or started: an enabled unit starts at the next boot. The units of
 [security.preset_hold] can lock the owner out, change disks or Secure Boot, or cut the network;
 they are listed and left alone. Exit 1: a unit could not be preset, or no roster unit is
 installed. Exit 3: the SSOT cannot be read, and nothing is changed."""
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import os
