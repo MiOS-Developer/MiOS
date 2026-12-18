@@ -7,6 +7,7 @@ import os
 import sys
 import re
 import argparse
+import fnmatch
 
 ROOT = os.environ.get("MIOS_THEME_ROOT") or os.path.abspath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
@@ -42,6 +43,27 @@ def load_grandfathered():
         return {ln.strip() for ln in f if ln.strip()}
 
 import subprocess
+
+
+def exclude_globs(merged):
+    """[template_exclude].globs: the shared vendored/generated exclude. "name/" matches a
+    directory component anywhere in the path; anything else is an fnmatch on the whole path."""
+    globs = (merged.get("template_exclude") or {}).get("globs", [])
+    if not isinstance(globs, list) or not all(isinstance(g, str) and g for g in globs):
+        raise ValueError("[template_exclude].globs must be a list of non-empty strings")
+    return globs
+
+
+def is_excluded(rel_path, globs):
+    parts = rel_path.split("/")
+    for g in globs:
+        if g.endswith("/"):
+            if any(fnmatch.fnmatchcase(d, g.rstrip("/")) for d in parts[:-1]):
+                return True
+        elif fnmatch.fnmatchcase(rel_path, g):
+            return True
+    return False
+
 
 INSTALL_MARKER = "[Install]"
 
@@ -185,6 +207,12 @@ def main():
         sys.stderr.write(f"FAIL: {e}\n")
         return 1
 
+    try:
+        excludes = exclude_globs(merged)
+    except ValueError as e:
+        sys.stderr.write(f"FAIL: {e}\n")
+        return 1
+
     compiled_templates = []
     for tname, tcfg in templates_cfg.items():
         if tname == "placeholders":
@@ -215,7 +243,7 @@ def main():
 
     for p in tagger.walk([root]):
         rel_path = os.path.relpath(p, root).replace("\\", "/")
-        if rel_path in grandfathered:
+        if is_excluded(rel_path, excludes) or rel_path in grandfathered:
             continue
 
         checked_count += 1

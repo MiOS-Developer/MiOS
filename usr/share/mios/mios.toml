@@ -25130,6 +25130,13 @@ bootstrap_only_keys = []
 diverged_files      = []
 reason              = ""
 
+# [template_exclude] -- shared vendored/generated exclude for every [templates.*] match. A tracked file
+# with any of these directory names in its path is never claimed by a template and is not counted as
+# checked (check-template-conformance and mios-template-conform). Lives beside [templates] rather than
+# inside it because every key of [templates] is a template type (mios new, template compile).
+[template_exclude]
+globs = ["target/", "dist/", "node_modules/", "web_dist/", "__pycache__/", ".git/", "vendor/"]
+
 [templates.adr]
 match = "^usr/share/doc/mios/adr/\\d{4}-.*\\.md$"
 comment = "md"
@@ -25282,7 +25289,7 @@ dest_dir = "tools/native"
 emit = "directory"
 
 [templates.typescript]
-match = "^[\\w./-]+\\.ts$"
+match = "^(usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+\\.ts$"
 comment = "slash"
 required_header = true
 required_markers = []
@@ -25293,7 +25300,7 @@ name_suffix = ".ts"
 emit = "file"
 
 [templates.powershell]
-match = "^[\\w./-]+\\.ps1$"
+match = "^((usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+|[\\w.-]+)\\.ps1$"
 comment = "hash"
 required_header = true
 required_markers = []
@@ -25304,7 +25311,7 @@ name_suffix = ".ps1"
 emit = "file"
 
 [templates.toml-config]
-match = "^[\\w./-]+\\.toml$"
+match = "^((usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+|[\\w.-]+)\\.toml$"
 comment = "hash"
 required_header = true
 required_markers = []
@@ -25337,7 +25344,7 @@ fixed_name = "Kitfile"
 emit = "file"
 
 [templates.json-schema]
-match = "^[\\w./-]+\\.json$"
+match = "^(usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+\\.json$"
 comment = "hash"
 required_header = false
 required_markers = []
