@@ -1020,6 +1020,18 @@ _privileged_quadlet_array() {
 }
 
 check_quadlet_privilege() {
+    # Law 6 has one definition: miosd's native check_quadlet_privilege, reached
+    # through the drift runner's [laws] dispatch. The bash body below is only
+    # the fallback for a tree where the runner or miosd is not built.
+    local _rn="$ROOT/tools/native/target/debug/mios-drift-runner"
+    if [[ -x "$_rn" && -x "$ROOT/src/mios-rs/target/debug/miosd" ]]; then
+        if MIOS_ROOT="$ROOT" "$_rn" --law 6; then
+            echo "[98-drift-checks]   Law 6 UNPRIVILEGED-QUADLETS enforced by the native mios-laws dispatch"
+        else
+            _violation "a Quadlet violates Law 6 (UNPRIVILEGED-QUADLETS) per the native check_quadlet_privilege"
+        fi
+        return
+    fi
     local toml="$ROOT/usr/share/mios/mios.toml"
     if [[ ! -f "$toml" ]]; then
         _violation "mios.toml absent -- a tracked deliverable is missing, so this check cannot run"

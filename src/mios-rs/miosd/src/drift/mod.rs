@@ -262,6 +262,7 @@ pub mod modules;
 pub mod names;
 pub mod numbering;
 pub mod ports;
+pub mod postcheck_laws;
 pub mod projections;
 pub mod regen;
 pub mod resolver;
@@ -294,6 +295,7 @@ use modules::{ModuleBoundaryCheck, ModuleLengthCheck, UnwiredModulesCheck};
 use names::NamesRegistryCheck;
 use numbering::{DAGIntegrityCheck, PipelineNumberingCheck, RoadmapIndexCheck};
 use ports::{BarePortLiteralsCheck, ContainerPortsCheck};
+use postcheck_laws::BoundImagesCheck;
 use projections::{
     BladeDropinsCheck, BootcInstallProjectionCheck, ChronyProjectionCheck, CockpitProjectionCheck,
     EgressFirewallCheck, IPAEnrollProjectionCheck, KargsProjectionCheck, NutProjectionCheck,
@@ -337,6 +339,7 @@ impl Registry {
             Box::new(CockpitProjectionCheck),
             Box::new(LawEnforcersCheck),
             Box::new(QuadletPrivilegeCheck),
+            Box::new(BoundImagesCheck),
             Box::new(CouncilGateSSOTCheck),
             Box::new(UsrOverEtcCheck),
             Box::new(EtcDuplicatesCheck),
