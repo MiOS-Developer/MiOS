@@ -22604,6 +22604,14 @@ section  = "shell"
 linux    = "~/.bashrc.d/mios"
 windows  = "%USERPROFILE%/.bashrc.d/mios"
 
+# FreeIPA zero-touch enrollment env ([identity.ipa]); the consumer sources it in Bash. literals = "js" spells the
+# enabled bool true/false. Rendered byte-identically to `mios-unit-gen ipa-enroll` (check_ipa_enroll_projection).
+[dotfiles.registry.ipa-enroll]
+template = "usr/share/mios/theme/templates/ipa-enroll.env.tmpl"
+target   = "etc/mios/ipa-enroll.env"
+kind     = "template"
+literals = "js"
+
 [dotfiles.registry.ssh-config]
 template = "usr/share/mios/theme/templates/ssh-config.tmpl"
 target   = "usr/share/mios/theme/fixtures/ssh-config.expected"
@@ -26220,7 +26228,7 @@ emit_keep = [
 # One ordered projection plan for native mios-gen sync on Linux and Windows.
 # Remaining Python/Bash adapters stay declared until their native ports prove parity.
 [generation.sync]
-unit_projections = ["blade-dropins", "blade-karg", "uki-cmdline", "cockpit", "ipa-enroll", "bootc-install", "keybindings"]
+unit_projections = ["blade-dropins", "blade-karg", "uki-cmdline", "cockpit", "bootc-install", "keybindings"]
 
 [[generation.sync.steps]]
 id = "index.untracked"
@@ -26314,7 +26322,6 @@ calls = [
   { tool = "mios-unit-gen", args = ["blade-karg", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["uki-cmdline", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["cockpit", "--root", "{root}"] },
-  { tool = "mios-unit-gen", args = ["ipa-enroll", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["bootc-install", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["keybindings", "--root", "{root}"] },
 ]

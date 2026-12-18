@@ -3157,7 +3157,18 @@ check_win11_vm_template_xml() {
 }
 
 check_ipa_enroll_projection() {
-    _run_deployment_projection ipa-enroll
+    # Folded into the dotfiles registry ([dotfiles.registry.ipa-enroll]); the engine owns the render.
+    _need_python || return 0
+    local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render" out
+    if [[ ! -f "$tool" ]]; then
+        _violation "usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run"
+        return
+    fi
+    if out="$(MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml python3 "$tool" check ipa-enroll 2>&1)"; then
+        echo "[98-drift-checks]   etc/mios/ipa-enroll.env projects from [identity.ipa] via mios-dotfiles-render"
+    else
+        _violations_from "ipa-enroll: " "$out"
+    fi
 }
 
 check_bootc_install_projection() {
