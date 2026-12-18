@@ -1,0 +1,3 @@
+# AI-hint: rustfmt settings for this cargo workspace; edition is [ci.rust_fmt].edition in mios.toml.
+# AI-related: usr/share/mios/mios.toml, .github/workflows/mios-ci.yml
+edition = "2021"

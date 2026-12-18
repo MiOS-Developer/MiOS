@@ -24881,6 +24881,11 @@ max_leaked_fixtures = 0
 # 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
 max_checks_without_negative = 14
 
+[ci.rust_fmt]
+# rustfmt.toml in each cargo workspace pins this edition; mios-ci.yml rust-gate runs `cargo fmt --all --check`.
+edition = "2021"
+workspaces = ["tools/native", "src/mios-rs"]
+
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
 # hours, so the build stops first and the job can still store what it compiled
