@@ -3741,6 +3741,14 @@ check_pipeline_numbering() {
     fi
 }
 
+# --- alias derivation: mios_toml.get_aliases and the registry's Rust projection agree (task_2071) ---
+check_alias_derivation_parity() {
+    echo "[98-drift-checks] mios_toml.get_aliases and names.generated.txt emit the same alias set for every SSOT path"
+    _need_python || return 0
+    local out; out="$(python3 "$ROOT/tools/check-alias-parity.py" "$ROOT" 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+
 check_value_aliases() {
     if ! command -v python3 >/dev/null 2>&1; then
         [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]] && { _violation "check_value_aliases: python3 required (MIOS_DRIFT_REQUIRE_TOOLS=1)"; return 1; }
@@ -4357,6 +4365,7 @@ main() {
     check_no_duplicate_value_key
     check_pipeline_numbering
     check_value_aliases
+    check_alias_derivation_parity
 
     check_no_hardcoded_ssot_literal
     check_bash_phase_ratchet

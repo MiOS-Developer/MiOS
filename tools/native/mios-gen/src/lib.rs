@@ -434,7 +434,17 @@ pub mod names_registry {
 
         let mut names_content = String::new();
         for (path, env_name) in &all_pairs {
-            names_content.push_str(&format!("{}  {}\n", path, env_name));
+            // Third column: every alias get_aliases derives, comma-joined (task_2071).
+            // check_alias_derivation_parity compares it with mios_toml.get_aliases.
+            let aliases: Vec<String> = mios_resolver::names::get_aliases(path)
+                .into_iter()
+                .filter(|alias| alias != env_name)
+                .collect();
+            if aliases.is_empty() {
+                names_content.push_str(&format!("{}  {}\n", path, env_name));
+            } else {
+                names_content.push_str(&format!("{}  {}  {}\n", path, env_name, aliases.join(",")));
+            }
         }
         Ok((names_content, referenced_content))
     }
