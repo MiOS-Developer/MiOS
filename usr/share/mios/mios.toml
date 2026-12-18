@@ -4513,18 +4513,21 @@ exempt_patterns = [
     "127\\.0\\.0\\.1:443(?![0-9])",
     "localhost/mios",
     "wsl\\.localhost",
-    "localhost:8700",
-    "localhost:8720",
-    "localhost:8575",
+    # BEGIN GENERATED nohc-ports (automation/35-render-ports.sh --nohc-write; gate: --nohc-check)
     ":8700",
     ":8720",
     ":8575",
     ":11436",
     ":8740",
-    ":11435",
     ":9222",
+    # END GENERATED nohc-ports
+    # Hand-kept ports with no [ports] key: :11435 is the retired local CPU lane, :8283 the optional
+    # memory-server endpoint fallback in agent-pipe memory.py. Give them a [ports] key to drain this.
+    ":11435",
     ":8283"
 ]
+# [ports] keys whose bare ":<port>" the generated block exempts (loopback/internal listeners).
+loopback_port_keys = ["agent_pipe", "hermes", "otelcol_otlp", "igpu", "daemon_agent", "chrome_cdp"]
 
 
 [security.fapolicyd_trust]
