@@ -8,16 +8,16 @@ Description='MiOS' web-tools crawl4ai slim engine (Chrome-CDP primary + camoufox
 
 [Container]
 ContainerName=mios-webtools-crawl4ai
-Environment=MIOS_SERVICES_WEBTOOLS_CDP_URL=http://127.0.0.1:${MIOS_PORTS_CHROME_CDP:-9222}
+Environment=MIOS_SERVICES_WEBTOOLS_CDP_URL=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CHROME_CDP:-9222}
 Environment=MIOS_PORTS_CRAWL4AI=${MIOS_PORTS_CRAWL4AI:-8810}
-Environment=MIOS_CRAWL_BIND=127.0.0.1
+Environment=MIOS_CRAWL_BIND=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}
 Environment=MIOS_SERVICES_WEBTOOLS_CAMOUFOX=true
 Environment=MIOS_SERVICES_WEBTOOLS_MIN_CHARS=200
 Exec=python /app/mios-crawl4ai-service.py
 Group=0
 Image=localhost/mios-crawl4ai-slim:latest
 Label=org.opencontainers.image.title=mios-webtools-crawl4ai
-Label=io.podman_desktop.openInBrowser=http://localhost:11235/healthz
+Label=io.podman_desktop.openInBrowser=http://localhost:${MIOS_PORTS_CRAWL4AI_INTERNAL:-11235}/healthz
 Pod=mios-webtools.pod
 User=0
 Volume=/usr/lib/mios/crawl4ai/mios-crawl4ai-service.py:/app/mios-crawl4ai-service.py:ro
