@@ -4,6 +4,7 @@
 # ----------------------------------------------------------------------------
 # [migration] -- Per-surface native Rust vs legacy resolver selection toggles.
 # ----------------------------------------------------------------------------
+# Rollback contract (ADR-0032): every key below OFF == the pre-migration bash path, byte-identical to the golden.
 [migration]
 use_rust_resolver_shell = true
 use_rust_resolver_powershell = true
