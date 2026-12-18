@@ -23965,6 +23965,18 @@ retired_code_exemptions = [
   "usr/lib/mios/agent-pipe/tests/test_mios_health.py",
 ]
 
+# task_2495: retired local-inference backend NAMES (the port twin is retired_ports). A file under
+# usr/lib/mios or usr/libexec/mios naming one is a live-path reference unless classified below
+# (enforcement | cleanup | upstream-compat | history). A listed file that stops naming the token
+# fails too, so the register only shrinks. Gate: tests/test-task-2495-ai-plane-v1-only.py.
+retired_backend_tokens = ["ollama"]
+retired_backend_sites = {
+  "usr/libexec/mios/test_mios_owui_websearch.py" = "enforcement",
+  "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat",
+  "usr/libexec/mios/mios-mcp-server" = "upstream-compat",
+  "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat",
+}
+
 # Ratchet floors, monotone decreasing. Measured, not guessed.
 # Method + full census: docs/design/doc-generative-documentation.md
 max_unmigrated_narrative = 0   # MIGRATE blocks still in source
