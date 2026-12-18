@@ -843,6 +843,15 @@ enum Commands {
         #[arg(long)]
         parity: bool,
     },
+    /// Project (render) or capture the SSOT dotfiles surfaces
+    Dotfiles {
+        /// render | capture
+        action: String,
+        /// Surface names (capture also accepts `all`)
+        names: Vec<String>,
+        #[arg(long, default_value = ".")]
+        root: String,
+    },
     /// Scaffold a new file from a template
     Scaffold {
         /// Type of the template
@@ -1866,6 +1875,23 @@ async fn main() {
         } => {
             let root_dir = root.as_deref().unwrap_or(".");
             drift::run_checks_cli(root_dir, *soft, *list, only.as_deref(), *parity);
+        }
+        Commands::Dotfiles {
+            action,
+            names,
+            root,
+        } => {
+            let root = std::path::Path::new(root);
+            let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+            let code = match action.as_str() {
+                "render" => miosd::dotfiles::project::render(root, names, &mut out, &mut err),
+                "capture" => miosd::dotfiles::project::capture(root, names, &mut out, &mut err),
+                other => {
+                    eprintln!("[miosd] dotfiles: unknown action {other:?} (render|capture)");
+                    2
+                }
+            };
+            std::process::exit(code);
         }
         Commands::Scaffold {
             template_type,
