@@ -16177,6 +16177,22 @@ name = "win11-guest"
 memory_kib = 25165824
 vcpus = 12
 
+# VFIO group preflight + guest display-vs-compute measurement (task 3414). The preflight
+# (usr/libexec/mios/hw/iommu_validator.py --preflight) enumerates EVERY function of each IOMMU
+# group a plan assigns and refuses partial assignment before vfio-pci binds. Display (Looking
+# Glass frames) and compute (guest GPU probe) are measured independently; latency and copy path
+# are recorded as observations only. Venus is a graphics/Vulkan transport and never implies CUDA.
+[vfio.preflight]
+refuse_partial_group  = true
+ignorable_pci_classes = ["0600", "0604"]   # host/PCI bridges may stay with the host (kernel VFIO docs)
+[vfio.measure]
+observation_only          = true           # latency + copy path are recorded, never promised
+record                    = ["latency_ms", "copy_path"]
+display_implies_compute   = false          # display success alone never marks compute available
+compute_requires          = "guest_compute_probe"
+venus_role                = "graphics-transport-only"   # VirtIO-GPU Venus (Vulkan); no CUDA
+cuda_requires             = "whole-device-vfio-passthrough"
+
 # Looking Glass display of the MiOS-Xbox VM (usr/libexec/mios/vfio/setup-looking-glass.py).
 # One profile is projected into every Looking Glass domain -- the shipped templates
 # (usr/libexec/mios/Xbox-*.xml via virt-apply.sh / xbox-repair.sh) and an installed domain
