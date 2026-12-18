@@ -2077,7 +2077,7 @@ check_target_languages() {
         END { flush() }')
     nativebad=""
     while IFS= read -r f; do
-        [[ -z "$f" || "$f" == tools/mios-portal-app/* ]] && continue
+        [[ -z "$f" ]] && continue  # no path is exempt: Go/C++/etc. are admitted only via [laws.target_languages.domains.*]
         indomain=0
         while IFS=$'\t' read -r ext glob; do
             [[ -n "$ext" && -n "$glob" && "$f" == *"$ext" ]] || continue

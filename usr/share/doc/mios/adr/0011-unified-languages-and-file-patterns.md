@@ -73,9 +73,11 @@ Adopt a **language-per-domain contract** with bash demoted to thin glue, plus a
      `userenv.sh` twin into one crate with a `--shell` KEY=VAL emitter + a pyo3
      binding — ending the Law-13 parity drift), the render engine, and the
      installer core. Static musl binary, negligible deps, network-transportable,
-     cross-compiles to a Windows `.exe`. **Go is a documented escape hatch, not
-     adopted** — reserved only for a future high-volume/low-stakes need (OPEN
-     QUESTION).
+     cross-compiles to a Windows `.exe`. **Go is not adopted: the native tier is
+     Rust-only** (`mios.toml [laws.target_languages].policy`). A Go crate that a
+     library genuinely demands is admitted deliberately by declaring a
+     `[laws.target_languages.domains.<name>]` entry (language, extensions, globs,
+     reason); `check_target_languages` has no hardcoded path exceptions.
    - **Bash stays — thin only**, for the ~66 `automation/NN-*.sh` steps (they *are*
      the `dnf`/`bootc`/`rpm-ostree`/`semanage` boundary — reimplementing buys
      fragility), systemd `ExecStart` shims, and sub-20-line firstboot/verb backends,

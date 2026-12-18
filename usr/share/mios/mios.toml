@@ -4200,6 +4200,12 @@ laws = [
 ]
 
 [laws.target_languages]
+# Policy (ADR-0011): native tier is Rust-only. Go, C++ and other non-target
+# languages are admitted ONLY by declaring a [laws.target_languages.domains.<name>]
+# table (language, extensions, globs, reason) below -- never by editing
+# check_target_languages. A "only if a library demands it" Go crate is such a
+# domain entry, reviewed in the same change.
+policy = "rust-only"
 grandfathered_cs = [
   "usr/share/mios/windows/MiOS-Launcher.cs",
   "usr/share/mios/windows/MiosServiceTool.cs",
