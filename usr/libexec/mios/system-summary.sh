@@ -16,14 +16,6 @@ print_header() {
     echo -e "${CYAN}$(printf '─%.0s' {1..60})${NC}"
 }
 
-check_status() {
-    if [ $? -eq 0 ]; then
-        echo -e "${GREEN}[ok]${NC}"
-    else
-        echo -e "${RED}[x]${NC}"
-    fi
-}
-
 main() {
     clear
     echo -e "${BOLD}${CYAN}"
@@ -90,7 +82,7 @@ EOF
     print_header "VIRTUALIZATION"
     if [ -d /sys/kernel/iommu_groups ]; then
         local iommu_groups
-        iommu_groups=$(ls -1 /sys/kernel/iommu_groups/ | wc -l) || true
+        iommu_groups=$(find /sys/kernel/iommu_groups/ -mindepth 1 -maxdepth 1 | wc -l) || true
         echo -e "${BOLD}IOMMU:${NC}    ${GREEN}[ok]${NC} Enabled ($iommu_groups groups)"
 
         if [ "$gpu_count" -gt 0 ]; then
@@ -101,7 +93,7 @@ EOF
                     if [[ "$d" == *"$gpu_addr"* ]]; then
                         n=${d#*/iommu_groups/*}
                         n=${n%%/*}
-                        device_count=$(find /sys/kernel/iommu_groups/$n/devices/ -type l | wc -l)
+                        device_count=$(find "/sys/kernel/iommu_groups/$n/devices/" -type l | wc -l)
                         if [ "$device_count" -le 2 ]; then
                             isolated=$((isolated + 1))
                         fi
@@ -158,9 +150,9 @@ EOF
     echo -e "${BOLD}Ifaces:${NC}   $iface_count detected"
     ip -br addr show | grep -v "lo " | while read -r line; do
         local iface ip state
-        iface=$(echo $line | awk '{print $1}') || true
-        ip=$(echo $line | awk '{print $3}' | cut -d/ -f1) || true
-        state=$(echo $line | awk '{print $2}') || true
+        iface=$(echo "$line" | awk '{print $1}') || true
+        ip=$(echo "$line" | awk '{print $3}' | cut -d/ -f1) || true
+        state=$(echo "$line" | awk '{print $2}') || true
         if [ "$state" = "UP" ]; then
             echo -e "          ${GREEN}[ok]${NC} $iface: $ip"
         else
