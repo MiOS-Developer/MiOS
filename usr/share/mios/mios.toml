@@ -23410,6 +23410,32 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
+# task_2343: the nineteen re-registered negative tests (tests/drift-gate-negatives.sh) paired with the
+# gate each one must turn red. tests/test-task-2343-prove-nineteen-re-registered.py neuters the gate and
+# requires its test to fail; a test that still passes is not exercising its gate.
+[drift.negative_gates]
+pairs = [
+  "test_cargo_deny=check_cargo_deny",
+  "test_unit_projection=check_unit_projection",
+  "test_port_fallbacks=check_port_fallbacks",
+  "test_globals_generated=check_globals_generated",
+  "test_node_pool=check_node_pool",
+  "test_pipeline_numbering=check_pipeline_numbering",
+  "test_ports_category_schema=check_ports_category_schema",
+  "test_powershell_parse=check_powershell_parse",
+  "test_ps_redirectors=check_ps_redirectors",
+  "test_resolved_env_lossless=check_resolved_env_lossless",
+  "test_ssot_consumer_keys=check_ssot_consumer_keys",
+  "test_unpinned_runtime_fetches=check_unpinned_runtime_fetches",
+  "test_value_aliases=check_value_aliases",
+  "test_vendored_assets_non_stub=check_vendored_assets_non_stub",
+  "test_windows_exe_provenance=check_windows_exe_provenance",
+  "test_bash_phase_ratchet=check_bash_phase_ratchet",
+  "test_metal_vs_hosted=check_metal_vs_hosted",
+  "test_no_duplicate_value_key=check_no_duplicate_value_key",
+  "test_no_hardcoded_ssot_literal=check_no_hardcoded_ssot_literal",
+]
+
 [drift.lint]
 python = "python3"
 shellcheck = "shellcheck"
