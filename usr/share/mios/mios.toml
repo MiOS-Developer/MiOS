@@ -26250,6 +26250,15 @@ packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-
 # fails the provisioning step rather than silently dropping the exclusion.
 packages-microsoft-com-prod = ["dotnet*", "aspnetcore*", "netstandard*"]
 
+[ci.tier_matrix]
+# The job matrix tools/ci-suites.py --matrix emits for the workflow, cheapest
+# first: the static tier (SSOT lint, no build, no image) runs before the
+# setup-heavy tiers, so a cheap failure stops the run before a long setup.
+# Must name every [ci.tiers] table exactly once; --check enforces it.
+order = ["lint", "unit", "gate"]
+# Minutes a tier's matrix job may run (timeout-minutes), keyed by tier.
+timeout_minutes = { lint = 15, unit = 120, gate = 180 }
+
 [ci.tiers]
 # Static analysis. No build, no network, no image.
 lint = [

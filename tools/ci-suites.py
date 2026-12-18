@@ -2,6 +2,7 @@
 # AI-hint: Resolves the [ci] suite registry for the runners and fails when a tracked suite is neither registered in a tier nor exempted.
 # AI-related: usr/share/mios/mios.toml, tests/run-suites.sh, automation/98-drift-checks.sh
 import fnmatch
+import json
 from fractions import Fraction
 import os
 import re
@@ -378,8 +379,36 @@ def cmd_list(root: str, ci: dict, tier: str) -> int:
         print(f"{runner}\t{path}")
     return 0
 
+def matrix_violations(ci: dict) -> list:
+    """Problems with [ci.tier_matrix] against [ci.tiers]."""
+    tm = ci.get("tier_matrix") or {}
+    order = tm.get("order")
+    tmo = tm.get("timeout_minutes")
+    tiers = set(ci.get("tiers") or {})
+    if not isinstance(order, list) or not order:
+        return ["[ci.tier_matrix].order is absent: no tier matrix"]
+    out = []
+    if len(set(order)) != len(order) or set(order) != tiers:
+        out.append(f"[ci.tier_matrix].order {order} must name each [ci.tiers] tier {sorted(tiers)} once")
+    tmo = tmo if isinstance(tmo, dict) else {}
+    for t in order:
+        v = tmo.get(t)
+        if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+            out.append(f"[ci.tier_matrix].timeout_minutes.{t} is not a positive integer: ci suite timeout")
+    return out
+
+def cmd_matrix(ci: dict) -> int:
+    bad = matrix_violations(ci)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        return 1
+    tm = ci["tier_matrix"]
+    inc = [{"tier": t, "timeout_minutes": tm["timeout_minutes"][t]} for t in tm["order"]]
+    print(json.dumps({"include": inc}, separators=(",", ":")))
+    return 0
+
 def cmd_check(root: str, ci: dict) -> int:
-    viol = []
+    viol = list(matrix_violations(ci))
     reg = _registered(root, ci)
     exempt = ci.get("exempt") or {}
 
@@ -740,6 +769,8 @@ def main(argv: list) -> int:
         print("mios.toml has no [ci] table -- the suite registry is the only"
               " thing that keeps the publishers running the same set")
         return 1
+    if "--matrix" in argv:
+        return cmd_matrix(ci)
     if "--check" in argv:
         return cmd_check(root, ci)
     if "--python-packages" in argv:
@@ -774,7 +805,7 @@ def main(argv: list) -> int:
             return cmd_list(root, ci, argv[i + 1])
         if a.startswith("--tier="):
             return cmd_list(root, ci, a.split("=", 1)[1])
-    print("usage: ci-suites.py --tier <name> | --check | --python-packages | --dnf-repos | --dnf-options | --dnf-packages | --fedora-image | --tool-skips | --suite-timeout | --require-cpus <allocation> | --require-host-cpus",
+    print("usage: ci-suites.py --tier <name> | --matrix | --check | --python-packages | --dnf-repos | --dnf-options | --dnf-packages | --fedora-image | --tool-skips | --suite-timeout | --require-cpus <allocation> | --require-host-cpus",
           file=sys.stderr)
     return 2
 
