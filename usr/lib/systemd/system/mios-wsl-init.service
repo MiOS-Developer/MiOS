@@ -8,7 +8,8 @@ Before=mios-role.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/mios/wsl-init
+# Native first; the bash stays as a degrade-open fallback until byte-parity is proven.
+ExecStart=/bin/sh -c '/usr/bin/miosd wsl init || exec /usr/libexec/mios/wsl-init'
 RemainAfterExit=yes
 
 [Install]
