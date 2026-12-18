@@ -1,0 +1,32 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-guacd container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-guacd] in mios.toml.
+# /usr/share/containers/systemd/mios-guacd.container
+
+[Unit]
+After=network-online.target mios-webtools-firstboot.service
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+Description='MiOS' Apache Guacamole Daemon
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-guacd
+Exec=-l 8560
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=811
+HealthCmd=nc -z 127.0.0.1 8560 || exit 1
+Image=docker.io/guacamole/guacd:latest
+Pod=mios-system.pod
+User=811
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+Restart=on-failure
+RestartSec=10

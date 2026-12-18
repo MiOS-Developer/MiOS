@@ -1,0 +1,47 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-cpu-node container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-cpu-node] in mios.toml.
+# /usr/share/containers/systemd/mios-cpu-node.container
+
+[Unit]
+After=network-online.target mios-webtools-firstboot.service
+ConditionPathExists=/usr/share/mios/llamacpp/models/.ready
+Description='MiOS' CPU inference node (always-on / gaming-immune last-resort lane)
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-cpu-node
+Entrypoint=/app/llama-server
+Environment=HOME=/var/lib/mios/llamacpp
+Exec=--model /models/LFM3-1.7B-Q8_0.gguf --host 0.0.0.0 --port 8510 --ctx-size 32768 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --parallel 1 --threads 14 --threads-batch 14 --n-gpu-layers 0 --jinja --alias mios-agent-cpu --slot-save-path /var/lib/mios/llamacpp/slots
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=827
+HealthCmd=curl -fsS http://localhost:8510/health || exit 1
+HealthInterval=30s
+HealthRetries=3
+HealthStartPeriod=120s
+HealthTimeout=30s
+Image=ghcr.io/mostlygeek/llama-swap:cpu
+Label=org.opencontainers.image.title=mios-cpu-node
+Pod=mios-ai.pod
+User=827
+Volume=/usr/share/mios/llamacpp/models:/models:ro
+Volume=/var/lib/mios/llamacpp/slots:/var/lib/mios/llamacpp/slots:Z
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+EnvironmentFile=/etc/mios/install.env
+EnvironmentFile=-/run/mios/model-tier/cpu-node.env
+ExecStartPre=-/usr/bin/mios-gen model-tier --root / --lane cpu-node --apply
+MemoryHigh=65%
+MemoryMax=75%
+MemorySwapMax=512M
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=1800s

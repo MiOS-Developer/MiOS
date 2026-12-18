@@ -508,7 +508,7 @@ check_pod_quadlets() {
             echo "[98-drift-checks]   Quadlet units in sync with mios.toml SSOT"
             return 0
         else
-            _violation "Quadlet unit(s) (.pod, .container, .network, .volume) STALE vs mios.toml SSOT -- regenerate with mios-gen pod-quadlets"
+            _violation "Quadlet unit(s) (.pod, .container, .network, .volume) STALE vs mios.toml SSOT -- regenerate with mios-gen pod-quadlets (early warning: cargo insta test -p mios-render-quadlets; review a lost @sha256 pin with cargo insta review)"
             return 0
         fi
     fi

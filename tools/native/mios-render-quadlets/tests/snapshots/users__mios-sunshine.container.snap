@@ -1,0 +1,57 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-sunshine container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-sunshine] in mios.toml.
+# /usr/share/containers/systemd/mios-sunshine.container
+
+[Unit]
+After=graphical-session.target
+ConditionUser=!@system
+Description='MiOS' Sunshine Low-Latency Streaming Server (portal/PipeWire capture, HW encode)
+Documentation=https://docs.lizardbyte.dev/projects/sunshine
+PartOf=graphical-session.target
+
+[Container]
+AddCapability=CAP_SYS_NICE
+AddDevice=/dev/dri
+AddDevice=/dev/uinput
+ContainerName=mios-sunshine
+Environment=XDG_RUNTIME_DIR=%t
+Environment=WAYLAND_DISPLAY
+Environment=PULSE_SERVER=unix:%t/pulse/native
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+Environment=HOME=%h
+Environment=LANG=C.UTF-8
+Environment=XDG_CACHE_HOME=%h/.config/sunshine/cache
+Exec=capture=portal port=47989
+Group=%G
+GroupAdd=keep-groups
+HealthCmd=curl -kfsS --max-time 5 https://localhost:47990/api/configLocale >/dev/null
+HealthInterval=30s
+HealthRetries=3
+HealthStartPeriod=20s
+HealthTimeout=10s
+Image=localhost/mios-sunshine:latest
+Label=org.opencontainers.image.title=mios-sunshine
+Label=org.opencontainers.image.description="Low-latency Sunshine/Moonlight streaming server with multi-vendor hardware encoding and portal/PipeWire capture"
+Network=host
+SecurityLabelDisable=true
+User=%U
+UserNS=keep-id
+Volume=%t:%t:ro
+Volume=%h/.config/sunshine:%h/.config/sunshine
+
+[Install]
+WantedBy=graphical-session.target
+
+[Service]
+Delegate=yes
+ExecStartPre=/usr/bin/mkdir -p %h/.config/sunshine/cache
+ExecStartPre=-/usr/bin/miosd build-if-missing sunshine
+Restart=on-failure
+RestartMaxDelaySec=15min
+RestartSec=5s
+RestartSteps=6
+TimeoutStartSec=900s
