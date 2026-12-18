@@ -12,6 +12,7 @@ members = [
     "mios-displays",
     "mios-drift-runner",
     "mios-edge-status",
+    "mios-fakeroot",
     "mios-fanctl",
     "mios-gen",
     "mios-hardcode-lint",

@@ -2251,6 +2251,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-fakeroot"
+version = "0.3.0"
+
+[[package]]
 name = "mios-fanctl"
 version = "0.3.0"
 dependencies = [
