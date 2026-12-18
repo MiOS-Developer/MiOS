@@ -24274,6 +24274,25 @@ surface_opacity_pct = 55            # Portal cards, buttons and sticky header ov
 # (MiOS-Xbox images boot Xbox mode into the MiOS Portal home). false = the Portal starts only when opened.
 start_on_login = true
 
+# The per-person Portal (mios_pipe/routing/portal_person.py): a signed-in person who is not an administrator and whom the
+# login database gives "portal" gets the whole Portal from a Portal process that runs as their OWN Linux account
+# (mios-portal-person@<name>.service, socket-activated), so they act with their own rights and files, never the owner's.
+# The owner's Portal checks the sign-in and forwards; mios-account-sync starts each person's socket while they have a
+# Linux login here. Without one (or with enable = false) they get the list page below.
+[desktop.portal.person]
+enable          = true
+# The person's Portal socket. mios-portal-person@.socket listens here (the paths in the units must match these).
+socket          = "/run/mios-portal-person/{user}.sock"
+# The person's own web terminal (mios-ttyd-person@.service); {variant} as in [ttyd].socket.
+terminal_socket = "/run/mios-ttyd-person/{user}/{variant}.sock"
+terminals       = ["bash"]
+shell           = "/bin/bash -l"          # what the person's web terminal runs, as the person
+# Apps (container names) a person's Portal shows and proxies; the owner's admin tools are never among them.
+apps            = ["mios-open-webui", "mios-forge", "mios-searxng"]
+# The account of the owner's Portal process (mios-agent-pipe.service User=): with the person, the only one that may
+# open a person's Portal socket (SO_PEERCRED).
+front_user      = "mios-ai"
+
 # What a signed-in person who is not an administrator sees instead of the Portal (mios_pipe/auth.py person_home): the
 # Portal's own pages run with the owner's rights, so they get a page of the [tailscale.services] names their
 # [users.<name>].services gives them, each at <name>.<MagicDNS suffix>. {user} is their login; {service} a name.
@@ -24281,7 +24300,7 @@ start_on_login = true
 title     = "MiOS for {user}"
 intro     = "Your MiOS services:"
 none      = "The owner has given you no services on MiOS yet."
-note      = "The Portal's own pages run with the owner's rights, so only an administrator opens them."
+note      = "Your own Portal is not running on this machine yet; ask the owner, or try again in a minute."
 sign_out  = "Sign out"
 skip      = ["portal"]          # names that lead back to this page
 # How each name is opened: https links in the browser; any other scheme is shown as an address for its own client.
@@ -27388,6 +27407,83 @@ Service = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Install]
 WantedBy = 'sockets.target'
+
+# The per-person Portal ([desktop.portal.person]): templates, the instance is the person's login.
+[units."mios-portal-person@.socket".Unit]
+comment = "# AI-hint: Socket of one person's own MiOS Portal ([desktop.portal.person]); the instance is the person's login. Only that person and the owner's Portal process (group mios-ai = [desktop.portal.person].front_user) may open it; mios-account-sync starts it while the person has a Linux login here and the login database gives them \"portal\".\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person]"
+Description = "'MiOS' Portal socket of %i"
+Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
+
+[units."mios-portal-person@.socket".Socket]
+comment_1 = "# [desktop.portal.person].socket with {user} = %i"
+ListenStream = '/run/mios-portal-person/%i.sock'
+SocketUser = '%i'
+SocketGroup = 'mios-ai'
+SocketMode = '0660'
+DirectoryMode = '0755'
+RemoveOnStop = 'yes'
+Service = 'mios-portal-person@%i.service'
+
+[units."mios-portal-person@.service".Unit]
+comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program run as the person's Linux account (instance = login) with MIOS_PORTAL_PERSON=1, so the Portal's apps, terminals, agents and settings act with that person's rights and files, never the owner's. It serves only the unix socket mios-portal-person@.socket hands it and admits only the person and the owner's Portal process (portal_person.PersonGate, guard_protocol). It gets no owner credential, no login-database key and no agent-pipe.env.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/lib/mios/agent-pipe/server.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]"
+Description = "'MiOS' Portal of %i (runs as %i)"
+Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
+Requires = 'mios-portal-person@%i.socket'
+After = 'mios-portal-person@%i.socket network-online.target'
+Wants = 'mios-ttyd-person@%i.service'
+ConditionPathExists = '/usr/lib/mios/agents/.venv/bin/python3'
+
+[units."mios-portal-person@.service".Service]
+Type = 'simple'
+Sockets = 'mios-portal-person@%i.socket'
+User = '%i'
+Group = '%i'
+EnvironmentFile = '-/etc/mios/install.env'
+Environment = 'MIOS_PORTAL_PERSON=1'
+WorkingDirectory = '~'
+ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py'
+Restart = 'on-failure'
+RestartSec = '5s'
+TimeoutStartSec = '60s'
+TimeoutStopSec = '35s'
+NoNewPrivileges = 'yes'
+RestrictSUIDSGID = 'yes'
+PrivateTmp = 'yes'
+ProtectSystem = 'strict'
+ProtectKernelTunables = 'yes'
+ProtectKernelModules = 'yes'
+ProtectControlGroups = 'yes'
+LockPersonality = 'yes'
+comment_1 = "# The person's own home: the kernel keeps them out of everyone else's."
+ReadWritePaths = '-/var/home -/home'
+
+[units."mios-ttyd-person@.service".Unit]
+comment = "# AI-hint: One person's own web terminal for their own MiOS Portal: ttyd run as the person's Linux account (instance = login) on [desktop.portal.person].terminal_socket, mode 0660 to the person's own group, so only the person's Portal (same account) opens it. Its shell is [desktop.portal.person].shell.\n# AI-related: /usr/libexec/mios/mios-ttyd-launch, /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]"
+Description = "'MiOS' web terminal of %i (runs as %i)"
+Documentation = 'file:///usr/libexec/mios/mios-ttyd-launch'
+PartOf = 'mios-portal-person@%i.service'
+ConditionPathExistsGlob = '/usr/?bin/ttyd'
+
+[units."mios-ttyd-person@.service".Service]
+Type = 'simple'
+User = '%i'
+Group = '%i'
+EnvironmentFile = '-/etc/mios/install.env'
+Environment = 'MIOS_TTYD_PERSON=1'
+comment_1 = "# [desktop.portal.person].terminal_socket's directory, owned by the person"
+RuntimeDirectory = 'mios-ttyd-person/%i'
+RuntimeDirectoryMode = '0700'
+WorkingDirectory = '~'
+ExecStart = '/usr/libexec/mios/mios-ttyd-launch bash'
+Restart = 'on-failure'
+RestartSec = '5s'
+TimeoutStartSec = '30s'
+NoNewPrivileges = 'yes'
+PrivateTmp = 'yes'
+ProtectSystem = 'strict'
+ProtectKernelTunables = 'yes'
+ProtectControlGroups = 'yes'
+ReadWritePaths = '-/var/home -/home -/var/tmp'
 
 # Playable local virtual-pet sample; social features and full device emulation remain separate tasks.
 [mons]

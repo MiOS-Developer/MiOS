@@ -1,0 +1,28 @@
+# AI-hint: One person's own web terminal for their own MiOS Portal: ttyd run as the person's Linux account (instance = login) on [desktop.portal.person].terminal_socket, mode 0660 to the person's own group, so only the person's Portal (same account) opens it. Its shell is [desktop.portal.person].shell.
+# AI-related: /usr/libexec/mios/mios-ttyd-launch, /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]
+[Unit]
+Description='MiOS' web terminal of %i (runs as %i)
+Documentation=file:///usr/libexec/mios/mios-ttyd-launch
+PartOf=mios-portal-person@%i.service
+ConditionPathExistsGlob=/usr/?bin/ttyd
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+EnvironmentFile=-/etc/mios/install.env
+Environment=MIOS_TTYD_PERSON=1
+# [desktop.portal.person].terminal_socket's directory, owned by the person
+RuntimeDirectory=mios-ttyd-person/%i
+RuntimeDirectoryMode=0700
+WorkingDirectory=~
+ExecStart=/usr/libexec/mios/mios-ttyd-launch bash
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=-/var/home -/home -/var/tmp
