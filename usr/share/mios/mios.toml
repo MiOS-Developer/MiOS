@@ -799,7 +799,7 @@ After = "mios-selinux-init.service"
 Requires = "mios-selinux-init.service"
 
 [units."mios-cockpit-link.socket".Socket]
-ListenStream = ["0.0.0.0:${MIOS_PORTS_COCKPIT}", "0.0.0.0:${MIOS_PORTS_COCKPIT_LINK}"]
+ListenStream = ["${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT:-8110}", "${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT_LINK:-8120}"]
 BindIPv6Only = "both"
 
 [units."mios-cockpit-link.socket".Install]
@@ -28158,7 +28158,7 @@ comment = "# AI-hint: Ensures the cockpit.socket unit waits for libvirtd.socket 
 After = 'libvirtd.socket'
 
 [units."cockpit.socket.d/listen.conf".Socket]
-ListenStream = ['', '0.0.0.0:9090']
+ListenStream = ['', '${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}']
 FreeBind = 'yes'
 ReusePort = 'yes'
 
