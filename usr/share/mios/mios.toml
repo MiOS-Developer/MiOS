@@ -29075,6 +29075,22 @@ min_width = 64           # minimum packed-raster width for detailed mode
 min_height = 48          # minimum packed-raster height for detailed mode
 hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
+[mons.verify]
+# Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
+quit_key = "q"
+enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame
+restore_tail = "\u001b[?2004l\u001b[?1006l\u001b[?1015l\u001b[?1003l\u001b[?1002l\u001b[?1000l\u001b[?1004l\u001b[?1049l\u001b[?25h"   # paste/mouse/focus off, screen left, cursor shown
+key_release_sequence = "\u001b[113;1:3u"                 # keyboard-protocol release of the quit key: must not act
+dumb_term = "dumb"
+# glyph: ascii forbids every non-ASCII cell glyph apart from the frame; braille/half-block require their class.
+profiles = [
+  { name = "linux-vt-ascii",   term = "linux",          renderer = "ascii",      glyph = "ascii",      size = [80, 24] },
+  { name = "utf8-half-block",  term = "xterm-256color", renderer = "half-block", glyph = "half-block", size = [100, 40] },
+  { name = "utf8-braille",     term = "xterm-256color", renderer = "braille",    glyph = "braille",    size = [100, 40] },
+  { name = "short-wide-pane",  term = "xterm-256color", renderer = "braille",    glyph = "none",       size = [120, 3] },
+  { name = "zero-size-pane",   term = "xterm-256color", renderer = "braille",    glyph = "none",       size = [0, 0] },
+]
+
 [mons.game]
 tick_seconds = 2          # accelerated sample clock; offline time is frozen
 hatch_ticks = 3
