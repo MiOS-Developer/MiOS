@@ -737,6 +737,7 @@ usr/lib/greenboot/check/required.d/*
 !/usr/lib/greenboot/check/required.d/10-mios-role.sh
 !/usr/lib/greenboot/check/required.d/20-podman.sh
 !/usr/lib/greenboot/check/required.d/30-network.sh
+!/usr/lib/greenboot/check/required.d/52-mios-composefs.sh
 !/usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh
 !/usr/lib/greenboot/check/wanted.d/
 usr/lib/greenboot/check/wanted.d/*

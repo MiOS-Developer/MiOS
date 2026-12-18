@@ -1,0 +1,767 @@
+#!/usr/bin/env python3
+# AI-hint: Measures each boot trust boundary on the running host (Secure Boot, UKI, composefs mode, commit signature, fs-verity digest); --enforce fails on a required boundary that does not hold (task_3245).
+# AI-doc: usr/share/doc/mios/manual/ch71-composefs-sealing.md
+# AI-related: /usr/lib/greenboot/check/required.d/52-mios-composefs.sh, /usr/lib/ostree/prepare-root.conf, /usr/share/mios/mios.toml
+"""Measure each boot trust boundary separately and report what was verified.
+
+A boundary is pass, fail, inactive, unmeasurable or not-applicable; a pass is
+always a measurement. Subcommands: report, objects, uki-verify, digest.
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python < 3.11
+    tomllib = None  # type: ignore[assignment]
+
+BOUNDARIES = ("secure_boot", "uki", "composefs", "commit_signature", "fsverity")
+EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+EFI_LOADER = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+VERITY_BLOCK = 4096
+FS_IOC_MEASURE_VERITY = 0xC0046686  # _IOWR('f', 134, struct fsverity_digest)
+FS_VERITY_HASH_ALG_SHA256 = 1
+DEFAULT_REQUIRE = ("composefs", "fsverity")
+DEFAULT_OBJECT_SAMPLE = 64
+
+
+# --------------------------------------------------------------------------
+# fs-verity
+# --------------------------------------------------------------------------
+
+def fsverity_digest_userspace(path: str) -> str:
+    """The fs-verity sha256 digest of a file, recomputed in userspace (4096-byte
+    blocks, no salt). What the digest WOULD be, not evidence of kernel enforcement."""
+    level: List[bytes] = []
+    size = 0
+    with open(path, "rb") as fh:
+        while True:
+            block = fh.read(VERITY_BLOCK)
+            if not block:
+                break
+            size += len(block)
+            level.append(hashlib.sha256(block.ljust(VERITY_BLOCK, b"\0")).digest())
+    if size == 0:
+        root = b"\0" * 32
+    else:
+        per_block = VERITY_BLOCK // 32
+        while len(level) > 1:
+            nxt = []
+            for i in range(0, len(level), per_block):
+                chunk = b"".join(level[i:i + per_block])
+                nxt.append(hashlib.sha256(chunk.ljust(VERITY_BLOCK, b"\0")).digest())
+            level = nxt
+        root = level[0]
+    desc = struct.pack("<BBBBIQ", 1, FS_VERITY_HASH_ALG_SHA256, 12, 0, 0, size)
+    desc += root.ljust(64, b"\0") + b"\0" * 32 + b"\0" * 144
+    return hashlib.sha256(desc).hexdigest()
+
+
+def fsverity_measure_kernel(path: str) -> Tuple[Optional[str], str]:
+    """(digest, reason) from FS_IOC_MEASURE_VERITY: a digest means the kernel holds
+    fs-verity state for the file. Without one, reason is 'not-enabled' (ENODATA),
+    'unsupported' (no fs-verity on the filesystem), or the OS error."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError as exc:
+        return None, "open: %s" % exc.strerror
+    try:
+        buf = bytearray(struct.pack("<HH", 0, 64) + b"\0" * 64)
+        try:
+            fcntl.ioctl(fd, FS_IOC_MEASURE_VERITY, buf)
+        except OSError as exc:
+            if exc.errno == errno.ENODATA:
+                return None, "not-enabled"
+            if exc.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EINVAL):
+                return None, "unsupported"
+            return None, "ioctl: %s" % exc.strerror
+        algo, size = struct.unpack_from("<HH", buf)
+        if algo != FS_VERITY_HASH_ALG_SHA256:
+            return None, "unexpected hash algorithm %d" % algo
+        return bytes(buf[4:4 + size]).hex(), "kernel"
+    finally:
+        os.close(fd)
+
+
+def measure(path: str, userspace: bool) -> Tuple[Optional[str], str]:
+    """(digest, method). Kernel measurement first; the userspace recompute only
+    when the caller asked for it, and it is always named as such."""
+    digest, reason = fsverity_measure_kernel(path)
+    if digest:
+        return digest, "kernel-ioctl"
+    if userspace:
+        try:
+            return fsverity_digest_userspace(path), "userspace-recompute (kernel: %s)" % reason
+        except OSError as exc:
+            return None, "read: %s" % exc.strerror
+    return None, reason
+
+
+# --------------------------------------------------------------------------
+# Host inputs (every path is resolved under --root so a fixture can stand in)
+# --------------------------------------------------------------------------
+
+class Host:
+    def __init__(self, root: str = "/") -> None:
+        self.root = os.path.abspath(root)
+
+    def path(self, *parts: str) -> str:
+        return os.path.join(self.root, *(p.lstrip("/") for p in parts))
+
+    def read(self, rel: str, binary: bool = False) -> Any:
+        try:
+            with open(self.path(rel), "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return None
+        return data if binary else data.decode("utf-8", "replace")
+
+    def efivar(self, name: str, guid: str) -> Optional[bytes]:
+        """The variable's data, without the 4 attribute bytes efivarfs prepends."""
+        data = self.read("/sys/firmware/efi/efivars/%s-%s" % (name, guid), binary=True)
+        if data is None or len(data) < 4:
+            return None
+        return data[4:]
+
+    def efi_string(self, name: str) -> Optional[str]:
+        data = self.efivar(name, EFI_LOADER)
+        if data is None:
+            return None
+        return data.decode("utf-16-le", "replace").rstrip("\0")
+
+    def has_efi(self) -> bool:
+        return os.path.isdir(self.path("/sys/firmware/efi"))
+
+    def cmdline(self) -> str:
+        return (self.read("/proc/cmdline") or "").strip()
+
+    def karg(self, key: str) -> Optional[str]:
+        for tok in self.cmdline().split():
+            if tok == key:
+                return ""
+            if tok.startswith(key + "="):
+                return tok[len(key) + 1:]
+        return None
+
+    def root_mount(self) -> Optional[Dict[str, str]]:
+        text = self.read("/proc/self/mountinfo")
+        if not text:
+            return None
+        found = None
+        for line in text.splitlines():
+            if " - " not in line:
+                continue
+            left, right = line.split(" - ", 1)
+            lf, rf = left.split(), right.split()
+            if len(lf) < 6 or len(rf) < 2 or lf[4] != "/":
+                continue
+            found = {"fstype": rf[0], "source": rf[1], "mount_opts": lf[5],
+                     "super_opts": rf[2] if len(rf) > 2 else ""}
+        return found  # the last "/" entry is the visible one
+
+    def substrate(self) -> str:
+        if os.path.exists(self.path("/run/ostree-booted")):
+            return "bootc-ostree"
+        osrel = (self.read("/proc/sys/kernel/osrelease") or "").lower()
+        if "microsoft" in osrel or os.path.exists(self.path("/proc/sys/fs/binfmt_misc/WSLInterop")):
+            return "wsl"
+        if os.path.exists(self.path("/run/.containerenv")) or os.path.exists(self.path("/.dockerenv")):
+            return "container"
+        return "package-mode"
+
+
+def load_policy(host: Host) -> Dict[str, Any]:
+    """[security.boot_chain] from the vendor and host layers. The user layer is
+    not read: which boundaries a boot must hold is a system decision."""
+    policy: Dict[str, Any] = {"require": list(DEFAULT_REQUIRE), "strict": False,
+                              "uki_cert": "", "object_sample": DEFAULT_OBJECT_SAMPLE, "source": "defaults"}
+    if tomllib is None:
+        return policy
+    for rel in ("/usr/share/mios/mios.toml", "/etc/mios/mios.toml"):
+        try:
+            with open(host.path(rel), "rb") as fh:
+                data = tomllib.load(fh)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        section = (data.get("security") or {}).get("boot_chain")
+        if not isinstance(section, dict):
+            continue
+        for key in ("require", "strict", "uki_cert", "object_sample"):
+            if key in section and section[key] != "":
+                policy[key] = section[key]
+        policy["source"] = rel
+    policy["require"] = [str(b) for b in policy["require"]]
+    return policy
+
+
+def prepare_root_conf(host: Host) -> Dict[str, Any]:
+    """The effective [composefs] settings: /etc/ostree overrides /usr/lib/ostree."""
+    for rel in ("/etc/ostree/prepare-root.conf", "/usr/lib/ostree/prepare-root.conf"):
+        text = host.read(rel)
+        if text is None:
+            continue
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            parser.read_string(text)
+        except configparser.Error as exc:
+            return {"path": rel, "mode": "unparseable", "keypath": "", "error": str(exc)}
+        raw = parser.get("composefs", "enabled", fallback="").strip().strip('"').lower()
+        mode = {"true": "yes", "1": "yes", "false": "off", "no": "off", "0": "off", "": "unset"}.get(raw, raw)
+        return {"path": rel, "mode": mode,
+                "keypath": parser.get("composefs", "keypath", fallback="").strip().strip('"')}
+    return {"path": None, "mode": "unset", "keypath": ""}
+
+
+def booted_metadata(host: Host) -> Dict[str, Any]:
+    """Keys ostree-prepare-root recorded in /run/ostree-booted (an a{sv})."""
+    data = host.read("/run/ostree-booted", binary=True)
+    if data is None:
+        return {"present": False, "keys": []}
+    keys: List[str] = []
+    try:
+        from gi.repository import GLib  # type: ignore[import-not-found]
+        if data:
+            variant = GLib.Variant.new_from_bytes(GLib.VariantType.new("a{sv}"), GLib.Bytes.new(data), False)
+            keys = sorted(str(k) for k in variant.keys())
+    except Exception:  # noqa: BLE001 - no GLib at boot is not an error; the byte scan below covers it
+        keys = []
+    if not keys:
+        keys = sorted(k for k in ("composefs", "composefs.signed", "composefs.verity", "root.transient", "sysroot.ro")
+                      if (k.encode() + b"\0") in data)
+    return {"present": True, "keys": keys}
+
+
+# --------------------------------------------------------------------------
+# PE / UKI
+# --------------------------------------------------------------------------
+
+def pe_sections(path: str) -> Dict[str, Tuple[int, int]]:
+    """{section name: (file offset, size)} of a PE image; {} when it is not one."""
+    out: Dict[str, Tuple[int, int]] = {}
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(0x40)
+            if len(head) < 0x40 or head[:2] != b"MZ":
+                return out
+            pe_off = struct.unpack_from("<I", head, 0x3C)[0]
+            fh.seek(pe_off)
+            coff = fh.read(24)
+            if len(coff) < 24 or coff[:4] != b"PE\0\0":
+                return out
+            nsect, opt_size = struct.unpack_from("<H", coff, 6)[0], struct.unpack_from("<H", coff, 20)[0]
+            fh.seek(pe_off + 24 + opt_size)
+            for _ in range(nsect):
+                entry = fh.read(40)
+                if len(entry) < 40:
+                    break
+                name = entry[:8].rstrip(b"\0").decode("ascii", "replace")
+                vsize, _vaddr, rsize, roff = struct.unpack_from("<IIII", entry, 8)
+                out[name] = (roff, min(vsize, rsize) if vsize else rsize)
+    except OSError:
+        return {}
+    return out
+
+
+def pe_section_data(path: str, sections: Dict[str, Tuple[int, int]], name: str) -> Optional[bytes]:
+    if name not in sections:
+        return None
+    off, size = sections[name]
+    with open(path, "rb") as fh:
+        fh.seek(off)
+        return fh.read(size)
+
+
+def _norm_cmdline(text: str) -> str:
+    return " ".join(text.replace("\0", " ").split())
+
+
+def verify_uki(path: str, cert: Optional[str] = None, expect_cmdline: Optional[str] = None) -> Dict[str, Any]:
+    """Check one UKI file. Each sub-boundary is reported on its own so a wrong
+    key is told apart from a wrong command line or a file that is not a UKI."""
+    res: Dict[str, Any] = {"uki": path, "checks": {}, "status": "pass", "failed_boundaries": []}
+
+    def mark(name: str, status: str, detail: str) -> None:
+        res["checks"][name] = {"status": status, "detail": detail}
+        if status == "fail":
+            res["status"] = "fail"
+            res["failed_boundaries"].append(name)
+
+    if not os.path.isfile(path):
+        mark("uki-structure", "fail", "no such file")
+        return res
+    sections = pe_sections(path)
+    missing = [s for s in (".linux", ".initrd", ".cmdline") if s not in sections]
+    if not sections:
+        mark("uki-structure", "fail", "not a PE image")
+        return res
+    if missing:
+        mark("uki-structure", "fail", "missing section(s): %s" % ", ".join(missing))
+    else:
+        mark("uki-structure", "pass", "kernel, initramfs and command line are embedded")
+
+    baked = pe_section_data(path, sections, ".cmdline")
+    if baked is not None:
+        baked_text = _norm_cmdline(baked.decode("utf-8", "replace"))
+        res["baked_cmdline"] = baked_text
+        if expect_cmdline is not None:
+            if baked_text == _norm_cmdline(expect_cmdline):
+                mark("uki-cmdline", "pass", "baked command line matches the expected one")
+            else:
+                mark("uki-cmdline", "fail", "baked command line differs from the expected one")
+
+    if cert:
+        tool = shutil.which("sbverify")
+        if not tool:
+            res["checks"]["uki-signature"] = {"status": "unmeasurable", "detail": "sbverify not found"}
+            if res["status"] == "pass":
+                res["status"] = "unmeasurable"
+        elif not os.path.isfile(cert):
+            mark("uki-signature", "fail", "certificate %s not found" % cert)
+        else:
+            run = subprocess.run([tool, "--cert", cert, path], capture_output=True, text=True)
+            tail = (run.stdout + run.stderr).strip().splitlines()[-1:] or [""]
+            if run.returncode == 0:
+                mark("uki-signature", "pass", "sbverify accepted the signature against %s" % cert)
+            else:
+                mark("uki-signature", "fail", "sbverify rejected it against %s: %s" % (cert, tail[0]))
+    else:
+        res["checks"]["uki-signature"] = {"status": "inactive", "detail": "no certificate given; the signature was not checked"}
+    return res
+
+
+# --------------------------------------------------------------------------
+# composefs backing objects
+# --------------------------------------------------------------------------
+
+def composefs_objects(image: str) -> Iterator[Tuple[str, str, str]]:
+    """(path, backing object, expected fs-verity digest) for every file the
+    image stores outside itself, from `composefs-info dump`."""
+    tool = shutil.which("composefs-info")
+    if not tool:
+        raise RuntimeError("composefs-info not found")
+    run = subprocess.run([tool, "dump", image], capture_output=True, text=True)
+    if run.returncode != 0:
+        raise RuntimeError("composefs-info dump failed: %s" % run.stderr.strip())
+    for line in run.stdout.splitlines():
+        f = line.split(" ")
+        if len(f) < 11 or f[8] == "-" or f[10] == "-" or not f[2].startswith("10"):
+            continue
+        yield f[0], f[8], f[10]
+
+
+def verify_objects(image: str, basedir: str, userspace: bool, sample: int = 0) -> Dict[str, Any]:
+    res: Dict[str, Any] = {"image": image, "basedir": basedir, "boundary": "backing-objects",
+                           "checked": 0, "kernel_measured": 0, "bad": [], "status": "pass"}
+    try:
+        entries = list(composefs_objects(image))
+    except RuntimeError as exc:
+        res.update(status="unmeasurable", detail=str(exc))
+        return res
+    seen = set()
+    unmeasured = 0
+    for path, obj, want in entries:
+        if obj in seen:
+            continue
+        seen.add(obj)
+        if sample and res["checked"] + unmeasured >= sample:
+            break
+        target = os.path.join(basedir, obj)
+        if not os.path.isfile(target):
+            res["bad"].append({"path": path, "object": obj, "reason": "missing"})
+            res["checked"] += 1
+            continue
+        got, method = measure(target, userspace)
+        if got is None:
+            if method == "not-enabled":
+                res["bad"].append({"path": path, "object": obj, "reason": "fs-verity not enabled"})
+                res["checked"] += 1
+            else:
+                unmeasured += 1
+                res.setdefault("unmeasured_reason", method)
+            continue
+        res["checked"] += 1
+        if method == "kernel-ioctl":
+            res["kernel_measured"] += 1
+        if got != want.lower():
+            res["bad"].append({"path": path, "object": obj, "reason": "digest mismatch", "expected": want, "measured": got})
+    res["objects_total"] = len({e[1] for e in entries})
+    res["unmeasured"] = unmeasured
+    res["method"] = ("kernel-ioctl" if res["kernel_measured"] == res["checked"] and res["checked"]
+                     else "userspace-recompute" if userspace else "kernel-ioctl")
+    if res["bad"]:
+        res["status"] = "fail"
+        res["detail"] = "%d of %d backing object(s) do not match the image" % (len(res["bad"]), res["checked"])
+    elif res["checked"] == 0:
+        res["status"] = "unmeasurable"
+        res["detail"] = "no backing object could be measured (%s)" % res.get("unmeasured_reason", "the image stores none")
+    else:
+        res["detail"] = "%d backing object(s) match the digests the image records (%s)" % (res["checked"], res["method"])
+    return res
+
+
+# --------------------------------------------------------------------------
+# Boundaries
+# --------------------------------------------------------------------------
+
+def _b(status: str, detail: str, **evidence: Any) -> Dict[str, Any]:
+    return {"status": status, "detail": detail, "evidence": evidence}
+
+
+def check_secure_boot(host: Host) -> Dict[str, Any]:
+    if not host.has_efi():
+        return _b("unmeasurable", "no EFI variables: not UEFI-booted, or efivarfs is not mounted")
+    sb = host.efivar("SecureBoot", EFI_GLOBAL)
+    setup = host.efivar("SetupMode", EFI_GLOBAL)
+    lockdown = (host.read("/sys/kernel/security/lockdown") or "").strip()
+    ev = {"SecureBoot": None if sb is None else sb[:1].hex(),
+          "SetupMode": None if setup is None else setup[:1].hex(), "kernel_lockdown": lockdown or None}
+    if sb is None:
+        return _b("unmeasurable", "the SecureBoot variable is not readable", **ev)
+    if sb[:1] == b"\x01" and (setup is None or setup[:1] == b"\x00"):
+        return _b("pass", "firmware reports Secure Boot enabled, in user mode", **ev)
+    if sb[:1] == b"\x01":
+        return _b("fail", "Secure Boot is on but firmware is in setup mode: keys can be replaced without authentication", **ev)
+    return _b("fail", "firmware reports Secure Boot disabled", **ev)
+
+
+def _find_booted_uki(host: Host, ident: Optional[str]) -> Optional[str]:
+    if not ident:
+        return None
+    rel = ident.replace("\\", "/").lstrip("/")
+    for esp in ("/boot/efi", "/efi", "/boot", "/sysroot/boot/efi", "/sysroot/boot"):
+        base = host.path(esp)
+        cand = os.path.join(base, rel)
+        if os.path.isfile(cand):
+            return cand
+        # FAT is case-insensitive; the variable keeps the firmware's spelling.
+        cur = base
+        for part in rel.split("/"):
+            try:
+                match = next((n for n in os.listdir(cur) if n.lower() == part.lower()), None)
+            except OSError:
+                match = None
+            if match is None:
+                cur = ""
+                break
+            cur = os.path.join(cur, match)
+        if cur and os.path.isfile(cur):
+            return cur
+    return None
+
+
+def check_uki(host: Host, policy: Dict[str, Any]) -> Dict[str, Any]:
+    if not host.has_efi():
+        return _b("unmeasurable", "no EFI variables: cannot tell how the kernel was started")
+    stub = host.efi_string("StubInfo")
+    ident = host.efi_string("StubImageIdentifier")
+    ev: Dict[str, Any] = {"StubInfo": stub, "StubImageIdentifier": ident, "LoaderInfo": host.efi_string("LoaderInfo")}
+    if not stub:
+        return _b("fail", "the kernel was not started by systemd-stub: this boot did not use a UKI, so the "
+                          "initramfs and command line were not covered by the kernel image signature", **ev)
+    uki_path = _find_booted_uki(host, ident)
+    ev["uki_file"] = uki_path
+    if not uki_path:
+        return _b("pass", "booted through systemd-stub (%s); the UKI file is not readable from here, so its "
+                          "sections and signature were not re-checked" % stub, **ev)
+    cert = str(policy.get("uki_cert") or "")
+    file_res = verify_uki(uki_path, cert=host.path(cert) if cert else None)
+    ev["file_checks"] = file_res["checks"]
+    baked = file_res.get("baked_cmdline")
+    if baked is not None:
+        running = _norm_cmdline(host.cmdline())
+        ev["cmdline_is_baked"] = running == baked or running.startswith(baked + " ")
+        if not ev["cmdline_is_baked"]:
+            return _b("fail", "the running command line is not the one baked into the booted UKI", **ev)
+    if file_res["status"] == "fail":
+        return _b("fail", "the booted UKI failed: %s" % ", ".join(file_res["failed_boundaries"]), **ev)
+    sig = file_res["checks"].get("uki-signature", {}).get("status")
+    note = {"pass": "its signature verifies against [security.boot_chain].uki_cert",
+            "inactive": "no uki_cert is configured, so the signature was accepted by firmware only",
+            "unmeasurable": "sbverify is missing, so the signature was accepted by firmware only"}.get(sig, "")
+    return _b("pass", "booted through systemd-stub (%s) with the baked command line; %s" % (stub, note), **ev)
+
+
+def check_composefs(host: Host, conf: Dict[str, Any]) -> Dict[str, Any]:
+    mount = host.root_mount()
+    ev: Dict[str, Any] = {"configured_mode": conf["mode"], "config_file": conf["path"], "root_mount": mount,
+                          "booted_keys": booted_metadata(host)["keys"]}
+    if conf["mode"] in ("off", "unset"):
+        return _b("inactive", "prepare-root.conf does not enable composefs (enabled = %s)" % conf["mode"], **ev)
+    if conf["mode"] == "unparseable":
+        return _b("fail", "prepare-root.conf could not be parsed: %s" % conf.get("error", ""), **ev)
+    if mount is None:
+        return _b("unmeasurable", "the mount table is not readable", **ev)
+    opts = mount["super_opts"].split(",")
+    is_cfs = mount["fstype"] == "composefs" or (mount["fstype"] == "overlay" and mount["source"] == "composefs")
+    ev["measured_mode"] = ("verity" if "verity=require" in opts else "no-verity") if is_cfs else "not-composefs"
+    if not is_cfs:
+        return _b("fail", "composefs is configured (enabled = %s) but / is %s on %s" % (conf["mode"], mount["fstype"], mount["source"]), **ev)
+    if conf["mode"] in ("verity", "signed") and "verity=require" not in opts:
+        return _b("fail", "enabled = %s is configured but the composefs root is mounted without verity=require" % conf["mode"], **ev)
+    return _b("pass", "/ is a composefs mount (%s), matching enabled = %s" % (ev["measured_mode"], conf["mode"]), **ev)
+
+
+def check_commit_signature(host: Host, conf: Dict[str, Any]) -> Dict[str, Any]:
+    meta = booted_metadata(host)
+    ev = {"configured_mode": conf["mode"], "keypath": conf["keypath"] or None, "booted_keys": meta["keys"]}
+    configured = conf["mode"] == "signed" or bool(conf["keypath"])
+    signed = "composefs.signed" in meta["keys"]
+    if signed:
+        return _b("pass", "ostree-prepare-root recorded a verified commit signature for this boot", **ev)
+    if configured:
+        return _b("fail", "a commit signature is configured but this boot did not record one", **ev)
+    return _b("inactive", "no commit signature is configured (enabled = %s, no keypath): the composefs image "
+                          "digest is not bound to a signed OSTree commit, so a signed UKI does not extend to "
+                          "the deployed commit" % conf["mode"], **ev)
+
+
+def _booted_deployment(host: Host) -> Optional[str]:
+    karg = host.karg("ostree")
+    if not karg:
+        return None
+    sysroot = host.path("/sysroot")
+    link = os.path.join(sysroot, karg.lstrip("/"))
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return os.path.realpath(link) if os.path.isdir(link) else None
+    if os.path.isabs(target):
+        return os.path.join(sysroot, target.lstrip("/"))
+    return os.path.normpath(os.path.join(os.path.dirname(link), target))
+
+
+def _expected_cfs_digest(host: Host, deploy_dir: str) -> Tuple[Optional[str], str]:
+    """The digest the OSTree commit records for its composefs image."""
+    commit = os.path.basename(deploy_dir).split(".")[0]
+    tool = shutil.which("ostree")
+    if not tool or not re.fullmatch(r"[0-9a-f]{64}", commit):
+        return None, "ostree not available" if not tool else "deployment directory is not named by a commit"
+    run = subprocess.run([tool, "--repo=" + host.path("/sysroot/ostree/repo"), "show",
+                          "--print-metadata-key=ostree.composefs.digest.v0", commit], capture_output=True, text=True)
+    if run.returncode != 0:
+        return None, "commit %s carries no ostree.composefs.digest.v0" % commit[:12]
+    raw = re.findall(r"0x([0-9a-fA-F]{2})", run.stdout)
+    if len(raw) != 32:
+        return None, "unreadable ostree.composefs.digest.v0 on commit %s" % commit[:12]
+    return "".join(raw).lower(), "commit %s metadata" % commit[:12]
+
+
+def check_fsverity(host: Host, conf: Dict[str, Any], policy: Dict[str, Any], userspace: bool) -> Dict[str, Any]:
+    ev: Dict[str, Any] = {"configured_mode": conf["mode"],
+                          "kernel_fsverity": os.path.isdir(host.path("/sys/fs/fsverity")) or None}
+    if conf["mode"] not in ("verity", "signed"):
+        return _b("inactive", "fs-verity is not required by enabled = %s" % conf["mode"], **ev)
+    deploy = _booted_deployment(host)
+    ev["deployment"] = deploy
+    if not deploy:
+        return _b("unmeasurable", "the booted deployment could not be located from the ostree= argument", **ev)
+    image = os.path.join(deploy, ".ostree.cfs")
+    if not os.path.isfile(image):
+        return _b("unmeasurable", "no .ostree.cfs in the booted deployment (not readable, or not a composefs deployment)", **ev)
+    got, method = measure(image, userspace)
+    ev.update(image=image, image_digest=got, method=method)
+    if got is None:
+        if method == "not-enabled":
+            return _b("fail", "the booted composefs image has no fs-verity digest: its content is not kernel-verified", **ev)
+        return _b("unmeasurable", "the composefs image could not be measured (%s)" % method, **ev)
+    want, source = _expected_cfs_digest(host, deploy)
+    ev.update(expected_digest=want, expected_source=source)
+    if want and want != got:
+        return _b("fail", "the composefs image digest does not match the one in the %s" % source, **ev)
+    try:
+        sample = int(policy.get("object_sample") or 0)
+    except (TypeError, ValueError):
+        sample = DEFAULT_OBJECT_SAMPLE
+    objs = verify_objects(image, host.path("/sysroot/ostree/repo/objects"), userspace, sample=sample)
+    ev["objects"] = {k: objs.get(k) for k in ("status", "detail", "checked", "kernel_measured", "objects_total", "method")}
+    if objs["status"] == "fail":
+        ev["objects"]["bad"] = objs["bad"][:8]
+        return _b("fail", "backing objects: %s" % objs["detail"], **ev)
+    bound = ("and matches the %s" % source) if want else "(no expected digest to compare: %s)" % source
+    kernel = method == "kernel-ioctl"
+    detail = "composefs image digest %s measured by %s %s; %s" % (got[:16], method, bound, objs.get("detail", ""))
+    if not kernel:
+        return _b("unmeasurable", detail + " -- a userspace recompute is not kernel enforcement", **ev)
+    return _b("pass", detail, **ev)
+
+
+def module_signing(host: Host) -> Dict[str, Any]:
+    """Out-of-tree module signing (MOK) is a separate trust path: it decides
+    which kernel modules load, not what the boot chain verified. Reported for
+    context, never part of the chain verdict."""
+    param = (host.read("/sys/module/module/parameters/sig_enforce") or "").strip()
+    mok = host.efivar("MokListRT", "605dab50-e046-4300-abb6-3dd810dd8b23")
+    return {"sig_enforce": {"Y": True, "N": False}.get(param), "karg": host.karg("module.sig_enforce"),
+            "mok_list_present": mok is not None if host.has_efi() else None,
+            "note": "separate from the boot chain; see the kernel-module signature checks"}
+
+
+def build_report(host: Host, userspace: bool = False) -> Dict[str, Any]:
+    substrate = host.substrate()
+    conf = prepare_root_conf(host)
+    policy = load_policy(host)
+    checks = {
+        "secure_boot": lambda: check_secure_boot(host),
+        "uki": lambda: check_uki(host, policy),
+        "composefs": lambda: check_composefs(host, conf),
+        "commit_signature": lambda: check_commit_signature(host, conf),
+        "fsverity": lambda: check_fsverity(host, conf, policy, userspace),
+    }
+    boundaries = {}
+    for name, check in checks.items():
+        try:
+            boundaries[name] = check()
+        except Exception as exc:  # noqa: BLE001 - a probe defect is "not measured", never a silent pass or a crash
+            boundaries[name] = _b("unmeasurable", "the probe itself failed: %s: %s" % (type(exc).__name__, exc))
+    real = substrate == "bootc-ostree"
+    if not real:
+        # The ostree boundaries describe a deployment this host does not have.
+        for name in ("composefs", "commit_signature", "fsverity"):
+            b = boundaries[name]
+            if b["status"] in ("fail", "unmeasurable"):
+                b["evidence"]["substrate_status"] = b["status"]
+                b["status"] = "not-applicable"
+                b["detail"] = "not a booted bootc/ostree deployment (%s)" % b["detail"]
+    unknown = sorted(set(policy["require"]) - set(BOUNDARIES))
+    failed, unmeasured = [], []
+    for name in policy["require"]:
+        status = boundaries.get(name, {}).get("status")
+        if status in ("fail", "inactive") or name in unknown:
+            failed.append(name)
+        elif status == "unmeasurable":
+            unmeasured.append(name)
+    if not real:
+        verdict = "substrate-only"
+    elif failed or (policy["strict"] and unmeasured):
+        verdict = "fail"
+    elif unmeasured:
+        verdict = "degraded"
+    else:
+        verdict = "pass"
+    return {
+        "tool": "mios-boot-chain-verify", "substrate": substrate, "substrate_only": not real,
+        "label": None if real else "SUBSTRATE-ONLY OBSERVATION (%s): not evidence about a deployed bootc host" % substrate,
+        "kernel": (host.read("/proc/sys/kernel/osrelease") or "").strip() or None,
+        "policy": policy, "unknown_required": unknown,
+        "boundaries": boundaries, "module_signing": module_signing(host),
+        "required_failed": failed, "required_unmeasured": unmeasured, "verdict": verdict,
+    }
+
+
+def print_report(rep: Dict[str, Any]) -> None:
+    if rep["label"]:
+        print("[boot-chain] %s" % rep["label"])
+    print("[boot-chain] substrate=%s kernel=%s required=%s strict=%s" % (
+        rep["substrate"], rep["kernel"], ",".join(rep["policy"]["require"]) or "-", rep["policy"]["strict"]))
+    for name in BOUNDARIES:
+        b = rep["boundaries"][name]
+        req = "*" if name in rep["policy"]["require"] else " "
+        print("[boot-chain] %s%-17s %-14s %s" % (req, name, b["status"].upper(), b["detail"]))
+    ms = rep["module_signing"]
+    print("[boot-chain]  module_signing    (separate)     sig_enforce=%s karg=%s mok_list=%s" % (
+        ms["sig_enforce"], ms["karg"], ms["mok_list_present"]))
+    for name in rep["unknown_required"]:
+        print("[boot-chain] ERROR: [security.boot_chain].require names an unknown boundary: %s" % name)
+    print("[boot-chain] verdict=%s failed=%s unmeasured=%s" % (
+        rep["verdict"], ",".join(rep["required_failed"]) or "-", ",".join(rep["required_unmeasured"]) or "-"))
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="mios-boot-chain-verify", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("report", help="measure every boot trust boundary")
+    p.add_argument("--root", default="/", help="host root to measure (a fixture in tests)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--enforce", action="store_true",
+                   help="exit 1 when a boundary in [security.boot_chain].require does not hold on a bootc host")
+    p.add_argument("--userspace-digest", action="store_true",
+                   help="recompute fs-verity digests in userspace where the kernel cannot measure them; "
+                        "such a result is never reported as a pass")
+
+    p = sub.add_parser("objects", help="compare a composefs image's backing objects to their recorded digests")
+    p.add_argument("--image", required=True)
+    p.add_argument("--basedir", required=True, help="object store the image redirects into")
+    p.add_argument("--sample", type=int, default=0, help="check at most N objects (0 = all)")
+    p.add_argument("--userspace-digest", action="store_true")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("uki-verify", help="check a UKI's sections, baked command line and signature")
+    p.add_argument("--uki", required=True)
+    p.add_argument("--cert", help="PEM certificate the signature must verify against")
+    p.add_argument("--expect-cmdline-file", help="file holding the command line that must be baked in")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("digest", help="print a file's fs-verity sha256 digest")
+    p.add_argument("file")
+    p.add_argument("--userspace-digest", action="store_true")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "report":
+        try:
+            rep = build_report(Host(args.root), userspace=args.userspace_digest)
+        except Exception as exc:  # noqa: BLE001 - exit 3 = "could not measure", distinct from 1 = "measured and failed"
+            print("mios-boot-chain-verify: report failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+            return 3
+        if args.json:
+            print(json.dumps(rep, indent=2, sort_keys=True))
+        else:
+            print_report(rep)
+        if args.enforce and rep["verdict"] == "fail":
+            return 1
+        return 0
+
+    if args.cmd == "objects":
+        res = verify_objects(args.image, args.basedir, args.userspace_digest, sample=args.sample)
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        else:
+            print("[boot-chain] backing-objects %s %s" % (res["status"].upper(), res.get("detail", "")))
+            for bad in res["bad"][:20]:
+                print("[boot-chain]   %s -> %s: %s" % (bad["path"], bad["object"], bad["reason"]))
+        return {"pass": 0, "fail": 1}.get(res["status"], 3)
+
+    if args.cmd == "uki-verify":
+        expect = None
+        if args.expect_cmdline_file:
+            with open(args.expect_cmdline_file, encoding="utf-8") as fh:
+                expect = fh.read()
+        res = verify_uki(args.uki, cert=args.cert, expect_cmdline=expect)
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        else:
+            for name, chk in res["checks"].items():
+                print("[boot-chain] %-14s %-12s %s" % (name, chk["status"].upper(), chk["detail"]))
+        return {"pass": 0, "fail": 1}.get(res["status"], 3)
+
+    if args.cmd == "digest":
+        digest, method = measure(args.file, args.userspace_digest)
+        if digest is None:
+            print("mios-boot-chain-verify: %s: %s" % (args.file, method), file=sys.stderr)
+            return 3
+        print("%s  %s  (%s)" % (digest, args.file, method))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
