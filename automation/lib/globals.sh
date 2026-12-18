@@ -2435,7 +2435,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_BACKDROP:=2}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_HOME_SERVICE:=portal}"
 [ -n "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_HOME_URL_FORM+x}" ] || MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_HOME_URL_FORM='https://{label}.{suffix}/'
-[ -n "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_INSTALL_DIR+x}" ] || MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_INSTALL_DIR='%LOCALAPPDATA%\Programs\MiOS Portal'
+[ -n "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_INSTALL_DIR+x}" ] || MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_INSTALL_DIR='%ProgramFiles%\MiOS Portal'
 : "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_MICA:=true}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_OMIT:=updater.exe,updater.ini,update-settings.ini,maintenanceservice.exe,maintenanceservice_installer.exe,crashreporter.exe,crashhelper.exe,mozwer.dll,default-browser-agent.exe}"
 [ -n "${MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_PACKAGE+x}" ] || MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_PACKAGE='update/win64/en-US/{app}-{version}.complete.mar'
