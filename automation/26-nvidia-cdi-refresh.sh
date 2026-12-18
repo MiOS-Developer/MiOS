@@ -28,7 +28,7 @@ done
 _native=0
 [[ "${MIOS_NATIVE:-1}" != 0 && -n "$_miosd" ]] && _native=1
 if [[ $_native -eq 1 ]]; then
-    "$_miosd" render-cdi --root "${MIOS_ROOT:-/}" --phase refresh || die "render-cdi refresh phase failed"
+    "$_miosd" render-cdi --root / --phase refresh || die "render-cdi refresh phase failed"
     mios_ok "CDI refresh pipeline configured"
     exit 0
 fi

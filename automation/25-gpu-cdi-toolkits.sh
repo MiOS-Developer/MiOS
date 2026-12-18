@@ -109,6 +109,6 @@ _native=0
 [[ "${MIOS_NATIVE:-1}" != 0 && -n "$_miosd" ]] && _native=1
 # A GPU-less build writes no spec and still succeeds (render-cdi degrades open).
 if [[ $_native -eq 1 ]]; then
-    "$_miosd" render-cdi --root "${MIOS_ROOT:-/}" --phase spec || warn "render-cdi spec phase failed (non-fatal, no GPU at build time)"
+    "$_miosd" render-cdi --root / --phase spec || warn "render-cdi spec phase failed (non-fatal, no GPU at build time)"
 fi
 mios_ok "Done"

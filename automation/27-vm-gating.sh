@@ -15,7 +15,7 @@ done
 _native=0
 [[ "${MIOS_NATIVE:-1}" != 0 && -n "$_miosd" ]] && _native=1
 if [[ $_native -eq 1 ]]; then
-    "$_miosd" render-cdi --root "${MIOS_ROOT:-/}" --phase vm-gating
+    "$_miosd" render-cdi --root / --phase vm-gating
     mios_ok "VM gating + Hyper-V Enhanced Session configured"
     exit 0
 fi
