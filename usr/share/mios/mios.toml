@@ -6214,6 +6214,22 @@ mcp      = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
 computer = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_COMPUTER_USE_SERVER_PORT}/mcp"
 agents   = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp/agents"
 
+# Streamable HTTP conformance inventory (task 3416), checked by tests/test-task-3416-*.py against the code named in `file`.
+# A session id must be visible ASCII (0x21-0x7E); an id this machine did not issue to this caller is answered 404 so the client
+# starts a new session; a cancelled call is cancelled upstream (notifications/cancelled, or closing the stream without a session).
+# The GET /mcp event stream is legacy HTTP+SSE: kept only where a caller in `legacy_sse_callers` needs it. /v1 tool schemas are
+# strict OpenAI schemas made from the MCP inputSchema by mios_mcp_schema.make_schema_strict, never the other way round.
+[mcp.conformance]
+session_id_charset = "[\\x21-\\x7e]+"
+unknown_session_status = 404
+schema_boundary = "usr/lib/mios/agent-pipe/mios_mcp_schema.py"
+endpoints = [
+  { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
+  { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
+]
+
 # One mandatory management catalog for Windows hosts and every Linux image.
 # Versions float under Law 7; installed versions are recorded in the image SBOM.
 [mcp.agents]
