@@ -11515,7 +11515,7 @@ build_catalog_authoritative = false
 # the port; set a full URL only to point at an arbiter elsewhere.
 # hitl_arbiter_fail = open (a down/erroring arbiter proceeds) or closed
 # (default; fail-safe-deny).
-hitl_arbiter_url    = ""
+hitl_arbiter_url    = "http://127.0.0.1:8760"
 hitl_arbiter_fail   = "closed"
 pdp_audit_allow     = false
 tokenizer_backend   = "tiktoken"
