@@ -9,7 +9,7 @@ Wants=mios-forge.service network-online.target
 # through mios-credential -- never install.env, a literal or a generated value.
 # Keep the unit gated only by the firstboot sentinel.
 ConditionPathExists=!/var/lib/mios/forge/.firstboot-done
-# Forgejo bootstrap MUST run on WSL too (the localhost:3000 git origin
+# Forgejo bootstrap MUST run on WSL too (the loopback git origin on ${MIOS_PORT_FORGE_INTERNAL:-3000}
 # is the heart of the MiOS self-replication loop on every shape). A
 # plain `!container` would skip WSL because systemd reports virtualization
 # as `wsl` -- a container variant. Use OR: "not a container OR is WSL".
