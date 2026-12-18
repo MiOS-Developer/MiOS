@@ -437,106 +437,6 @@ pub mod tmux_theme {
             env::var(key).ok().filter(|v| !v.trim().is_empty())
         }
 
-        /// Sorted `*.toml` drop-ins of `dir`: the resolver's own discovery, so this
-        /// reader and mios-resolver can never order or select fragments differently.
-        fn fragments(dir: &Path) -> Vec<PathBuf> {
-            mios_resolver::layers::fragments(dir)
-        }
-
-        /// Layer paths, lowest precedence first (mirrors `mios_toml.layer_paths`):
-        /// tier-major vendor < host < user, each tier's monolith then its `mios.d/*.toml`.
-        pub fn layer_paths(root: &Path) -> Vec<PathBuf> {
-            let toml_root = env_nonempty("MIOS_TOML_ROOT");
-            let vendor = env_nonempty("MIOS_VENDOR_TOML")
-                .or_else(|| env_nonempty("MIOS_TOML"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    if let Some(r) = &toml_root {
-                        Path::new(r).join("usr/share/mios/mios.toml")
-                    } else if Path::new("/usr/share/mios/mios.toml").exists() {
-                        PathBuf::from("/usr/share/mios/mios.toml")
-                    } else {
-                        root.join("usr/share/mios/mios.toml")
-                    }
-                });
-            let host = PathBuf::from(
-                env::var("MIOS_HOST_TOML").unwrap_or_else(|_| "/etc/mios/mios.toml".to_string()),
-            );
-            let user = env_nonempty("MIOS_USER_TOML")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    let cfg = env_nonempty("XDG_CONFIG_HOME")
-                        .map(PathBuf::from)
-                        .or_else(|| {
-                            env_nonempty("HOME")
-                                .or_else(|| env_nonempty("USERPROFILE"))
-                                .map(|h| Path::new(&h).join(".config"))
-                        })
-                        .unwrap_or_else(|| PathBuf::from(".config"));
-                    cfg.join("mios/mios.toml")
-                });
-            let vendor_d = env_nonempty("MIOS_VENDOR_TOML_D")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| match &toml_root {
-                    Some(r) => Path::new(r).join("usr/lib/mios/mios.d"),
-                    None => PathBuf::from("/usr/lib/mios/mios.d"),
-                });
-            let host_d = env_nonempty("MIOS_HOST_TOML_D")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| host.parent().unwrap_or(Path::new("")).join("mios.d"));
-            let user_d = env_nonempty("MIOS_USER_TOML_D")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| user.parent().unwrap_or(Path::new("")).join("mios.d"));
-
-            let mut layers = vec![vendor];
-            layers.extend(fragments(&vendor_d));
-            layers.push(host);
-            layers.extend(fragments(&host_d));
-            layers.push(user);
-            layers.extend(fragments(&user_d));
-            layers
-        }
-
-        /// Recursive merge with the resolver's overlay rule (later wins; an empty
-        /// string never overrides a value below it). A private copy here let `""`
-        /// blank an integer or table that mios-resolver and mios_toml.py kept.
-        pub fn deep_merge(dst: &mut toml::Value, src: toml::Value) {
-            mios_resolver::merge::deep_merge(dst, src)
-        }
-
-        /// Full layered SSOT. The vendor tier is mandatory; a missing or unreadable host/user
-        /// overlay is skipped (a broken overlay must not crash a reader, as in `mios_toml`).
-        pub fn load_layered(root: &Path) -> Result<toml::Value, String> {
-            let layers = layer_paths(root);
-            let vendor = &layers[0];
-            if !vendor.is_file() {
-                return Err(format!("Missing SSOT toml file: {}", vendor.display()));
-            }
-            let mut merged = toml::Value::Table(toml::map::Map::new());
-            for (i, path) in layers.iter().enumerate() {
-                if !path.is_file() {
-                    continue;
-                }
-                let parsed = fs::read_to_string(path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|s| s.parse::<toml::Value>().map_err(|e| e.to_string()));
-                match parsed {
-                    Ok(v) => deep_merge(&mut merged, v),
-                    Err(e) if i == 0 => {
-                        return Err(format!(
-                            "Failed to load vendor SSOT {}: {}",
-                            path.display(),
-                            e
-                        ))
-                    }
-                    Err(_) => {}
-                }
-            }
-            // A person's tier may select a named palette ([theme].palette_name).
-            mios_resolver::palette::apply_named(&mut merged);
-            Ok(merged)
-        }
-
         fn exe_name(base: &str) -> String {
             if cfg!(windows) {
                 format!("{base}.exe")
@@ -712,7 +612,7 @@ pub mod tmux_theme {
         /// into `dir`. Nothing is written until every artifact has rendered, so a failed
         /// render never leaves a half-projected directory.
         pub fn project_runtime(root: &Path, dir: &Path) -> Result<(), String> {
-            let merged = load_layered(root)?;
+            let merged = mios_resolver::tolerant::resolve_tolerant(root)?;
             let theme = TmuxThemeEngine::from_toml(&merged, None, None)?.generate_config()?;
             prepare_dir(dir)?;
             let keys = render_keys(root, dir, &merged)?;
@@ -739,7 +639,7 @@ pub mod tmux_theme {
             use std::os::unix::fs::{FileTypeExt, MetadataExt};
             let uid = rustix::process::geteuid().as_raw();
             let mut sockets = BTreeSet::new();
-            let merged = load_layered(root)?;
+            let merged = mios_resolver::tolerant::resolve_tolerant(root)?;
             let human = merged
                 .get("keybindings")
                 .and_then(|v| v.get("socket_name"))
@@ -911,23 +811,6 @@ pub mod tmux_theme {
                     before
                 );
             }
-
-            #[test]
-            fn higher_layer_wins_and_tables_merge() {
-                let mut d = parse("[a]\nx = 1\ny = 2\n");
-                deep_merge(&mut d, parse("[a]\ny = 3\n[b]\nz = 4\n"));
-                assert_eq!(d["a"]["x"].as_integer(), Some(1));
-                assert_eq!(d["a"]["y"].as_integer(), Some(3));
-                assert_eq!(d["b"]["z"].as_integer(), Some(4));
-            }
-
-            #[test]
-            fn empty_string_never_overrides_set_value() {
-                let mut d = parse("[a]\nk = \"keep\"\nn = \"\"\n");
-                deep_merge(&mut d, parse("[a]\nk = \"\"\nn = \"fill\"\n"));
-                assert_eq!(d["a"]["k"].as_str(), Some("keep"));
-                assert_eq!(d["a"]["n"].as_str(), Some("fill"));
-            }
         }
     }
 }
@@ -1013,7 +896,7 @@ pub mod console {
         Ok(out)
     }
     pub fn run(root: &Path, check: bool, out: Option<&Path>) -> Result<String, String> {
-        let data = super::tmux_theme::tmux_runtime::load_layered(root)?;
+        let data = mios_resolver::tolerant::resolve_tolerant(root)?;
         let text = rgb(&data)?;
         let path = out
             .map(Path::to_path_buf)
