@@ -25983,13 +25983,25 @@ daemons = ["node", "wallpaperd", "input", "pip_gravity"]
 apps = ["apps", "mons"]
 exempt = ["ai-plane", "automation-glue", "tests"]
 
+# Author-workflow scripts under tools/ (task 1744): each carries a classification and its call-site evidence.
+# dev-only scripts live under tools/dev/ and no gate, build phase or unit may reference their old tools/<name> path.
+[tools.classification]
+dev_dir = "tools/dev"
+dev_only = [
+  { path = "tools/dev/ascii-sweep.py",  evidence = "one-shot typography scrub; only callers are the gate scope globs and the check_tracked_readable fixture in tests/drift-gate-negatives.sh; no automation/*.sh or 98-drift-checks.sh call" },
+  { path = "tools/dev/journal-sync.py", evidence = "only caller is automation/ai-bootstrap.sh (dev workspace init, guarded by -f and || true); reads a one-time legacy markdown journal" },
+  { path = "tools/dev/refresh-env.py",  evidence = "only caller is automation/ai-bootstrap.sh (dev workspace init); syncs .ai-environment.json with .vscode/settings.json" },
+]
+# Already retired before this task: ported to the native mios-gen binary (standardize-docs, sync-wiki, roadmap-index) or deleted (update-agy-tasks, fix-agy, apply-unification).
+retired = ["tools/standardize-docs.py", "tools/sync-wiki.py", "tools/roadmap-index.py", "tools/update-agy-tasks.py", "tools/fix-agy.py", "tools/apply-unification.py"]
+
 [rust.categories.gate]
 binary = "mios-gate"
 description = "Standing policy gates, CI verifiers, and drift checkers"
 replaces = []
 scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
-  "tools/audit-*.py", "tools/ascii-sweep.py",
+  "tools/audit-*.py", "tools/dev/ascii-sweep.py",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
   "usr/lib/mios/mios_comments.py",
   "automation/lib/mios_var_closure.py", "automation/validate-kargs.py",
@@ -26054,7 +26066,7 @@ description = "Authoritative layered SSOT configuration reader and emitter"
 replaces = []
 scope = [
   "usr/lib/mios/mios_toml.py", "tools/lib/userenv.sh", "tools/read-ssot-key.py",
-  "tools/refresh-env.py",
+  "tools/dev/refresh-env.py",
   "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
   "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py",
   "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_access.py",

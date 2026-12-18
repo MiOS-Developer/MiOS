@@ -4250,7 +4250,7 @@ test_tracked_readable() {
     # The defect: a file in the index but gone from the worktree leaves every
     # corpus-scanning gate reporting output byte-identical to a clean run,
     # because each one drops it with `except OSError: continue`.
-    local vf="${ROOT}/tools/ascii-sweep.py"
+    local vf="${ROOT}/tools/dev/ascii-sweep.py"
     local bak; bak="$(mktemp)"; cp "$vf" "$bak"
 
     rm -f "$vf"
