@@ -2910,7 +2910,7 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
             folder = os.path.join(tmpdir, "secrets")
             keys = rotate_quadlet_secrets.init_secrets_env(os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
+            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui-rag.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
             for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
                     self.assertEqual(f.read(), f"{key}={keys[key]}\n")
@@ -2924,13 +2924,14 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
             containers = tomllib.load(f)["containers"]
         # The sign-in header's secret name belongs to Open WebUI too (mios-owui-signin knows it as a credential).
-        owner = {"open-webui-signin.env": "mios-open-webui"}
+        owner = {"open-webui-signin.env": "mios-open-webui", "open-webui-rag.env": "mios-open-webui"}
         for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
             body = containers[owner.get(name, "mios-" + name.removesuffix(".env"))]["Container"]
             self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
             self.assertEqual([e for e in body.get("Environment", []) if e.strip('"').startswith(key)], [])
         for path, pattern in (("usr/share/containers/systemd/mios-open-webui.container", "WEBUI_SECRET_KEY="),
                               ("usr/share/containers/systemd/mios-open-webui.container", "WEBUI_AUTH_TRUSTED_EMAIL_HEADER="),
+                              ("usr/share/containers/systemd/mios-open-webui.container", "RAG_OPENAI_API_KEY="),
                               ("usr/share/mios/searxng/settings.yml", "\n  secret_key:")):
             with open(os.path.join(qsr__ROOT, path), encoding="utf-8") as f:
                 self.assertNotIn(pattern, f.read(), f"{path} publishes a key")

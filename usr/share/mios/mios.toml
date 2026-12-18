@@ -1977,10 +1977,10 @@ blockers = ["bootc composefs backend blocks logically bound images (bootc #2540)
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 1
-grandfathered = [
-  "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
-]
+# task_3247 emptied the register: the last entry, Open WebUI's RAG_OPENAI_API_KEY
+# placeholder, now arrives from /etc/mios/secrets/open-webui-rag.env (0600).
+max_literals = 0
+grandfathered = []
 
 # [security.redact] -- task_3237 redaction on PERSIST; every schema table sits in
 # exactly one list below (gate: check_redact_coverage).
@@ -22926,7 +22926,7 @@ Environment = [
   "RAG_EMBEDDING_ENGINE=openai",
   "RAG_EMBEDDING_MODEL=nomic-embed-text",
   "RAG_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}/v1",
-  "RAG_OPENAI_API_KEY=sk-noop",
+  # RAG_OPENAI_API_KEY is not here: it arrives from /etc/mios/secrets/open-webui-rag.env below.
   # The microphone: MiOS speech-to-text, not a model Open WebUI would download on first use.
   "AUDIO_STT_ENGINE=openai",
   "AUDIO_STT_MODEL=whisper-1",
@@ -22947,6 +22947,8 @@ EnvironmentFile = [
   "/etc/mios/secrets/open-webui.env",     # this machine's own key for sign-ins, made by mios-secret-init
   # WEBUI_AUTH_TRUSTED_EMAIL_HEADER: the secret name of the header that signs a person in ([owui.accounts]).
   "/etc/mios/secrets/open-webui-signin.env",
+  # RAG_OPENAI_API_KEY: the embeddings key for the light lane, made by mios-secret-init.
+  "/etc/mios/secrets/open-webui-rag.env",
 ]
 Image = "${MIOS_OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 Group = "${MIOS_SERVICES_OPEN_WEBUI_GID:-817}"

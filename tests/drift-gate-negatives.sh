@@ -5175,15 +5175,16 @@ test_credential_literals() {
     printf 'Environment=NEGATIVE_TEST_SECRET_KEY=hunter2\n' >> "$unit"
     _neg_gate check_credential_literals && die "check_credential_literals passed despite a new baked-in credential"
     cp "$backup" "$unit"
-    # A changed value on a key the register still pins. The pgvector literal this
-    # case used to rewrite is gone from the unit, so the sed matched nothing and
-    # the case went red on a clean tree; it now targets the live register entry,
-    # and a sed that matches nothing is a stale fixture, not a pass.
+    # The register is empty (task_3247): the last placeholder it pinned, Open
+    # WebUI's RAG_OPENAI_API_KEY=sk-noop, now comes from a 0600 file. Putting
+    # that exact old line back must fail and name it; an anchor that matches
+    # nothing is a stale fixture, not a pass.
     local pg="${ROOT}/usr/share/containers/systemd/mios-open-webui.container"
     local pgbak; pgbak="$(mktemp)"; cp "$pg" "$pgbak"
-    sed -i 's/^Environment=RAG_OPENAI_API_KEY=sk-noop$/Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test/' "$pg"
-    grep -qx 'Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test' "$pg" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "grandfathered-key plant did not apply; fixture is stale"; }
-    _neg_gate check_credential_literals && { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals passed with a real password on a grandfathered key"; }
+    sed -i 's|^EnvironmentFile=/etc/mios/secrets/open-webui-rag.env$|&\nEnvironment=RAG_OPENAI_API_KEY=sk-noop|' "$pg"
+    grep -qx 'Environment=RAG_OPENAI_API_KEY=sk-noop' "$pg" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "retired-placeholder plant did not apply; fixture is stale"; }
+    _neg_gate check_credential_literals && { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals passed with the retired RAG_OPENAI_API_KEY placeholder back in the unit"; }
+    grep -Fq 'mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop' <<<"$_NEG_GATE_OUT" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals failed without naming the planted RAG_OPENAI_API_KEY literal"; }
     cp "$pgbak" "$pg"; rm -f "$pgbak"
     # The hacluster password comes from /etc/mios/secrets.env; its old literal
     # default is off the register, so putting it back must fail and name it.
