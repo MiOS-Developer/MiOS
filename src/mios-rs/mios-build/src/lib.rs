@@ -1026,6 +1026,7 @@ pub mod native_build {
         }
     }
 }
+pub mod diagnostic;
 pub mod progress;
 pub mod unit_exec;
 pub mod verification;

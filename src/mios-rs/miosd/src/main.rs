@@ -539,6 +539,12 @@ enum Commands {
         name: Option<String>,
         #[arg(long, value_parser = ["pass", "fail", "warn", "skip", "missing"])]
         status: Option<String>,
+        /// Step log of a failed phase: a fail result then prints a diagnostic naming it.
+        #[arg(long)]
+        log: Option<std::path::PathBuf>,
+        /// Exit code of a failed phase, for the diagnostic.
+        #[arg(long, default_value_t = 1)]
+        exit_code: i32,
     },
     /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
     RenderCdi(render_cdi::RenderCdiArgs),
@@ -2777,6 +2783,8 @@ async fn main() {
             event,
             name,
             status,
+            log,
+            exit_code,
         } => {
             use mios_build::progress::Status;
             let status = status.as_deref().and_then(|s| match s {
@@ -2787,7 +2795,15 @@ async fn main() {
                 "missing" => Some(Status::Missing),
                 _ => None,
             });
-            match mios_build::progress::run(root, state, event, name.as_deref(), status) {
+            let failed = status == Some(Status::Fail);
+            let result = mios_build::progress::run(root, state, event, name.as_deref(), status);
+            if let (true, Some(log), Some(phase)) = (failed, log.as_deref(), name.as_deref()) {
+                match mios_build::diagnostic::PhaseFailure::new(phase, *exit_code, log) {
+                    Ok(d) => eprint!("{}", d.render()),
+                    Err(e) => eprintln!("[build-progress] {e}"),
+                }
+            }
+            match result {
                 Ok(true) => {}
                 Ok(false) => std::process::exit(1),
                 Err(error) => {
