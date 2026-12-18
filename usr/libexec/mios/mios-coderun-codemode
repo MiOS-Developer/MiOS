@@ -75,6 +75,10 @@ def _resolve_workspace_root(cfg: dict) -> str:
     return path
 
 
+def _podman_bin() -> str:
+    return os.environ.get("MIOS_PODMAN_BIN", "podman")
+
+
 def _fail(reason: str, code: int = 1) -> int:
     print(json.dumps({"ok": False, "error": reason, "sandboxed": True}))
     return code
@@ -89,8 +93,13 @@ def main() -> int:
     p.add_argument("--timeout", type=int, default=60)
     args = p.parse_args()
 
-    if cm is None:
+    if cm is None or not hasattr(cm, "sandbox_exec_argv"):
         return _fail("mios_codemode helper unavailable -- refusing to run", 126)
+
+    gate_ok, gate_why = cm.sandbox_gate(
+        mios_toml.section(mios_toml.load_merged(), "migration"), podman=_podman_bin())
+    if not gate_ok:
+        return _fail(gate_why, 126)
 
     cfg = _toml_code_mode()
     if not cm.is_enabled(cfg):
@@ -110,7 +119,7 @@ def main() -> int:
     timeout = payload["timeout"]
     net = cm.net_allowed(cfg, payload["net"])
 
-    podman = os.environ.get("MIOS_PODMAN_BIN", "podman")
+    podman = _podman_bin()
     session_bin = os.environ.get("MIOS_CODERUN_SESSION_BIN",
                                  "mios-coderun-session")
     if not shutil.which(podman):
@@ -160,7 +169,10 @@ def main() -> int:
 
     init = os.environ.get("MIOS_CODERUN_INIT", "/usr/local/bin/exec-init")
     init = init if init and init.lower() not in ("none", "off", "") else ""
-    argv = cm.podman_exec_argv(container, lang, in_src, podman=podman, init=init)
+    try:
+        argv = cm.sandbox_exec_argv(container, lang, in_src, podman=podman, init=init)
+    except ValueError as e:
+        return _fail(str(e), 126)
     try:
         proc = subprocess.run(argv, capture_output=True, text=True,
                               timeout=timeout + 15)

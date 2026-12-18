@@ -11,6 +11,7 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+codemode_require_sandbox = true # code_mode refuses to run (degrade closed) unless the podman sandbox runtime resolves; false only for a documented lab override
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.

@@ -4285,6 +4285,7 @@ main() {
     check_header_integrity
     check_legibility_ratchet
     check_legacy_archive
+    check_codemode_no_dynamic_exec
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -5266,6 +5267,22 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- code_mode never evals/execs model output in-process (AST lint, task 1772) ---
+check_codemode_no_dynamic_exec() {
+    echo "[98-drift-checks] code_mode sources contain no eval/exec/compile/__import__ calls"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 -I -c '
+import sys
+sys.path.insert(0, "usr/lib/mios/agent-pipe")
+from mios_pipe.routing import codemode as cm
+bad = []
+for f in ("usr/lib/mios/agent-pipe/mios_pipe/routing/codemode.py", "usr/libexec/mios/mios-coderun-codemode"):
+    bad += [f"{f}:{n} {k}()" for n, k in cm.find_dynamic_exec(open(f).read())]
+print("\n".join(bad)); sys.exit(1 if bad else 0)' 2>&1)" || {
+        _violations_from "check_codemode_no_dynamic_exec: " "$out"; return; }
+    echo "[98-drift-checks]   no dynamic exec in code_mode sources"
 }
 
 main "$@"
