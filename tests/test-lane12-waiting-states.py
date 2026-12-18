@@ -19,6 +19,10 @@ CASES = [
 
 def run_cargo(package, name):
     env = dict(os.environ, CARGO_TARGET_DIR=TARGET)
+    # The pinned rust-toolchain.toml lists lint components; resolving it makes
+    # rustup try to install them, which fails on a read-only toolchain home.
+    # Running tests needs only the installed stable toolchain.
+    env.setdefault("RUSTUP_TOOLCHAIN", "stable")
     env.setdefault("CARGO_BUILD_JOBS", "4")
     proc = subprocess.run(
         ["cargo", "test", "-p", package, name, "--", "--nocapture"],
