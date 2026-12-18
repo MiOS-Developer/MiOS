@@ -4465,6 +4465,7 @@ main() {
     check_grandfather_ceiling
     check_legacy_archive
     check_cat_ssot
+    check_no_blocking_in_async
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -5558,6 +5559,7 @@ PY
 )" || { _violation "check_cat_ssot: $out"; return; }
     echo "[98-drift-checks]   [cat] and [colors] resolve"
 }
+check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/check-no-blocking-in-async.py"; }
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"
