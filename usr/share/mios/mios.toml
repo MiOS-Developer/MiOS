@@ -4523,6 +4523,13 @@ seccomp_action = "errno"   # errno => the call returns EPERM; kill => the proces
 # Extends the BASELINE floor in mios_pipe/access/seccomp.py; it cannot shrink it.
 seccomp_deny   = ["swapon", "swapoff", "reboot", "settimeofday", "clock_settime",
                   "process_vm_readv", "process_vm_writev"]
+# task_3564 (Q18): OCI runtime for the coderun sandbox, rendered into the
+# mios-coderun-sandbox@ instance drop-in by mios-coderun-session.
+#   auto => krun (microVM, own guest kernel) when kvm_device exists, else crun
+#   krun => microVM only; refused when kvm_device is missing
+#   crun => hardened container only; reported when kvm_device is present
+runtime    = "auto"
+kvm_device = "/dev/kvm"
 
 # ----------------------------------------------------------------------------
 [laws]

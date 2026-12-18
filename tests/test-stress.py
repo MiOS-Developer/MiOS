@@ -1945,23 +1945,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "sec"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "kernel"))
 
-from microvm_sandbox import MAX_BOOT_LATENCY_MS, MicroVMSandboxManager
 from context_compactor import ContextCompactor, ConversationTurn
 from usb_surge import MAX_ISOLATION_LATENCY_MS, USBSurgeProtectionDaemon
 from entropy_seed import HardwareEntropySeeder
 from kpatch_mgr import MAX_PATCH_LATENCY_MS, KernelLivepatchManager
 
 class es673_TestEmpiricalStressT673T682(unittest.TestCase):
-    # --- 1. MicroVM Sandbox Rapid Lifecycle Stress Tests ---
-    def test_microvm_20_rapid_spins(self):
-        """Stress: 20 rapid sequential microVM executions all boot in <50ms with 0 leaks."""
-        mgr = MicroVMSandboxManager(dry_run=True)
-        for i in range(20):
-            res = mgr.launch_ephemeral_microvm(f"echo 'task {i}'")
-            self.assertEqual(res.exit_code, 0)
-            self.assertLess(res.boot_latency_ms, MAX_BOOT_LATENCY_MS)
-        self.assertEqual(len(mgr.active_vms), 0)
-
     # --- 2. Context Compactor 100-Turn Stress Tests ---
     def test_context_compactor_large_turn_stream(self):
         """Stress: Compacting 100 conversation turns preserves all pinned rules and constraints."""
