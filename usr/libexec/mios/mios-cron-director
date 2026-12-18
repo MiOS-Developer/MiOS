@@ -134,7 +134,7 @@ def _save_state(state: dict) -> None:
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w") as fh:
+        with open(tmp, "w", newline="\n") as fh:
             json.dump(state, fh)
         os.replace(tmp, STATE_PATH)
     except Exception as e:  # noqa: BLE001

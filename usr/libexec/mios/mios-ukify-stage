@@ -144,7 +144,7 @@ def stage_uki(
                 return result
         else:
             # --simulate only: a header envelope for container/test environments
-            with open(output_efi, "w", encoding="utf-8") as f:
+            with open(output_efi, "w", encoding="utf-8", newline="\n") as f:
                 f.write(f"MZ-SIMULATED-UKI\nKERNEL={kernel}\nINITRD={initrd}\nCMDLINE={baked_cmdline}\n")
             result["ukify_executed"] = False
             result["simulated"] = True
@@ -163,7 +163,7 @@ def stage_uki(
 
         try:
             os.makedirs(os.path.dirname(loader_entry_path), exist_ok=True)
-            with open(loader_entry_path, "w", encoding="utf-8") as f:
+            with open(loader_entry_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("# MiOS A/B UKI Staging Boot Entry (task_451)\n")
                 f.write("title MiOS Next (Staged UKI)\n")
                 f.write(f"linux /EFI/Linux/{os.path.basename(output_efi)}\n")

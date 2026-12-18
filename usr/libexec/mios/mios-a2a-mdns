@@ -101,7 +101,7 @@ def advertise(cfg, log=print):
                        .replace("${MIOS_A2A_MDNS_SERVICE_TYPE}", stype))
         os.makedirs(os.path.dirname(AVAHI_SERVICE), exist_ok=True)
         tmp = AVAHI_SERVICE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(rendered)
         os.replace(tmp, AVAHI_SERVICE)  # atomic: avahi never sees a half-file
         log(f"  mdns advertise ON -> {AVAHI_SERVICE} (type={stype} port={port})")
@@ -202,7 +202,7 @@ def _cache_write(stype, urls):
     try:
         os.makedirs(os.path.dirname(MDNS_CACHE), exist_ok=True)
         tmp = MDNS_CACHE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"type": stype, "urls": urls}, f)
         os.replace(tmp, MDNS_CACHE)
     except Exception:  # noqa: BLE001

@@ -87,9 +87,9 @@ def cmd_generate(argv) -> int:
     for pkg in proj["packages"]:
         d = os.path.join(PKG_DIR, pkg["author"], pkg["name"], pkg["version"])
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "mios-pkg.toml"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(d, "mios-pkg.toml"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(_emit_toml(pkg))
-    with open(REGISTRY, "w", encoding="utf-8") as fh:
+    with open(REGISTRY, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(proj["index"], fh, ensure_ascii=False, indent=2, sort_keys=True)
         fh.write("\n")
     sys.stdout.write(f"[mios-registry] materialized {proj['index']['count']} packages -> {PKG_DIR}\n")

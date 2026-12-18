@@ -66,7 +66,7 @@ def _conf(cfg) -> str:
         path = os.path.join(root, "tmux.conf")
         body = P.tmux_conf(int(cfg.get("history_limit", 50000)))
         if not os.path.exists(path) or open(path, encoding="utf-8").read() != body:
-            with open(path, "w", encoding="utf-8") as fh:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(body)
         _CONF_PATH = path
     except OSError:
@@ -173,7 +173,7 @@ def _touch(session_id, cfg) -> None:
         state = P.session_path(session_id, str(cfg.get("state_dir",
                                                        "/var/lib/mios/shell-sessions")))
         os.makedirs(state, exist_ok=True)
-        with open(os.path.join(state, "last"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(state, "last"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(str(time.time()))
     except OSError:
         pass

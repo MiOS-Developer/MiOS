@@ -269,7 +269,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     
     rep = _report(records, k, t_end - t_start)
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
+        with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"results": records}, fh, indent=2)
     _print_table(rep)
     return 0

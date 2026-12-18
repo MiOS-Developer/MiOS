@@ -154,7 +154,7 @@ def main():
                             content = json.dumps(content, indent=2)
 
                         if existing_content != content:
-                            with open(target_file, "w", encoding="utf-8") as f:
+                            with open(target_file, "w", encoding="utf-8", newline="\n") as f:
                                 f.write(content)
                             log.info("Materialized file: %s", target_file)
 

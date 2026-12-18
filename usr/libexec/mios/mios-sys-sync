@@ -52,7 +52,7 @@ def apply_sysctl_parameter(key: str, val: str, mock_root: Optional[str] = None) 
         if not mock_root and not os.access("/proc/sys", os.W_OK):
             return False
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        with open(target_path, "w", encoding="utf-8") as f:
+        with open(target_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(val.strip() + "\n")
         return True
     except (PermissionError, OSError):
@@ -143,7 +143,7 @@ def reload_udev(mock_root: Optional[str] = None, dry_run: bool = False) -> Tuple
                                             dev_path = os.path.join(mock_root, "dev", sym_target)
                                             os.makedirs(os.path.dirname(dev_path), exist_ok=True)
                                             if not os.path.exists(dev_path):
-                                                with open(dev_path, "w", encoding="utf-8") as df:
+                                                with open(dev_path, "w", encoding="utf-8", newline="\n") as df:
                                                     df.write("mock-device\n")
                         except Exception:
                             success = False
@@ -166,7 +166,7 @@ def log_event(event_type: str, details: Dict[str, Any], mock_root: Optional[str]
             "event": event_type,
             "details": details,
         }
-        with open(log_path, "a", encoding="utf-8") as f:
+        with open(log_path, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
         pass

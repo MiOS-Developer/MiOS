@@ -381,7 +381,7 @@ def _save_cooldowns(health: dict, cooling: dict[str, float]) -> None:
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", newline="\n") as f:
             json.dump(cooling, f)
         os.replace(tmp, path)
     except OSError as e:

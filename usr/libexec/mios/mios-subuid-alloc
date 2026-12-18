@@ -53,7 +53,7 @@ def parse_sub_file(path: str) -> Dict[str, Tuple[int, int]]:
 def write_sub_file(path: str, entries: Dict[str, Tuple[int, int]]) -> None:
     """Writes subordinate mapping back to file preserving alphabetical order."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         for user in sorted(entries.keys()):
             base, count = entries[user]
             f.write(f"{user}:{base}:{count}\n")

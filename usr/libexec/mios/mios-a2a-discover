@@ -170,7 +170,7 @@ def main():
             print(f"  live: {url} -> {pid}")
 
     os.makedirs(os.path.dirname(PEERS_OUT), exist_ok=True)
-    with open(PEERS_OUT, "w", encoding="utf-8") as f:
+    with open(PEERS_OUT, "w", encoding="utf-8", newline="\n") as f:
         json.dump({"peers": peers}, f, indent=2)
     print(f"mios-a2a-discover: {len(peers)} live peer(s) probed from "
           f"{len(cands)} candidate(s) -> {PEERS_OUT}")

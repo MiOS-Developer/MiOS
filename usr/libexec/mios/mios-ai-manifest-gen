@@ -63,7 +63,7 @@ def main(argv) -> int:
             return 1
         sys.stdout.write(f"[manifest-gen] OK: {OUT} in sync ({mani['count']} verbs).\n")
         return 0
-    with open(OUT, "w", encoding="utf-8") as fh:
+    with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(mani, fh, ensure_ascii=False, indent=2, sort_keys=True)
         fh.write("\n")
     sys.stdout.write(

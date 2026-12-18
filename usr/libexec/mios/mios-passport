@@ -318,7 +318,7 @@ def _write_keypair(agent: str, *, force: bool) -> Tuple[str, bool]:
         f.write(pub_pem)
     os.chmod(tmp_pub, 0o644)
     os.replace(tmp_pub, pub_path)
-    with open(kid_path, "w") as f:
+    with open(kid_path, "w", newline="\n") as f:
         f.write(new_kid)
     _pg(
         f"UPDATE agent_keypair SET retired = true, "

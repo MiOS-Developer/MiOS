@@ -170,7 +170,7 @@ def main(path: str) -> int:
             "discord-reactions-patch: substitution produced "
             "no change\n")
         return 3
-    p.write_text(new_src, encoding="utf-8")
+    p.write_text(new_src, encoding="utf-8", newline="\n")
     sys.stdout.write(
         f"discord-reactions-patch: applied (file went "
         f"{len(src)} -> {len(new_src)} chars; replaced "

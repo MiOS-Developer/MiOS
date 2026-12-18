@@ -146,7 +146,7 @@ def main() -> int:
 
     tmp_path = CONF_PATH + ".tmp"
     try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(yaml_content)
         os.replace(tmp_path, CONF_PATH)
         os.chmod(CONF_PATH, 0o640)

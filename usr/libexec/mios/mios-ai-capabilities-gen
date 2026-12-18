@@ -56,7 +56,7 @@ def main() -> int:
             return 1
         print("[caps-gen] capability manifest in sync with SSOT")
         return 0
-    with open(OUT, "w", encoding="utf-8") as fh:
+    with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(doc, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
     print(f"[caps-gen] wrote {len(doc['data'])} capabilities -> {OUT}")
