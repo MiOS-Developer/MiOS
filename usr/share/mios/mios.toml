@@ -35100,6 +35100,19 @@ comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xd
 Restart = 'on-failure'
 RestartSec = '1'
 
+[user_units."mios-head-feed.service".Unit]
+comment = '# AI-hint: Runs `miosd head-feed serve`, which nudges the MiOS AI workspace head when it idles at an empty prompt ([mcp.tmux.workspace.feed]).'
+Description = 'MiOS AI workspace head feeder (wake an idle head with goal, agents and next tasks)'
+
+[user_units."mios-head-feed.service".Service]
+Type = 'exec'
+ExecStart = '/usr/bin/miosd head-feed serve'
+Restart = 'on-failure'
+RestartSec = '10'
+
+[user_units."mios-head-feed.service".Install]
+WantedBy = 'default.target'
+
 [units."mios-operator-identity.service".Unit]
 comment = "# AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.\n# AI-related: usr/share/mios/mios.toml [identity], tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md"
 Description = "MiOS protected host identity projection for operator services"
