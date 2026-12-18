@@ -39,6 +39,7 @@ COPY --from=mios /usr/libexec/mios/mios-agent-relay /usr/libexec/mios/mios-agent
 COPY --from=mios /usr/libexec/mios/mios-gen /usr/libexec/mios/mios-gen
 COPY --from=mios /usr/libexec/mios/ux/theme_sync.py /usr/libexec/mios/ux/theme_sync.py
 COPY --from=mios /usr/libexec/mios/mios-dotfiles-render /usr/libexec/mios/mios-dotfiles-render
+COPY --from=mios /usr/libexec/mios/mios_cli.py /usr/libexec/mios/mios_cli.py
 COPY --from=mios /usr/libexec/mios/mios-terminal /usr/libexec/mios/mios-terminal
 COPY --from=mios /usr/libexec/mios/mios-ai-terminal /usr/libexec/mios/mios-ai-terminal
 COPY --from=mios /usr/libexec/mios/mios-dashboard /usr/libexec/mios/mios-dashboard
