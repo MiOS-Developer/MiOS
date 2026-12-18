@@ -25772,6 +25772,9 @@ summary          = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pip
 # Published as [image].core_ref; the cloud kind takes it where the store cannot
 # hold the full image ([deployment.cloud].core_min_free_gb).
 targets          = ["cloud"]
+# Ruling Q1: sidecars are baked into the full image only; this profile (cloud, dev) skips the bake and
+# resolves bound-images.d from the registry. Read as MIOS_BAKE_BOUND_IMAGES; offline media keep [bootc_install].bound_images.
+bake             = 0
 package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend)
 phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme",
                     "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
@@ -25787,6 +25790,8 @@ phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "l
 [profiles.full]
 summary = "every enabled section and every registered phase"
 all     = true
+# Ruling Q1: the full image alone bakes the [build.bake].core sidecars (MIOS_BAKE_BOUND_IMAGES=1).
+bake    = 1
 targets = ["oci", "wsl2", "devcontainer", "cloud", "codespace"]
 
 # Every way MiOS can be deployed, named once. The targets and recipes existed;
