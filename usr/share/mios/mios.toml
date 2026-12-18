@@ -5675,6 +5675,9 @@ docgen_max_bytes   = 20000000    # refuse inputs/content larger than this (DoS g
 [observability]
 otel_enable   = false
 otel_endpoint = "http://localhost:${MIOS_PORTS_OTELCOL_OTLP}"
+# OTel GenAI semantic-convention attribute naming (semconv 1.37+): this key replaces the
+# deprecated gen_ai.system. agent-pipe spans and the vLLM --otlp-traces-endpoint both follow this section.
+genai_semconv = "gen_ai.provider.name"
 record_mode   = false
 replay_mode   = false
 debug         = true
@@ -14860,10 +14863,11 @@ adguard            = "docker.io/adguard/adguardhome:latest"
 vllm               = "docker.io/vllm/vllm-openai:latest"
 sglang             = "docker.io/lmsysorg/sglang:latest"
 valkey             = "docker.io/valkey/valkey:latest"
-# `all-in-one` is the Jaeger v1 line only (v2 ships as jaegertracing/jaeger),
-# so :latest can never cross into v2's env model; its manifest is digest-identical
-# to the last v1 release. Floating it cannot unbind the collector's SSOT ports.
-otelcol            = "docker.io/jaegertracing/all-in-one:latest"
+# Jaeger v2 (jaegertracing/jaeger, an OpenTelemetry Collector distribution). v1
+# `all-in-one` reached end of life 2025-12-31. v2 takes its ports through
+# --set overrides (the [containers.mios-otelcol.Container] Exec), not v1 env vars,
+# so the tag is pinned to one major line.
+otelcol            = "docker.io/jaegertracing/jaeger:2.11.0"
 headscale          = "docker.io/headscale/headscale:latest"
 
 # ----------------------------------------------------------------------------
@@ -15512,7 +15516,7 @@ core = [
   "docker.io/headscale/headscale:latest",
   "docker.io/guacamole/guacamole:latest",
   "docker.io/guacamole/guacd:latest",
-  "docker.io/jaegertracing/all-in-one:latest",
+  "docker.io/jaegertracing/jaeger:2.11.0",
   "localhost/mios-sunshine:latest",
   "localhost/mios-login-db:latest",
   "docker.io/pgvector/pgvector:pg18",
@@ -20629,7 +20633,7 @@ Environment = [
   "TRITON_CACHE_DIR=/tmp/.cache",
   "VLLM_HOST_IP=127.0.0.1"
 ]
-Exec = "--model /models --served-model-name ${MIOS_VLLM_SERVED_NAME:-mios-heavy} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY:-8520} --gpu-memory-utilization ${MIOS_VLLM_GPU_UTIL:-0.80} --max-model-len ${MIOS_VLLM_MAX_MODEL_LEN:-8192} --kv-cache-dtype ${MIOS_VLLM_KV_CACHE_DTYPE:-fp8} --load-format ${MIOS_VLLM_LOAD_FORMAT:-auto} --enable-prefix-caching --enforce-eager --enable-auto-tool-choice --tool-call-parser ${MIOS_VLLM_TOOL_CALL_PARSER:-hermes}"
+Exec = "--model /models --served-model-name ${MIOS_VLLM_SERVED_NAME:-mios-heavy} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY:-8520} --gpu-memory-utilization ${MIOS_VLLM_GPU_UTIL:-0.80} --max-model-len ${MIOS_VLLM_MAX_MODEL_LEN:-8192} --kv-cache-dtype ${MIOS_VLLM_KV_CACHE_DTYPE:-fp8} --load-format ${MIOS_VLLM_LOAD_FORMAT:-auto} --enable-prefix-caching --enforce-eager --enable-auto-tool-choice --tool-call-parser ${MIOS_VLLM_TOOL_CALL_PARSER:-hermes} --otlp-traces-endpoint ${MIOS_OBSERVABILITY_OTEL_ENDPOINT:-http://localhost:8575}"
 Image = "${MIOS_VLLM_IMAGE:-docker.io/vllm/vllm-openai:latest}"
 
 [containers.mios-llm-heavy.engine.vllm.Unit]
@@ -21388,17 +21392,11 @@ Wants = "network-online.target"
 [containers.mios-otelcol.Container]
 ContainerName = "mios-otelcol"
 Group = "${MIOS_OTELCOL_GID:-829}"
-# Pinned: `all-in-one` is the Jaeger v1 line only (v2 ships as
-# jaegertracing/jaeger), and :latest == 1.76.0. The tag decides which env model
-# the two host-port vars below belong to, so it cannot float.
-Image = "${MIOS_OTELCOL_IMAGE:-docker.io/jaegertracing/all-in-one:latest}"
-# Jaeger v1 binds via viper AutomaticEnv with `-`/`.` -> `_`, so
-# `collector.otlp.grpc.host-port` and `query.http-server.host-port` map to the
-# two names below. Without them the SSOT keys named numbers nothing bound.
+# Pinned to the Jaeger v2 line ([image.sidecars].otelcol); v1 all-in-one is end of life.
+# v2 reads no v1 host-port env vars: the SSOT ports bind through the --set overrides in Exec.
+Image = "${MIOS_OTELCOL_IMAGE:-docker.io/jaegertracing/jaeger:2.11.0}"
+Exec = "--set=receivers.otlp.protocols.grpc.endpoint=:${MIOS_PORTS_OTELCOL_OTLP:-8575} --set=extensions.jaeger_query.http.endpoint=:${MIOS_PORTS_OTELCOL_UI:-8580}"
 Environment = [
-  "COLLECTOR_OTLP_ENABLED=true",
-  "COLLECTOR_OTLP_GRPC_HOST_PORT=:${MIOS_PORTS_OTELCOL_OTLP:-8575}",
-  "QUERY_HTTP_SERVER_HOST_PORT=:${MIOS_PORTS_OTELCOL_UI:-8580}",
   # It also sends its own traces, and would look for a receiver on the default port.
   "OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:${MIOS_PORTS_OTELCOL_OTLP:-8575}"
 ]
