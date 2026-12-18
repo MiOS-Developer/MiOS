@@ -4536,6 +4536,8 @@ roots = [
   "/etc/greenboot", "/usr/lib/greenboot", "/etc/grub.d", "/etc/kernel/install.d", "/etc/smartmontools", "/etc/tuned", "/usr/lib/systemd/system-sleep",
 ]
 manifest_path = "/etc/fapolicyd/trust.d/mios-native"
+# fapolicyd.conf integrity: sha256 pins each trusted file to its hash, so a binary overlaid at a trusted path is denied (task_2134).
+integrity = "sha256"
 max_path_bytes = 400
 
 [security.fapolicyd_apps]

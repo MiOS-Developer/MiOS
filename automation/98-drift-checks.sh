@@ -528,6 +528,15 @@ check_egress_firewall() {
     fi
 }
 
+check_fapolicyd_integrity() {
+    echo "[98-drift-checks] fapolicyd.conf carries integrity = sha256 on the /usr/lib and /etc copies (task_2134)"
+    local c
+    for c in usr/lib/fapolicyd/fapolicyd.conf etc/fapolicyd/fapolicyd.conf; do
+        [[ -f "$ROOT/$c" ]] || continue
+        grep -Eq '^integrity *= *sha256 *$' "$ROOT/$c" || _violation "check_fapolicyd_integrity: $c must set integrity = sha256"
+    done
+}
+
 check_blade_dropins() {
     _run_deployment_projection blade-dropins
 }
@@ -4160,6 +4169,7 @@ main() {
     check_pod_quadlets
     check_egress_firewall
     check_blade_dropins
+    check_fapolicyd_integrity
     check_unwired_modules
     check_cephfs_ssot
     check_converge_ssot

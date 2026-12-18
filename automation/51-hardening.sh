@@ -30,6 +30,16 @@ fi
 "$_miosd" harden
 mios_ok "Hardening services enabled via miosd"
 
+# fapolicyd integrity from the SSOT ([security.fapolicyd_trust].integrity, default sha256), applied to
+# BOTH the /usr/lib and /etc copies (USR-OVER-ETC parity). Degrade-open: a missing conf never fails the bake.
+_integ="$(sed -n '/^\[security\.fapolicyd_trust\]/,/^\[/{s/^integrity *= *"\([a-z0-9]*\)".*/\1/p}' "${_h51}/usr/share/mios/mios.toml" 2>/dev/null | head -n1)"
+_integ="${_integ:-sha256}"
+for _fc in /usr/lib/fapolicyd/fapolicyd.conf /etc/fapolicyd/fapolicyd.conf; do
+    [[ -f "$_fc" ]] || continue
+    if grep -q '^integrity *=' "$_fc"; then sed -i "s/^integrity *=.*/integrity = ${_integ}/" "$_fc" || true
+    else printf 'integrity = %s\n' "${_integ}" >> "$_fc" || true; fi
+done
+
 if command -v fagenrules &>/dev/null; then
     mios_log "Pre-generate fapolicyd trust database"
     # The package's own ownership: root owns the policy and trust, the daemon reads them as group
