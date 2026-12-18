@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tempfile.workspace = true
+sha2.workspace = true
 object = { version = "0.37.3", default-features = false, features = ["read_core", "pe", "std"] }
 mios-resolver = { path = "../../../tools/native/mios-resolver" }
 

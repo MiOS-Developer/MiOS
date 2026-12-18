@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod artifacts;
+pub mod field_hypervisor;
 pub mod monitor;
 pub mod images {
     use serde::Serialize;

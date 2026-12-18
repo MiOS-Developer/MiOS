@@ -1931,6 +1931,15 @@ async fn main() {
             let result = mios_resolver::resolve_merged(Some(root), false)
                 .map_err(|e| e.to_string())
                 .and_then(|config| {
+                    if format == mios_build::field_hypervisor::NAME {
+                        let out = match output {
+                            Some(o) => o.clone(),
+                            None => mios_build::artifacts::output_dir(&config, root, format)?,
+                        };
+                        let iso = mios_build::field_hypervisor::build(&config, &out)?;
+                        println!("[miosd] {format} artifact: {}", iso.display());
+                        return Ok(());
+                    }
                     if *plan {
                         let plan = mios_build::artifacts::plan(
                             &config,
@@ -1972,6 +1981,9 @@ async fn main() {
             let result = mios_resolver::resolve_merged(Some(root), false)
                 .map_err(|e| e.to_string())
                 .and_then(|config| {
+                    if format == mios_build::field_hypervisor::NAME {
+                        return mios_build::field_hypervisor::boot_test(&config, disk, serial_log);
+                    }
                     mios_build::artifacts::boot_test(&config, format, disk, identity, serial_log)
                 });
             match result {
