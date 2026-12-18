@@ -19,6 +19,7 @@ ConditionPathExists=|/var/lib/flatpak/app/com.google.ChromeDev
 ConditionPathExists=|%h/.local/share/flatpak/app/com.google.ChromeDev
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Type=simple
 User=mios-ai
 Group=mios-ai

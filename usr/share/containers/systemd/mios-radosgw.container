@@ -33,6 +33,7 @@ Volume=/var/lib/mios/radosgw:/var/lib/radosgw:Z
 WantedBy=multi-user.target
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Delegate=yes
 Restart=always
 RestartSec=10s

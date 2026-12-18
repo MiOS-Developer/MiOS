@@ -4738,6 +4738,7 @@ main() {
     check_libexec_python_shebangs
     check_db_ssot_export
     check_pip_audit
+    check_floated_env_backed
     check_legibility_ratchet
     check_grandfather_ceiling
     check_legacy_archive
@@ -6059,6 +6060,39 @@ check_pip_audit() {
     local out; out="$("$bin" -r "$lock" --no-deps --disable-pip --progress-spinner off 2>&1)" || {
         _violations_from "check_pip_audit: " "$out"; return; }
     echo "[98-drift-checks]   no known-vulnerable Python pins"
+}
+
+# --- task_2003: every unit floating ${MIOS_*} is backed by an EnvironmentFile and the var is resolver-produced ---
+check_floated_env_backed() {
+    echo "[98-drift-checks] every floated MIOS_* is produced by the resolver and backed by an EnvironmentFile"
+    [[ "$(uname -s)" == Linux ]] || { echo "[98-drift-checks]   SOFT-skip: not Linux"; return 0; }
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 - <<'PYEOF' 2>&1
+import pathlib, re, sys
+base = pathlib.Path("usr/share/mios/reference/env-baseline.txt")
+if not base.is_file():
+    sys.exit(0)
+prod = {l.split("=", 1)[0] for l in base.read_text().splitlines() if "=" in l}
+back = re.compile(r"^EnvironmentFile=-?/etc/mios/(userenv\.sh|install\.env)\s*$")
+flt = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)[^}]*\}|\$(MIOS_[A-Z0-9_]+)")
+dirv = re.compile(r"^(Exec\w*|Environment|Listen\w+|Label|PublishPort|Annotation)=")
+ext = {".service", ".socket", ".container", ".timer", ".path"}
+for d in ("usr/lib/systemd/system", "usr/share/containers/systemd", "etc/systemd/system"):
+    for p in sorted(pathlib.Path(d).rglob("*")):
+        if p.suffix not in ext or not p.is_file():
+            continue
+        lines = [l.strip() for l in p.read_text(errors="replace").splitlines()]
+        names = {m.group(1) or m.group(2) for l in lines if dirv.match(l) for m in flt.finditer(l)}
+        if not names:
+            continue
+        if not any(back.match(l) for l in lines):
+            print("%s floats %s without EnvironmentFile=-/etc/mios/userenv.sh" % (p, ",".join(sorted(names))))
+        for n in sorted(names - prod):
+            print("%s floats %s not produced by the resolver" % (p, n))
+PYEOF
+)"
+    [[ -z "$out" ]] || { _violations_from "check_floated_env_backed: " "$out"; return; }
+    echo "[98-drift-checks]   all floated MIOS_* are produced and backed"
 }
 
 main "$@"

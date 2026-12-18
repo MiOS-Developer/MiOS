@@ -27,6 +27,7 @@ Volume=/etc/rancher/k3s:/etc/rancher/k3s:z
 WantedBy=multi-user.target
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Delegate=yes
 ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
 Restart=always

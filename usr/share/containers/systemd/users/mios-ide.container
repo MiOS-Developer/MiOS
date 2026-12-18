@@ -34,6 +34,7 @@ Volume=/:/workspaces/MiOS:rslave
 WantedBy=default.target
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 CPUQuota=400%
 CPUWeight=50
 Delegate=yes

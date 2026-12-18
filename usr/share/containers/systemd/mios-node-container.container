@@ -29,5 +29,6 @@ Volume=/etc/machine-id:/etc/machine-id:ro
 WantedBy=
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Delegate=yes
 Restart=always
