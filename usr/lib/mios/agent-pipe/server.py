@@ -4955,6 +4955,13 @@ def main() -> int:
     tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
     from mios_callers import LocalCallers
     served = _TailnetSignIn(LocalCallers(app, {"/portal/session"}), local_port=PORT, tailnet=tailnet)
+    from mios_pipe.routing import portal_person
+    person = portal_person.person_mode()
+    if person:      # a person's Portal (mios-portal-person@.service): only its own unix socket, only its own account
+        if not inherited_sockets or any(s.family != _socket.AF_UNIX for s in inherited_sockets):
+            log.error("a person's Portal serves only the unix socket systemd hands it")
+            return 2
+        served = portal_person.PersonGate(app)
 
     # The websocket ping to every browser: [portal.terminal].ws_ping_interval_s / ws_ping_timeout_s (the resumable
     # terminal's heartbeat runs below it; portal_term.settings checks they nest). Unset: uvicorn's own.
@@ -4976,6 +4983,8 @@ def main() -> int:
 
     async def _serve_all():
         http_cls = _make_peercred_protocol()
+        if person:
+            http_cls = portal_person.guard_protocol(http_cls)
         if inherited_sockets:
             log.info("using %d systemd listeners", len(inherited_sockets))
             config = uvicorn.Config(

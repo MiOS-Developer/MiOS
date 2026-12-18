@@ -1,0 +1,33 @@
+# AI-hint: One person's own MiOS Portal: the agent-pipe program run as the person's Linux account (instance = login) with MIOS_PORTAL_PERSON=1, so the Portal's apps, terminals, agents and settings act with that person's rights and files, never the owner's. It serves only the unix socket mios-portal-person@.socket hands it and admits only the person and the owner's Portal process (portal_person.PersonGate, guard_protocol). It gets no owner credential, no login-database key and no agent-pipe.env.
+# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/lib/mios/agent-pipe/server.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]
+[Unit]
+Description='MiOS' Portal of %i (runs as %i)
+Documentation=file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py
+Requires=mios-portal-person@%i.socket
+After=mios-portal-person@%i.socket network-online.target
+Wants=mios-ttyd-person@%i.service
+ConditionPathExists=/usr/lib/mios/agents/.venv/bin/python3
+
+[Service]
+Type=simple
+Sockets=mios-portal-person@%i.socket
+User=%i
+Group=%i
+EnvironmentFile=-/etc/mios/install.env
+Environment=MIOS_PORTAL_PERSON=1
+WorkingDirectory=~
+ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=60s
+TimeoutStopSec=35s
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+# The person's own home: the kernel keeps them out of everyone else's.
+ReadWritePaths=-/var/home -/home

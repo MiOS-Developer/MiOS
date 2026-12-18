@@ -1,0 +1,15 @@
+# AI-hint: Socket of one person's own MiOS Portal ([desktop.portal.person]); the instance is the person's login. Only that person and the owner's Portal process (group mios-ai = [desktop.portal.person].front_user) may open it; mios-account-sync starts it while the person has a Linux login here and the login database gives them "portal".
+# AI-related: /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person]
+[Unit]
+Description='MiOS' Portal socket of %i
+Documentation=file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py
+
+[Socket]
+# [desktop.portal.person].socket with {user} = %i
+ListenStream=/run/mios-portal-person/%i.sock
+SocketUser=%i
+SocketGroup=mios-ai
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Service=mios-portal-person@%i.service
