@@ -4337,6 +4337,25 @@ allowed_identities = []
 # Every image in the MiOS-owned namespace ([image].name's parent) must be
 # sigstoreSigned by keys directly under /usr/share/pki/containers; the renderer,
 # `mios-gate signature-policy` and 49-cosign-policy.sh each refuse anything else.
+# Sigstore/SBOM bake toolchain (task_2148). Intent only, per ADR-0003: each tool
+# floats to the newest upstream release whose tag matches tag_re, and the bake
+# proves the binary against that release's own checksums file (sha256sum -c)
+# before installing it; the resolved tag + sha256 are build output
+# (version manifest + SBOM binaries.tsv). No pipe-to-shell installer anywhere.
+# {tag} = release tag, {bare} = tag without the leading "v", {arch} = amd64|arm64.
+[security.toolchain.cosign]
+release_url = "https://github.com/sigstore/cosign/releases/download"   # channel: [security.sigstore].cosign_major; asset cosign-linux-{arch}, proven by cosign_checksums.txt
+[security.toolchain.syft]
+release_url = "https://github.com/anchore/syft/releases/download"
+tag_re = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+asset = "syft_{bare}_linux_{arch}.tar.gz"   # tarball; the syft binary is extracted
+checksums = "syft_{bare}_checksums.txt"
+[security.toolchain.rekor-cli]
+release_url = "https://github.com/sigstore/rekor/releases/download"
+tag_re = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+asset = "rekor-cli-linux-{arch}"
+checksums = "rekor_checksums.txt"
+
 # Ruling Q4: one MiOS key plus a backup, both operator-held publisher secrets
 # (task_3536). Only the public halves ship, from the tree's usr/share/pki/containers/,
 # and the image build fails until they are there.

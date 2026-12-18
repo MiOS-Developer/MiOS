@@ -21,7 +21,8 @@ if ! command -v cosign >/dev/null 2>&1; then
     # shellcheck source=automation/lib/upstream-latest.sh
     source "$(dirname "$0")/lib/upstream-latest.sh"
     _here_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    COSIGN_RELEASE_URL="${MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL:?SSOT cosign release URL unresolved}"
+    COSIGN_RELEASE_URL="$(MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.cosign release_url "")"
+    [[ -n "$COSIGN_RELEASE_URL" ]] || die "SSOT [security.toolchain.cosign] release_url unresolved"
     COSIGN_MAJOR="$(MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.sigstore cosign_major "")"
     case "$(uname -m)" in x86_64) _cosign_arch=amd64 ;; aarch64) _cosign_arch=arm64 ;; *) die "No cosign build for $(uname -m)" ;; esac
     mios_log "Resolving newest cosign release${COSIGN_MAJOR:+ (v${COSIGN_MAJOR} channel)}"
@@ -30,6 +31,26 @@ if ! command -v cosign >/dev/null 2>&1; then
     read -r COSIGN_VERSION _cosign_sha <<< "$_cosign_out"
     mios_record_resolved cosign "$COSIGN_VERSION" "https://github.com/sigstore/cosign/releases/tag/${COSIGN_VERSION}" "$_cosign_sha"
     mios_ok "cosign ${COSIGN_VERSION} installed (sha256 ${_cosign_sha:0:16}...)"
+fi
+
+# rekor-cli: same checksum-proven float as cosign, declared in [security.toolchain.rekor-cli].
+if ! command -v rekor-cli >/dev/null 2>&1; then
+    # shellcheck source=automation/lib/upstream-latest.sh
+    source "$(dirname "$0")/lib/upstream-latest.sh"
+    _tc() { MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.rekor-cli "$1" ""; }
+    _rk_url="$(_tc release_url)"; _rk_re="$(_tc tag_re)"; _rk_asset="$(_tc asset)"; _rk_sums="$(_tc checksums)"
+    [[ -n "$_rk_url" && -n "$_rk_re" && -n "$_rk_asset" && -n "$_rk_sums" ]] || die "SSOT [security.toolchain.rekor-cli] incomplete"
+    case "$(uname -m)" in x86_64) _rk_arch=amd64 ;; aarch64) _rk_arch=arm64 ;; *) die "No rekor-cli build for $(uname -m)" ;; esac
+    _rk_tag="$(mios_latest_git_tag_matching "${_rk_url%/releases/download*}.git" "$_rk_re")" || die "rekor-cli: newest release unresolved"
+    _rk_asset="${_rk_asset//\{arch\}/$_rk_arch}"; _rk_asset="${_rk_asset//\{tag\}/$_rk_tag}"; _rk_asset="${_rk_asset//\{bare\}/${_rk_tag#v}}"
+    _rk_tmp="$(mktemp -d)"
+    scurl -fsSL "${_rk_url}/${_rk_tag}/${_rk_sums}" -o "$_rk_tmp/sums" || die "rekor-cli ${_rk_tag}: ${_rk_sums} unavailable"
+    _rk_sha="$(mios_sha256_from_sums "$_rk_tmp/sums" "$_rk_asset")" || die "rekor-cli ${_rk_tag}: no checksum for ${_rk_asset}"
+    mios_fetch_verified "${_rk_url}/${_rk_tag}/${_rk_asset}" "$_rk_tmp/rekor-cli" "$_rk_sha" "rekor-cli ${_rk_tag}" || die "rekor-cli verification failed"
+    install -D -m 0755 "$_rk_tmp/rekor-cli" /usr/bin/rekor-cli
+    rm -rf -- "$_rk_tmp"
+    mios_record_resolved rekor-cli "$_rk_tag" "https://github.com/sigstore/rekor/releases/tag/${_rk_tag}" "$_rk_sha"
+    mios_ok "rekor-cli ${_rk_tag} installed (sha256 ${_rk_sha:0:16}...)"
 fi
 
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

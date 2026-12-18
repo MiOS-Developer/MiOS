@@ -561,6 +561,39 @@ check_no_hardcode() {
 
 }
 
+# task_2148: nothing unverified executes in the bake that produces the signed
+# image. A downloader (curl/wget/scurl) piped into a shell, or fed to one by
+# command substitution, is forbidden in automation/*.sh and usr/libexec; fetch a
+# binary and prove it with sha256sum -c (see automation/lib/upstream-latest.sh).
+# Backslash-continued lines are joined first; comment lines are ignored.
+check_no_curl_pipe_sh() {
+    local f hits="" out
+    local -a files=()
+    while IFS= read -r f; do
+        [[ "$f" == */98-drift-checks.sh ]] && continue
+        files+=("$f")
+    done < <(find "$ROOT/automation" -maxdepth 1 -name '*.sh' -type f 2>/dev/null; \
+             find "$ROOT/usr/libexec" -type f 2>/dev/null)
+    for f in "${files[@]}"; do
+        out="$(awk '
+            { line=$0; sub(/^[ \t]+/,"",line) }
+            line ~ /^#/ { next }
+            { buf = buf $0; if (buf ~ /\\$/) { sub(/\\$/,"",buf); next }
+              if (buf ~ /(curl|wget|scurl)[^#]*\|[ \t]*(sudo[ \t]+)?(env[ \t]+[A-Za-z_]+=[^ ]+[ \t]+)?(\/[a-z\/]*)?(ba|da|z)?sh([ \t]|$)/ ||
+                  buf ~ /(ba|da|z)?sh[ \t]+(-[a-z]+[ \t]+)*[^#]*\$\([ \t]*(curl|wget|scurl)/ ||
+                  buf ~ /(ba|da|z)?sh[ \t]*<[ \t]*<?\([ \t]*(curl|wget|scurl)/)
+                  { print FILENAME ": " substr(buf,1,120) }
+              buf="" }' "$f" 2>/dev/null)" || true
+        [[ -n "$out" ]] && hits+="$out"$'\n'
+    done
+    if [[ -n "$hits" ]]; then
+        printf '%s' "$hits" | sed 's/^/    /' >&2
+        _violation "NO-CURL-PIPE-SH (task_2148): a downloader piped into a shell in the bake path -- download the binary and verify it with sha256sum -c against the release checksums"
+    else
+        echo "[98-drift-checks]   no curl|sh pipe-to-shell installer in automation/*.sh or usr/libexec"
+    fi
+}
+
 check_no_hardcode_version() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-version-lint"
@@ -4157,6 +4190,7 @@ main() {
     check_surface_parity
     check_no_hardcode
     check_no_hardcode_version
+    check_no_curl_pipe_sh
     check_pod_quadlets
     check_egress_firewall
     check_blade_dropins
