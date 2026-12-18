@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import platform
 import socket
 import subprocess
@@ -27,7 +28,7 @@ def _as_int(v, default: int = 0) -> int:
 
 def local_blade_name() -> str:
     try:
-        h = str(os.environ.get("MIOS_IDENTITY_HOSTNAME") or "").strip()
+        h = str(env_str("MIOS_IDENTITY_HOSTNAME") or "").strip()
         if not h:
             h = str((_toml_section("identity") or {}).get("hostname") or "").strip()
         if not h:

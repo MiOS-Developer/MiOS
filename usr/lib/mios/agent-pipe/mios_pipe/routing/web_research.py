@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import Optional
 from urllib.parse import urlsplit
@@ -177,7 +178,7 @@ def _load_anchor_stopwords() -> frozenset:
     """Resolve the anchor stopword screen from SSOT: MIOS_SEARCH_ANCHOR_STOPWORDS, the
     CSV the resolver emits for [search].anchor_stopwords (Law 9: one canonical name, so
     the override is reachable) -> that table -> empty (degrade-open). Lowercased."""
-    _csv = os.environ.get("MIOS_SEARCH_ANCHOR_STOPWORDS")
+    _csv = env_str("MIOS_SEARCH_ANCHOR_STOPWORDS")
     if _csv not in (None, ""):
         return frozenset(t.strip().lower() for t in _csv.split(",") if t.strip())
     _v = _toml_section("search").get("anchor_stopwords")
@@ -326,13 +327,13 @@ def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
 def _resolve_webtool_hostport(url_env: str, port_env: str, toml_key: str) -> tuple[str, int]:
     """Resolve a local webtool's (host, port) from SSOT env or mios.toml [ports]."""
     from urllib.parse import urlsplit
-    raw_url = os.environ.get(url_env, "").strip()
+    raw_url = env_str(url_env, "").strip()
     if raw_url:
         parsed = urlsplit(raw_url)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         return host, port
-    raw_port = os.environ.get(port_env, "").strip()
+    raw_port = env_str(port_env, "").strip()
     if raw_port.isdigit():
         return "127.0.0.1", int(raw_port)
     try:

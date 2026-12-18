@@ -9,6 +9,7 @@ import asyncio
 import datetime
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 import logging
@@ -126,7 +127,7 @@ _VISION_FETCH_FAILED_MSG = (
     "be a web page, a video, or unreachable). Upload the image directly, or share a "
     "direct image link (.png/.jpg/.gif), and I'll describe what's actually in it.")
 
-_VISION_MAX_BYTES = int(os.environ.get("MIOS_VISION_MAX_BYTES", str(40 * 1024 * 1024)))
+_VISION_MAX_BYTES = int(env_str("MIOS_VISION_MAX_BYTES", str(40 * 1024 * 1024)))
 
 def _vision_msg_response(msg: str, streaming: bool, chat_id: str, model: str) -> Any:
     """An honest vision message as a real OpenAI assistant turn (chat.completion /
@@ -1208,7 +1209,7 @@ async def _apply_client_tools_verity(msg: dict, messages: list, base_req: dict,
     content = str(msg.get("content") or "").strip()
     if not content:
         return msg
-    enabled = os.environ.get("MIOS_VERITY_ANTIFAB_ENABLE", "true").strip().lower() not in {
+    enabled = env_str("MIOS_VERITY_ANTIFAB_ENABLE", "true").strip().lower() not in {
         "false", "0", "no", "off"
     }
     if not enabled:

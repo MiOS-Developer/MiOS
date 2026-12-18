@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Optional, TypeAlias
@@ -29,7 +30,7 @@ _loads_lenient: Callable[[str], Any] | None = None
 _embed_one: EmbedOne | None = None
 
 _EMBED_COOLDOWN_SECS = float(
-    os.environ.get("MIOS_EMBED_COOLDOWN_SECS", "60") or 60)
+    env_str("MIOS_EMBED_COOLDOWN_SECS", "60") or 60)
 _embed_cooldown_until = 0.0
 
 def _embed_in_cooldown() -> bool:
@@ -237,7 +238,7 @@ async def _ensure_verb_embeddings() -> None:
                     try:
                         await pg_execute(
                             "UPDATE verb SET emb = %(emb)s::vector, emb_model = %(model)s, emb_version = %(ver)s WHERE name = %(name)s",
-                            {"emb": vec, "model": os.environ.get("MIOS_AI_EMBED_MODEL") or "nomic-embed-text", "ver": fp, "name": vname}
+                            {"emb": vec, "model": env_str("MIOS_AI_EMBED_MODEL") or "nomic-embed-text", "ver": fp, "name": vname}
                         )
                     except Exception as e_up:
                         log.debug("Failed to update database verb embedding for %s: %s", vname, e_up)
@@ -279,19 +280,19 @@ async def _ensure_verb_embeddings() -> None:
 _APP_EMBEDDINGS: dict[str, dict[str, Any]] = {}   # key -> {vec, record}
 _APP_INV_MTIME: float = 0.0
 _APP_INV_LOCK = asyncio.Lock()
-_APP_INV_CACHE_FILE = os.environ.get(
+_APP_INV_CACHE_FILE = env_str(
     "MIOS_APP_INV_CACHE",
     "/var/lib/mios/agent-env/apps-inventory.ndjson",
 )
-_APP_EMBED_PERSIST = os.environ.get(
+_APP_EMBED_PERSIST = env_str(
     "MIOS_APP_EMBED_PERSIST",
     "/var/lib/mios/agent-env/apps-embeddings.json",
 )
-_MCP_EMBED_PERSIST = os.environ.get(
+_MCP_EMBED_PERSIST = env_str(
     "MIOS_MCP_EMBED_PERSIST",
     "/var/lib/mios/agent-env/mcp-embeddings.json",
 )
-_VERB_EMBED_PERSIST = os.environ.get(
+_VERB_EMBED_PERSIST = env_str(
     "MIOS_VERB_EMBED_PERSIST",
     "/var/lib/mios/agent-env/verb-embeddings.json",
 )

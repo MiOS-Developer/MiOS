@@ -8,6 +8,7 @@ import base64
 import hashlib
 import ntpath
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import shlex
 import uuid
@@ -54,7 +55,7 @@ def _sandbox_wrap_cmd(tool: str, cmd: str,
                       profile: "mios_sandbox.SandboxProfile",
                       session_id: Optional[str] = None) -> "tuple":
     import subprocess
-    cephfs_enable = os.environ.get("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+    cephfs_enable = env_str("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if cephfs_enable:
         # A digest preserves stable isolation for arbitrary external IDs without
         # separator filtering, truncation aliases or shell-significant Unicode.

@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 from typing import Optional
@@ -755,7 +756,7 @@ async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
         "node_results": results,
     }
 
-RUN_TEMPLATE_ENABLE = str(os.environ.get("MIOS_RUN_TEMPLATE")
+RUN_TEMPLATE_ENABLE = str(env_str("MIOS_RUN_TEMPLATE")
                           or _toml_section("run_template").get("enable", "true")
                           ).strip().lower() in {"1", "true", "yes"}
 

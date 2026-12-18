@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 import logging
@@ -453,7 +454,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                 out_val = f"Verb-Output Schema: {(n.get('output') or '').strip()}"
             formatted_nodes.append(f"[{label}]:\n{out_val}")
         merged = "\n\n".join(formatted_nodes)
-        _synth_cap = int(os.environ.get("MIOS_SWARM_SYNTH_RESEARCH_CAP", "7000")
+        _synth_cap = int(env_str("MIOS_SWARM_SYNTH_RESEARCH_CAP", "7000")
                          or 7000)
         _seen: set = set()
         _grounds: list = []

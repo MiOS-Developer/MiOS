@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 import uuid
 import logging
@@ -132,7 +133,7 @@ def configure(*, app=None, agent_registry=None, verb_catalog=None,
         g["_reload_membership"] = reload_membership
 
 A2A_PROTOCOL_VERSION = str(
-    os.environ.get("MIOS_A2A_PROTOCOL_VERSION")
+    env_str("MIOS_A2A_PROTOCOL_VERSION")
     or (_toml_section("a2a") or {}).get("protocol_version")
     or "1.0").strip()
 
@@ -213,7 +214,7 @@ def _build_agent_card() -> dict:
             "outputModes": ["text/plain"],
         })
     card: dict = {
-        "name": os.environ.get("MIOS_A2A_AGENT_NAME", "MiOS AI"),
+        "name": env_str("MIOS_A2A_AGENT_NAME", "MiOS AI"),
         "description": app.description,
         "version": app.version,
         "supportedInterfaces": [
@@ -225,7 +226,7 @@ def _build_agent_card() -> dict:
         "provider": {
             "organization": "MiOS",
             # [urls].repo under its one canonical name (ADR-0016 Decision 1).
-            "url": os.environ.get(
+            "url": env_str(
                 "MIOS_URLS_REPO", "https://github.com/mios-developer/MiOS.git"),
         },
         "capabilities": {
@@ -281,7 +282,7 @@ def _build_agent_passport() -> dict:
     ap = _toml_section("agent_passport") or {}
     ident = _toml_section("identity") or {}
     base = f"http://localhost:{PORT}"
-    domain = str(os.environ.get("MIOS_PUBLIC_DOMAIN") or ap.get("domain") or (_toml_section("a2a") or {}).get("public_domain") or "localhost")
+    domain = str(env_str("MIOS_PUBLIC_DOMAIN") or ap.get("domain") or (_toml_section("a2a") or {}).get("public_domain") or "localhost")
     agent_id = str((_toml_section("ai") or {}).get("agent_model") or "MiOS AI")
     cur = str(ap.get("spend_currency") or "USD")
     now = int(time.time())
@@ -339,7 +340,7 @@ def _build_agent_passport() -> dict:
     revurl = ap.get("revocation_list_url")
     if revurl:
         doc["revocationListUrl"] = str(revurl)
-    keypath = (os.environ.get("MIOS_AGENT_PASSPORT_KEY")
+    keypath = (env_str("MIOS_AGENT_PASSPORT_KEY")
                or str(ap.get("signing_key_path") or ""))
     signed = False
     if keypath and os.path.isfile(keypath):
@@ -404,14 +405,14 @@ def _build_agntcy_manifest() -> dict:
         "$schema": ("https://github.com/agntcy/oasf/blob/main/"
                     f"schema/v{AGNTCY_OASF_SCHEMA_VERSION}/agent.json"),
         "oasf_version": AGNTCY_OASF_SCHEMA_VERSION,
-        "id": os.environ.get("MIOS_AGNTCY_AGENT_ID",
+        "id": env_str("MIOS_AGNTCY_AGENT_ID",
                              "agent.mios.local-mios"),
         "name": card.get("name"),
         "description": card.get("description"),
         "version": card.get("version"),
         "vendor": "MiOS",
         "homepage": (card.get("provider") or {}).get("url"),
-        "license": os.environ.get("MIOS_AGNTCY_LICENSE", "MIT"),
+        "license": env_str("MIOS_AGNTCY_LICENSE", "MIT"),
         "protocols": [
             {
                 "name": "A2A",
@@ -531,7 +532,7 @@ def _a2a_context(ctx_id: str) -> dict:
     }
 
 def _principal_mode() -> str:
-    raw = str(os.environ.get(
+    raw = str(env_str(
         "MIOS_A2A_PRINCIPAL_MODE",
         str((_toml_section("agent_passport") or {}).get("principal_mode", "off")))
         ).strip().lower()
@@ -572,7 +573,7 @@ def _a2a_principal_metadata(text: str, peer_id: str,
     return _a2a_pp.build_metadata(PASSPORT_AGENT_NAME, principal, peer_id,
                                   context_id, text, _passport_sign)
 
-_CRL_PATH = os.environ.get("MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json")
+_CRL_PATH = env_str("MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json")
 _CRL_CACHE: dict = {"mtime": -1.0, "crl": None}
 
 def _load_crl() -> "mios_crl.CRL":
@@ -707,7 +708,7 @@ def _a2a_verify_principal(in_msg: dict) -> "tuple[Optional[bool], str, dict]":
 
 _A2A_TASKS: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
 _A2A_TASKS_LOCK = asyncio.Lock()
-_A2A_TASKS_MAX = int(os.environ.get("MIOS_A2A_TASKS_MAX", "512"))
+_A2A_TASKS_MAX = int(env_str("MIOS_A2A_TASKS_MAX", "512"))
 _A2A_TERMINAL = {_TS_COMPLETED, _TS_FAILED, _TS_CANCELED, _TS_REJECTED}
 
 _A2A_ERR_TASK_NOT_FOUND = -32001
@@ -826,7 +827,7 @@ async def _a2a_dispatch_send(task: dict) -> dict:
     await _a2a_task_record(task)
     await _a2a_fire_push_notifications(task)
     body = {
-        "model": os.environ.get("MIOS_A2A_DEFAULT_MODEL", "MiOS AI"),
+        "model": env_str("MIOS_A2A_DEFAULT_MODEL", "MiOS AI"),
         "messages": [{"role": "user", "content": text}],
         "stream": False,
         "metadata": {"chat_id": task.get("contextId") or task["id"]},
@@ -1069,7 +1070,7 @@ async def _a2a_jsonrpc_dispatch(msg: dict) -> dict:
 
     return _a2a_rpc_err(mid, -32601, f"unknown method: {method}")
 
-_A2A_STREAM_ENABLED = os.environ.get("MIOS_A2A_STREAM", "1") != "0"
+_A2A_STREAM_ENABLED = env_str("MIOS_A2A_STREAM", "1") != "0"
 
 def _a2a_sse(mid, result=None, error=None) -> bytes:
     """One A2A JSON-RPC-over-SSE frame (data: <json>\\n\\n)."""

@@ -16,30 +16,8 @@ import json
 import logging
 import collections.abc
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 
-class _StrippedEnviron(collections.abc.MutableMapping):
-    def __init__(self, original):
-        self._original = original
-
-    def __getitem__(self, key):
-        val = self._original[key]
-        if isinstance(val, str):
-            return val.strip("'\"")
-        return val
-
-    def __setitem__(self, key, value):
-        self._original[key] = value
-
-    def __delitem__(self, key):
-        del self._original[key]
-
-    def __iter__(self):
-        return iter(self._original)
-
-    def __len__(self):
-        return len(self._original)
-
-os.environ = _StrippedEnviron(os.environ)
 import random
 import re
 import shlex
@@ -308,14 +286,14 @@ _WEB_TOML = _toml_section("web_research")
 _AGENT_PIPE_TOML = _toml_section("agent_pipe") or {}
 # MIOS_KNOWLEDGE_* env vars stay as runtime overrides; the trailing literal is
 _KN_TOML = _toml_section("knowledge")
-WEB_CONCURRENCY = int(os.environ.get("MIOS_WEB_CONCURRENCY", "3"))
-WEB_DISPATCH_JITTER_S = float(os.environ.get("MIOS_WEB_DISPATCH_JITTER_S", "0.15"))
+WEB_CONCURRENCY = int(env_str("MIOS_WEB_CONCURRENCY", "3"))
+WEB_DISPATCH_JITTER_S = float(env_str("MIOS_WEB_DISPATCH_JITTER_S", "0.15"))
 _web_sem = asyncio.Semaphore(max(1, WEB_CONCURRENCY))
 
-TRACE_ENABLE = os.environ.get("MIOS_TRACE_ENABLE", "1").strip().lower() \
+TRACE_ENABLE = env_str("MIOS_TRACE_ENABLE", "1").strip().lower() \
     not in ("0", "false", "no", "off", "")
-TRACE_MAX_TRACES = int(os.environ.get("MIOS_TRACE_MAX_TRACES", "256") or 256)
-TRACE_MAX_SPANS = int(os.environ.get("MIOS_TRACE_MAX_SPANS_PER_TRACE", "128") or 128)
+TRACE_MAX_TRACES = int(env_str("MIOS_TRACE_MAX_TRACES", "256") or 256)
+TRACE_MAX_SPANS = int(env_str("MIOS_TRACE_MAX_SPANS_PER_TRACE", "128") or 128)
 _TRACER = mios_trace.Tracer(enabled=TRACE_ENABLE, max_traces=TRACE_MAX_TRACES,
                             max_spans_per_trace=TRACE_MAX_SPANS)
 _trace_id_var: "contextvars.ContextVar" = contextvars.ContextVar("mios_trace_id", default="")
@@ -323,23 +301,23 @@ _span_id_var: "contextvars.ContextVar" = contextvars.ContextVar("mios_span_id", 
 
 _otel_toml = _toml_section("observability") or {}
 _DEBUG_ENABLE = (
-    str(os.environ.get("MIOS_DEBUG_ENABLE") or _otel_toml.get("debug", "true"))
+    str(env_str("MIOS_DEBUG_ENABLE") or _otel_toml.get("debug", "true"))
     .strip().lower() not in {"false", "0", "no", "off", ""}
 )
 _OTEL_ENABLE = (
-    str(os.environ.get("MIOS_OTEL_ENABLE") or _otel_toml.get("otel_enable", "false"))
+    str(env_str("MIOS_OTEL_ENABLE") or _otel_toml.get("otel_enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""}
 )
 # Law 5/7: the collector's port resolves from the SSOT name, never a bare literal.
 # [observability].otel_endpoint ships a ${MIOS_PORTS_OTELCOL_OTLP} placeholder and
 # os.path.expandvars leaves it VERBATIM when the var is unset, so an unexpanded
 # value is not an endpoint -- drop it and rebuild from the resolved port.
-_OTEL_PORT = os.environ.get("MIOS_PORTS_OTELCOL_OTLP", "8575")
+_OTEL_PORT = env_str("MIOS_PORTS_OTELCOL_OTLP", "8575")
 _otel_cfg_endpoint = str(_otel_toml.get("otel_endpoint") or "").strip()
 if "${" in _otel_cfg_endpoint:
     _otel_cfg_endpoint = ""
 _OTEL_ENDPOINT = (
-    str(os.environ.get("MIOS_OTEL_ENDPOINT") or _otel_cfg_endpoint
+    str(env_str("MIOS_OTEL_ENDPOINT") or _otel_cfg_endpoint
         or "http://localhost:%s" % _OTEL_PORT)
     .strip()
 )
@@ -402,44 +380,44 @@ def _traced_stage(name: str):
         return wrapper
     return deco
 
-EMB_MODEL = os.environ.get("MIOS_PGVECTOR_EMB_MODEL", "nomic-embed-text")
-EMB_VERSION = os.environ.get("MIOS_PGVECTOR_EMB_VERSION", "nomic-768-v1")
-CATALOG_FAIL_MODE = str(os.environ.get("MIOS_CATALOG_FAIL_MODE", "warn")).strip().lower()
-SCRATCHPAD_PERSIST = str(os.environ.get("MIOS_SCRATCHPAD_PERSIST", "1")).strip().lower() \
+EMB_MODEL = env_str("MIOS_PGVECTOR_EMB_MODEL", "nomic-embed-text")
+EMB_VERSION = env_str("MIOS_PGVECTOR_EMB_VERSION", "nomic-768-v1")
+CATALOG_FAIL_MODE = str(env_str("MIOS_CATALOG_FAIL_MODE", "warn")).strip().lower()
+SCRATCHPAD_PERSIST = str(env_str("MIOS_SCRATCHPAD_PERSIST", "1")).strip().lower() \
     not in ("0", "false", "no", "off", "")
 
-WEB_RESEARCH_ENABLED = os.environ.get(
+WEB_RESEARCH_ENABLED = env_str(
     "MIOS_WEB_RESEARCH_ENABLED", "true").lower() not in {"false", "0", "no"}
 WEB_RESEARCH_PASSES = max(1, _cfg_num(_WEB_TOML, "MIOS_WEB_RESEARCH_PASSES", "passes", 4))
-WEB_RESEARCH_RESULTS = int(os.environ.get("MIOS_WEB_RESEARCH_RESULTS", "8"))
-WEB_RESEARCH_FANOUT = int(os.environ.get(
-    "MIOS_WEB_RESEARCH_FANOUT", os.environ.get("MIOS_WEB_FANOUT", "3")))
-WEB_RESEARCH_FETCH_N = int(os.environ.get("MIOS_WEB_RESEARCH_FETCH_N", "5"))
-WEB_RESEARCH_FETCH_CHARS = int(os.environ.get("MIOS_WEB_RESEARCH_FETCH_CHARS", "3000"))
-WEB_RESEARCH_BLOCK_CHARS = int(os.environ.get("MIOS_WEB_RESEARCH_BLOCK_CHARS", "1200"))
-WEB_RESEARCH_SEARCH_TIMEOUT = float(os.environ.get("MIOS_WEB_RESEARCH_SEARCH_TIMEOUT_S", "30"))
-WEB_RESEARCH_FETCH_TIMEOUT = float(os.environ.get("MIOS_WEB_RESEARCH_FETCH_TIMEOUT_S", "12"))
-WEB_RESEARCH_CRAWL_FALLBACK = os.environ.get(
+WEB_RESEARCH_RESULTS = int(env_str("MIOS_WEB_RESEARCH_RESULTS", "8"))
+WEB_RESEARCH_FANOUT = int(env_str(
+    "MIOS_WEB_RESEARCH_FANOUT", env_str("MIOS_WEB_FANOUT", "3")))
+WEB_RESEARCH_FETCH_N = int(env_str("MIOS_WEB_RESEARCH_FETCH_N", "5"))
+WEB_RESEARCH_FETCH_CHARS = int(env_str("MIOS_WEB_RESEARCH_FETCH_CHARS", "3000"))
+WEB_RESEARCH_BLOCK_CHARS = int(env_str("MIOS_WEB_RESEARCH_BLOCK_CHARS", "1200"))
+WEB_RESEARCH_SEARCH_TIMEOUT = float(env_str("MIOS_WEB_RESEARCH_SEARCH_TIMEOUT_S", "30"))
+WEB_RESEARCH_FETCH_TIMEOUT = float(env_str("MIOS_WEB_RESEARCH_FETCH_TIMEOUT_S", "12"))
+WEB_RESEARCH_CRAWL_FALLBACK = env_str(
     "MIOS_WEB_RESEARCH_CRAWL_FALLBACK", "true").lower() not in {"false", "0", "no"}
-WEB_RESEARCH_MIN_CHARS = int(os.environ.get("MIOS_WEB_RESEARCH_MIN_CHARS", "300"))
+WEB_RESEARCH_MIN_CHARS = int(env_str("MIOS_WEB_RESEARCH_MIN_CHARS", "300"))
 WEB_RESEARCH_CRAWL_TIMEOUT = _cfg_num(_WEB_TOML, "MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "crawl_timeout_s", 45, float)
-WEB_RESEARCH_CRAWL_MAX = int(os.environ.get("MIOS_WEB_RESEARCH_CRAWL_MAX", "6"))
-WEB_RESEARCH_USE_NEWS_CATEGORY = os.environ.get(
+WEB_RESEARCH_CRAWL_MAX = int(env_str("MIOS_WEB_RESEARCH_CRAWL_MAX", "6"))
+WEB_RESEARCH_USE_NEWS_CATEGORY = env_str(
     "MIOS_WEB_RESEARCH_USE_NEWS_CATEGORY", "true").lower() not in {"false", "0", "no"}
-WEB_RESEARCH_TIME_RANGE = os.environ.get("MIOS_WEB_RESEARCH_TIME_RANGE", "").strip()
+WEB_RESEARCH_TIME_RANGE = env_str("MIOS_WEB_RESEARCH_TIME_RANGE", "").strip()
 WEB_RESEARCH_MAX_ATTEMPTS = max(1, _cfg_num(_WEB_TOML, "MIOS_WEB_RESEARCH_MAX_ATTEMPTS", "max_attempts", 5))
-_JUDGE_MODEL = os.environ.get(
-    "MIOS_WEB_RESEARCH_JUDGE_MODEL", os.environ.get("MIOS_DAEMON_MODEL", _STACK_MODEL))
-_JUDGE_ENDPOINT = os.environ.get(
+_JUDGE_MODEL = env_str(
+    "MIOS_WEB_RESEARCH_JUDGE_MODEL", env_str("MIOS_DAEMON_MODEL", _STACK_MODEL))
+_JUDGE_ENDPOINT = env_str(
     "MIOS_WEB_RESEARCH_JUDGE_ENDPOINT",
-    os.environ.get("MIOS_DAEMON_ENDPOINT", _LIGHT_BASE + "/v1")).rstrip("/")  # mios-llm-light (WS-0B)
+    env_str("MIOS_DAEMON_ENDPOINT", _LIGHT_BASE + "/v1")).rstrip("/")  # mios-llm-light (WS-0B)
 _JUDGE_BASE = (_JUDGE_ENDPOINT[:-3].rstrip("/") if _JUDGE_ENDPOINT.endswith("/v1") else _JUDGE_ENDPOINT)
 
-HEALTHGATE_CONNECT_TIMEOUT = float(os.environ.get("MIOS_AGENT_HEALTHGATE_CONNECT_S", "6"))
-HEALTHGATE_READ_TIMEOUT = float(os.environ.get("MIOS_AGENT_HEALTHGATE_READ_S", "120"))
+HEALTHGATE_CONNECT_TIMEOUT = float(env_str("MIOS_AGENT_HEALTHGATE_CONNECT_S", "6"))
+HEALTHGATE_READ_TIMEOUT = float(env_str("MIOS_AGENT_HEALTHGATE_READ_S", "120"))
 
-NODE_LIVENESS_TTL_S = float(os.environ.get("MIOS_NODE_LIVENESS_TTL_S", "45"))
-NODE_LIVENESS_CONNECT_S = float(os.environ.get("MIOS_NODE_LIVENESS_CONNECT_S", "6"))
+NODE_LIVENESS_TTL_S = float(env_str("MIOS_NODE_LIVENESS_TTL_S", "45"))
+NODE_LIVENESS_CONNECT_S = float(env_str("MIOS_NODE_LIVENESS_CONNECT_S", "6"))
 _NODE_LIVE: dict = {}  # name -> (probed_ts, reachable)
 
 def _is_remote_endpoint(ep: str) -> bool:
@@ -457,10 +435,10 @@ def _should_health_probe(cfg: dict) -> bool:
         return True
     return _is_remote_endpoint(cfg.get("endpoint", ""))
 
-SLOW_LANES = set(x.strip() for x in os.environ.get(
+SLOW_LANES = set(x.strip() for x in env_str(
     "MIOS_SLOW_LANES", "igpu,mobile,accelerator,cpu").split(",") if x.strip())
-SLOW_LANE_BLOCK_CHARS = int(os.environ.get("MIOS_SLOW_LANE_BLOCK_CHARS", "1500"))
-DEEPEN_LANES = set(x.strip() for x in os.environ.get(
+SLOW_LANE_BLOCK_CHARS = int(env_str("MIOS_SLOW_LANE_BLOCK_CHARS", "1500"))
+DEEPEN_LANES = set(x.strip() for x in env_str(
     "MIOS_DEEPEN_LANES",
     str(_toml_section("dispatch").get("deepen_lanes", "gpu,accelerator"))
     ).split(",") if x.strip())
@@ -471,14 +449,14 @@ from mios_pipe.scheduler.admission import (
 )
 
 LANE_TOOL_CAP = _parse_lane_caps(
-    os.environ.get("MIOS_LANE_TOOL_CAP")
+    env_str("MIOS_LANE_TOOL_CAP")
     or str(_toml_section("dispatch").get("lane_tool_cap", "igpu:15,mobile:15")))
 
-SLOW_LANE_TOOL_CAP = int(os.environ.get(
+SLOW_LANE_TOOL_CAP = int(env_str(
     "MIOS_SLOW_LANE_TOOL_CAP",
     str(_toml_section("dispatch").get("slow_lane_tool_cap", 12))) or 12)
 
-DEFAULT_TOOL_CAP = int(os.environ.get(
+DEFAULT_TOOL_CAP = int(env_str(
     "MIOS_DEFAULT_TOOL_CAP",
     str(_toml_section("dispatch").get("default_tool_cap", 24))) or 24)
 
@@ -489,10 +467,10 @@ DAG_NODE_RETRY = _dispatch_num("MIOS_DAG_NODE_RETRY", "dag_node_retry", 1)
 DAG_NODE_DEADLINE_S = _dispatch_num("MIOS_DAG_NODE_DEADLINE_S", "dag_node_deadline_s", 75, float)
 DAG_NODE_DEADLINE_SLOW_S = _dispatch_num(
     "MIOS_DAG_NODE_DEADLINE_SLOW_S", "dag_node_deadline_slow_s", 150, float)
-SWARM_DEEPEN_ENABLED = (os.environ.get(
+SWARM_DEEPEN_ENABLED = (env_str(
     "MIOS_SWARM_DEEPEN", str(_DISPATCH_TOML.get("deepen_enabled", True)))
     .strip().lower() not in ("0", "false", "no"))
-SWARM_SATURATE = (os.environ.get(
+SWARM_SATURATE = (env_str(
     "MIOS_SWARM_SATURATE", str(_DISPATCH_TOML.get("swarm_saturate", True)))
     .strip().lower() not in ("0", "false", "no"))
 DEEPEN_MAX_ITERS = _dispatch_num("MIOS_SWARM_DEEPEN_ITERS", "deepen_iters", 12)
@@ -500,36 +478,36 @@ DEEPEN_DEADLINE_S = _dispatch_num(
     "MIOS_SWARM_DEEPEN_DEADLINE_S", "deepen_deadline_s", 120, float)
 DEEPEN_WEB_TIMEOUT_S = _dispatch_num(
     "MIOS_SWARM_DEEPEN_WEB_S", "deepen_web_timeout_s", 20, float)
-DEEPEN_FETCH = (os.environ.get(
+DEEPEN_FETCH = (env_str(
     "MIOS_SWARM_DEEPEN_FETCH", str(_DISPATCH_TOML.get("deepen_fetch", True)))
     .strip().lower() not in ("0", "false", "no"))
-DEEPEN_EARLY_EXIT = (os.environ.get(
+DEEPEN_EARLY_EXIT = (env_str(
     "MIOS_SWARM_DEEPEN_EARLY_EXIT",
     str(_DISPATCH_TOML.get("deepen_early_exit", False)))
     .strip().lower() not in ("0", "false", "no", ""))
 DEEPEN_JUDGE_TIMEOUT_S = _dispatch_num(
     "MIOS_SWARM_DEEPEN_JUDGE_S", "deepen_judge_timeout_s", 6, float)
 
-READ_TOOL_ENRICH_ENABLED = os.environ.get(
+READ_TOOL_ENRICH_ENABLED = env_str(
     "MIOS_READ_TOOL_ENRICH_ENABLED", "true").lower() not in {"false", "0", "no"}
-READ_TOOL_ENRICH_MAX = int(os.environ.get("MIOS_READ_TOOL_ENRICH_MAX", "3"))
-READ_TOOL_ENRICH_TIMEOUT = float(os.environ.get("MIOS_READ_TOOL_ENRICH_TIMEOUT_S", "12"))
-READ_TOOL_ENRICH_CHARS = int(os.environ.get("MIOS_READ_TOOL_ENRICH_CHARS", "1500"))
+READ_TOOL_ENRICH_MAX = int(env_str("MIOS_READ_TOOL_ENRICH_MAX", "3"))
+READ_TOOL_ENRICH_TIMEOUT = float(env_str("MIOS_READ_TOOL_ENRICH_TIMEOUT_S", "12"))
+READ_TOOL_ENRICH_CHARS = int(env_str("MIOS_READ_TOOL_ENRICH_CHARS", "1500"))
 _ACI_TOML = _toml_section("aci")
 ACI_MAX_LINES = _cfg_num(_ACI_TOML, "MIOS_ACI_MAX_LINES", "max_lines", 160, int)
 ACI_HEAD_FRAC = _cfg_num(_ACI_TOML, "MIOS_ACI_HEAD_FRAC", "head_frac", 0.6, float)
 _CODE_MODE_TOML = _toml_section("code_mode")
 CODE_MODE_ENABLE = _codemode.is_enabled(_CODE_MODE_TOML)
 CODE_MODE_HEAVY_ONLY = str(
-    os.environ.get("MIOS_CODE_MODE_HEAVY_ONLY")
+    env_str("MIOS_CODE_MODE_HEAVY_ONLY")
     or _CODE_MODE_TOML.get("heavy_lane_only", True)
 ).strip().lower() not in {"false", "0", "no"}
 _WEB_ENRICH_VERBS = {"web_search", "web_extract", "crawl"}
-SECONDARY_TOOL_LOOP = os.environ.get(
+SECONDARY_TOOL_LOOP = env_str(
     "MIOS_SECONDARY_TOOL_LOOP", "true").lower() not in {"false", "0", "no"}
 # MIOS_SECONDARY_TOOL_ITERS to trade thoroughness against per-node cost.
-SECONDARY_TOOL_MAX_ITERS = int(os.environ.get("MIOS_SECONDARY_TOOL_ITERS", "") or _AGENT_PIPE_TOML.get("tool_max_iters", 15))
-AUTO_FORCE_TOOL = os.environ.get(
+SECONDARY_TOOL_MAX_ITERS = int(env_str("MIOS_SECONDARY_TOOL_ITERS", "") or _AGENT_PIPE_TOML.get("tool_max_iters", 15))
+AUTO_FORCE_TOOL = env_str(
     "MIOS_AUTO_FORCE_TOOL", "true").lower() not in {"false", "0", "no"}
 from mios_sse import STATUS_AS_REASONING  # noqa: E402
 AGENT_CONCURRENCY = _dispatch_num("MIOS_AGENT_CONCURRENCY", "agent_concurrency", 3)
@@ -541,17 +519,17 @@ GLOBAL_DISPATCH_CONCURRENCY = _dispatch_num(
 _GLOBAL_DISPATCH_SEM = asyncio.Semaphore(max(1, GLOBAL_DISPATCH_CONCURRENCY))
 
 # MIOS_PRIORITY_QUEUE flips on, and ANY error falls back to the proven plain FIFO
-PRIORITY_QUEUE_ENABLE = str(os.environ.get("MIOS_PRIORITY_QUEUE")
+PRIORITY_QUEUE_ENABLE = str(env_str("MIOS_PRIORITY_QUEUE")
                             or _DISPATCH_TOML.get("priority_queue_enable", "true")
                             ).strip().lower() in {"1", "true", "yes"}
 PRIORITY_STARVATION_S = _dispatch_num("MIOS_PRIORITY_STARVATION_MS",
                                   "priority_starvation_ms", 4000, float) / 1000.0
 
 _ADMISSION_TOML = _toml_section("admission") or {}
-MULTIBLADE_ENABLE = str(os.environ.get("MIOS_MULTIBLADE_ENABLE")
+MULTIBLADE_ENABLE = str(env_str("MIOS_MULTIBLADE_ENABLE")
                         or _ADMISSION_TOML.get("multiblade_enable", "false")
                         ).strip().lower() in {"1", "true", "yes"}
-TENANT_QUOTA_ENABLE = str(os.environ.get("MIOS_TENANT_QUOTA_ENABLE")
+TENANT_QUOTA_ENABLE = str(env_str("MIOS_TENANT_QUOTA_ENABLE")
                           or _ADMISSION_TOML.get("tenant_quota_enable", "false")
                           ).strip().lower() in {"1", "true", "yes"}
 TENANT_MAX_CONCURRENCY = _cfg_num(_ADMISSION_TOML, "MIOS_TENANT_MAX_CONCURRENCY",
@@ -639,17 +617,17 @@ sys.modules["mios_sched"].configure(_AUTO_PRIO_WORDS=_AUTO_PRIO_WORDS)
 AUTONOMOUS_PRIORITY = _resolve_autonomous_priority()
 
 COUNCIL_MAX_DEFAULT = _dispatch_num("MIOS_COUNCIL_MAX", "council_max", 4)
-COUNCIL_DEFAULT = str(os.environ.get(
+COUNCIL_DEFAULT = str(env_str(
     "MIOS_COUNCIL_DEFAULT",
     str((_toml_section("dispatch") or {}).get("council_default", "true")))
 ).strip().lower() not in ("0", "false", "no")
 SWARM_MAX_WIDTH = _dispatch_num("MIOS_SWARM_MAX_WIDTH", "swarm_max_width", 6)
-EFFORT_DEFAULT = (os.environ.get("MIOS_EFFORT") or "max").strip().lower()
-DAG_EMPTY_NATIVE_FALLBACK = str(os.environ.get(
+EFFORT_DEFAULT = (env_str("MIOS_EFFORT") or "max").strip().lower()
+DAG_EMPTY_NATIVE_FALLBACK = str(env_str(
     "MIOS_DAG_EMPTY_NATIVE_FALLBACK",
     str((_toml_section("dispatch") or {}).get("dag_empty_native_fallback", "true")))
 ).strip().lower() not in ("0", "false", "no")
-SWARM_TRUST_ATOMIC = str(os.environ.get(
+SWARM_TRUST_ATOMIC = str(env_str(
     "MIOS_SWARM_TRUST_ATOMIC",
     str((_toml_section("dispatch") or {}).get("swarm_trust_atomic", "true")))
 ).strip().lower() not in ("0", "false", "no")
@@ -661,14 +639,14 @@ _ENDPOINT_SEMS: dict = {}
 ENDPOINT_CONCURRENCY = _dispatch_num("MIOS_AGENT_ENDPOINT_CONCURRENCY",
                                  "endpoint_concurrency", 2)
 
-ADMIT_ENABLE = str(os.environ.get("MIOS_ADMIT_ENABLE")
+ADMIT_ENABLE = str(env_str("MIOS_ADMIT_ENABLE")
                    or _DISPATCH_TOML.get("admit_enable", "false")).lower() in {"1", "true", "yes"}
 ADMIT_LOAD_CEIL = _dispatch_num("MIOS_ADMIT_LOAD_CEIL", "admit_load_ceil",
                             max(2, (os.cpu_count() or 4)) * 2, float)
 ADMIT_MEM_PCT = _dispatch_num("MIOS_ADMIT_MEM_PCT", "admit_mem_pct", 92, float)
 ADMIT_MAX_WAIT = _dispatch_num("MIOS_ADMIT_MAX_WAIT", "admit_max_wait", 8.0, float)
 SLO_SHED_ENABLE = (
-    str(os.environ.get("MIOS_SLO_SHED_ENABLE")
+    str(env_str("MIOS_SLO_SHED_ENABLE")
         or _DISPATCH_TOML.get("slo_shed_enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 
@@ -702,28 +680,28 @@ from mios_pipe.vram_scheduler import (
     _ADMIT_SEQ,
 )
 
-RUNAWAY_REAP_ENABLE = str(os.environ.get("MIOS_RUNAWAY_REAP")
+RUNAWAY_REAP_ENABLE = str(env_str("MIOS_RUNAWAY_REAP")
                           or _DISPATCH_TOML.get("runaway_reap", "true")
                           ).strip().lower() in {"1", "true", "yes"}
 
-SWARM_DECOMPOSE_DEFAULT = os.environ.get(
+SWARM_DECOMPOSE_DEFAULT = env_str(
     "MIOS_SWARM_DECOMPOSE_DEFAULT", "true").lower() not in {"false", "0", "no"}
 SWARM_DECOMPOSE_MIN_WORDS = int(
-    os.environ.get("MIOS_SWARM_DECOMPOSE_MIN_WORDS", "6"))
-SWARM_MODEL = os.environ.get("MIOS_SWARM_MODEL", _STACK_MODEL)
+    env_str("MIOS_SWARM_DECOMPOSE_MIN_WORDS", "6"))
+SWARM_MODEL = env_str("MIOS_SWARM_MODEL", _STACK_MODEL)
 
-LAUNCHER_SOCK = os.environ.get(
+LAUNCHER_SOCK = env_str(
     "MIOS_LAUNCHER_SOCK", "/run/mios-launcher/launcher.sock",
 )
 
 _BACKEND_KEY = _load_backend_key()
 
 _API_REQUIRE_AUTH = str(
-    os.environ.get("MIOS_API_REQUIRE_AUTH")
+    env_str("MIOS_API_REQUIRE_AUTH")
     or (_toml_section("security") or {}).get("api_require_auth", "false")
 ).strip().lower() in {"1", "true", "yes"}
 _CALLER_KEYS_PATH = str(
-    os.environ.get("MIOS_CALLER_KEYS_PATH")
+    env_str("MIOS_CALLER_KEYS_PATH")
     or (_toml_section("security") or {}).get("api_caller_keys_path")
     or "/etc/mios/ai/v1/caller-keys.json")
 _AUTH_GATED_PREFIXES = ("/v1/", "/a2a")
@@ -747,23 +725,23 @@ _configure_authn(
 # Law 5/7: :8000 was the RETIRED SurrealDB lane, and this value is pushed into
 # mios_pipe/db.py via _configure_db(db_url=...) -- so the stale literal here
 # OVERRODE db.py's already-correct SSOT resolution. Resolve the same way it does.
-_DB_PORT = os.environ.get("MIOS_PORTS_PGVECTOR", "8600")
-DB_URL = os.environ.get("MIOS_DB_URL", "http://localhost:%s" % _DB_PORT)
-DB_USER = os.environ.get("MIOS_DB_USER", "root")
-DB_PASS = os.environ.get("MIOS_DB_PASS", "root")
-DB_NS = os.environ.get("MIOS_DB_NS", "mios")
-DB_DB = os.environ.get("MIOS_DB_DB", "mios")
+_DB_PORT = env_str("MIOS_PORTS_PGVECTOR", "8600")
+DB_URL = env_str("MIOS_DB_URL", "http://localhost:%s" % _DB_PORT)
+DB_USER = env_str("MIOS_DB_USER", "root")
+DB_PASS = env_str("MIOS_DB_PASS", "root")
+DB_NS = env_str("MIOS_DB_NS", "mios")
+DB_DB = env_str("MIOS_DB_DB", "mios")
 _DB_AUTH = "Basic " + base64.b64encode(f"{DB_USER}:{DB_PASS}".encode()).decode()
 
-PASSPORT_ENABLE = os.environ.get(
+PASSPORT_ENABLE = env_str(
     "MIOS_PASSPORT_ENABLE", "true",
 ).lower() not in {"false", "0", "no"}
-PASSPORT_ALGO = os.environ.get("MIOS_PASSPORT_ALGO", "ed25519")
-PASSPORT_KEY_DIR = os.environ.get(
+PASSPORT_ALGO = env_str("MIOS_PASSPORT_ALGO", "ed25519")
+PASSPORT_KEY_DIR = env_str(
     "MIOS_PASSPORT_KEY_DIR", "/var/lib/mios/agent-passports")
-PASSPORT_AGENT_NAME = os.environ.get(
+PASSPORT_AGENT_NAME = env_str(
     "MIOS_PASSPORT_AGENT_NAME", "agent-pipe")
-PASSPORT_VERIFY_ON_READ = os.environ.get(
+PASSPORT_VERIFY_ON_READ = env_str(
     "MIOS_PASSPORT_VERIFY_ON_READ", "false",
 ).lower() in {"true", "1", "yes"}
 
@@ -787,13 +765,13 @@ sys.modules["mios_a2a_principal"].configure(
 )
 _db_down_until: float = 0.0
 
-_TOKENIZER_BACKEND = str(os.environ.get("MIOS_TOKENIZER_BACKEND", "tiktoken")).strip().lower()
+_TOKENIZER_BACKEND = str(env_str("MIOS_TOKENIZER_BACKEND", "tiktoken")).strip().lower()
 if _TOKENIZER_BACKEND not in ("", "heuristic"):
     _tok_backend = mios_tokenize.make_backend(
         _TOKENIZER_BACKEND,
-        encoding=(os.environ.get("MIOS_TOKENIZER_ENCODING", "") or None),
-        path=(os.environ.get("MIOS_TOKENIZER_PATH", "") or None),
-        cache_dir=(os.environ.get("MIOS_TOKENIZER_CACHE_DIR", "") or None))
+        encoding=(env_str("MIOS_TOKENIZER_ENCODING", "") or None),
+        path=(env_str("MIOS_TOKENIZER_PATH", "") or None),
+        cache_dir=(env_str("MIOS_TOKENIZER_CACHE_DIR", "") or None))
     if _tok_backend is not None:
         mios_tokenize.set_backend(_tok_backend)
         log.info("WS-A5: tokenizer backend %s installed (%s)",
@@ -898,7 +876,7 @@ async def lifespan(app):
     asyncio.create_task(_a2a_client_startup())
 
     global _GATEWAY_QUEUE, _GATEWAY_WORKER, _GATEWAY_TASK, _MCP_POOL
-    mcp_pool_enable = os.environ.get("MIOS_CONVERGE_IMAGE_MCP_POOL_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+    mcp_pool_enable = env_str("MIOS_CONVERGE_IMAGE_MCP_POOL_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if mcp_pool_enable:
         tools_cfg = _toml_section("tools") or {}
         mcp_servers = tools_cfg.get("mcp_servers") or {}
@@ -907,10 +885,10 @@ async def lifespan(app):
         await _MCP_POOL.startup()
         sys.modules["mios_a2a"].configure(mcp_pool=_MCP_POOL)
 
-    conv_gw_mode = os.environ.get("MIOS_CONVERGE_GATEWAY_MODE", "http")
+    conv_gw_mode = env_str("MIOS_CONVERGE_GATEWAY_MODE", "http")
     if conv_gw_mode == "queue":
-        q_maxsize = int(os.environ.get("MIOS_CONVERGE_GATEWAY_QUEUE_MAXSIZE", "64"))
-        w_concurrency = int(os.environ.get("MIOS_CONVERGE_GATEWAY_WORKER_CONCURRENCY", "4"))
+        q_maxsize = int(env_str("MIOS_CONVERGE_GATEWAY_QUEUE_MAXSIZE", "64"))
+        w_concurrency = int(env_str("MIOS_CONVERGE_GATEWAY_WORKER_CONCURRENCY", "4"))
 
         mios_gateway_queue.configure(
             verb_catalog=_VERB_CATALOG,
@@ -921,10 +899,10 @@ async def lifespan(app):
 
         # Law 5: the legacy hermes port is RETIRED. [ai].endpoint is
         # "http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1" -- mirror that resolution.
-        _pipe_port = os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700")
-        ai_endpoint = os.environ.get(
+        _pipe_port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+        ai_endpoint = env_str(
             "MIOS_AI_ENDPOINT", "http://localhost:%s/v1" % _pipe_port)
-        ai_model = os.environ.get("MIOS_AI_MODEL", "granite4.1:8b")
+        ai_model = env_str("MIOS_AI_MODEL", "granite4.1:8b")
         tools = mios_gateway_queue.get_tools(ceiling="interactive")
 
         _GATEWAY_QUEUE = mios_gateway_queue.GatewayQueue(maxsize=q_maxsize)
@@ -1008,13 +986,13 @@ def _check_user_cephfs(uid_str: str, tenant_id: str, fs_name: str, keyring_dir: 
 @app.get("/v1/storage/cephfs/users")
 async def cephfs_users():
     import os
-    cephfs_enable = os.environ.get("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+    cephfs_enable = env_str("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if not cephfs_enable:
         return {"enabled": False}
 
-    tenant_id = os.environ.get("MIOS_STORAGE_CEPHFS_TENANT_ID", "mios")
-    fs_name = os.environ.get("MIOS_STORAGE_CEPHFS_FS_NAME", "cephfs")
-    keyring_dir = os.environ.get("MIOS_STORAGE_CEPHFS_KEYRING_DIR", "/etc/ceph/keyring.d")
+    tenant_id = env_str("MIOS_STORAGE_CEPHFS_TENANT_ID", "mios")
+    fs_name = env_str("MIOS_STORAGE_CEPHFS_FS_NAME", "cephfs")
+    keyring_dir = env_str("MIOS_STORAGE_CEPHFS_KEYRING_DIR", "/etc/ceph/keyring.d")
 
     users = []
     if os.path.exists(keyring_dir):
@@ -1034,7 +1012,7 @@ async def cephfs_health():
     import os
     import subprocess
     import json
-    cephfs_enable = os.environ.get("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+    cephfs_enable = env_str("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if not cephfs_enable:
         return {"enabled": False}
 
@@ -1063,7 +1041,7 @@ async def cephfs_health():
 
 @app.post("/v1/inference/lora/load")
 async def lora_load(request: Request):
-    heavy_mode = os.environ.get("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "dual")
+    heavy_mode = env_str("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "dual")
     if heavy_mode != "single":
         return JSONResponse(
             status_code=400,
@@ -1090,7 +1068,7 @@ async def lora_load(request: Request):
 
 @app.get("/v1/inference/lora/list")
 async def lora_list():
-    heavy_mode = os.environ.get("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "dual")
+    heavy_mode = env_str("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "dual")
     if heavy_mode != "single":
         return {"adapters": [], "enabled": False}
 
@@ -1167,7 +1145,7 @@ from mios_pipe.kernel.httpclient import (   # noqa: E402  -- WS-A6/task_206 chok
 
 import mios_audit   # noqa: E402
 AUDIT_CHAIN_ENABLE = str(
-    os.environ.get("MIOS_AUDIT_CHAIN_ENABLE")
+    env_str("MIOS_AUDIT_CHAIN_ENABLE")
     or _toml_section("audit").get("chain_enable", "true")).strip().lower() \
     in {"1", "true", "yes"}
 
@@ -1221,11 +1199,11 @@ sys.modules["mios_dci"].configure(
     apply_outbound_auth=_apply_outbound_auth,
 )
 
-VRAM_CHECKPOINT_ENABLE = os.environ.get(
+VRAM_CHECKPOINT_ENABLE = env_str(
     "MIOS_VRAM_CHECKPOINT", "true").lower() not in {"false", "0", "no"}
-VRAM_BUDGET_MB = int(os.environ.get("MIOS_VRAM_BUDGET_MB", "23000"))
-VRAM_TURN_HEADROOM_MB = int(os.environ.get("MIOS_VRAM_TURN_HEADROOM_MB", "16000"))
-VRAM_COLOAD_ENABLE = os.environ.get(
+VRAM_BUDGET_MB = int(env_str("MIOS_VRAM_BUDGET_MB", "23000"))
+VRAM_TURN_HEADROOM_MB = int(env_str("MIOS_VRAM_TURN_HEADROOM_MB", "16000"))
+VRAM_COLOAD_ENABLE = env_str(
     "MIOS_VRAM_COLOAD", "true").lower() not in {"false", "0", "no"}
 VRAM_COLOAD_RESERVE_MB = _dispatch_num(
     "MIOS_VRAM_COLOAD_RESERVE_MB", "vram_coload_reserve_mb", 3000)
@@ -1302,11 +1280,11 @@ _configure_vram_scheduler(
 
 _OFFLOAD_ENGINES = ("cpu", "igpu", "accelerator")  # local light lanes, off the dGPU
 
-_CPU_LANE_HINTS = tuple(h.strip() for h in os.environ.get(
+_CPU_LANE_HINTS = tuple(h.strip() for h in env_str(
     "MIOS_CPU_LANE_HINTS",
     str(_DISPATCH_TOML.get("cpu_lane_hints", "8458,8450"))).split(",")
     if h.strip())
-_CPU_LANE_MICRO_MODEL = (os.environ.get("MIOS_CPU_LANE_MICRO_MODEL")
+_CPU_LANE_MICRO_MODEL = (env_str("MIOS_CPU_LANE_MICRO_MODEL")
                          or str(_DISPATCH_TOML.get("cpu_lane_micro_model", "granite4.1:8b")))  # qwen3:1.7b retired
 
 def _cap_cpu_lane_model(ep: str, model: str) -> str:
@@ -1338,7 +1316,7 @@ def _agent_binding(cfg: dict, engine: Optional[str] = None) -> tuple:
         _ep = BACKEND.rstrip("/")
     return _ep, _cap_cpu_lane_model(_ep, str(cfg.get("model", "")))
 
-DISPATCH_OFFLOAD_CPU = str(os.environ.get("MIOS_DISPATCH_OFFLOAD_CPU")
+DISPATCH_OFFLOAD_CPU = str(env_str("MIOS_DISPATCH_OFFLOAD_CPU")
                           or _DISPATCH_TOML.get("offload_cpu", "false")
                           ).strip().lower() in {"1", "true", "yes"}
 
@@ -1355,7 +1333,7 @@ from mios_endpoints import (  # noqa: E402
 )
 
 KV_PAGING_ENABLE = (
-    str(os.environ.get("MIOS_KV_PAGING")
+    str(env_str("MIOS_KV_PAGING")
         or _DISPATCH_TOML.get("kv_paging_enable", "true"))
     .strip().lower() not in {"false", "0", "no", "off"})
 KV_PAGING_SLOT = _dispatch_num("MIOS_KV_PAGING_SLOT", "kv_paging_slot", 0)
@@ -1364,21 +1342,21 @@ KV_PAGING_TIMEOUT = _dispatch_num(
 _KV_RESIDENT: dict = {}
 _KV_LOCKS: dict = {}
 KV_FORK_ENABLE = (
-    str(os.environ.get("MIOS_KV_FORK")
+    str(env_str("MIOS_KV_FORK")
         or _DISPATCH_TOML.get("kv_fork_enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 KV_FORK_MAX_BRANCHES = _dispatch_num("MIOS_KV_FORK_MAX_BRANCHES", "kv_fork_max_branches", 4)
 KV_GC_ENABLE = (
-    str(os.environ.get("MIOS_KV_GC")
+    str(env_str("MIOS_KV_GC")
         or _DISPATCH_TOML.get("kv_gc_enable", "true"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 KV_GC_INTERVAL_S = _dispatch_num("MIOS_KV_GC_INTERVAL_S", "kv_gc_interval_s", 900, cast=float)
 KV_GC_TTL_S = _dispatch_num("MIOS_KV_GC_TTL_S", "kv_gc_ttl_s", 86400, cast=float)
 KV_GC_MAX_BYTES = _dispatch_num("MIOS_KV_GC_MAX_BYTES", "kv_gc_max_bytes", 2000000000)
-KV_SLOTS_DIR = (os.environ.get("MIOS_KV_SLOTS_DIR", "")
+KV_SLOTS_DIR = (env_str("MIOS_KV_SLOTS_DIR", "")
                 or str(_DISPATCH_TOML.get("kv_slots_dir", "") or "")).strip()
 RR_ENABLE = (
-    str(os.environ.get("MIOS_RR_ENABLE")
+    str(env_str("MIOS_RR_ENABLE")
         or _DISPATCH_TOML.get("rr_enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 RR_QUANTUM_S = _dispatch_num("MIOS_RR_QUANTUM_S", "rr_quantum_s", 8.0, cast=float)
@@ -1388,22 +1366,22 @@ RR_SLICE_TIMEOUT = _dispatch_num("MIOS_RR_SLICE_TIMEOUT_S", "rr_slice_timeout_s"
 _PREEMPT = mios_preempt.PreemptScheduler(max_suspended=RR_MAX_SUSPENDED)
 mios_preempt.configure(head_priority=_GLOBAL_PRIORITY_GATE.head_priority)
 BATCH_ENABLE = (
-    str(os.environ.get("MIOS_BATCH_ENABLE")
+    str(env_str("MIOS_BATCH_ENABLE")
         or _DISPATCH_TOML.get("batch_enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 BATCH_INTERVAL_S = _dispatch_num("MIOS_BATCH_INTERVAL_S", "batch_interval_s", 0.05, cast=float)
 BATCH_MAX_SIZE = _dispatch_num("MIOS_BATCH_MAX_SIZE", "batch_max_size", 8)
 BATCH_NATIVE_HINTS = [h.strip() for h in str(
-    os.environ.get("MIOS_BATCH_NATIVE_HINTS")
+    env_str("MIOS_BATCH_NATIVE_HINTS")
     or _DISPATCH_TOML.get("batch_native_hints", "")).split(",") if h.strip()]
 _configure_httpclient(batch_enable=BATCH_ENABLE, batch_interval_s=BATCH_INTERVAL_S,
                       batch_max_size=BATCH_MAX_SIZE, batch_native_hints=BATCH_NATIVE_HINTS)
-SMARTROUTE_ENABLE = str(os.environ.get("MIOS_SMARTROUTE_ENABLE", "")).strip().lower() \
+SMARTROUTE_ENABLE = str(env_str("MIOS_SMARTROUTE_ENABLE", "")).strip().lower() \
     in ("1", "true", "yes", "on")
-SMARTROUTE_BUDGET = float(os.environ.get("MIOS_SMARTROUTE_BUDGET", "0") or 0)
+SMARTROUTE_BUDGET = float(env_str("MIOS_SMARTROUTE_BUDGET", "0") or 0)
 _COST_CFG = _toml_section("cost") or {}
 COST_ACCOUNTING_ENABLE = (
-    str(os.environ.get("MIOS_COST_ACCOUNTING_ENABLE")
+    str(env_str("MIOS_COST_ACCOUNTING_ENABLE")
         or _COST_CFG.get("enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 COST_BUDGET_USD = float(_COST_CFG.get("budget_usd", 0.0) or 0.0)
@@ -1414,7 +1392,7 @@ _COST_MODEL = mios_cost.CostModel(
 _COST_LEDGER = mios_cost.CostLedger()
 
 SANDBOX_ENFORCE = (
-    str(os.environ.get("MIOS_SANDBOX_ENFORCE")
+    str(env_str("MIOS_SANDBOX_ENFORCE")
         or _DISPATCH_TOML.get("sandbox_enforce", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 _SANDBOX_SELF_CONFINED = ("mios-sandbox-exec", "mios-coderun")
@@ -1519,10 +1497,10 @@ def _load_dispatch_cfg() -> dict:
         log.warning("dispatch cfg load failed: %s; using defaults", e)
     try:
         cfg["fanout_max"] = max(1, int(
-            os.environ.get("MIOS_DISPATCH_FANOUT_MAX", cfg["fanout_max"])))
+            env_str("MIOS_DISPATCH_FANOUT_MAX", cfg["fanout_max"])))
     except (TypeError, ValueError):
         pass
-    cfg["mode"] = os.environ.get("MIOS_DISPATCH_MODE", cfg["mode"]).lower().strip() \
+    cfg["mode"] = env_str("MIOS_DISPATCH_MODE", cfg["mode"]).lower().strip() \
         or "relevance"
     return cfg
 
@@ -1598,16 +1576,16 @@ from mios_secondary_loop import _DISCLAIM_MARKERS, _looks_like_disclaimer  # noq
 
 from mios_secondary_loop import _TOOL_NUDGE  # noqa: E402
 
-SECONDARY_REPLAN_MAX = int(os.environ.get("MIOS_SECONDARY_REPLAN_MAX", "") or _AGENT_PIPE_TOML.get("replan_max", 5))
-DAG_REPLAN_MAX = int(os.environ.get("MIOS_DAG_REPLAN_MAX", "1") or 1)
+SECONDARY_REPLAN_MAX = int(env_str("MIOS_SECONDARY_REPLAN_MAX", "") or _AGENT_PIPE_TOML.get("replan_max", 5))
+DAG_REPLAN_MAX = int(env_str("MIOS_DAG_REPLAN_MAX", "1") or 1)
 from mios_secondary_loop import _REPLAN_NUDGE  # noqa: E402
 
 from mios_secondary_loop import _tmsgs_indicate_failure  # noqa: E402
 
-_DAEMON_DIAGNOSE_MODEL = os.environ.get("MIOS_DAEMON_MODEL", _STACK_MODEL)
-_DAEMON_DIAGNOSE_ENDPOINT = os.environ.get(
+_DAEMON_DIAGNOSE_MODEL = env_str("MIOS_DAEMON_MODEL", _STACK_MODEL)
+_DAEMON_DIAGNOSE_ENDPOINT = env_str(
     "MIOS_DAEMON_ENDPOINT", _LIGHT_BASE + "/v1").rstrip("/")
-_DAEMON_DIAGNOSE_ENABLE = os.environ.get(
+_DAEMON_DIAGNOSE_ENABLE = env_str(
     "MIOS_DAEMON_DIAGNOSE", "true").strip().lower() not in ("0", "false", "no")
 
 from mios_secondary_loop import _daemon_diagnose  # noqa: E402
@@ -1650,7 +1628,7 @@ from mios_verbcatalog import (  # noqa: E402
 )
 sys.modules["mios_verbcatalog"].configure(CATALOG_FAIL_MODE=CATALOG_FAIL_MODE)
 
-NATIVE_LOOP_CAPABILITY_GROUNDING = os.environ.get(
+NATIVE_LOOP_CAPABILITY_GROUNDING = env_str(
     "MIOS_NATIVE_LOOP_CAPABILITY_GROUNDING", "true").strip().lower() not in (
         "0", "false", "no")
 from mios_grounding import (   # noqa: E402
@@ -1721,19 +1699,19 @@ _COMPOUND_CONJ_ALT = "|".join(re.escape(p) for p in _COMPOUND_CONJUNCTIONS)
 _COMPOUND_ACTION_ALT = "|".join(re.escape(p) for p in _COMPOUND_ACTIONS)
 _COMPOUND_CONNECTIVE_ALT = "|".join(re.escape(p) for p in _COMPOUND_CONNECTIVES)
 
-_OS_CONTROL_SECTION = os.environ.get(
+_OS_CONTROL_SECTION = env_str(
     "MIOS_OS_CONTROL_SECTION", "Window / app launch")
 _OS_CONTROL_VERBS = frozenset(
     name for name, cfg in _VERB_CATALOG.items()
     if str(cfg.get("section", "")) == _OS_CONTROL_SECTION
 )
-_SCHEDULE_SECTION = os.environ.get("MIOS_SCHEDULE_SECTION", "Automation / scheduling")
+_SCHEDULE_SECTION = env_str("MIOS_SCHEDULE_SECTION", "Automation / scheduling")
 _SCHEDULE_VERBS = frozenset(
     name for name, cfg in _VERB_CATALOG.items()
     if str(cfg.get("section", "")) == _SCHEDULE_SECTION
 )
 _MEMORY_VERBS = {"remember", "recall", "memory", "memory_append", "memory_replace", "memory_update", "memory_forget"}
-_PC_INPUT_SECTION = os.environ.get("MIOS_PC_INPUT_SECTION", "PC input")
+_PC_INPUT_SECTION = env_str("MIOS_PC_INPUT_SECTION", "PC input")
 _PC_INPUT_VERBS = frozenset(
     name for name, cfg in _VERB_CATALOG.items()
     if str(cfg.get("section", "")) == _PC_INPUT_SECTION
@@ -1777,21 +1755,21 @@ sys.modules["mios_routing"].configure(
     launch_followup_exclude_phrases=_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES,
 )
 
-OS_CONTROL_RETRY_ATTEMPTS = int(os.environ.get("MIOS_OS_CONTROL_RETRY", "2") or 2)
+OS_CONTROL_RETRY_ATTEMPTS = int(env_str("MIOS_OS_CONTROL_RETRY", "2") or 2)
 OS_CONTROL_RETRY_SETTLE_S = float(
-    os.environ.get("MIOS_OS_CONTROL_RETRY_SETTLE_S", "1.2") or 1.2)
+    env_str("MIOS_OS_CONTROL_RETRY_SETTLE_S", "1.2") or 1.2)
 OS_CONTROL_LAUNCH_VERIFY_S = float(
-    os.environ.get("MIOS_OS_CONTROL_LAUNCH_VERIFY_S", "16") or 16)
+    env_str("MIOS_OS_CONTROL_LAUNCH_VERIFY_S", "16") or 16)
 OS_CONTROL_LAUNCH_POLL_S = float(
-    os.environ.get("MIOS_OS_CONTROL_LAUNCH_POLL_S", "1.5") or 1.5)
-OS_CONTROL_ENUM_RETRY = int(os.environ.get("MIOS_OS_CONTROL_ENUM_RETRY", "2") or 2)
+    env_str("MIOS_OS_CONTROL_LAUNCH_POLL_S", "1.5") or 1.5)
+OS_CONTROL_ENUM_RETRY = int(env_str("MIOS_OS_CONTROL_ENUM_RETRY", "2") or 2)
 OS_CONTROL_ENUM_RETRY_SETTLE_S = float(
-    os.environ.get("MIOS_OS_CONTROL_ENUM_RETRY_SETTLE_S", "0.7") or 0.7)
+    env_str("MIOS_OS_CONTROL_ENUM_RETRY_SETTLE_S", "0.7") or 0.7)
 OS_CONTROL_ENUM_TIMEOUT_S = float(
-    os.environ.get("MIOS_OS_CONTROL_ENUM_TIMEOUT_S", "6") or 6)
-TYPE_RETRY_MAX = int(os.environ.get("MIOS_TYPE_RETRY_MAX", "2") or 2)
+    env_str("MIOS_OS_CONTROL_ENUM_TIMEOUT_S", "6") or 6)
+TYPE_RETRY_MAX = int(env_str("MIOS_TYPE_RETRY_MAX", "2") or 2)
 OS_CONTROL_REPLY_MAX_TOKENS = int(
-    os.environ.get("MIOS_OS_CONTROL_REPLY_MAX_TOKENS", "200"))
+    env_str("MIOS_OS_CONTROL_REPLY_MAX_TOKENS", "200"))
 
 _RECIPE_CATALOG = _load_recipe_catalog()
 _RECIPE_CATALOG_RENDERED = _render_recipe_catalog(_RECIPE_CATALOG)
@@ -1839,37 +1817,37 @@ sys.modules["mios_agentreg"].configure(
     swarm_max_width=SWARM_MAX_WIDTH,
 )
 
-WORKER_TOOLS_ENABLE = os.environ.get(
+WORKER_TOOLS_ENABLE = env_str(
     "MIOS_WORKER_TOOLS", "true").lower() not in {"false", "0", "no"}
-WORKER_TOOLS_SCOPE = os.environ.get("MIOS_WORKER_TOOLS_SCOPE", "all").strip().lower()
-WORKER_TOOL_CTX = int(os.environ.get("MIOS_WORKER_TOOL_CTX", "16384") or 16384)
-WORKER_TOOL_CTX_SLOW = int(os.environ.get("MIOS_WORKER_TOOL_CTX_SLOW", "6144") or 6144)
-WORKER_TOOL_CTX_MAX = int(os.environ.get("MIOS_WORKER_TOOL_CTX_MAX", str(_DISPATCH_TOML.get("worker_tool_ctx_max", 24576))) or 24576)
-CHILD_TOOL_SELECT = (os.environ.get("MIOS_CHILD_TOOL_SELECT") or str(_DISPATCH_TOML.get("child_tool_select", True))).strip().lower() not in {"false", "0", "no"}
-CTX_FIT = (os.environ.get("MIOS_CTX_FIT") or str(_DISPATCH_TOML.get("ctx_fit", True))).strip().lower() not in {"false", "0", "no"}
-CHILD_TOOL_FLOOR = int(os.environ.get("MIOS_CHILD_TOOL_FLOOR", str(_DISPATCH_TOML.get("child_tool_floor", 6))) or 6)
+WORKER_TOOLS_SCOPE = env_str("MIOS_WORKER_TOOLS_SCOPE", "all").strip().lower()
+WORKER_TOOL_CTX = int(env_str("MIOS_WORKER_TOOL_CTX", "16384") or 16384)
+WORKER_TOOL_CTX_SLOW = int(env_str("MIOS_WORKER_TOOL_CTX_SLOW", "6144") or 6144)
+WORKER_TOOL_CTX_MAX = int(env_str("MIOS_WORKER_TOOL_CTX_MAX", str(_DISPATCH_TOML.get("worker_tool_ctx_max", 24576))) or 24576)
+CHILD_TOOL_SELECT = (env_str("MIOS_CHILD_TOOL_SELECT") or str(_DISPATCH_TOML.get("child_tool_select", True))).strip().lower() not in {"false", "0", "no"}
+CTX_FIT = (env_str("MIOS_CTX_FIT") or str(_DISPATCH_TOML.get("ctx_fit", True))).strip().lower() not in {"false", "0", "no"}
+CHILD_TOOL_FLOOR = int(env_str("MIOS_CHILD_TOOL_FLOOR", str(_DISPATCH_TOML.get("child_tool_floor", 6))) or 6)
 _WORKER_TOOLS_CACHE: "Optional[list]" = None
 _WORKER_TOOLS_FULL_CACHE: "Optional[list]" = None
-STABLE_PREFIX = (os.environ.get("MIOS_STABLE_TOOL_PREFIX")
+STABLE_PREFIX = (env_str("MIOS_STABLE_TOOL_PREFIX")
                  or str(_DISPATCH_TOML.get("stable_tool_prefix", False))
                  ).strip().lower() not in {"false", "0", "no"}
-STABLE_PREFIX_TAIL = int(os.environ.get("MIOS_STABLE_PREFIX_TAIL",
+STABLE_PREFIX_TAIL = int(env_str("MIOS_STABLE_PREFIX_TAIL",
                          str(_DISPATCH_TOML.get("stable_prefix_tail", 10))) or 10)
-STABLE_PREFIX_HINT = (os.environ.get("MIOS_STABLE_PREFIX_HINT")
+STABLE_PREFIX_HINT = (env_str("MIOS_STABLE_PREFIX_HINT")
                       or str(_DISPATCH_TOML.get("stable_prefix_hint", False))
                       ).strip().lower() not in {"false", "0", "no"}
-TOOL_RERANK = (os.environ.get("MIOS_TOOL_RERANK")
+TOOL_RERANK = (env_str("MIOS_TOOL_RERANK")
                or str(_DISPATCH_TOML.get("tool_rerank", True))
                ).strip().lower() not in {"false", "0", "no"}
-RERANK_FANOUT = int(os.environ.get("MIOS_RERANK_FANOUT",
+RERANK_FANOUT = int(env_str("MIOS_RERANK_FANOUT",
                     str(_DISPATCH_TOML.get("rerank_fanout", 3))) or 3)   # over-fetch K = fanout*N
-RERANK_MIN_K = int(os.environ.get("MIOS_RERANK_MIN_K",
+RERANK_MIN_K = int(env_str("MIOS_RERANK_MIN_K",
                    str(_DISPATCH_TOML.get("rerank_min_k", 24))) or 24)   # floor on the window
-RERANK_RRF_K = int(os.environ.get("MIOS_RERANK_RRF_K",
+RERANK_RRF_K = int(env_str("MIOS_RERANK_RRF_K",
                    str(_DISPATCH_TOML.get("rerank_rrf_k", 60))) or 60)   # RRF constant (web-search uses 60)
-RERANK_MMR_LAMBDA = max(0.0, min(1.0, float(os.environ.get("MIOS_RERANK_MMR_LAMBDA",
+RERANK_MMR_LAMBDA = max(0.0, min(1.0, float(env_str("MIOS_RERANK_MMR_LAMBDA",
                        str(_DISPATCH_TOML.get("rerank_mmr_lambda", 0.8))) or 0.8)))  # relevance vs diversity (0.8 = no recall regression in eval)
-RERANK_SKIP_MARGIN = float(os.environ.get("MIOS_RERANK_SKIP_MARGIN",
+RERANK_SKIP_MARGIN = float(env_str("MIOS_RERANK_SKIP_MARGIN",
                        str(_DISPATCH_TOML.get("rerank_skip_margin", 0.08))) or 0.08)  # confident-cut skip
 from mios_worker_tools import (   # noqa: E402
     _tool_priority,
@@ -1894,14 +1872,14 @@ from mios_pipe.routing.toolsurface import (
     configure as _configure_toolsurface,
 )
 
-SCRATCHPAD_ENABLE = os.environ.get(
+SCRATCHPAD_ENABLE = env_str(
     "MIOS_SCRATCHPAD_ENABLE", "true").lower() not in {"false", "0", "no"}
-SCRATCHPAD_MAX = int(os.environ.get("MIOS_SCRATCHPAD_MAX", "60"))
-SCRATCHPAD_INJECT = int(os.environ.get("MIOS_SCRATCHPAD_INJECT", "12"))
-SCRATCHPAD_TTL_S = int(os.environ.get("MIOS_SCRATCHPAD_TTL_S", "3600"))
+SCRATCHPAD_MAX = int(env_str("MIOS_SCRATCHPAD_MAX", "60"))
+SCRATCHPAD_INJECT = int(env_str("MIOS_SCRATCHPAD_INJECT", "12"))
+SCRATCHPAD_TTL_S = int(env_str("MIOS_SCRATCHPAD_TTL_S", "3600"))
 SCRATCHPAD_SUMMARY_CHARS = int(
-    os.environ.get("MIOS_SCRATCHPAD_SUMMARY_CHARS", "280"))
-SCRATCHPAD_MAX_CHATS = int(os.environ.get("MIOS_SCRATCHPAD_MAX_CHATS", "256"))
+    env_str("MIOS_SCRATCHPAD_SUMMARY_CHARS", "280"))
+SCRATCHPAD_MAX_CHATS = int(env_str("MIOS_SCRATCHPAD_MAX_CHATS", "256"))
 _SCRATCHPADS: "collections.OrderedDict" = collections.OrderedDict()
 _conv_key_var: "contextvars.ContextVar" = contextvars.ContextVar(
     "mios_conv_key", default="default")
@@ -1982,10 +1960,10 @@ from mios_refine import (  # noqa: E402
 )
 refine_intent = _traced_stage("refine")(refine_intent)  # noqa: E402  WS-A8 span
 
-RAG_ENABLED = os.environ.get(
+RAG_ENABLED = env_str(
     "MIOS_AGENT_PIPE_RAG_ENABLED", "true").lower() not in {"false", "0", "no"}
-RAG_BIN = os.environ.get("MIOS_RAG_BIN", "/usr/libexec/mios/mios-rag")
-RAG_K = int(os.environ.get("MIOS_AGENT_PIPE_RAG_K", "4"))
+RAG_BIN = env_str("MIOS_RAG_BIN", "/usr/libexec/mios/mios-rag")
+RAG_K = int(env_str("MIOS_AGENT_PIPE_RAG_K", "4"))
 
 async def _rag_enrich(query: str) -> str:
     """Enrich stage: pull RAG context from the vector store
@@ -2333,21 +2311,21 @@ _THINK_CAP_RE = re.compile(
 _THINK_CAP_UNCLOSED_RE = re.compile(
     rf"<({_THINK_TAGS})\b[^>]*>(.*)$", re.DOTALL | re.IGNORECASE)
 
-KNOWLEDGE_STORE_ENABLED = os.environ.get(
+KNOWLEDGE_STORE_ENABLED = env_str(
     "MIOS_KNOWLEDGE_STORE", "true").strip().lower() not in ("0", "false", "no")
-KNOWLEDGE_STORE_GATE_UNSATISFIED = os.environ.get(
+KNOWLEDGE_STORE_GATE_UNSATISFIED = env_str(
     "MIOS_KNOWLEDGE_STORE_GATE_UNSATISFIED", "true").strip().lower() not in ("0", "false", "no")
-KNOWLEDGE_TABLE = (os.environ.get("MIOS_KNOWLEDGE_TABLE", "knowledge").strip()
+KNOWLEDGE_TABLE = (env_str("MIOS_KNOWLEDGE_TABLE", "knowledge").strip()
                    or "knowledge")
 KNOWLEDGE_ANSWER_MAX = int(
-    os.environ.get("MIOS_KNOWLEDGE_ANSWER_MAX", "8000") or 8000)
-KNOWLEDGE_RECALL_ENABLED = os.environ.get(
+    env_str("MIOS_KNOWLEDGE_ANSWER_MAX", "8000") or 8000)
+KNOWLEDGE_RECALL_ENABLED = env_str(
     "MIOS_KNOWLEDGE_RECALL", "true").strip().lower() not in ("0", "false", "no")
-KNOWLEDGE_RECALL_K = int(os.environ.get("MIOS_KNOWLEDGE_RECALL_K", "3") or 3)
+KNOWLEDGE_RECALL_K = int(env_str("MIOS_KNOWLEDGE_RECALL_K", "3") or 3)
 KNOWLEDGE_RECALL_CANDIDATES = int(
-    os.environ.get("MIOS_KNOWLEDGE_RECALL_CANDIDATES", "60") or 60)
+    env_str("MIOS_KNOWLEDGE_RECALL_CANDIDATES", "60") or 60)
 KNOWLEDGE_RECALL_MIN_SCORE = float(
-    os.environ.get("MIOS_KNOWLEDGE_RECALL_MIN_SCORE", "0.62") or 0.62)
+    env_str("MIOS_KNOWLEDGE_RECALL_MIN_SCORE", "0.62") or 0.62)
 KNOWLEDGE_RECALL_STRICT_SCORE = _cfg_num(
     _KN_TOML, "MIOS_KNOWLEDGE_RECALL_STRICT_SCORE", "recall_strict_score", 0.82, float)
 KNOWLEDGE_RECALL_PREF_MIN_SCORE = _cfg_num(
@@ -2387,13 +2365,13 @@ KNOWLEDGE_RECALL_HALFLIFE_DAYS = _cfg_num(
 _skip_vol_cfg = _KN_TOML.get("store_skip_volatile") if isinstance(_KN_TOML, dict) else None
 KNOWLEDGE_STORE_SKIP_VOLATILE = (
     bool(_skip_vol_cfg) if _skip_vol_cfg is not None
-    else str(os.environ.get("MIOS_KNOWLEDGE_STORE_SKIP_VOLATILE", "1")).strip().lower()
+    else str(env_str("MIOS_KNOWLEDGE_STORE_SKIP_VOLATILE", "1")).strip().lower()
     in {"1", "true", "yes"})
 KNOWLEDGE_HOT_THRESHOLD = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_HOT_THRESHOLD", "hot_threshold", 5, int)
-KNOWLEDGE_EVICT_ENABLE = str(os.environ.get("MIOS_KNOWLEDGE_EVICT")
+KNOWLEDGE_EVICT_ENABLE = str(env_str("MIOS_KNOWLEDGE_EVICT")
                              or _KN_TOML.get("evict_enable", "false")
                              ).strip().lower() in {"1", "true", "yes"}
-KNOWLEDGE_EVICT_DRYRUN = str(os.environ.get("MIOS_KNOWLEDGE_EVICT_DRYRUN")
+KNOWLEDGE_EVICT_DRYRUN = str(env_str("MIOS_KNOWLEDGE_EVICT_DRYRUN")
                              or _KN_TOML.get("evict_dryrun", "false")
                              ).strip().lower() in {"1", "true", "yes"}
 KNOWLEDGE_EVICT_INTERVAL_S = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_EVICT_INTERVAL_S", "evict_interval_s", 3600, int)
@@ -2403,22 +2381,22 @@ KNOWLEDGE_EVICT_MIN_ACCESS = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_EVICT_MIN_ACCESS
 KNOWLEDGE_EVICT_BATCH = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_EVICT_BATCH", "evict_batch", 500, int)
 _KNOWLEDGE_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
-SKILLS_EPISODIC_DIR = os.environ.get(
+SKILLS_EPISODIC_DIR = env_str(
     "MIOS_SKILLS_EPISODIC_DIR", "/var/lib/mios/ai/skills/episodic")
-SKILLS_EPISODIC_ENABLED = os.environ.get(
+SKILLS_EPISODIC_ENABLED = env_str(
     "MIOS_SKILLS_EPISODIC_ENABLED",
     "true").lower() not in {"false", "0", "no"}
 
 # MIOS_AGENT_MEMORY_RECALL=1. Same allowed-injection class as _recall_knowledge
 AGENT_MEMORY_RECALL_ENABLED = str(
-    os.environ.get("MIOS_AGENT_MEMORY_RECALL", "0")).strip().lower() in {"1", "true", "yes"}
-AGENT_MEMORY_TABLE = os.environ.get("MIOS_AGENT_MEMORY_TABLE", "agent_memory")
-AGENT_MEMORY_RECALL_K = int(os.environ.get("MIOS_AGENT_MEMORY_RECALL_K", "3"))
+    env_str("MIOS_AGENT_MEMORY_RECALL", "0")).strip().lower() in {"1", "true", "yes"}
+AGENT_MEMORY_TABLE = env_str("MIOS_AGENT_MEMORY_TABLE", "agent_memory")
+AGENT_MEMORY_RECALL_K = int(env_str("MIOS_AGENT_MEMORY_RECALL_K", "3"))
 AGENT_MEMORY_RECALL_MIN_SCORE = float(
-    os.environ.get("MIOS_AGENT_MEMORY_RECALL_MIN_SCORE", "0.45"))
+    env_str("MIOS_AGENT_MEMORY_RECALL_MIN_SCORE", "0.45"))
 
 _MEMORY_PROVIDER_NAME = str(
-    os.environ.get("MIOS_MEMORY_PROVIDER")
+    env_str("MIOS_MEMORY_PROVIDER")
     or (_toml_section("pgvector") or {}).get("memory_provider")
     or "pgvector").strip().lower()
 try:
@@ -2446,14 +2424,14 @@ from mios_verity import (   # noqa: E402
     _clarify_question,
 )
 
-SKILLS_ENABLED = os.environ.get(
+SKILLS_ENABLED = env_str(
     "MIOS_SKILLS_ENABLE", "true",
 ).lower() not in {"false", "0", "no"}
-SKILLS_MIN_LENGTH = int(os.environ.get("MIOS_SKILLS_MIN_LENGTH", "2"))
-SKILLS_MAX_LENGTH = int(os.environ.get("MIOS_SKILLS_MAX_LENGTH", "8"))
-SKILLS_MIN_SUPPORT = int(os.environ.get("MIOS_SKILLS_MIN_SUPPORT", "3"))
-SKILLS_WINDOW_HOURS = int(os.environ.get("MIOS_SKILLS_WINDOW_HOURS", "168"))
-SKILLS_AUTO_PROMOTE_THRESHOLD = float(os.environ.get(
+SKILLS_MIN_LENGTH = int(env_str("MIOS_SKILLS_MIN_LENGTH", "2"))
+SKILLS_MAX_LENGTH = int(env_str("MIOS_SKILLS_MAX_LENGTH", "8"))
+SKILLS_MIN_SUPPORT = int(env_str("MIOS_SKILLS_MIN_SUPPORT", "3"))
+SKILLS_WINDOW_HOURS = int(env_str("MIOS_SKILLS_WINDOW_HOURS", "168"))
+SKILLS_AUTO_PROMOTE_THRESHOLD = float(env_str(
     "MIOS_SKILLS_AUTO_PROMOTE_THRESHOLD", "0.85"))
 
 from mios_mcp_schema import _mcp_tool_to_openai_tool
@@ -2465,11 +2443,11 @@ from mios_skills import (  # noqa: E402
     _slug_for_skill, _render_skill_md, _write_skill_md_fire,
 )
 
-CRITIC_REFINE_ENABLED = os.environ.get(
+CRITIC_REFINE_ENABLED = env_str(
     "MIOS_AGENT_PIPE_CRITIC_REFINE", "1") not in ("0", "false", "False", "")
-CRITIC_REFINE_MAX = int(os.environ.get(
+CRITIC_REFINE_MAX = int(env_str(
     "MIOS_AGENT_PIPE_CRITIC_REFINE_MAX", "1"))
-CRITIC_REFINE_MIN_CHARS = int(os.environ.get(
+CRITIC_REFINE_MIN_CHARS = int(env_str(
     "MIOS_AGENT_PIPE_CRITIC_REFINE_MIN_CHARS", "500"))
 
 _HIGH_PRIVILEGE_CURATED = {
@@ -2545,7 +2523,7 @@ def _parse_allowlist_hosts(value):
     return hosts
 
 
-_env_allowlist = os.environ.get("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()
+_env_allowlist = env_str("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()
 _LEGACY_ALLOWLIST_HOSTS = {
     "localhost", "127.0.0.1", "::1",
     "host.containers.internal",
@@ -2569,18 +2547,18 @@ from mios_firewall import (   # noqa: E402
 )
 
 PROVENANCE_TAINT_ENABLE = str(
-    os.environ.get("MIOS_SECURITY_PROVENANCE_TAINT")
+    env_str("MIOS_SECURITY_PROVENANCE_TAINT")
     or _toml_section("security").get("provenance_taint", "false")
 ).strip().lower() in {"1", "true", "yes"}
 
 RULE_OF_TWO_MODE = str(
-    os.environ.get("MIOS_SECURITY_RULE_OF_TWO_MODE")
+    env_str("MIOS_SECURITY_RULE_OF_TWO_MODE")
     or _toml_section("security").get("rule_of_two_mode", "off")
 ).strip().lower()
 
 # MIOS_SECURITY_QUARANTINE_MODE): off (default) | audit | enforce. The STRICTER superset
 QUARANTINE_MODE = str(
-    os.environ.get("MIOS_SECURITY_QUARANTINE_MODE")
+    env_str("MIOS_SECURITY_QUARANTINE_MODE")
     or _toml_section("security").get("quarantine_mode", "off")
 ).strip().lower()
 
@@ -2673,13 +2651,13 @@ from mios_pipe.observability.session_events import (
 )
 
 _HITL_TOML = _toml_section("hitl")
-HITL_ENABLE = str(os.environ.get("MIOS_HITL_ENABLE")
+HITL_ENABLE = str(env_str("MIOS_HITL_ENABLE")
                   or _HITL_TOML.get("enable", "true")).strip().lower() \
     in {"1", "true", "yes"}
-HITL_MODE = str(os.environ.get("MIOS_HITL_MODE")
+HITL_MODE = str(env_str("MIOS_HITL_MODE")
                 or _HITL_TOML.get("mode", "log")).strip().lower()
 HITL_SCOPE = _hitl_parse_scope(
-    str(os.environ.get("MIOS_HITL_VERBS") or _HITL_TOML.get("verbs", "")),
+    str(env_str("MIOS_HITL_VERBS") or _HITL_TOML.get("verbs", "")),
     _HIGH_PRIVILEGE_VERBS)
 
 from mios_hitlflow import (   # noqa: E402
@@ -2688,18 +2666,18 @@ from mios_hitlflow import (   # noqa: E402
 
 _ATR_TOML = _toml_section("ai") or {}
 ASK_TO_RUN_ENABLE = str(
-    os.environ.get("MIOS_ASK_TO_RUN")
+    env_str("MIOS_ASK_TO_RUN")
     or _ATR_TOML.get("ask_to_run", "true")).strip().lower() in {"1", "true", "yes"}
 try:
-    ASK_TO_RUN_TTL_S = int(os.environ.get("MIOS_ASK_TO_RUN_TTL")
+    ASK_TO_RUN_TTL_S = int(env_str("MIOS_ASK_TO_RUN_TTL")
                            or _ATR_TOML.get("ask_to_run_ttl_s", 1800))
 except (TypeError, ValueError):
     ASK_TO_RUN_TTL_S = 1800
 ASK_CLARIFY_ENABLE = str(
-    os.environ.get("MIOS_ASK_CLARIFY")
+    env_str("MIOS_ASK_CLARIFY")
     or _ATR_TOML.get("ask_clarify", "true")).strip().lower() in {"1", "true", "yes"}
 ASK_CLARIFY_JUDGE_ENABLE = str(
-    os.environ.get("MIOS_ASK_CLARIFY_JUDGE")
+    env_str("MIOS_ASK_CLARIFY_JUDGE")
     or _ATR_TOML.get("ask_clarify_judge", "false")).strip().lower() in {"1", "true", "yes"}
 
 from mios_hitlflow import _classify_approval_reply  # noqa: E402
@@ -2712,7 +2690,7 @@ from mios_hitlflow import _recent_reflections  # noqa: E402
 
 from mios_hitlflow import _action_hash, _pending_hash  # noqa: E402
 
-DISPATCH_DEDUP = os.environ.get(
+DISPATCH_DEDUP = env_str(
     "MIOS_DISPATCH_DEDUP", "true").lower() not in {"false", "0", "no"}
 _dispatch_inflight: dict[str, "asyncio.Future"] = {}
 
@@ -2870,7 +2848,7 @@ sys.modules["mios_skills"].configure(
     turn_volatile_var=_turn_volatile_var,
 )
 
-_ROUTE_ON_CARD_SKILLS = os.environ.get(
+_ROUTE_ON_CARD_SKILLS = env_str(
     "MIOS_A2A_ROUTE_ON_CARD_SKILLS",
     str((_toml_section("a2a") or {}).get("route_on_card_skills", "false"))
 ).strip().lower() in ("1", "true", "yes", "on")
@@ -2958,7 +2936,7 @@ from mios_turn import (  # noqa: E402
 )
 sys.modules["mios_sse"].configure(
     debug_enable=_DEBUG_ENABLE,
-    surface_default=str(os.environ.get("MIOS_SURFACE_DEFAULT") or _otel_toml.get("surface_default", "clean")).strip().lower()
+    surface_default=str(env_str("MIOS_SURFACE_DEFAULT") or _otel_toml.get("surface_default", "clean")).strip().lower()
 )
 sys.modules["mios_turn"].configure(
     _AGENT_REGISTRY=_AGENT_REGISTRY,
@@ -2973,7 +2951,7 @@ sys.modules["mios_turn"].configure(
     _THINK_ORPHAN_RE=_THINK_ORPHAN_RE,
 )
 
-_CAP_SKILLS_DIR = os.environ.get("MIOS_SKILLS_SEED_DIR", "/usr/share/mios/skills")
+_CAP_SKILLS_DIR = env_str("MIOS_SKILLS_SEED_DIR", "/usr/share/mios/skills")
 _CAP_SKILLS_CACHE: "Optional[dict]" = None
 
 def _cap_skills() -> dict:
@@ -3208,7 +3186,7 @@ async def v1_agents_directory(request: Request) -> JSONResponse:
     except Exception:  # noqa: BLE001 -- discovery must never 500 on a card slip
         _card = {}
     _prov = (_card.get("provider") or {}) if isinstance(_card, dict) else {}
-    author = _prov.get("organization") or os.environ.get(
+    author = _prov.get("organization") or env_str(
         "MIOS_A2A_AGENT_NAME", "MiOS")
     node_version = (_card.get("version") if isinstance(_card, dict) else None) \
         or app.version
@@ -3264,12 +3242,12 @@ async def v1_agents_directory(request: Request) -> JSONResponse:
     })
 
 KERNEL_ROUTE = (
-    str(os.environ.get("MIOS_KERNEL_ROUTE")
+    str(env_str("MIOS_KERNEL_ROUTE")
         or _DISPATCH_TOML.get("kernel_route", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 
 KERNEL_DISPATCH = (
-    str(os.environ.get("MIOS_KERNEL_DISPATCH")
+    str(env_str("MIOS_KERNEL_DISPATCH")
         or _DISPATCH_TOML.get("kernel_dispatch", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 
@@ -3308,7 +3286,7 @@ _KERNEL = mios_kernel.Kernel(
     tools=_VERB_CATALOG,                     # ToolManager seam (verb surface)
     access=_pdp)                             # AccessManager seam (PDP gate)
 
-_OFFLINE_ENFORCE = os.environ.get(
+_OFFLINE_ENFORCE = env_str(
     "MIOS_OFFLINE_ENFORCE", "true").lower() not in {"false", "0", "no"}
 
 def _is_local_endpoint(url: str) -> bool:
@@ -3411,10 +3389,10 @@ try:
     _A2A_CFG = _toml_section("a2a") or {}
 except Exception:  # noqa: BLE001
     _A2A_CFG = {}
-A2A_COUNCIL = os.environ.get(
+A2A_COUNCIL = env_str(
     "MIOS_A2A_COUNCIL", str(_A2A_CFG.get("council", "false"))
 ).strip().lower() in ("1", "true", "yes", "on")
-A2A_SELF_ID = str(os.environ.get(
+A2A_SELF_ID = str(env_str(
     "MIOS_A2A_SELF_ID", _A2A_CFG.get("self_id", "local-mios"))).strip().lower()
 
 from mios_a2a_client import (   # noqa: E402
@@ -3458,11 +3436,11 @@ globals()["passport_public_key_logic"] = (
     sys.modules["mios_a2a"].passport_public_key_logic)
 
 MEMBERSHIP_WATCH_ENABLE = str(
-    os.environ.get("MIOS_MEMBERSHIP_WATCH")
+    env_str("MIOS_MEMBERSHIP_WATCH")
     or (_A2A_CFG.get("membership_watch", "true"))).strip().lower() in {"1", "true", "yes"}
 try:
     MEMBERSHIP_WATCH_INTERVAL_S = int(
-        os.environ.get("MIOS_MEMBERSHIP_WATCH_INTERVAL")
+        env_str("MIOS_MEMBERSHIP_WATCH_INTERVAL")
         or (_A2A_CFG.get("membership_watch_interval_s", 30)))
 except (TypeError, ValueError):
     MEMBERSHIP_WATCH_INTERVAL_S = 30
@@ -3549,13 +3527,13 @@ from mios_daemons import (daemons_router, selfimprove_report_ep,   # noqa: E402,
                           selfimprove_proposals_ep)
 app.include_router(daemons_router)
 
-_VERB_EMBED_MODEL = os.environ.get(
+_VERB_EMBED_MODEL = env_str(
     "MIOS_AI_EMBED_MODEL", "nomic-embed-text")
-_VERB_EMBED_URL = os.environ.get(
+_VERB_EMBED_URL = env_str(
     "MIOS_VERB_EMBED_URL", _LIGHT_BASE + "/v1/embeddings")
 
 _EMBED_FAIL_LOG_INTERVAL = float(
-    os.environ.get("MIOS_EMBED_FAIL_LOG_INTERVAL", "60") or 60)
+    env_str("MIOS_EMBED_FAIL_LOG_INTERVAL", "60") or 60)
 _embed_fail_last_log = 0.0
 _embed_fail_suppressed = 0
 
@@ -3665,8 +3643,8 @@ sys.modules["mios_knowledge"].configure(   # noqa: E402
     knowledge_evict_max_rows=KNOWLEDGE_EVICT_MAX_ROWS,
     knowledge_evict_batch=KNOWLEDGE_EVICT_BATCH,
     knowledge_evict_interval_s=KNOWLEDGE_EVICT_INTERVAL_S,
-    knowledge_rag_hybrid=(os.environ.get("MIOS_RAG_HYBRID", "").strip().lower() not in ("0", "false", "no") if "MIOS_RAG_HYBRID" in os.environ else _toml_section("ai").get("rag_hybrid", False)),
-    knowledge_rag_rerank=(os.environ.get("MIOS_RAG_RERANK", "").strip().lower() not in ("0", "false", "no") if "MIOS_RAG_RERANK" in os.environ else _toml_section("ai").get("rag_rerank", False)),
+    knowledge_rag_hybrid=(env_str("MIOS_RAG_HYBRID", "").strip().lower() not in ("0", "false", "no") if "MIOS_RAG_HYBRID" in os.environ else _toml_section("ai").get("rag_hybrid", False)),
+    knowledge_rag_rerank=(env_str("MIOS_RAG_RERANK", "").strip().lower() not in ("0", "false", "no") if "MIOS_RAG_RERANK" in os.environ else _toml_section("ai").get("rag_rerank", False)),
 )
 
 sys.modules["mios_web_research"].configure(   # noqa: E402
@@ -3700,7 +3678,7 @@ sys.modules["mios_web_research"].configure(   # noqa: E402
     web_research_crawl_max=WEB_RESEARCH_CRAWL_MAX,
     web_research_use_news_category=WEB_RESEARCH_USE_NEWS_CATEGORY,
     web_research_time_range=WEB_RESEARCH_TIME_RANGE,
-    web_research_recency_range=(os.environ.get("MIOS_WEB_RESEARCH_RECENCY_RANGE", "").strip()
+    web_research_recency_range=(env_str("MIOS_WEB_RESEARCH_RECENCY_RANGE", "").strip()
                                 or str(_WEB_TOML.get("recency_range") or "month")),
     web_research_max_attempts=WEB_RESEARCH_MAX_ATTEMPTS,
 )
@@ -3717,14 +3695,14 @@ sys.modules["mios_worker_tools"].configure(
     rerank_rrf_k=RERANK_RRF_K,
     rerank_mmr_lambda=RERANK_MMR_LAMBDA,
     rerank_skip_margin=RERANK_SKIP_MARGIN,
-    bm25_k1=float(os.environ.get("MIOS_BM25_K1",
+    bm25_k1=float(env_str("MIOS_BM25_K1",
                   str((_toml_section("worker_tools") or {}).get("bm25_k1", 1.2))) or 1.2),
-    bm25_b=float(os.environ.get("MIOS_BM25_B",
+    bm25_b=float(env_str("MIOS_BM25_B",
                  str((_toml_section("worker_tools") or {}).get("bm25_b", 0.75))) or 0.75),
     priority_fallback_scores=((_toml_section("worker_tools") or {}).get("priority_fallback_scores")
                               or [0.55, 0.45, 0.30, 0.25, 0.15]),
     tool_priority_core_first=str(
-        os.environ.get("MIOS_TOOL_PRIORITY_CORE_FIRST")
+        env_str("MIOS_TOOL_PRIORITY_CORE_FIRST")
         or (_toml_section("worker_tools") or {}).get("tool_priority_core_first", True)
     ).strip().lower() not in {"false", "0", "no"},
 )
@@ -4028,10 +4006,10 @@ from mios_audit import audit_router, chain_verify   # noqa: E402,F401
 mios_audit.configure(chain_enable=AUDIT_CHAIN_ENABLE, pg_execute=_mios_pg.execute)
 app.include_router(audit_router)
 
-VISION_ENABLE = os.environ.get(
+VISION_ENABLE = env_str(
     "MIOS_AGENT_PIPE_VISION", "true").lower() not in ("0", "false", "no", "")
-VISION_MODEL = os.environ.get("MIOS_AGENT_PIPE_VISION_MODEL", "qwen3-vl:4b")
-VISION_ENDPOINT = os.environ.get(
+VISION_MODEL = env_str("MIOS_AGENT_PIPE_VISION_MODEL", "qwen3-vl:4b")
+VISION_ENDPOINT = env_str(
     "MIOS_AGENT_PIPE_VISION_ENDPOINT", _LIGHT_BASE).rstrip("/")
 
 from mios_vision import (   # noqa: E402  (R9: VISION responders, moved verbatim)
@@ -4042,7 +4020,7 @@ from mios_vision import (   # noqa: E402  (R9: VISION responders, moved verbatim
 )
 
 CUA_ENABLE = (
-    str(os.environ.get("MIOS_CUA_ENABLE")
+    str(env_str("MIOS_CUA_ENABLE")
         or _DISPATCH_TOML.get("cua_enable", "false"))
     .strip().lower() not in {"false", "0", "no", "off", ""})
 CUA_MAX_STEPS = _dispatch_num("MIOS_CUA_MAX_STEPS", "cua_max_steps", 12)
@@ -4061,7 +4039,7 @@ sys.modules["mios_cua"].configure(
     vision_endpoint=VISION_ENDPOINT,
     cua_max_steps=CUA_MAX_STEPS,
     hidpi_scale_factor=float(
-        os.environ.get("MIOS_HIDPI_SCALE_FACTOR")
+        env_str("MIOS_HIDPI_SCALE_FACTOR")
         or _toml_section("computer_use").get("hidpi_scale_factor", 1.0)
     ),
 )
@@ -4118,7 +4096,7 @@ sys.modules["mios_oscontrol"].configure(
     strip_think_tags=_strip_think_tags,
 )
 
-LOCAL_STATE_FASTPATH = os.environ.get(
+LOCAL_STATE_FASTPATH = env_str(
     "MIOS_LOCAL_STATE_FASTPATH", "true").lower() not in {"false", "0", "no"}
 
 _LOCAL_STATE_SYSTEM = (
@@ -4203,14 +4181,14 @@ sys.modules["mios_reflect"].configure(   # noqa: E402
 )
 
 NATIVE_LOOP_ENABLE = str(
-    os.environ.get("MIOS_NATIVE_LOOP", "true")).strip().lower() not in {"false", "0", "no"}
-NATIVE_LOOP_TIMEOUT_S = int(os.environ.get("MIOS_NATIVE_LOOP_TIMEOUT_S", "120") or 120)
-NATIVE_LOOP_STREAM_TOKENS = os.environ.get(
+    env_str("MIOS_NATIVE_LOOP", "true")).strip().lower() not in {"false", "0", "no"}
+NATIVE_LOOP_TIMEOUT_S = int(env_str("MIOS_NATIVE_LOOP_TIMEOUT_S", "120") or 120)
+NATIVE_LOOP_STREAM_TOKENS = env_str(
     "MIOS_NATIVE_LOOP_STREAM_TOKENS", "true").strip().lower() not in ("0", "false", "no")
-NATIVE_LOOP_STREAM_CHUNK = int(os.environ.get("MIOS_NATIVE_LOOP_STREAM_CHUNK", "20") or 20)
-NATIVE_LOOP_STREAM_DELAY_MS = int(os.environ.get("MIOS_NATIVE_LOOP_STREAM_DELAY_MS", "10") or 10)
-NATIVE_LOOP_TOOL_CAP = int(os.environ.get("MIOS_NATIVE_LOOP_TOOL_CAP", "36") or 36)
-NATIVE_LOOP_BREADTH_GUIDANCE = (os.environ.get("MIOS_NATIVE_LOOP_BREADTH_GUIDANCE")
+NATIVE_LOOP_STREAM_CHUNK = int(env_str("MIOS_NATIVE_LOOP_STREAM_CHUNK", "20") or 20)
+NATIVE_LOOP_STREAM_DELAY_MS = int(env_str("MIOS_NATIVE_LOOP_STREAM_DELAY_MS", "10") or 10)
+NATIVE_LOOP_TOOL_CAP = int(env_str("MIOS_NATIVE_LOOP_TOOL_CAP", "36") or 36)
+NATIVE_LOOP_BREADTH_GUIDANCE = (env_str("MIOS_NATIVE_LOOP_BREADTH_GUIDANCE")
                                 or "true").strip().lower() not in {"false", "0", "no"}
 _NATIVE_LOOP_BREADTH_PROSE = (
     "RESEARCH STRATEGY: for a BROAD or multi-facet request (e.g. 'everything/all about "
@@ -4224,7 +4202,7 @@ _NATIVE_LOOP_BREADTH_PROSE = (
     "headlines) so results are fresh dated stories, not evergreen year-overview pages. "
     "Start each facet with a SHORT broad query to survey, then narrow -- avoid long, "
     "over-specific first queries.")
-NATIVE_LOOP_PERSISTENCE = (os.environ.get("MIOS_NATIVE_LOOP_PERSISTENCE")
+NATIVE_LOOP_PERSISTENCE = (env_str("MIOS_NATIVE_LOOP_PERSISTENCE")
                            or "true").strip().lower() not in {"false", "0", "no"}
 _NATIVE_LOOP_PERSISTENCE_PROSE = (
     "AGENT PERSISTENCE: you are an autonomous agent -- keep working until the user's "
@@ -4235,24 +4213,24 @@ _NATIVE_LOOP_PERSISTENCE_PROSE = (
     "rephrase something you can research yourself -- research it. Use tools to gather "
     "anything you are unsure of; do NOT guess or fabricate. Plan before each tool call "
     "and reflect on the result before the next.")
-NATIVE_LOOP_REFLECTION = (os.environ.get("MIOS_NATIVE_LOOP_REFLECTION")
+NATIVE_LOOP_REFLECTION = (env_str("MIOS_NATIVE_LOOP_REFLECTION")
                           or "true").strip().lower() not in {"false", "0", "no"}
-NATIVE_LOOP_RECENCY_DEFAULTS = (os.environ.get("MIOS_NATIVE_LOOP_RECENCY_DEFAULTS")
+NATIVE_LOOP_RECENCY_DEFAULTS = (env_str("MIOS_NATIVE_LOOP_RECENCY_DEFAULTS")
                                 or "true").strip().lower() not in {"false", "0", "no"}
 NATIVE_LOOP_RECENCY_FANOUT = int(
-    os.environ.get("MIOS_NATIVE_LOOP_RECENCY_FANOUT", "4") or 4)
-NATIVE_LOOP_RECENCY_RANGE = (os.environ.get("MIOS_NATIVE_LOOP_RECENCY_RANGE")
+    env_str("MIOS_NATIVE_LOOP_RECENCY_FANOUT", "4") or 4)
+NATIVE_LOOP_RECENCY_RANGE = (env_str("MIOS_NATIVE_LOOP_RECENCY_RANGE")
                              or "day").strip()
-NATIVE_LOOP_QUERY_REFORMULATE = str(os.environ.get("MIOS_NATIVE_LOOP_QUERY_REFORMULATE")
+NATIVE_LOOP_QUERY_REFORMULATE = str(env_str("MIOS_NATIVE_LOOP_QUERY_REFORMULATE")
     or _DISPATCH_TOML.get("native_loop_query_reformulate", "true")).strip().lower() not in {"false", "0", "no"}
-NATIVE_LOOP_DATE_IN_QUERY = str(os.environ.get("MIOS_NATIVE_LOOP_DATE_IN_QUERY")
+NATIVE_LOOP_DATE_IN_QUERY = str(env_str("MIOS_NATIVE_LOOP_DATE_IN_QUERY")
     or _DISPATCH_TOML.get("native_loop_date_in_query", "true")).strip().lower() not in {"false", "0", "no"}
 sys.modules["mios_dispatch"].configure(
     native_loop_date_in_query=NATIVE_LOOP_DATE_IN_QUERY,
 )
-NATIVE_LOOP_DATE_ANCHOR = str(os.environ.get("MIOS_NATIVE_LOOP_DATE_ANCHOR")
+NATIVE_LOOP_DATE_ANCHOR = str(env_str("MIOS_NATIVE_LOOP_DATE_ANCHOR")
     or _DISPATCH_TOML.get("native_loop_date_anchor", "true")).strip().lower() not in {"false", "0", "no"}
-NATIVE_LOOP_MATH_HINT = str(os.environ.get("MIOS_NATIVE_LOOP_MATH_HINT")
+NATIVE_LOOP_MATH_HINT = str(env_str("MIOS_NATIVE_LOOP_MATH_HINT")
     or _DISPATCH_TOML.get("native_loop_math_hint", "true")).strip().lower() not in {"false", "0", "no"}
 _NATIVE_LOOP_REFLECTION_PROSE = (
     "RESULT SUFFICIENCY: after every web_search or fetch, judge in your reasoning whether "
@@ -4898,7 +4876,7 @@ def _systemd_listen_sockets() -> list[_socket.socket]:
 
     import ctypes
 
-    names = os.environ.get("LISTEN_FDNAMES", "").split(":")
+    names = env_str("LISTEN_FDNAMES", "").split(":")
     try:
         systemd = ctypes.CDLL("libsystemd.so.0")
         listen_fds = systemd.sd_listen_fds
@@ -4945,8 +4923,8 @@ def _systemd_listen_sockets() -> list[_socket.socket]:
 
 def main() -> int:
     inherited_sockets = _systemd_listen_sockets()
-    host = _bind_host(_API_REQUIRE_AUTH, os.environ.get("MIOS_BIND_HOST", ""))
-    uds_path = os.environ.get("MIOS_AGENT_PIPE_SOCKET", "/run/mios-agent-pipe.socket")
+    host = _bind_host(_API_REQUIRE_AUTH, env_str("MIOS_BIND_HOST", ""))
+    uds_path = env_str("MIOS_AGENT_PIPE_SOCKET", "/run/mios-agent-pipe.socket")
     log.info("starting on %s:%d (uds=%s) -> backend=%s model=%s "
              "router_enabled=%s router_model=%s",
              host, PORT, uds_path, BACKEND, BACKEND_MODEL,

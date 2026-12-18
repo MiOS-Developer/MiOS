@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 from typing import List, Optional
 
 class HeuristicBackend:
@@ -24,7 +25,7 @@ class TiktokenBackend:
     def __init__(self, *, encoding, cache_dir=None) -> None:
         if not encoding:
             raise ValueError("tiktoken backend needs an encoding (SSOT [ai].tokenizer_encoding)")
-        if cache_dir and not os.environ.get("TIKTOKEN_CACHE_DIR"):
+        if cache_dir and not env_str("TIKTOKEN_CACHE_DIR"):
             os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
         import tiktoken  # optional dep; ImportError -> caller degrades-open
         self._enc = tiktoken.get_encoding(str(encoding))

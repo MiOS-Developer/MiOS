@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 from typing import Optional
 
 from mios_pipe.memory.worker_tools import (
@@ -168,7 +169,7 @@ async def _worker_tools_surface_async(cap: int = 0, intent: str = "") -> list:
                     base.append(_skill_to_openai_tool(srow))
             except Exception:
                 log.debug("worker skills surface fetch failed; verbs+recipes only")
-        if str(os.environ.get("MIOS_WORKER_MCP_TOOLS")
+        if str(env_str("MIOS_WORKER_MCP_TOOLS")
                or _DISPATCH_TOML.get("worker_mcp_tools", "true")).lower() \
                 not in {"false", "0", "no"}:
             try:

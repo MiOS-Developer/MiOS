@@ -471,6 +471,9 @@ check_raw_toml_readers() {
         if grep -E "open\(" "$f" | grep -q -E "mios\.toml"; then
             violations+="    $base (hardcoded open of mios.toml)"$'\n'
         fi
+        if grep -q -E "^[[:space:]]*os\.environ[[:space:]]*=[^=]" "$f"; then
+            violations+="    $base (replaces os.environ; read through env_str)"$'\n'
+        fi
     done < <(find "$dir" -maxdepth 2 -type f -name '*.py' 2>/dev/null)
 
     if [[ -n "$violations" ]]; then

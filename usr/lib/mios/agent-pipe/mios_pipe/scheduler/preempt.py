@@ -7,6 +7,7 @@ import asyncio
 import collections
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 from typing import Dict, List, Optional
 
@@ -282,7 +283,7 @@ def _scheduler_cfg() -> dict:
             out[k] = sec[k]
 
     def _envnum(name, cur, cast):
-        v = os.environ.get(name)
+        v = env_str(name)
         if v in (None, ""):
             return cur
         try:
@@ -290,10 +291,10 @@ def _scheduler_cfg() -> dict:
         except (TypeError, ValueError):
             return cur
 
-    _pe = os.environ.get("MIOS_SCHEDULER_PREEMPT_ENABLE")
+    _pe = env_str("MIOS_SCHEDULER_PREEMPT_ENABLE")
     out["preempt_enable"] = (_as_bool(_pe) if _pe is not None
                              else _as_bool(out.get("preempt_enable"), False))
-    _qe = os.environ.get("MIOS_SCHEDULER_QUEUE_ENABLE")
+    _qe = env_str("MIOS_SCHEDULER_QUEUE_ENABLE")
     out["queue_enable"] = (_as_bool(_qe) if _qe is not None
                            else _as_bool(out.get("queue_enable"), False))
     out["max_suspended"] = _envnum("MIOS_SCHEDULER_MAX_SUSPENDED",

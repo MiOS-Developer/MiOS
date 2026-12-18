@@ -8,6 +8,7 @@ import asyncio
 import ipaddress
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import socket
 from typing import Optional
 
@@ -42,7 +43,7 @@ def configure(*, backend_key=None, ingress_key=None, api_require_auth=None,
 
 def _load_backend_key() -> str:
     """Loaded from MIOS_AGENT_PIPE_BACKEND_KEY env first, then /etc/mios/hermes/api.env."""
-    env_key = os.environ.get("MIOS_AGENT_PIPE_BACKEND_KEY", "").strip()
+    env_key = env_str("MIOS_AGENT_PIPE_BACKEND_KEY", "").strip()
     if env_key:
         return env_key
     try:

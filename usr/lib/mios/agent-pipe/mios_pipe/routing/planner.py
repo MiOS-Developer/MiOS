@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import Optional
 
@@ -21,20 +22,20 @@ from mios_pipe.routing import replay as _replay   # task_205 intent-keyed replay
 
 log = logging.getLogger("mios-agent-pipe")
 
-PLANNER_ENABLED = os.environ.get(
+PLANNER_ENABLED = env_str(
     "MIOS_AGENT_PIPE_PLANNER_ENABLED", "true",
 ).lower() not in {"false", "0", "no"}
-PLANNER_MODEL = os.environ.get(
+PLANNER_MODEL = env_str(
     "MIOS_AGENT_PIPE_PLANNER_MODEL", _STACK_MODEL,   # gemma4:12b entire-stack
 )
-PLANNER_ENDPOINT = os.environ.get(
+PLANNER_ENDPOINT = env_str(
     "MIOS_AGENT_PIPE_PLANNER_ENDPOINT", _LIGHT_BASE,
 ).rstrip("/")
-PLANNER_TIMEOUT_S = int(os.environ.get(
+PLANNER_TIMEOUT_S = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S", "30"))
-PLANNER_MAX_TOKENS = int(os.environ.get(
+PLANNER_MAX_TOKENS = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_MAX_TOKENS", "1536"))
-PLANNER_MAX_NODES = int(os.environ.get(
+PLANNER_MAX_NODES = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_MAX_NODES", "8"))
 PLANNER_SHORT_PROMPT_CHARS = 60   # below this char count, a non-action prompt skips the planner
 PLANNER_SHORT_PROMPT_WORDS = 10   # ...AND at or below this whitespace-token count
@@ -286,7 +287,7 @@ def _replay_cfg() -> tuple:
     """(enabled, threshold, candidates) from [run_template]. Read at call time so
     a host override lands without a restart."""
     rt = _toml_section("run_template") or {}
-    en = str(os.environ.get("MIOS_RUN_TEMPLATE_REPLAY")
+    en = str(env_str("MIOS_RUN_TEMPLATE_REPLAY")
              or rt.get("replay_enable", "false")).strip().lower() in {"1", "true", "yes", "on"}
     try:
         thr = float(rt.get("replay_threshold", 0.85))

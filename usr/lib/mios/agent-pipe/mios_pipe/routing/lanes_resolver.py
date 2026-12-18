@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import logging
 import json
 import math
@@ -66,7 +67,7 @@ def get_gpu_arbiter_state() -> str:
     Cached for 50ms TTL to prevent synchronous disk I/O thrashing during query routing storms.
     States: 'AI_EXCLUSIVE', 'DRAINING_SLEEP', 'VM_ATTACHED', 'RESTORING_AI'.
     """
-    env_state = os.environ.get("MIOS_GPU_STATE")
+    env_state = env_str("MIOS_GPU_STATE")
     if env_state:
         return env_state.strip()
     import time as _t
@@ -75,7 +76,7 @@ def get_gpu_arbiter_state() -> str:
         return _gpu_state_cache["state"]
     state = "AI_EXCLUSIVE"
     for path in (
-        os.environ.get("MIOS_GPU_STATE_FILE", "/run/mios/gpu-state"),
+        env_str("MIOS_GPU_STATE_FILE", "/run/mios/gpu-state"),
         "/run/mios-gpu-state",
         "/var/run/mios/gpu-state",
     ):
@@ -104,7 +105,7 @@ def _primary_engine_policy() -> tuple[dict, str, str]:
     policy = ai.get("engine_policy") or {}
     if not isinstance(policy, dict):
         return {}, "", "invalid engine policy"
-    selector = str(os.environ.get("MIOS_AGENT_PIPE_HEAVY_ENGINE")
+    selector = str(env_str("MIOS_AGENT_PIPE_HEAVY_ENGINE")
                    or ai.get("heavy_engine") or "auto").strip().lower()
     if str(policy.get("primary") or "llamacpp").lower() != "llamacpp":
         return policy, selector, "primary engine policy requires llama.cpp"
@@ -320,7 +321,7 @@ def _lane_resolver():
         log.warning("primary heavy disabled: %s; profile value preserved (%s)", policy_reason, heavy_engine)
     if _policy.get("supplementary") == "sglang":
         log.warning("SGLang supplementary unavailable: fresh compatible local GPU proof and a separate endpoint are required")
-    _cpu_port = os.environ.get("MIOS_PORTS_CPU_NODE", "8510")
+    _cpu_port = env_str("MIOS_PORTS_CPU_NODE", "8510")
     lanes = {
         "light":    mios_lanes.Lane("light",    _TOOL_BACKEND,       _TOOL_BACKEND_MODEL),
         "cpu_node": mios_lanes.Lane("cpu_node", f"http://localhost:{_cpu_port}/v1", _TOOL_BACKEND_MODEL),
@@ -367,7 +368,7 @@ def _lane_resolver():
     _LANE_RESOLVER = mios_lanes.LaneResolver(
         lanes, {"heavy": chain, "tool": chain}, _probe,
         ttl=_HEAVY_PROBE_TTL,
-        cooldown=float(os.environ.get("MIOS_AGENT_PIPE_LANE_COOLDOWN", "60")), busy=_busy)
+        cooldown=float(env_str("MIOS_AGENT_PIPE_LANE_COOLDOWN", "60")), busy=_busy)
     try:
         log.info("lane resolver: heavy_engine=%s chain=%s", heavy_engine, chain)
     except Exception:  # noqa: BLE001
@@ -381,7 +382,7 @@ _cpu_proxy_cache = {
 
 
 def _cpu_node_base() -> str:
-    port = (os.environ.get("MIOS_PORTS_CPU_NODE")
+    port = (env_str("MIOS_PORTS_CPU_NODE")
             or str((_toml_section("ports") or {}).get("cpu_node") or "")).strip()
     if not port:
         return ""
@@ -397,7 +398,7 @@ def is_cpu_node_endpoint(endpoint: str) -> bool:
 
 async def _should_bypass_light_cpu_proxy(endpoint: str, model: str) -> bool:
     """True when `endpoint` is the light llama-swap proxy and `model` is only served via peer cpu_node."""
-    if str(os.environ.get("MIOS_AGENT_PIPE_DIRECT_CPU_PROXY", "1")).strip().lower() in {"0", "false", "no", "off"}:
+    if str(env_str("MIOS_AGENT_PIPE_DIRECT_CPU_PROXY", "1")).strip().lower() in {"0", "false", "no", "off"}:
         return False
     if _get_client is None or not str(model or "").strip():
         return False
@@ -537,7 +538,7 @@ async def _pick_inference_backend(endpoint: str, model: str, *,
         return await mios_native_sharing.selected(await _get_client())
     base = endpoint.rstrip("/").removesuffix("/chat/completions").rstrip("/").removesuffix("/v1")
     original = (base + "/v1" if base else "", model)
-    if explicit_model or any(str(os.environ.get(key) or "").strip()
+    if explicit_model or any(str(env_str(key) or "").strip()
                              for key in (*endpoint_env, *model_env)):
         if await _should_bypass_light_cpu_proxy(original[0], model):
             return _cpu_node_base(), model

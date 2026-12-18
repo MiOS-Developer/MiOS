@@ -7,6 +7,7 @@ import datetime
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 from typing import Any, Optional
@@ -40,7 +41,7 @@ def configure(*, client_env_var=None, current_date_str=None,
         _check_inbound_principal = check_inbound_principal
 
 NATIVE_LOOP_CAPABILITY_PER_SECTION = int(
-    os.environ.get("MIOS_NATIVE_LOOP_CAPABILITY_PER_SECTION", "6") or 6)
+    env_str("MIOS_NATIVE_LOOP_CAPABILITY_PER_SECTION", "6") or 6)
 
 def _capability_grounding(cat: dict) -> str:
     if not cat:
@@ -223,7 +224,7 @@ def _host_timezone() -> str:
     except Exception:  # noqa: BLE001
         pass
     if not tz:
-        tz = (os.environ.get("TZ") or "").strip()
+        tz = (env_str("TZ") or "").strip()
     _HOST_TZ = tz
     return tz
 
@@ -343,10 +344,10 @@ def _arch_grounding() -> str:
     Folds the key system.md facts in (system.md is not otherwise injected at
     runtime). Kept short to bound per-turn token cost."""
     import os as _os
-    _p_pipe    = _os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700")
-    _p_light   = _os.environ.get("MIOS_PORTS_LLM_LIGHT", "8500")
-    _p_heavy   = _os.environ.get("MIOS_PORTS_LLM_HEAVY", "8520")
-    _p_hermes  = _os.environ.get("MIOS_PORTS_HERMES", "8720")
+    _p_pipe    = _env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+    _p_light   = _env_str("MIOS_PORTS_LLM_LIGHT", "8500")
+    _p_heavy   = _env_str("MIOS_PORTS_LLM_HEAVY", "8520")
+    _p_hermes  = _env_str("MIOS_PORTS_HERMES", "8720")
     return (
         "What MiOS IS (ground any 'what is MiOS / MiOS?' answer on THIS host and its "
         "on-disk docs, NEVER from a training prior): MiOS is THIS system -- an "
@@ -499,8 +500,8 @@ def _principal_bind_mode() -> str:
     value: a misspelt mode never silently switches the binding off. Read per call
     so a live mios.toml edit takes effect, like the sibling rls_mode knob."""
     try:
-        raw = (os.environ.get("MIOS_SECURITY_PRINCIPAL_BIND_MODE")
-               or os.environ.get("MIOS_PRINCIPAL_BIND_MODE")
+        raw = (env_str("MIOS_SECURITY_PRINCIPAL_BIND_MODE")
+               or env_str("MIOS_PRINCIPAL_BIND_MODE")
                or (_toml_section("security") or {}).get("principal_bind_mode"))
     except Exception:  # noqa: BLE001 -- degrade-open: an unreadable SSOT never breaks env assembly
         return "off"
@@ -591,7 +592,7 @@ def _client_env(body: dict, headers: Optional[Any] = None) -> dict:
     if not uid:
         uid = norm.get("user_id") or ""
     if email or uid:
-        owui_db = os.environ.get("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db")
+        owui_db = env_str("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db")
         if os.path.isfile(owui_db):
             try:
                 import sqlite3

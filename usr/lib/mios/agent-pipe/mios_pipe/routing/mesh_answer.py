@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 from contextlib import aclosing
 
 import httpx
@@ -71,7 +72,7 @@ async def words(payload: dict, client, *, chat_id: str, first=None, alone: bool 
     said, tried = "", []
     while True:
         lane = await lanes._pick_tool_backend_alternative(tried) if tried else first or await _fastest()
-        if lane is None or (tried and (alone or any(os.environ.get(key) for key in _PINS[0] + _PINS[1]))):
+        if lane is None or (tried and (alone or any(env_str(key) for key in _PINS[0] + _PINS[1]))):
             raise ChatStreamError("upstream_incomplete")
         tried.append(lane)
         endpoint, served = lane

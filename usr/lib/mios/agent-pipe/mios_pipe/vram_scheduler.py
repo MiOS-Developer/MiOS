@@ -6,6 +6,7 @@ import asyncio
 import collections
 import time
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import mios_slo
 
 log = None
@@ -96,14 +97,14 @@ def _parse_lane_priority(s: str) -> dict:
 def _apply_dispatch_toml() -> None:
     """Derive the [dispatch] scheduler knobs from the current _DISPATCH_TOML (env wins)."""
     global NODES_RESEARCH_ONLY, VRAM_RECLAIM_IDLE, _LANE_PRIORITY
-    NODES_RESEARCH_ONLY = str(os.environ.get("MIOS_NODES_RESEARCH_ONLY")
+    NODES_RESEARCH_ONLY = str(env_str("MIOS_NODES_RESEARCH_ONLY")
                               or _DISPATCH_TOML.get("nodes_research_only", "false")
                               ).strip().lower() in {"1", "true", "yes"}
-    VRAM_RECLAIM_IDLE = str(os.environ.get("MIOS_VRAM_RECLAIM_IDLE")
+    VRAM_RECLAIM_IDLE = str(env_str("MIOS_VRAM_RECLAIM_IDLE")
                             or _DISPATCH_TOML.get("vram_reclaim_idle", "true")
                             ).strip().lower() not in {"0", "false", "no", "off"}
     _LANE_PRIORITY = _parse_lane_priority(
-        os.environ.get("MIOS_LANE_PRIORITY")
+        env_str("MIOS_LANE_PRIORITY")
         or _DISPATCH_TOML.get("lane_priority",
                               "gpu:8,cpu:7,accelerator:6,igpu:3,mobile:2,_default:5"))
 

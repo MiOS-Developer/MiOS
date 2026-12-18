@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import pwd
 import re
 import time
@@ -160,7 +161,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins",
                                           "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
-            "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
+            "public_host": env_str("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
             "services": {"enabled": svc.get("enabled") is True, "items": items},

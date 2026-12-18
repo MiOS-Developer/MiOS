@@ -10,6 +10,16 @@ from typing import NamedTuple
 
 log = logging.getLogger("mios-agent-pipe")
 
+def env_str(key: str, default: str = "") -> str:
+    """Typed environment read: unset -> default (returned verbatim); set -> value
+    with surrounding quotes stripped (EnvironmentFile-style 'x' / "x").
+    Replaces the removed global os.environ wrapper; strips at the read site only."""
+    val = os.environ.get(key)
+    if val is None:
+        return default
+    return val.strip("'\"")
+
+
 def _toml_section(section: str) -> dict:
     """Layered <section> table from mios.toml (vendor <- /etc <- ~/.config)
     or from PostgreSQL config tables (behind the db_authoritative sentinel)."""
@@ -55,7 +65,7 @@ def is_agent_alias(requested, section=None) -> bool:
 def _cfg_num(table: dict, env: str, key: str, default, cast=int):
     """Resolve a numeric tunable: env override -> table[key] -> literal default.
     Preserves a legit 0 (unlike a bare `or` chain)."""
-    v = os.environ.get(env)
+    v = env_str(env)
     if v not in (None, ""):
         try:
             return cast(v)
@@ -91,30 +101,30 @@ def _dispatch_num(env: str, key: str, default, cast=int):
     """env override -> mios.toml [dispatch].<key> -> default; keeps a legitimate 0."""
     return _cfg_num(_DISPATCH_TOML, env, key, default, cast)
 
-PORT = int(os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700"))
+PORT = int(env_str("MIOS_PORTS_AGENT_PIPE", "8700"))
 # MIOS_PORTS_MCP to the same value) then the [ports].mcp SSOT table. NO literal
 MCP_SERVER_PORT = _cfg_num(_toml_section("ports"), "MIOS_PORTS_MCP", "mcp", None)
-_LIGHT_BASE = "http://localhost:" + (os.environ.get("MIOS_PORTS_LLM_LIGHT") or "8500")
-BACKEND = (os.environ.get("MIOS_AGENT_PIPE_BACKEND")
+_LIGHT_BASE = "http://localhost:" + (env_str("MIOS_PORTS_LLM_LIGHT") or "8500")
+BACKEND = (env_str("MIOS_AGENT_PIPE_BACKEND")
            or (_LIGHT_BASE + "/v1"
-               if (os.environ.get("MIOS_AGENT_PIPE_BACKEND_LIGHT") or "").strip().lower()
+               if (env_str("MIOS_AGENT_PIPE_BACKEND_LIGHT") or "").strip().lower()
                   in {"1", "true", "yes", "on"}
-               else f"http://localhost:{os.environ.get('MIOS_PORTS_HERMES', '8720')}/v1")).rstrip("/")
+               else f"http://localhost:{env_str('MIOS_PORTS_HERMES', '8720')}/v1")).rstrip("/")
 _BACKEND_IS_LIGHT = (
-    (os.environ.get("MIOS_AGENT_PIPE_BACKEND_LIGHT") or "").strip().lower()
+    (env_str("MIOS_AGENT_PIPE_BACKEND_LIGHT") or "").strip().lower()
     in {"1", "true", "yes", "on"}
-    and not (os.environ.get("MIOS_AGENT_PIPE_BACKEND") or "").strip())
-BACKEND_MODEL = (os.environ.get("MIOS_AGENT_PIPE_BACKEND_MODEL")
-                 or os.environ.get("MIOS_AI_MODEL")   # WS-0B: ONE owned key = [ai].model
+    and not (env_str("MIOS_AGENT_PIPE_BACKEND") or "").strip())
+BACKEND_MODEL = (env_str("MIOS_AGENT_PIPE_BACKEND_MODEL")
+                 or env_str("MIOS_AI_MODEL")   # WS-0B: ONE owned key = [ai].model
                  or "hermes-agent")
 _BACKEND_HOSTPORT = BACKEND.split("://")[-1].split("/")[0]
 # MIOS_AGENT_PIPE_BACKEND is repointed at a keyless local lane (mios-llm-light on
-_HERMES_ENDPOINT = (os.environ.get("MIOS_HERMES_ENDPOINT")
+_HERMES_ENDPOINT = (env_str("MIOS_HERMES_ENDPOINT")
                     or _toml_section("hermes").get("endpoint")
-                    or f"http://localhost:{os.environ.get('MIOS_PORTS_HERMES', '8720')}/v1").rstrip("/")
-_HERMES_WORKER_ENDPOINT = (os.environ.get("MIOS_AGENTS_HERMES_ENDPOINT")
+                    or f"http://localhost:{env_str('MIOS_PORTS_HERMES', '8720')}/v1").rstrip("/")
+_HERMES_WORKER_ENDPOINT = (env_str("MIOS_AGENTS_HERMES_ENDPOINT")
                            or _toml_section("agents").get("hermes", {}).get("endpoint")
-                           or f"http://localhost:{os.environ.get('MIOS_PORTS_HERMES', '8720')}/v1").rstrip("/")
+                           or f"http://localhost:{env_str('MIOS_PORTS_HERMES', '8720')}/v1").rstrip("/")
 _AUTH_HOSTPORTS = {
     _BACKEND_HOSTPORT,
     _HERMES_ENDPOINT.split("://")[-1].split("/")[0],
@@ -123,49 +133,49 @@ _AUTH_HOSTPORTS = {
 
 _AGENT_AUTH_BY_HOSTPORT: dict = {}
 
-CLIENT_TOOLS_PASSTHROUGH = os.environ.get(
+CLIENT_TOOLS_PASSTHROUGH = env_str(
     "MIOS_AGENT_PIPE_CLIENT_TOOLS_PASSTHROUGH", "true"
 ).strip().lower() in {"1", "true", "yes", "on"}
-_TOOL_BACKEND = os.environ.get(
+_TOOL_BACKEND = env_str(
     "MIOS_AGENT_PIPE_TOOL_BACKEND", _LIGHT_BASE + "/v1").rstrip("/")
-_TOOL_BACKEND_MODEL = os.environ.get(
+_TOOL_BACKEND_MODEL = env_str(
     "MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "granite4.1:8b")
-_TOOL_BACKEND_HEAVY = (os.environ.get("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY")
+_TOOL_BACKEND_HEAVY = (env_str("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY")
                        or _toml_section("nodes").get("local-heavy", {}).get("endpoint")
-                       or f"http://localhost:{os.environ.get('MIOS_PORTS_LLM_HEAVY', '8520')}/v1").rstrip("/")
-_TOOL_BACKEND_HEAVY_MODEL = os.environ.get(
+                       or f"http://localhost:{env_str('MIOS_PORTS_LLM_HEAVY', '8520')}/v1").rstrip("/")
+_TOOL_BACKEND_HEAVY_MODEL = env_str(
     "MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY_MODEL", "mios-heavy")
-_HEAVY_PROBE_TTL = float(os.environ.get("MIOS_AGENT_PIPE_HEAVY_PROBE_TTL", "30"))
+_HEAVY_PROBE_TTL = float(env_str("MIOS_AGENT_PIPE_HEAVY_PROBE_TTL", "30"))
 
-_INGRESS_KEY = os.environ.get("MIOS_AGENT_PIPE_INGRESS_KEY", "").strip()
+_INGRESS_KEY = env_str("MIOS_AGENT_PIPE_INGRESS_KEY", "").strip()
 
 # MIOS_STACK_MODEL; embeddings + vision keep their own. Every reasoning stage
-_STACK_MODEL = (os.environ.get("MIOS_STACK_MODEL")        # explicit per-deploy override
-                or os.environ.get("MIOS_AI_MODEL")        # WS-0B: ONE owned key = [ai].model (install.env)
+_STACK_MODEL = (env_str("MIOS_STACK_MODEL")        # explicit per-deploy override
+                or env_str("MIOS_AI_MODEL")        # WS-0B: ONE owned key = [ai].model (install.env)
                 or "granite4.1:8b")  # served brain on :8500 (gemma4:12b retired -> 404;)
-_MICRO_MODEL = (os.environ.get("MIOS_MICRO_MODEL")
+_MICRO_MODEL = (env_str("MIOS_MICRO_MODEL")
                 or _toml_section("ai").get("micro_model")
                 or _STACK_MODEL)
-_MICRO_ENDPOINT = (os.environ.get("MIOS_MICRO_ENDPOINT")
+_MICRO_ENDPOINT = (env_str("MIOS_MICRO_ENDPOINT")
                    or _toml_section("ai").get("micro_endpoint")
                    or _LIGHT_BASE + "/v1").rstrip("/")
 _MICRO_BASE = (_MICRO_ENDPOINT[:-3].rstrip("/")
                if _MICRO_ENDPOINT.endswith("/v1") else _MICRO_ENDPOINT)
 
-_LIGHT_LANE = os.environ.get("MIOS_LLM_CPU_ENDPOINT",
+_LIGHT_LANE = env_str("MIOS_LLM_CPU_ENDPOINT",
                              _LIGHT_BASE).rstrip("/")  # mios-llm-light (WS-0B: one owned port key)
 # TLS verification on reachability probes; insecure is opt-in. Probes degrade
 # open, so an unverifiable peer reads as down, never as a crash.
-PROBE_VERIFY_TLS = os.environ.get(
+PROBE_VERIFY_TLS = env_str(
     "MIOS_SECURITY_PROBE_VERIFY_TLS", "true").lower() not in {"false", "0", "no"}
-ROUTER_ENABLED = os.environ.get("MIOS_AGENT_PIPE_ROUTER_ENABLED",
+ROUTER_ENABLED = env_str("MIOS_AGENT_PIPE_ROUTER_ENABLED",
                                 "true").lower() not in {"false", "0", "no"}
-ROUTER_MODEL = os.environ.get("MIOS_AGENT_PIPE_ROUTER_MODEL", _MICRO_MODEL)
-ROUTER_ENDPOINT = os.environ.get(
+ROUTER_MODEL = env_str("MIOS_AGENT_PIPE_ROUTER_MODEL", _MICRO_MODEL)
+ROUTER_ENDPOINT = env_str(
     "MIOS_AGENT_PIPE_ROUTER_ENDPOINT", _LIGHT_LANE
 ).rstrip("/")
-ROUTER_TIMEOUT_S = int(os.environ.get("MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S", "30"))
-ROUTER_MAX_TOKENS = int(os.environ.get("MIOS_AGENT_PIPE_ROUTER_MAX_TOKENS", "200"))
+ROUTER_TIMEOUT_S = int(env_str("MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S", "30"))
+ROUTER_MAX_TOKENS = int(env_str("MIOS_AGENT_PIPE_ROUTER_MAX_TOKENS", "200"))
 
 # [routing] keys read by the layer-1 classifiers (mios_pipe/routing/classify.py:
 # classify_intent and _route_domain). Each key resolves from its canonical env
@@ -179,7 +189,7 @@ def _routing_value(key: str, envs: tuple, accept):
     """The first usable [routing].<key>: each name in envs, then the table.
     accept(raw) returns the resolved value, or None to reject raw. An empty env
     value counts as unset. Returns None when no layer is usable."""
-    layers = [(name, os.environ.get(name)) for name in envs]
+    layers = [(name, env_str(name)) for name in envs]
     layers.append(("[routing]." + key, _ROUTING_TOML.get(key)))
     for where, raw in layers:
         if raw is None or (where in envs and not str(raw).strip()):
@@ -259,22 +269,22 @@ PREFILTER_CONVERSATIONAL_BYPASS_MODE = _routing_value(
      "MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE"),
     _accept_bypass_mode) or "model"
 
-PLANNER_ENABLED = os.environ.get(
+PLANNER_ENABLED = env_str(
     "MIOS_AGENT_PIPE_PLANNER_ENABLED", "true",
 ).lower() not in {"false", "0", "no"}
-PLANNER_MODEL = os.environ.get(
+PLANNER_MODEL = env_str(
     "MIOS_AGENT_PIPE_PLANNER_MODEL", _STACK_MODEL,   # gemma4:12b entire-stack
 )
-PLANNER_ENDPOINT = os.environ.get(
+PLANNER_ENDPOINT = env_str(
     "MIOS_AGENT_PIPE_PLANNER_ENDPOINT", _LIGHT_BASE,
 ).rstrip("/")
-PLANNER_TIMEOUT_S = int(os.environ.get(
+PLANNER_TIMEOUT_S = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S", "30"))
-PLANNER_MAX_TOKENS = int(os.environ.get(
+PLANNER_MAX_TOKENS = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_MAX_TOKENS", "1536"))
-PLANNER_MAX_NODES = int(os.environ.get(
+PLANNER_MAX_NODES = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_MAX_NODES", "8"))
-PLANNER_REFLEXION_CAP = int(os.environ.get(
+PLANNER_REFLEXION_CAP = int(env_str(
     "MIOS_AGENT_PIPE_PLANNER_REFLEXION_CAP", "2"))
 
 _ROUTER_SYSTEM = (
@@ -314,41 +324,41 @@ _ROUTER_SYSTEM = (
     "- Output JSON ONLY -- no preamble, no markdown, no commentary."
 )
 
-REFINE_ENABLED = os.environ.get(
+REFINE_ENABLED = env_str(
     "MIOS_REFINE_ENABLE", "true",
 ).lower() not in {"false", "0", "no"}
-REFINE_MODEL = os.environ.get("MIOS_REFINE_MODEL", _STACK_MODEL)
-REFINE_ENDPOINT = os.environ.get(
+REFINE_MODEL = env_str("MIOS_REFINE_MODEL", _STACK_MODEL)
+REFINE_ENDPOINT = env_str(
     "MIOS_REFINE_ENDPOINT", _LIGHT_BASE,  # mios-llm-light (WS-0B: one owned port key)
 ).rstrip("/")
-REFINE_TIMEOUT_S = int(os.environ.get("MIOS_REFINE_TIMEOUT_SECONDS", "30"))
-REFINE_ATTEMPTS = int(os.environ.get("MIOS_REFINE_ATTEMPTS", "2"))
-REFINE_MAX_TOKENS = int(os.environ.get("MIOS_REFINE_MAX_TOKENS", "700"))
-REFINE_BYPASS_CHARS = int(os.environ.get("MIOS_REFINE_BYPASS_CHARS", "24"))
-REFINE_KEEP_ALIVE = os.environ.get("MIOS_REFINE_KEEP_ALIVE", "30m")
+REFINE_TIMEOUT_S = int(env_str("MIOS_REFINE_TIMEOUT_SECONDS", "30"))
+REFINE_ATTEMPTS = int(env_str("MIOS_REFINE_ATTEMPTS", "2"))
+REFINE_MAX_TOKENS = int(env_str("MIOS_REFINE_MAX_TOKENS", "700"))
+REFINE_BYPASS_CHARS = int(env_str("MIOS_REFINE_BYPASS_CHARS", "24"))
+REFINE_KEEP_ALIVE = env_str("MIOS_REFINE_KEEP_ALIVE", "30m")
 
 _REFLECT_TOML = _toml_section("reflect") or {}
-JUDGE_EXAMPLES = os.environ.get(
+JUDGE_EXAMPLES = env_str(
     "MIOS_REFLECT_JUDGE_EXAMPLES",
     _REFLECT_TOML.get("judge_examples", "a punt, refusal, 'I cannot', or 'where to look'")
 )
 
-POLISH_ENABLED = os.environ.get(
+POLISH_ENABLED = env_str(
     "MIOS_POLISH_ENABLE", "true",
 ).lower() not in {"false", "0", "no"}
-POLISH_MODEL = os.environ.get("MIOS_POLISH_MODEL", _STACK_MODEL)
-POLISH_ENDPOINT = os.environ.get(
+POLISH_MODEL = env_str("MIOS_POLISH_MODEL", _STACK_MODEL)
+POLISH_ENDPOINT = env_str(
     "MIOS_POLISH_ENDPOINT", _LIGHT_BASE,  # mios-llm-light (WS-0B: one owned port key)
 ).rstrip("/")
-POLISH_TIMEOUT_S = int(os.environ.get("MIOS_POLISH_TIMEOUT_SECONDS", "15"))
-POLISH_MAX_TOKENS = int(os.environ.get("MIOS_POLISH_MAX_TOKENS", "800"))
+POLISH_TIMEOUT_S = int(env_str("MIOS_POLISH_TIMEOUT_SECONDS", "15"))
+POLISH_MAX_TOKENS = int(env_str("MIOS_POLISH_MAX_TOKENS", "800"))
 
 _COUNCIL_TOML = _toml_section("agent_pipe.council") or _toml_section("council") or {}
 
 def _cfg_bool(table: dict, env: str, key: str, default: bool) -> bool:
     """Resolve a boolean tunable: env override -> table[key] -> literal default.
     Truthy set matches the rest of the config layer (1/true/yes/on)."""
-    v = os.environ.get(env)
+    v = env_str(env)
     if v not in (None, ""):
         return v.strip().lower() in {"1", "true", "yes", "on"}
     v = table.get(key)
@@ -401,7 +411,7 @@ _PGVECTOR_TOML = _toml_section("pgvector") or {}
 # server.py without ever being defined -- see manual ch54.
 _PG_ENABLED = _cfg_bool(_PGVECTOR_TOML, "MIOS_PGVECTOR_ENABLE", "enable", True)
 _PG_PRIMARY = _PG_ENABLED and str(
-    os.environ.get("MIOS_PG_BACKEND")
+    env_str("MIOS_PG_BACKEND")
     or _PGVECTOR_TOML.get("db_backend", "postgres")).strip().lower() == "postgres"
 
 _MEMORY_TOML = _toml_section("memory") or {}
@@ -414,7 +424,7 @@ MEMORY_CONSOLIDATE_MAX_GROUPS = int(_cfg_num(
     _MEMORY_TOML, "MIOS_MEMORY_CONSOLIDATE_MAX_GROUPS",
     "consolidate_max_groups", 200, cast=float))
 KV_SLOT_PERSIST = (
-    os.environ.get("MIOS_KV_SLOT_PERSIST", "").strip().lower() in {"1", "true", "yes"}
+    env_str("MIOS_KV_SLOT_PERSIST", "").strip().lower() in {"1", "true", "yes"}
     or str(_MEMORY_TOML.get("kv_slot_persist", "true")).strip().lower() in {"1", "true", "yes", "on"}
 )
 

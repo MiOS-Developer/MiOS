@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import Optional
 
@@ -38,14 +39,14 @@ def configure(*, db_post=None, db_create=None, db_fire=None,
     if apply_outbound_auth is not None:
         _apply_outbound_auth = apply_outbound_auth
 
-DCI_ENABLED = os.environ.get("MIOS_AGENT_PIPE_DCI_ENABLED",
+DCI_ENABLED = env_str("MIOS_AGENT_PIPE_DCI_ENABLED",
                               "true").lower() not in {"false", "0", "no"}
-DCI_MODEL = os.environ.get("MIOS_AGENT_PIPE_DCI_MODEL", _STACK_MODEL)  # = _STACK_MODEL (granite4.1:8b on :8500; gemma4:12b retired -> 404)
-DCI_ENDPOINT = os.environ.get(
+DCI_MODEL = env_str("MIOS_AGENT_PIPE_DCI_MODEL", _STACK_MODEL)  # = _STACK_MODEL (granite4.1:8b on :8500; gemma4:12b retired -> 404)
+DCI_ENDPOINT = env_str(
     "MIOS_AGENT_PIPE_DCI_ENDPOINT", _LIGHT_BASE,  # mios-llm-light (WS-0B: one owned port key)
 ).rstrip("/")
-DCI_TIMEOUT_S = int(os.environ.get("MIOS_AGENT_PIPE_DCI_TIMEOUT_S", "20"))
-DCI_MAX_TOKENS = int(os.environ.get("MIOS_AGENT_PIPE_DCI_MAX_TOKENS", "400"))
+DCI_TIMEOUT_S = int(env_str("MIOS_AGENT_PIPE_DCI_TIMEOUT_S", "20"))
+DCI_MAX_TOKENS = int(env_str("MIOS_AGENT_PIPE_DCI_MAX_TOKENS", "400"))
 
 _DCI_ACTS: dict[str, dict] = {
     "frame":         {"family": "orienting",   "intent": "establish the problem definition"},
@@ -113,11 +114,11 @@ _DCI_CRITIC_SYSTEM = (
 )
 
 DCI_FLOW_ENABLED = str(
-    os.environ.get("MIOS_AGENT_PIPE_DCI_FLOW_ENABLED")
+    env_str("MIOS_AGENT_PIPE_DCI_FLOW_ENABLED")
     or _toml_section("dci").get("flow_enabled", "false")
 ).strip().lower() not in {"false", "0", "no"}
-DCI_FLOW_R_MAX = int(os.environ.get("MIOS_AGENT_PIPE_DCI_FLOW_R_MAX", "3"))
-DCI_FLOW_TIMEOUT_S = int(os.environ.get(
+DCI_FLOW_R_MAX = int(env_str("MIOS_AGENT_PIPE_DCI_FLOW_R_MAX", "3"))
+DCI_FLOW_TIMEOUT_S = int(env_str(
     "MIOS_AGENT_PIPE_DCI_FLOW_TIMEOUT_S", "20"))
 
 _PERSONA_ALLOWED_ACTS: dict[str, set] = {
@@ -381,7 +382,7 @@ async def run_dci_flow(
         },
     }
 
-DCI_FLOW_TRIGGER_CONF = float(os.environ.get(
+DCI_FLOW_TRIGGER_CONF = float(env_str(
     "MIOS_AGENT_PIPE_DCI_FLOW_TRIGGER_CONF", "0.7"))
 
 async def critic_then_maybe_flow(

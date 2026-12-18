@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import sys
 import time
@@ -171,9 +172,9 @@ async def rerank_candidates(query: str, candidates: list[dict[str, Any]], table:
             return str(r.get("fact") or r.get("answer") or "")
 
     docs = [get_candidate_text(r) for r in candidates]
-    light_port = os.environ.get("MIOS_PORTS_LLM_LIGHT") or "8500"
-    url = os.environ.get("MIOS_RERANK_URL") or f"http://localhost:{light_port}/v1/rerank"
-    model = os.environ.get("MIOS_RERANK_MODEL") or "bge-reranker-v2-m3"
+    light_port = env_str("MIOS_PORTS_LLM_LIGHT") or "8500"
+    url = env_str("MIOS_RERANK_URL") or f"http://localhost:{light_port}/v1/rerank"
+    model = env_str("MIOS_RERANK_MODEL") or "bge-reranker-v2-m3"
 
     payload = {
         "model": model,
