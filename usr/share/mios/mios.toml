@@ -31909,3 +31909,1818 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# ----------------------------------------------------------------------------
+# Preset rosters (task_1992): `mios-unit-gen --emit-preset` generates the system and user
+# 90-mios.preset from the [units."<name>"] keys enable (bool), scope (system|user),
+# preset_comment (block above the decision), external (upstream unit, enablement only)
+# and the [presets.<scope>] layout (header, order, footer). Order items: a unit name,
+# or "|text" for verbatim text ("|" is a blank line). The HA backend block is projected
+# from [packages.ha].enable. Regenerate: mios-unit-gen --emit-preset --out DIR; gate: --check.
+# ----------------------------------------------------------------------------
+
+[units."mios-wslg-permissions-fix.service"]
+enable = true
+preset_comment = '''
+# --- Always-on core ---
+# WSLg-only: chmod /mnt/wslg/runtime-dir to 0700 BEFORE weston starts,
+# unblocking VAIL (shared-memory) mode. No-ops on non-WSLg
+# substrates via ConditionPathIsDirectory.
+'''
+
+[units."mios-additionalimagestores-perms.service"]
+enable = true
+preset_comment = '''
+# Boot-time chmod -R go+rX on the additionalimagestores under
+# /usr/lib/containers/storage so unprivileged podman / flatpak / etc.
+# can read it. Belt-and-suspenders for stale OCI images that pre-date
+# the Containerfile bake-step chmod (commit a85925d). No-op when perms
+# are already correct.
+'''
+
+[units."mios-additionalimagestores-perms.path"]
+enable = true
+preset_comment = '''
+# .path companion -- self-heals if perms get reset between boots
+# (e.g. operator runs `podman system reset` or pulls into the store).
+'''
+
+[units."mios-libexec-perms.service"]
+enable = true
+preset_comment = '''
+# Same self-healing pattern for /usr/libexec/mios exec bits: a checkout of the
+# deployed root / (git working tree of mios.git) without core.fileMode strips
+# go+x from the libexec scripts, crash-looping every service that execs them as
+# a non-owner user (203/EXEC). The .service snaps go+rX back at boot; the .path
+# re-triggers within seconds if a checkout resets them again.
+'''
+
+[units."mios-libexec-perms.path"]
+enable = true
+
+[units."mios-firewall-ports.service"]
+enable = true
+preset_comment = '''
+# Boot-time `firewall-cmd --add-port` for every MiOS service port.
+# Belt-and-suspenders against stale OCI images / failed install-time
+# 25-firewall-ports.sh runs that leave firewalld without the ports
+# open, silently breaking ALL Windows->WSL bridging (3033/8642/8899/
+# 9090). Idempotent.
+'''
+
+[units."mios-wsl-firewall-loopback.service"]
+enable = true
+preset_comment = '''
+# WSL only (ConditionVirtualization=wsl): trusts the mirrored-mode loopback0.
+'''
+
+[units."sshd.service"]
+enable = true
+external = true
+
+[units."NetworkManager.service"]
+enable = true
+external = true
+
+[units."podman.socket"]
+enable = true
+external = true
+
+[units."podman-auto-update.timer"]
+enable = true
+external = true
+
+[units."libvirtd.socket"]
+enable = true
+external = true
+
+[units."virtnetworkd.socket"]
+enable = true
+external = true
+
+[units."virtqemud.socket"]
+enable = true
+external = true
+
+[units."virtstoraged.socket"]
+enable = true
+external = true
+
+[units."virtnodedevd.socket"]
+enable = true
+external = true
+
+[units."virtnwfilterd.socket"]
+enable = true
+external = true
+
+[units."virtsecretd.socket"]
+enable = true
+external = true
+
+[units."virtproxyd.socket"]
+enable = true
+external = true
+
+[units."uupd.timer"]
+enable = true
+external = true
+
+[units."nvidia-cdi-refresh.path"]
+enable = true
+external = true
+
+[units."nvidia-cdi-refresh.service"]
+enable = true
+external = true
+
+[units."nvidia-persistenced.service"]
+enable = true
+external = true
+
+[units."firewalld.service"]
+enable = true
+external = true
+
+[units."nut-server.service"]
+enable = true
+external = true
+
+[units."nut-monitor.service"]
+enable = true
+external = true
+
+[units."chronyd.service"]
+enable = true
+external = true
+
+[units."systemd-resolved.service"]
+enable = true
+external = true
+
+[units."avahi-daemon.service"]
+enable = true
+external = true
+preset_comment = '''
+# avahi (mDNS/DNS-SD) backs FED-G5 LAN A2A peer discovery + announce. Enabling the
+# daemon is INERT for A2A until the operator opts in via mios.toml [a2a].mdns_discovery
+# / mdns_advertise (both default false); mios-aios-refresh drives the browse/advertise.
+# Package is [packages.network-discovery] (avahi + avahi-tools + nss-mdns).
+'''
+
+[units."pmcd.service"]
+enable = true
+external = true
+
+[units."pmlogger.service"]
+enable = true
+external = true
+
+[units."pmproxy.service"]
+enable = true
+external = true
+
+[units."bootloader-update.service"]
+enable = true
+external = true
+
+[units."crond.service"]
+enable = true
+external = true
+preset_comment = '''
+# Standard cron + at daemons (cronie + at, ProvideS /etc/cron.* +
+# crontab + atq/atd). Hermes-Agent has its own in-process cronjob
+# tool, but anything operators or agents schedule OUTSIDE the
+# gateway -- shell scripts, system jobs, one-shot 'at' runs --
+# expects these. Operator directive 2026-05-15.
+'''
+
+[units."atd.service"]
+enable = true
+external = true
+
+[units."mios-role.service"]
+enable = true
+
+[units."mios-luks-enroll.service"]
+enable = true
+
+[units."mios-gpu-detect.service"]
+enable = true
+
+[units."mios-gpu-roles.service"]
+enable = true
+
+[units."mios-selinux-init.service"]
+enable = true
+
+[units."mios-sriov-init.service"]
+enable = true
+
+[units."mios-cdi-detect.service"]
+enable = true
+
+[units."mios-libvirtd-setup.service"]
+enable = true
+
+[units."mios-rdp-priv.socket"]
+enable = true
+preset_comment = '''
+# Obsolete: remote desktop is [remote.rdp] (xrdp, mios-rdp-firewall.service, tailnet zone only).
+'''
+
+[units."mios-rdp-usb.socket"]
+enable = true
+
+[units."mios-grd-setup.service"]
+enable = false
+
+[units."mios-hyperv-enhanced.service"]
+enable = true
+preset_comment = '''
+# Hyper-V Enhanced Session bring-up: hv_sock module + hv-kvp-daemon +
+# hv-vss-daemon + hv-fcopy-daemon + xrdp on the VMBus vsock transport.
+# ConditionVirtualization=microsoft inside the unit gates the actual
+# work to Hyper-V hosts; on every other deployment shape (bare-metal,
+# WSL2, QEMU, VirtualBox) the unit no-ops at the systemd condition
+# check. Safe to enable everywhere.
+'''
+
+[units."systemd-sysext.service"]
+enable = true
+external = true
+
+[units."systemd-confext.service"]
+enable = true
+external = true
+
+[units."mios-dashboard-issue.service"]
+enable = true
+
+[units."mios-dashboard-issue.timer"]
+enable = true
+
+[units."mios-bootc-switch.path"]
+enable = true
+
+[units."gnome-remote-desktop.service"]
+enable = true
+external = true
+
+[units."mios-firstboot.target"]
+enable = true
+
+[units."mios-git-root-init.service"]
+enable = true
+preset_comment = '''
+# /=git auto-init: turns / into a git working tree of the operator's
+# Forgejo mios.git repo on first boot, after mios-forge-firstboot has
+# created the admin user. Idempotent (sentinel = /.git presence).
+'''
+
+[units."greenboot-healthcheck.service"]
+enable = true
+external = true
+
+[units."greenboot-grub2-set-counter.service"]
+enable = true
+external = true
+
+[units."greenboot-grub2-set-success.service"]
+enable = true
+external = true
+
+[units."greenboot-rpm-ostree-grub2-check-fallback.service"]
+enable = true
+external = true
+
+[units."greenboot-status.service"]
+enable = true
+external = true
+
+[units."redboot-auto-reboot.service"]
+enable = true
+external = true
+
+[units."cockpit.socket"]
+enable = true
+external = true
+
+[units."mios-cockpit-link.socket"]
+enable = true
+
+[units."mios-cockpit-link.service"]
+enable = true
+
+[units."mios-searxng.service"]
+enable = true
+
+[units."mios-webtools-crawl4ai.service"]
+enable = true
+
+[units."mios-hermes-firstboot.service"]
+enable = true
+
+[units."hermes-dashboard.service"]
+enable = true
+preset_comment = '''
+# The Hermes page (chat, kanban, skills) that the desktop and Portal tiles open.
+'''
+
+[units."mios-agent-pipe.service"]
+enable = true
+
+[units."mios-opencode-gateway.service"]
+enable = true
+
+[units."mios-model-router.service"]
+enable = true
+
+[units."mios-hermes-browser.service"]
+enable = true
+preset_comment = '''
+# Headless ChromeDev with CDP on :9222 -- backs Hermes's browser tool
+# (operator directive 2026-05-15). Service ConditionPathExists-gates
+# on the ChromeDev flatpak being present, so it no-ops cleanly on
+# hosts that haven't installed it.
+'''
+
+[units."hermes-worker-firstboot.service"]
+enable = true
+preset_comment = '''
+# P1 (operator 2026-06-19): SECOND non-thin Hermes WORKER on :8643 -- a real
+# agent that runs its OWN native browser/CDP/terminal/skills tool loop with its
+# OWN inference on the heavy lane (:11441 mios-heavy). Fully isolated from the
+# thin :8642 Discord gateway (separate HERMES_HOME, NO Discord token). This is
+# the WORKER-DISPATCH target of [agents.hermes].endpoint (:8643). Its dedicated
+# CDP browser (:9223, profile-w2) so it never stomps the primary :9222 browser.
+'''
+
+[units."hermes-worker.service"]
+enable = true
+
+[units."hermes-worker.path"]
+enable = true
+
+[units."mios-hermes-browser-worker.service"]
+enable = true
+
+[units."mios-flatpak-init.service"]
+enable = true
+preset_comment = '''
+# System-wide flatpak override policy: every installed flatpak
+# inherits read+write access to the operator's XDG user dirs
+# (~/Documents, ~/Pictures, ~/Videos, ~/Downloads, ...). Operator
+# directive 2026-05-15: agent-installable flatpaks should Just Work
+# against /var/home/mios/* by default. One-shot, idempotent.
+'''
+
+[units."mios-cron-director.service"]
+enable = true
+preset_comment = '''
+# LLM-gated scheduler: reads /etc/mios/cron-rules.toml, asks the
+# micro-LLM "should this fire now given current state?" for any
+# rule with a gate. Operator directive 2026-05-15.
+'''
+
+[units."mios-sys-env-refresh.timer"]
+enable = true
+preset_comment = '''
+# sys_env environment cache: keep the shared snapshot (installed apps /
+# services / HW) warm on the timer's 15-min cadence so sys_env reads are
+# fast + current (the manual sys_env_refresh verb covers "I just installed
+# X"). Ships disabled-by-default in systemd; this preset turns it on.
+'''
+
+[units."mios-open-webui.service"]
+enable = true
+
+[units."mios-agents.service"]
+enable = true
+preset_comment = '''
+# A2O agents war room (the agent CLIs + tmux + mios-a2o). ExecStartPre builds
+# localhost/mios-agents:latest from /usr/share/mios/agents/Containerfile on first deploy.
+# The single code-server IDE is NOT here: it is the operator's rootless user Quadlet
+# mios-ide ([ide]), started by its [Install] WantedBy=default.target in the user manager.
+'''
+
+[units."mios-login-vote.service"]
+enable = true
+
+[units."mios-llm-light.service"]
+enable = true
+preset_comment = '''
+
+# --- Quadlet Container Services ---
+'''
+
+[units."mios-login-db.service"]
+enable = true
+
+[units."mios-pgvector.service"]
+enable = true
+
+[units."mios-cpu-node.service"]
+enable = true
+
+[units."mios-guacamole.service"]
+enable = true
+
+[units."mios-guacd.service"]
+enable = true
+
+[units."mios-otelcol.service"]
+enable = true
+
+[units."mios-piper.service"]
+enable = true
+
+[units."mios-whisper.service"]
+enable = true
+
+[units."mios-webtools-firecrawl-api.service"]
+enable = true
+
+[units."mios-webtools-firecrawl-worker.service"]
+enable = true
+
+[units."mios-webtools-redis.service"]
+enable = true
+
+[units."mios-headscale.service"]
+enable = false
+
+[units."mios-k3s.service"]
+enable = true
+
+[units."k3s-agent.service"]
+enable = true
+preset_comment = '''
+# Not role-gated: ConditionPathExists= on the marker mios-k3s-cluster-config writes for
+# [k3s.cluster].role = "agent" is its only switch, so it starts nowhere else.
+'''
+
+[units."mios-k3s-cluster-config.service"]
+enable = true
+preset_comment = '''
+# Oneshot that projects [k3s.cluster] before any k3s unit starts; its [Install] names only the k3s units, never boot on its own.
+'''
+
+[units."mios-llm-heavy.service"]
+enable = true
+
+[units."mios-heavy-engine.service"]
+enable = false
+preset_comment = '''
+# Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
+'''
+
+[units."mios-light-backend.service"]
+enable = false
+preset_comment = '''
+# Oneshot the light unit Requires before each start (its validated backend); its [Install] only names that unit, never boot on its own.
+'''
+
+[units."mios-llm-worker@.service"]
+enable = false
+
+[units."mios-shared-data@.service"]
+enable = false
+preset_comment = '''
+# Started by the service whose data it holds ([storage.shared]).
+'''
+
+[units."mios-node-container.service"]
+enable = false
+preset_comment = '''
+# Explicit container alternative to the native mios-node.service (they Conflict); never on by default.
+'''
+
+[units."mios-radosgw.service"]
+enable = false
+
+[units."mios-forge.service"]
+enable = true
+preset_comment = '''
+# Forge bootstrap: admin user + initial repo + runner registration token
+# all minted on first boot. mios-forgejo-runner reads the token and
+# self-registers; without firstboot enabled the runner stays inactive
+# (ConditionPathExists=/etc/mios/forge/runner-token never satisfied).
+'''
+
+[units."mios-forge-firstboot.service"]
+enable = true
+
+[units."mios-forgejo-runner-firstboot.service"]
+enable = true
+
+[units."mios-forgejo-runner.service"]
+enable = true
+
+[units."user@1000.service"]
+enable = true
+external = true
+preset_comment = '''
+# user@1000.service starts the per-user systemd manager + user D-Bus
+# session bus for the 'mios' user (uid 1000, pinned in
+# /usr/lib/sysusers.d/10-mios.conf). Normally systemd-logind reads
+# /var/lib/systemd/linger/mios and starts this; on WSL2 logind is
+# ConditionVirtualization=!wsl-gated, so we enable the template
+# directly so the user bus exists regardless of logind. This is what
+# eliminates the boot-time "Failed to connect to system scope bus
+# via local transport" error from `wsl -d MiOS` and lets `wsl -- foo`
+# reach the user D-Bus.
+'''
+
+[units."usbguard.service"]
+enable = true
+external = true
+
+[units."auditd.service"]
+enable = true
+external = true
+
+[units."crowdsec.service"]
+enable = true
+external = true
+
+[units."crowdsec-firewall-bouncer.service"]
+enable = true
+external = true
+
+[units."nftables.service"]
+enable = true
+external = true
+
+[units."mios-adguard-firstboot.service"]
+enable = true
+preset_comment = '''
+# AdGuard Home DNS sinkhole (ad/tracker/malware DOMAIN blocking) + its first-boot
+# config generator. Complements CrowdSec's malicious-IP firewalling above. Binds
+# loopback by default (safe no-op until resolv.conf / the Tailscale global
+# nameserver points at it); the generator adds the tailnet bind when Tailscale
+# is up. See [adguard] in mios.toml.
+'''
+
+[units."mios-adguard.service"]
+enable = true
+
+[units."mios-mcp.service"]
+enable = true
+
+[units."mios-mcp-gateway.service"]
+enable = true
+
+[units."redis.service"]
+enable = true
+external = true
+
+[units."cloud-init.service"]
+enable = true
+external = true
+
+[units."cloud-final.service"]
+enable = true
+external = true
+
+[units."qemu-guest-agent.service"]
+enable = true
+external = true
+
+[units."mios-wsl-early.service"]
+enable = true
+preset_comment = '''
+
+# --- WSL2 fallback & initialization (ConditionVirtualization=wsl gated) ---
+# mios-wsl-early MUST stay first: it makes / rshared and creates
+# /dev/{net/tun,fuse} before any unit with sandboxing or rootless
+# podman fires. Without it, cockpit fails 226/NAMESPACE and every
+# Quadlet fails fuse-overlayfs/slirp4netns at boot.
+'''
+
+[units."mios-wsl-firstboot.service"]
+enable = true
+
+[units."mios-wsl-init.service"]
+enable = true
+
+[units."mios-wsl-runtime-dir.service"]
+enable = true
+
+[units."mios-wsl-interop-priority.service"]
+enable = true
+
+[units."mios-wsl-keepalive.service"]
+enable = true
+preset_comment = '''
+# Starts this guest at the Windows logon and keeps it open ([wsl2].keep_alive).
+'''
+
+[units."mios-ai-firstboot.service"]
+enable = true
+preset_comment = '''
+# (dbus-daemon-wsl.service was removed entirely -- dbus-broker now runs
+# on WSL via 10-mios-no-audit.conf, and the legacy /usr/bin/dbus-daemon
+# binary is not shipped on Fedora CoreOS 44.)
+
+# --- First-boot AI plane provisioning (sentinel-guarded) ---
+# The OCI build's final /var cleanup wipes the agent venv + llama.cpp GGUFs, so
+# on any non-baked deployment (overlay-provisioned dev VM, WSL import) the AI
+# plane must provision post-deploy. mios-ai-firstboot also runs the pgvector
+# default-account/identity seeding (step 2e). Both units carry
+# [Install] WantedBy=multi-user.target but nothing Wants= them, and Fedora bootc
+# disables any unit not matched by an 'enable' line -> without these two the AI
+# plane is silently DEAD on first boot (the enable lines were dropped here).
+'''
+
+[units."mios-ai-firstboot.timer"]
+enable = true
+preset_comment = '''
+# The timer OWNS retry: it re-fires mios-ai-firstboot.service (~10min cadence)
+# until the sentinel lands, so the service degrades open (exit 0) instead of a
+# Restart=on-failure crash-loop that would hold the AI plane hostage behind a
+# multi-GB model download.
+'''
+
+[units."mios-swarm-pack-firstboot.service"]
+enable = true
+
+[units."mios-models-firstboot.service"]
+enable = true
+preset_comment = '''
+# FBM (task_180): first-boot large-model + bound-image provisioners. Both sentinel-guarded and
+# degrade-open (Law 12); no-op when [ai].firstboot_models / firstboot_bound_images are empty.
+'''
+
+[units."mios-models-firstboot.timer"]
+enable = true
+
+[units."mios-shell-session-gc.timer"]
+enable = true
+
+[units."mios-bound-images-firstboot.service"]
+enable = true
+
+[units."bootc-fetch-apply-updates.timer"]
+enable = false
+external = true
+preset_comment = '''
+
+# --- Disabled in favor of uupd ---
+'''
+
+[units."rpm-ostreed-automatic.timer"]
+enable = false
+external = true
+
+[units."systemd-remount-fs.service"]
+enable = false
+external = true
+preset_comment = '''
+
+# --- Broken with composefs on F42+ ---
+'''
+
+[units."libvirtd.service"]
+enable = false
+external = true
+preset_comment = '''
+
+# --- Role-gated: default-off; mios-role.service turns on as appropriate ---
+'''
+
+[units."libvirtd-ro.socket"]
+enable = false
+external = true
+
+[units."libvirtd-admin.socket"]
+enable = false
+external = true
+
+[units."virtnetworkd.service"]
+enable = false
+external = true
+
+[units."virtnodedevd.service"]
+enable = false
+external = true
+
+[units."virtqemud.service"]
+enable = false
+external = true
+
+[units."virtstoraged.service"]
+enable = false
+external = true
+
+[units."gdm.service"]
+enable = false
+external = true
+
+[units."k3s.service"]
+enable = false
+
+[units."corosync.service"]
+enable = false
+external = true
+
+[units."pacemaker.service"]
+enable = false
+external = true
+
+[units."ceph-mon@.service"]
+enable = false
+external = true
+
+[units."ceph-osd@.service"]
+enable = false
+external = true
+
+[units."fapolicyd.service"]
+enable = true
+external = true
+preset_comment = '''
+
+# --- Optional / Fail-silent (default disabled) ---
+'''
+
+[units."tailscaled.service"]
+enable = true
+external = true
+preset_comment = '''
+# Every machine joins the tailnet ([tailscale]); WSL guests use their Windows host's.
+'''
+
+[units."mios-pxe-hub.service"]
+enable = true
+
+[units."mios-open-terminal.service"]
+enable = false
+preset_comment = '''
+# Optional Open Terminal backend: the image installs it but never starts it; the
+# operator enables it once /etc/mios/open-terminal/api.key is provisioned.
+'''
+
+[units."waydroid-container.service"]
+enable = true
+external = true
+preset_comment = '''
+# Android apps. The service is small; the Android system (about 1.5 GB) downloads when
+# the owner initializes Waydroid from its menu entry, not at boot.
+'''
+
+[units."smb.service"]
+enable = false
+external = true
+
+[units."nmb.service"]
+enable = false
+external = true
+
+[units."nfs-server.service"]
+enable = false
+external = true
+
+[units."rpcbind.service"]
+enable = false
+external = true
+
+[units."libvirt-guests.service"]
+enable = false
+external = true
+
+[units."mios-ha-bootstrap.service"]
+enable = false
+
+[units."osbuild-composer.service"]
+enable = false
+external = true
+
+[units."osbuild-worker@1.service"]
+enable = false
+external = true
+
+[units."multipathd.service"]
+enable = false
+external = true
+
+[units."cloud-init-local.service"]
+enable = false
+external = true
+
+[units."cloud-config.service"]
+enable = false
+external = true
+
+[units."mios-attest.service"]
+enable = false
+preset_comment = '''
+
+# Ruling Q7 (task_3539): mios-attest-server is conditioned off until Keylime replaces it
+'''
+
+[units."mios-account-sync.service"]
+enable = true
+preset_comment = '''
+
+# --- Core MiOS System Daemons & Units (task_1993 complete preset roster) ---
+'''
+
+[units."mios-agent-pipe.socket"]
+enable = true
+
+[units."mios-agent-share.service"]
+enable = true
+
+[units."mios-ai.target"]
+enable = true
+
+[units."mios-boot-diag.service"]
+enable = true
+
+[units."mios-bootc-switch.service"]
+enable = true
+
+[units."mios-chrony-ptp.service"]
+enable = true
+
+[units."mios-container-gc.service"]
+enable = true
+
+[units."mios-copy-build-log.service"]
+enable = true
+
+[units."mios-cpu-isolate.service"]
+enable = true
+
+[units."mios-credential-apply.service"]
+enable = true
+
+[units."miosd.service"]
+enable = true
+preset_comment = '''
+# miosd owns the helper lifecycle. Only the helper publishes compatibility state.
+'''
+
+[units."mios-daemon.service"]
+enable = false
+
+[units."mios-finetune-serve.service"]
+enable = false
+
+[units."mios-firewall.service"]
+enable = true
+
+[units."mios-flatpak-install.service"]
+enable = true
+
+[units."mios-gpu-amd.service"]
+enable = true
+
+[units."mios-gpu-intel.service"]
+enable = true
+
+[units."mios-gpu-nvidia.service"]
+enable = true
+
+[units."mios-gpu-pv-detect.service"]
+enable = true
+
+[units."mios-gpu-status.service"]
+enable = true
+
+[units."mios-hermes-tail.service"]
+enable = true
+
+[units."mios-ledger-sync.service"]
+enable = true
+
+[units."mios-log-streamer.service"]
+enable = true
+
+[units."mios-mdns-mesh.service"]
+enable = true
+
+[units."mios-mok-enroll.service"]
+enable = true
+
+[units."mios-module-signing-cert.service"]
+enable = true
+
+[units."mios-node.service"]
+enable = true
+
+[units."mios-oci-delta-apply.service"]
+enable = true
+
+[units."mios-passport-provision.service"]
+enable = true
+
+[units."mios-pgvector-major-upgrade.service"]
+enable = true
+
+[units."mios-policy-arbiter.service"]
+enable = true
+
+[units."mios-powerd.service"]
+enable = true
+
+[units."mios-power-sampler.service"]
+enable = true
+preset_comment = '''
+# Coarse CPU-package power for the status island and tmux (RAPL energy_uj stays root-only: PLATYPUS mitigation).
+'''
+
+[units."mios-pstore.service"]
+enable = true
+
+[units."mios-registry.service"]
+enable = true
+
+[units."mios-secret-init.service"]
+enable = true
+
+[units."mios-self-heal.service"]
+enable = true
+
+[units."mios-ssh-ca.service"]
+enable = true
+preset_comment = '''
+# User SSH CA signer: exits 0 (inactive) unless [ssh.ca].enabled and this node is [ssh.ca].signer.
+'''
+
+[units."mios-ssh-host-cert.service"]
+enable = true
+
+[units."mios-ssh-mesh-identity.service"]
+enable = true
+preset_comment = '''
+# Mesh SSH trust on every node ([ssh.mesh]): the login's mesh identity, the Guacamole SSH key, a WSL guest's own host key.
+'''
+
+[units."mios-sync-theme.service"]
+enable = true
+
+[units."mios-thermald.service"]
+enable = true
+
+[units."mios-ttyd-bash.service"]
+enable = true
+
+[units."mios-ttyd-powershell.service"]
+enable = true
+
+[units."mios-verify-root.service"]
+enable = true
+
+[units."mios-verify.service"]
+enable = true
+
+[units."mios-vfio-setup.service"]
+enable = true
+
+[units."mios-vpn-killswitch.service"]
+enable = true
+
+[units."mios-webtools-firstboot.service"]
+enable = true
+
+[units."mios-wsl-flatpak-export-sync.path"]
+enable = true
+
+[units."mios-wsl-flatpak-export-sync.service"]
+enable = true
+
+[units."mios-xdg-userdir-init.service"]
+enable = true
+
+[units."mios-aios-refresh.timer"]
+enable = true
+preset_comment = '''
+
+# --- Periodic Timers & Triggered Services ---
+'''
+
+[units."mios-aios-refresh.service"]
+enable = false
+
+[units."mios-backup-pgvector.timer"]
+enable = true
+
+[units."mios-backup-pgvector.service"]
+enable = false
+
+[units."mios-backup-remote.timer"]
+enable = true
+
+[units."mios-backup-remote.service"]
+enable = false
+
+[units."mios-ceph-snap.timer"]
+enable = true
+
+[units."mios-ceph-snap.service"]
+enable = false
+
+[units."mios-cephfs-quota.timer"]
+enable = true
+
+[units."mios-cephfs-quota.service"]
+enable = false
+
+[units."mios-credential-apply.timer"]
+enable = true
+
+[units."mios-owui-signin.service"]
+enable = true
+
+[units."mios-owui-accounts.service"]
+enable = true
+
+[units."mios-owui-accounts.timer"]
+enable = true
+
+[units."mios-people.service"]
+enable = true
+
+[units."mios-people.timer"]
+enable = true
+
+[units."mios-owner-password.service"]
+enable = true
+
+[units."mios-owner-password.timer"]
+enable = true
+
+[units."mios-owner-password-console.service"]
+enable = true
+
+[units."mios-ssh-host-cert.timer"]
+enable = true
+
+[units."mios-doc-distill.timer"]
+enable = true
+
+[units."mios-doc-distill.service"]
+enable = false
+
+[units."mios-embed-backfill.timer"]
+enable = true
+
+[units."mios-embed-backfill.service"]
+enable = false
+
+[units."mios-log-archiver.timer"]
+enable = true
+
+[units."mios-log-archiver.service"]
+enable = false
+
+[units."mios-luks-rotate.timer"]
+enable = true
+
+[units."mios-luks-rotate.service"]
+enable = false
+
+[units."mios-pgvector-backup.timer"]
+enable = true
+
+[units."mios-pgvector-copy.timer"]
+enable = true
+
+[units."mios-pgvector-copy.service"]
+enable = false
+
+[units."mios-pgvector-backup.service"]
+enable = false
+
+[units."mios-pgvector-optimize.timer"]
+enable = true
+
+[units."mios-pgvector-optimize.service"]
+enable = false
+
+[units."mios-podman-gc.timer"]
+enable = true
+
+[units."mios-storage-link.service"]
+enable = true
+preset_comment = '''
+# Hardware health on bare metal (both skip in containers and WSL):
+# mios-storage-link flags a USB disk whose USB 3 link fell back to USB 2.0
+# under root, swap or the journal; rasdaemon records machine-check and EDAC
+# events, and mios-ras-check counts each boot's against [hardware.ras].
+'''
+
+[units."rasdaemon.service"]
+enable = true
+external = true
+
+[units."mios-ras-check.timer"]
+enable = true
+
+[units."mios-ras-check.service"]
+enable = false
+
+[units."mios-podman-gc.service"]
+enable = false
+
+[units."mios-tailscale-sync.timer"]
+enable = true
+
+[units."mios-mesh-lanes.timer"]
+enable = true
+
+[units."mios-usb-approvals.timer"]
+enable = true
+
+[units."mios-usb-approvals.service"]
+enable = false
+
+[units."mios-tailscale-sync.service"]
+enable = false
+
+[units."mios-agent-share-config.service"]
+enable = false
+preset_comment = '''
+# Static oneshots their consumers Require before each start; never on their own.
+'''
+
+[units."mios-operator-identity.service"]
+enable = false
+
+[units."mios-podman-ps.timer"]
+enable = true
+
+[units."mios-podman-ps.service"]
+enable = false
+
+[units."mios-shell-session-gc.service"]
+enable = false
+
+[units."mios-skills-miner.timer"]
+enable = true
+
+[units."mios-skills-miner.service"]
+enable = false
+
+[units."mios-suggestion-refresh.timer"]
+enable = true
+
+[units."mios-suggestion-refresh.service"]
+enable = false
+
+[units."mios-sys-env-refresh.service"]
+enable = false
+
+[units."mios-tmpfs-spill.timer"]
+enable = true
+
+[units."mios-tmpfs-spill.service"]
+enable = false
+
+[units."mios-user-snapshot@.timer"]
+enable = true
+
+[units."mios-user-snapshot@.service"]
+enable = false
+
+[units."mios-ceph-bootstrap.service"]
+enable = false
+preset_comment = '''
+
+# --- Cluster & Role-Gated Units (default off, activated by mios-role.service) ---
+'''
+
+[units."mios-compute.target"]
+enable = false
+
+[units."mios-controller.target"]
+enable = false
+
+[units."mios-desktop.target"]
+enable = false
+
+[units."mios-endpoint.target"]
+enable = false
+
+[units."mios-freeipa-enroll.service"]
+enable = false
+
+[units."mios-ha-node.target"]
+enable = false
+
+[units."mios-headless.target"]
+enable = false
+
+[units."mios-headscale-firstboot.service"]
+enable = false
+
+[units."mios-hybrid.target"]
+enable = false
+
+[units."mios-k3s-master.target"]
+enable = false
+
+[units."mios-k3s-worker.target"]
+enable = false
+
+[units."mios-kvmfr-load.service"]
+enable = false
+
+[units."mios-waydroid-init.service"]
+enable = false
+
+[units."mios-wol-proxy.service"]
+enable = false
+
+[units."mios-boot-display-report.service"]
+enable = true
+preset_comment = '''
+
+# Explicit decisions for boot diagnostics, native desktop policy and on-demand helpers.
+# Read-only framebuffer/DRM evidence for each boot.
+'''
+
+[units."mios-console-theme.service"]
+enable = true
+preset_comment = '''
+# Apply the SSOT console palette before getty and the display manager.
+'''
+
+[units."mios-fhs-sync.service"]
+enable = true
+preset_comment = '''
+# Continuous FHS/topology synchronization is core runtime infrastructure.
+'''
+
+[units."llama-rpc-server.service"]
+enable = true
+preset_comment = '''
+# Both native inference units fail closed through artifact/resource/proof conditions.
+'''
+
+[units."mios-llm-distributed.service"]
+enable = true
+
+[units."mios-primary-inference-proof.timer"]
+enable = true
+
+[units."mios-rdp-firewall.service"]
+enable = true
+preset_comment = '''
+# Reconcile [remote.rdp] policy; disabled RDP closes stale openings as well.
+'''
+
+[units."mios-rdp-gnome.service"]
+enable = true
+preset_comment = '''
+# GNOME remote login ([remote.gnome]): generates its RDP sign-in when unset, then serves.
+'''
+
+[units."mios-gdm-remote.service"]
+enable = false
+preset_comment = '''
+# The remote-login-only GDM it starts each boot; never enabled (a console's gdm.service wins).
+'''
+
+[units."mios-vnc-firewall.service"]
+enable = true
+preset_comment = '''
+# Reconcile [remote.vnc] the same way: [ports].vnc on the tailnet zone only, or closed everywhere.
+'''
+
+[units."mios-wsl-kms.service"]
+enable = true
+preset_comment = '''
+# [wsl2.kernel]: load the vkms build for the running WSL kernel (ConditionVirtualization=wsl; skipped while none is installed).
+'''
+
+[units."mios-stream-firewall.service"]
+enable = true
+preset_comment = '''
+# Reconcile [streaming.hosts.*]: tailnet-only on a stream-host Blade, closed elsewhere.
+'''
+
+[units."mios-sunshine-login.timer"]
+enable = true
+preset_comment = '''
+# Claim an unclaimed Sunshine's API login ([remote.sunshine]); inert where no Sunshine is reached.
+# The timer starts the service; enabling the service only carries the timer (Also=).
+'''
+
+[units."mios-sunshine-login.service"]
+enable = true
+
+[units."mios-enforcer.service"]
+enable = true
+preset_comment = '''
+# The SSOT attaches the enforcement plane to multi-user/default; its unit conditions
+# keep unsupported WSL/container substrates inert.
+'''
+
+[units."mios-offline-upgrade.service"]
+enable = false
+preset_comment = '''
+# Removable-media upgrades and automatic reboot require an explicit operator action.
+'''
+
+[units."mios-rdp-priv@.service"]
+enable = false
+preset_comment = '''
+# Privileged helpers are instantiated by the RDP sockets, never enabled at boot.
+'''
+
+[units."mios-rdp-usb@.service"]
+enable = false
+
+[units."mios-compositor.service"]
+enable = true
+preset_comment = '''
+
+# Compositor priority, CPU core and graphics memory reservation ([desktop.compositor]).
+'''
+
+[presets.system]
+header = '''
+# AI-hint: Defines the core MiOS boot-time service presets, enabling essential infrastructure like WSLg fixes, container storage permissions, firewall rules, virtualization daemons, and networking services.
+# AI-related: /etc/mios/cron-rules.toml, /etc/mios/forge/runner-token, mios-role, mios-wslg-permissions-fix, mios-additionalimagestores-perms, mios-firewall-ports, mios-delegation-prefilter, mios-gpu-detect, mios-selinux-init, mios-sriov-init
+# 'MiOS' systemd preset
+# "enable" = on boot; "disable" = off. Role-specific services are NOT here;
+# mios-role.service enables/disables them at runtime based on role.conf.
+
+'''
+order = [
+  "mios-wslg-permissions-fix.service",
+  "mios-additionalimagestores-perms.service",
+  "mios-additionalimagestores-perms.path",
+  "mios-libexec-perms.service",
+  "mios-libexec-perms.path",
+  "mios-firewall-ports.service",
+  "mios-wsl-firewall-loopback.service",
+  "sshd.service",
+  "NetworkManager.service",
+  "podman.socket",
+  "podman-auto-update.timer",
+  "libvirtd.socket",
+  "virtnetworkd.socket",
+  "virtqemud.socket",
+  "virtstoraged.socket",
+  "virtnodedevd.socket",
+  "virtnwfilterd.socket",
+  "virtsecretd.socket",
+  "virtproxyd.socket",
+  "uupd.timer",
+  "nvidia-cdi-refresh.path",
+  "nvidia-cdi-refresh.service",
+  "nvidia-persistenced.service",
+  "firewalld.service",
+  "nut-server.service",
+  "nut-monitor.service",
+  "chronyd.service",
+  "systemd-resolved.service",
+  "avahi-daemon.service",
+  "pmcd.service",
+  "pmlogger.service",
+  "pmproxy.service",
+  "bootloader-update.service",
+  "crond.service",
+  "atd.service",
+  "mios-role.service",
+  "mios-luks-enroll.service",
+  "mios-gpu-detect.service",
+  "mios-gpu-roles.service",
+  "mios-selinux-init.service",
+  "mios-sriov-init.service",
+  "mios-cdi-detect.service",
+  "mios-libvirtd-setup.service",
+  "mios-rdp-priv.socket",
+  "mios-rdp-usb.socket",
+  "mios-grd-setup.service",
+  "mios-hyperv-enhanced.service",
+  "systemd-sysext.service",
+  "systemd-confext.service",
+  "mios-dashboard-issue.service",
+  "mios-dashboard-issue.timer",
+  "mios-bootc-switch.path",
+  "gnome-remote-desktop.service",
+  "mios-firstboot.target",
+  "mios-git-root-init.service",
+  "greenboot-healthcheck.service",
+  "greenboot-grub2-set-counter.service",
+  "greenboot-grub2-set-success.service",
+  "greenboot-rpm-ostree-grub2-check-fallback.service",
+  "greenboot-status.service",
+  "redboot-auto-reboot.service",
+  "cockpit.socket",
+  "mios-cockpit-link.socket",
+  "mios-cockpit-link.service",
+  "mios-searxng.service",
+  "mios-webtools-crawl4ai.service",
+  "mios-hermes-firstboot.service",
+  "hermes-dashboard.service",
+  "mios-agent-pipe.service",
+  "mios-opencode-gateway.service",
+  "mios-model-router.service",
+  "mios-hermes-browser.service",
+  "hermes-worker-firstboot.service",
+  "hermes-worker.service",
+  "hermes-worker.path",
+  "mios-hermes-browser-worker.service",
+  "mios-flatpak-init.service",
+  "mios-cron-director.service",
+  "mios-sys-env-refresh.timer",
+  "mios-open-webui.service",
+  "mios-agents.service",
+  "mios-login-vote.service",
+  "mios-llm-light.service",
+  "mios-login-db.service",
+  "mios-pgvector.service",
+  "mios-cpu-node.service",
+  "mios-guacamole.service",
+  "mios-guacd.service",
+  "mios-otelcol.service",
+  "mios-piper.service",
+  "mios-whisper.service",
+  "mios-webtools-firecrawl-api.service",
+  "mios-webtools-firecrawl-worker.service",
+  "mios-webtools-redis.service",
+  "mios-headscale.service",
+  "mios-k3s.service",
+  "k3s-agent.service",
+  "mios-k3s-cluster-config.service",
+  "mios-llm-heavy.service",
+  "mios-heavy-engine.service",
+  "mios-light-backend.service",
+  "mios-llm-worker@.service",
+  "mios-shared-data@.service",
+  "mios-node-container.service",
+  "mios-radosgw.service",
+  "mios-forge.service",
+  "mios-forge-firstboot.service",
+  "mios-forgejo-runner-firstboot.service",
+  "mios-forgejo-runner.service",
+  "user@1000.service",
+  "usbguard.service",
+  "auditd.service",
+  "crowdsec.service",
+  "crowdsec-firewall-bouncer.service",
+  "nftables.service",
+  "mios-adguard-firstboot.service",
+  "mios-adguard.service",
+  "mios-mcp.service",
+  "mios-mcp-gateway.service",
+  "redis.service",
+  "cloud-init.service",
+  "cloud-final.service",
+  "qemu-guest-agent.service",
+  "mios-wsl-early.service",
+  "mios-wsl-firstboot.service",
+  "mios-wsl-init.service",
+  "mios-wsl-runtime-dir.service",
+  "mios-wsl-interop-priority.service",
+  "mios-wsl-keepalive.service",
+  "mios-ai-firstboot.service",
+  "mios-ai-firstboot.timer",
+  "mios-swarm-pack-firstboot.service",
+  "mios-models-firstboot.service",
+  "mios-models-firstboot.timer",
+  "mios-shell-session-gc.timer",
+  "mios-bound-images-firstboot.service",
+  "bootc-fetch-apply-updates.timer",
+  "rpm-ostreed-automatic.timer",
+  "systemd-remount-fs.service",
+  "libvirtd.service",
+  "libvirtd-ro.socket",
+  "libvirtd-admin.socket",
+  "virtnetworkd.service",
+  "virtnodedevd.service",
+  "virtqemud.service",
+  "virtstoraged.service",
+  "gdm.service",
+  "k3s.service",
+  "corosync.service",
+  "pacemaker.service",
+  "ceph-mon@.service",
+  "ceph-osd@.service",
+  "fapolicyd.service",
+  "tailscaled.service",
+  "mios-pxe-hub.service",
+  "mios-open-terminal.service",
+  "waydroid-container.service",
+  "smb.service",
+  "nmb.service",
+  "nfs-server.service",
+  "rpcbind.service",
+  "libvirt-guests.service",
+  "mios-ha-bootstrap.service",
+  "osbuild-composer.service",
+  "osbuild-worker@1.service",
+  "multipathd.service",
+  "cloud-init-local.service",
+  "cloud-config.service",
+  "mios-attest.service",
+  "mios-account-sync.service",
+  "mios-agent-pipe.socket",
+  "mios-agent-share.service",
+  "mios-ai.target",
+  "mios-boot-diag.service",
+  "mios-bootc-switch.service",
+  "mios-chrony-ptp.service",
+  "mios-container-gc.service",
+  "mios-copy-build-log.service",
+  "mios-cpu-isolate.service",
+  "mios-credential-apply.service",
+  "miosd.service",
+  "mios-daemon.service",
+  "mios-finetune-serve.service",
+  "mios-firewall.service",
+  "mios-flatpak-install.service",
+  "mios-gpu-amd.service",
+  "mios-gpu-intel.service",
+  "mios-gpu-nvidia.service",
+  "mios-gpu-pv-detect.service",
+  "mios-gpu-status.service",
+  "mios-hermes-tail.service",
+  "mios-ledger-sync.service",
+  "mios-log-streamer.service",
+  "mios-mdns-mesh.service",
+  "mios-mok-enroll.service",
+  "mios-module-signing-cert.service",
+  "mios-node.service",
+  "mios-oci-delta-apply.service",
+  "mios-passport-provision.service",
+  "mios-pgvector-major-upgrade.service",
+  "mios-policy-arbiter.service",
+  "mios-powerd.service",
+  "mios-power-sampler.service",
+  "mios-pstore.service",
+  "mios-registry.service",
+  "mios-secret-init.service",
+  "mios-self-heal.service",
+  "mios-ssh-ca.service",
+  "mios-ssh-host-cert.service",
+  "mios-ssh-mesh-identity.service",
+  "mios-sync-theme.service",
+  "mios-thermald.service",
+  "mios-ttyd-bash.service",
+  "mios-ttyd-powershell.service",
+  "mios-verify-root.service",
+  "mios-verify.service",
+  "mios-vfio-setup.service",
+  "mios-vpn-killswitch.service",
+  "mios-webtools-firstboot.service",
+  "mios-wsl-flatpak-export-sync.path",
+  "mios-wsl-flatpak-export-sync.service",
+  "mios-xdg-userdir-init.service",
+  "mios-aios-refresh.timer",
+  "mios-aios-refresh.service",
+  "mios-backup-pgvector.timer",
+  "mios-backup-pgvector.service",
+  "mios-backup-remote.timer",
+  "mios-backup-remote.service",
+  "mios-ceph-snap.timer",
+  "mios-ceph-snap.service",
+  "mios-cephfs-quota.timer",
+  "mios-cephfs-quota.service",
+  "mios-credential-apply.timer",
+  "mios-owui-signin.service",
+  "mios-owui-accounts.service",
+  "mios-owui-accounts.timer",
+  "mios-people.service",
+  "mios-people.timer",
+  "mios-owner-password.service",
+  "mios-owner-password.timer",
+  "mios-owner-password-console.service",
+  "mios-ssh-host-cert.timer",
+  "mios-doc-distill.timer",
+  "mios-doc-distill.service",
+  "mios-embed-backfill.timer",
+  "mios-embed-backfill.service",
+  "mios-log-archiver.timer",
+  "mios-log-archiver.service",
+  "mios-luks-rotate.timer",
+  "mios-luks-rotate.service",
+  "mios-pgvector-backup.timer",
+  "mios-pgvector-copy.timer",
+  "mios-pgvector-copy.service",
+  "mios-pgvector-backup.service",
+  "mios-pgvector-optimize.timer",
+  "mios-pgvector-optimize.service",
+  "mios-podman-gc.timer",
+  "mios-storage-link.service",
+  "rasdaemon.service",
+  "mios-ras-check.timer",
+  "mios-ras-check.service",
+  "mios-podman-gc.service",
+  "mios-tailscale-sync.timer",
+  "mios-mesh-lanes.timer",
+  "mios-usb-approvals.timer",
+  "mios-usb-approvals.service",
+  "mios-tailscale-sync.service",
+  "mios-agent-share-config.service",
+  "mios-operator-identity.service",
+  "mios-podman-ps.timer",
+  "mios-podman-ps.service",
+  "mios-shell-session-gc.timer",
+  "mios-shell-session-gc.service",
+  "mios-skills-miner.timer",
+  "mios-skills-miner.service",
+  "mios-suggestion-refresh.timer",
+  "mios-suggestion-refresh.service",
+  "mios-sys-env-refresh.timer",
+  "mios-sys-env-refresh.service",
+  "mios-tmpfs-spill.timer",
+  "mios-tmpfs-spill.service",
+  "mios-user-snapshot@.timer",
+  "mios-user-snapshot@.service",
+  "mios-ceph-bootstrap.service",
+  "mios-compute.target",
+  "mios-controller.target",
+  "mios-desktop.target",
+  "mios-endpoint.target",
+  "mios-freeipa-enroll.service",
+  "mios-ha-node.target",
+  "mios-headless.target",
+  "mios-headscale-firstboot.service",
+  "mios-hybrid.target",
+  "mios-k3s-master.target",
+  "mios-k3s-worker.target",
+  "mios-kvmfr-load.service",
+  "mios-waydroid-init.service",
+  "mios-wol-proxy.service",
+  "mios-boot-display-report.service",
+  "mios-console-theme.service",
+  "mios-fhs-sync.service",
+  "llama-rpc-server.service",
+  "mios-llm-distributed.service",
+  "mios-primary-inference-proof.timer",
+  "mios-rdp-firewall.service",
+  "mios-rdp-gnome.service",
+  "mios-gdm-remote.service",
+  "mios-vnc-firewall.service",
+  "mios-wsl-kms.service",
+  "mios-stream-firewall.service",
+  "mios-sunshine-login.timer",
+  "mios-sunshine-login.service",
+  "mios-enforcer.service",
+  "mios-offline-upgrade.service",
+  "mios-rdp-priv@.service",
+  "mios-rdp-usb@.service",
+  "mios-compositor.service",
+]
+
+[units."mios-wsl-theme-bridge.service"]
+enable = true
+scope = "user"
+
+[units."mios-inputd.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# Controller ownership follows logind and explicit session routes on graphical and text logins.
+'''
+
+[units."mios-wsl-graphical-session.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# WSLg-only graphical-session.target activator. Without this, the
+# user-systemd graphical-session.target stays INACTIVE because no
+# gnome-session.service exists to pull it in -- which then fails
+# every BindsTo=graphical-session.target unit (xdg-desktop-portal-
+# gnome and friends), which then cascades dependency failures to
+# xdg-desktop-portal frontend, which then takes down every flatpak
+# that touches a portal (nautilus / epiphany / gnome-software).
+# ConditionPathIsDirectory=/mnt/wslg on the unit gates it to WSLg
+# only; bare-metal MiOS keeps the canonical gnome-session activation
+# path.
+'''
+
+[units."mios-wsl-env-import.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# WSLg-only env-import precondition. graphical-session.service
+# Requires= this unit so the systemd-user environment carries
+# XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY / DISPLAY / XDG_SESSION_TYPE
+# before xdg-desktop-portal-gnome activates -- otherwise the portal
+# frontend starts but rejects every dbus call from nautilus /
+# epiphany / gnome-software with NameHasNoOwner.
+'''
+
+[units."mios-wsl-desktop.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# [wsl2.kernel]: the MiOS desktop headless on the WSL guest's vkms card, for the desktop operator
+# only. ConditionVirtualization=wsl keeps it inert elsewhere; its ExecCondition skips it (naming the
+# missing step) until mios-wsl-kms.service loaded the device. Its session brings the VNC transport.
+'''
+
+[units."mios-vnc.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# Remote desktops: they listen without anybody at the screen ([remote.vnc], [remote.rdp]).
+'''
+
+[units."mios-rdp-native.service"]
+enable = true
+scope = "user"
+
+[units."mios-rdp-vnc.service"]
+enable = true
+scope = "user"
+
+[units."mios-computer-use-server.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# Computer-use node server (dual MCP + A2A + executor for this desktop). Gated
+# on the unit by graphical-session.target membership, so it activates only with
+# a real Wayland desktop (bare-metal GNOME or WSLg) and stays inert on headless
+# nodes. Binds loopback by default; the central agent-pipe consumes it over
+# loopback/tailnet (full MCP + A2A federation). Off-switch: disable here or set
+# [computer_use].bind_address = "" in mios.toml.
+'''
+
+[units."mios-launcher.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# Launcher broker (operator-side; /run/mios-launcher/launcher.sock). The agent
+# plane dispatches EVERY host-execution verb (app launch, OS/window control,
+# winget, mios-remember, system_status, ...) THROUGH this broker. Without it the
+# agent's tool_calls fail with "missing broker socket" and the pipeline cannot
+# truly act -- only in-process tools (web_search) work. It runs in the operator's
+# session so GUI launches land on their WSLg desktop (never Session 0). Gap found
+# on the fresh MiOS-DEV VM 2026-06-05: WantedBy=default.target but never
+# preset-enabled, so it never autostarted -> every broker verb failed.
+'''
+
+[units."mios-status-agents.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# Portal status view: publishes the relay owner's agent observation frame to
+# /run/mios/status. ConditionGroup=mios-ai on the unit keeps it inert for every
+# login that is not in the Portal's reader group.
+'''
+
+[units."mios-workspace-dispatch.service"]
+enable = true
+scope = "user"
+
+[units."mios-workspace-peer.service"]
+enable = true
+scope = "user"
+preset_comment = '''
+# Starts only on a configured connector with a private workspace-peer.env.
+'''
+
+[units."mios-portal-sessions.timer"]
+enable = true
+scope = "user"
+preset_comment = '''
+
+# Portal home: the timer publishes the login's global session inventory (miosd
+# sessions --list) to /run/mios/status for the Terminals and Desktops sections.
+# ConditionGroup=mios-ai on both units keeps it inert for every other login.
+'''
+
+[presets.user]
+header = '''
+# AI-hint: Defines the user-session startup sequence for MiOS, enabling WSLg compatibility, environment injection, and the critical launcher broker/computer-use server for agent-to-host command execution.
+# AI-related: mios-wsl-theme-bridge, mios-wsl-graphical-session, mios-wsl-env-import, mios-computer-use-server, mios-launcher, mios-remember, UID.service, mios-wsl-theme-bridge.service, gnome-session.service, mios-wsl-graphical-session.service
+# /usr/lib/systemd/user-preset/90-mios.preset
+#
+# Preset evaluated when systemd's per-user instance (user@$UID.service)
+# starts up for the first time. ConditionVirtualization=wsl on the unit
+# itself keeps it inert on non-WSL deployments, so enabling it here is
+# safe across every MiOS shape.
+'''
+order = [
+  "mios-wsl-theme-bridge.service",
+  "mios-inputd.service",
+  "mios-wsl-graphical-session.service",
+  "mios-wsl-env-import.service",
+  "mios-wsl-desktop.service",
+  "mios-vnc.service",
+  "mios-rdp-native.service",
+  "mios-rdp-vnc.service",
+  "mios-computer-use-server.service",
+  "mios-launcher.service",
+  "mios-status-agents.service",
+  "mios-workspace-dispatch.service",
+  "mios-workspace-peer.service",
+  "mios-portal-sessions.timer",
+]

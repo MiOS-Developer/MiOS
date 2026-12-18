@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod preset;
 pub mod tmux_desktop;
 pub mod tmux_os;
 use tmux_os::render_tmux_keys;
@@ -1499,6 +1500,10 @@ fn render_units_mode(
     if let Some(units) = root.units {
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
+                // Roster-only tables (external=true, preset keys) author no unit body.
+                if !sections.values().any(toml::Value::is_table) {
+                    continue;
+                }
                 let mut out = String::new();
                 if let Some(comment_val) = sections.get("comment").and_then(|v| v.as_str()) {
                     out.push_str(comment_val);

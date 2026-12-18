@@ -61,6 +61,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|pair| pair[0] == "--root")
         .map(|pair| PathBuf::from(&pair[1]))
         .unwrap_or_else(repo_root);
+    if args.iter().any(|arg| arg == "--emit-preset") {
+        std::process::exit(mios_unit_gen::preset::run(&args, &root));
+    }
     if args.get(1).is_some_and(|arg| arg == "operator-identity") {
         let mut i = 2;
         while i < args.len() {
