@@ -17,6 +17,7 @@ mod drift;
 mod framerate;
 #[cfg(target_os = "linux")]
 mod head_feed;
+mod root_tree;
 #[cfg(target_os = "linux")]
 mod headless;
 #[cfg(target_os = "linux")]
@@ -537,6 +538,12 @@ enum Commands {
     HeadFeed {
         #[command(subcommand)]
         action: head_feed::HeadFeedCommand,
+    },
+    /// Root-as-git-tree machinery: verify | git-init | sync (port of verify-root.sh, git-root-init.sh, mios-sync-to-root)
+    #[cfg(target_os = "linux")]
+    Root {
+        #[command(subcommand)]
+        action: root_tree::RootCommand,
     },
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
@@ -2077,6 +2084,10 @@ async fn main() {
                 eprintln!("[miosd] head-feed: {error}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Root { action } => {
+            std::process::exit(root_tree::run(action.clone()));
         }
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {

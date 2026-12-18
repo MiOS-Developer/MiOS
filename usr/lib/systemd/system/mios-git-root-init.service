@@ -8,13 +8,13 @@ Documentation=https://github.com/mios-dev/mios
 # Forge remote after firstboot has provisioned its repository.
 After=mios-forge.service mios-forge-firstboot.service network-online.target
 Wants=mios-forge.service network-online.target
-ConditionPathExists=/usr/libexec/mios/git-root-init.sh
+ConditionPathExists=/usr/bin/miosd
 # The helper validates image seed provenance and target topology before writing.
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/libexec/mios/git-root-init.sh
+ExecStart=/usr/bin/miosd root git-init
 TimeoutStartSec=180
 StandardOutput=journal+console
 StandardError=journal+console
