@@ -496,6 +496,9 @@ etc/mios/*
 !/etc/mios/opencode/opencode.json
 !/etc/mios/containers/
 !/etc/mios/containers/**
+!/etc/mios/theme/
+!/etc/mios/theme/theme.json
+!/etc/mios/theme/mios-theme.css
 
 !/etc/sysusers.d/
 etc/sysusers.d/*

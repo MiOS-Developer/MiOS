@@ -1,0 +1,686 @@
+{
+  "accent": "#425780",
+  "acrylic": true,
+  "agent_poll_ms": 10000,
+  "bg": "#363450",
+  "cursor": "#D4A98F",
+  "design": {
+    "bar_centre_px": 22,
+    "bar_px": 28,
+    "control_px": 16,
+    "corner_power": 2.0,
+    "gap_px": 8,
+    "hairline_px": 1,
+    "inset_px": 6,
+    "panel_pad_px": 14,
+    "radius_px": 28,
+    "tab_offset_px": 48
+  },
+  "earth": "#806D67",
+  "error": "#BA8589",
+  "fg": "#E7DFD3",
+  "font_family": "GeistMono Nerd Font Mono",
+  "font_size": 12,
+  "hyprbars": {
+    "alignment": "left",
+    "bar_button_padding": 6,
+    "bar_height": 28,
+    "bar_padding": 48,
+    "buttons": [
+      16,
+      16,
+      16
+    ],
+    "enabled": true,
+    "pill_padding": 6
+  },
+  "info": "#425780",
+  "keymap": [
+    {
+      "keys": "SUPER + Q",
+      "label": "MiOS Terminal"
+    },
+    {
+      "keys": "SUPER + Return",
+      "label": "MiOS Terminal"
+    },
+    {
+      "keys": "SUPER + SPACE",
+      "label": "App drawer"
+    },
+    {
+      "keys": "SUPER + R",
+      "label": "App drawer"
+    },
+    {
+      "keys": "CTRL + ALT + SHIFT + t",
+      "label": "MiOS Terminal"
+    },
+    {
+      "keys": "CTRL + ALT + SHIFT + a",
+      "label": "MiOS AI"
+    },
+    {
+      "keys": "CTRL + ALT + SHIFT + g",
+      "label": "MiOS Agents"
+    },
+    {
+      "keys": "CTRL + ALT + SHIFT + m",
+      "label": "MiOS System Monitor"
+    },
+    {
+      "keys": "SUPER (tap)",
+      "label": "Global search"
+    },
+    {
+      "keys": "SUPER + C",
+      "label": "Close window"
+    },
+    {
+      "keys": "SUPER + V",
+      "label": "Toggle floating window (placement size)"
+    },
+    {
+      "keys": "SUPER + P",
+      "label": "Pseudotile window"
+    },
+    {
+      "keys": "SUPER + F11",
+      "label": "Toggle fullscreen"
+    },
+    {
+      "keys": "SUPER + SHIFT + F11",
+      "label": "Toggle maximized"
+    },
+    {
+      "keys": "SUPER + J",
+      "label": "Toggle split direction"
+    },
+    {
+      "keys": "SUPER + left",
+      "label": "Focus left"
+    },
+    {
+      "keys": "SUPER + right",
+      "label": "Focus right"
+    },
+    {
+      "keys": "SUPER + up",
+      "label": "Focus up"
+    },
+    {
+      "keys": "SUPER + down",
+      "label": "Focus down"
+    },
+    {
+      "keys": "SUPER + mouse:272",
+      "label": "Move window (drag)"
+    },
+    {
+      "keys": "SUPER + mouse:273",
+      "label": "Resize window (drag)"
+    },
+    {
+      "keys": "SUPER + Escape",
+      "label": "Keybind map"
+    },
+    {
+      "keys": "Print",
+      "label": "Screenshot: region"
+    },
+    {
+      "keys": "SUPER + SHIFT + S",
+      "label": "Screenshot: region"
+    },
+    {
+      "keys": "SHIFT + Print",
+      "label": "Screenshot: this output"
+    },
+    {
+      "keys": "ALT + Print",
+      "label": "Screenshot: active window"
+    },
+    {
+      "keys": "CTRL + Print",
+      "label": "Screenshot: all outputs"
+    },
+    {
+      "keys": "SUPER + G",
+      "label": "ShaderGlass: overlay on the active window on/off"
+    },
+    {
+      "keys": "SUPER + SHIFT + G",
+      "label": "ShaderGlass: next shader (kept for the app)"
+    },
+    {
+      "keys": "SUPER + ALT + G",
+      "label": "ShaderGlass: pane setup (shader menu) / back to overlay"
+    },
+    {
+      "keys": "SUPER + F12",
+      "label": "Hypr3D: 3D glass room toggle"
+    },
+    {
+      "keys": "SUPER + 1-0",
+      "label": "Switch workspace"
+    },
+    {
+      "keys": "SUPER + SHIFT + 1-0",
+      "label": "Move window to workspace"
+    },
+    {
+      "keys": "SUPER + CTRL + Space",
+      "label": "App drawer (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + Return",
+      "label": "MiOS Terminal (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + F11",
+      "label": "Toggle fullscreen (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + Escape",
+      "label": "Keybind map (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + Super_L",
+      "label": "mios:tmux-os-launcher (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + equal",
+      "label": "Session scale up (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + minus",
+      "label": "Session scale down (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + 0",
+      "label": "Session scale reset (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + mouse_up",
+      "label": "Session scale up (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + mouse_down",
+      "label": "Session scale down (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + Print",
+      "label": "Screenshot: region (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + p",
+      "label": "VM: VM passthrough latch (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + f",
+      "label": "VM: VM fullscreen (over captured apps and VMs)"
+    },
+    {
+      "keys": "SUPER + CTRL + m",
+      "label": "VM: Looking Glass command key (over captured apps and VMs)"
+    },
+    {
+      "keys": "Pad L3 + R3",
+      "label": "Attach/detach focused window controls \u00b7 release returns cursor"
+    },
+    {
+      "keys": "Pad Select + Start",
+      "label": "Zoom focused window/pane \u00b7 release both once"
+    },
+    {
+      "keys": "Pad North",
+      "label": "Capture the aimed window (tap) \u00b7 fullscreen + capture (hold 500 ms)"
+    },
+    {
+      "keys": "Pad Guide + Select",
+      "label": "Half-capture: host pointer over a captured app"
+    },
+    {
+      "keys": "Pad Guide + LB",
+      "label": "Previous workspace"
+    },
+    {
+      "keys": "Pad Guide + RB",
+      "label": "Next workspace"
+    },
+    {
+      "keys": "Pad Guide + LT",
+      "label": "Window to previous workspace"
+    },
+    {
+      "keys": "Pad Guide + RT",
+      "label": "Window to next workspace"
+    },
+    {
+      "keys": "Pad Guide + South",
+      "label": "Toggle floating"
+    },
+    {
+      "keys": "Pad Guide + East",
+      "label": "Close window"
+    },
+    {
+      "keys": "Pad Guide + West",
+      "label": "MiOS Terminal"
+    },
+    {
+      "keys": "Pad Guide + North",
+      "label": "Browser"
+    },
+    {
+      "keys": "Pad Guide + Start",
+      "label": "System monitor"
+    },
+    {
+      "keys": "Pad Guide + L3",
+      "label": "Lock"
+    },
+    {
+      "keys": "Pad Guide + R3",
+      "label": "VM passthrough latch"
+    },
+    {
+      "keys": "Pad Guide + D-pad left",
+      "label": "Focus left"
+    },
+    {
+      "keys": "Pad Guide + D-pad right",
+      "label": "Focus right"
+    },
+    {
+      "keys": "Pad Guide + D-pad up",
+      "label": "Focus up"
+    },
+    {
+      "keys": "Pad Guide + D-pad down",
+      "label": "Focus down"
+    },
+    {
+      "keys": "Pad Guide + Left stick up",
+      "label": "mios:volume up"
+    },
+    {
+      "keys": "Pad Guide + Left stick down",
+      "label": "mios:volume down"
+    },
+    {
+      "keys": "Pad Guide + Left stick left",
+      "label": "mios:media previous"
+    },
+    {
+      "keys": "Pad Guide + Left stick right",
+      "label": "mios:media next"
+    },
+    {
+      "keys": "Pad Guide + Right stick left",
+      "label": "Move window left"
+    },
+    {
+      "keys": "Pad Guide + Right stick right",
+      "label": "Move window right"
+    },
+    {
+      "keys": "Pad Guide + Right stick up",
+      "label": "Move window up"
+    },
+    {
+      "keys": "Pad Guide + Right stick down",
+      "label": "Move window down"
+    },
+    {
+      "keys": "Pad Start",
+      "label": "pointer:cursor"
+    },
+    {
+      "keys": "Pad South",
+      "label": "ENTER \u00b7 hold: SHIFT + ENTER"
+    },
+    {
+      "keys": "Pad East",
+      "label": "ESC \u00b7 hold: ALT + LEFT"
+    },
+    {
+      "keys": "Pad West",
+      "label": "TAB \u00b7 hold: SHIFT + TAB"
+    },
+    {
+      "keys": "Pad D-pad up",
+      "label": "UP"
+    },
+    {
+      "keys": "Pad D-pad down",
+      "label": "DOWN"
+    },
+    {
+      "keys": "Pad D-pad left",
+      "label": "LEFT"
+    },
+    {
+      "keys": "Pad D-pad right",
+      "label": "RIGHT"
+    },
+    {
+      "keys": "Pad Left stick up",
+      "label": "pointer:wheel-up"
+    },
+    {
+      "keys": "Pad Left stick down",
+      "label": "pointer:wheel-down"
+    },
+    {
+      "keys": "Pad Left stick left",
+      "label": "pointer:hwheel-left"
+    },
+    {
+      "keys": "Pad Left stick right",
+      "label": "pointer:hwheel-right"
+    },
+    {
+      "keys": "Pad Right stick left",
+      "label": "Focus left"
+    },
+    {
+      "keys": "Pad Right stick right",
+      "label": "Focus right"
+    },
+    {
+      "keys": "Pad Right stick up",
+      "label": "Focus up"
+    },
+    {
+      "keys": "Pad Right stick down",
+      "label": "Focus down"
+    },
+    {
+      "keys": "Pad LT",
+      "label": "CTRL + SHIFT + TAB"
+    },
+    {
+      "keys": "Pad RT",
+      "label": "CTRL + TAB"
+    },
+    {
+      "keys": "Pad Select",
+      "label": "COMPOSE \u00b7 hold: Bindings overlay"
+    },
+    {
+      "keys": "Pad Guide",
+      "label": "App drawer"
+    },
+    {
+      "keys": "Pad L3",
+      "label": "CTRL + t"
+    },
+    {
+      "keys": "Pad R3",
+      "label": "CTRL + 0"
+    },
+    {
+      "keys": "Room East",
+      "label": "hypr:hypr3d:cancel"
+    },
+    {
+      "keys": "Room L3",
+      "label": "hypr:hypr3d:sprint"
+    },
+    {
+      "keys": "Room R3",
+      "label": "hypr:hypr3d:recenter"
+    },
+    {
+      "keys": "Room Select",
+      "label": "hypr:hypr3d:view \u00b7 hold: Bindings overlay"
+    },
+    {
+      "keys": "Room Guide",
+      "label": "App drawer"
+    }
+  ],
+  "launcher": "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle",
+  "muted": "#A6A1A5",
+  "opacity_pct": 50,
+  "radius_px": 28,
+  "search": {
+    "debounce_ms": 120,
+    "file_min_chars": 2,
+    "result_limit": 40,
+    "row_height_px": 40,
+    "top_fraction": 0.22,
+    "visible_rows": 7,
+    "width_px": 640
+  },
+  "search_actions": [
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal",
+      "id": "terminal",
+      "label": "MiOS Terminal"
+    },
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action ai",
+      "id": "ai",
+      "label": "MiOS AI"
+    },
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action agents",
+      "id": "agents",
+      "label": "MiOS Agents"
+    },
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action system",
+      "id": "system",
+      "label": "MiOS System Monitor"
+    }
+  ],
+  "shell": {
+    "app_icon_px": 32,
+    "app_tile_px": 88,
+    "corner_power": 2.0,
+    "dock_autohide": false,
+    "dock_fullscreen_reveal": true,
+    "dock_height_px": 56,
+    "dock_hide_delay_ms": 600,
+    "dock_pinned": [
+      "mios-terminal",
+      "mios-portal",
+      "mios-ai",
+      "org.gnome.Nautilus.Devel",
+      "org.gnome.Software"
+    ],
+    "dock_reveal_px": 2,
+    "drawer_fill_opacity_pct": 55,
+    "drawer_full_pane": true,
+    "drawer_height_fraction": 0.6,
+    "drawer_pane_margin_px": 48,
+    "drawer_width_fraction": 0.72,
+    "edge_margin_px": 8,
+    "fill_opacity_pct": 22,
+    "glass_states": {
+      "focused_pct": 22,
+      "fullscreen_pct": 22,
+      "maximized_pct": 22,
+      "tiled_pct": 22,
+      "vr_passthrough_pct": 22
+    },
+    "hover_opacity_pct": 50,
+    "inset_px": 6,
+    "notification_opacity_pct": 92,
+    "notification_width_px": 310,
+    "outline_opacity_pct": 14,
+    "scrim_opacity_pct": 60,
+    "selection_opacity_pct": 65,
+    "title_font_step_px": 4,
+    "top_height_px": 28,
+    "top_width_px": 640
+  },
+  "silver": "#D8D5D0",
+  "subtle": "#B7C9D7",
+  "success": "#708F85",
+  "terminal_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal",
+  "topbar": {
+    "app_menu": true,
+    "clock_24h": true,
+    "commands": {
+      "account": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users",
+      "display": "/usr/bin/mios-displays gui",
+      "lock": "hyprlock",
+      "logout": "hyprctl dispatch 'hl.dsp.exit()'",
+      "network": "nm-connection-editor",
+      "power_settings": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center power",
+      "poweroff": "systemctl poweroff",
+      "reboot": "systemctl reboot",
+      "settings": "/usr/libexec/mios/mios-configurator-launch",
+      "sound": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center sound",
+      "suspend": "systemctl suspend"
+    },
+    "date_format": "ddd d MMM",
+    "fullscreen_hide_delay_ms": 600,
+    "fullscreen_reveal": true,
+    "fullscreen_reveal_px": 2,
+    "popup_ms": 200,
+    "popups": {
+      "network": {
+        "modules": {
+          "settings": {
+            "enabled": true,
+            "order": 2
+          },
+          "status": {
+            "enabled": true,
+            "order": 1
+          }
+        }
+      },
+      "power": {
+        "modules": {
+          "power": {
+            "enabled": true,
+            "order": 4
+          },
+          "profile": {
+            "enabled": true,
+            "order": 1
+          },
+          "session": {
+            "enabled": true,
+            "order": 3
+          },
+          "settings": {
+            "enabled": true,
+            "order": 2
+          }
+        }
+      },
+      "sound": {
+        "modules": {
+          "input": {
+            "enabled": true,
+            "order": 2
+          },
+          "output": {
+            "enabled": true,
+            "order": 1
+          },
+          "settings": {
+            "enabled": true,
+            "order": 3
+          }
+        }
+      }
+    },
+    "power_profiles": [
+      {
+        "icon": "\udb80\udf2a",
+        "label": "MiOS Power Saver",
+        "profile": "power-saver",
+        "settings": "P_ower Saver"
+      },
+      {
+        "icon": "\udb81\uddd1",
+        "label": "MiOS Balanced",
+        "profile": "balanced",
+        "settings": "Ba_lanced"
+      },
+      {
+        "icon": "\udb81\udcc5",
+        "label": "MiOS Performance",
+        "profile": "performance",
+        "settings": "P_erformance"
+      },
+      {
+        "icon": "\udb80\ude97",
+        "label": "MiOS Gaming",
+        "profile": "gaming"
+      }
+    ],
+    "sample_interval_ms": 1000,
+    "show_seconds": false,
+    "sysmon": {
+      "cpu_temp_chips": [
+        "k10temp",
+        "zenpower",
+        "coretemp",
+        "cpu_thermal"
+      ],
+      "enabled": true,
+      "gpu_smoothing": 0.5,
+      "gpu_temp_chips": [
+        "amdgpu",
+        "radeon",
+        "i915",
+        "xe",
+        "nouveau"
+      ],
+      "hover_details": true,
+      "interval_ms": 1000,
+      "items": [
+        "cpu",
+        "ram",
+        "gpu",
+        "temp",
+        "net"
+      ],
+      "mobile_items": [
+        "cpu",
+        "ram",
+        "gpu",
+        "temp",
+        "net"
+      ],
+      "net_interfaces": [],
+      "passthrough_drivers": [
+        "vfio-pci",
+        "pci-stub"
+      ],
+      "power_interval_s": 1,
+      "rediscover_s": 60,
+      "warn_pct": 85,
+      "warn_temp_c": 85
+    },
+    "visibility": {
+      "app_menu": true,
+      "batteries": true,
+      "clock": true,
+      "date": false,
+      "fps": false,
+      "network": false,
+      "notifications": true,
+      "power": true,
+      "sound": false,
+      "sysmon": false,
+      "workspaces": false
+    },
+    "volume_max_pct": 100,
+    "volume_osd_ms": 1500,
+    "volume_scroll": true,
+    "volume_scroll_step_pct": 5,
+    "week_starts_on": 1,
+    "window_fps": true
+  },
+  "warning": "#D4A98F",
+  "workspace_count": 10
+}
