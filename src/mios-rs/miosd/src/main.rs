@@ -21,6 +21,7 @@ mod framerate;
 mod fetch_verify;
 mod head_feed;
 mod render_cdi;
+mod root_tree;
 mod selinux;
 mod ssot_regen;
 #[cfg(target_os = "linux")]
@@ -582,6 +583,12 @@ enum Commands {
         /// Repository / system root (default: MIOS_ROOT, else /)
         #[arg(long)]
         root: Option<std::path::PathBuf>,
+    },
+    /// Root-as-git-tree machinery: verify | git-init | sync (port of verify-root.sh, git-root-init.sh, mios-sync-to-root)
+    #[cfg(target_os = "linux")]
+    Root {
+        #[command(subcommand)]
+        action: root_tree::RootCommand,
     },
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
@@ -2402,6 +2409,10 @@ async fn main() {
                 eprintln!("[miosd] ssot-regen: {error}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Root { action } => {
+            std::process::exit(root_tree::run(action.clone()));
         }
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {
