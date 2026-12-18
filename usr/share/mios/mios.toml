@@ -23739,6 +23739,12 @@ purged = [
   'M-[0-9]{2}',
 ]
 
+[hostshim]
+# Record/replay seam for host tools a phase shells out to (automation/lib/common.sh
+# mios_hostshim_install). Replay answers from recorded fixtures; unknown call = exit 97.
+tools    = "podman semanage restorecon nvidia-ctk systemd-analyze systemd-tmpfiles sshd"
+fixtures = "tests/fixtures/hostshim"
+
 [docs]
 # Measured floor; 0 was never enforced. Ratchet DOWN only. task_2242.
 max_stale_refs              = 0
