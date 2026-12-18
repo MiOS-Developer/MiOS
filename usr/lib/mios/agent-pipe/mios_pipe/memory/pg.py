@@ -80,10 +80,20 @@ def vector_literal(vec: Any) -> str:
     (psycopg binds this to a `vector` column via the `::vector` cast.)"""
     return "[" + ",".join(repr(float(x)) for x in (vec or [])) + "]"
 
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
+
+def _ident(name: str) -> str:
+    """Table/column names are the only text spliced into SQL; refuse anything that
+    is not a plain (optionally schema-qualified) identifier."""
+    if not isinstance(name, str) or not _IDENT_RE.fullmatch(name):
+        raise ValueError(f"unsafe SQL identifier: {name!r}")
+    return name
+
 def build_insert(table: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """`INSERT INTO <table> (cols) VALUES (%(col)s, ...)` -- never interpolates
     values. `emb` (if a list) is bound as a pgvector via the ::vector cast."""
-    cols = list(fields.keys())
+    _ident(table)
+    cols = [_ident(c) for c in fields.keys()]
     params: dict[str, Any] = {}
     placeholders = []
     for c in cols:
@@ -104,6 +114,7 @@ def build_insert(table: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any
 def build_recall(table: str = "knowledge", k: int = 3,
                  owner: Optional[str] = None,
                  emb_version: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    _ident(table)
     if table == "agent_memory":
         proj = "mem_key AS id, fact, scope, source, ts"
     elif table == "mios_rag":
@@ -130,6 +141,7 @@ def build_fts_query(table: str = "knowledge", k: int = 3,
                     owner: Optional[str] = None,
                     emb_version: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     """Postgres FTS ranked recall query builder for hybrid dense+sparse retrieval."""
+    _ident(table)
     if table == "agent_memory":
         proj = "mem_key AS id, fact, scope, source, ts"
         fts_expr = "to_tsvector('simple', coalesce(fact, '') || ' ' || coalesce(scope, ''))"
