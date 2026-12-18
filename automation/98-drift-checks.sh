@@ -1648,7 +1648,12 @@ check_deploy_plane() {
             bad+="    mios-kickstart.cfg: missing BOOTSTRAP_REPO or MIOS_REPO offline overrides"$'\n'
         fi
     else
-        echo "[98-drift-checks]   WARNING: mios-kickstart.cfg not found, skipping kickstart exports assertion"
+        # Task 2342: the kickstart ships in this repo, so absence is a broken tree, not an option.
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            bad+="    mios-kickstart.cfg not found: kickstart exports were never asserted (MIOS_DRIFT_REQUIRE_TOOLS=1)"$'\n'
+        else
+            echo "[98-drift-checks]   WARNING: mios-kickstart.cfg not found, skipping kickstart exports assertion"
+        fi
     fi
 
     local ventoy_json=""
@@ -1692,7 +1697,12 @@ PY
             done <<< "$vj_err"
         fi
     else
-        echo "[98-drift-checks]   WARNING: ventoy.json not found, skipping ISO-kickstart binding check"
+        # Task 2342: ships in this repo; absence under REQUIRE_TOOLS fails closed.
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            bad+="    ventoy.json not found: ISO-kickstart binding never checked (MIOS_DRIFT_REQUIRE_TOOLS=1)"$'\n'
+        else
+            echo "[98-drift-checks]   WARNING: ventoy.json not found, skipping ISO-kickstart binding check"
+        fi
     fi
 
     # Fedora major of every versioned Fedora Server ISO reference must equal the
@@ -3726,6 +3736,11 @@ check_pipeline_numbering() {
         fi
         if [[ -n "$_pi_skip" ]]; then
             echo "  [pipeline-index] SKIPPED: $_pi_skip at \$ROOT" >&2
+            # Task 2342: only the in-image build may skip; anywhere else REQUIRE_TOOLS fails closed.
+            if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" && "$_pi_skip" != in-image* ]]; then
+                echo "  [pipeline-index] cannot run under MIOS_DRIFT_REQUIRE_TOOLS=1: $_pi_skip" >&2
+                is_bad=1
+            fi
         elif ! "$_gen" pipeline-index --root "$ROOT" --check >/dev/null 2>&1; then
             echo "  [pipeline-numbering-drift] pipeline-index.tsv is out of sync with automation/NN-*.sh scripts" >&2
             is_bad=1
@@ -4565,7 +4580,12 @@ check_ps_signatures() {
                 _violation "PowerShell Authenticode signature verification failed"
             fi
         else
-            echo "[98-drift-checks]   WARNING: powershell absent, skipping signature check" >&2
+            # Task 2342: fail closed under REQUIRE_TOOLS; CI installs pwsh or sets it off per job.
+            if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+                _violation "powershell absent under MIOS_DRIFT_REQUIRE_TOOLS=1, so check_ps_signatures could not verify signatures"
+            else
+                echo "[98-drift-checks]   WARNING: powershell absent, skipping signature check" >&2
+            fi
         fi
     else
         _violation "automation/verify-ps-signatures.ps1 missing"
