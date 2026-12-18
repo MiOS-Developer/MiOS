@@ -63,7 +63,7 @@ fn inspect(root: &Path) -> Result<Report, String> {
             0 => findings.push(format!("defined check is not registered in main(): {name}")),
             1 => {}
             count => findings.push(format!(
-                "check called multiple times in main(): {name} ({count} times)"
+                "duplicate registration, check called multiple times in main(): {name} ({count} times)"
             )),
         }
     }
@@ -172,7 +172,7 @@ mod tests {
             ),
             (
                 SOURCE.replacen("    check_alpha\n", "    check_alpha\n    check_alpha\n", 1),
-                "called multiple times in main(): check_alpha",
+                "duplicate registration, check called multiple times in main(): check_alpha",
             ),
             (
                 SOURCE.replacen(

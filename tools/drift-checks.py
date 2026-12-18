@@ -1835,15 +1835,6 @@ def check_negative_test_coverage() -> int:
 
     sys.exit(0)
 
-def check_bake_plan_integrity() -> int:
-    """Compatibility entry; native Rust owns the bake-plan integrity policy."""
-    import subprocess
-    root = os.environ["MIOS_DRIFT_ROOT"]
-    return subprocess.run(
-        ["bash", os.path.join(root, "automation/98-drift-checks.sh"), "check_bake_plan_integrity"],
-        env=dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root), check=False,
-    ).returncode
-
 def check_globals_image_parity() -> int:
     """Lifted from a shell heredoc so it can be imported, linted and tested.
 
@@ -2451,17 +2442,6 @@ def check_bound_image_store() -> int:
         print(f"bound-image-store: {item}", file=sys.stderr)
     return 1 if bad else 0
 
-def check_gate_registry() -> int:
-    """Compatibility entrypoint; native Rust owns bounded registration checks."""
-    import os
-    import subprocess
-    from pathlib import Path
-
-    wrapper = Path(__file__).resolve().parents[1] / "automation/98-drift-checks.sh"
-    env = os.environ.copy()
-    env["MIOS_DRIFT_CHECK_ROOT"] = env.get("MIOS_DRIFT_ROOT", ".")
-    return subprocess.call(["bash", str(wrapper), "check_gate_registry"], env=env)
-
 def check_agent_schema() -> int:
     """Lifted from a shell heredoc so it can be imported, linted and tested.
 
@@ -2737,17 +2717,6 @@ def check_container_ports() -> int:
     for v in viol:
         print(v)
     return 1 if viol else 0
-
-def check_agent_pipe_budgets() -> int:
-    """Compatibility entrypoint for the complete native SSOT budget census."""
-    import os
-    import subprocess
-    from pathlib import Path
-
-    wrapper = Path(__file__).resolve().parents[1] / "automation/98-drift-checks.sh"
-    env = os.environ.copy()
-    env["MIOS_DRIFT_CHECK_ROOT"] = env.get("MIOS_DRIFT_ROOT", ".")
-    return subprocess.run(["bash", str(wrapper), "check_agent_pipe_budgets"], env=env).returncode
 
 def check_verb_backends() -> int:
     import os, sys, re
@@ -5464,14 +5433,14 @@ def check_portal_product() -> int:
 
 
 _SUBCOMMAND_NAMES = (
-    "agent-schema", "gate-registry",
+    "agent-schema",
     "firstboot-tier", "bound-image-store", "cephfs-ssot", "verb-stub-backends", "no-bare-port-literals",
-    "globals-image-parity", "bake-plan-integrity", "negative-test-coverage",
+    "globals-image-parity", "negative-test-coverage",
     "structured", "drift-build-catalog", "drift-projection", "unwired-modules",
     "no-duplicate-value-key", "resolver-differential-parity", "legibility-ratchet",
     "legacy-archive",
     "header-integrity", "rbac-tiers", "ai-manifest", "capability-manifest",
-    "surface-parity", "container-ports", "agent-pipe-budgets", "verb-backends",
+    "surface-parity", "container-ports", "verb-backends",
     "dag-integrity",
     "ai-endpoint-local", "bake-refs-parity", "cli-eval-safety",
     "resolver-ssot-refs", "bake-budget", "greenboot", "router-intent-coverage",
