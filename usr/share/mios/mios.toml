@@ -24843,6 +24843,15 @@ requirements = ["requirements-dev.txt", "usr/lib/mios/agent-pipe/requirements.tx
 # Pinned dev dependencies now include pyflakes, mypy, ruff, pytest, etc.
 packages = []
 
+[ci.python.ruff]
+# automation/lint-python.sh runs `ruff check` with these as --config overrides
+# (they win over [tool.ruff] in pyproject.toml). F pyflakes, B bugbear,
+# S bandit (subprocess/eval hazards), E pycodestyle.
+select = ["F", "B", "S", "E"]
+# Style-only or intentionally pervasive in this tree; never ignore S307/S602.
+ignore = ["E501", "E402", "S101", "S311", "S404", "S603", "S607", "B008"]
+per_file_ignores = { "tests/**" = ["S", "B"], "tools/**" = ["S105", "S106"] }
+
 [ci.powershell.modules]
 # CI provisions exact verified module releases before the read-only native lint gates.
 PSScriptAnalyzer = "1.25.0"
