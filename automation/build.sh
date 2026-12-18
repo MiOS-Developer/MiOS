@@ -88,6 +88,26 @@ _check_critical_packages() {
 export SYSTEMD_OFFLINE=1
 export container=podman
 
+# Bake-time network retry ([build.fetch_verify] retry_attempts / retry_delay_s /
+# connect_timeout_s). Upstream hosts can refuse or time out on one address while
+# others answer, and a phase that asks once then drops an optional bake (or fails
+# a fatal one). git's network subcommands go through the net-retry shim first on
+# PATH; curl reads a build-only .curlrc (retry on transient errors and refused
+# connections, bounded connect time). Neither lands in the image, and neither
+# relaxes verification: every fetch still checks TLS and its recorded digest.
+export MIOS_BUILD_FETCH_VERIFY_RETRY_ATTEMPTS="${MIOS_BUILD_FETCH_VERIFY_RETRY_ATTEMPTS:-5}"
+export MIOS_BUILD_FETCH_VERIFY_RETRY_DELAY_S="${MIOS_BUILD_FETCH_VERIFY_RETRY_DELAY_S:-15}"
+export MIOS_BUILD_FETCH_VERIFY_CONNECT_TIMEOUT_S="${MIOS_BUILD_FETCH_VERIFY_CONNECT_TIMEOUT_S:-30}"
+if [[ -x "${SCRIPT_DIR}/lib/net-retry/git" ]]; then
+    export PATH="${SCRIPT_DIR}/lib/net-retry:${PATH}"
+fi
+if CURL_HOME="$(mktemp -d /tmp/mios-curl-home.XXXXXX)"; then
+    printf 'retry = %s\nretry-delay = %s\nretry-connrefused\nconnect-timeout = %s\n' \
+        "$MIOS_BUILD_FETCH_VERIFY_RETRY_ATTEMPTS" "$MIOS_BUILD_FETCH_VERIFY_RETRY_DELAY_S" \
+        "$MIOS_BUILD_FETCH_VERIFY_CONNECT_TIMEOUT_S" >"${CURL_HOME}/.curlrc"
+    export CURL_HOME
+fi
+
 _build_root="$(cd "${SCRIPT_DIR}/.." && pwd)"
 if [[ ! -e "${_build_root}/.git" ]] && command -v git >/dev/null 2>&1; then
     (
@@ -546,6 +566,7 @@ done <<< "$_post_plan"
 _progress_owner=$BASHPID
 _progress_exit() {
     local result=$?
+    [[ "$BASHPID" == "$_progress_owner" && "${CURL_HOME:-}" == /tmp/mios-curl-home.* ]] && rm -rf -- "$CURL_HOME"
     if [[ "$BASHPID" == "$_progress_owner" && "$result" -ne 0 ]]; then
         "$_miosd" build-progress --root "$_mios_root" --state "$PROGRESS_STATE" --event finish || true
     fi

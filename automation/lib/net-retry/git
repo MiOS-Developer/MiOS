@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# AI-hint: Bake-time git shim that build.sh puts first on PATH for the phase scripts: network subcommands (ls-remote, clone, fetch, pull) that fail on a transient connection error (connect refused or timed out, DNS, TLS reset, RPC/early EOF, HTTP 5xx) are retried with a growing delay, so one flaky upstream address cannot drop an optional bake or fail the build. Everything else, and every non-transient failure, passes straight through to the real git with its exit status. Tunables: mios.toml [build.fetch_verify] retry_attempts / retry_delay_s.
+# AI-related: automation/build.sh, usr/share/mios/mios.toml ([build.fetch_verify])
+set -uo pipefail
+
+_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+real=""
+IFS=: read -r -a _path <<<"${PATH:-/usr/bin:/bin}"
+for _d in "${_path[@]}"; do
+    [[ -n "$_d" ]] || continue
+    _d_abs="$(cd "$_d" 2>/dev/null && pwd)" || continue
+    [[ "$_d_abs" == "$_self_dir" ]] && continue
+    if [[ -x "$_d_abs/git" && ! -d "$_d_abs/git" ]]; then real="$_d_abs/git"; break; fi
+done
+[[ -n "$real" ]] || { echo "net-retry git: no real git on PATH" >&2; exit 127; }
+
+# The subcommand is the first argument that is not a global option (-C dir and -c k=v take a value).
+sub=""
+_args=("$@")
+for ((i = 0; i < ${#_args[@]}; i++)); do
+    case "${_args[i]}" in
+        -C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) i=$((i + 1)) ;;
+        -*) ;;
+        *) sub="${_args[i]}"; break ;;
+    esac
+done
+case "$sub" in
+    ls-remote|clone|fetch|pull) ;;
+    *) exec "$real" "$@" ;;
+esac
+
+attempts="${MIOS_BUILD_FETCH_VERIFY_RETRY_ATTEMPTS:-5}"
+delay="${MIOS_BUILD_FETCH_VERIFY_RETRY_DELAY_S:-15}"
+[[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=5
+[[ "$delay" =~ ^[0-9]+$ ]] || delay=15
+transient='Failed to connect|Could not resolve host|Connection refused|Connection timed out|Connection reset|Operation timed out|timed out after|RPC failed|early EOF|unexpected disconnect|the remote end hung up unexpectedly|SSL_ERROR|SSL_connect|gnutls_handshake|TLS connect error|Empty reply from server|returned error: 50[0234]|returned error: 429|Temporary failure in name resolution'
+
+errf="$(mktemp "${TMPDIR:-/tmp}/mios-net-retry.XXXXXX")" || exec "$real" "$@"
+trap 'rm -f "$errf"' EXIT
+n=1
+while :; do
+    "$real" "$@" 2>"$errf"
+    rc=$?
+    cat "$errf" >&2
+    [[ "$rc" -eq 0 ]] && exit 0
+    if [[ "$n" -ge "$attempts" ]] || ! grep -Eq -- "$transient" "$errf"; then
+        exit "$rc"
+    fi
+    wait_s=$((delay * n))
+    printf '[net-retry] git %s failed (attempt %d/%d, exit %d, transient network error); retrying in %ds\n' \
+        "$sub" "$n" "$attempts" "$rc" "$wait_s" >&2
+    sleep "$wait_s"
+    n=$((n + 1))
+done
