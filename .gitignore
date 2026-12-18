@@ -504,10 +504,6 @@ etc/mios/theme/*
 !/etc/mios/containers/
 !/etc/mios/containers/**
 
-!/etc/sysusers.d/
-etc/sysusers.d/*
-!/etc/sysusers.d/cephadm.conf
-
 !/etc/sysctl.d/
 etc/sysctl.d/*
 !/etc/sysctl.d/20-memory.conf

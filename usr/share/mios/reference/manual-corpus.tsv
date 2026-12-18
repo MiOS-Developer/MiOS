@@ -3397,7 +3397,6 @@ etc/sysctl.d/20-memory.conf			2	11	fa7d773b40b5	STAY	ai-header		0				0
 etc/systemd/oomd.conf			2	18	08e73b59aa05	STAY	ai-header		0				0
 etc/systemd/resolved.conf.d/10-adguard.conf			2	19	0c7021f16f2a	STAY	ai-header		0				0
 etc/systemd/resolved.conf.d/10-adguard.conf			2	25	a020c9c553fc	STAY	local-scoped		0				0
-etc/sysusers.d/cephadm.conf			2	21	e185f1197ac5	STAY	ai-header		0				0
 etc/tmux.conf			1	8	3e1061b372ed	STAY	ai-header		0				0
 etc/tuned/ppd.conf			1	2	272f5789f63e	DROP	commented-out-code		0				0
 etc/tuned/ppd.conf			1	4	7962cb08197f	STAY	local-scoped		0				0

@@ -304,13 +304,13 @@ subset and serves as the canonical local spec anchor for each named surface.
 
 | Pattern | Where it lives in this repo |
 |---|---|
-| **USR-OVER-ETC** -- vendor config in `/usr/lib/...d/`, `/etc/` is admin-only | `usr/lib/**`, `etc/sysusers.d/cephadm.conf` (override example) |
+| **USR-OVER-ETC** -- vendor config in `/usr/lib/...d/`, `/etc/` is admin-only | `usr/lib/**`, `usr/lib/sysusers.d/50-mios.conf` (example) |
 | **NO-MKDIR-IN-VAR** -- no `/var/` writes at build time | `usr/lib/tmpfiles.d/mios*.conf` (declarations) |
 | **BOUND-IMAGES** -- Quadlet images symlinked into `/usr/lib/bootc/bound-images.d/` | `automation/01-system-files-overlay.sh:74-86` |
 | **BOOTC-CONTAINER-LINT** -- last `RUN` of Containerfile | `Containerfile` final step |
 | **UNIFIED-AI-REDIRECTS** -- single `MIOS_AI_ENDPOINT`; no vendor URLs | `usr/bin/mios`, `etc/mios/ai/`, `etc/containers/systemd/mios-ai.container` |
 | **UNPRIVILEGED-QUADLETS** -- `User=`, `Group=`, `Delegate=yes` on every Quadlet | `etc/containers/systemd/mios-*.container` |
-| sysusers.d / tmpfiles.d format | `usr/lib/sysusers.d/`, `usr/lib/tmpfiles.d/`, `etc/sysusers.d/` |
+| sysusers.d / tmpfiles.d format | `usr/lib/sysusers.d/`, `usr/lib/tmpfiles.d/` |
 | Systemd `ConditionVirtualization=` gating | `usr/lib/systemd/system/*.service.d/*.conf` drop-ins |
 | bootc kargs.d flat-array TOML | `usr/lib/bootc/kargs.d/*.toml` |
 | Quadlet (.container/.image/.network/.volume) | `etc/containers/systemd/`, `usr/share/containers/systemd/` |
