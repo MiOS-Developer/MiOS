@@ -192,11 +192,16 @@ class PersonPortal:
     def __enter__(self):
         self.tmp = tempfile.mkdtemp(prefix="mios-portal-person-", dir="/var/tmp")
         os.chmod(self.tmp, 0o755)
-        tree = Path(self.tmp, "tree")
-        for part in ("usr/lib/mios", "usr/share/mios/mios.toml", "usr/share/mios/portal", "usr/libexec/mios"):
+        nobody = pwd.getpwnam(self.NAME)
+        readable = subprocess.run(["setpriv", f"--reuid={nobody.pw_uid}", f"--regid={nobody.pw_gid}", "--clear-groups",
+                                   "test", "-r", str(_ROOT / "usr/lib/mios/agent-pipe/server.py")]).returncode == 0
+        tree = _ROOT if readable else Path(self.tmp, "tree")     # an installed root ("/") is read as it is: no copy
+        for part in () if readable else ("usr/lib/mios", "usr/share/mios/mios.toml", "usr/share/mios/portal", "usr/libexec/mios"):
             src, dst = _ROOT / part, tree / part
             dst.parent.mkdir(parents=True, exist_ok=True)
-            (shutil.copytree if src.is_dir() else shutil.copy)(src, dst, **({"ignore": shutil.ignore_patterns("__pycache__")} if src.is_dir() else {}))
+            # Only the sources: an installed tree holds the agent venvs and models (gigabytes).
+            skip = shutil.ignore_patterns("__pycache__", ".venv", "venv", "node_modules", "target", "*.gguf", "*.safetensors")
+            (shutil.copytree if src.is_dir() else shutil.copy)(src, dst, **({"ignore": skip} if src.is_dir() else {}))
         subprocess.run(["chmod", "-R", "a+rX", self.tmp], check=True)
         user = Path(self.tmp, "user.toml")
         user.write_text(f'[desktop.portal.person]\nfront_user = "{self.front_user}"\n')
@@ -215,7 +220,7 @@ class PersonPortal:
         listener.close()
         deadline = time.time() + 120
         while time.time() < deadline and self.proc.poll() is None:
-            if os.getuid() == 0 and self.ask("/portal/session")[0]:
+            if os.getuid() == 0 and self.ask("/portal/session", None if self.front_user == "root" else self.front_user)[0]:
                 break
             time.sleep(0.3)
         return self
