@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+# AI-hint: Live, read-only lane viewer for an Agents-pane tile -- follows the newest agent session transcript for a worktree (Claude Code and Codex JSONL) and renders thinking, text, tool calls and results, colour-coded and clipped to the tile width, under a pinned lane/model/state/tool-count line.
+# AI-related: usr/libexec/mios/mios-ai-terminal, usr/share/mios/ai/system.md, tests/test-lane-view.py
+# AI-functions: slug, find_root, resolve_worktree, claude_candidates, codex_candidates, newest_candidate, ClaudeParser, CodexParser, Tracker, render_events, header_text, clip, Screen, follow, main
+# AI-doc: Usage: mios-lane-view [--root REPO] [--home DIR] [--once] [--no-color] [--tail N] [--width N] <worktree-path | lane-id>. Never writes anywhere; only reads ~/.claude/projects/<slug>/*.jsonl and ~/.codex/sessions/*/*/*/rollout-*.jsonl.
+"""mios-lane-view -- live view of one agent lane for an Agents-pane tile.
+
+Argument: a worktree path, or a lane id resolved under
+<root>/.devloop/worktrees/{claude-<id>,<id>} (root: --root, else the nearest
+ancestor of the cwd holding .devloop/worktrees, else ~/MiOS).
+
+Harness transcripts supported (matched to the worktree from the file's own
+content / location):
+  claude  ~/.claude/projects/<cwd-slug>/*.jsonl
+  codex   ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl  (session_meta.cwd)
+
+The newest transcript wins and the view switches when a newer one appears.
+Strictly read-only. Python 3 stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+IDLE_AFTER = 15       # seconds without writes before "idle"
+FINISH_AFTER = 45     # idle seconds after a final turn marker before "finished"
+RESCAN_EVERY = 2.0
+CODEX_SCAN_LIMIT = 300
+
+ARG_KEYS = ("command", "cmd", "file_path", "pattern", "path", "url", "query",
+            "description", "prompt", "to", "message", "agent_id", "task")
+COLORS = {"think": "\033[2m", "text": "", "tool": "\033[36m", "result": "\033[32m",
+          "error": "\033[31m", "user": "\033[35m", "meta": "\033[2;33m",
+          "head": "\033[1;30;43m"}
+RST = "\033[0m"
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+# ---------------------------------------------------------------- text helpers
+def clean(s) -> str:
+    return _CTRL.sub(" ", str(s))
+
+
+def clip(s, width: int) -> str:
+    s = " ".join(clean(s).split())
+    if width <= 0:
+        return ""
+    return s if len(s) <= width else (s[: width - 1] + "…" if width > 1 else s[:1])
+
+
+def slug(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+# ------------------------------------------------------------------ resolution
+def find_root(home: str, cwd: str | None = None) -> str:
+    d = os.path.realpath(cwd or os.getcwd())
+    while True:
+        if os.path.isdir(os.path.join(d, ".devloop", "worktrees")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return os.path.join(home, "MiOS")
+
+
+def resolve_worktree(arg: str, root: str) -> str:
+    if os.path.isdir(arg):
+        return os.path.realpath(arg)
+    base = os.path.join(root, ".devloop", "worktrees")
+    for cand in (f"claude-{arg}", arg):
+        p = os.path.join(base, cand)
+        if os.path.isdir(p):
+            return os.path.realpath(p)
+    return os.path.join(base, f"claude-{arg}")  # not present yet: wait for it
+
+
+def lane_id(wt: str) -> str:
+    b = os.path.basename(wt.rstrip("/")) or wt
+    return b[7:] if b.startswith("claude-") else b
+
+
+# ------------------------------------------------------------------ candidates
+def _mtime(p: str) -> float:
+    try:
+        return os.path.getmtime(p)
+    except OSError:
+        return 0.0
+
+
+def claude_candidates(home: str, wt: str):
+    d = os.path.join(home, ".claude", "projects", slug(wt))
+    return [(_mtime(f), f, "claude") for f in glob.glob(os.path.join(d, "*.jsonl"))]
+
+
+_cwd_cache: dict[str, str | None] = {}
+
+
+def codex_cwd(path: str) -> str | None:
+    """cwd from the rollout's own session_meta (first record); cached."""
+    if path in _cwd_cache:
+        return _cwd_cache[path]
+    cwd = None
+    try:
+        with open(path, "rb") as fh:
+            for _ in range(3):
+                line = fh.readline()
+                if not line:
+                    break
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                p = rec.get("payload") if isinstance(rec, dict) else None
+                if isinstance(p, dict) and isinstance(p.get("cwd"), str):
+                    cwd = p["cwd"]
+                    break
+    except OSError:
+        return None  # transient; do not cache
+    if cwd is not None or _mtime(path):
+        _cwd_cache[path] = cwd
+    return cwd
+
+
+def codex_candidates(home: str, wt: str):
+    files = glob.glob(os.path.join(home, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+    files = sorted(((_mtime(f), f) for f in files), reverse=True)[:CODEX_SCAN_LIMIT]
+    real = os.path.realpath(wt)
+    out = []
+    for m, f in files:
+        c = codex_cwd(f)
+        if c and (c == wt or os.path.realpath(c) == real):
+            out.append((m, f, "codex"))
+    return out
+
+
+def newest_candidate(home: str, wt: str):
+    c = claude_candidates(home, wt) + codex_candidates(home, wt)
+    return max(c) if c else None
+
+
+# --------------------------------------------------------------------- parsing
+def main_arg(inp) -> str:
+    if isinstance(inp, dict):
+        for k in ARG_KEYS:
+            if k in inp and inp[k] not in (None, ""):
+                return f"{inp[k]}"
+        for v in inp.values():
+            if isinstance(v, str) and v:
+                return v
+        return json.dumps(inp, ensure_ascii=False)
+    return "" if inp is None else str(inp)
+
+
+def _result_text(r) -> str:
+    if isinstance(r, list):
+        r = " ".join(x.get("text", "") for x in r if isinstance(x, dict))
+    return "" if r is None else str(r)
+
+
+class Tracker:
+    def __init__(self):
+        self.model = ""
+        self.tools = 0
+        self.final = False       # last turn marker says the agent is done
+        self.last_ts = 0.0
+
+
+class ClaudeParser:
+    harness = "claude"
+
+    def __init__(self, tr: Tracker):
+        self.tr = tr
+
+    def parse(self, rec) -> list:
+        ev = []
+        if not isinstance(rec, dict) or rec.get("type") not in ("assistant", "user"):
+            return ev
+        if rec.get("isMeta"):
+            return ev
+        m = rec.get("message") or {}
+        content = m.get("content")
+        t = rec["type"]
+        if t == "assistant":
+            if m.get("model"):
+                self.tr.model = m["model"]
+            self.tr.final = m.get("stop_reason") == "end_turn"
+        else:
+            self.tr.final = False
+        if isinstance(content, str):
+            if t == "user" and content.strip():
+                ev.append(("user", content))
+            return ev
+        for c in content or []:
+            if not isinstance(c, dict):
+                continue
+            ct = c.get("type")
+            if ct == "thinking":
+                ev.append(("think", c.get("thinking") or "(thinking)"))
+            elif ct == "text" and t == "assistant" and (c.get("text") or "").strip():
+                ev.append(("text", c["text"]))
+            elif ct == "tool_use":
+                self.tr.tools += 1
+                ev.append(("tool", f"{c.get('name')} {main_arg(c.get('input'))}".strip()))
+            elif ct == "tool_result":
+                ev.append(("error" if c.get("is_error") else "result", _result_text(c.get("content"))))
+        return ev
+
+
+_NOISE = ("Wall time", "Script completed", "Output:", "Chunk ID")
+
+
+class CodexParser:
+    harness = "codex"
+
+    def __init__(self, tr: Tracker):
+        self.tr = tr
+
+    def parse(self, rec) -> list:
+        ev = []
+        if not isinstance(rec, dict):
+            return ev
+        p = rec.get("payload")
+        if not isinstance(p, dict):
+            return ev
+        rt, pt = rec.get("type"), p.get("type")
+        if rt == "turn_context" and p.get("model"):
+            self.tr.model = p["model"]
+        elif rt == "token_usage_record" and p.get("model"):
+            self.tr.model = p["model"]
+        elif rt == "event_msg":
+            if pt == "task_complete":
+                self.tr.final = True
+            elif pt == "task_started":
+                self.tr.final = False
+        elif rt == "response_item":
+            if pt == "reasoning":
+                summ = p.get("summary") or []
+                txt = " ".join(s.get("text", "") for s in summ if isinstance(s, dict))
+                ev.append(("think", txt or "(thinking)"))
+            elif pt == "message":
+                txt = " ".join(c.get("text", "") for c in p.get("content") or []
+                               if isinstance(c, dict) and c.get("type") == "output_text")
+                if p.get("role") == "assistant" and txt.strip():
+                    ev.append(("text", txt))
+            elif pt in ("function_call", "custom_tool_call"):
+                self.tr.tools += 1
+                self.tr.final = False
+                name = p.get("name") or "tool"
+                if p.get("namespace"):
+                    name = f"{p['namespace']}.{name}"
+                raw = p.get("arguments") if pt == "function_call" else p.get("input")
+                try:
+                    arg = main_arg(json.loads(raw)) if isinstance(raw, str) else main_arg(raw)
+                except ValueError:
+                    arg = raw or ""
+                if isinstance(arg, str):
+                    arg = next((l for l in arg.splitlines() if l.strip()), "")
+                ev.append(("tool", f"{name} {arg}".strip()))
+            elif pt in ("function_call_output", "custom_tool_call_output"):
+                ev.append(("result", _result_text(p.get("output"))))
+        return ev
+
+
+def make_parser(kind: str, tr: Tracker):
+    return ClaudeParser(tr) if kind == "claude" else CodexParser(tr)
+
+
+# ------------------------------------------------------------------- rendering
+def render_events(events, width: int, color: bool = True) -> list[str]:
+    """Events -> terminal lines, each at most `width` printable columns."""
+    out = []
+
+    def put(kind, text, prefix=""):
+        s = prefix + clip(text, width - len(prefix))
+        if color and COLORS.get(kind):
+            s = COLORS[kind] + s + RST
+        out.append(s)
+
+    for kind, text in events:
+        if kind == "think":
+            put("think", text, "✻ ")
+        elif kind == "text":
+            lines = [l for l in str(text).splitlines() if l.strip()][:3]
+            for l in lines:
+                put("text", l)
+        elif kind == "tool":
+            name, _, arg = text.partition(" ")
+            if color:
+                s = clip("● " + text, width)
+                head = clip("● " + name, width)
+                if len(s) > len(head):  # name cyan, argument default
+                    out.append(COLORS["tool"] + head + RST + s[len(head):])
+                else:
+                    out.append(COLORS["tool"] + s + RST)
+            else:
+                out.append(clip("● " + text, width))
+        elif kind in ("result", "error"):
+            lines = [l for l in str(text).splitlines()
+                     if l.strip() and not l.startswith(_NOISE)][:2]
+            for l in lines or ["(no output)"]:
+                put(kind, l, "  ⎿ ")
+        elif kind == "user":
+            put("user", text, "▶ ")
+        else:
+            put("meta", text)
+    return out
+
+
+def state_of(tr: Tracker, mtime: float, now: float | None, have: bool):
+    if not have:
+        return "waiting", 0
+    age = max(0, int((now if now is not None else time.time()) - mtime))
+    if tr.final and age >= FINISH_AFTER:
+        return "finished", age
+    if age < IDLE_AFTER:
+        return "running", age
+    return "idle", age
+
+
+def header_text(lane: str, tr: Tracker, mtime: float, have: bool, width: int,
+                now: float | None = None) -> str:
+    st, age = state_of(tr, mtime, now, have)
+    long_state = f"idle for {age}s" if st == "idle" else st
+    short_state = {"running": "run", "finished": "done", "waiting": "wait"}.get(st, f"idle {age}s")
+    model = tr.model.replace("claude-", "")
+    n = tr.tools
+    variants = [
+        " ".join(x for x in (lane, model, long_state, f"{n} tools") if x),
+        " ".join((lane, long_state, f"{n} tools")),
+        " ".join((lane, short_state, f"{n}t")),
+    ]
+    for v in variants:
+        if len(v) <= width:
+            return v
+    tail = f" {short_state} {n}t"
+    room = width - len(tail)
+    if room >= 4:
+        return clip(lane, room).ljust(room) + tail
+    return clip(variants[-1], width)
+
+
+# ---------------------------------------------------------------------- screen
+class Screen:
+    """Pinned first row + scrolling region below it (ANSI, tty only)."""
+
+    def __init__(self, out, color: bool, fixed_width: int | None):
+        self.out, self.color, self.fixed = out, color, fixed_width
+        self.tty = out.isatty()
+        self.size = (0, 0)
+        self.last_header = ""
+
+    def dims(self):
+        c, r = shutil.get_terminal_size((80, 24))
+        return (self.fixed or c), r
+
+    @property
+    def width(self) -> int:
+        return max(10, self.dims()[0] - 1)
+
+    def _setup(self):
+        c, r = self.dims()
+        self.size = (c, r)
+        if self.tty:
+            self.out.write(f"\033[2J\033[2;{r}r\033[{r};1H")
+
+    def header(self, text: str):
+        text = clip(text, self.width)
+        if not self.tty:
+            if text != self.last_header:
+                self.out.write(text + "\n")
+            self.last_header = text
+            self.out.flush()
+            return
+        if self.dims() != self.size:
+            self._setup()
+        body = COLORS["head"] + text.ljust(self.width) + RST if self.color else text
+        self.out.write(f"\0337\033[1;1H\033[2K{body}\0338")
+        self.out.flush()
+
+    def lines(self, ls):
+        if self.tty and self.dims() != self.size:
+            self._setup()
+        for l in ls:
+            self.out.write(l + "\n")
+        self.out.flush()
+
+    def close(self):
+        if self.tty:
+            self.out.write("\033[r\033[999;1H\n")
+            self.out.flush()
+
+
+# ---------------------------------------------------------------------- follow
+class Reader:
+    """Incremental, rotation-safe JSONL reader that tolerates partial lines."""
+
+    def __init__(self, path: str):
+        self.path, self.pos, self.buf = path, 0, b""
+
+    def read(self, final: bool = False):
+        try:
+            size = os.path.getsize(self.path)
+            if size < self.pos:           # truncated / rotated in place
+                self.pos, self.buf = 0, b""
+            with open(self.path, "rb") as fh:
+                fh.seek(self.pos)
+                data = fh.read()
+                self.pos = fh.tell()
+        except OSError:
+            return []
+        self.buf += data
+        parts = self.buf.split(b"\n")
+        self.buf = parts.pop()            # trailing partial line stays buffered
+        if final and self.buf.strip():
+            try:
+                json.loads(self.buf.decode("utf-8", "replace"))
+                parts.append(self.buf)
+                self.buf = b""
+            except ValueError:
+                pass
+        recs = []
+        for raw in parts:
+            if not raw.strip():
+                continue
+            try:
+                recs.append(json.loads(raw.decode("utf-8", "replace")))
+            except ValueError:
+                continue                  # truncated or corrupt line
+        return recs
+
+
+def follow(wt: str, home: str, once: bool, screen: Screen, tail: int, color: bool,
+           sleep=time.sleep, max_loops: int | None = None) -> int:
+    lane = lane_id(wt)
+    cur = None            # (path, kind)
+    rdr = parser = None
+    tr = Tracker()
+    mtime = 0.0
+    last_scan = 0.0
+    loops = 0
+    fresh = False
+    waited = False
+    try:
+        while True:
+            now = time.time()
+            banner = []
+            if cur is None or once or now - last_scan >= RESCAN_EVERY:
+                last_scan = now
+                cand = newest_candidate(home, wt)
+                if cand and (cur is None or (cand[1] != cur[0] and cand[0] > _mtime(cur[0]))):
+                    cur = (cand[1], cand[2])
+                    rdr, tr = Reader(cur[0]), Tracker()
+                    parser = make_parser(cur[1], tr)
+                    fresh = True
+                    banner = [("meta", f"── {cur[1]} {os.path.basename(cur[0])[-14:-6]}")]
+                elif cur is None and not waited:
+                    waited = True
+                    banner = [("meta", "waiting for transcript…")]
+            lines = render_events(banner, screen.width, color)
+            if cur:
+                events = []
+                for r in rdr.read(final=once):
+                    events.extend(parser.parse(r))
+                body = render_events(events, screen.width, color)
+                if fresh and tail and len(body) > tail:
+                    body = body[-tail:]
+                fresh = False
+                lines += body
+                mtime = _mtime(cur[0]) or mtime
+            screen.header(header_text(lane, tr, mtime, cur is not None, screen.width))
+            screen.lines(lines)
+            loops += 1
+            if once or (max_loops is not None and loops >= max_loops):
+                return 0
+            sleep(0.4)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if not once:
+            screen.close()
+
+
+# ------------------------------------------------------------------------ main
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="mios-lane-view", description=__doc__.split("\n\n")[0])
+    ap.add_argument("target", help="worktree path or lane id")
+    ap.add_argument("--root", help="repository root holding .devloop/worktrees")
+    ap.add_argument("--home", help="home directory (default: $HOME)")
+    ap.add_argument("--once", action="store_true", help="render what exists and exit 0")
+    ap.add_argument("--no-color", action="store_true")
+    ap.add_argument("--tail", type=int, default=40, help="initial backlog lines (0 = all)")
+    ap.add_argument("--width", type=int, help="override terminal width")
+    a = ap.parse_args(argv)
+    home = os.path.realpath(a.home) if a.home else os.path.expanduser("~")
+    root = a.root or find_root(home)
+    wt = resolve_worktree(a.target, root)
+    color = not (a.no_color or os.environ.get("NO_COLOR"))
+    screen = Screen(sys.stdout, color, a.width)
+    return follow(wt, home, a.once, screen, a.tail, color)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
