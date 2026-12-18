@@ -1967,7 +1967,8 @@ class TestAgentShare(unittest.TestCase):
         with open(os.path.join(_ROOT, "usr/lib/systemd/system/mios-agent-share.service")) as f:
             unit = f.read()
         route = ssot["tailscale"]["serve"]["routes"]["agent_share"]
-        self.assertEqual((route["proto"], route["upstream"], route["enabled"]), ("https", "agent_share", False))
+        self.assertEqual((route.get("proto", ssot["tailscale"]["serve"]["defaults"]["proto"]), route["upstream"], route["enabled"]),
+                         ("https", "agent_share", False))
         for name, r in ssot["tailscale"]["serve"]["routes"].items():
             self.assertNotIn("dir", r, f"route {name} is a directory handler (root tailscaled follows links)")
         self.assertIn("\nDynamicUser=yes\n", unit)
