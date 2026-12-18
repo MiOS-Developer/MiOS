@@ -274,6 +274,7 @@ if (Test-Path $buildModuleDir) {
     }
 }
 
+Import-Module (Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1') -Force -DisableNameChecking -ErrorAction Stop
 $script:_MiosTomlCache = @{}
 function Resolve-MiosTomlLayers {
     if ($script:_MiosTomlCache.ContainsKey('_layers')) { return $script:_MiosTomlCache['_layers'] }
@@ -291,10 +292,11 @@ function Resolve-MiosTomlLayers {
     )) {
         if ($p -and (Test-Path -LiteralPath $p)) {
             try {
-                $layers += [pscustomobject]@{ Path = $p; Text = [IO.File]::ReadAllText($p, (New-Object System.Text.UTF8Encoding($false))) }
+                $_tier = $(if ($p -match '[\\/]usr[\\/]share[\\/]mios[\\/]') { 'vendor' } elseif ($p -match '[\\/]etc[\\/]mios[\\/]') { 'host' } else { 'user' })
+                $layers += [pscustomobject]@{ Path = $p; Tier = $_tier; Text = [IO.File]::ReadAllText($p, (New-Object System.Text.UTF8Encoding($false))) }
             } catch {
                 try {
-                    $layers += [pscustomobject]@{ Path = $p; Text = Get-Content -LiteralPath $p -Raw -Encoding UTF8 -ErrorAction Stop }
+                    $layers += [pscustomobject]@{ Path = $p; Tier = $_tier; Text = Get-Content -LiteralPath $p -Raw -Encoding UTF8 -ErrorAction Stop }
                 } catch {}
             }
         }
@@ -305,7 +307,7 @@ function Resolve-MiosTomlLayers {
             $cb  = [int][double]::Parse((Get-Date -UFormat %s))
             $ref = if ($null -ne $MiosRef) { $MiosRef } else { 'main' }
             $url = "https://raw.githubusercontent.com/mios-dev/MiOS/$ref/usr/share/mios/mios.toml?cb=$cb"
-            $layers += [pscustomobject]@{ Path = $url; Text = (Invoke-RestMethod -Uri $url `
+            $layers += [pscustomobject]@{ Path = $url; Tier = 'vendor'; Text = (Invoke-RestMethod -Uri $url `
                 -Headers @{ 'Cache-Control'='no-cache, no-store, max-age=0'; 'Pragma'='no-cache' } `
                 -ErrorAction Stop) }
         } catch {}
@@ -313,79 +315,8 @@ function Resolve-MiosTomlLayers {
     $script:_MiosTomlCache['_layers'] = $layers
     return $layers
 }
-function Resolve-MiosTomlText {
-    $layers = @(Resolve-MiosTomlLayers)
-    if ($layers.Count -gt 0) { return $layers[0].Text }
-    return ''
-}
-function Get-MiosTomlValue {
-    param([Parameter(Mandatory)][string]$Section, [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][AllowEmptyString()]$Default,
-          [string]$SourcePath = '')
-    foreach ($layer in @(Resolve-MiosTomlLayers)) {
-        if ($SourcePath -and $layer.Path -ne $SourcePath) { continue }
-        $txt = $layer.Text
-        if (-not $txt) { continue }
-        $rxSec = '(?ms)^\[' + [regex]::Escape($Section) + '\][ \t]*\r?\n(?<body>.*?)(?=^\[[^\]]+\]|\z)'
-        $mSec  = [regex]::Match($txt, $rxSec)
-        if (-not $mSec.Success) { continue }
-        $rxKey = '(?m)^[ \t]*' + [regex]::Escape($Key) + '[ \t]*=[ \t]*(?<val>.+?)[ \t]*(?:#.*)?$'
-        $mKey  = [regex]::Match($mSec.Groups['body'].Value, $rxKey)
-        if (-not $mKey.Success) { continue }
-        $raw = $mKey.Groups['val'].Value.Trim()
-    if ($Default -is [int]) {
-        $n = 0; if ([int]::TryParse(($raw -replace '_',''), [ref]$n)) { return $n }
-        continue
-    }
-    if ($Default -is [bool]) {
-        if ($raw -match '^(?i)true$')  { return $true }
-        if ($raw -match '^(?i)false$') { return $false }
-        continue
-    }
-    if ($Default -is [array]) {
-        if ($raw -match '^\[(.*)\]$') {
-            $items = @($Matches[1] -split ',' | ForEach-Object {
-                $s = $_.Trim().Trim('"', "'", ' ', "`t", "`r", "`n")
-                if ($s) { $s }
-            })
-            if ($Default.Length -gt 0 -and $Default[0] -is [int]) {
-                $coerced = @()
-                $valid = $true
-                foreach ($it in $items) {
-                    $n = 0
-                    if ([int]::TryParse($it, [ref]$n)) { $coerced += $n } else { $valid = $false; break }
-                }
-                if ($valid) { return $coerced }
-                continue
-            }
-            return $items
-        }
-        continue
-    }
-    if ($raw.Length -ge 2) {
-        $first = $raw[0]; $last = $raw[$raw.Length - 1]
-        if ($first -eq '"' -and $last -eq '"') {
-            # PS 5.1-safe sentinel ([char]0x01); `` `u{0001} `` is PS 7-only.
-            $_bs = [string][char]0x01 + 'BS' + [string][char]0x01
-            $inner = $raw.Substring(1, $raw.Length - 2)
-            $inner = $inner -replace '\\\\', $_bs
-            $inner = $inner -replace '\\"', '"'
-            $inner = $inner -replace '\\n', "`n"
-            $inner = $inner -replace '\\t', "`t"
-            $inner = $inner -replace '\\r', "`r"
-            $inner = $inner -replace [regex]::Escape($_bs), '\'
-            if (-not [string]::IsNullOrWhiteSpace($inner)) { return $inner }
-            continue
-        }
-        if ($first -eq "'" -and $last -eq "'") {
-            $inner = $raw.Substring(1, $raw.Length - 2)
-            if (-not [string]::IsNullOrWhiteSpace($inner)) { return $inner }
-            continue
-        }
-    }
-        if (-not [string]::IsNullOrWhiteSpace($raw)) { return $raw }
-    }
-    return $Default
-}
+# Parsing lives in automation\lib\MiOS.Toml.psm1 (Get-MiosTomlValue / Resolve-MiosTomlText); only layer sourcing stays here.
+Set-MiosTomlLayerProvider { Resolve-MiosTomlLayers }
 
 function Get-MiosSsotPort {
     # [ports].<Key> through the layered Get-MiosTomlValue, or $null when no layer
