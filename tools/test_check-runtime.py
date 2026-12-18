@@ -850,13 +850,16 @@ class tca_TestCompatAlias(unittest.TestCase):
         self.assertTrue(tca_MOD.ca_table_errors(tca_RESOLVER))
 
     def test_the_report_classifies_each_legacy_name(self):
-        data = {"ports": {"ssh": 22, "forge": 3000}, "ssh": {"port": 22}, "build": {"bake": True}}
-        rows = tca_MOD.ca_rows(tca_RESOLVER, data, {tca_P + "PORT_FORGE"})
+        # [ports] keys have legacy names only when reference/alias-derivation.tsv lists them:
+        # cockpit and forge_http are listed, ssh is not and must add no row.
+        data = {"ports": {"cockpit": 9090, "forge_http": 3000, "ssh": 22},
+                "cockpit": {"port": 9090}, "ssh": {"port": 22}, "build": {"bake": True}}
+        rows = tca_MOD.ca_rows(tca_RESOLVER, data, {tca_P + "PORT_FORGE_HTTP"})
         self.assertEqual(rows, [
-            (tca_P + "FORGE_PORT", "unconsumed", ["ports.forge"]),
-            (tca_P + "PORT_FORGE", "consumed", ["ports.forge"]),
-            (tca_P + "PORT_SSH", "unconsumed", ["ports.ssh"]),
-            (tca_P + "SSH_PORT", "shadowed", ["ports.ssh"]),
+            (tca_P + "COCKPIT_PORT", "shadowed", ["ports.cockpit"]),
+            (tca_P + "FORGE_HTTP_PORT", "unconsumed", ["ports.forge_http"]),
+            (tca_P + "PORT_COCKPIT", "unconsumed", ["ports.cockpit"]),
+            (tca_P + "PORT_FORGE_HTTP", "consumed", ["ports.forge_http"]),
         ])
 
     def test_the_report_runs_on_the_shipped_tree(self):
