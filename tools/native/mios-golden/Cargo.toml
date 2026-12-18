@@ -1,0 +1,17 @@
+# AI-hint: Cargo manifest for mios-golden -- the trycmd (whole-CLI stdout/stderr/exit) + insta (structured, `cargo insta review`) golden-master harness that records the CURRENT output of every script a Rust port will replace; each port must reproduce these fixtures byte-for-byte. Test-only; never installed.
+# AI-related: tools/native/Cargo.toml, tools/native/mios-golden/src/lib.rs, tools/native/mios-golden/tests/run.sh, tools/native/mios-golden/tests/cmd, tests/test-task-2132-stand-up-trycmd-insta.py, automation/test_generate-sbom.sh
+
+[package]
+name = "mios-golden"
+version.workspace = true
+edition.workspace = true
+description = "trycmd + insta golden-master harness: the parity oracle for every script-to-Rust port"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+trycmd = "0.14"
+insta = "1"

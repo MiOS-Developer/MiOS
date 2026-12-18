@@ -15,6 +15,7 @@ members = [
     "mios-fanctl",
     "mios-flatpaks",
     "mios-gen",
+    "mios-golden",
     "mios-hardcode-lint",
     "mios-input-wire",
     "mios-inputd",

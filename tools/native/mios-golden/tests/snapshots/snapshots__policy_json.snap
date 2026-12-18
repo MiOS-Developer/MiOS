@@ -1,0 +1,39 @@
+---
+source: "../../../../home/user/MiOS/.devloop/worktrees/claude-x570-t2132/tools/native/mios-golden/tests/snapshots.rs"
+expression: body
+---
+{
+  "default": [
+    {
+      "type": "insecureAcceptAnything"
+    }
+  ],
+  "transports": {
+    "docker": {
+      "ghcr.io/mios-dev": [
+        {
+          "keyPaths": [
+            "/usr/share/pki/containers/mios-cosign.pub",
+            "/usr/share/pki/containers/mios-cosign-backup.pub"
+          ],
+          "signedIdentity": {
+            "type": "matchRepository"
+          },
+          "type": "sigstoreSigned"
+        }
+      ],
+      "ghcr.io/mios-developer": [
+        {
+          "keyPaths": [
+            "/usr/share/pki/containers/mios-cosign.pub",
+            "/usr/share/pki/containers/mios-cosign-backup.pub"
+          ],
+          "signedIdentity": {
+            "type": "matchRepository"
+          },
+          "type": "sigstoreSigned"
+        }
+      ]
+    }
+  }
+}

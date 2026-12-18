@@ -1,0 +1,17 @@
+```console
+$ golden enroll-mok disabled --status
+No-secureboot
+
+$ golden enroll-mok enrolled --status
+Enrolled
+
+$ golden enroll-mok pending --status
+Pending
+
+$ golden enroll-mok conflict --status
+Conflict
+
+$ golden enroll-mok none --status
+Not-enrolled
+
+```
