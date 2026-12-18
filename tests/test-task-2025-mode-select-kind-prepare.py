@@ -29,7 +29,8 @@ def scratch_env(tmp, mode):
     text = TOML_PATH.read_text()
     toml.write_text(re.sub(r'(?m)^composefs_mode = .*$', f'composefs_mode = "{mode}"', text))
     env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-    env.update(MIOS_TOML=str(toml), MIOS_TOML_ROOT=str(ROOT), COMPOSEFS_CONF=str(Path(tmp) / "conf"))
+    env.update(MIOS_TOML=str(toml), MIOS_TOML_ROOT=str(ROOT), COMPOSEFS_CONF=str(Path(tmp) / "conf"),
+               MIOS_COMPOSEFS_NATIVE="false")  # test the bash render path, not the native miosd shim
     return env
 
 
