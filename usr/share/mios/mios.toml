@@ -4355,6 +4355,23 @@ type = "sigstoreSigned"
 key_paths = ["/usr/share/pki/containers/mios-cosign.pub", "/usr/share/pki/containers/mios-cosign-backup.pub"]
 signed_identity = "matchRepository"
 
+# [security.sigstore.admission] -- the k3s admission plane of the same signature policy: images pulled
+# at RUNTIME by k3s workloads. automation/36-ceph-k3s.sh renders a Kyverno ClusterPolicy (verifyImages,
+# Enforce) from the sigstoreSigned scopes above: every image under those scopes needs a cosign
+# signature by the scope's public keys AND an attestation of each attestation_types entry signed by
+# the same keys. enabled = false (default) renders nothing and removes earlier output; true also
+# renders the Kyverno HelmChart. k3s applies every .yaml under output_dir on its own.
+[security.sigstore.admission]
+enabled           = false
+output_dir        = "/usr/share/mios/k3s-manifests/generated/admission"
+policy_name       = "mios-verify-images"
+failure_action    = "Enforce"
+attestation_types = ["https://slsa.dev/provenance/v1", "https://spdx.dev/Document"]
+kyverno_repo      = "https://kyverno.github.io/kyverno"
+kyverno_chart     = "kyverno"
+kyverno_version   = "3.5.0"
+kyverno_namespace = "kyverno"
+
 [security.privileged_quadlets]
 max_privileged_root = 12
 root = [
