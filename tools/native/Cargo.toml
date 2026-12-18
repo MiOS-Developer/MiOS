@@ -9,6 +9,7 @@ members = [
     "mios-browser",
     "mios-comment-lex",
     "mios-controls",
+    "mios-diagnostics",
     "mios-displays",
     "mios-drift-runner",
     "mios-edge-status",

@@ -1,0 +1,11 @@
+# AI-hint: Crate manifest for mios-diagnostics -- shared miette/thiserror span-mapper that points a bad mios.toml value at its line and byte range.
+# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml, tools/native/mios-resolver/src/sigstore.rs
+[package]
+name = "mios-diagnostics"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+miette.workspace = true
+thiserror.workspace = true
+toml.workspace = true
