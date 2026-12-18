@@ -1,5 +1,6 @@
 // AI-hint: Typed runtime projections for the operator-owned dotfiles registry.
 
+pub mod apply;
 pub mod chrony_ptp;
 pub mod diagnostic;
 pub mod gate;
