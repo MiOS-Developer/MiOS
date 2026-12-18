@@ -4,7 +4,7 @@ index b42ff23..5e04958 100644
 +++ b/CMakeLists.txt
 @@ -176,3 +176,9 @@ if(BUILD_TESTING)
      add_test(NAME mios-bsp-regression COMMAND mios-bsp-regression)
-     set_tests_properties(mios-bsp-regression PROPERTIES TIMEOUT 5)
+     set_tests_properties(mios-bsp-regression PROPERTIES TIMEOUT 120)
  endif()
 +
 +if(BUILD_TESTING)

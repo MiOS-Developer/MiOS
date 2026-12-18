@@ -1,21 +1,21 @@
 diff --git a/Makefile b/Makefile
-index 782817a..e81c88e 100644
+index 0de90a7..2588b37 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -27,7 +27,7 @@ ifneq ($(shell $(CXX) --version 2>/dev/null | grep -c 'Free Software Foundation'
  endif
  
  TARGET = hyprglass.so
--SOURCES = src/main.cpp src/LoadGuard.cpp src/GlassDecoration.cpp src/GlassPassElement.cpp src/GlassRenderer.cpp src/GlassLayerSurface.cpp src/GlassLayerPassElement.cpp src/GlassLayerCompositeElement.cpp src/BackgroundDamageObserver.cpp src/PluginConfig.cpp src/ShaderManager.cpp src/Diagnostics.cpp src/GlassSubsurfaceState.cpp src/GlassSubsurfacePassElement.cpp src/GlassSubsurfaceCompositeElement.cpp src/ItemHints.cpp src/MemfdLoad.cpp src/GlassSnapshotElement.cpp src/Frost.cpp src/Contour.cpp src/GeometryEvents.cpp
-+SOURCES = src/main.cpp src/LoadGuard.cpp src/GlassDecoration.cpp src/GlassPassElement.cpp src/GlassRenderer.cpp src/GlassLayerSurface.cpp src/GlassLayerPassElement.cpp src/GlassLayerCompositeElement.cpp src/BackgroundDamageObserver.cpp src/PluginConfig.cpp src/ShaderManager.cpp src/Diagnostics.cpp src/GlassSubsurfaceState.cpp src/GlassSubsurfacePassElement.cpp src/GlassSubsurfaceCompositeElement.cpp src/ItemHints.cpp src/MemfdLoad.cpp src/GlassSnapshotElement.cpp src/Frost.cpp src/Contour.cpp src/GeometryEvents.cpp src/MiosGlass.cpp
+-SOURCES = src/main.cpp src/LoadGuard.cpp src/GlassDecoration.cpp src/GlassPassElement.cpp src/GlassRenderer.cpp src/GlassLayerSurface.cpp src/GlassLayerPassElement.cpp src/GlassLayerCompositeElement.cpp src/BackgroundDamageObserver.cpp src/PluginConfig.cpp src/ShaderManager.cpp src/Diagnostics.cpp src/GlassSubsurfaceState.cpp src/GlassSubsurfacePassElement.cpp src/GlassSubsurfaceCompositeElement.cpp src/ItemHints.cpp src/MemfdLoad.cpp src/GlassSnapshotElement.cpp src/Frost.cpp src/Contour.cpp src/GeometryEvents.cpp src/SurfaceContrast.cpp src/ContrastMeter.cpp
++SOURCES = src/main.cpp src/LoadGuard.cpp src/GlassDecoration.cpp src/GlassPassElement.cpp src/GlassRenderer.cpp src/GlassLayerSurface.cpp src/GlassLayerPassElement.cpp src/GlassLayerCompositeElement.cpp src/BackgroundDamageObserver.cpp src/PluginConfig.cpp src/ShaderManager.cpp src/Diagnostics.cpp src/GlassSubsurfaceState.cpp src/GlassSubsurfacePassElement.cpp src/GlassSubsurfaceCompositeElement.cpp src/ItemHints.cpp src/MemfdLoad.cpp src/GlassSnapshotElement.cpp src/Frost.cpp src/Contour.cpp src/GeometryEvents.cpp src/SurfaceContrast.cpp src/ContrastMeter.cpp src/MiosGlass.cpp
  OBJ = $(SOURCES:.cpp=.o)
  HEADERS = $(wildcard src/*.hpp)
  
 diff --git a/src/Diagnostics.cpp b/src/Diagnostics.cpp
-index 54b48f9..fda651e 100644
+index b1714e4..b183c39 100644
 --- a/src/Diagnostics.cpp
 +++ b/src/Diagnostics.cpp
-@@ -370,6 +370,86 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
+@@ -377,6 +377,86 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
      return out;
  }
  
@@ -102,7 +102,7 @@ index 54b48f9..fda651e 100644
  // `hyprctl -j hyprglass status` is a contract for shells and scripts: bump it
  // when a field is removed, renamed or changes meaning; adding fields keeps it.
  constexpr int STATUS_SCHEMA = 1;
-@@ -590,13 +670,16 @@ void registerHyprCtlCommand(HANDLE handle) {
+@@ -616,13 +696,16 @@ void registerHyprCtlCommand(HANDLE handle) {
                  return format == IPC::Socket1::eOutputFormat::FORMAT_JSON ? "{\"ok\": true}\n" : "hyprglass: counters reset\n";
              }
  
@@ -121,7 +121,7 @@ index 54b48f9..fda651e 100644
      });
  }
 diff --git a/src/GlassDecoration.cpp b/src/GlassDecoration.cpp
-index 3c7f573..7834a0b 100644
+index 8cc1c62..af6c955 100644
 --- a/src/GlassDecoration.cpp
 +++ b/src/GlassDecoration.cpp
 @@ -279,12 +279,20 @@ void CGlassDecoration::queueGlassPass(Render::CRenderContext& ctx, float alpha,
@@ -150,7 +150,7 @@ index 3c7f573..7834a0b 100644
  }
  
  // Render-order fingerprint: fold this window's identity/geometry/alpha into
-@@ -353,8 +361,9 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
+@@ -354,8 +362,9 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
      }
  
      // A foreign render must not queue a pass element at all: it would sample its own
@@ -162,7 +162,7 @@ index 3c7f573..7834a0b 100644
          return;
  
      const bool xray = resolveXray();
-@@ -476,11 +485,11 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
+@@ -477,11 +486,11 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
      return false;
  }
  
@@ -176,7 +176,7 @@ index 3c7f573..7834a0b 100644
          return;
  
      auto& shaderManager = g_pGlobalState->shaderManager;
-@@ -501,7 +510,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -502,7 +511,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
      if (!optBox)
          return;
  
@@ -185,7 +185,7 @@ index 3c7f573..7834a0b 100644
          Diagnostics::recordWindowGlassDraw(monitor->m_id);
  
      const CBox windowBox = *optBox;
-@@ -570,7 +579,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -571,7 +580,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
  
      const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
  
@@ -199,7 +199,7 @@ index 3c7f573..7834a0b 100644
          // Background unchanged since the last real sample — reuse it, skip
          // the most expensive GPU work (blit + blur passes) entirely.
          Diagnostics::recordWindowCacheHit(monitorId);
-@@ -677,6 +691,19 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -687,6 +701,19 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
          }
      }
  
@@ -220,10 +220,10 @@ index 3c7f573..7834a0b 100644
                                       windowBox, glassAlpha,
                                       std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
 diff --git a/src/GlassDecoration.hpp b/src/GlassDecoration.hpp
-index c03c1b7..90b1747 100644
+index 6dcfac3..ec178d8 100644
 --- a/src/GlassDecoration.hpp
 +++ b/src/GlassDecoration.hpp
-@@ -27,7 +27,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
+@@ -28,7 +28,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
      [[nodiscard]] std::string                getDisplayName() override;
  
      [[nodiscard]] PHLWINDOW getOwner();
@@ -232,7 +232,7 @@ index c03c1b7..90b1747 100644
      void                    onFullscreenStateChanged();
  
      // Content below committed damage in our sample region — resample next frame.
-@@ -66,6 +66,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
+@@ -67,6 +67,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
      // GlassSubsurfaceState.cpp) apply exactly the same enable/disable rules and
      // theme/preset tags as the window's own glass, without duplicating them.
      [[nodiscard]] bool        isGlassEnabled() const { return resolveEnabled() == EEnabledResolution::Enabled; }
@@ -282,23 +282,22 @@ index 762701d..6858e81 100644
  
      explicit CGlassPassElement(const SGlassPassData& data);
 diff --git a/src/GlassRenderer.cpp b/src/GlassRenderer.cpp
-index 0a3a19e..39bbaaf 100644
+index 740e086..cabdf20 100644
 --- a/src/GlassRenderer.cpp
 +++ b/src/GlassRenderer.cpp
-@@ -479,8 +479,10 @@ void applyGlassEffect(Render::CRenderContext& ctx,
-                        const CBox& box,
+@@ -554,8 +554,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
                         float alpha, const std::array<float, 4>& radii, float roundingPower,
                         const SSampleMap& sampleMap, const SResolveContext& resolveContext,
--                       const SMaskInfo* mask, float focusLight, const SFrostInput* frost) {
+                        const SMaskInfo* mask, float focusLight, const SFrostInput* frost, std::optional<float> gainAlpha,
+-                       const SAdaptiveMap* adaptiveMap) {
 -    if (!sampleFramebuffer || !targetFramebuffer)
-+                       const SMaskInfo* mask, float focusLight, const SFrostInput* frost,
-+                       const SMiosGlassOptions* mios) {
++                       const SAdaptiveMap* adaptiveMap, const SMiosGlassOptions* mios) {
 +    const bool edgePass = mios && mios->edgePass; // MiOS: the edge pass reads no backdrop
 +    if ((!sampleFramebuffer && !edgePass) || !targetFramebuffer)
          return;
  
      Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::ApplyGlassEffect);
-@@ -504,15 +506,20 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+@@ -579,15 +580,20 @@ void applyGlassEffect(Render::CRenderContext& ctx,
      // A variant that failed to compile falls back to the default program: the layer then keeps its rectangle.
      const bool  contoured = wantsContour && (program.features & GLASS_FEATURE_CONTOUR);
  
@@ -323,7 +322,7 @@ index 0a3a19e..39bbaaf 100644
  
      if (frosted) {
          g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0 + FROST_TEXTURE_UNIT);
-@@ -581,7 +588,7 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+@@ -656,7 +662,7 @@ void applyGlassEffect(Render::CRenderContext& ctx,
          monitorScale, minDimensionPx);
      const float lensDistortionValue = resolvePresetFloat(resolveContext, &SPresetValues::lensDistortion, &SOverridableConfig::lensDistortion);
      // Epsilon guard matches the shader's own degenerate-size behaviour (bezelWidthPx == 0 would divide by zero).
@@ -332,18 +331,18 @@ index 0a3a19e..39bbaaf 100644
      glUniform1f(uniforms.lensMaxPx, lensDistortionValue * minDimensionPx * 0.006f);
  
      // inf * 0 at a square lens corner would give NaN offsets
-@@ -642,7 +649,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+@@ -717,7 +723,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
  
      uploadThemeUniforms(resolveContext, program);
  
--    const int64_t tintColorValue = resolvePresetInt(resolveContext, &SPresetValues::tintColor, &SOverridableConfig::tintColor, GlobalDefaults::TINT_COLOR);
-+    const int64_t tintColorValue = mios && mios->tintOverride >= 0 ?
-+        mios->tintOverride :
-+        resolvePresetInt(resolveContext, &SPresetValues::tintColor, &SOverridableConfig::tintColor, GlobalDefaults::TINT_COLOR);
-     glUniform3f(uniforms.tintColor,
-         static_cast<float>((tintColorValue >> 24) & 0xFF) / 255.0f,
-         static_cast<float>((tintColorValue >> 16) & 0xFF) / 255.0f,
-@@ -708,13 +717,28 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+-    const STint tint = resolveTint(resolveContext);
++    const STint tint = mios && mios->tintOverride >= 0 ?
++        STint{rgbOf(mios->tintOverride), static_cast<float>(mios->tintOverride & 0xFF) / 255.0f} :
++        resolveTint(resolveContext);
+     glUniform3f(uniforms.tintColor, tint.color.r, tint.color.g, tint.color.b);
+     glUniform1f(uniforms.tintAlpha, tint.alpha);
+     const bool mapped = adaptiveMap && adaptiveMap->texture != 0;
+@@ -800,13 +808,28 @@ void applyGlassEffect(Render::CRenderContext& ctx,
      glUniform4f(uniforms.radii, radii[0], radii[1], radii[2], radii[3]);
      shader->setUniformFloat(SHADER_ROUNDING_POWER, safeRoundingPower);
  
@@ -375,13 +374,13 @@ index 0a3a19e..39bbaaf 100644
      g_pHyprOpenGL->scissor(ctx, nullptr);
  }
 diff --git a/src/GlassRenderer.hpp b/src/GlassRenderer.hpp
-index ac21660..b4789f7 100644
+index 64f02ec..a27dd1a 100644
 --- a/src/GlassRenderer.hpp
 +++ b/src/GlassRenderer.hpp
-@@ -207,6 +207,20 @@ struct SFrostInput {
- // its fade). Only the active window's glass passes one above 0.
- //
- // frost: windows only, null when the glass is not frosted right now (see SFrostInput).
+@@ -234,6 +234,21 @@ inline constexpr float ADAPTIVE_SPREAD_MAX = 2000.0f;
+ // What the gain is worked out from, resolved as applyGlassEffect() resolves it.
+ [[nodiscard]] SurfaceContrast::SSettings contrastSettingsFor(const SResolveContext& resolveContext);
+ 
 +// MiOS (hyprglass-mios-glass.patch): options of the edge pass and of shaped glass (the controls tab and its buttons,
 +// drawn for hyprbars through mios_hyprglass_draw_shape_v1). Every other caller passes nullptr.
 +struct SMiosGlassOptions {
@@ -396,15 +395,16 @@ index ac21660..b4789f7 100644
 +    int64_t              tintOverride = -1;          // RRGGBBAA replacing the preset tint (button colours); -1 = none
 +};
 +
- //
- // box: the drawn quad in framebuffer pixels. The glass's up is the screen's up as the
- // user sees it, whatever the monitor's transform.
-@@ -215,6 +229,7 @@ void applyGlassEffect(Render::CRenderContext& ctx,
-                        const CBox& box,
++
+ // When mask is non-null (layers only), the shader composites the surface content
+ // over the glass effect in a single pass. When mask is null (windows), the shader
+ // outputs the glass effect alone.
+@@ -261,6 +276,7 @@ void applyGlassEffect(Render::CRenderContext& ctx,
                         float alpha, const std::array<float, 4>& radii, float roundingPower,
                         const SSampleMap& sampleMap, const SResolveContext& resolveContext,
--                       const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr);
-+                       const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr,
+                        const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr,
+-                       std::optional<float> gainAlpha = std::nullopt, const SAdaptiveMap* adaptiveMap = nullptr);
++                       std::optional<float> gainAlpha = std::nullopt, const SAdaptiveMap* adaptiveMap = nullptr,
 +                       const SMiosGlassOptions* mios = nullptr);
  
  } // namespace GlassRenderer
@@ -432,7 +432,7 @@ index 7bea61b..07ec01c 100644
  
 diff --git a/src/MiosGlass.cpp b/src/MiosGlass.cpp
 new file mode 100644
-index 0000000..5686984
+index 0000000..6eab282
 --- /dev/null
 +++ b/src/MiosGlass.cpp
 @@ -0,0 +1,253 @@
@@ -531,7 +531,7 @@ index 0000000..5686984
 +
 +    // no sample: the edge pass reads no backdrop, so the identity map is never sampled through
 +    GlassRenderer::applyGlassEffect(ctx, nullptr, target, windowBox, alpha, {radius, radius, radius, radius}, window->presentation().roundingPower(),
-+                                    GlassRenderer::SSampleMap{}, resolve, nullptr, 0.0f, nullptr, &options);
++                                    GlassRenderer::SSampleMap{}, resolve, nullptr, 0.0f, nullptr, std::nullopt, nullptr, &options);
 +}
 +
 +eDecorationType CGlassEdgeDecoration::getDecorationType() {
@@ -674,7 +674,7 @@ index 0000000..5686984
 +    const float power    = s->roundingPower > 0.0f ? s->roundingPower : 2.0f;
 +    CBox        drawBox  = box;
 +    GlassRenderer::applyGlassEffect(ctx, sample, source, drawBox, std::clamp(s->alpha, 0.0f, 1.0f), {s->radii[0], s->radii[1], s->radii[2], s->radii[3]}, power,
-+                                    sampleMap, resolveContext, nullptr, 0.0f, nullptr, &options);
++                                    sampleMap, resolveContext, nullptr, 0.0f, nullptr, std::nullopt, nullptr, &options);
 +    return 1;
 +}
 +
@@ -790,7 +790,7 @@ index 0000000..4ae24b8
 +    WP<CGlassEdgeDecoration> m_decoration;
 +};
 diff --git a/src/PluginConfig.cpp b/src/PluginConfig.cpp
-index 9df9435..3b96f00 100644
+index 55c0d89..bd3edb4 100644
 --- a/src/PluginConfig.cpp
 +++ b/src/PluginConfig.cpp
 @@ -73,6 +73,8 @@ void registerConfig(HANDLE handle) {
@@ -802,7 +802,7 @@ index 9df9435..3b96f00 100644
      addConfigValue<Config::Values::Bool>(handle, ConfigKeys::BLUR_FOLD, true);
      addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_THEME, Config::STRING{"dark"});
      addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_PRESET, Config::STRING{"default"});
-@@ -320,6 +322,8 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
+@@ -360,6 +362,8 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
      config.manageWindowBlur  = getStaticPtr<Config::BOOL>(handle, ConfigKeys::MANAGE_WINDOW_BLUR);
      config.skipOpaqueWindows = getStaticPtr<Config::BOOL>(handle, ConfigKeys::SKIP_OPAQUE_WINDOWS);
      config.fadeGamma         = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::FADE_GAMMA);
@@ -811,7 +811,7 @@ index 9df9435..3b96f00 100644
      config.blurFold          = getStaticPtr<Config::BOOL>(handle, ConfigKeys::BLUR_FOLD);
      config.xpMode            = getBoolPtr(handle, "render:xp_mode");
      config.animationsEnabled = getBoolPtr(handle, "animations:enabled");
-@@ -584,6 +588,8 @@ static void reportLuaError(lua_State* L, std::string_view function, const std::s
+@@ -653,6 +657,8 @@ static void reportLuaError(lua_State* L, std::string_view function, const std::s
      luaConfigManager().addError(std::format("{}{}hyprglass.{}: {}", where, where.empty() ? "" : ": ", function, message));
  }
  
@@ -820,7 +820,7 @@ index 9df9435..3b96f00 100644
  struct SLuaConfigContext {
      lua_State*                                       L;
      Config::Lua::CConfigManager&                     luaMgr;
-@@ -629,6 +635,11 @@ static void copyValidatedTable(SLuaConfigContext& ctx, int srcIdx, int dstIdx, c
+@@ -698,6 +704,11 @@ static void copyValidatedTable(SLuaConfigContext& ctx, int srcIdx, int dstIdx, c
                  const int subDst = lua_gettop(L);
                  copyValidatedTable(ctx, subDst - 1, subDst, dotted, depth + 1);
                  lua_setfield(L, dstIdx, key.c_str());
@@ -832,7 +832,7 @@ index 9df9435..3b96f00 100644
              } else {
                  ctx.report(std::format("unknown option '{}'", dotted));
              }
-@@ -790,6 +801,27 @@ struct SPendingLayer {
+@@ -876,6 +887,27 @@ struct SPendingLayer {
  
  static std::vector<SPendingLayer> s_pendingLayers;
  
@@ -861,10 +861,10 @@ index 9df9435..3b96f00 100644
  static std::optional<SLayerShape> readLuaLayerShape(lua_State* L, int tableIdx) {
      SLayerShape shape;
 diff --git a/src/PluginConfig.hpp b/src/PluginConfig.hpp
-index eb5188c..a221ce8 100644
+index 1bd7f8d..47b3482 100644
 --- a/src/PluginConfig.hpp
 +++ b/src/PluginConfig.hpp
-@@ -95,6 +95,13 @@ inline constexpr auto MANAGE_WINDOW_BLUR  = "plugin:hyprglass:manage_window_blur
+@@ -96,6 +96,13 @@ inline constexpr auto MANAGE_WINDOW_BLUR  = "plugin:hyprglass:manage_window_blur
  inline constexpr auto SKIP_OPAQUE_WINDOWS = "plugin:hyprglass:skip_opaque_windows";
  // MiOS: exponent on the window fade alpha for the glass pane (1 = follow the fade linearly).
  inline constexpr auto FADE_GAMMA          = "plugin:hyprglass:fade_gamma";
@@ -878,7 +878,7 @@ index eb5188c..a221ce8 100644
  inline constexpr auto BLUR_FOLD           = "plugin:hyprglass:blur_fold";
  
  // Performance diagnostics
-@@ -394,6 +401,8 @@ struct SPluginConfig {
+@@ -448,6 +455,8 @@ struct SPluginConfig {
      // them is visible, so sampling and blurring their background is wasted work.
      Config::BOOL* const*    skipOpaqueWindows = nullptr;
      Config::FLOAT* const*   fadeGamma         = nullptr; // MiOS
@@ -908,10 +908,10 @@ index 7959dc1..7023206 100644
 +
  } // namespace RenderGuards
 diff --git a/src/ShaderManager.cpp b/src/ShaderManager.cpp
-index 68ed282..297c614 100644
+index 3723843..a7672a3 100644
 --- a/src/ShaderManager.cpp
 +++ b/src/ShaderManager.cpp
-@@ -79,6 +79,14 @@ bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask
+@@ -86,6 +86,14 @@ bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask
      glassUniforms.sampleUVScale       = glGetUniformLocation(program, "sampleUVScale");
      glassUniforms.glassBoxOffsetPx    = glGetUniformLocation(program, "glassBoxOffsetPx");
      glassUniforms.glassBoxSizePx      = glGetUniformLocation(program, "glassBoxSizePx");
@@ -927,10 +927,10 @@ index 68ed282..297c614 100644
      glassUniforms.glassUVOffset       = glGetUniformLocation(program, "glassUVOffset");
      glassUniforms.lensHeightPx          = glGetUniformLocation(program, "lensHeightPx");
 diff --git a/src/ShaderManager.hpp b/src/ShaderManager.hpp
-index 4f22892..921ddf0 100644
+index d54d168..3a19bf9 100644
 --- a/src/ShaderManager.hpp
 +++ b/src/ShaderManager.hpp
-@@ -61,6 +61,16 @@ struct SGlassUniforms {
+@@ -68,6 +68,16 @@ struct SGlassUniforms {
      // items), in box-local pixels, and its UV mapping (see Shaders.hpp).
      GLint glassBoxOffsetPx = -1;
      GLint glassBoxSizePx = -1;
@@ -948,10 +948,10 @@ index 4f22892..921ddf0 100644
      GLint glassUVOffset = -1;
  
 diff --git a/src/Shaders.hpp b/src/Shaders.hpp
-index 66ce430..bb6f9f1 100644
+index 2e4bc39..a357e04 100644
 --- a/src/Shaders.hpp
 +++ b/src/Shaders.hpp
-@@ -148,6 +148,16 @@ uniform float contourReferencePx; // the bezel is a fraction of this, not of the
+@@ -156,6 +156,16 @@ uniform float contourReferencePx; // the bezel is a fraction of this, not of the
  uniform float contourReachPx;     // where the field stops; the edge effects fade out before it
  #endif
  
@@ -968,7 +968,7 @@ index 66ce430..bb6f9f1 100644
  in vec2 v_texcoord;
  layout(location = 0) out vec4 fragColor;
  
-@@ -166,6 +176,12 @@ vec2 toTexUV(vec2 wuv) {
+@@ -174,6 +184,12 @@ vec2 toTexUV(vec2 wuv) {
  }
  
  vec4 sampleBlurred(vec2 wuv) {
@@ -981,7 +981,7 @@ index 66ce430..bb6f9f1 100644
      vec2 tuv = toTexUV(toSampleBoxUV(wuv));
  #ifdef HYPRGLASS_FEATURE_FROST
      tuv = clamp(tuv, 0.001, 0.999);
-@@ -217,7 +233,28 @@ float getRoundedBoxSDF(vec2 posPx, vec2 boxSizePx, vec4 cornerRadii) {
+@@ -225,7 +241,28 @@ float getRoundedBoxSDF(vec2 posPx, vec2 boxSizePx, vec4 cornerRadii) {
      return min(max(q.x, q.y), 0.0) + lpNorm(max(q, 0.0), roundingPower, invRoundingPower) - clampedR;
  }
  
@@ -1010,7 +1010,7 @@ index 66ce430..bb6f9f1 100644
      vec2 boxLocalPx = uv * fullSize - glassBoxOffsetPx;
      return getRoundedBoxSDF(boxLocalPx, glassBoxSizePx, radii);
  }
-@@ -346,7 +383,9 @@ void main() {
+@@ -354,7 +391,9 @@ void main() {
      vec4 surfacePixel = vec4(0.0);
      float maskRamp = 1.0;
      bool hasMask = (useMask == 1);
@@ -1021,7 +1021,7 @@ index 66ce430..bb6f9f1 100644
          vec2 maskUV = uv * maskUVScale + maskUVOffset;
          surfacePixel = texture(maskTex, clamp(maskUV, 0.001, 0.999));
  
-@@ -390,6 +429,23 @@ void main() {
+@@ -398,6 +437,23 @@ void main() {
      float cornerAlpha  = 1.0 - smoothstep(-1.5, 0.5, cornerSdf);
  #endif
  
@@ -1045,7 +1045,7 @@ index 66ce430..bb6f9f1 100644
      if (hasMask) {
          // Layers and subsurface items: the glass box (glassBoxOffsetPx/SizePx) can be
          // smaller than the drawn box/region — e.g. a capsule glass shape inside a
-@@ -406,7 +462,7 @@ void main() {
+@@ -414,7 +470,7 @@ void main() {
          }
      } else {
          // Windows: no surface pixel to fall back to outside the glass shape.
@@ -1054,7 +1054,7 @@ index 66ce430..bb6f9f1 100644
          if (cornerAlpha < 0.001) discard;
      }
  
-@@ -416,9 +472,20 @@ void main() {
+@@ -424,9 +480,20 @@ void main() {
  #ifdef HYPRGLASS_FEATURE_CONTOUR
      float minDim = contourReferencePx;
  #else
@@ -1076,7 +1076,7 @@ index 66ce430..bb6f9f1 100644
  
      // ========================================
      // EDGE PROXIMITY + DIRECTION
-@@ -439,12 +506,53 @@ void main() {
+@@ -447,12 +514,53 @@ void main() {
                            (1.0 - smoothstep(0.5 * contourReachPx, contourReachPx, -bevelSdf));
      vec2 inwardDir = -contourOutward;
  #else
@@ -1134,7 +1134,7 @@ index 66ce430..bb6f9f1 100644
  #ifdef HYPRGLASS_FEATURE_LENS_EDGE
      // ========================================
      // LENS EDGE REFRACTION (see lensBendPx). Replaces the soft edge refraction
-@@ -476,7 +584,7 @@ void main() {
+@@ -484,7 +592,7 @@ void main() {
  
          lensCornerWeight = lensCornerFade(uv, bezelWidthPx);
  #endif
@@ -1143,7 +1143,7 @@ index 66ce430..bb6f9f1 100644
          vec2  inwardStep = lensInward * invFullSize;
          offsetG = inwardStep * lensBendPx(lensNormal, lensSurfacePx, LENS_IOR, gain, bezelWidthPx);
          offsetR = offsetG;
-@@ -503,7 +611,7 @@ void main() {
+@@ -511,7 +619,7 @@ void main() {
          float tailWindow = 1.0 - smoothstep(1.5 * bezelWidthPx, 3.0 * bezelWidthPx, depth);
          lensFalloff = mix(edgeProximity * tailWindow, edgeProximity, refractionSpread);
      }
@@ -1152,7 +1152,7 @@ index 66ce430..bb6f9f1 100644
      vec2 dir = inwardDir;
  #ifndef HYPRGLASS_FEATURE_CONTOUR
      // (a traced outline already pulls along each edge's own normal)
-@@ -533,7 +641,7 @@ void main() {
+@@ -541,7 +649,7 @@ void main() {
      vec2 domeUV = vec2(0.0);
  #ifndef HYPRGLASS_FEATURE_CONTOUR   // a dome needs one centre: a traced outline has one per card
      if (lensDistortion > 0.001) {
@@ -1161,7 +1161,7 @@ index 66ce430..bb6f9f1 100644
          vec2 dGrad = vec2(
              -4.0 * c.x * (1.0 - c.y * c.y),
              -4.0 * c.y * (1.0 - c.x * c.x)
-@@ -554,9 +662,9 @@ void main() {
+@@ -562,9 +670,9 @@ void main() {
      vec2 uvB = uv + offsetB + domeUV;
  
  #ifdef HYPRGLASS_FEATURE_LENS_EDGE
@@ -1173,7 +1173,7 @@ index 66ce430..bb6f9f1 100644
  #endif
          color.r = sampleBlurred(uvR).r;
          color.g = sampleBlurred(uvG).g;
-@@ -645,7 +753,7 @@ void main() {
+@@ -663,7 +771,7 @@ void main() {
      // BEVEL — thin lit line hugging the edge, brightest on the side facing the light
      // ========================================
      if (bevelStrength > 0.001) {
@@ -1182,7 +1182,7 @@ index 66ce430..bb6f9f1 100644
          float core = 0.25 * sizePx;
          float tail = sizePx;
          float ring = (1.0 - smoothstep(-core, 0.0, cornerSdf)) * smoothstep(-tail, -core, cornerSdf);
-@@ -665,8 +773,8 @@ void main() {
+@@ -683,8 +791,8 @@ void main() {
          }
  
          // the fresnel tint below reads the bevelled colour, so bevel the copy too
@@ -1193,7 +1193,7 @@ index 66ce430..bb6f9f1 100644
          color = mix(mix(color, bevelLight, bevelLit), vec3(0.0), bevelDark);
          tintSource = mix(mix(tintSource, bevelLight, bevelLit), vec3(0.0), bevelDark);
      }
-@@ -675,7 +783,7 @@ void main() {
+@@ -693,7 +801,7 @@ void main() {
      // FRESNEL RIM GLOW (edge zone)
      // ========================================
      if (fresnelStrength > 0.001) {
@@ -1202,7 +1202,7 @@ index 66ce430..bb6f9f1 100644
          vec3 fresnelLight = vec3(1.0);
          if (fresnelColorAlpha > 0.001) fresnelLight = mix(vec3(1.0), fresnelColor, fresnelColorAlpha);   // chosen colour, then the tint below
          if (fresnelTint > 0.001) {
-@@ -694,16 +802,16 @@ void main() {
+@@ -712,16 +820,16 @@ void main() {
          // the edge facing the light, like the top of a box at angle 0
          float specT = clamp(0.5 + 0.5 * dot(contourOutward, lightDir(specularAngle)), 0.0, 1.0);
  #else
@@ -1223,7 +1223,7 @@ index 66ce430..bb6f9f1 100644
          color += vec3(1.0, 0.99, 0.97) * spec;
      }
  
-@@ -716,9 +824,9 @@ void main() {
+@@ -734,9 +842,9 @@ void main() {
          float bottomBias = pow(0.5 + 0.5 * contourOutward.y, 2.0);
  #else
          // max(): item fragments just above the glass box have glassUV.y < 0, where pow() is undefined
