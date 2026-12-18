@@ -13,6 +13,7 @@ mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod drift;
+mod seal_composefs;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
@@ -532,6 +533,8 @@ enum Commands {
         #[command(subcommand)]
         action: resume::ResumeCommand,
     },
+    /// Seal composefs/fs-verity (prepare-root.conf) or verify it with --check ([security].composefs_mode)
+    SealComposefs(seal_composefs::SealComposefsArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
@@ -2068,6 +2071,12 @@ async fn main() {
         Commands::Resume { action } => {
             if let Err(error) = resume::run(action) {
                 eprintln!("[miosd] resume: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::SealComposefs(args) => {
+            if let Err(error) = seal_composefs::run(args) {
+                eprintln!("[miosd] seal-composefs: {error}");
                 std::process::exit(1);
             }
         }

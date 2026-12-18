@@ -1541,6 +1541,8 @@ enable_units = [
   "fapolicyd.service"
 ]
 composefs_mode = "verity"
+# true = phase 77 is a shim over `miosd seal-composefs` (and `--check` verifies the posture); false = legacy bash sealing (miosd is the default).
+composefs_native = true
 mask_systemd_remount_fs = true
 
 

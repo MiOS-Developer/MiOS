@@ -36,6 +36,21 @@ _read_mios_scalar() {
     ' "$toml_path"
 }
 
+# Toggle shim (task_1644): [security].composefs_native hands sealing to
+# `miosd seal-composefs`; `--check` verifies the posture instead of writing it.
+_CHECK=""
+[[ "${1:-}" == "--check" ]] && _CHECK="--check"
+NATIVE="${MIOS_COMPOSEFS_NATIVE:-$(_read_mios_scalar security composefs_native)}"
+if [[ "$NATIVE" =~ ^(true|TRUE|1|yes|YES)$ || -n "$_CHECK" ]]; then
+    _miosd=""
+    for _c in "${MIOS_MIOSD_BIN:-}" /usr/bin/miosd /usr/libexec/mios/miosd \
+              "$(cd "$SCRIPT_DIR/.." && pwd)/src/mios-rs/target/release/miosd"; do
+        if [[ -n "$_c" && -x "$_c" ]]; then _miosd="$_c"; break; fi
+    done
+    [[ -n "$_miosd" ]] || { mios_err "native miosd is required for seal-composefs"; exit 1; }
+    exec "$_miosd" seal-composefs ${_CHECK:+"$_CHECK"}
+fi
+
 MODE="$(_read_mios_scalar security composefs_mode)"
 MODE="${MODE:-verity}"
 MASK_REMOUNT="$(_read_mios_scalar security mask_systemd_remount_fs)"
