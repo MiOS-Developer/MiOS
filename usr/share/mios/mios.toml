@@ -24343,6 +24343,11 @@ commands = ["podman", "bootc", "rpm-ostree"]
 paths = ["usr/lib/mios/agents/.venv/bin/python3"]
 rpm_sections = ["critical"]
 
+# Per-profile probes (same kinds as above), asserted by `bake-smoke.sh <image> <profile>`
+# over the profile's extends closure. A missing one fails the smoke naming it.
+[testing.smoke_components.profiles.dev]
+commands = ["just", "git", "gh"]
+
 # The development userspace a full image adds over core.
 [testing.smoke_components.sections.devcontainer]
 commands = ["just", "git", "gh"]
@@ -27086,6 +27091,15 @@ phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "l
                     "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
                     "render-ports", "services", "mios-dropin-fanout", "tools", "finalize",
                     "cleanup", "ssot-lint", "drift-checks", "postcheck"]
+
+# The development image: the floor plus the devcontainer userspace (just, git, gh).
+# `bash tests/bake-smoke.sh <image> dev` asserts it; `<image> cloud` resolves to
+# core, `<image> full` to full (task_3547).
+[profiles.dev]
+summary          = "the floor plus the development userspace"
+extends          = ["core"]
+targets          = ["devcontainer"]
+package_sections = ["devcontainer"]
 
 # Every image kind is the full image by default: a devcontainer, Codespace or
 # cloud environment runs [image].ref itself (.devcontainer/Containerfile adds
