@@ -24772,7 +24772,7 @@ globs = [".archive/**"]
 
 [legibility.file_budget.domains.misc]  # root dotfiles and var seeds rendered or folded
 # drain goal: 20 (cap before the step-16 re-baseline)
-max_files = 33
+max_files = 32  # var/lib/mios/shadow/metrics.json untracked: mios-shadow-test writes it at run time
 target_files = 20
 globs = ["*"]
 
