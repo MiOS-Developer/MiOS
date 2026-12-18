@@ -23520,6 +23520,8 @@ seat_side = [
   "mios-ttyd-bash",             # browser pty
   "mios-ttyd-powershell",       # browser pty
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
+  "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
+  "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -23806,7 +23808,6 @@ mios-llm-heavy     = ["gpu-serving", "service-plane"]
 # The rest of the service plane: offloaded wholesale on a seat.
 mios-adguard                   = ["service-plane"]
 mios-cockpit-link              = ["service-plane"]
-mios-code-server               = ["service-plane"]
 mios-cpu-node                  = ["service-plane"]
 mios-forge                     = ["service-plane"]
 mios-forgejo-runner            = ["service-plane"]
