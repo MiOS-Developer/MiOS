@@ -24939,6 +24939,14 @@ factories = ["usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py", "usr/lib/
 "usr/lib/mios/agent-pipe/mios_pipe/routing/audio.py" = 2
 "usr/lib/mios/agent-pipe/mios_httpx.py" = 1
 
+# Differential property oracle for the shell and Python resolvers
+# (tests/test-task-1726-prove-shell-python-mios.py): random layered documents, both
+# twins, byte-identical MIOS_* projections, failing documents shrunk to a minimum.
+[drift.resolver_parity]
+cases = 120
+seed = 1726
+shrink_rounds = 200
+
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 
