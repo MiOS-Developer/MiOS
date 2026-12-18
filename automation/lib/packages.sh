@@ -329,7 +329,27 @@ _in_build_profile() {
     [[ " ${sel} " == *" $1 "* ]]
 }
 
+# task_3436: [build.dnf] systemd_offline = auto|always|never. Prints "1" when dnf must run with
+# SYSTEMD_OFFLINE=1 so RPM scriptlets stop failing ENOTCONN against an absent manager.
+_dnf_systemd_offline() {
+    local cand mode="" probe=""
+    for cand in "${MIOS_TOML:-}" "${HOME:-/root}/.config/mios/mios.toml" /etc/mios/mios.toml \
+                /ctx/mios-bootstrap/mios.toml /usr/share/mios/mios.toml /ctx/usr/share/mios/mios.toml; do
+        [[ -n "$cand" && -f "$cand" ]] || continue
+        [[ -z "$mode" ]] && mode=$(awk '$0=="[build.dnf]"{a=1;next} /^\[/{a=0} a&&/^[[:space:]]*systemd_offline[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' "$cand")
+        [[ -z "$probe" ]] && probe=$(awk '$0=="[build.dnf]"{a=1;next} /^\[/{a=0} a&&/^[[:space:]]*manager_probe[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"");print;exit}' "$cand")
+    done
+    case "${mode:-auto}" in
+        always) echo 1 ;;
+        never)  : ;;
+        *)      [[ -d "${MIOS_SYSTEMD_PROBE:-${probe:-/run/systemd/system}}" ]] || echo 1 ;;
+    esac
+}
+
 _dnf_retry_exec() {
+    if [[ "$(_dnf_systemd_offline)" == 1 ]]; then
+        local -x SYSTEMD_OFFLINE=1
+    fi
     local max_attempts=3
     local delay=2
     local attempt=1

@@ -2069,6 +2069,15 @@ runtime_ref_directives = [
 # Lint names the bake's final `bootc container lint --fatal-warnings` skips
 # (one `--skip <name>` each). Empty by default: every warning is fatal.
 skip = []
+[build.dnf]
+# RPM scriptlets run `systemctl preset` / `daemon-reload`; with no systemd manager to talk
+# to (container build, WSL2 without systemd, a non-systemd session) they fail with
+# "Transport endpoint is not connected". automation/lib/packages.sh runs dnf with
+# SYSTEMD_OFFLINE set so those scriptlets skip the manager and degrade cleanly (task_3436).
+#   auto   = offline only when this host has no running systemd manager (/run/systemd/system)
+#   always = offline on every transaction;  never = leave the environment untouched
+systemd_offline = "auto"
+manager_probe = "/run/systemd/system"
 
 [build.toolchain]
 # The toolchain both workspaces build and lint with (task_996).
