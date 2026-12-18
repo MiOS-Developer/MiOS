@@ -24289,6 +24289,10 @@ terminals       = ["bash"]
 shell           = "/bin/bash -l"          # what the person's web terminal runs, as the person
 # Apps (container names) a person's Portal shows and proxies; the owner's admin tools are never among them.
 apps            = ["mios-open-webui", "mios-forge", "mios-searxng"]
+# The sidebar pages ([portal.home].nav ids) a person's Portal shows, and the [ports] keys of the web apps it lists on
+# them and pins by default. The owner's System pages (containers, storage, accounts, updates) and Cockpit are left out.
+nav             = ["home", "chat", "terminals", "files", "apps", "settings"]
+services        = ["searxng", "open_webui", "forge_http", "ttyd_bash"]
 # The account of the owner's Portal process (mios-agent-pipe.service User=): with the person, the only one that may
 # open a person's Portal socket (SO_PEERCRED).
 front_user      = "mios-ai"

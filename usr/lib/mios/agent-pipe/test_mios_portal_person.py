@@ -1,6 +1,6 @@
 # AI-hint: Tests of the per-person MiOS Portal (mios_pipe/routing/portal_person.py, [desktop.portal.person]): which signed-in person gets a Portal of their own, that it runs as their own account and admits only them and the owner's Portal process (SO_PEERCRED), that the owner's Portal forwards HTTP and websockets to it without the login token, that the person's Portal shows only their apps and their own terminal, that mios-account-sync starts and stops each person's socket, and that the units match mios.toml. The live cases start a real person's Portal (server.py, MIOS_PORTAL_PERSON=1) as the throwaway account nobody, so they need root; without it they say so and do not count as passed.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/lib/mios/agent-pipe/mios_pipe/auth.py, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-account-sync, /usr/libexec/mios/mios-ttyd-launch, /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/share/mios/mios.toml [desktop.portal.person], /usr/lib/mios/agent-pipe/test_mios_portal.py
-# AI-functions: check, test_who_gets_a_portal_of_their_own, test_terminal_is_the_persons_own, test_person_portal_shows_only_their_apps, test_the_login_token_never_reaches_it, test_account_sync_starts_and_stops_portals, test_units_match_ssot, PersonPortal, test_live_person_portal_runs_as_the_person, test_live_owner_portal_forwards_to_it, main
+# AI-functions: check, test_who_gets_a_portal_of_their_own, test_terminal_is_the_persons_own, test_person_portal_shows_only_their_apps, test_person_portal_menu_is_theirs, test_the_login_token_never_reaches_it, test_account_sync_starts_and_stops_portals, test_units_match_ssot, PersonPortal, test_live_person_portal_runs_as_the_person, test_live_owner_portal_forwards_to_it, main
 """python3 test_mios_portal_person.py"""
 
 import importlib.machinery
@@ -93,6 +93,26 @@ def test_person_portal_shows_only_their_apps():
           not any(a.removeprefix("mios-").replace("_", "-") in admin for a in _CFG["apps"]), _CFG["apps"])
     with mock.patch.dict(os.environ, {pp.PERSON_ENV: ""}):
         check("the owner's Portal shows everything", pp.visible(services) == services)
+
+
+def test_person_portal_menu_is_theirs():
+    from mios_pipe.routing import portal_person as pp
+    pages = [dict(n) for n in _VENDOR["portal"]["home"]["nav"]]
+    ids = {n["id"] for n in pages}
+    check("[desktop.portal.person].nav names pages the Portal has", set(_CFG["nav"]) <= ids, set(_CFG["nav"]) - ids)
+    check("[desktop.portal.person].services are [ports] keys", set(_CFG["services"]) <= set(_VENDOR["ports"]),
+          set(_CFG["services"]) - set(_VENDOR["ports"]))
+    with mock.patch.dict(os.environ, {pp.PERSON_ENV: "1"}), mock.patch.object(pp, "settings", lambda: _CFG):
+        got = pp.nav(pages)
+        pinned = pp.pins(_VENDOR["portal"]["home"]["pins"])
+    check("a person's sidebar has only their pages", [n["id"] for n in got] == [n["id"] for n in pages if n["id"] in _CFG["nav"]], got)
+    listed = {s for n in got for s in n["services"]}
+    check("(negative) no owner page, Cockpit link or owner tool on it",
+          not {"overview", "services", "storage", "accounts", "updates"} & {n["id"] for n in got}
+          and not any(n["cockpit"] for n in got) and not {"code_server", "cockpit", "guacamole_web", "hermes_dashboard"} & listed, got)
+    check("(negative) a default pin they may not open is dropped", "code_server" not in pinned and "forge_http" in pinned, pinned)
+    with mock.patch.dict(os.environ, {pp.PERSON_ENV: ""}):
+        check("the owner's sidebar and pins stay whole", pp.nav(pages) == pages and pp.pins(["code_server"]) == ["code_server"])
 
 
 def test_the_login_token_never_reaches_it():
@@ -307,7 +327,7 @@ def test_live_owner_portal_forwards_to_it():
 
 def main():
     for test in (test_who_gets_a_portal_of_their_own, test_terminal_is_the_persons_own, test_person_portal_shows_only_their_apps,
-                 test_the_login_token_never_reaches_it, test_account_sync_starts_and_stops_portals, test_units_match_ssot,
+                 test_person_portal_menu_is_theirs, test_the_login_token_never_reaches_it, test_account_sync_starts_and_stops_portals, test_units_match_ssot,
                  test_live_person_portal_runs_as_the_person, test_live_owner_portal_forwards_to_it):
         test()
     for name in _unrun:
