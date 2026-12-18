@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub mod tmux_desktop;
+pub mod privilege;
 pub mod tmux_os;
 use tmux_os::render_tmux_keys;
 
@@ -1196,6 +1197,8 @@ pub struct SecurityTable {
 #[derive(Deserialize, Debug, Clone)]
 pub struct PrivilegedUnitsRoster {
     pub unconfined: Option<Vec<String>>,
+    pub root: Option<Vec<String>>,
+    pub legacy_root: Option<Vec<String>>,
 }
 
 /// systemd expands `${VAR}` only in Exec*= command lines, and `${VAR:-default}`
@@ -1489,6 +1492,7 @@ fn render_units_mode(
     let exports = Exports::new();
     let mut rendered = BTreeMap::new();
 
+    let roster = root.security.as_ref().and_then(|s| s.privileged_units.as_ref());
     let unconfined_units: Vec<String> = root
         .security
         .as_ref()
@@ -1496,9 +1500,20 @@ fn render_units_mode(
         .and_then(|p| p.unconfined.clone())
         .unwrap_or_default();
 
+    let privilege_roster = privilege::PrivilegeRoster {
+        root: roster.and_then(|p| p.root.clone()),
+        unconfined: None,
+        legacy_root: roster.and_then(|p| p.legacy_root.clone()),
+    };
+    let privilege_roster = privilege::PrivilegeRoster {
+        unconfined: Some(unconfined_units.clone()),
+        ..privilege_roster
+    };
+
     if let Some(units) = root.units {
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
+                privilege::check_root_service(&filename, sections, &privilege_roster)?;
                 let mut out = String::new();
                 if let Some(comment_val) = sections.get("comment").and_then(|v| v.as_str()) {
                     out.push_str(comment_val);
