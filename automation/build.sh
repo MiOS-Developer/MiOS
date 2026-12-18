@@ -504,7 +504,9 @@ _run_stage() {
             FAIL_LOG+=("${name}: exit=${rc}")
         fi
     fi
-    "$_miosd" build-progress --root "$_mios_root" --state "$PROGRESS_STATE" --event result --name "$name" --status "$status"
+    local -a _diag=()
+    [[ "$status" == fail ]] && _diag=(--log "$step_log" --exit-code "$rc")
+    "$_miosd" build-progress --root "$_mios_root" --state "$PROGRESS_STATE" --event result --name "$name" --status "$status" ${_diag[@]+"${_diag[@]}"}
     [[ "$status" != fail && "$status" != missing ]]
 }
 
