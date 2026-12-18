@@ -28,8 +28,21 @@ if [[ -z "$_miosd" ]]; then
     exit 1
 fi
 
-"$_miosd" harden
+# MIOS_FAPOLICYD_ROOT lets a fixture tree stand in for / (task_1692).
+_froot="${MIOS_FAPOLICYD_ROOT:-/}"
+"$_miosd" harden --root "$_froot" --refresh-trust
 mios_ok "Fapolicyd trust configured via miosd"
+
+# Every native /usr/libexec/mios binary must be in the generated trust manifest:
+# COPY'd binaries are not in the rpmdb, so an unlisted one is denied at exec.
+[[ "$_froot" == / ]] && command -v fapolicyd-cli >/dev/null 2>&1 && fapolicyd-cli --update || true
+_check="${_here}/usr/lib/fapolicyd/mios-native-trust-check.sh"
+[[ -x "$_check" ]] || _check=/usr/lib/fapolicyd/mios-native-trust-check.sh
+if ! _missing="$("$_check" "$_froot")"; then
+    mios_err "native binaries missing from the fapolicyd trust manifest (denied at exec): ${_missing//$'\n'/ }"
+    exit 1
+fi
+mios_ok "every native /usr/libexec/mios binary is enrolled in the fapolicyd trust manifest"
 
 if [[ "$(systemctl is-enabled fapolicyd.service 2>/dev/null)" == masked ]]; then
     mios_skip "fapolicyd.service is masked here (its deploy type gates it off): trust configured, unit left masked"

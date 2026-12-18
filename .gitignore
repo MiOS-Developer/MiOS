@@ -745,6 +745,7 @@ usr/lib/greenboot/fail.d/*
 !/usr/lib/fapolicyd/
 usr/lib/fapolicyd/*
 !/usr/lib/fapolicyd/fapolicyd.conf
+!/usr/lib/fapolicyd/mios-native-trust-check.sh
 !/usr/lib/fapolicyd/rules.d/
 usr/lib/fapolicyd/rules.d/*
 !/usr/lib/fapolicyd/rules.d/70-bootc-ostree.rules
