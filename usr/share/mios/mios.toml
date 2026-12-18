@@ -37288,3 +37288,13 @@ order = [
   "mios-workspace-peer.service",
   "mios-portal-sessions.timer",
 ]
+# AI-hint: opt-in booted devcontainer profile (task 3579); the default devcontainer is unchanged.
+# Selected with `devcontainer up --config .devcontainer/booted/devcontainer.json`: runs
+# privileged with /sbin/init as PID 1 and gates lifecycle commands on systemd readiness.
+[devcontainer.booted]
+config           = ".devcontainer/booted/devcontainer.json"
+default_config   = ".devcontainer/devcontainer.json"
+privileged       = true
+init_command     = "/sbin/init"
+ready_command    = "systemctl is-system-running --wait"
+ready_states     = ["running", "degraded"]
