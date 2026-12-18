@@ -16258,6 +16258,18 @@ bootstrap_repo   = "https://github.com/mios-developer/mios-bootstrap.git"
 branch           = "main"
 install_packages = true   # run dnf install on PACKAGES.md after FHS overlay
 reboot_on_finish = true   # interactive y/N prompt at end of install
+oneliner_url     = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1"  # the literal `irm <url> | iex`; also the reboot-resume task's target
+
+# The literal one-liner's stages, in order. A failed stage stops the run with failure_format filled from
+# its own row (step + key), and a rerun skips every stage whose ledger entry is already "done".
+[bootstrap.oneliner]
+ledger        = "%ProgramData%\\MiOS\\bootstrap\\oneliner-steps.json"  # {step: done|failed}; rerun resumes after the last "done"
+failure_format = "FAIL step={step} ssot_key={key}: {reason}"
+steps = [
+    { step = "install",  key = "bootstrap.windows_install_mode", gate = "Hardware + Prerequisites" },
+    { step = "build",    key = "bootstrap.dev_vm",               gate = "Building OCI image" },
+    { step = "runtime",  key = "install_phases.full.names",      gate = "Deploying Hyper-V VM" },
+]
 
 [bootstrap.host_storage]
 drive_letter        = "C"
