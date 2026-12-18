@@ -25272,6 +25272,82 @@ ignore = [
   "system\\.slice\\.d/",
 ]
 
+# task_2343: the nineteen re-registered negative tests (tests/drift-gate-negatives.sh) paired with the
+# gate each one must turn red. tests/test-task-2343-prove-nineteen-re-registered.py neuters the gate and
+# requires its test to fail; a test that still passes is not exercising its gate.
+[drift.negative_gates]
+pairs = [
+  "test_cargo_deny=check_cargo_deny",
+  "test_unit_projection=check_unit_projection",
+  "test_port_fallbacks=check_port_fallbacks",
+  "test_globals_generated=check_globals_generated",
+  "test_node_pool=check_node_pool",
+  "test_pipeline_numbering=check_pipeline_numbering",
+  "test_ports_category_schema=check_ports_category_schema",
+  "test_powershell_parse=check_powershell_parse",
+  "test_ps_redirectors=check_ps_redirectors",
+  "test_resolved_env_lossless=check_resolved_env_lossless",
+  "test_ssot_consumer_keys=check_ssot_consumer_keys",
+  "test_unpinned_runtime_fetches=check_unpinned_runtime_fetches",
+  "test_value_aliases=check_value_aliases",
+  "test_vendored_assets_non_stub=check_vendored_assets_non_stub",
+  "test_windows_exe_provenance=check_windows_exe_provenance",
+  "test_bash_phase_ratchet=check_bash_phase_ratchet",
+  "test_metal_vs_hosted=check_metal_vs_hosted",
+  "test_no_duplicate_value_key=check_no_duplicate_value_key",
+  "test_no_hardcoded_ssot_literal=check_no_hardcoded_ssot_literal",
+]
+
+# Task 1732 ratchet: the layered mios.toml is parsed ONLY by the shared resolver
+# (usr/lib/mios/mios_toml.py); a local `import tomli` fallback anywhere else is drift.
+# `grandfathered` is the shrink-only backlog still to be routed through the resolver.
+[drift.tomli_fallback]
+shared = ["usr/lib/mios/mios_toml.py"]
+scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
+grandfathered = [
+  "tools/check-ci-workflow-parity.py",
+  "tools/check-doc-metrics.py",
+  "tools/check-docs.py",
+  "tools/check-runtime.py",
+  "tools/check-ssot.py",
+  "tools/check-tasks.py",
+  "tools/check-testhygiene.py",
+  "tools/ci-suites.py",
+  "tools/drift-checks.py",
+  "tools/lib/generate-sbom.py",
+  "tools/provision-agent-mtls.py",
+  "tools/read-ssot-key.py",
+  "tools/test_check-runtime.py",
+  "tools/test_check-ssot.py",
+  "tools/verb-template-check.py",
+  "tools/verify-images.py",
+  "usr/bin/mios",
+  "usr/lib/mios/agent-pipe/mios_mcp.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/capreg.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py",
+  "usr/lib/mios/agent-pipe/test_mios_config.py",
+  "usr/lib/mios/agent-pipe/test_mios_dispatch.py",
+  "usr/lib/mios/agent-pipe/test_mios_oscontrol.py",
+  "usr/lib/mios/agent-pipe/test_mios_pg.py",
+  "usr/lib/mios/gateway-agent/server.py",
+  "usr/lib/mios/mios_db_ssot_export.py",
+  "usr/libexec/mios/config/nix_project.py",
+  "usr/libexec/mios/materialize-user-config.py",
+  "usr/libexec/mios/mios-attest-server",
+  "usr/libexec/mios/mios-blade-enroll",
+  "usr/libexec/mios/mios-daemon",
+  "usr/libexec/mios/mios-gamepad-hypr3d",
+  "usr/libexec/mios/mios-mcp-server",
+  "usr/libexec/mios/mios-mdev-define-gen",
+  "usr/libexec/mios/mios-models",
+  "usr/libexec/mios/mios-registry",
+  "usr/libexec/mios/mios-seccomp-filter",
+  "usr/libexec/mios/mios-shell-session",
+  "usr/libexec/mios/mios-v2v-import",
+]
+
 [drift.lint]
 python = "python3"
 shellcheck = "shellcheck"
@@ -25629,7 +25705,15 @@ list = [
 [build.ratchet]
 max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 
+# ----------------------------------------------------------------------------
+# [langx] -- Strangler-fig ledger read by check_langx_shim_retirement (98-drift-checks.sh).
+# A [langx.ported.<name>] verb whose [migration] `toggle` is true must have a golden-parity
+# `fixture` and a `bash` path that is deleted or a pure-exec shim of <= shim_max_lines code lines.
+# `retired` lists deleted bash tools; append-only, and a listed path may only return as a shim.
+# ----------------------------------------------------------------------------
 [langx]
+shim_max_lines = 15
+retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
 
 # ----------------------------------------------------------------------------
@@ -26706,7 +26790,9 @@ not_mirrored = [
 # MiOS-PS5: +3 (Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md).
 # miosd head-feed: +2 (src/mios-rs/miosd/src/head_feed.rs, usr/lib/systemd/user/mios-head-feed.service).
 # task_3658: lowered by the 4 byte-identical getty@tty3..6 unit copies under docs/agy/w10-live-boot (kept: getty@tty2.service).
-max_tracked_files = 4584
+# task_3659: lowered by 1 (etc/profile.d/99-mios-aliases.sh folded into 50-mios.sh, +1 test).
+# task_3660: lowered by 10 (bootc kargs.d / dracut.conf.d fragments consolidated, +1 test).
+max_tracked_files = 4573
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -26810,7 +26896,7 @@ globs = ["automation/*", "Justfile", "Containerfile*"]
 
 [legibility.file_budget.domains.etc]  # profile.d one file per shell; skel rendered by the dotfiles registry (ADR-0010)
 # drain goal: 73 (cap before the step-16 re-baseline)
-max_files = 86
+max_files = 85
 target_files = 25
 globs = ["etc/*"]
 
@@ -26821,7 +26907,7 @@ globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".de
 
 [legibility.file_budget.domains.data]  # usr data as SSOT tables or one bundle per domain
 # drain goal: 428 (cap before the step-16 re-baseline)
-max_files = 713
+max_files = 703                 # task_3660: kargs.d 19->13 files, dracut.conf.d 5->1
 target_files = 60
 globs = ["usr/*"]
 

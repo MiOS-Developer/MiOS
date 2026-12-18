@@ -1,8 +1,7 @@
-# AI-hint: Defines kernel arguments for the MiOS bootloader to enforce SecureBlue-derived hardening, including memory protections and CPU mitigations while preserving 01-mios-vfio.toml iommu=pt.
+# AI-hint: Folded kargs.d drop-in (task_3660, ADR-0030): extended hardening, ws7 (empty) and ramoops crash buffer arguments; order and duplicates of the 3 source files preserved.
 # AI-doc: usr/share/doc/mios/manual/kargs.d.md
+# Folded from: 31-secureblue-extended.toml 32-mios-ws7-uki.toml 40-mios-ramoops.toml
 match-architectures = ["x86_64"]
-# IOMMU passthrough mode (iommu=pt) is projected by 01-mios-vfio.toml from [kargs].iommu
-# for host DMA performance and VFIO GPU passthrough; do not set iommu=force or iommu.passthrough=0 here.
 kargs = [
     "page_poison=1",
     "slub_debug=FZ",
@@ -13,5 +12,9 @@ kargs = [
     "efi=disable_early_pci_dma",
     "itlb_multihit=flush,force",
     "tsx_async_abort=full,force",
-    "mds=full,force"
+    "mds=full,force",
+    "ramoops.mem_address=0x1f0000000",
+    "ramoops.mem_size=0x1000000",
+    "ramoops.record_size=262144",
+    "ramoops.console_size=262144",
 ]
