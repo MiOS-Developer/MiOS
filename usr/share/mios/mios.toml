@@ -28055,6 +28055,7 @@ unit = [
     "tests/test-task-2472-repair-tooling-exists-but.py",
     "tests/test-package-registry-switch.py",
     "tests/test-diff-accrual.py",
+    "tests/test-diff-audit.py",
     "tests/test-node-mesh.py",
     "tests/test-db.py",
     "tests/test-storage-ceph.py",
