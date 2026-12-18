@@ -1141,6 +1141,20 @@ MemoryLow = "10G"
 comment = "# AI-hint: Memory floor for the login session scope that holds the primary compositor (Hyprland via greetd).\n# AI-related: usr/share/mios/mios.toml, user-.slice.d/10-mios-memory.conf"
 MemoryLow = "4G"
 
+# Systemd template units whose named instances the generated preset enables (task_1998). `template = true`
+# keeps the `@` unit and its drop-ins (units."<name>.d/*") as templates; `instances` are the instance ids
+# (preset line `enable <stem>@<id>.<type>`). user@1000 is the mios login uid; it starts the per-user manager
+# and user D-Bus on WSL2, where logind is gated off.
+[unit_templates."user@.service"]
+template  = true
+instances = ["1000"]
+enable    = true
+
+[unit_templates."sshd-keygen@.service"]
+template  = true
+instances = []
+enable    = false
+
 [units."user@.service.d/10-mios-memory.conf".Service]
 comment = "# AI-hint: Memory floor for the user manager (shell, portals, apps); its children share it through memory_recursiveprot.\n# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/user/mios-shell.service.d/10-mios-memory.conf"
 MemoryLow = "6G"
@@ -20847,6 +20861,13 @@ Environment = ["LLAMA_ARG_DEVICE=${MIOS_LLAMACPP_LIGHT_BACKENDS_CUDA_DEVICE:-CUD
 Image = "${MIOS_LLM_LIGHT_VULKAN_IMAGE:-ghcr.io/mostlygeek/llama-swap:vulkan}"
 Environment = ["LLAMA_ARG_DEVICE=${MIOS_LLAMACPP_LIGHT_BACKENDS_VULKAN_DEVICE:-Vulkan0}", "LLAMA_ARG_N_GPU_LAYERS=${MIOS_LLAMACPP_LIGHT_BACKENDS_VULKAN_GPU_LAYERS:-all}"]
 
+
+# Templated unit (task_1998): `template = true` means the file keeps its `@` name and every systemd
+# %-specifier (%i %I %N %p ...) reaches the unit verbatim. `instances` lists instances the preset enables;
+# swarm workers are minted at runtime from /run/mios/swarm/<id>.env, so none are declared.
+[containers."mios-llm-worker@"]
+template  = true
+instances = []
 
 [containers."mios-llm-worker@".Container]
 AddDevice = "${MIOS_GPU_CDI_NVIDIA_DEVICE:-nvidia.com/gpu=all}"
