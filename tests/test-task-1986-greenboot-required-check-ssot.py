@@ -3,7 +3,7 @@
 import os, pathlib, subprocess, tempfile, textwrap, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CHECK = ROOT / "usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh"
+CHECK = ROOT / "usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh"
 WIRE = ROOT / "automation/78-greenboot.sh"
 
 SSOT = """

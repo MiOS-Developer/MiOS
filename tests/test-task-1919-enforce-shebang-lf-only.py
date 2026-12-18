@@ -74,7 +74,7 @@ def conform(files):
     scratch = tempfile.mkdtemp(prefix="mios-t1919-conform-")
     assert os.path.realpath(scratch) != "/"
     os.makedirs(os.path.join(scratch, "usr/libexec/mios"))
-    for rel in ("usr/libexec/mios/mios-ai-tag", "usr/share/mios/mios.toml"):
+    for rel in ("usr/lib/mios/mios_tools/ai_tag.py", "usr/share/mios/mios.toml"):
         os.makedirs(os.path.dirname(os.path.join(scratch, rel)), exist_ok=True)
         shutil.copy(os.path.join(ROOT, rel), os.path.join(scratch, rel))
     for rel, (data, mode) in files.items():

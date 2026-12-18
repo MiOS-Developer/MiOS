@@ -32,20 +32,20 @@ class T(unittest.TestCase):
         return run(f.name)
 
     def test_planted_collision_fails(self):
-        # ports.ssh and a new path both derive MIOS_SSH_PORT? use a fresh pair instead:
+        # ports.ssh and a new path both derive MIOS_REPO_URL? use a fresh pair instead:
         r = self._with('\n[ports_x]\nzz = 1\n[mios_ports_x]\nzz = 2\n')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("MIOS_PORTS_X_ZZ", r.stderr)
 
     def test_removed_allowlist_entry_fails(self):
-        r = self._with(drop="MIOS_SSH_PORT")
+        r = self._with(drop="MIOS_REPO_URL")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("MIOS_SSH_PORT", r.stderr)
+        self.assertIn("MIOS_REPO_URL", r.stderr)
 
     def test_stale_allowlist_entry_fails(self):
         r = self._with(extra='\n[namespace_bijection_x]\n')  # unrelated table stays green
         self.assertEqual(r.returncode, 0, r.stderr)
-        text = open(TOML).read().replace('"MIOS_SSH_PORT"', '"MIOS_SSH_PORT", "MIOS_NEVER_COLLIDES"', 1)
+        text = open(TOML).read().replace('"MIOS_REPO_URL"', '"MIOS_REPO_URL", "MIOS_NEVER_COLLIDES"', 1)
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
             f.write(text)
         self.addCleanup(os.unlink, f.name)

@@ -22,10 +22,11 @@ esac
 '''
 
 def native_bin():
+    t = os.environ.get("CARGO_TARGET_DIR") or "/var/tmp/mios-lane-x570-t1699/target"
     c = [os.environ.get("MIOS_FLATPAK_NATIVE_BIN", ""),
-         "/var/tmp/mios-lane-x570-t1699/target/x86_64-unknown-linux-musl/debug/mios-flatpak",
-         "/var/tmp/mios-lane-x570-t1699/target/debug/mios-flatpak",
-         "/var/tmp/mios-lane-x570-t1699/target/release/mios-flatpak"]
+         f"{t}/x86_64-unknown-linux-musl/debug/mios-flatpak",
+         f"{t}/debug/mios-flatpak",
+         f"{t}/release/mios-flatpak"]
     return next((p for p in c if p and os.access(p, os.X_OK)), None)
 
 class Registration(unittest.TestCase):

@@ -1,10 +1,29 @@
 #!/usr/bin/env python3
 """Task 2094: webtools/searxng quadlets float loopback host and crawl4ai healthz port."""
-import re, unittest
+import os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 QD = ROOT / "usr/share/containers/systemd"
+FILES_NEEDED = "mios-webtools-crawl4ai.container"
+
+
+def _render_outputs():
+    """The pod quadlets are build outputs (task 3655): render them to a scratch dir when absent."""
+    if (QD / FILES_NEEDED).is_file():
+        return QD
+    gen = os.environ.get("MIOS_GEN") or shutil.which("mios-gen") or "/usr/bin/mios-gen"
+    out = Path(tempfile.mkdtemp(prefix="mios-quadlets-"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+    env["MIOS_POD_OUT"] = str(out)
+    p = subprocess.run([gen, "pod-quadlets", "--root", str(ROOT)], env=env, text=True,
+                       capture_output=True, timeout=60)
+    if p.returncode != 0:
+        raise AssertionError("mios-gen pod-quadlets failed:\n" + p.stderr)
+    return out
+
+
+QD = _render_outputs()
 FILES = ["mios-webtools-crawl4ai.container", "mios-webtools-firecrawl-api.container",
          "mios-webtools-firecrawl-worker.container", "mios-searxng.container"]
 LOOP = "${MIOS_NETWORK_LOOPBACK:-127.0.0.1}"

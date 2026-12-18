@@ -9,7 +9,19 @@ ROOT = Path(__file__).resolve().parents[1]
 MERGE_RS = ROOT / "src/mios-rs/miosd/src/dotfiles/json_merge.rs"
 RENDER = ROOT / "usr/libexec/mios/mios-dotfiles-render"
 FIX = ROOT / "usr/share/mios/theme/fixtures"
-RUSTC = os.environ.get("MIOS_RUSTC") or shutil.which("rustc") or "rustc"
+
+
+def _pick_rustc():
+    """MIOS_RUSTC, else the first rustc that runs: a rustup shim needs a writable toolchain home, so fall back to the distro one."""
+    if os.environ.get("MIOS_RUSTC"):
+        return os.environ["MIOS_RUSTC"]
+    for c in (shutil.which("rustc"), "/usr/bin/rustc"):
+        if c and subprocess.run([c, "--version"], capture_output=True).returncode == 0:
+            return c
+    return "rustc"
+
+
+RUSTC = _pick_rustc()
 HARNESS = '''#[path = "%s"] mod merge;
 use std::io::Write;
 fn main() {

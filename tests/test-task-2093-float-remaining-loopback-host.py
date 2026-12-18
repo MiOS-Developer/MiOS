@@ -50,7 +50,9 @@ class FloatLoopback(unittest.TestCase):
         for u in UNITS:
             text = u.read_text()
             rendered = render(text, {})
-            self.assertEqual(rendered, text.replace(FLOAT, "127.0.0.1"))
+            # other floated defaults (e.g. ${MIOS_PORTS_*:-N}) render to their defaults too
+            self.assertEqual(rendered, render(text.replace(FLOAT, "127.0.0.1"), {}))
+            self.assertNotIn("${MIOS_NETWORK_LOOPBACK", rendered)
             self.assertIn("127.0.0.1", rendered)
             self.assertNotIn("MIOS_NETWORK_LOOPBACK", rendered)
 

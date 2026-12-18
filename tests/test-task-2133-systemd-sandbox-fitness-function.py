@@ -3,7 +3,7 @@
 import os, shutil, subprocess, tempfile, unittest, tomllib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("MIOS_UNIT_SANDBOX_LINT") or next((p for p in (
-    "/var/tmp/mios-lane-x570-t2133/target/x86_64-unknown-linux-musl/debug/mios-unit-sandbox-lint",
+    os.path.join(os.environ.get("CARGO_TARGET_DIR", "/var/tmp/mios-lane-x570-t2133/target"), "x86_64-unknown-linux-musl/debug/mios-unit-sandbox-lint"),
     os.path.join(ROOT, "tools/native/target/release/mios-unit-sandbox-lint"),
     os.path.join(ROOT, "tools/native/target/debug/mios-unit-sandbox-lint")) if os.path.exists(p)), None)
 GOOD = "[Service]\nExecStart=/bin/true\nNoNewPrivileges=true\nProtectSystem=strict\nPrivateTmp=true\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nSystemCallFilter=@system-service\n"
