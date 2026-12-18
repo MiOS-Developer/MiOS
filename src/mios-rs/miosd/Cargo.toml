@@ -35,3 +35,4 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 
 [dev-dependencies]
 tempfile.workspace = true
+trycmd = "0.14"

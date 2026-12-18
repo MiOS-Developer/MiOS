@@ -1,0 +1,8 @@
+```
+$ miosd drift-check --root . --only check_backfill_coverage
+? 1
+[miosd:drift] Running native drift checks at root: .
+[miosd:drift] [1/1 FAIL +[..]s] check_backfill_coverage: Table 'agent_notes' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT
+[miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed [..]s | INCOMPLETE/FAILED
+
+```
