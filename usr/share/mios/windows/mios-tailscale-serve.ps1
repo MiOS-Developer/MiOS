@@ -30,28 +30,30 @@
          https://login.tailscale.com/admin/dns
     3. Clients reaching the URLs need MagicDNS on (same tailnet).
 
-  TAILSCALE SERVICES (svc:<name>)
-  ------------------------------
-    The tailnet-wide named services of mios.toml [tailscale.services] (forge, open-webui,
-    llm-light, portal ...: each its own <name>.<tailnet>.ts.net) are advertised by
-    mios-tailscale-sync on every tagged MiOS node that hosts them -- never by this script.
-    `tailscale serve reset` would drop them too, so a reset here saves this node's service
-    config first (`serve get-config --all`) and restores it after (`serve set-config --all`);
-    -Off keeps them unless -IncludeServices is given.
+  SSOT ROUTES ([tailscale.serve.routes.*])
+  ----------------------------------------
+    Every enabled route of mios.toml is applied as a PROXY to [network].loopback:<[ports].upstream>,
+    the same plan mios-tailscale-sync renders on Linux nodes: an https route listens at its
+    upstream's port (or, with front_door = true, at [ports].tailnet_https) under its path; a tcp
+    route forwards the port raw. This script OWNS only what it added: each route it sets is
+    recorded in a ledger (-StateFile, default %ProgramData%\MiOS\tailscale-serve-owned.json), a
+    route held by something else is a conflict and left alone, and -Off removes only the ledger's
+    routes. It never runs `tailscale serve reset`: hand-made routes and the Tailscale Services
+    (svc:<name>, advertised by mios-tailscale-sync) are never touched.
 
   USAGE
-    pwsh -File mios-tailscale-serve.ps1               # reset + (re)serve all live services
+    pwsh -File mios-tailscale-serve.ps1               # (re)serve the SSOT routes + all live services
     pwsh -File mios-tailscale-serve.ps1 -DryRun       # show what it WOULD do, change nothing
     pwsh -File mios-tailscale-serve.ps1 -Method https # use --https instead of --tls-terminated-tcp
-    pwsh -File mios-tailscale-serve.ps1 -Off          # tear down node routes (tailscale serve reset; svc: kept)
-    pwsh -File mios-tailscale-serve.ps1 -Off -IncludeServices  # tear down everything, svc: included
+    pwsh -File mios-tailscale-serve.ps1 -Off          # remove only the routes this script added
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('tcp','https')] [string] $Method = 'tcp',
     [switch] $DryRun,
     [switch] $Off,
-    [switch] $IncludeServices
+    [string] $SsotToml = '',
+    [string] $StateFile = ''
 )
 
 $ts = "C:\Program Files\Tailscale\tailscale.exe"
@@ -166,55 +168,113 @@ if ($state -match 'Tailscale is stopped|NoState|Logged out') {
     return
 }
 
-# `serve reset` clears the node's routes AND every Tailscale Service it hosts. The services
-# belong to mios-tailscale-sync ([tailscale.services]), so they are saved before a reset and
-# restored after it. No saved copy, no reset: dropping them would cut every client of a
-# service this node hosts.
-function Get-HostedServiceNames {
+# ---- SSOT route plan + ownership ledger (mirrors mios-tailscale-sync render_routes / plan_serve) ----
+# The ledger holds only routes THIS script added: key "<proto>:<port>:<path>" -> target. A route
+# not in it is never removed or replaced; `tailscale serve reset` is never run.
+if (-not $StateFile) {
+    $pd = if ($env:ProgramData) { $env:ProgramData } else { [IO.Path]::GetTempPath() }
+    $StateFile = Join-Path (Join-Path $pd 'MiOS') 'tailscale-serve-owned.json'
+}
+function Read-Owned {
+    $o = @{}
+    if (Test-Path -LiteralPath $StateFile) {
+        try { $j = Get-Content -Raw -LiteralPath $StateFile | ConvertFrom-Json
+              foreach ($p in $j.PSObject.Properties) { $o[$p.Name] = [string]$p.Value } } catch {}
+    }
+    return $o
+}
+function Write-Owned($o) {
+    $dir = Split-Path -Parent $StateFile
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    ($o | ConvertTo-Json) | Set-Content -LiteralPath $StateFile -Encoding ascii
+}
+if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
+    $c = Join-Path $PSScriptRoot '../../../../installation/mios-common.ps1'   # the repo / deployed root, either separator
+    if (Test-Path $c) { try { . $c } catch {} }
+}
+function Get-SsotRoutePlan {
+    # Desired routes: @{ name; proto; port; path; target } for every enabled [tailscale.serve.routes.<name>].
+    $v = { param($sec, $key, $def) if ($SsotToml) { Get-MiosSsotValue -Section $sec -Key $key -Default $def -TomlPath $SsotToml }
+                                    else          { Get-MiosSsotValue -Section $sec -Key $key -Default $def } }
+    if ((& $v 'tailscale.serve' 'enabled' 'false') -ne 'true') { return @() }
+    $file = $SsotToml
+    if (-not $file) { $file = @((Join-Path $env:USERPROFILE '.config\mios\mios.toml'), 'C:\ProgramData\MiOS\mios.toml',
+        'C:\MiOS\usr\share\mios\mios.toml', 'M:\etc\mios\mios.toml', 'M:\usr\share\mios\mios.toml',
+        (Join-Path (Split-Path -Parent $PSScriptRoot) 'mios.toml'), '/usr/share/mios/mios.toml') |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1 }
+    if (-not $file) { return @() }
+    $loop  = & $v 'network' 'loopback' '127.0.0.1'
+    $front = [int](& $v 'ports' 'tailnet_https' '0')
+    $plan = @()
+    foreach ($m in [regex]::Matches((Get-Content -Raw -LiteralPath $file), '(?m)^\[tailscale\.serve\.routes\.([a-z0-9_]+)\]')) {
+        $n = $m.Groups[1].Value; $sec = "tailscale.serve.routes.$n"
+        if ((& $v $sec 'enabled' 'false') -ne 'true') { continue }
+        $proto = & $v $sec 'proto' ''
+        $up = [int](& $v 'ports' (& $v $sec 'upstream' '') '0')
+        if (@('https','tcp') -notcontains $proto -or $up -lt 1 -or $up -gt 65535) { Write-Warning "route ${n}: proto must be https|tcp and upstream a [ports] key"; continue }
+        $path = if ($proto -eq 'tcp') { '' } else { & $v $sec 'path' '/' }
+        if ($proto -eq 'https' -and $path -notmatch '^/([A-Za-z0-9._~-]+/)*$') { Write-Warning "route ${n}: path must be / or /segment/"; continue }
+        $port = $up
+        if ((& $v $sec 'front_door' 'false') -eq 'true') {
+            if ($proto -ne 'https' -or $front -lt 1) { Write-Warning "route ${n}: a front_door route is https on [ports].tailnet_https"; continue }
+            $port = $front
+        }
+        $auth = if ($loop.Contains(':')) { "[$loop]:$up" } else { "${loop}:$up" }
+        $target = if ($proto -eq 'tcp') { "tcp://$auth" }
+                  else { $sch = if ((& $v $sec 'tls' 'false') -eq 'true') { 'https+insecure' } else { 'http' }
+                         "${sch}://$auth" + (& $v $sec 'target_path' '') }
+        $plan += @{ name = $n; proto = $proto; port = $port; path = $path; target = $target }
+    }
+    # One listener is one tcp route or https routes with distinct paths; a collision drops both.
+    $bad = @{}
+    foreach ($a in $plan) { foreach ($b in $plan) {
+        if ($a.name -lt $b.name -and $a.port -eq $b.port -and ($a.proto -eq 'tcp' -or $b.proto -eq 'tcp' -or $a.path -eq $b.path)) {
+            Write-Warning ("route {0}: listener {1}{2} collides with {3}" -f $a.name, $a.port, $a.path, $b.name); $bad[$a.name] = $true; $bad[$b.name] = $true } } }
+    return @($plan | Where-Object { -not $bad.ContainsKey($_.name) })
+}
+function Get-RouteKey($r) { "{0}:{1}:{2}" -f $r.proto, $r.port, $r.path }
+function Get-RouteArgs($proto, $port, $path) {
+    if ($proto -eq 'tcp') { return @("--tcp=$port") }
+    if ($proto -eq 'tls') { return @("--tls-terminated-tcp=$port") }
+    return @("--https=$port", "--set-path=$path")
+}
+function Get-LiveRoutes {
+    # key -> target of every route tailscaled serves now (best effort; empty when status is unreadable).
+    # Property reads go through PSObject: mios-common.ps1 turns StrictMode on, so a missing member throws.
+    $live = @{}
+    $prop = { param($o, $n) if ($o -and $o.PSObject.Properties[$n]) { $o.PSObject.Properties[$n].Value } }
     try {
-        $svc = (& $ts serve status --json 2>$null | ConvertFrom-Json).Services
-        if ($svc) { return @($svc.PSObject.Properties.Name) }
+        $st  = & $ts serve status --json 2>$null | ConvertFrom-Json
+        $tcp = & $prop $st 'TCP'; $web = & $prop $st 'Web'
+        $webPorts = @{}
+        if ($web) { foreach ($w in $web.PSObject.Properties) {
+            $port = ($w.Name -split ':')[-1]; $webPorts[$port] = $true
+            $hs = & $prop $w.Value 'Handlers'
+            if ($hs) { foreach ($h in $hs.PSObject.Properties) {
+                $px = & $prop $h.Value 'Proxy'
+                if ($px) { $live["https:${port}:$($h.Name)"] = [string]$px } } } } }
+        if ($tcp) { foreach ($p in $tcp.PSObject.Properties) {
+            $fw = & $prop $p.Value 'TCPForward'
+            if ($fw -and -not $webPorts.ContainsKey($p.Name)) { $live["tcp:$($p.Name):"] = "tcp://$fw" } } }
     } catch {}
-    return @()
+    return $live
 }
-function Save-HostedServiceConfig {
-    $names = Get-HostedServiceNames
-    if (-not $names) { return $null }
-    $file = Join-Path ([IO.Path]::GetTempPath()) ("mios-ts-services-{0}.json" -f [guid]::NewGuid())
-    & $ts serve get-config --all $file 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $file)) {
-        $why = "this node hosts Tailscale Services ({0}) but 'tailscale serve get-config --all' failed -- " +
-               "refusing to reset, which would drop them"
-        throw ($why -f ($names -join ', '))
-    }
-    Write-Host ("  keep   {0} across the reset" -f ($names -join ', ')) -ForegroundColor DarkGray
-    return $file
-}
-function Restore-HostedServiceConfig([string]$file) {
-    if (-not $file) { return }
-    $o = (& $ts serve set-config --all $file 2>&1) -join ' '
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host ("  FAIL   restoring Tailscale Services from {0} -> {1}" -f $file, $o) -ForegroundColor Red
-        Write-Host ("         re-apply by hand: tailscale serve set-config --all {0}" -f $file) -ForegroundColor DarkYellow
-        return
-    }
-    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+function Remove-Route($key) {
+    $proto, $port, $path = $key -split ':', 3
+    $a = @('serve') + (Get-RouteArgs $proto $port $path) + @('off')
+    if ($DryRun) { Write-Host ("  WOULD  tailscale {0}" -f ($a -join ' ')) -ForegroundColor Yellow; return $true }
+    $o = (& $ts @a 2>&1) -join ' '
+    if ($LASTEXITCODE -ne 0) { Write-Host ("  FAIL   off {0} -> {1}" -f $key, $o) -ForegroundColor Red; return $false }
+    return $true
 }
 
 if ($Off) {
-    if ($IncludeServices) {
-        Write-Host "Tearing down all serve config, Tailscale Services included (tailscale serve reset)..."
-        if (-not $DryRun) { & $ts serve reset }
-        return
+    $owned = Read-Owned
+    Write-Host ("Removing the {0} route(s) this script added (nothing else is touched).." -f $owned.Count)
+    foreach ($k in @($owned.Keys)) {
+        if (Remove-Route $k) { $owned.Remove($k) }
     }
-    $hosted = Get-HostedServiceNames
-    Write-Host ("Tearing down the node's serve routes (tailscale serve reset){0}..." -f
-                $(if ($hosted) { "; keeping " + ($hosted -join ', ') } else { '' }))
-    if (-not $DryRun) {
-        $saved = Save-HostedServiceConfig
-        & $ts serve reset
-        Restore-HostedServiceConfig $saved
-    }
+    if (-not $DryRun) { Write-Owned $owned }
     return
 }
 
@@ -222,17 +282,41 @@ $dns = ''
 try { $dns = ((& $ts status --json 2>$null | ConvertFrom-Json).Self.DNSName).TrimEnd('.') } catch {}
 if (-not $dns) { $dns = '<your-node>.<tailnet>.ts.net' }
 
-Write-Host "Idempotent rebuild: resetting existing serve config..." -ForegroundColor Cyan
-if (-not $DryRun) {
-    $savedServices = Save-HostedServiceConfig
-    & $ts serve reset 2>&1 | Out-Null
-    Restore-HostedServiceConfig $savedServices
-} else {
-    $hosted = Get-HostedServiceNames
-    if ($hosted) {
-        Write-Host ("  WOULD  keep {0} across the reset (get-config / set-config --all)" -f ($hosted -join ', ')) -ForegroundColor Yellow
-    }
+Write-Host "Idempotent rebuild: applying the SSOT routes; only routes this script owns are replaced..." -ForegroundColor Cyan
+$owned = Read-Owned
+$routes = @(Get-SsotRoutePlan)
+$live = Get-LiveRoutes
+$routePorts = @{}
+foreach ($r in $routes) { $routePorts[[int]$r.port] = $true }
+# Legacy node-port entries this script added earlier are re-added below: drop them first.
+foreach ($k in @($owned.Keys | Where-Object { $_ -like 'tls:*' })) {
+    if ((Remove-Route $k) -and -not $DryRun) { $owned.Remove($k) }
 }
+$want = @{}
+foreach ($r in $routes) { $want[(Get-RouteKey $r)] = $r }
+foreach ($k in @($owned.Keys | Where-Object { -not $want.ContainsKey($_) -and $_ -notlike 'https:443:/' })) {
+    # an owned route the SSOT no longer asks for (disabled or removed)
+    if (Remove-Route $k) { if (-not $DryRun) { $owned.Remove($k) }; Write-Host ("  off    {0}" -f $k) -ForegroundColor DarkGray }
+}
+foreach ($r in $routes) {
+    $k = Get-RouteKey $r
+    if ($live.ContainsKey($k) -and -not $owned.ContainsKey($k) -and $live[$k] -ne $r.target) {
+        Write-Host ("  skip   {0,-14} {1} (held by a route this script did not add)" -f $r.name, $k) -ForegroundColor DarkYellow; continue
+    }
+    if ($live.ContainsKey($k) -and $live[$k] -eq $r.target) {
+        if (-not $owned.ContainsKey($k) -and -not $DryRun) { $owned[$k] = $r.target }
+        Write-Host ("  keep   {0,-14} {1}" -f $r.name, $k) -ForegroundColor DarkGray; continue
+    }
+    $a = @('serve', '--bg') + (Get-RouteArgs $r.proto $r.port $r.path) + @($r.target)
+    if ($DryRun) { Write-Host ("  WOULD  tailscale {0}" -f ($a -join ' ')) -ForegroundColor Yellow; continue }
+    $o = (& $ts @a 2>&1) -join ' '
+    if ($LASTEXITCODE -eq 0) {
+        $owned[$k] = $r.target
+        Write-Host ("  serve  {0,-14} {1} -> {2}" -f $r.name, $k, $r.target) -ForegroundColor Green
+    } else { Write-Host ("  FAIL   {0,-14} {1} -> {2}" -f $r.name, $k, $o) -ForegroundColor Red }
+}
+# A port an SSOT route holds is not also served the legacy way.
+$SERVICES = @($SERVICES | Where-Object { -not $routePorts.ContainsKey([int]$_.port) })
 
 $served = @()
 if ($null -ne $searxngPort) {
@@ -260,11 +344,17 @@ foreach ($s in $SERVICES) {
     }
 }
 
+if (-not $DryRun) {
+    foreach ($s in $served) { if ($s.port -ne 443) { $owned["tls:$($s.port):"] = "tcp://127.0.0.1:$($s.port)" } }
+}
+
 # Portal FRONT DOOR at the BARE address (https://<node>, no port) -> agent-pipe ($portalPort),
 # which serves the MiOS Portal at GET / (password-gated -> /login). Uses --https (port
 # 443 is allowed for --https; HTTP-aware so it forwards X-Forwarded-Proto and the
 # portal's login cookie + 303->/login redirect work, unlike raw tls-terminated-tcp).
-if (Test-Port $portalPort) {
+if ($routePorts.ContainsKey(443)) {
+    Write-Host '  skip   portal         (the [tailscale.serve.routes] front door holds :443)' -ForegroundColor DarkGray
+} elseif (Test-Port $portalPort) {
     if ($DryRun) {
         Write-Host ("  WOULD  tailscale serve --bg --https=443 http://127.0.0.1:{0}   (Portal root)" -f $portalPort) -ForegroundColor Yellow
     } else {
@@ -272,6 +362,7 @@ if (Test-Port $portalPort) {
         if ($LASTEXITCODE -eq 0) {
             Write-Host ("  serve  {0,-14} https://{1}   (Portal front door)" -f 'portal', $dns) -ForegroundColor Green
             $served = @(@{ label='MiOS Portal (root)'; port=443 }) + $served
+            $owned['https:443:/'] = "http://127.0.0.1:$portalPort"
         } else {
             Write-Host ("  FAIL   portal :443 -> {0}" -f $o) -ForegroundColor Red
         }
@@ -279,6 +370,8 @@ if (Test-Port $portalPort) {
 } else {
     Write-Host ("  skip   portal         (agent-pipe :{0} not reachable)" -f $portalPort) -ForegroundColor DarkGray
 }
+
+if (-not $DryRun) { Write-Owned $owned }
 
 Write-Host "`n=== tailscale serve status ===" -ForegroundColor Cyan
 & $ts serve status 2>&1
