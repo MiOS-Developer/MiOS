@@ -24114,6 +24114,8 @@ rpm_sections = ["critical"]
 commands = ["just", "git", "gh"]
 
 [testing.negative_coverage_exempt]
+# Shrink-only: exempt may never hold more than max_exempt entries; lower this as checks gain negatives.
+max_exempt = 11
 exempt = [
   # Authenticode verification: no-ops unless [security.powershell_signing]
   # names a cert AND a Windows PowerShell is present, neither of which holds on

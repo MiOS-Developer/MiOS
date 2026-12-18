@@ -1750,83 +1750,35 @@ def check_negative_test_coverage() -> int:
     with open(harness_path, "r", encoding="utf-8", errors="ignore") as f:
         harness_content = f.read()
 
-    required_checks = [
-        "check_version_ssot",
-        "check_resolver_twin_equivalence",
-        "check_cli_eval_safety",
-        "check_shellcheck",
-        "check_names_registry",
-        "check_root_toml_subset",
-        "check_toml_projection",
-        "check_curl_retry",
-        "check_nested_podman_caps",
-        "check_bake_budget",
-        "check_module_test_coverage",
-        "check_router_parity",
-        "check_council_gate_ssot",
-        "check_agent_pipe_budgets",
-        "check_bake_plan",
-        "check_containerfile_pinned_clones",
-        "check_firstboot_tier",
-        "check_bound_image_store",
-        "check_rechunk_budget",
-        "check_gate_registry",
-        "check_test_hermeticity",
-        "check_no_mkdir_in_var",
-        "check_quadlet_privilege",
-        "check_firstboot_degrade_open",
-        "check_firstboot_provisioners",
-        "check_schema_consumers",
-        "check_tasks_status_parity",
-        "check_agy_tasks",
-        "check_task_ids",
-        "check_mios_toml_integrity",
-        "check_privileged_quadlets_minimal",
-        "check_container_names",
-        "check_service_urls",
-        "check_ports_bound",
-        "check_blade_coverage",
-        "check_blade_karg",
-        "check_role_ssot",
-        "check_port_fallbacks",
-        "check_node_pool",
-        "check_metal_vs_hosted",
-        "check_unit_projection",
-        "check_ssot_consumer_keys",
-        "check_fleet_safety",
-        "check_adr_index",
-        "check_ssot_lint_equivalence",
-        "check_oci_archive_path",
-        "check_replaceme_mount_substitution",
-        "check_kickstart_shell_syntax",
-        "check_offline_install_invariant",
-        "check_installer_family_roles",
-        "check_bib_configs_projection",
-        "check_repo_partition_label_ssot",
-        "check_bib_single_config_invariant",
-        "check_artifact_recipes",
-        "check_build_artifacts_output_dir",
-        "check_win11_vm_template_xml",
-        "check_ipa_enroll_projection",
-        "check_bootc_install_projection",
-        "check_uki_cmdline_projection",
-        "check_composefs_projection",
-        "check_cockpit_projection",
-        "check_chrony_ptp_dropin",
-        "check_chrony_projection",
-        "check_nut_projection",
-        "check_renderer_gate_coverage",
-    ]
-
-    test_fns = re.findall(r'^\s*(test_[a-z0-9_]+)\(\)\s*\{', harness_content, re.MULTILINE)
+    # Required set is derived: every check_*() defined in 98-drift-checks.sh
+    # (the check_gate_registry definition regex) must be named in the negatives
+    # harness unless listed in the shrink-only [testing.negative_coverage_exempt].
+    import tomllib
+    checks_path = os.path.join(root, "automation/98-drift-checks.sh")
+    toml_path = os.path.join(root, "usr/share/mios/mios.toml")
+    for _p in (checks_path, toml_path):
+        _rc = _absent(root, _p)
+        if _rc is not None:
+            sys.exit(_rc)
+    with open(checks_path, "r", encoding="utf-8", errors="ignore") as f:
+        defined = set(re.findall(r'^(check_[a-z0-9_]+)\(\)\s*\{', f.read(), re.MULTILINE))
+    with open(toml_path, "rb") as f:
+        section = tomllib.load(f).get("testing", {}).get("negative_coverage_exempt", {})
+    exempt = set(section.get("exempt", []))
+    ceiling = section.get("max_exempt")
 
     bad = []
-    if len(test_fns) < len(required_checks):
-        bad.append(f"Negative test suite count ({len(test_fns)}) is less than required law gates count ({len(required_checks)})")
-
-    for chk in required_checks:
-        if chk not in harness_content:
-            bad.append(f"Required law/security check '{chk}' has no negative test in tests/drift-gate-negatives.sh")
+    if not defined:
+        bad.append("no check_*() definitions found in automation/98-drift-checks.sh; an empty required set proves nothing")
+    if not isinstance(ceiling, int):
+        bad.append("[testing.negative_coverage_exempt].max_exempt is missing; the exemption roster needs a shrink-only ceiling")
+    elif len(exempt) > ceiling:
+        bad.append(f"exemption roster holds {len(exempt)} checks, above its shrink-only ceiling max_exempt={ceiling}")
+    for chk in sorted(exempt - defined):
+        bad.append(f"exempt entry '{chk}' is not a defined check; remove it from the roster")
+    covered = set(re.findall(r'check_[a-z0-9_]+\b', harness_content))
+    for chk in sorted(defined - exempt - covered):
+        bad.append(f"Required check '{chk}' has no negative test in tests/drift-gate-negatives.sh and is not exempt")
 
     if bad:
         for b in bad:
