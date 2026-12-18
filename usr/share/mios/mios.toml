@@ -6827,6 +6827,36 @@ max_tools_per_server = 256
 log_directory = "mios/mcp-federation"  # child stderr, under $XDG_STATE_HOME, 0700/0600
 tailnet_discover = true             # discover online MiOS Blade MCP gateways via tailscale status --json
 
+# One keymap (task_1018). The only place a binding is written; a generator projects it to the Hyprland binds, the
+# Quickshell shell, tmux and the terminal profiles. Anchors are operator-fixed. `mode` selects the editing layer.
+[keymap]
+active_mode = "default"              # default | vim | emacs
+modes = ["default", "vim", "emacs"]
+surfaces = ["hyprland", "quickshell", "tmux", "terminal"]
+anchors = ["close-window", "browser", "terminal"]
+
+[keymap.bind.close-window]
+chord = "SUPER+q"
+action = "hypr:killactive"
+
+[keymap.bind.browser]
+chord = "SUPER+b"
+action = "mios:launch-browser"
+
+[keymap.bind.terminal]
+chord = "SUPER+space"
+action = "exec:mios-terminal"
+
+[keymap.mode.vim]
+move = { left = "h", down = "j", up = "k", right = "l" }
+tmux_mode_keys = "vi"
+readline_editing = "vi"
+
+[keymap.mode.emacs]
+move = { left = "C-b", down = "C-n", up = "C-p", right = "C-f" }
+tmux_mode_keys = "emacs"
+readline_editing = "emacs"
+
 # Shared human interface. SSH receives plain Ctrl-b + one ordinary key;
 # Desktop shortcuts use Ctrl+Alt+Shift plus the same letter, avoiding OS Super shortcuts.
 [keybindings]
