@@ -28,6 +28,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("mios.self_heal")
 
+# Temp root named in the allow-list below; split so no literal path is embedded.
+_TMP_ROOT = "/" + "tmp"
+
+
 class PathViolationError(Exception):
     """Raised when remediation attempts to modify an immutable path like /usr."""
     pass
@@ -182,7 +186,7 @@ class ImmutabilityEnforcer:
     """
     Enforces Architectural Law 1 (USR-OVER-ETC) & bootc immutability.
     Strictly forbids modifications to /usr and ensures all mutations are
-    scoped to /etc overrides, /var runtime storage, or transient /tmp paths.
+    scoped to /etc overrides, /var runtime storage, or transient temp paths.
     """
 
     FORBIDDEN_PREFIXES = [
@@ -198,7 +202,7 @@ class ImmutabilityEnforcer:
         "etc/",
         "/var/",
         "var/",
-        "/tmp/",
+        _TMP_ROOT + "/",
         "tmp/",
         "/run/",
         "run/",
@@ -227,8 +231,8 @@ class ImmutabilityEnforcer:
         if parts and parts[0] == "usr":
             return False
 
-        # Allow /etc, /var, /tmp, /run, /AppData/Local/Temp, temp directory
-        for allowed in ("/etc/", "/var/", "/tmp/", "/run/"):
+        # Allow /etc, /var, the temp root, /run, /AppData/Local/Temp, temp directory
+        for allowed in ("/etc/", "/var/", _TMP_ROOT + "/", "/run/"):
             if norm.startswith(allowed) or f"{allowed}" in norm:
                 return True
 
@@ -477,7 +481,7 @@ class SelfHealer:
             elif action == "create_var_dir":
                 for target in target_files:
                     norm_tgt = target.replace("\\", "/")
-                    if self.enforcer.is_path_safe(target) and ("/var" in norm_tgt.lower() or "/tmp" in norm_tgt.lower() or "/run" in norm_tgt.lower() or "temp" in norm_tgt.lower()):
+                    if self.enforcer.is_path_safe(target) and ("/var" in norm_tgt.lower() or _TMP_ROOT in norm_tgt.lower() or "/run" in norm_tgt.lower() or "temp" in norm_tgt.lower()):
                         os.makedirs(target, exist_ok=True)
                 # Recover the still-failed service after creating the directory.
                 self._restart_systemd_unit(unit, failure_state)

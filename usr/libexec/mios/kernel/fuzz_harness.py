@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -44,7 +45,7 @@ class FuzzConfig:
     vcpus: int = 2
     memory_mb: int = 2048
     timeout_sec: int = 30
-    work_dir: str = "/tmp/mios-syzkaller"
+    work_dir: str = field(default_factory=lambda: tempfile.mkdtemp(prefix="mios-syzkaller-"))
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

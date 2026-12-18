@@ -8,6 +8,7 @@ fullscreen TUI (--monitor) using Textual for btop-like hardware monitoring and l
 
 import sys
 import os
+import tempfile
 import time
 import re
 import glob
@@ -1873,8 +1874,8 @@ if TEXTUAL_AVAILABLE:
                 os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-field-flash.log"),
                 os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-cat-install.log"),
                 os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-cat-flash.log"),
-                "/tmp/mios-field-install.log",
-                "/tmp/mios-cat-install.log"
+                os.path.join(tempfile.gettempdir(), "mios-field-install.log"),
+                os.path.join(tempfile.gettempdir(), "mios-cat-install.log"),
             ]
             for d in [r"C:\mios-bootstrap\installation", r"C:\MiOS\logs", r"M:\MiOS\logs"]:
                 if os.path.isdir(d):

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -32,8 +33,8 @@ class BuildArtifact:
 class LiveISOPipeline:
     """Synthesizes bootable live ISOs and iPXE netboot artifact bundles."""
 
-    def __init__(self, output_dir: str = "/tmp/mios-iso-build", dry_run: bool = False) -> None:
-        self.output_dir = output_dir
+    def __init__(self, output_dir: Optional[str] = None, dry_run: bool = False) -> None:
+        self.output_dir = output_dir or tempfile.mkdtemp(prefix="mios-iso-build-")
         self.dry_run = dry_run
         self.artifacts: List[BuildArtifact] = []
         os.makedirs(self.output_dir, exist_ok=True)

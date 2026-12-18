@@ -23342,6 +23342,10 @@ shell_changed_severity = "warning"
 ratchet_bases = ["origin/main", "HEAD~1"]
 # The shipped monitor is a ZIP executable, not a Python source module.
 python_exclude = ["usr/libexec/mios/mios-dashboard"]
+# S108 (hardcoded-tmp): literal /tmp paths are banned in usr/libexec/mios Python
+# (use tempfile.mkstemp/mkdtemp); only test fixtures may embed the literal.
+python_forbid_tmp_literal = true
+python_tmp_literal_allow = ["test_*.py", "test-*.py"]
 
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
