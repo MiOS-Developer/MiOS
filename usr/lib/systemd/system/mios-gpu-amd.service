@@ -10,8 +10,8 @@ After=systemd-modules-load.service systemd-udev-trigger.service
 # fires the device coldplug; the [ -e /dev/... ] checks tolerate races.
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=@base
+RemainAfterExit=@base
 ExecStartPre=/usr/sbin/modprobe -a amdgpu
 # /run/cdi declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2).
 ExecStart=/usr/bin/bash -c ' \

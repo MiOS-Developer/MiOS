@@ -8,7 +8,7 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 type mios_log >/dev/null 2>&1 || { mios_log() { echo "[33b] $*"; }; mios_err() { echo "[33b] ERROR: $*" >&2; }; mios_ok() { echo "[33b] $*"; }; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${MIOS_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+ROOT="${MIOS_ROOT:-${MIOS_UNIT_GEN_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}}"
 REF="${MIOS_UNIT_REF:-${SCRIPT_DIR}/../tools/mios-unit-ref.py}"
 DEST="${MIOS_UNIT_DEST:-${ROOT}/usr/lib/systemd/system}"
 
@@ -29,7 +29,8 @@ if [[ -n "$rust_fams" ]]; then
     scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
     mkdir -p "$scratch/usr/share/mios"
     cp "$ROOT/usr/share/mios/mios.toml" "$scratch/usr/share/mios/mios.toml"
-    MIOS_ROOT="$scratch" "$_bin" --write >/dev/null
+    # Clean environment: exported MIOS_* values must not bake into generated units.
+    env -i PATH=/usr/bin:/bin MIOS_ROOT="$scratch" "$_bin" --write >/dev/null
     while IFS= read -r -d '' f; do
         rel="${f#"$scratch/usr/lib/systemd/system/"}"
         unit="${rel%%/*}"; unit="${unit%.d}"; fam="${unit##*.}"

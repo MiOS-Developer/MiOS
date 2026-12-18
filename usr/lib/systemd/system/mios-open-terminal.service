@@ -12,7 +12,6 @@ StartLimitIntervalSec=300
 StartLimitBurst=2
 
 [Service]
-EnvironmentFile=-/etc/mios/userenv.sh
 Type=exec
 User=user
 WorkingDirectory=~

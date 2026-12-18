@@ -8,9 +8,9 @@ Before=display-manager.service
 ConditionVirtualization=microsoft
 
 [Service]
-Type=oneshot
+Type=@base
 ExecStart=/usr/libexec/mios/gpu-pv-detect
-RemainAfterExit=yes
+RemainAfterExit=@base
 
 [Install]
 WantedBy=multi-user.target

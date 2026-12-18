@@ -16,8 +16,8 @@ Before=nvidia-cdi-refresh.service
 # MiOS-1 ever ships nvidia-ctk manually) it falls back to direct generation.
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=@base
+RemainAfterExit=@base
 ExecStartPre=/usr/sbin/modprobe -a nvidia nvidia_uvm nvidia_modeset nvidia_drm
 # /run/cdi declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2).
 ExecStart=/usr/bin/bash -c ' \

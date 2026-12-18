@@ -862,6 +862,35 @@ check_container_ports() {
     fi
 }
 
+# --- ADR-0012 (floats from the SSOT): no [ports].*_internal equals its published sibling ---
+# The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
+check_internal_ports_distinct() {
+    _need_python || return 0
+    local out
+    if out="$(python3 - "$ROOT/usr/share/mios/mios.toml" <<'PY' 2>&1
+import sys, tomllib
+ports = tomllib.load(open(sys.argv[1], 'rb')).get('ports', {})
+pairs = ports.get('internal_pairs')
+bad = []
+if not isinstance(pairs, dict) or not pairs:
+    bad.append("[ports.internal_pairs] is missing or empty in mios.toml")
+else:
+    for internal, published in sorted(pairs.items()):
+        if published not in ports:
+            bad.append(f"[ports].{published} (published sibling of {internal}) is not defined")
+        elif internal in ports and ports[internal] == ports[published]:
+            bad.append(f"[ports].{internal} = {ports[internal]} equals its published sibling {published}")
+if bad:
+    print("\n".join(bad)); sys.exit(1)
+print(f"{len(pairs)} internal/published pairs distinct")
+PY
+    )"; then
+        echo "[98-drift-checks]   $out"
+    else
+        _violations_from "" "$out"
+    fi
+}
+
 # --- every SSOT budget key has a consumer or an itemised shrink-only exemption ---
 check_agent_pipe_budgets() {
     local lint_bin output
@@ -4855,6 +4884,7 @@ main() {
     check_converge_ssot
     check_hummingbird
     check_container_ports
+    check_internal_ports_distinct
     check_bootstrap_sync
     check_templates_parity
     check_cross_repo_equivalence
@@ -5123,6 +5153,7 @@ main() {
     check_portal_home_bundle
     check_llms_txt
     check_native_workspace_gated
+    check_units_generated
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
@@ -5742,6 +5773,21 @@ for dp, dns, fns in os.walk(root):
         _violation "check_native_workspace_gated: CI workflows run cargo test --workspace $ci_steps time(s) for $n_ws workspaces -- every workspace needs its own step"
     else
         echo "[98-drift-checks]   $n_ws workspaces fully member-covered; CI runs cargo test --workspace ($ci_steps steps)"
+    fi
+}
+
+# --- generated systemd units match [units.*] (hand-edited unit fails) ---
+check_units_generated() {
+    local bin out
+    bin="$(_unit_gen_bin)" || {
+        _violation "check_units_generated: mios-unit-gen is not built -- build it in MiOS-DEV: cd tools/native && cargo build -p mios-unit-gen"
+        return 0
+    }
+    # env -i: exported MIOS_* values must not bake into the comparison (see check_pod_quadlets).
+    if out="$(env -i PATH=/usr/bin:/bin "$bin" --check --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   systemd units in sync with mios.toml [units.*] SSOT"
+    else
+        _violations_from "check_units_generated: " "$out"
     fi
 }
 

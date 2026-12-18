@@ -15928,6 +15928,19 @@ stale_fallbacks = []
 # with llm_heavy in the same unit) this register does not measure.
 unbound = ["field_live_chat"]
 
+# check_internal_ports_distinct (task_2103, ADR-0012 float-from-SSOT): each
+# <internal key> = "<published key>" below must hold DIFFERENT values in [ports];
+# an internal listener collapsed onto its published port breaks only at runtime.
+# A pair whose internal key is absent is skipped (searxng has no internal key by
+# design), so declaring it here guards a future one. Declare new pairs here only.
+[ports.internal_pairs]
+searxng_internal   = "searxng"
+firecrawl_internal = "firecrawl"
+crawl4ai_internal  = "crawl4ai"
+cockpit_internal   = "cockpit"
+registry_internal  = "registry"
+pgvector_internal  = "pgvector"
+
 [ports.categories.edge]
 base    = 8050
 stride  = 1
@@ -25851,6 +25864,7 @@ list = [
   { ordinal = "30", name = "dns-config", script = "30-dns-config.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "31", name = "subuid-alloc", script = "31-subuid-alloc.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "33", name = "generate-quadlets", script = "33-generate-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
+  { ordinal = "33b", name = "generate-units", script = "33b-generate-units.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "34", name = "render-quadlets", script = "34-render-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "35", name = "render-ports", script = "35-render-ports.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "36", name = "ceph-k3s", script = "36-ceph-k3s.sh", fatal = false, apply_class = "universal" },
@@ -35649,6 +35663,23 @@ enable = true
 [units."mios-sigpolicy-firstboot.service"]
 enable = true
 
+[units."mios-sigpolicy-firstboot.service".Unit]
+comment = "# AI-hint: First-boot signature-policy enforcement unit (oneshot, sentinel-guarded, degrade-open). Runs mios-sigpolicy-firstboot once; the script no-ops unless [security.sigstore] requests on-disk enforcement.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = 'First-boot container signature-policy enforcement bootstrap'
+After = 'network-online.target'
+Wants = 'network-online.target'
+ConditionPathExists = '!/var/lib/mios/.sigpolicy-enforce-firstboot-done'
+
+[units."mios-sigpolicy-firstboot.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-sigpolicy-firstboot'
+RemainAfterExit = 'yes'
+TimeoutStartSec = '3900'
+SuccessExitStatus = '0 1'
+
+[units."mios-sigpolicy-firstboot.service".Install]
+WantedBy = 'multi-user.target'
+
 [units."mios-git-root-init.service"]
 enable = true
 preset_comment = '''
@@ -37197,3 +37228,14 @@ order = [
   "mios-workspace-peer.service",
   "mios-portal-sessions.timer",
 ]
+
+# AI-hint: opt-in booted devcontainer profile (task 3579); the default devcontainer is unchanged.
+# Selected with `devcontainer up --config .devcontainer/booted/devcontainer.json`: runs
+# privileged with /sbin/init as PID 1 and gates lifecycle commands on systemd readiness.
+[devcontainer.booted]
+config           = ".devcontainer/booted/devcontainer.json"
+default_config   = ".devcontainer/devcontainer.json"
+privileged       = true
+init_command     = "/sbin/init"
+ready_command    = "systemctl is-system-running --wait"
+ready_states     = ["running", "degraded"]
