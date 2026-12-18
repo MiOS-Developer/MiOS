@@ -9,6 +9,7 @@ use thiserror::Error;
 
 pub mod ordering;
 pub mod preset;
+pub mod service_account;
 pub mod tmux_desktop;
 pub mod privilege;
 pub mod role_units;
@@ -1913,6 +1914,8 @@ fn render_units_mode(
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
     validate_units_schema(ssot_toml)?;
     let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
+    let bound = service_account::bind(ssot_toml)?;
+    let ssot_toml = bound.as_str();
     let order = ordering::check_ordering(ssot_toml, None)?;
     if order.failed() {
         return Err(UnitGenError::Ordering(order.errors().join("; ")));
