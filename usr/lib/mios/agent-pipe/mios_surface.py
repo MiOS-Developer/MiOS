@@ -12,6 +12,9 @@ import tempfile
 import sys
 from typing import Any, NamedTuple
 
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import ValidationError as PydanticValidationError
+
 _ROUTE_METHODS = (
     "get", "post", "put", "delete", "patch", "head", "options",
     "websocket", "api_route", "trace",
@@ -33,10 +36,13 @@ def _decorator_methods(dec: ast.Call, method: str) -> tuple[str, ...]:
         if kw.arg == "methods":
             if isinstance(kw.value, ast.Constant) and kw.value.value is None:
                 return ("GET",)
-            if isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)) and all(
-                    isinstance(item, ast.Constant) and isinstance(item.value, str)
-                    for item in kw.value.elts):
-                return tuple(item.value.upper() for item in kw.value.elts)
+            if isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+                verbs: list[str] = []
+                for item in kw.value.elts:
+                    if not (isinstance(item, ast.Constant) and isinstance(item.value, str)):
+                        return (_DYNAMIC,)
+                    verbs.append(item.value.upper())
+                return tuple(verbs)
             return (_DYNAMIC,)
     return ("GET",)
 
@@ -149,6 +155,8 @@ def project_surface(path: str) -> dict[str, Any]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             provided.add(node.name)
             for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call):
+                    continue
                 r = _route_from_decorator(dec)
                 if r:
                     for method in _decorator_methods(dec, r[0]):
@@ -199,6 +207,46 @@ def project_surface(path: str) -> dict[str, Any]:
     }
 
 _MAX_NEST = 1
+
+class SurfaceCounts(BaseModel):
+    """``counts`` block: must equal the lengths of the two lists."""
+    model_config = ConfigDict(extra="forbid")
+    routes: int
+    provided: int
+
+class SurfaceRecord(BaseModel):
+    """Shape of ``surface.generated.json``: sorted, unique, host-path free."""
+    model_config = ConfigDict(extra="forbid")
+    routes: list[str]
+    provided: list[str]
+    counts: SurfaceCounts
+
+    @field_validator("routes", "provided")
+    @classmethod
+    def _sorted_unique(cls, v: list[str]) -> list[str]:
+        if v != sorted(set(v)):
+            raise ValueError("entries must be sorted and unique")
+        return v
+
+    @model_validator(mode="after")
+    def _counts_match(self) -> "SurfaceRecord":
+        if (self.counts.routes, self.counts.provided) != (len(self.routes), len(self.provided)):
+            raise ValueError("counts do not match list lengths")
+        return self
+
+def validate_record(proj: dict[str, Any]) -> dict[str, Any]:
+    """Validate ``proj`` against :class:`SurfaceRecord`; ``ValueError`` on mismatch.
+
+    Output keys are emitted in the model's fixed order, so serialization is stable.
+    """
+    try:
+        return SurfaceRecord.model_validate(proj).model_dump()
+    except PydanticValidationError as exc:
+        raise ValueError(f"surface record invalid: {exc}") from exc
+
+def render(proj: dict[str, Any]) -> str:
+    """Canonical serialization used for --out and stdout: fixed key order, LF, trailing newline."""
+    return json.dumps(validate_record(proj), indent=2, ensure_ascii=False) + "\n"
 
 class _Scan(NamedTuple):
     routers: dict[str, str]                                          # router var -> own prefix
@@ -257,6 +305,8 @@ def _scan_module(tree: ast.Module) -> _Scan:
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call):
+                    continue
                 cand = _router_decorator_candidate(dec)
                 if cand:
                     for method in _decorator_methods(dec, cand[1]):
@@ -347,12 +397,12 @@ def _resolve_router_ref(ref: tuple[str, ...], scan: _Scan, this_file: str,
         return None, None
     if ref[0] == "attr":
         obj, attr = ref[1], ref[2]
-        mod = scan.plain_imports.get(obj)
-        if mod is None and obj in scan.from_imports:
-            mod = scan.from_imports[obj][1]
-        f = _module_file(mod or obj, search_dir)
-        if f:
-            return f, attr
+        amod = scan.plain_imports.get(obj)
+        if amod is None and obj in scan.from_imports:
+            amod = scan.from_imports[obj][1]
+        af = _module_file(amod or obj, search_dir)
+        if af:
+            return af, attr
         return None, None
     return None, None
 
@@ -397,11 +447,11 @@ def project_package(entry_path: str, *, search_dir: str | None = None) -> dict[s
         for ref, mount in entry_scan.app_includes:
             if ref[0] == "name" and ref[1] in entry_scan.routers:
                 continue                            # local router -> already composed in-file
-            f, var = _resolve_router_ref(ref, entry_scan, entry_abs, search_dir)
-            if f is None or var is None:
+            rf, var = _resolve_router_ref(ref, entry_scan, entry_abs, search_dir)
+            if rf is None or var is None:
                 continue                            # external / unresolved -> no fabrication
             for method, path, handler in _collect_router_routes(
-                    f, var, mount, _MAX_NEST, frozenset(), search_dir, cache):
+                    rf, var, mount, _MAX_NEST, frozenset(), search_dir, cache):
                 routes.add(f"{method} {path} -> {handler}")
 
     out_routes = sorted(routes)
@@ -466,7 +516,7 @@ def main(argv: list[str]) -> int:
         if args.search_dir is not None and not args.package:
             parser.error("--search-dir requires --package")
     except SystemExit as exc:
-        return int(exc.code)
+        return exc.code if isinstance(exc.code, int) else 2
     try:
         if args.out is not None and os.path.realpath(args.out) == os.path.realpath(args.target):
             raise ValueError("output must not replace the projection source")
@@ -478,7 +528,7 @@ def main(argv: list[str]) -> int:
             for difference in diffs:
                 sys.stderr.write("    " + difference + "\n")
             return 1 if diffs else 0
-        text = json.dumps(proj, indent=2, ensure_ascii=False) + "\n"
+        text = render(proj)
         if args.out is not None:
             _write_atomic(args.out, text)
         else:
