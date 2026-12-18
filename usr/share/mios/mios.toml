@@ -31989,3 +31989,9 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+[verify_snapshot]
+# AI-hint: Isolated verification trees: tools/mios-verify-snapshot adds a detached scratch worktree at a named commit so measurements never read a tree another agent is editing.
+# AI-related: tools/mios-verify-snapshot, tests/test-task-2439-concurrent-agent-shares-this.py
+root = "/var/tmp/mios-verify"
+default_ref = "HEAD"

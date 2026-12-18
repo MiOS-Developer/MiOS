@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# AI-hint: Create/remove an isolated detached worktree at a named commit for verification runs (no lock on the live tree).
+# AI-related: usr/share/mios/mios.toml, tests/test-task-2439-concurrent-agent-shares-this.py
+# Usage: mios-verify-snapshot create [REF] | path REF | remove DIR | list
+#   create prints the snapshot directory on stdout. Run any reported measurement there.
+#   Env: MIOS_VERIFY_ROOT overrides [verify_snapshot].root; MIOS_VERIFY_REPO selects the repo.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+repo=${MIOS_VERIFY_REPO:-$here}
+toml=$here/usr/share/mios/mios.toml
+cfg() { python3 -I - "$toml" "$1" "$2" <<'PY'
+import sys, tomllib
+try:
+    d = tomllib.load(open(sys.argv[1], "rb")).get("verify_snapshot", {})
+except Exception:
+    d = {}
+print(d.get(sys.argv[2], sys.argv[3]))
+PY
+}
+root=${MIOS_VERIFY_ROOT:-$(cfg root /var/tmp/mios-verify)}
+cmd=${1:-}; shift || true
+case $cmd in
+create)
+  ref=${1:-$(cfg default_ref HEAD)}
+  sha=$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}") || { echo "unknown ref: $ref" >&2; exit 2; }
+  dir=$root/mios-verify-${sha:0:12}-$$-$(date +%s)
+  [ -e "$dir" ] && { echo "exists: $dir" >&2; exit 3; }
+  mkdir -p "$root"
+  git -C "$repo" worktree add --detach --quiet "$dir" "$sha" >&2
+  echo "$dir" ;;
+path) git -C "$repo" rev-parse --verify --quiet "$1^{commit}" ;;
+remove)
+  d=${1:?dir}
+  case $(realpath -m "$d") in "$(realpath -m "$root")"/mios-verify-*) ;; *) echo "refusing: not under $root" >&2; exit 2;; esac
+  git -C "$repo" worktree remove --force "$d" ;;
+list) git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p' | grep -F "$root/" || true ;;
+*) sed -n 3,6p "$0" >&2; exit 64 ;;
+esac
