@@ -22,6 +22,8 @@ use_rust_unit_gen = true # false: automation/33b-generate-units.sh renders every
 # and raise the second when you port or add; never the reverse.
 max_bash_scripts = 297
 min_cargo_tests = 4147
+use_rust_names_registry = false # inert: the Rust generate-names-registry port is not the default until flipped here
+use_rust_version_check = false # inert: the Rust mios-version-check port is not the default until flipped here
 
 # Per-family override of use_rust_unit_gen: false renders that family with the Python reference.
 # A family stays true until its drift-gate is green; a flip never touches the other families.
@@ -5225,6 +5227,9 @@ exempt_files = [
   '^usr/share/mios/windows/Set-MiOSWallpaper\.ps1$',
   '^usr/share/mios/wsl/terminal-profile\.json$',
 ]
+[security.unit_port_float]
+# check_unit_port_float (task_1982): soft reports bare mapped ports in usr/lib/systemd/system units; hard fails on them. Ratchet to hard once the socket and AI-plane families are floated.
+mode = "soft"
 
 [security.nohc_allowlist]
 # SSOT Allowlist for legitimate exceptions to the ports/IPs hardcode check (task_126).
@@ -24846,6 +24851,8 @@ comment = "hash"
 required_header = true
 required_markers = []
 generated = true
+generator = "tools/native/mios-gen/src/pod_quadlets.rs"
+generator_check = "mios-gen pod-quadlets --root {root} --check"
 scaffold = true
 dest_dir = "usr/share/containers/systemd"
 name_prefix = "mios-"
@@ -24859,6 +24866,8 @@ required_header = true
 required_markers = ["[Unit]", "[Container]", "[Install]"]
 required_ordered = ["[Unit]", "[Container]", "[Install]"]
 generated = true
+generator = "tools/native/mios-gen/src/pod_quadlets.rs"
+generator_check = "mios-gen pod-quadlets --root {root} --check"
 scaffold = true
 dest_dir = "usr/share/containers/systemd"
 name_prefix = "mios-"
@@ -24872,6 +24881,8 @@ required_header = true
 required_markers = ["[Unit]", "[Pod]", "[Install]"]
 required_ordered = ["[Unit]", "[Pod]", "[Install]"]
 generated = true
+generator = "tools/native/mios-gen/src/pod_quadlets.rs"
+generator_check = "mios-gen pod-quadlets --root {root} --check"
 scaffold = true
 dest_dir = "usr/share/containers/systemd"
 name_prefix = "mios-"
@@ -24885,6 +24896,8 @@ required_header = true
 required_markers = ["[Unit]", "[Network]", "[Install]"]
 required_ordered = ["[Unit]", "[Network]", "[Install]"]
 generated = true
+generator = "tools/native/mios-gen/src/pod_quadlets.rs"
+generator_check = "mios-gen pod-quadlets --root {root} --check"
 scaffold = true
 dest_dir = "usr/share/containers/systemd"
 name_prefix = "mios-"
@@ -24898,6 +24911,8 @@ required_header = true
 required_markers = ["[Unit]", "[Volume]", "[Install]"]
 required_ordered = ["[Unit]", "[Volume]", "[Install]"]
 generated = true
+generator = "tools/native/mios-gen/src/pod_quadlets.rs"
+generator_check = "mios-gen pod-quadlets --root {root} --check"
 scaffold = true
 dest_dir = "usr/share/containers/systemd"
 name_prefix = "mios-"
@@ -24939,6 +24954,8 @@ required_header = true
 required_markers = ["-- paste into", "## Mandate", "Sub-instructions", "Deliverables", "Self-verification ladder"]
 required_ordered = ["-- paste into", "## Mandate", "## Step 1", "No-op rule", "Sub-instructions", "Deliverables", "Self-verification ladder", "## Report and verdict"]
 generated = true
+generator = "tools/native/xtask/src/main.rs"
+generator_check = "cargo run -q -p xtask -- artifact-prompt --root {root} --check"
 scaffold = true
 fixed_name = "ARTIFACT-PROMPT.md"
 

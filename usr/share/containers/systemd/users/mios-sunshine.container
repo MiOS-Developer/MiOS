@@ -43,6 +43,7 @@ Volume=%h/.config/sunshine:%h/.config/sunshine
 WantedBy=graphical-session.target
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Delegate=yes
 ExecStartPre=/usr/bin/mkdir -p %h/.config/sunshine/cache
 ExecStartPre=-/usr/bin/miosd build-if-missing sunshine

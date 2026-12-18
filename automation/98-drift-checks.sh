@@ -535,6 +535,41 @@ check_rpm_gpgcheck() {
     _violation "check_rpm_gpgcheck: $out"
 }
 
+check_generated_templates() {
+    # [templates.X] generated=true must name a real `generator` and a `{root}` `generator_check` (byte-diff, --check)
+    _need_python || return 0
+    local name cmd first nb
+    while IFS=$'\t' read -r name cmd; do
+        [[ -n "$name" ]] || continue
+        if [[ "$name" == "!"* ]]; then _violation "[templates.${name#!}] generated=true: ${cmd}"; continue; fi
+        first="${cmd%% *}"; cmd="${cmd//\{root\}/$ROOT}"
+        if ! command -v "$first" >/dev/null 2>&1; then
+            nb="$(native_bin "$first" || true)"
+            [[ -n "$nb" ]] && cmd="$nb ${cmd#* }"
+        fi
+        if (cd "$ROOT" && eval "$cmd") >/dev/null 2>&1; then
+            echo "[98-drift-checks]   generated template '$name' matches its generator"
+        else
+            _violation "[templates.$name] generated=true diverges from its generator (${first}); regenerate, do not hand-edit"
+        fi
+    done < <(python3 - "$ROOT" <<'PY'
+import os, sys, tomllib
+root = sys.argv[1]
+t = tomllib.load(open(os.path.join(root, "usr/share/mios/mios.toml"), "rb")).get("templates", {})
+for n, v in sorted(t.items()):
+    if not isinstance(v, dict) or v.get("generated") is not True:
+        continue
+    g, c = v.get("generator"), v.get("generator_check")
+    if not isinstance(g, str) or not os.path.isfile(os.path.join(root, g)):
+        print(f"!{n}\tgenerator missing or not a file")
+    elif not isinstance(c, str) or "{root}" not in c or "--check" not in c:
+        print(f"!{n}\tgenerator_check must be a '{{root}}' command ending in --check")
+    else:
+        print(f"{n}\t{c}")
+PY
+)
+}
+
 check_egress_firewall() {
     local native
     native="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -856,6 +891,56 @@ check_dotfiles_registry_schema() {
     else
         _violations_from "" "$out"
     fi
+}
+
+# --- systemd units carry no bare mapped port (ListenStream / Exec* / Environment) ---
+# A `:PORT` (or a bare numeric ListenStream) equal to a [ports] value must be
+# written ${MIOS_PORT_*}. [security.nohc_allowlist].exempt_patterns are tested
+# against the `[localhost|127.0.0.1]:PORT` token (a wildcard bind is never exempt
+# here: it is the case this guards). Mode: [security.unit_port_float].mode, soft
+# (report, pass) until the socket and AI-plane families land, then hard.
+check_unit_port_float() {
+    _need_python || return 0
+    local out rc=0
+    out="$(python3 - "$ROOT" <<'PYEOF' 2>&1
+import glob, os, re, sys, tomllib
+root = sys.argv[1]
+with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+    d = tomllib.load(fh)
+mode = os.environ.get("MIOS_UNIT_PORT_FLOAT_MODE") or d.get("security", {}).get("unit_port_float", {}).get("mode", "soft")
+ports = {str(v) for v in d.get("ports", {}).values() if isinstance(v, int) and v >= 1024}
+exempt = [re.compile(x) for x in d.get("security", {}).get("nohc_allowlist", {}).get("exempt_patterns", [])]
+key = re.compile(r"^(Listen(Stream|Datagram)|Exec\w+|Environment)\s*=(.*)$")
+tok = re.compile(r"((?:localhost|127\.0\.0\.1)?:)(\d{4,5})(?![\d])")
+hits = []
+for ext in ("service", "socket", "timer", "path"):
+    for f in sorted(glob.glob(os.path.join(root, "usr/lib/systemd/system", "*." + ext))):
+        rel = os.path.relpath(f, root)
+        for n, line in enumerate(open(f, encoding="utf-8", errors="replace"), 1):
+            m = key.match(line.strip())
+            if not m:
+                continue
+            val = m.group(3)
+            cands = [(val, t.group(2)) for t in tok.finditer(val)
+                     if not any(e.search(t.group(0)) for e in exempt)]
+            if m.group(1).startswith("Listen") and val.strip() in ports:
+                cands.append((val, val.strip()))
+            for _, port in cands:
+                if port in ports:
+                    hits.append(f"{rel}:{n}: bare port {port} -- write it ${{MIOS_PORT_*}}")
+                    break
+for h in hits:
+    print(h)
+print(f"unit-port-float mode={mode} bare={len(hits)}")
+sys.exit(1 if hits and mode == "hard" else 0)
+PYEOF
+)" || rc=$?
+    if (( rc != 0 )); then
+        _violations_from "" "$out"; return
+    fi
+    echo "[98-drift-checks]   ${out##*$'\n'}"
+    [[ "$out" == *$'\n'* ]] && printf '%s\n' "${out%$'\n'*}" | sed 's/^/[98-drift-checks]   WARNING: /' >&2
+    return 0
 }
 
 check_dotfiles_projection() {
@@ -2996,6 +3081,28 @@ check_agentpipe_coverage() {
     fi
 }
 
+# --- agent-pipe ruff lint + format drift (task_1782) ---
+check_agentpipe_ruff() {
+    echo "[98-drift-checks] agent-pipe ruff lint + format"
+    local cfg="$ROOT/pyproject.toml" tree="usr/lib/mios/agent-pipe"
+    if ! command -v ruff >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "ruff missing under MIOS_DRIFT_REQUIRE_TOOLS=1"
+        else
+            echo "[98-drift-checks]   WARNING: ruff missing, skipping lint/format gate" >&2
+        fi
+        return 0
+    fi
+    local out
+    if ! out="$(cd "$ROOT" && ruff check --config "$cfg" "$tree" 2>&1)"; then
+        _violations_from "check_agentpipe_ruff: " "$out"
+    elif ! out="$(cd "$ROOT" && ruff format --check --config "$cfg" "$tree" 2>&1)"; then
+        _violations_from "check_agentpipe_ruff: " "$out"
+    else
+        echo "[98-drift-checks]   agent-pipe ruff lint and format clean"
+    fi
+}
+
 check_test_hermeticity() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py test-hermeticity
@@ -4638,6 +4745,7 @@ main() {
     check_no_hardcode_version
     check_no_curl_pipe_sh
     check_pod_quadlets
+    check_generated_templates
     check_egress_firewall
     check_rpm_gpgcheck
     check_blade_dropins
@@ -4653,6 +4761,7 @@ main() {
     check_cross_repo_equivalence
     check_agent_pipe_budgets
     check_no_bare_port_literals
+    check_unit_port_float
     check_dotfiles_projection
     check_dotfiles_registry_schema
     check_edge_generators
@@ -4735,6 +4844,7 @@ main() {
     check_python_lint
     check_agentpipe_mypy
     check_agentpipe_coverage
+    check_agentpipe_ruff
     check_test_hermeticity
     check_negative_test_coverage
     check_soft_mode_not_committed
@@ -4784,6 +4894,8 @@ main() {
     check_db_ssot_export
     check_pip_audit
     check_libexec_build_cruft
+    check_floated_env_backed
+    check_migration_toggles
     check_legibility_ratchet
     check_grandfather_ceiling
     check_legacy_archive
@@ -6132,6 +6244,56 @@ check_pip_audit() {
     local out; out="$("$bin" -r "$lock" --no-deps --disable-pip --progress-spinner off 2>&1)" || {
         _violations_from "check_pip_audit: " "$out"; return; }
     echo "[98-drift-checks]   no known-vulnerable Python pins"
+}
+
+# --- task_2003: every unit floating ${MIOS_*} is backed by an EnvironmentFile and the var is resolver-produced ---
+check_floated_env_backed() {
+    echo "[98-drift-checks] every floated MIOS_* is produced by the resolver and backed by an EnvironmentFile"
+    [[ "$(uname -s)" == Linux ]] || { echo "[98-drift-checks]   SOFT-skip: not Linux"; return 0; }
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 - <<'PYEOF' 2>&1
+import pathlib, re, sys
+base = pathlib.Path("usr/share/mios/reference/env-baseline.txt")
+if not base.is_file():
+    sys.exit(0)
+prod = {l.split("=", 1)[0] for l in base.read_text().splitlines() if "=" in l}
+back = re.compile(r"^EnvironmentFile=-?/etc/mios/(userenv\.sh|install\.env)\s*$")
+flt = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)[^}]*\}|\$(MIOS_[A-Z0-9_]+)")
+dirv = re.compile(r"^(Exec\w*|Environment|Listen\w+|Label|PublishPort|Annotation)=")
+ext = {".service", ".socket", ".container", ".timer", ".path"}
+for d in ("usr/lib/systemd/system", "usr/share/containers/systemd", "etc/systemd/system"):
+    for p in sorted(pathlib.Path(d).rglob("*")):
+        if p.suffix not in ext or not p.is_file():
+            continue
+        lines = [l.strip() for l in p.read_text(errors="replace").splitlines()]
+        names = {m.group(1) or m.group(2) for l in lines if dirv.match(l) for m in flt.finditer(l)}
+        if not names:
+            continue
+        if not any(back.match(l) for l in lines):
+            print("%s floats %s without EnvironmentFile=-/etc/mios/userenv.sh" % (p, ",".join(sorted(names))))
+        for n in sorted(names - prod):
+            print("%s floats %s not produced by the resolver" % (p, n))
+PYEOF
+)"
+    [[ -z "$out" ]] || { _violations_from "check_floated_env_backed: " "$out"; return; }
+    echo "[98-drift-checks]   all floated MIOS_* are produced and backed"
+}
+
+# --- [migration] exists and every inert Rust-cutover toggle still defaults to the bash/legacy path ---
+check_migration_toggles() {
+    echo "[98-drift-checks] [migration] table present; inert cutover toggles default to false"
+    _need_python || return 0
+    local out; out="$(python3 - "${MIOS_VENDOR_TOML:-$ROOT/usr/share/mios/mios.toml}" <<'PYEOF' 2>&1
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb")).get("migration")
+if not isinstance(t, dict):
+    sys.exit("check_migration_toggles: [migration] table is missing")
+bad = [k for k in ("use_rust_names_registry", "use_rust_version_check") if t.get(k) is not False]
+if bad:
+    sys.exit("check_migration_toggles: inert toggle(s) not false: " + ", ".join(bad))
+PYEOF
+    )" || { _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   [migration] inert toggles default false"
 }
 
 main "$@"
