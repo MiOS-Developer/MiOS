@@ -24881,6 +24881,17 @@ max_leaked_fixtures = 0
 # 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
 max_checks_without_negative = 14
 
+[tests.registration]
+# tools/check-registrations.py (pre-commit via .githooks/, and check_registrations
+# in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
+# file behind with nothing calling it. These are the files it reads.
+gate = "automation/98-drift-checks.sh"
+harness = "tests/drift-gate-negatives.sh"
+tool_globs = ["tools/check-*.py", "tools/check-*.sh"]
+consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "tests/drift-gate-negatives.sh", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
+# Files that may exist without a caller, by basename; empty by design.
+exempt = []
+
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
 # hours, so the build stops first and the job can still store what it compiled

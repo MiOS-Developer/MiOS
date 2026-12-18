@@ -4347,6 +4347,24 @@ test_negatives_registered() {
     log "check_negatives_registered negative test passed"
 }
 
+test_registrations() {
+    log "Testing check_registrations"
+    local gate="${ROOT}/automation/98-drift-checks.sh"
+    local bak; bak="$(mktemp)"; cp "$gate" "$bak"
+
+    # A rewrite drops the dispatch line and leaves the function behind.
+    sed -i '/^    check_negatives_registered$/d' "$gate"
+    _neg_gate check_registrations && {
+        cp "$bak" "$gate"; rm -f "$bak"
+        die "check_registrations passed with a defined check missing from main()"
+    }
+
+    cp "$bak" "$gate"; rm -f "$bak"
+    _neg_gate check_registrations \
+        || die "check_registrations failed after restoration"
+    log "check_registrations negative test passed"
+}
+
 test_variant_registry() {
     log "Testing check_variant_registry"
     local toml="${ROOT}/usr/share/mios/mios.toml"
@@ -7449,6 +7467,7 @@ _run_test test_leaked_fixtures
     _run_test test_manpages
     _run_test test_temp_fixture_cleanup
     _run_test test_negatives_registered
+    _run_test test_registrations
 
     # A negative test nobody invokes looks like coverage in a file listing
     # and provides none; check_negatives_registered keeps this list whole.

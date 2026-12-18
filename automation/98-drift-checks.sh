@@ -4386,6 +4386,7 @@ main() {
     check_verify_images
     check_temp_fixture_cleanup
     check_negatives_registered
+    check_registrations
     check_tracked_readable
     check_leaked_fixtures
     check_native_twinless
@@ -4955,6 +4956,14 @@ check_negatives_registered() {
     _need_python || return 0
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py negatives-registered 2>&1)" || { _violations_from "check_negatives_registered: " "$out"; return; }
     echo "[98-drift-checks]   no orphaned negative tests, and the untested-check count is within its ratchet"
+}
+
+# --- a concurrent rewrite must not silently drop a gate registration ---
+check_registrations() {
+    echo "[98-drift-checks] every tools/check-* is called and every check_ function is dispatched"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-registrations.py tree 2>&1)" || { _violations_from "check_registrations: " "$out"; return; }
+    echo "[98-drift-checks]   no orphaned check tool and no undispatched check"
 }
 
 # --- test suite cleans up all temporary fixtures and directories ---
