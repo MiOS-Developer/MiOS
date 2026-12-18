@@ -19,6 +19,224 @@ pub enum UnitGenError {
     Toml(#[from] toml::de::Error),
     #[error("Golden master verification error: {0}")]
     GoldenMaster(String),
+    /// A `[units.*]` entry whose shape is not the typed schema. Rendered as a
+    /// source-span report (miette's layout: message, `--> line:col`, the
+    /// offending line with a caret) without adding a dependency to this crate.
+    #[error("{0}")]
+    Schema(SchemaError),
+}
+
+/// Where and why a `[units.<name>.<Section>]` entry broke the typed schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaError {
+    pub unit: String,
+    pub message: String,
+    /// 1-based line of the offending header or key in the validated text.
+    pub line: usize,
+    pub column: usize,
+    pub source_line: String,
+}
+
+impl std::fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pad = self.line.to_string().len();
+        write!(
+            f,
+            "x [units.{unit}] {msg}\n{sp:pad$}--> mios.toml:{line}:{col}\n{sp:pad$} |\n{line} | {src}\n{sp:pad$} | {caret:w$}^",
+            unit = self.unit,
+            msg = self.message,
+            sp = "",
+            pad = pad,
+            line = self.line,
+            col = self.column,
+            src = self.source_line,
+            caret = "",
+            w = self.column.saturating_sub(1),
+        )
+    }
+}
+
+/// One systemd directive value: what `render_units_mode` knows how to emit.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum Directive {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+    List(Vec<String>),
+}
+
+type Extra = BTreeMap<String, Directive>;
+
+/// `[units.<name>.Unit]`; unlisted directives land in `extra`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct UnitSection {
+    pub description: Option<Directive>,
+    pub after: Option<Directive>,
+    pub before: Option<Directive>,
+    pub wants: Option<Directive>,
+    pub requires: Option<Directive>,
+    #[serde(rename = "ConditionVirtualization")]
+    pub condition_virtualization: Option<Directive>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `[units.<name>.Service]`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct ServiceSection {
+    #[serde(rename = "Type")]
+    pub kind: Option<Directive>,
+    pub exec_start: Option<Directive>,
+    pub environment: Option<Directive>,
+    pub protect_system: Option<Directive>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `[units.<name>.Install]`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct InstallSection {
+    pub wanted_by: Option<Directive>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `[units.<name>.Timer|Path|Socket|Mount|Slice|Scope]`: directives only.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct DirectiveSection {
+    #[serde(flatten)]
+    pub directives: Extra,
+}
+
+/// One `[units.<name>]` table: sections plus `comment` / `comment_<n>` prose.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct UnitDef {
+    pub unit: Option<UnitSection>,
+    pub service: Option<ServiceSection>,
+    pub install: Option<InstallSection>,
+    pub timer: Option<DirectiveSection>,
+    pub path: Option<DirectiveSection>,
+    pub socket: Option<DirectiveSection>,
+    pub mount: Option<DirectiveSection>,
+    pub slice: Option<DirectiveSection>,
+    pub scope: Option<DirectiveSection>,
+    /// Only prose may sit beside the sections; a stray table fails to parse here.
+    #[serde(flatten)]
+    pub comments: BTreeMap<String, String>,
+}
+
+/// The unit type a `[units.*]` key names: the extension, looking through a
+/// drop-in path (`x.service.d/10.conf` is a service).
+fn unit_type(name: &str) -> &str {
+    let base = name.split('/').next().unwrap_or(name);
+    let base = base.strip_suffix(".d").unwrap_or(base);
+    base.rsplit('.').next().unwrap_or("")
+}
+
+/// Locate `needle` (a header or key) at/after line `from`; (line, column, text).
+fn find_span(lines: &[&str], from: usize, needle: &str) -> Option<(usize, usize, String)> {
+    for (i, l) in lines.iter().enumerate().skip(from) {
+        if let Some(c) = l.find(needle) {
+            return Some((i + 1, c + 1, l.to_string()));
+        }
+    }
+    None
+}
+
+/// Deserialize every `[units.*]` table into the typed schema. Returns how many
+/// units were checked. The first bad shape is reported with its source span.
+pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
+    let doc: toml::Value = toml::from_str(ssot_toml)?;
+    let Some(units) = doc.get("units").and_then(|u| u.as_table()) else {
+        return Ok(0);
+    };
+    let lines: Vec<&str> = ssot_toml.lines().collect();
+    let mut checked = 0;
+    for (name, val) in units {
+        // A bare string is a name alias (`forge = "mios-forge.service"`).
+        let Some(table) = val.as_table() else { continue };
+        let at = |from_header: &str, key: Option<&str>, message: String| {
+            let q = format!("[units.\"{name}\"");
+            let u = format!("[units.{name}");
+            let h0 = find_span(&lines, 0, &q).or_else(|| find_span(&lines, 0, &u));
+            let h = h0.clone().and_then(|(l, _, _)| {
+                find_span(&lines, l - 1, &format!(".{from_header}]")).filter(|_| !from_header.is_empty())
+            });
+            let (hl, hc, ht) = h.or(h0).unwrap_or((1, 1, lines.first().unwrap_or(&"").to_string()));
+            let (line, column, source_line) = key
+                .and_then(|k| {
+                    let (_, _, _) = (hl, hc, &ht);
+                    let mut i = hl;
+                    while i < lines.len() && !(i > hl && lines[i].starts_with('[')) {
+                        let t = lines[i].trim_start();
+                        if t.starts_with(k) || t.starts_with(&format!("\"{k}\"")) {
+                            return Some((i + 1, lines[i].len() - t.len() + 1, lines[i].to_string()));
+                        }
+                        i += 1;
+                    }
+                    None
+                })
+                .unwrap_or((hl, hc, ht));
+            UnitGenError::Schema(SchemaError {
+                unit: name.clone(),
+                message,
+                line,
+                column,
+                source_line,
+            })
+        };
+        let def: UnitDef = val.clone().try_into().map_err(|e: toml::de::Error| {
+            let msg = e.message().to_string();
+            let sec = ["Unit", "Service", "Install", "Timer", "Path", "Socket", "Mount", "Slice", "Scope"]
+                .into_iter()
+                .find(|s| table.get(*s).and_then(|v| v.as_table()).is_some_and(|t| {
+                    t.values().any(|v| !matches!(v, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Array(_)))
+                }))
+                .unwrap_or("");
+            let key = table.get(sec).and_then(|v| v.as_table()).and_then(|t| {
+                t.iter()
+                    .find(|(_, v)| !matches!(v, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Array(_)))
+                    .map(|(k, _)| k.clone())
+            });
+            let top = table.iter().find(|(k, v)| v.is_table() && !k.chars().next().is_some_and(|c| c.is_uppercase())).map(|(k, _)| k.clone());
+            let key = key.or(top);
+            at(sec, key.as_deref(), format!("is not a unit definition: {msg}"))
+        })?;
+        // Each section belongs to exactly one unit type.
+        let ty = unit_type(name);
+        for (sec, present, owner) in [
+            ("Service", def.service.is_some(), "service"),
+            ("Timer", def.timer.is_some(), "timer"),
+            ("Path", def.path.is_some(), "path"),
+            ("Socket", def.socket.is_some(), "socket"),
+            ("Mount", def.mount.is_some(), "mount"),
+            ("Slice", def.slice.is_some(), "slice"),
+            ("Scope", def.scope.is_some(), "scope"),
+        ] {
+            if present && ty != owner && !ty.is_empty() {
+                return Err(at(sec, None, format!("section [{sec}] is only valid in a .{owner} unit, not .{ty}")));
+            }
+        }
+        // `${MIOS_PORT_*}` placeholders stay text here: they are baked at deploy.
+        for (sec, tbl) in table {
+            if let Some(t) = tbl.as_table() {
+                for (k, v) in t {
+                    if let toml::Value::Array(a) = v {
+                        if a.iter().any(|i| !i.is_str()) {
+                            return Err(at(sec, Some(k), format!("[{sec}] {k} must be an array of strings")));
+                        }
+                    }
+                }
+            }
+        }
+        checked += 1;
+    }
+    Ok(checked)
 }
 
 /// First line of every drop-in this projection writes. A projection path that
@@ -1483,6 +1701,7 @@ fn render_units_mode(
     ssot_toml: &str,
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
+    validate_units_schema(ssot_toml)?;
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
@@ -2628,5 +2847,42 @@ worker_memory_mib = 3072
             ),
             "25s"
         );
+    }
+}
+
+#[cfg(test)]
+mod units_schema_tests {
+    use super::*;
+
+    const GOOD: &str = r#"[units."a.service".Unit]
+Description = "A"
+[units."a.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/bin/a --port ${MIOS_PORT_X}"
+[units."a.service".Install]
+WantedBy = "multi-user.target"
+"#;
+
+    #[test]
+    fn typed_schema_accepts_good_and_keeps_port_placeholders() {
+        assert_eq!(validate_units_schema(GOOD).unwrap(), 1);
+        assert!(render_units(GOOD).unwrap()["a.service"].contains("${MIOS_PORT_X}"));
+    }
+
+    #[test]
+    fn typed_schema_reports_a_span_for_bad_shapes() {
+        let bad_type = GOOD.replace("\"oneshot\"", "{ a = 1 }");
+        let e = validate_units_schema(&bad_type).unwrap_err().to_string();
+        assert!(e.contains("--> mios.toml:4:1") && e.contains("Type"), "{e}");
+        let wrong_section = GOOD.replace("a.service", "a.timer");
+        let e = validate_units_schema(&wrong_section).unwrap_err().to_string();
+        assert!(e.contains("only valid in a .service unit"), "{e}");
+        assert!(render_units(&wrong_section).is_err());
+    }
+
+    #[test]
+    fn shipped_ssot_validates() {
+        let ssot = include_str!("../../../../usr/share/mios/mios.toml");
+        assert!(validate_units_schema(ssot).unwrap() > 60);
     }
 }
