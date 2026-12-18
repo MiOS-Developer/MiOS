@@ -31989,3 +31989,14 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# AI-hint: opt-in booted devcontainer profile (task 3579); the default devcontainer is unchanged.
+# Selected with `devcontainer up --config .devcontainer/booted/devcontainer.json`: runs
+# privileged with /sbin/init as PID 1 and gates lifecycle commands on systemd readiness.
+[devcontainer.booted]
+config           = ".devcontainer/booted/devcontainer.json"
+default_config   = ".devcontainer/devcontainer.json"
+privileged       = true
+init_command     = "/sbin/init"
+ready_command    = "systemctl is-system-running --wait"
+ready_states     = ["running", "degraded"]
