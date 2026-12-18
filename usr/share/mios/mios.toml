@@ -80,6 +80,7 @@ root = [
   "mios-ha-bootstrap.service",
   "mios-mok-enroll.service",
   "mios-luks-enroll.service",
+  "mios-sigpolicy-firstboot.service",
   "mios-ceph-bootstrap.service",
   "mios-freeipa-enroll.service",
   "mios-hermes-worker.service",
@@ -227,6 +228,7 @@ legacy_root = [
 "mios-k3s-init.service" = "Joins or seeds the k3s cluster: writes /etc/rancher and /var/lib/rancher and starts k3s, which are root-owned."
 "mios-libvirtd-setup.service" = "Defines libvirt networks and storage pools and adjusts group membership for the KVM stack; needs the system libvirt socket."
 "mios-ha-bootstrap.service" = "Bootstraps Pacemaker/corosync, which writes cluster configuration under /etc and /var/lib and uses privileged cluster ports."
+"mios-sigpolicy-firstboot.service" = "One-time first-boot signature-policy enforcement: writes /etc/containers policy files and runs bootc/skopeo steps that are root-only."
 "mios-mok-enroll.service" = "Queues Machine Owner Key enrolment through mokutil and touches EFI variables; firmware access is root-only."
 "mios-luks-enroll.service" = "Binds LUKS keyslots to the TPM with systemd-cryptenroll; opens the block device and the TPM, both root-only."
 "mios-ceph-bootstrap.service" = "Runs cephadm/ceph bootstrap: creates monitors and OSDs on raw block devices and manages containers as root."
