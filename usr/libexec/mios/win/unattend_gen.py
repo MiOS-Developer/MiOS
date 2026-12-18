@@ -89,6 +89,7 @@ class UnattendConfig:
     bypass_ram: bool = True
     bypass_storage: bool = True
     bypass_cpu: bool = True
+    bypass_nro: bool = True  # skip the OOBE network/MSA requirement (offline install)
     disable_telemetry: bool = True
     enable_dev_mode: bool = True
     enable_long_paths: bool = True
@@ -252,6 +253,8 @@ class UnattendGenerator:
         if self.config.disable_telemetry:
             spec_cmds.append(("Disable Telemetry", "reg add HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection /v AllowTelemetry /t REG_DWORD /d 0 /f"))
             spec_cmds.append(("Disable Consumer Features", "reg add HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent /v DisableWindowsConsumerFeatures /t REG_DWORD /d 1 /f"))
+        if self.config.bypass_nro:
+            spec_cmds.append(("Bypass OOBE Network Requirement", "reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1 /f"))
         if self.config.enable_dev_mode:
             spec_cmds.append(("Enable Developer Mode", "reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d 1 /f"))
         if self.config.enable_long_paths:
