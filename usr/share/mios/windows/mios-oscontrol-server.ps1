@@ -117,6 +117,7 @@ if (-not $Uninstall) {
     if (-not $PSBoundParameters.ContainsKey('Port')) { $Port = Read-MiosOscontrolPort $ConfigPath }
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid OS-control port' }
 }
+if (-not $Uninstall) { Import-MiosOscontrolPolicy $ConfigPath }
 $taskName = 'MiOS-OSControl-Server'
 $fwName   = "MiOS - oscontrol ($Port/tcp)"
 $logDir   = Join-Path $env:LOCALAPPDATA 'mios\oscontrol\logs'
@@ -131,6 +132,103 @@ function Write-MiosStatus([string]$Text, [ConsoleColor]$Color) {
 function Info($m){ Write-MiosStatus "  [*] $m" Cyan }
 function Ok($m)  { Write-MiosStatus "  [+] $m" Green }
 function Warn($m){ Write-MiosStatus "  [!] $m" Yellow }
+
+# ---- request-boundary policy (task 1943) --------------------------------------
+# Defaults mirror [windows.oscontrol] in mios.toml; the runtime SSOT projection
+# (windows.oscontrol) overrides them when present. Every request is checked
+# against this policy BEFORE it reaches an input or launch primitive.
+$script:OscPolicy = @{
+    max_body_bytes   = 65536
+    max_type_chars   = 4096
+    max_args_chars   = 1024
+    max_combo_chars  = 64
+    source_cidrs     = @('127.0.0.0/8', '::1/128', '100.64.0.0/10', '172.16.0.0/12')
+    launch_schemes   = @('steam', 'epic', 'uplay', 'ms-settings', 'com.epicgames.launcher')
+    launch_bare      = @('notepad', 'calc', 'mspaint', 'explorer', 'taskmgr', 'snippingtool', 'wordpad')
+    launch_denied    = @('cmd', 'powershell', 'pwsh', 'wscript', 'cscript', 'mshta', 'rundll32', 'regsvr32',
+                         'msiexec', 'bash', 'wsl', 'reg', 'regedit', 'certutil', 'bitsadmin', 'schtasks',
+                         'sc', 'net', 'netsh', 'curl', 'ssh', 'conhost', 'wmic', 'forfiles', 'installutil',
+                         'msbuild', 'cmstp', 'powershell_ise')
+}
+function Import-MiosOscontrolPolicy([string]$Path) {
+    try {
+        $o = (Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json).windows.oscontrol
+        if ($null -eq $o) { return }
+        foreach ($k in @($script:OscPolicy.Keys)) {
+            $v = $o.$k
+            if ($null -eq $v) { continue }
+            if ($script:OscPolicy[$k] -is [array]) { $script:OscPolicy[$k] = @($v | ForEach-Object { "$_" }) }
+            elseif ($v -is [int] -or $v -is [long]) { if ($v -gt 0) { $script:OscPolicy[$k] = [int]$v } }
+        }
+    } catch { }
+}
+function Test-MiosAddressInCidr([System.Net.IPAddress]$Ip, [string]$Cidr) {
+    $parts = $Cidr -split '/'
+    $net = $null
+    if ($parts.Count -ne 2 -or -not [System.Net.IPAddress]::TryParse($parts[0], [ref]$net)) { return $false }
+    $bits = 0
+    if (-not [int]::TryParse($parts[1], [ref]$bits)) { return $false }
+    $a = $Ip.GetAddressBytes(); $b = $net.GetAddressBytes()
+    if ($a.Length -ne $b.Length -or $bits -lt 0 -or $bits -gt (8 * $a.Length)) { return $false }
+    for ($i = 0; $i -lt $a.Length -and $bits -gt 0; $i++) {
+        $take = [Math]::Min(8, $bits)
+        $mask = (0xFF -shl (8 - $take)) -band 0xFF
+        if (($a[$i] -band $mask) -ne ($b[$i] -band $mask)) { return $false }
+        $bits -= $take
+    }
+    return $true
+}
+# True only for a parsable source address inside the loopback / tailnet / WSL scope.
+function Test-MiosSourceAllowed($Address) {
+    $ip = $null
+    if ($Address -is [System.Net.IPAddress]) { $ip = $Address }
+    elseif (-not [System.Net.IPAddress]::TryParse("$Address", [ref]$ip)) { return $false }
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    foreach ($c in $script:OscPolicy.source_cidrs) { if (Test-MiosAddressInCidr $ip $c) { return $true } }
+    return $false
+}
+# Bare app name: no path separators, drive/scheme colons, traversal, wildcards or control characters.
+function Test-MiosAppNameShape([string]$Name) {
+    return ($Name.Length -ge 1 -and $Name.Length -le 128 -and $Name -match "^[A-Za-z0-9][A-Za-z0-9 ._+&'()\-]*$" -and $Name -notmatch '\.\.')
+}
+# Launch gate. Returns @{ ok; reason } -- a launch target is accepted only when it is a protocol URI on
+# the scheme allowlist, or a bare name that is not on the denied-binary list. Paths, UNC shares,
+# shell: URIs, wildcards and traversal are refused; installed apps still resolve through the
+# Start-Menu / Start-Apps indexes inside Resolve-LaunchTarget.
+function Test-MiosLaunchRequest([string]$Name, [string]$AppArgs) {
+    $n = "$Name".Trim()
+    if (-not $n) { return @{ ok = $false; reason = 'empty app name' } }
+    if ($n.Length -gt 260) { return @{ ok = $false; reason = 'app name too long' } }
+    if ($n -match '[\x00-\x1f\x7f]') { return @{ ok = $false; reason = 'control characters in app name' } }
+    if ($AppArgs) {
+        if ($AppArgs.Length -gt $script:OscPolicy.max_args_chars) { return @{ ok = $false; reason = 'args too long' } }
+        if ($AppArgs -match '[\x00-\x08\x0a-\x1f\x7f]') { return @{ ok = $false; reason = 'control characters in args' } }
+    }
+    if ($n -match '^([A-Za-z][A-Za-z0-9+.\-]*):(?!\\|/\\)') {
+        $scheme = $Matches[1].ToLowerInvariant()
+        if ($n -match '^[A-Za-z]:[\\/]') { return @{ ok = $false; reason = 'filesystem path launch not allowed' } }
+        if ($script:OscPolicy.launch_schemes -contains $scheme) { return @{ ok = $true; reason = 'scheme' } }
+        return @{ ok = $false; reason = "scheme '$scheme' not allowlisted" }
+    }
+    if ($n -match '[\\/]' -or $n -match '^[A-Za-z]:') { return @{ ok = $false; reason = 'path launch not allowed' } }
+    if (-not (Test-MiosAppNameShape $n)) { return @{ ok = $false; reason = 'invalid app name' } }
+    $stem = ([IO.Path]::GetFileNameWithoutExtension($n)).ToLowerInvariant()
+    if ($script:OscPolicy.launch_denied -contains $stem) { return @{ ok = $false; reason = "'$stem' is not launchable" } }
+    return @{ ok = $true; reason = 'name' }
+}
+# Request-body validators: return $null when fine, else the rejection message.
+function Test-MiosTypeText([string]$Text) {
+    if ($Text.Length -gt $script:OscPolicy.max_type_chars) { return "text exceeds $($script:OscPolicy.max_type_chars) characters" }
+    return $null
+}
+function Test-MiosKeyCombo([string]$Combo) {
+    if ($Combo.Length -gt $script:OscPolicy.max_combo_chars) { return 'combo too long' }
+    # modifiers + one key token; SendKeys metacharacters ({ } ( ) ~ ^ % +-repeat) are never accepted raw.
+    if ($Combo -notmatch '^((ctrl|alt|shift|win)\+){0,3}([A-Za-z0-9]|F([1-9]|1[0-9]|2[0-4])|enter|tab|esc|escape|space|backspace|delete|home|end|up|down|left|right|pageup|pagedown|insert)$') {
+        return 'combo not in the allowed modifier+key form'
+    }
+    return $null
+}
 
 # ---- scheduled-task install / uninstall (mirrors mios-igpu-server.ps1) -------
 if ($Uninstall) {
@@ -1209,8 +1307,10 @@ function Get-StartAppsIndex {
 function Resolve-LaunchTarget($name) {
     $n = $name.Trim()
     if (-not $n) { return @{ target = ''; resolution = 'empty' } }
-    # Direct path / protocol / URL -> hand straight to Start-Process.
-    if ($n -match '^[a-zA-Z]:\\' -or $n -match '^[a-zA-Z][a-zA-Z0-9+.\-]*:' -or (Test-Path $n -ErrorAction SilentlyContinue)) {
+    $gate = Test-MiosLaunchRequest $n ''
+    if (-not $gate.ok) { return @{ target = ''; resolution = 'rejected'; reason = $gate.reason } }
+    # Protocol URI on the scheme allowlist (the gate above refused paths and other schemes).
+    if ($n -match '^[a-zA-Z][a-zA-Z0-9+.\-]*:') {
         return @{ target = $n; resolution = 'explicit' }
     }
     # For known browsers, return bare .exe so Windows resolves it via App Paths registry,
@@ -1255,8 +1355,10 @@ function Resolve-LaunchTarget($name) {
 
     # A selected path remains a dispatch error if broken; only a bare unresolved
     # name with native file-not-found evidence may fall through to another OS.
-    $resolution = if ($n -match '[/\\:]') { 'explicit' } else { 'unresolved_name' }
-    return @{ target = $n; resolution = $resolution }
+    # A bare name that no index knows reaches Start-Process (PATH lookup) only when allowlisted;
+    # anything else stays a fast miss, so mios-launch falls back to the Linux side.
+    if ($script:OscPolicy.launch_bare -contains $lower) { return @{ target = $n; resolution = 'unresolved_name' } }
+    return @{ target = ''; resolution = 'unresolved_name'; reason = 'not an installed or allowlisted app' }
 }
 
 # FIRE a launch on this node's desktop, then poll for the window.
@@ -1264,7 +1366,9 @@ function Invoke-LaunchAndVerify($app, $appArgs = '', $position = 'default', $ver
     # Window-match needle: prefer the human title hint -- a steam:// URI or a
     # shell:appsFolder string never appears in a window title, so verifying a
     # game by $app would always miss. Falls back to resolved verify_hint or $app.
-    $resolved = Resolve-LaunchTarget $app
+    $argGate = Test-MiosLaunchRequest $app $appArgs
+    if (-not $argGate.ok) { $appArgs = ''; $resolved = @{ target = ''; resolution = 'rejected'; reason = $argGate.reason } }
+    else { $resolved = Resolve-LaunchTarget $app }
     $target = $resolved.target
     $wname = if (-not [string]::IsNullOrWhiteSpace($verifyName)) {
         $verifyName
@@ -1382,6 +1486,7 @@ function Read-JsonBody($ctx) {
     $body = ''
     $reader = New-Object System.IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
     try { $body = $reader.ReadToEnd() } finally { $reader.Close() }
+    if ($body.Length -gt $script:OscPolicy.max_body_bytes) { return $null }
     if (-not $body) { return $null }
     try { return ($body | ConvertFrom-Json) } catch { return $null }
 }
@@ -1420,6 +1525,15 @@ while ($listener.IsListening) {
         $path   = $ctx.Request.Url.AbsolutePath.TrimEnd('/')
         if ($path -eq '') { $path = '/' }
 
+        # Source scope enforced here, not only by the firewall rule: loopback, tailnet (100.64/10) and WSL (172.16/12).
+        if (-not (Test-MiosSourceAllowed $ctx.Request.RemoteEndPoint.Address)) {
+            Write-JsonResponse $ctx 403 @{ ok = $false; error = 'source address outside the allowed scope' }
+            continue
+        }
+        if ($ctx.Request.ContentLength64 -gt $script:OscPolicy.max_body_bytes) {
+            Write-JsonResponse $ctx 413 @{ ok = $false; error = 'request body too large' }
+            continue
+        }
         # A web page reaches a loopback port too. Its browser always says so, and no program of the owner sends these.
         if ($ctx.Request.Headers['Origin'] -or $ctx.Request.Headers['Sec-Fetch-Site']) {
             Write-JsonResponse $ctx 403 @{ ok = $false; error = 'a web page may not use this service' }
@@ -1441,6 +1555,7 @@ while ($listener.IsListening) {
             $body = ''
             $reader = New-Object System.IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
             try { $body = $reader.ReadToEnd() } finally { $reader.Close() }
+            if ($body.Length -gt $script:OscPolicy.max_body_bytes) { $body = '' }
             $app = ''; $args = ''; $position = 'default'; $verify = ''
             if ($body) {
                 try {
@@ -1525,6 +1640,11 @@ while ($listener.IsListening) {
                 if ($b.PSObject.Properties.Name -contains 'hwnd')   { $hwnd = [int]$b.hwnd }
             }
             $r = $null
+            $reject = $null
+            if ($op -eq 'type') { $reject = Test-MiosTypeText $text }
+            elseif ($op -eq 'key-combo') { $reject = Test-MiosKeyCombo $combo }
+            elseif ($op -eq 'key') { $reject = Test-MiosKeyCombo $name }
+            if ($reject) { Write-JsonResponse $ctx 400 @{ ok = $false; error = $reject }; continue }
             switch ($op) {
                 'mouse-move'   { $r = Invoke-MouseMove $x $y }
                 'click'        { $r = Invoke-Click $x $y $button }

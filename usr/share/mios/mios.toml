@@ -10647,6 +10647,20 @@ probe_timeout_ms = 800
 microsoft_account_reason = "{account} on {host} is linked to a Microsoft account: Windows RDP signs in with local MiOS accounts only, so NLA refuses .\\{account}. Switch it to a local account on {host} yourself: Settings > Accounts > Your info > Sign in with a local account instead. Until then the Sunshine stream shows the console with no sign-in."
 
 # ----------------------------------------------------------------------------
+# [windows.oscontrol] -- request-boundary policy of the Windows mios-oscontrol-server (loopback
+# executor that types, presses keys and launches apps). Enforced per request, not only by the firewall.
+# ----------------------------------------------------------------------------
+[windows.oscontrol]
+max_body_bytes = 65536
+max_type_chars = 4096                    # /input/type payload cap
+max_args_chars = 1024                    # /launch args cap
+max_combo_chars = 64
+source_cidrs   = ["127.0.0.0/8", "::1/128", "100.64.0.0/10", "172.16.0.0/12"]   # loopback, tailnet, WSL
+launch_schemes = ["steam", "epic", "uplay", "ms-settings", "com.epicgames.launcher"]
+launch_bare    = ["notepad", "calc", "mspaint", "explorer", "taskmgr", "snippingtool", "wordpad"]   # bare names launchable without a Start-Menu match
+launch_denied  = ["cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "msiexec", "bash", "wsl", "reg", "regedit", "certutil", "bitsadmin", "schtasks", "sc", "net", "netsh", "curl", "ssh", "conhost", "wmic", "forfiles", "installutil", "msbuild", "cmstp", "powershell_ise"]
+
+# ----------------------------------------------------------------------------
 # [remote.vnc] -- VNC (RFB 3.8) into a MiOS desktop for VeNCrypt-capable VNC clients:
 # TigerVNC, Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot
 # drive Hyprland, so this is the wlroots-protocol path: wayvnc (the upstream build of
