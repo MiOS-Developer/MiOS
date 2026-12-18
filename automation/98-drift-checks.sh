@@ -2812,6 +2812,22 @@ check_ssot_lint_equivalence() {
     echo "[98-drift-checks]   97-ssot-lint passes the tree and names a planted orphan placeholder"
 }
 
+check_namespace_census() {
+    # referenced-MINUS-resolved: a consumer reading a MIOS_* name the resolver never
+    # emits is a silent empty/fallback bug. Fails on any NEW orphan consumer; the
+    # committed census is the baseline, [namespace_census].allow_orphans the allowlist.
+    local lint
+    lint="$(native_bin mios-ssot-lint "${MIOS_SSOT_LINT_BIN:-}")" || {
+        _violation "check_namespace_census: native mios-ssot-lint is required"
+        return
+    }
+    if MIOS_SSOT_LINT_ROOT="$ROOT" "$lint" census --check "$ROOT/usr/share/mios/reference/namespace-census.tsv"; then
+        echo "[98-drift-checks]   namespace census: no new orphan-consumer MIOS_* names"
+        return 0
+    fi
+    _violation "namespace census found a new orphan-consumer MIOS_* name -- emit it from mios.toml, add it to [namespace_census].allow_orphans, or regenerate with mios-ssot-lint census --write usr/share/mios/reference/namespace-census.tsv"
+}
+
 check_gate_index() {
     local gen
     gen="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -4238,6 +4254,7 @@ main() {
     check_firstboot_tier
     check_bound_image_store
     check_rechunk_budget
+    check_namespace_census
     check_python_lint
     check_agentpipe_mypy
     check_test_hermeticity

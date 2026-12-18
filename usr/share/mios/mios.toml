@@ -23739,6 +23739,14 @@ purged = [
   'M-[0-9]{2}',
 ]
 
+# [namespace_census] -- task_2070. `mios-ssot-lint census --check` fails on any
+# MIOS_* name a consumer reads that the resolver never emits (orphan-consumer)
+# unless it is already in reference/namespace-census.tsv or listed here.
+# allow_orphans = deliberate degrade-open readers that supply their own default.
+[namespace_census]
+allow_orphans = [
+]
+
 [docs]
 # Measured floor; 0 was never enforced. Ratchet DOWN only. task_2242.
 max_stale_refs              = 0
