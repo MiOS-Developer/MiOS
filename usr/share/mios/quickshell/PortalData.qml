@@ -17,7 +17,7 @@
 // (session expired) `authed` flips back to false so the UI can re-prompt.
 //
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py
-// usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Theme.qml,
+// usr/share/mios/quickshell/PortalLoginPopup.qml, usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Theme.qml,
 // usr/share/mios/quickshell/ServicesView.qml, usr/share/mios/quickshell/SwarmView.qml
 //
 // Uses QML's built-in XMLHttpRequest (core Qt Quick JS environment, not a
@@ -64,6 +64,10 @@ QtObject {
 
     property int refreshIntervalMs: 15000
 
+    signal loginSucceeded()
+    signal loginFailed(string reason)
+    signal sessionExpired()
+
     property Timer _poll: Timer {
         interval: portal.refreshIntervalMs
         running: portal.authed
@@ -71,10 +75,22 @@ QtObject {
         onTriggered: portal.refresh()
     }
 
-    function _request(method, path, body, onOk) {
+    function _parseError(responseText, fallback) {
+        try {
+            const parsed = JSON.parse(responseText)
+            if (parsed && typeof parsed.error === "string" && parsed.error.length > 0) return parsed.error
+        } catch (e) {
+            // not JSON: keep the status-based message
+        }
+        return fallback
+    }
+
+    // Returns true when the request was sent; onErr(reason) runs on any failure.
+    function _request(method, path, body, onOk, onErr) {
         if (!portal.baseUrl) {
             portal.lastError = "Portal port unavailable. Check [ports].agent_pipe."
-            return
+            if (onErr) onErr(portal.lastError)
+            return false
         }
         const xhr = new XMLHttpRequest()
         xhr.open(method, portal.baseUrl + path)
@@ -89,52 +105,79 @@ QtObject {
             if (xhr.readyState !== XMLHttpRequest.DONE) return
             portal.loading = false
             if (xhr.status === 401) {
+                const wasAuthed = portal.authed
                 portal.authed = false
                 portal.token = ""
-                portal.lastError = "session expired -- call login() again"
+                if (path === "/login") {
+                    portal.lastError = portal._parseError(xhr.responseText, "Invalid password")
+                } else {
+                    portal.lastError = portal._parseError(xhr.responseText, "session expired -- sign in again")
+                    if (wasAuthed) portal.sessionExpired()
+                }
+                if (onErr) onErr(portal.lastError)
+                return
+            }
+            if (xhr.status === 0) {
+                portal.lastError = "Unable to reach Portal"
+                if (onErr) onErr(portal.lastError)
                 return
             }
             if (xhr.status < 200 || xhr.status >= 300) {
-                portal.lastError = "HTTP " + xhr.status + " on " + path
+                portal.lastError = portal._parseError(xhr.responseText, "HTTP " + xhr.status + " on " + path)
+                if (onErr) onErr(portal.lastError)
                 return
             }
             try {
                 onOk(JSON.parse(xhr.responseText))
-                portal.lastError = ""
+                if (path !== "/login" && portal.authed) portal.lastError = ""
             } catch (e) {
                 portal.lastError = "bad JSON from " + path + ": " + e
+                if (onErr) onErr(portal.lastError)
             }
         }
         portal.loading = true
         xhr.send(body)
+        return true
     }
 
-    // Call with the operator's MiOS Portal password (same one Cockpit PAM
-    // and the web Portal's /login page use -- mios.toml [identity]
-    // .default_password / [portal].password). Never store the password
-    // itself; only the resulting signed token is kept, in memory.
+    // Called by PortalLoginPopup.qml (or any caller) with the operator's MiOS Portal password. The password is
+    // only encoded into the one login request; only the resulting signed token is kept, in memory.
     function login(password) {
-        _request("POST", "/login", "password=" + encodeURIComponent(password),
+        const value = (password === undefined || password === null) ? "" : String(password)
+        if (value.trim().length === 0) {
+            portal.lastError = "Password is required"
+            portal.loginFailed(portal.lastError)
+            return false
+        }
+        return _request("POST", "/login", "password=" + encodeURIComponent(value),
             function (json) {
-                if (json.token) {
+                if (json && typeof json.token === "string" && json.token.length > 0) {
                     portal.token = json.token
                     portal.authed = true
+                    portal.lastError = ""
+                    portal.loginSucceeded()
                     portal.refresh()
                 } else {
-                    portal.lastError = json.error || "login failed"
+                    portal.lastError = (json && json.error) ? String(json.error) : "login failed"
+                    portal.loginFailed(portal.lastError)
                 }
-            })
+            },
+            function (reason) { portal.loginFailed(reason) })
     }
 
     function refresh() {
         if (!portal.authed) return
         _request("GET", "/portal/stats", undefined,
             function (json) {
+                if (!portal.authed) return
                 portal.stats = json
                 portal.services = Array.isArray(json.services) ? json.services : []
             })
         _request("GET", "/portal/swarm", undefined,
-            function (json) { portal.swarmNodes = json.nodes || json.agents || json })
+            function (json) {
+                if (!portal.authed) return
+                portal.swarmNodes = json.nodes || json.agents || json
+            })
     }
 
     function restartService(serviceId) {
@@ -146,6 +189,8 @@ QtObject {
     function logout() {
         token = ""
         authed = false
+        loading = false
+        lastError = ""
         stats = ({})
         services = []
         swarmNodes = []

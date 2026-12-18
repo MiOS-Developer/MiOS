@@ -80,7 +80,7 @@ GlassSurface {
             Text {
                 text: swarmView.portal && swarmView.portal.authed
                     ? (swarmView.swarmRows.length + " nodes")
-                    : "sign in via PortalData"
+                    : "Sign in"
                 textFormat: Text.PlainText
                 color: swarmView.portal && swarmView.portal.lastError
                     ? swarmView.theme.error
@@ -89,6 +89,12 @@ GlassSurface {
                 font.pixelSize: swarmView.theme.smallFontSize
                 height: parent.height
                 verticalAlignment: Text.AlignVCenter
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !(swarmView.portal && swarmView.portal.authed)
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: PortalLogin.request()
+                }
             }
 
             GlassSurface {

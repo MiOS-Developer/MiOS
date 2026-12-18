@@ -340,6 +340,7 @@ FocusScope {
             }
         }
         PortalData { id: portalData }
+        PortalLoginPopup { portal: portalData; hostActive: ex.open }
         Loader {
             id: portalPaneLoader
             width: parent.width
