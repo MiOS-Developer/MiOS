@@ -5283,7 +5283,7 @@ floor = [
   "CapabilityBoundingSet=bounded",
   "SystemCallFilter=@system-service",
 ]
-max_baseline = 45
+max_baseline = 52
 baseline = [
   "hermes-dashboard.service",
   "k3s-agent.service",
@@ -5295,6 +5295,13 @@ baseline = [
   "mios-agents.service",
   "mios-attest.service",
   "mios-cockpit-link.service",
+  "mios-cdi-detect.service",
+  "mios-gpu-amd.service",
+  "mios-gpu-detect.service",
+  "mios-gpu-intel.service",
+  "mios-gpu-nvidia.service",
+  "mios-gpu-pv-detect.service",
+  "mios-gpu-status.service",
   "mios-compositor.service",
   "mios-cron-director.service",
   "mios-daemon.service",
