@@ -1804,6 +1804,50 @@ fn peer_candidates(c: &Config, peer: &serde_json::Value, windows_host: bool) -> 
             )
         })
         .collect();
+    // A Windows peer named by several [[terminal.sessions.peers]] routes (its native-windows
+    // shell AND a native ssh route to its WSL guest on the forwarded port) is one machine: the
+    // native route is the guest and keeps only the roles reached through a host (MiOS-DEV),
+    // the Windows routes keep the rest, and the guest nests under the Windows route -- one
+    // host with its MiOS-DEV inside, not two look-alike roots carrying the same roles.
+    if configured && !windows_host && !c.node_os.contains(&os) {
+        let guest_roles: Vec<String> = c
+            .remote
+            .as_ref()
+            .map(|catalogue| {
+                catalogue
+                    .roles
+                    .iter()
+                    .filter(|role| !role.reach_via.is_empty())
+                    .map(|role| role.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let host = routes
+            .iter()
+            .zip(out.iter())
+            .find(|(route, _)| route.backend != PeerBackend::Native)
+            .map(|(_, (node, _))| node.name.clone());
+        if let Some(host) = host {
+            for (route, (node, _)) in routes.iter().zip(out.iter_mut()) {
+                if route.backend == PeerBackend::Native {
+                    let mine: Vec<String> = node
+                        .roles
+                        .iter()
+                        .filter(|role| guest_roles.contains(role))
+                        .cloned()
+                        .collect();
+                    if !mine.is_empty() {
+                        node.roles = mine;
+                    }
+                    if node.parent.is_none() && !c.hosted_on.contains_key(&node.name) {
+                        node.parent = Some(host.clone());
+                    }
+                } else if node.roles.iter().any(|role| !guest_roles.contains(role)) {
+                    node.roles.retain(|role| !guest_roles.contains(role));
+                }
+            }
+        }
+    }
     // Its WSL guest (MiOS-DEV) has no tailnet address of its own: it is reached through this
     // host's forward of [ports].ssh_wsl, its host key trusted under the guest's own name.
     if foreign && !windows_host && !c.guest_suffix.is_empty() {
@@ -2464,7 +2508,7 @@ impl Tree<'_> {
         if self.searching {
             return true;
         }
-        let closed = key == OTHER_DEVICES || key.starts_with("rd:");
+        let closed = key == OTHER_DEVICES || key == OFFLINE_HOSTS || key.starts_with("rd:");
         closed == self.toggled.contains(key)
     }
 
@@ -2485,6 +2529,12 @@ impl Tree<'_> {
             && node.ssh_only.is_some()
             && !self.parent.contains(&Some(i))
             && self.parent[i].is_none()
+    }
+
+    /// A remote host that is offline, and so is every node nested under it.
+    fn offline(&self, i: usize) -> bool {
+        let node = &self.nodes[i];
+        !node.local && !node.online && self.children(i).into_iter().all(|j| self.offline(j))
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
@@ -2646,8 +2696,33 @@ impl Tree<'_> {
             roots.retain(|&i| i != first);
             roots.insert(0, first);
         }
-        for root in roots {
+        // Hosts that are offline with everything they run go in one closed group at the end, so
+        // the hosts that can be opened now lead the list.
+        let (offline, live): (Vec<usize>, Vec<usize>) =
+            roots.into_iter().partition(|&i| self.offline(i));
+        for root in live {
             self.node(root, 0, &mut out);
+        }
+        if !offline.is_empty() {
+            out.push((
+                Some(Choice::Toggle(OFFLINE_HOSTS.into())),
+                Line::from(format!(
+                    "{}Offline{}{}",
+                    self.mark(OFFLINE_HOSTS),
+                    self.g.sep,
+                    offline
+                        .iter()
+                        .map(|&i| self.nodes[i].name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                Style::default().add_modifier(Modifier::BOLD | Modifier::DIM),
+            ));
+            if self.open(OFFLINE_HOSTS) {
+                for i in offline {
+                    self.node(i, 1, &mut out);
+                }
+            }
         }
         let others: Vec<usize> = (0..self.nodes.len()).filter(|&i| self.other(i)).collect();
         if !others.is_empty() && *self.view != MenuView::Remote {
@@ -2673,6 +2748,8 @@ impl Tree<'_> {
 
 /// The closed group of tailnet devices that are not (yet) MiOS hosts.
 const OTHER_DEVICES: &str = "group:other";
+/// The closed group of hosts that are offline with every node they run.
+const OFFLINE_HOSTS: &str = "group:offline";
 
 fn menu_rows(context: MenuContext<'_>) -> Vec<Row> {
     let MenuContext {
@@ -7000,6 +7077,90 @@ mod tests {
         assert_eq!(windows.roles, ["windows"]);
         assert_eq!(windows.host_name, "MIOS-1");
         assert_eq!(windows.dns_name, "mios-1.t.ts.net");
+    }
+
+    #[test]
+    fn a_windows_peers_two_routes_are_one_host_with_its_mios_dev_inside() {
+        let mut c = remote_cfg();
+        c.peers = vec![
+            PeerConfig {
+                node: "mios-x570".into(),
+                label: Some("mios-x570 dev".into()),
+                ssh_port: Some(22),
+                ..PeerConfig::default()
+            },
+            PeerConfig {
+                node: "mios-x570".into(),
+                label: Some("mios-x570 windows".into()),
+                backend: PeerBackend::NativeWindows,
+                ..PeerConfig::default()
+            },
+        ];
+        let status = serde_json::json!({ "Peer": {
+            "c": { "DNSName": "mios-x570.t.ts.net.", "HostName": "X570", "OS": "windows",
+                   "Online": true, "Tags": ["tag:mios-dev"], "TailscaleIPs": ["100.64.0.3"] }
+        }});
+        let nodes: Vec<Node> = collect_tailscale_candidates(&c, status.to_string().as_bytes())
+            .into_iter()
+            .map(|(node, _)| node)
+            .collect();
+        let dev = nodes.iter().find(|n| n.name == "mios-x570 dev").unwrap();
+        let win = nodes
+            .iter()
+            .find(|n| n.name == "mios-x570 windows")
+            .unwrap();
+        assert_eq!(dev.roles, ["dev"]);
+        assert!(win.roles.contains(&"windows".to_owned()), "{:?}", win.roles);
+        assert!(!win.roles.contains(&"dev".to_owned()), "{:?}", win.roles);
+        assert_eq!(dev.parent.as_deref(), Some("mios-x570 windows"));
+        let mut all = vec![local(&["mios"])];
+        all.extend(nodes);
+        let parent = hosting(&c, &all);
+        let (d, w) = (
+            all.iter().position(|n| n.name == "mios-x570 dev").unwrap(),
+            all.iter()
+                .position(|n| n.name == "mios-x570 windows")
+                .unwrap(),
+        );
+        assert_eq!(parent[d], Some(w));
+        // Control: an unconfigured Windows peer keeps its own roles and nests nothing.
+        c.peers.clear();
+        let alone = collect_tailscale_candidates(&c, status.to_string().as_bytes());
+        assert!(alone
+            .iter()
+            .all(|(node, _)| node.parent.is_none() || node.name.ends_with(&c.guest_suffix)));
+    }
+
+    #[test]
+    fn offline_hosts_close_into_one_group_after_the_live_ones() {
+        let c = remote_cfg();
+        let f = Fleet::new();
+        let (up, down) = (f.name("blade", 1), f.name("blade", 2));
+        let mut gone = f.host(&down, 2, &["blade"]);
+        gone.online = false;
+        let nodes = vec![local(&["mios"]), gone, f.host(&up, 1, &["blade"])];
+        let lines = texts(&tree_table(&c, &nodes, MenuView::Systems, &[], ""));
+        let find = |needle: &str| lines.iter().position(|l| l.contains(needle));
+        let group = find("Offline").unwrap_or_else(|| panic!("{lines:#?}"));
+        assert!(find(&up).unwrap() < group, "{lines:#?}");
+        assert!(lines[group].contains(&down));
+        // Closed by default: the offline host has no row of its own until the group opens.
+        assert_eq!(
+            lines.iter().filter(|l| l.contains(&down)).count(),
+            1,
+            "{lines:#?}"
+        );
+        let opened = texts(&tree_table(
+            &c,
+            &nodes,
+            MenuView::Systems,
+            &[OFFLINE_HOSTS.to_owned()],
+            "",
+        ));
+        assert!(
+            opened.iter().filter(|l| l.contains(&down)).count() > 1,
+            "{opened:#?}"
+        );
     }
 
     /// The selector with the vendor catalogue and the vendor Windows judge, as config() builds it.
