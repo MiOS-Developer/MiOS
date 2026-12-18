@@ -77,6 +77,84 @@ impl WalkRules {
     }
 }
 
+/// Canonical `MIOS_*` name of a dotted SSOT path: upper-cased, every character
+/// outside `[A-Z0-9_]` becomes `_`, `MIOS_` prefixed once. Same rule as
+/// mios-resolver's `names::canonical_name`; the walk invariants below are
+/// stated against it.
+pub fn canonical_key(path: &str) -> String {
+    let body: String = path
+        .to_uppercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if body.starts_with("MIOS_") {
+        body
+    } else {
+        format!("MIOS_{body}")
+    }
+}
+
+fn walk_into(table: &toml::Table, prefix: &str, out: &mut Vec<String>) {
+    for (k, v) in table {
+        let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        match v {
+            Value::Table(child) => walk_into(child, &path, out),
+            _ => out.push(path),
+        }
+    }
+}
+
+/// Every leaf of `data` as a dotted path, in lexical path order (the order is
+/// a property of the walk, not of the toml crate's table backing).
+pub fn leaf_paths(data: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Value::Table(t) = data {
+        walk_into(t, "", &mut out);
+    }
+    out.sort();
+    out
+}
+
+/// Groups of distinct leaf paths that flatten to one `MIOS_*` key.
+/// Empty means the walk is collision-free for `data`.
+pub fn key_collisions(data: &Value) -> Vec<(String, Vec<String>)> {
+    let mut by_key: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for path in leaf_paths(data) {
+        by_key.entry(canonical_key(&path)).or_default().push(path);
+    }
+    by_key.into_iter().filter(|(_, p)| p.len() > 1).collect()
+}
+
+fn merge_into(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Table(b), Value::Table(o)) => {
+            for (k, v) in o {
+                match b.get_mut(k) {
+                    Some(slot) => merge_into(slot, v),
+                    None => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
+/// `base` with drop-ins applied under systemd `.d` semantics: ascending
+/// lexical file-name order, a later file overriding an earlier one, tables
+/// merged key by key. The result does not depend on the order `dropins` is
+/// given in.
+pub fn merge_dropins(base: &Value, dropins: &[(String, Value)]) -> Value {
+    let mut ordered: Vec<&(String, Value)> = dropins.iter().collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = base.clone();
+    for (_, v) in ordered {
+        merge_into(&mut out, v);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +207,108 @@ mod tests {
         assert!(r.excluded_sections().is_empty());
         assert_eq!(r.mostly_dead_sections().iter().collect::<Vec<_>>(), ["ai"]);
         assert!(r.emit_keep().is_empty());
+    }
+
+    mod walk_props {
+        use super::*;
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestError, TestRunner};
+
+        // Segments that cannot flatten alike: lowercase alnum, no `_`/`-`.
+        const SAFE: &str = "[a-z][a-z0-9]{0,4}";
+        // Segments that can: they mix in `_` and `-`, the colliding class.
+        const WILD: &str = "[a-c][a-c_-]{0,2}";
+
+        fn tree(seg: &'static str) -> impl Strategy<Value = Value> {
+            let leaf = any::<i64>().prop_map(Value::Integer);
+            leaf.prop_recursive(3, 24, 4, move |inner| {
+                prop::collection::btree_map(seg, inner, 1..4)
+                    .prop_map(|m| Value::Table(m.into_iter().collect()))
+            })
+            .prop_filter("root must be a table", |v| v.is_table())
+        }
+
+        fn reversed(v: &Value) -> Value {
+            match v {
+                Value::Table(t) => {
+                    Value::Table(t.iter().rev().map(|(k, x)| (k.clone(), reversed(x))).collect())
+                }
+                x => x.clone(),
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn walk_is_deterministic(v in tree(WILD)) {
+                prop_assert_eq!(leaf_paths(&v), leaf_paths(&v.clone()));
+                prop_assert_eq!(leaf_paths(&v), leaf_paths(&reversed(&v)));
+                prop_assert_eq!(key_collisions(&v), key_collisions(&reversed(&v)));
+            }
+
+            #[test]
+            fn walk_order_is_lexical_and_unique(v in tree(WILD)) {
+                let p = leaf_paths(&v);
+                prop_assert!(p.windows(2).all(|w| w[0] < w[1]));
+            }
+
+            #[test]
+            fn dropins_apply_in_lexical_order_whatever_the_input_order(
+                vals in prop::collection::vec(0i64..100, 1..6)
+            ) {
+                let dropins: Vec<(String, Value)> = vals.iter().enumerate()
+                    .map(|(i, n)| {
+                        let mut t = toml::Table::new();
+                        t.insert("k".into(), Value::Integer(*n));
+                        (format!("{i:02}-x.toml"), Value::Table(t))
+                    }).collect();
+                let base = Value::Table(toml::Table::new());
+                let mut rev = dropins.clone();
+                rev.reverse();
+                let merged = merge_dropins(&base, &dropins);
+                prop_assert_eq!(&merged, &merge_dropins(&base, &rev));
+                prop_assert_eq!(merged["k"].as_integer(), vals.last().copied());
+            }
+
+            #[test]
+            fn safe_segments_never_collide(v in tree(SAFE)) {
+                prop_assert!(key_collisions(&v).is_empty());
+            }
+
+            #[test]
+            fn reported_collisions_are_exact(v in tree(WILD)) {
+                let paths = leaf_paths(&v);
+                let keys: std::collections::BTreeSet<_> =
+                    paths.iter().map(|p| canonical_key(p)).collect();
+                let dup = paths.len() - keys.len();
+                let reported: usize =
+                    key_collisions(&v).iter().map(|(_, p)| p.len() - 1).sum();
+                prop_assert_eq!(dup, reported);
+            }
+        }
+
+        #[test]
+        fn a_colliding_table_is_detected() {
+            let v: Value = toml::from_str("[a]\nb_c = 1\n[a.b]\nc = 2\n").unwrap();
+            let c = key_collisions(&v);
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0].0, "MIOS_A_B_C");
+            assert_eq!(c[0].1, ["a.b.c", "a.b_c"]);
+        }
+
+        #[test]
+        fn a_colliding_generator_fails_and_shrinks_to_two_leaves() {
+            let mut runner = TestRunner::new(Config { failure_persistence: None, ..Config::default() });
+            let r = runner.run(&tree(WILD), |v| {
+                prop_assert!(key_collisions(&v).is_empty());
+                Ok(())
+            });
+            match r {
+                Err(TestError::Fail(_, minimal)) => {
+                    assert_eq!(leaf_paths(&minimal).len(), 2, "{minimal:?}");
+                    assert_eq!(key_collisions(&minimal).len(), 1);
+                }
+                other => panic!("expected a shrunk collision, got {other:?}"),
+            }
+        }
     }
 }

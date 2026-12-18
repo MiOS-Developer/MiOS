@@ -6,3 +6,6 @@ edition.workspace = true
 
 [dependencies]
 toml.workspace = true
+
+[dev-dependencies]
+proptest = "1.4"
