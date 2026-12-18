@@ -7,6 +7,7 @@
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
+mod compliance_gate;
 #[cfg(target_os = "linux")]
 mod compositor;
 #[cfg(target_os = "linux")]
@@ -609,6 +610,8 @@ enum Commands {
         #[command(subcommand)]
         action: root_tree::RootCommand,
     },
+    /// OpenSCAP scan-only build gate: [compliance] config, datastream, oscap run, severity verdict
+    ComplianceGate(compliance_gate::ComplianceGateArgs),
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
     ShellWatchdog {
@@ -2476,6 +2479,7 @@ async fn main() {
         Commands::Root { action } => {
             std::process::exit(root_tree::run(action.clone()));
         }
+        Commands::ComplianceGate(args) => std::process::exit(compliance_gate::run(args)),
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {
             if let Err(error) = shell_watchdog::run(action).await {
