@@ -1,0 +1,19 @@
+{
+  "catalog": {
+    "svc": {"params": {"mode": {"enum": ["start", "stop", "it's"]}, "level": {"enum": ["1", "2"]}, "free": {"type": "string"}}},
+    "net": {"params": {"proto": {"enum": ["tcp", "udp"]}}}
+  },
+  "synonyms": {"svc": {"mode": ["m", "action"]}},
+  "cases": [
+    {"tool": "svc", "args": {"mode": "restart"}},
+    {"tool": "svc", "args": {"action": "bogus"}},
+    {"tool": "svc", "args": {"mode": "it's ok"}},
+    {"tool": "svc", "args": {"level": 3}},
+    {"tool": "svc", "args": {"level": true}},
+    {"tool": "svc", "args": {"mode": ["start", "x"]}},
+    {"tool": "net", "args": {"proto": "icmp\n"}},
+    {"tool": "net", "args": {"proto": "tcp"}},
+    {"tool": "net", "args": {"proto": "  "}},
+    {"tool": "none", "args": {"proto": "x"}}
+  ]
+}
