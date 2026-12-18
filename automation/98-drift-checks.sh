@@ -693,6 +693,52 @@ check_no_curl_pipe_sh() {
     fi
 }
 
+# task_2141 (ADR-0003): a step that fetches over the network must record what it
+# resolved. Per-file: any automation/NN-*.sh with a fetch site (scurl|curl|wget|
+# mios_fetch_verified) needs a mios_record_resolved/record_version/binaries.tsv
+# record, or an entry with a reason in [security.binary_fetch_exempt] (SSOT).
+check_fetch_recorded() {
+    _need_python || return 0
+    local out
+    out="$(python3 - "$ROOT" <<'PYEOF' 2>&1
+import re, sys, tomllib
+from pathlib import Path
+root = Path(sys.argv[1])
+exempt = tomllib.load(open(root / "usr/share/mios/mios.toml", "rb")).get("security", {}).get("binary_fetch_exempt", {})
+fetch = re.compile(r"(?<![\w-])(scurl|curl|wget|mios_fetch_verified)\s")
+rec = re.compile(r"mios_record_resolved|record_version|binaries\.tsv")
+bad = []
+seen = set()
+for f in sorted((root / "automation").glob("[0-9][0-9]-*.sh")):
+    if f.name.startswith("98-"):
+        continue
+    lines = [l for l in f.read_text(errors="replace").splitlines() if not l.lstrip().startswith("#")]
+    text = "\n".join(lines)
+    fetches, recs = bool(fetch.search(text)), bool(rec.search(text))
+    if f.name in exempt:
+        seen.add(f.name)
+        if not str(exempt[f.name]).strip():
+            bad.append(f"{f.name}: exempt entry has no reason")
+        elif recs:
+            bad.append(f"{f.name}: exempt but records; remove the exempt entry")
+        elif not fetches:
+            bad.append(f"{f.name}: exempt but has no fetch site; remove the entry")
+    elif fetches and not recs:
+        bad.append(f"{f.name}: fetches over the network with no record_version/mios_record_resolved")
+for name in exempt:
+    if name not in seen:
+        bad.append(f"{name}: exempt entry names a step that does not exist")
+print("\n".join(bad))
+PYEOF
+)" || true
+    if [[ -n "$out" ]]; then
+        printf '%s\n' "$out" | sed 's/^/    /' >&2
+        _violation "FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]"
+    else
+        echo "[98-drift-checks]   every automation fetch records a binaries.tsv/version row or is SSOT-exempt"
+    fi
+}
+
 check_no_hardcode_version() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-version-lint"
@@ -4935,6 +4981,7 @@ main() {
     check_no_hardcode
     check_no_hardcode_version
     check_no_curl_pipe_sh
+    check_fetch_recorded
     check_pod_quadlets
     check_generated_templates
     check_k3s_workloads
