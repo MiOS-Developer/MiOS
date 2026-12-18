@@ -2295,7 +2295,7 @@ system_dlls = [
 
 [build.native.categories.cli]
 binaries = [
-  "generate-names-registry", "mios-ai-config", "mios-aiplane-lint", "mios-bake-plan",
+  "generate-names-registry", "mios-ai-config", "mios-diagnostics", "mios-aiplane-lint", "mios-bake-plan",
   "mios-browser", "mios-comment-lex", "mios-drift-runner", "mios-edge-status", "mios-hardcode-lint", "mios-render-quadlets",
   "mios-resolver", "mios-size-ceiling", "mios-ssot-lint", "mios-task", "mios-toml-get",
   "mios-template-compile", "mios-template-conform", "mios-toolchain-pin",
