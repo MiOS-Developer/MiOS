@@ -22,7 +22,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 import mios_credentials
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
-from mios_pipe.routing import portal_proxy, portal_term
+from mios_pipe.routing import portal_config, portal_proxy, portal_term
+from mios_pipe.routing.portal_config import run_db_reseed_bg  # noqa: F401 -- background task; also named by tests
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -713,36 +714,6 @@ async def portal_proxy_ws_route(ws: WebSocket, port: int, path: str):
     await portal_proxy.proxy_ws(ws, port, path, {int(s["port"]): s for s in _PORTAL_SERVICES},
                                 ws_connect=websockets.connect if websockets else None)
 
-def run_db_reseed_bg():
-    import tempfile
-    import subprocess
-
-    import mios_toml
-    from mios_pipe.kernel.config import to_toml
-
-    tmp_path = None
-    try:
-        merged = mios_toml.load_merged()
-        with tempfile.NamedTemporaryFile(suffix=".toml", delete=False, mode="w", encoding="utf-8") as tmp:
-            tmp.write(to_toml(merged))
-            tmp_path = tmp.name
-
-        env = os.environ.copy()
-        env["MIOS_TOML"] = tmp_path
-        env["MIOS_VENDOR_TOML"] = tmp_path
-
-        seeder_path = os.environ.get("MIOS_SEED_DB_CONFIG", "/usr/libexec/mios/seed-db-config.py")
-
-        subprocess.run([sys.executable, seeder_path], env=env, check=True)
-    except Exception:
-        log.error("Failed to run background db-config re-seed")
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
-
 @portal_router.get("/portal/config")
 async def get_portal_config(request: Request):
     """GET /portal/config -> the layered mios.toml, redacted like miosd's GET."""
@@ -813,70 +784,12 @@ async def post_portal_config(request: Request, background_tasks: BackgroundTasks
         log.error("Failed to save configuration")
         return JSONResponse({"error": UNRESOLVED_REFUSAL if isinstance(e, TiersUnresolved) else "Unable to save configuration"}, status_code=500)
 
-_THEME_RENDER_BIN = os.environ.get(
-    "MIOS_THEME_RENDER", "/usr/libexec/mios/mios-dotfiles-render")
-
-def _portal_user_toml_path() -> str:
-    """The user-layer override path, resolved exactly like mios_toml's USER
-    layer: $MIOS_USER_TOML, else $XDG_CONFIG_HOME/mios/mios.toml, else
-    ~/.config/mios/mios.toml. Read-only -- used only to report presence."""
-    return (os.environ.get("MIOS_USER_TOML")
-            or os.path.join(
-                os.environ.get("XDG_CONFIG_HOME",
-                               os.path.expanduser("~/.config")),
-                "mios", "mios.toml"))
-
-def _portal_theme_check() -> dict:
-    """Run ``mios-theme-render check`` and report the projection state WITHOUT
-    ever writing. Returns {state, exit, summary}: state is 'PASS' (exit 0),
-    'FAIL' (non-zero exit), or 'unknown' (the check could not be run at all --
-    degrade-open, never raises). summary is the first PASS/FAIL line emitted."""
-    import subprocess
-    try:
-        proc = subprocess.run([_THEME_RENDER_BIN, "check"],
-                              capture_output=True, text=True, timeout=12)
-    except Exception:  # noqa: BLE001 -- binary absent / timeout -> unknown
-        return {"state": "unknown", "exit": None, "summary": ""}
-    blob = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    summary = ""
-    for line in blob.splitlines():
-        if "PASS:" in line or "FAIL:" in line:
-            summary = line.strip()
-            break
-    return {"state": "PASS" if proc.returncode == 0 else "FAIL",
-            "exit": proc.returncode, "summary": summary}
-
-def _portal_config_status() -> dict:
-    merged: dict = {}
-    try:
-        import mios_toml
-        merged = mios_toml.load_merged() or {}
-    except Exception:  # noqa: BLE001 -- fall back to the single-file tomllib read
-        merged = _portal_toml() or {}
-    identity = merged.get("identity") if isinstance(
-        merged.get("identity"), dict) else {}
-    meta = merged.get("meta") if isinstance(merged.get("meta"), dict) else {}
-    user = str(identity.get("mios_user") or identity.get("username") or "")
-    version = str(meta.get("mios_version") or "")
-    sections = sum(1 for v in merged.values() if isinstance(v, dict))
-    user_path = _portal_user_toml_path()
-    try:
-        override = os.path.isfile(user_path)
-    except Exception:  # noqa: BLE001
-        override = False
-    theme = _portal_theme_check()
-    return {"user": user, "version": version, "sections": sections,
-            "override": override, "override_path": user_path,
-            "theme": theme.get("state", "unknown"),
-            "theme_exit": theme.get("exit"),
-            "theme_summary": theme.get("summary", "")}
-
 @portal_router.get("/portal/config/status")
 async def get_portal_config_status(request: Request):
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
     try:
-        status = await asyncio.to_thread(_portal_config_status)
+        status = await asyncio.to_thread(portal_config.portal_config_status, _portal_toml)
         return JSONResponse(status)
     except Exception as e:  # noqa: BLE001 -- never crash the dashboard fetch
         log.warning("portal config status unavailable: %s", e)
