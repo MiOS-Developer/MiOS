@@ -3943,12 +3943,16 @@ channels = [
   { header = "hwmon:nct6799:nct6775.656:pwm5:pwm5", role = "unknown",  control = "firmware", note = "0 rpm" },
 ]
 
-# MiOS-Metal GPU arbitration and guest assignment (WS-F5)
+# MiOS-Metal GPU ownership. A GPU cannot cross a machine boundary and cannot be
+# fractioned without host vendor drivers (invariants 3-4), so the only shape is
+# whole-GPU-to-one-guest, bound per Blade by usr/libexec/mios/virt/vfio_bind.py
+# and projected from [metal] (bind_dgpu_vfio, dgpumode). There is no cross-Blade
+# arbitration. `assignments` and `arbitration` had no reader anywhere in the tree
+# (task_277: decorative keys read as a solved problem), so they are REMOVED; a
+# binder that honours a per-Blade assignment re-adds the key in the same change.
 [metal.gpu]
-# Rule: Each GPU (PCI/IOMMU address) must be assigned to exactly one owner/guest.
-# Forbid assigning the same PCI address to multiple active guests to prevent hardware conflicts.
-assignments = { mios-guest = ["0000:01:00.0"] }
-arbitration = "static"   # GPU arbitration model: "static" (pre-bind at boot), "dynamic" (libvirt hotplug/detach)
+removed = ["assignments", "arbitration"]
+removed_reason = "no binder read either key; whole-device vfio-pci per Blade is the only supported shape"
 
 [meta]
 schema_version = "1.1.0"
@@ -15673,6 +15677,12 @@ guest_cpu_percent = 85
 guest_ram_percent = 85
 bind_dgpu_vfio   = true
 dgpumode         = "vfio-pci"
+# [metal] is a PER-BLADE switch: it is read from this Blade's own layered
+# overlay (/etc/mios/mios.toml, ~/.config/mios/mios.toml) and implies nothing
+# about any peer. Enabling it on one Blade never enables it, or assumes it, on
+# another; fleet-wide facts belong to [blade.shapes], not here.
+scope            = "per-blade"
+implies_peers    = false
 
 [metal.mesh]
 enabled = false
@@ -21815,6 +21825,49 @@ owner    = "either"
 markers  = []
 wired_by = "usr/share/containers/systemd/mios-llm-light.container"
 
+
+# ---- Split-plane boundary and role shapes (task_932). Declared ONCE; the
+# radio, mesh, WAN, quorum and storage lanes consume this table instead of
+# restating it. The Blade is bare metal and owns NICs, radios, TPM, boot and
+# dGPUs; the MiOS OCI image is a NIC-less guest on it. A hosted Node is that
+# guest; an Edge node is a separately-owned machine that keeps its own storage.
+# Gate: tests/test-task-932-mini-hypervisor-plane-blade.py.
+[blade.node_kinds]
+blade = "bare metal: owns the hardware, hosts the guest image"
+edge  = "stand-alone machine that owns its own disks and settings"
+node  = "hosted MiOS guest: no NIC, no radio, no TPM, no boot chain"
+
+[blade.shapes]
+# hosts = the node kinds allowed to carry the shape; count = how many members
+# the fleet holds ("all" | "exactly-one" | "any").
+[blade.shapes.universal-per-blade]
+hosts   = ["blade"]
+count   = "all"
+roles   = ["radio", "mesh-member"]          # task_929, task_930
+[blade.shapes.singleton-across-blades]
+hosts   = ["blade"]
+count   = "exactly-one"
+roles   = ["wan-gateway", "mesh-coordinator"]   # task_931
+[blade.shapes.blade-or-edge-only]
+hosts   = ["blade", "edge"]
+count   = "any"
+roles   = ["storage", "personal-files", "settings"]
+reason  = "CORE services own the data that must outlive any one guest: a hosted Node may run a service, never hold the storage, personal files or configuration"
+[blade.shapes.any-node]
+hosts   = ["blade", "edge", "node"]
+count   = "any"
+roles   = ["general-service", "quorum-member"]
+# A Blade spawns a hosted MiOS image as an extra voting member to complete an odd
+# quorum until a real Blade joins. The arbiter is the OS itself.
+quorum_spawned_members = true
+quorum_external_arbiter = false             # no qdevice, no qnetd
+
+# Which shape each CORE/stateful service belongs to. A service listed under
+# blade-or-edge-only must never be placed on a plain hosted node.
+[blade.shape_services]
+blade-or-edge-only = ["mios-ceph", "mios-radosgw", "mios-pgvector", "mios-pgvector-backup", "mios-forge", "mios-login-db", "mios-agent-share", "mios-registry"]
+universal-per-blade = ["mios-hostapd", "mios-mdns-mesh"]
+singleton-across-blades = ["mios-wan-gateway", "mios-mesh-coordinator"]
 
 # An archetype expands to the capabilities its blade activates. An archetype
 # with NO capabilities is a SEAT: it runs the UX and consumes remote addresses.
