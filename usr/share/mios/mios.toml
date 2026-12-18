@@ -1857,7 +1857,7 @@ build_args = { MIOS_IMAGE_REF = "build.images.os" }
 # Category membership and installation are consumed by miosd native-targets.
 [build.native]
 workspaces = ["tools/native", "src/mios-rs"]
-windows_only = ["mios-launch"]
+windows_only = ["mios-launch", "mios-pc-control"]
 # Shared generators, gates, CLIs and services must produce verified static releases on both platforms.
 windows_shared = [
   "mios-wallpaperd",
@@ -1996,7 +1996,7 @@ compat_dirs = ["/usr/libexec/mios"]
 
 [build.native.categories.apps]
 # Native terminal apps. mios-launch is Windows-only; mios-mons is portable.
-binaries = ["mios-launch", "mios-mons"]
+binaries = ["mios-launch", "mios-mons", "mios-pc-control"]
 install_dir = "/usr/bin"
 expose_bin = false
 compat_dirs = []

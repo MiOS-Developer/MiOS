@@ -1,0 +1,50 @@
+[
+  {
+    "args": [
+      "key-combo",
+      "Ctrl+C"
+    ],
+    "code": 0,
+    "host": [
+      "send 3 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key-combo Ctrl+C\n"
+  },
+  {
+    "args": [
+      "key-combo",
+      "Ctrl+Shift+T"
+    ],
+    "code": 0,
+    "host": [
+      "send 5 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key-combo Ctrl+Shift+T\n"
+  },
+  {
+    "args": [
+      "key-combo",
+      "Win+R"
+    ],
+    "code": 0,
+    "host": [
+      "send 2 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key-combo Win+R\n"
+  },
+  {
+    "args": [
+      "key-combo",
+      "Tab"
+    ],
+    "code": 0,
+    "host": [
+      "send 3 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key-combo Tab\n"
+  }
+]

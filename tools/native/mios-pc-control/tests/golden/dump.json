@@ -1,0 +1,22 @@
+[
+  {
+    "args": [
+      "dump"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "{\"Name\":\"Untitled - Notepad\",\"ControlType\":\"Window\",\"AutomationId\":\"\",\"Rect\":{\"X\":100,\"Y\":80,\"W\":800,\"H\":600},\"Children\":[{\"Name\":\"Text editor\",\"ControlType\":\"Edit\",\"AutomationId\":\"15\",\"Rect\":{\"X\":110,\"Y\":130,\"W\":780,\"H\":540}},{\"Name\":\"File\",\"ControlType\":\"MenuItem\",\"AutomationId\":\"\",\"Rect\":null},{\"Name\":\"\",\"ControlType\":\"Group\",\"AutomationId\":\"g\",\"Rect\":{\"X\":1,\"Y\":2,\"W\":3,\"H\":4},\"Children\":[{\"Name\":\"Deep\",\"ControlType\":\"Text\",\"AutomationId\":\"\",\"Rect\":null}]}]}\n"
+  },
+  {
+    "args": [
+      "dump",
+      "-MaxDepth",
+      "0"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "{\"Name\":\"Untitled - Notepad\",\"ControlType\":\"Window\",\"AutomationId\":\"\",\"Rect\":{\"X\":100,\"Y\":80,\"W\":800,\"H\":600}}\n"
+  }
+]

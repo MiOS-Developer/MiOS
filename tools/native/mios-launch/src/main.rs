@@ -313,25 +313,22 @@ mod desktop {
         Ok(target)
     }
     fn helper(action: &str, args: &[String]) -> Result<(), String> {
-        // Keep the complete existing GUI/UIA surface, including right/middle
-        // click and real accessibility trees, in its canonical implementation.
+        // GUI/UIA actions (including right/middle click and real accessibility
+        // trees) run in the compiled mios-pc-control executor; only the
+        // foreground helper remains a script.
         let bin = native_bin()?;
-        let binding = json(bin.join("native-binding.json"))?;
-        let script = match action {
-            "dump" => "mios-uia-dump.ps1",
-            "foreground" => "mios-window-foreground.ps1",
-            _ => "mios-pc-control.ps1",
+        let mut command = if action == "foreground" {
+            let binding = json(bin.join("native-binding.json"))?;
+            let mut c = Command::new(text(&binding, "engine")?);
+            c.args(["-NoLogo", "-NoProfile", "-File"])
+                .arg(bin.join("mios-window-foreground.ps1"))
+                .arg("-ProcessName");
+            c
+        } else {
+            let mut c = Command::new(bin.join("mios-pc-control.exe"));
+            c.arg(action);
+            c
         };
-        let mut command = Command::new(text(&binding, "engine")?);
-        command
-            .args(["-NoLogo", "-NoProfile", "-File"])
-            .arg(bin.join(script));
-        if !matches!(action, "dump" | "foreground") {
-            command.arg(action);
-        }
-        if action == "foreground" {
-            command.arg("-ProcessName");
-        }
         command.args(args);
         let status = hidden(&mut command).status().map_err(|e| e.to_string())?;
         if !status.success() {

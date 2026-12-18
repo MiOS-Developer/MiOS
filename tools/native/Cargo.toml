@@ -20,6 +20,7 @@ members = [
     "mios-install",
     "mios-launch",
     "mios-mons",
+    "mios-pc-control",
     "mios-pip-gravity",
     "mios-render-quadlets",
     "mios-resolver",

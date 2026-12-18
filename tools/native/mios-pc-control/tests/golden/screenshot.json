@@ -1,0 +1,23 @@
+[
+  {
+    "args": [
+      "screenshot",
+      "C:\\s\\a.png"
+    ],
+    "code": 0,
+    "host": [
+      "shot C:\\s\\a.png"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] screenshot saved to C:\\s\\a.png (1920x1080)\n"
+  },
+  {
+    "args": [
+      "screenshot"
+    ],
+    "code": 1,
+    "host": [],
+    "stderr": "mios-pc-control: screenshot: missing <out-path>\n",
+    "stdout": ""
+  }
+]

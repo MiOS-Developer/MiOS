@@ -1,0 +1,21 @@
+[
+  {
+    "args": [
+      "window-list",
+      "-Json"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "{\"ok\":true,\"verb\":\"window_list\",\"count\":2,\"windows\":[{\"hwnd\":65872,\"pid\":4120,\"title\":\"Untitled - Notepad\",\"x\":100,\"y\":80,\"w\":800,\"h\":600},{\"hwnd\":131074,\"pid\":900,\"title\":\"Say \\\"hi\\\"\\\\there\",\"x\":-8,\"y\":-8,\"w\":1936,\"h\":1056}]}\n"
+  },
+  {
+    "args": [
+      "window-list"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "hwnd pid x y w h title\n65872 4120 100 80 800 600 Untitled - Notepad\n131074 900 -8 -8 1936 1056 Say \"hi\"\\there\n"
+  }
+]

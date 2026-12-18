@@ -1,0 +1,26 @@
+[
+  {
+    "args": [
+      "mouse-move",
+      "10",
+      "20"
+    ],
+    "code": 0,
+    "host": [
+      "cursor 10,20"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] mouse-move 10 20\n"
+  },
+  {
+    "args": [
+      "mouse-move",
+      "x",
+      "1"
+    ],
+    "code": 1,
+    "host": [],
+    "stderr": "mios-pc-control: Cannot convert value \"x\" to type \"System.Int32\".\n",
+    "stdout": ""
+  }
+]

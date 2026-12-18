@@ -1,0 +1,16 @@
+[
+  {
+    "args": [
+      "window-resize",
+      "65872",
+      "640",
+      "480"
+    ],
+    "code": 0,
+    "host": [
+      "move 65872 100,80 640x480"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-resize hwnd=65872 to 640x480\n"
+  }
+]

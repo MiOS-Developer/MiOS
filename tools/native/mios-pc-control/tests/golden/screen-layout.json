@@ -1,0 +1,11 @@
+[
+  {
+    "args": [
+      "screen-layout"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "{\"ok\":true,\"verb\":\"screen_layout\",\"count\":2,\"screens\":[{\"device\":\"\\\\\\\\.\\\\DISPLAY1\",\"primary\":true,\"bounds\":{\"x\":0,\"y\":0,\"width\":1920,\"height\":1080},\"work\":{\"x\":0,\"y\":0,\"width\":1920,\"height\":1040}},{\"device\":\"\\\\\\\\.\\\\DISPLAY2\",\"primary\":false,\"bounds\":{\"x\":-2160,\"y\":0,\"width\":2160,\"height\":3840},\"work\":{\"x\":-2160,\"y\":0,\"width\":2160,\"height\":3800}}]}\n"
+  }
+]

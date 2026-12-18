@@ -1,0 +1,43 @@
+[
+  {
+    "args": [
+      "window-close",
+      "65872"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-close hwnd=65872 (graceful)\n"
+  },
+  {
+    "args": [
+      "window-close",
+      "7"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-close (PostMessage) hwnd=7\n"
+  },
+  {
+    "args": [
+      "window-close",
+      "65872",
+      "--force"
+    ],
+    "code": 0,
+    "host": [],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-close hwnd=65872 (force: process 4120 ended)\n"
+  },
+  {
+    "args": [
+      "window-close",
+      "x"
+    ],
+    "code": 1,
+    "host": [],
+    "stderr": "mios-pc-control: window-close: <hwnd-or-pid> must be numeric\n",
+    "stdout": ""
+  }
+]

@@ -1,0 +1,24 @@
+[
+  {
+    "args": [
+      "window-focus",
+      "4120"
+    ],
+    "code": 0,
+    "host": [
+      "focus 65872"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-focus hwnd=65872\n"
+  },
+  {
+    "args": [
+      "window-focus",
+      "abc"
+    ],
+    "code": 1,
+    "host": [],
+    "stderr": "mios-pc-control: window-focus: <hwnd-or-pid> must be numeric\n",
+    "stdout": ""
+  }
+]

@@ -1,0 +1,87 @@
+[
+  {
+    "args": [
+      "type",
+      "hello"
+    ],
+    "code": 0,
+    "host": [
+      "sleep 250",
+      "send 5 ops",
+      "sleep 400"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] type verified: {\"ok\":true,\"verified\":true,\"reason\":\"uia_value_contains_text\",\"chars_sent\":5,\"title_before\":\"Notepad\",\"title_after\":\"*hello - Notepad\",\"focused_text_after\":\"hello\"}\n"
+  },
+  {
+    "args": [
+      "type",
+      "hello"
+    ],
+    "code": 0,
+    "host": [
+      "sleep 250",
+      "send 5 ops",
+      "sleep 400"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] type verified: {\"ok\":true,\"verified\":true,\"reason\":\"title_contains_text\",\"chars_sent\":5,\"title_before\":\"Notepad\",\"title_after\":\"*hello - Notepad\",\"focused_text_after\":\"\"}\n"
+  },
+  {
+    "args": [
+      "type",
+      "DEHARD-5566"
+    ],
+    "code": 1,
+    "host": [
+      "sleep 250",
+      "send 11 ops",
+      "sleep 400"
+    ],
+    "stderr": "[mios-pc-control] type NOT verified (text_mismatch_partial_or_dropped): {\"ok\":false,\"verified\":false,\"reason\":\"text_mismatch_partial_or_dropped\",\"chars_sent\":11,\"title_before\":\"Notepad\",\"title_after\":\"Notepad\",\"focused_text_after\":\"RD-5566\"}\n",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "type",
+      "abc"
+    ],
+    "code": 1,
+    "host": [
+      "sleep 250",
+      "send 3 ops",
+      "sleep 400"
+    ],
+    "stderr": "[mios-pc-control] type NOT verified (no_verifiable_target): {\"ok\":false,\"verified\":false,\"reason\":\"no_verifiable_target\",\"chars_sent\":3,\"title_before\":\"Notepad\",\"title_after\":\"Notepad\",\"focused_text_after\":\"\"}\n",
+    "stdout": ""
+  },
+  {
+    "args": [
+      "type",
+      "a\"b\\c"
+    ],
+    "code": 0,
+    "host": [
+      "sleep 250",
+      "send 5 ops",
+      "sleep 400"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] type verified: {\"ok\":true,\"verified\":true,\"reason\":\"uia_value_contains_text\",\"chars_sent\":5,\"title_before\":\"T\",\"title_after\":\"T\",\"focused_text_after\":\"a\\\"b\\\\c\"}\n"
+  },
+  {
+    "args": [
+      "type",
+      "two",
+      "words"
+    ],
+    "code": 0,
+    "host": [
+      "sleep 250",
+      "send 9 ops",
+      "sleep 400"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] type verified: {\"ok\":true,\"verified\":true,\"reason\":\"uia_value_contains_text\",\"chars_sent\":9,\"title_before\":\"T\",\"title_after\":\"T\",\"focused_text_after\":\"two words\"}\n"
+  }
+]

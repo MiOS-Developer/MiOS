@@ -1,0 +1,48 @@
+[
+  {
+    "args": [
+      "click",
+      "5",
+      "6"
+    ],
+    "code": 0,
+    "host": [
+      "cursor 5,6",
+      "sleep 50",
+      "click left"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] click left at (5,6)\n"
+  },
+  {
+    "args": [
+      "click",
+      "5",
+      "6",
+      "right"
+    ],
+    "code": 0,
+    "host": [
+      "cursor 5,6",
+      "sleep 50",
+      "click right"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] click right at (5,6)\n"
+  },
+  {
+    "args": [
+      "click",
+      "5",
+      "6",
+      "wheel"
+    ],
+    "code": 1,
+    "host": [
+      "cursor 5,6",
+      "sleep 50"
+    ],
+    "stderr": "mios-pc-control: click: unknown button 'wheel'\n",
+    "stdout": ""
+  }
+]

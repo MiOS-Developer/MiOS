@@ -2351,6 +2351,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-pc-control"
+version = "0.3.0"
+dependencies = [
+ "flate2",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mios-pip-gravity"
 version = "0.3.0"
 dependencies = [
