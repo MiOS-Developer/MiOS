@@ -14487,6 +14487,7 @@ ssh_wsl            = 22       # standard SSH transport: the admin compatibility 
 ssh                = 8100     # host admin sshd. "mios-dev ssh should be port 2222" -- hardened off :22, off the prior :49955. firewall opens this; sshd_config Port drop-in lives at /etc/ssh/sshd_config.d/09-mios-ssh-port.conf and must match. Forgejo git-ssh moved to forge_ssh=49922 to vacate 2222.
 forge_http         = 8400     # Forgejo HTTP web UI
 forge_ssh          = 8410    # Forgejo git+ssh (vacated 2222 for host admin sshd). Non-22 to coexist with sshd; non-2222 to leave that as the canonical operator-SSH port.
+forge_internal     = 3000    # Forgejo's own in-container bind (upstream default). NOT forge_http: 3000 is the false-friend of the published 8400; firstboot producers read MIOS_PORT_FORGE_INTERNAL
 registry           = 8420    # mios-registry: local OCI distribution registry for image staging (task_454). LOOPBACK only.
 registry_internal  = 5000    # registry container internal listening port (upstream default 5000; host maps registry->5000)
 cockpit            = 8110     # host Cockpit web console
@@ -14612,7 +14613,7 @@ doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rd
 base    = 8400
 stride  = 10
 members = ["forge_http", "forge_ssh", "registry"]
-pinned  = { registry_internal = 5000 }
+pinned  = { registry_internal = 5000, forge_internal = 3000 }
 doc     = "Source forge and CI (Forgejo web + git-over-ssh)."
 
 [ports.categories.cluster]
@@ -14765,7 +14766,7 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
-  "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
+  "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "forge_internal",
   "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer",
   "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
