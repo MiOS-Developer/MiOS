@@ -1,0 +1,16 @@
+# AI-hint: %USERPROFILE%\.wslconfig projected from [wsl2]; every key sits in the section WSL documents it under.
+# AI-related: usr/share/mios/mios.toml [wsl2], [dotfiles.registry.wslconfig]
+[wsl2]
+networkingMode=@MIOS:wsl2.networking_mode@
+localhostForwarding=@MIOS:wsl2.localhost_forwarding@
+firewall=@MIOS:wsl2.firewall@
+guiApplications=@MIOS:wsl2.gui_applications@
+dnsTunneling=@MIOS:wsl2.dns_tunneling@
+autoProxy=@MIOS:wsl2.auto_proxy@
+
+[general]
+instanceIdleTimeout=@MIOS:wsl2.instance_idle_timeout@
+distributionInstallPath=@MIOS:wsl2.distribution_install_path@
+
+[experimental]
+hostAddressLoopback=@MIOS:wsl2.host_address_loopback@
