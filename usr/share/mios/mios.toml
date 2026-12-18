@@ -9743,6 +9743,10 @@ copies         = 2
 # the quadlet renders; flip false to bind 0.0.0.0 (off-box exposure -- only for
 # a deliberately federated deployment).
 listen_loopback = true
+# Credential policy for an off-loopback bind: while listen_loopback = false, mios userenv refuses the bind (falls back to
+# loopback) unless [pgvector].pass is non-empty and not one of these stock values. Set require_password = false to waive.
+offbox_require_password = true
+default_passwords       = ["", "mios", "password", "postgres", "changeme"]
 
 # ----------------------------------------------------------------------------
 # [pgvector.signin] -- who may use this machine's PostgreSQL, and for what. The kernel proves who is asking (`peer`), so
