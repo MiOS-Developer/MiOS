@@ -18,7 +18,7 @@ _native=0
 mios_log "Enabling GPU passthrough services"
 
 if [[ $_native -eq 1 ]]; then
-    "$_miosd" render-cdi --root "${MIOS_ROOT:-/}" --phase passthrough
+    "$_miosd" render-cdi --root / --phase passthrough
 else
 
 WANTS=/usr/lib/systemd/system/multi-user.target.wants
