@@ -1830,6 +1830,10 @@ components = ["clippy", "rustfmt"]
 # registry downloads never need a writable /usr.
 rustup_home = "/usr/lib/mios/rustup"
 cargo_home = "/usr/lib/mios/cargo"
+# Image profiles ([profiles.*] names) whose image carries that toolchain. Every other
+# profile ships no cargo/rustc/rustup (image size discipline, task_3573); the dev
+# profile is defined by task_3470.
+profiles = ["dev"]
 
 # One native entry point for current-source builds on every builder platform.
 [build.images]
@@ -11415,6 +11419,11 @@ prefer_beta      = true       # check flathub-beta first; fall back to flathub
 default_remote   = "flathub"  # tail-fallback remote when no beta available
 default_scope    = "system"   # system | user
 noninteractive   = true       # all install/update operations are headless
+# Selected apps ship as Flatpak preinstall files (Flatpak 1.17+, applied on first boot
+# or by `flatpak preinstall`), never as a bake into /var that the image build then deletes.
+delivery         = "preinstall.d"
+preinstall_dir   = "/usr/share/flatpak/preinstall.d"
+min_flatpak      = "1.17"
 
 # System-wide Flatpak override, projected to var/lib/flatpak/overrides/global by `mios-gen render-flatpak-overrides`
 # (never hand-edited). session_bus_talk: well-known names every sandboxed app may talk to. The global application menus
