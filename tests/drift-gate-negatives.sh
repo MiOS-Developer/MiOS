@@ -7498,6 +7498,7 @@ _run_test test_leaked_fixtures
     _run_test test_ai_artifacts
     _run_test test_rust_categories
     _run_test test_agentpipe_mypy
+    _run_test test_ci_workflow_parity
     _run_test test_legacy_archive
     _run_test test_keybind_collisions
     _run_test test_memory_poisoning_scan
@@ -7599,6 +7600,21 @@ test_systemd_unit_bare_port() {
     rm -f "$probe"
     _neg_gate check_no_hardcode || die "check_no_hardcode failed after restoration: $_NEG_GATE_OUT"
     log "systemd unit bare port scanning negative test passed"
+}
+
+test_ci_workflow_parity() {
+    log "Testing check_ci_workflow_parity"
+    _neg_gate check_ci_workflow_parity || die "check_ci_workflow_parity is red before the probe: $_NEG_GATE_OUT"
+    local wf="${ROOT}/.forgejo/workflows/build-mios.yml" backup
+    backup="$(mktemp)"; cp -p "$wf" "$backup"
+    sed -i 's/^      - name: Rust format, lint and tests$/      - name: Rust gate renamed/' "$wf"
+    if _neg_gate check_ci_workflow_parity; then
+        cp -p "$backup" "$wf" && rm -f "$backup"
+        die "check_ci_workflow_parity passed with a gate step removed from the Forgejo workflow"
+    fi
+    cp -p "$backup" "$wf" && rm -f "$backup"
+    _neg_gate check_ci_workflow_parity || die "check_ci_workflow_parity failed after restoration: $_NEG_GATE_OUT"
+    log "check_ci_workflow_parity negative test passed"
 }
 
 test_agentpipe_mypy() {

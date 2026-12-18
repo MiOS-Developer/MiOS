@@ -1201,6 +1201,12 @@ check_vendor_urls() {
     fi
 }
 
+check_ci_workflow_parity() {
+    _need_python || return 0
+    local out
+    out="$(python3 "$ROOT/tools/check-ci-workflow-parity.py" "$ROOT" 2>&1)" || _violations_from "check_ci_workflow_parity: " "$out"
+}
+
 check_resolver_twin_parity() {
     _need_python || return 0
     local ue="$ROOT/usr/lib/mios/userenv.sh" mt="$ROOT/usr/lib/mios/mios_toml.py"
@@ -4191,6 +4197,7 @@ main() {
     check_firstboot_degrade_open
     check_vendor_urls
     check_resolver_twin_parity
+    check_ci_workflow_parity
     check_resolver_twin_equivalence
     check_template_conformance
     check_kargs_projection

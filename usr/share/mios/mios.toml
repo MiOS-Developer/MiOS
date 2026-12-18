@@ -24923,6 +24923,27 @@ requirements = ["requirements-dev.txt", "usr/lib/mios/agent-pipe/requirements.tx
 # Pinned dev dependencies now include pyflakes, mypy, ruff, pytest, etc.
 packages = []
 
+[ci.parity]
+# Gate steps both publishers (.github/workflows/mios-ci.yml drift-gate job and
+# .forgejo/workflows/build-mios.yml) must carry. Key = step name, value = text
+# its run script must contain. tools/check-ci-workflow-parity.py fails when
+# either workflow lacks a step or the marker, so a gate added to one publisher
+# cannot leave the other falsely green.
+github = ".github/workflows/mios-ci.yml"
+forgejo = ".forgejo/workflows/build-mios.yml"
+
+[ci.parity.steps]
+"Provision the analysis toolchain" = "ci-suites.py --python-packages"
+"Provision SSOT PowerShell modules" = "PSScriptAnalyzer"
+"Build and install the SSOT native catalog" = "55-native-build.sh"
+"Base images are the newest stable release" = "image-freshness"
+"Generated artifacts match the SSOT" = "mios-gen sync"
+"Check out mios-bootstrap for the Law 15 parity gate" = "mios-bootstrap"
+"Static analysis tier" = "run-suites.sh lint"
+"Behavioural suite tier" = "run-suites.sh unit"
+"Rust format, lint and tests" = "cargo clippy"
+"Drift-gate tier" = "run-suites.sh gate"
+
 [ci.powershell.modules]
 # CI provisions exact verified module releases before the read-only native lint gates.
 PSScriptAnalyzer = "1.25.0"
