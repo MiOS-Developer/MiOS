@@ -218,6 +218,58 @@ if ! _blade_reachable; then
     esac
 fi
 
+# Generated core units (task_1986): the required set comes from the SSOT
+# [units.*] tables -- every unit installed WantedBy=multi-user.target plus the
+# mios-*.target roots -- never from a hardcoded list. A masked, missing or
+# unparsable core unit means the generator published a broken image: fail so the
+# boot-counted rollback fires. A merely "disabled" unit is role-gated; logged.
+_core_units() {
+    python3 -I -c '
+import re, sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    units = tomllib.load(f).get("units", {})
+out = set()
+for name, body in units.items():
+    if not re.fullmatch(r"[A-Za-z0-9:_.@-]+\.(service|timer|socket|path|target)", name):
+        continue
+    wanted = (body.get("Install") or {}).get("WantedBy", []) if isinstance(body, dict) else []
+    if isinstance(wanted, str):
+        wanted = wanted.split()
+    if "multi-user.target" in wanted or re.fullmatch(r"mios-[a-z0-9-]+\.target", name):
+        out.add(name)
+print("\n".join(sorted(out)))
+' "${MIOS_CORE_UNITS_SSOT:-/usr/share/mios/mios.toml}"
+}
+
+check_core_units() {
+    local list unit load state bad=0 n=0
+    if ! list="$(_core_units)"; then
+        fail "FAIL: cannot derive the core unit list from the SSOT"
+        return 1
+    fi
+    while IFS= read -r unit; do
+        [[ -n "$unit" ]] || continue
+        n=$((n + 1))
+        load="$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)"
+        state="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+        case "$load" in
+            loaded) ;;
+            *) fail "FAIL: core unit ${unit} LoadState=${load:-unknown}"; bad=$((bad + 1)); continue ;;
+        esac
+        case "$state" in
+            masked|masked-runtime|bad|not-found|"") fail "FAIL: core unit ${unit} is-enabled=${state:-unknown}"; bad=$((bad + 1)) ;;
+            disabled) log "${unit} disabled (role-gated)" ;;
+        esac
+    done <<< "$list"
+    if [[ "$n" -eq 0 ]]; then
+        fail "FAIL: the SSOT yielded no core units"
+        return 1
+    fi
+    [[ "$bad" -eq 0 ]] && log "core units loadable (${n} checked)"
+    [[ "$bad" -eq 0 ]]
+}
+check_core_units || rc=1
+
 if [[ "$rc" -eq 0 ]]; then
     log "AI plane healthy"
 fi
