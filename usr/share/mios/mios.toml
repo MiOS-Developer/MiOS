@@ -4128,6 +4128,16 @@ anchor_stopwords = [
     "need", "want", "like", "use", "using", "best", "cheap", "cheapest",
 ]
 
+# Per-language anchor screens, keyed by the primary subtag of [locale].language.
+# English stays in anchor_stopwords above. A language with no table here is
+# deliberately unscreened (degrade-open); the English list is never applied to it.
+[search.anchor_stopwords_i18n]
+de = ["der", "die", "das", "den", "dem", "des", "ein", "eine", "und", "oder", "ist", "sind", "war", "mit", "von", "für", "auf", "im", "zu", "wie", "was", "wer", "wo", "nicht", "sie", "wir", "ihr"]
+es = ["el", "la", "los", "las", "un", "una", "de", "del", "y", "o", "en", "con", "por", "para", "que", "es", "son", "se", "lo", "como", "qué", "dónde", "cuál", "mi", "tu", "su"]
+fr = ["le", "la", "les", "un", "une", "des", "du", "de", "et", "ou", "en", "dans", "avec", "pour", "sur", "que", "qui", "est", "sont", "ce", "cette", "comment", "où", "pas", "nous", "vous", "ils"]
+nl = ["de", "het", "een", "van", "en", "of", "in", "op", "met", "voor", "naar", "is", "zijn", "was", "dat", "die", "dit", "hoe", "wat", "wie", "waar", "niet", "ik", "je", "we"]
+ru = ["и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то", "все", "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по", "только", "ее", "мне", "было", "вот", "от", "меня", "еще", "нет", "о", "из", "ему"]
+
 [hermes]
 # Hermes-Agent: OpenAI-compatible gateway and the live MiOS agent at /.
 # Fronts mios-llm-light (${MIOS_PORTS_LLM_LIGHT}). API key generated at first boot
