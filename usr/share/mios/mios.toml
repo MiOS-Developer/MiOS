@@ -11975,6 +11975,11 @@ name           = "ghcr.io/mios-developer/mios"
 tag            = "latest"
 local_tag      = "localhost/mios:latest"
 dev_local_tag  = "localhost/mios-devcontainer:latest"
+# What a local build of the core profile ([profiles.core]) is tagged (`just build-core`,
+# the same tag CI bakes before publishing core_ref): the IDE's base ([ide].base_local_key)
+# whenever it is in the local store, so MiOS-DEV serves the IDE from the current source even
+# while the registry's core_ref is stale or unreachable.
+core_local_tag = "localhost/mios:core"
 machine_os_repo = "quay.io/podman/machine-os"
 # The 6.1 tag remains the MiOS-DEV bootstrap contract; update the disk-image
 # and OCI build paths together in a separate base upgrade.
@@ -20248,7 +20253,7 @@ IOWeight = "${MIOS_IDE_IO_WEIGHT}"
 [containers.mios-ide.Unit]
 After = "network-online.target"
 ConditionUser = "!@system"
-Description = "'MiOS' IDE: code-server in the full MiOS devcontainer image (rootless, the operator)"
+Description = "'MiOS' IDE: code-server in the MiOS core devcontainer image (rootless, the operator)"
 Documentation = "file:///usr/share/doc/mios/guides/ide.md"
 Wants = "network-online.target"
 
@@ -22403,11 +22408,14 @@ exclude = [
 opaque = ["usr/lib/mios/mios.d"]
 
 # ----------------------------------------------------------------------------
-# [ide] -- the ONE IDE: code-server serving the FULL MiOS devcontainer image
-# ([build.images.devcontainer]: .devcontainer/Containerfile FROM [image].ref, tagged
-# [image].dev_local_tag) plus the IDE layer (containerfile: code-server at the
-# [image.sidecars].code_server pin with both [theme.edge] workbench bake patches, kept
-# from the full image when it verifies, else laid from the pinned release). It runs as
+# [ide] -- the ONE IDE: code-server serving the MiOS CORE devcontainer image
+# (.devcontainer/Containerfile, the one devcontainer recipe of [build.images.devcontainer],
+# built FROM the core profile's image and tagged devcontainer_tag) plus the IDE layer
+# (containerfile: code-server at the [image.sidecars].code_server pin with both [theme.edge]
+# workbench bake patches, kept from the base when it verifies, else laid from the pinned
+# release). The base is the local core build (base_local_key, `just build-core`) when the
+# store has it, else the registry's core profile (base_ref_key); a newer local core
+# rebuilds both layers. It runs as
 # the operator's rootless user Quadlet mios-ide ([containers.mios-ide]) on loopback
 # [ports].code_server; the tailnet reaches it through [tailscale.serve.routes.code_server].
 # Every Blade, node and MiOS-DEV whose role grants [blade.requires].mios-ide serves it.
@@ -22435,7 +22443,13 @@ settings        = [".dotfiles/code-server/settings.json", "etc/skel/.local/share
 keybindings     = ["etc/skel/.local/share/code-server/User/keybindings.json"]
 migrate_from    = "${MIOS_PATHS_VAR_AGENTS_DIR}"
 clone_timeout_s = 600
-build_timeout   = "7200s"         # the first start pulls [image].ref (~23 GB) and builds both layers
+build_timeout   = "7200s"         # the first start may pull the core base and builds both layers
+# The IDE's base: the SSOT keys of the core profile's image, local build first. The
+# devcontainer stage is tagged apart from the full devcontainer ([image].dev_local_tag)
+# so the two never overwrite each other.
+base_local_key   = "image.core_local_tag"
+base_ref_key     = "image.core_ref"
+devcontainer_tag = "localhost/mios-devcontainer:core"
 # cgroup bounds of the unit (systemd percentages of RAM): the AI lanes keep serving.
 memory_high     = "30%"
 memory_max      = "40%"
@@ -24669,7 +24683,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 451
+max_tracked_mb    = 453
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.

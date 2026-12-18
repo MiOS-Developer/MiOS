@@ -246,8 +246,20 @@ build: preflight flight-status
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
+        --build-arg MIOS_PROFILES_DEFAULT="${MIOS_PROFILES_DEFAULT:-}" \
+        --build-arg MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES:-1}" \
         -t {{LOCAL}} .; _rc=$?; exit $_rc
     @echo "[OK] Built: {{LOCAL}}"
+
+# The core profile (the [profiles] floor) of the same pipeline, without bound images, tagged
+# [image].core_local_tag: what CI publishes as [image].core_ref, and the base the IDE
+# ([ide].base_local_key) builds FROM whenever it is in the local store.
+build-core:
+    _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get "$@"; }; \
+    _profile="$(python3 -c 'import sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb"))["profiles"]; print(next(k for k, v in p.items() if isinstance(v, dict) and v.get("floor") is True))' "{{justfile_directory()}}/usr/share/mios/mios.toml")" \
+        || { echo "[FAIL] SSOT [profiles] has no floor profile" >&2; exit 3; }; \
+    _tag="$(_get image core_local_tag)" || { echo "[FAIL] SSOT [image].core_local_tag unresolved" >&2; exit 3; }; \
+    MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 just build
 
 # MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
 # just made, so the core pipeline stays untouched. Every input comes from SSOT [ps5].

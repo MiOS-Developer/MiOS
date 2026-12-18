@@ -3467,39 +3467,60 @@ fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {
 /// [build.images.devcontainer] recipe FROM [image].ref (the FULL MiOS image), tagged as that
 /// target's tag_key names -- and the IDE layer ([ide].containerfile) FROM it, rebuilt whenever
 /// the devcontainer is newer. Both are required: a host that cannot build them reports why.
-fn ide_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
+/// The IDE's base: the image at `[ide].base_local_key` (the local core-profile build) when
+/// `present` finds it in the store, else the registry ref at `[ide].base_ref_key`. Returns the
+/// ref and whether it is local (a local base newer than the devcontainer stage rebuilds it).
+fn ide_base(
+    get: SsotGet,
+    present: &dyn Fn(&str) -> bool,
+) -> Result<(String, bool), Box<dyn std::error::Error>> {
+    let read_key = |field: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let key = get("ide", field)?;
+        let (section, name) = key
+            .rsplit_once('.')
+            .ok_or_else(|| format!("[ide].{field} '{key}' is not a dotted key"))?;
+        get(section, name)
+    };
+    let local = read_key("base_local_key")?;
+    if present(&local) {
+        return Ok((local, true));
+    }
+    Ok((read_key("base_ref_key")?, false))
+}
+
+fn ide_builds(
+    get: SsotGet,
+    present: &dyn Fn(&str) -> bool,
+) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
     let recipe = format!(
         "/{}",
         get("build.images.devcontainer", "containerfile")?.trim_start_matches('/')
     );
-    let tag_key = get("build.images.devcontainer", "tag_key")?;
-    let (section, key) = tag_key.rsplit_once('.').ok_or_else(|| {
-        format!("[build.images.devcontainer].tag_key '{tag_key}' is not a dotted key")
-    })?;
-    let base = get(section, key)?;
+    let dev_tag = get("ide", "devcontainer_tag")?;
+    let (base_ref, base_is_local) = ide_base(get, present)?;
     let user = get("identity", "username")?;
     let layer = get("ide", "containerfile")?;
     let mut layer_args = vec![
         "--build-arg".into(),
-        format!("MIOS_IDE_BASE={base}"),
+        format!("MIOS_IDE_BASE={dev_tag}"),
         "--build-arg".into(),
         format!("MIOS_IDENTITY_USERNAME={user}"),
     ];
     layer_args.extend(code_server_bake_args(get)?);
     Ok(vec![
         LocalImageBuild {
-            image: base.clone(),
+            image: dev_tag.clone(),
             context: parent_dir(&recipe)?,
             recipe,
             required: true,
             args: vec![
                 "--build-arg".into(),
-                format!("MIOS_IMAGE_REF={}", get("image", "ref")?),
+                format!("MIOS_IMAGE_REF={base_ref}"),
                 "--build-arg".into(),
                 format!("MIOS_IDENTITY_USERNAME={user}"),
             ],
             sources: Vec::new(),
-            base: None,
+            base: base_is_local.then_some(base_ref),
         },
         LocalImageBuild {
             image: get("ide", "image")?,
@@ -3511,9 +3532,19 @@ fn ide_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-            base: Some(base),
+            base: Some(dev_tag),
         },
     ])
+}
+
+/// `podman image exists` for the IDE's base choice; a runtime error counts as absent, and the
+/// registry ref is then pulled by the build, which reports its own failure.
+fn local_image_present(img: &str) -> bool {
+    std::process::Command::new("/usr/bin/podman")
+        .args(["image", "exists", img])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn image_created_epoch(podman: &std::path::Path, img: &str) -> u64 {
@@ -3728,7 +3759,7 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
             sources: Vec::new(),
             base: None,
         }],
-        "ide" => ide_builds(&toml_get)?,
+        "ide" => ide_builds(&toml_get, &local_image_present)?,
         "sunshine" => builds_the_unit_runs(
             sunshine_builds(&toml_get)?,
             &user_unit_exec_start("mios-sunshine.service"),
@@ -3939,16 +3970,30 @@ fi
 
     #[test]
     fn ide_builds_the_devcontainer_then_the_layer_from_ssot_reads() {
-        let builds = ide_builds(&vendor_get).unwrap();
         let doc = vendor_doc();
+        let core_local = doc["image"]["core_local_tag"].as_str().unwrap();
+        let core_ref = doc["image"]["core_ref"].as_str().unwrap();
         let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        // Without a local core build the registry's core profile is the base, and it is
+        // never compared by age (pulled, not built here).
+        let builds = ide_builds(&vendor_get, &|_| false).unwrap();
         assert_eq!(builds.len(), 2);
         let (dev, layer) = (&builds[0], &builds[1]);
-        assert_eq!(dev.image, doc["image"]["dev_local_tag"].as_str().unwrap());
+        assert_eq!(dev.image, doc["ide"]["devcontainer_tag"].as_str().unwrap());
+        assert_ne!(dev.image, doc["image"]["dev_local_tag"].as_str().unwrap());
         assert_eq!(dev.recipe, "/.devcontainer/Containerfile");
         assert_eq!(dev.context, "/.devcontainer");
-        let image_ref = format!("MIOS_IMAGE_REF={}", doc["image"]["ref"].as_str().unwrap());
-        assert!(dev.args.contains(&image_ref), "{dev:?}");
+        assert!(dev.args.contains(&format!("MIOS_IMAGE_REF={core_ref}")), "{dev:?}");
+        assert_eq!(dev.base, None);
+        // A local core build wins and, newer than the devcontainer stage, rebuilds it.
+        let local = ide_builds(&vendor_get, &|img| img == core_local).unwrap();
+        assert!(local[0].args.contains(&format!("MIOS_IMAGE_REF={core_local}")));
+        assert_eq!(local[0].base.as_deref(), Some(core_local));
+        // Never the full image.
+        for b in builds.iter().chain(local.iter()) {
+            let full = format!("MIOS_IMAGE_REF={}", doc["image"]["ref"].as_str().unwrap());
+            assert!(!b.args.contains(&full), "{b:?}");
+        }
         assert_eq!(layer.image, doc["ide"]["image"].as_str().unwrap());
         assert_eq!(layer.base.as_deref(), Some(dev.image.as_str()));
         assert!(layer.args.contains(&format!("MIOS_IDE_BASE={}", dev.image)));
@@ -3973,6 +4018,19 @@ fi
                 b.recipe
             );
         }
+    }
+
+    #[test]
+    fn ide_refuses_an_undotted_base_key() {
+        let get = |s: &str, k: &str| -> Result<String, Box<dyn std::error::Error>> {
+            if (s, k) == ("ide", "base_local_key") {
+                Ok("core_local_tag".into())
+            } else {
+                vendor_get(s, k)
+            }
+        };
+        let err = ide_builds(&get, &|_| false).unwrap_err().to_string();
+        assert!(err.contains("is not a dotted key"), "{err}");
     }
 
     #[test]
@@ -4044,7 +4102,7 @@ fi
                     vendor_get(s, k)
                 }
             };
-            let err = ide_builds(&get).unwrap_err().to_string();
+            let err = ide_builds(&get, &|_| false).unwrap_err().to_string();
             assert!(err.contains(&format!("'{img}' has no pinned tag")), "{err}");
         }
     }
