@@ -16419,6 +16419,8 @@ auto_proxy           = true
 host_address_loopback = true        # .wslconfig [experimental] hostAddressLoopback, written ONLY when the resolved mode is mirrored (Windows 11 22H2+)
 keep_alive           = true         # MiOS-DEV starts at the Windows account's logon and stays open (usr/share/mios/windows/mios-wsl-keepalive.ps1), also after `wsl --shutdown`; false removes that again
 kms                  = "vkms"       # the KMS device MiOS-DEV's MiOS (Hyprland) desktop runs on: "vkms" = the virtual KMS driver [wsl2.kernel] builds and loads | "none" = no KMS (the MiOS rows stay dimmed and [firewall.windows].requires_wsl2 holds the vnc forward)
+instance_idle_timeout = -1          # .wslconfig [general] instanceIdleTimeout in ms; -1 = the utility VM never idles out (replaces the keepalive loop's job)
+distribution_install_path = 'C:\\MiOS\\wsl'  # .wslconfig [general] distributionInstallPath: where `wsl --manage <distro> --move` places MiOS-DEV's disk (two backslashes per separator: .wslconfig escaping)
 
 # ----------------------------------------------------------------------------
 # [wsl2.kernel] -- the virtual KMS device (vkms) of the MiOS desktop on a WSL guest.
@@ -22444,6 +22446,16 @@ container_env_keys = ["MIOS_AI_ENDPOINT"]
 # build.args.MIOS_IDENTITY_USERNAME is projected from [identity].username; the image's
 # USER is the account its build created, so devcontainer.json carries no remoteUser.
 host_requirements = { cpus = 16, memory = "64gb", storage = "128gb" }
+
+# %USERPROFILE%\.wslconfig: the whole file is a projection of [wsl2] (each key in its documented section).
+# Both hand-written writers (build-mios.ps1 Repair-WslConfig, Get-MiosWslConfigText) are replaced by this surface;
+# a distro that must change disk location uses `wsl --manage <distro> --move <path>`, never an export/re-import.
+[dotfiles.registry.wslconfig]
+template = "usr/share/mios/theme/templates/wslconfig.tmpl"
+target   = "usr/share/mios/wsl/wslconfig"
+literals = "js"
+[dotfiles.registry.wslconfig.apply.target]
+windows = "%USERPROFILE%/.wslconfig"
 
 [dotfiles.registry.btop]
 template = "usr/share/mios/theme/templates/btop-mios.theme.tmpl"
