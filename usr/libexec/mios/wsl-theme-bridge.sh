@@ -4,11 +4,51 @@
 # AI-functions: query_apps_use_light_theme, apply
 set -euo pipefail
 
-INTERVAL="${MIOS_THEME_POLL_INTERVAL:-15}"
 WSLG_DIR="${MIOS_THEME_WSLG_DIR:-/mnt/wslg}"
 last_scheme=""
 
 [ -d "$WSLG_DIR" ] || exit 0
+
+# [theme.wsl_bridge] in mios.toml (vendor < host < user layers); an env var wins, the literals are the vendor values.
+_ssot_wsl_bridge() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 -I - "${MIOS_VENDOR_TOML:-/usr/share/mios/mios.toml}" "${MIOS_HOST_TOML:-/etc/mios/mios.toml}" \
+        "${MIOS_USER_TOML:-${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/mios/mios.toml}" <<'PY' 2>/dev/null || true
+import re, sys, tomllib
+cfg = {}
+for path in sys.argv[1:]:
+    try:
+        with open(path, "rb") as fh:
+            cfg.update(tomllib.load(fh).get("theme", {}).get("wsl_bridge", {}))
+    except Exception:
+        pass
+for key, val in cfg.items():
+    if re.fullmatch(r"[a-z_]+", key) and isinstance(val, (str, int)) and not isinstance(val, bool):
+        print("%s=%s" % (key, str(val).replace("\n", " ")))
+PY
+}
+_wb_poll_interval_s=""; _wb_dark_color_scheme=""; _wb_dark_gtk_theme=""
+_wb_light_color_scheme=""; _wb_light_gtk_theme=""; _wb_reproject_cmd=""; _wb_reproject_set=0
+while IFS='=' read -r _k _v; do
+    case "$_k" in
+        poll_interval_s|dark_color_scheme|dark_gtk_theme|light_color_scheme|light_gtk_theme|reproject_cmd)
+            printf -v "_wb_$_k" '%s' "$_v"
+            [ "$_k" = reproject_cmd ] && _wb_reproject_set=1 ;;
+    esac
+done < <(_ssot_wsl_bridge)
+INTERVAL="${MIOS_THEME_POLL_INTERVAL:-${_wb_poll_interval_s:-15}}"
+case "$INTERVAL" in ''|*[!0-9]*) INTERVAL=15 ;; esac
+DARK_SCHEME="${MIOS_THEME_WSL_BRIDGE_DARK_COLOR_SCHEME:-${_wb_dark_color_scheme:-prefer-dark}}"
+DARK_GTK="${MIOS_THEME_WSL_BRIDGE_DARK_GTK_THEME:-${_wb_dark_gtk_theme:-adw-gtk3-dark}}"
+LIGHT_SCHEME="${MIOS_THEME_WSL_BRIDGE_LIGHT_COLOR_SCHEME:-${_wb_light_color_scheme:-default}}"
+LIGHT_GTK="${MIOS_THEME_WSL_BRIDGE_LIGHT_GTK_THEME:-${_wb_light_gtk_theme:-adw-gtk3}}"
+if [ -n "${MIOS_THEME_WSL_BRIDGE_REPROJECT_CMD+x}" ]; then
+    REPROJECT_CMD="$MIOS_THEME_WSL_BRIDGE_REPROJECT_CMD"
+elif [ "$_wb_reproject_set" = 1 ]; then
+    REPROJECT_CMD="$_wb_reproject_cmd"
+else
+    REPROJECT_CMD="/usr/libexec/mios/mios-sync-theme --apply-home"
+fi
 
 _find_win_exe() {
     local name="$1" override_var="$2" candidate mnt fstype rest
@@ -78,18 +118,24 @@ command -v gsettings >/dev/null 2>&1 || exit 0
 
 apply() {
     local scheme="$1" gtk_theme
-    case "$scheme" in
-        prefer-dark) gtk_theme="adw-gtk3-dark" ;;
-        default)     gtk_theme="adw-gtk3" ;;
-    esac
+    if [ "$scheme" = "$DARK_SCHEME" ]; then
+        gtk_theme="$DARK_GTK"
+    else
+        gtk_theme="$LIGHT_GTK"
+    fi
     gsettings set org.gnome.desktop.interface color-scheme "$scheme" 2>/dev/null || true
     gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" 2>/dev/null || true
+    # a flip re-projects every SSOT theme surface, not just gsettings (degrade-open)
+    if [ -n "$REPROJECT_CMD" ]; then
+        # shellcheck disable=SC2086
+        $REPROJECT_CMD >/dev/null 2>&1 || true
+    fi
 }
 
 while :; do
     case "$(query_apps_use_light_theme)" in
-        0x0) scheme="prefer-dark" ;;
-        0x1) scheme="default" ;;
+        0x0) scheme="$DARK_SCHEME" ;;
+        0x1) scheme="$LIGHT_SCHEME" ;;
         *)   scheme="" ;;
     esac
     if [ -n "$scheme" ] && [ "$scheme" != "$last_scheme" ]; then
