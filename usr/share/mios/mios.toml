@@ -23523,6 +23523,8 @@ seat_side = [
   "mios-ttyd-bash",             # browser pty
   "mios-ttyd-powershell",       # browser pty
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
+  "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
+  "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -23809,7 +23811,6 @@ mios-llm-heavy     = ["gpu-serving", "service-plane"]
 # The rest of the service plane: offloaded wholesale on a seat.
 mios-adguard                   = ["service-plane"]
 mios-cockpit-link              = ["service-plane"]
-mios-code-server               = ["service-plane"]
 mios-cpu-node                  = ["service-plane"]
 mios-forge                     = ["service-plane"]
 mios-forgejo-runner            = ["service-plane"]
@@ -27251,7 +27252,7 @@ ratchet_headroom_lines_pct = 1
 # drain goal: 54941 (floor before the step-16 re-baseline)
 max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)
-max_ps_lines      = 36322  # no new PowerShell-as-program (Law 14)
+max_ps_lines      = 36286  # no new PowerShell-as-program (Law 14)
 max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 max_libexec_verbs     = 347  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and

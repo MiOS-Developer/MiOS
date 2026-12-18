@@ -1501,7 +1501,7 @@ def bc_containers(data: dict) -> set:
     """Every Quadlet container the SSOT declares."""
     return set(data.get("containers") or {})
 
-def bc_long_running_units(root: str) -> set:
+def bc_long_running_units(root: str, data: dict = None) -> set:
     """Shipped .service units that stay up. A oneshot needs no blade gate: it
     runs, exits, and costs a seat nothing to leave enabled."""
     out = set()
@@ -1522,6 +1522,12 @@ def bc_long_running_units(root: str) -> set:
             if line.startswith("Type="):
                 stype = line.split("=", 1)[1].strip()
                 break
+        if stype == "@base" and data:
+            # Generated units carry the "@base" placeholder; the real Type is the
+            # [unit_bases.<extends>.Service] value (mios-unit-gen resolves it).
+            unit = (data.get("units") or {}).get(name) or {}
+            base = (data.get("unit_bases") or {}).get(unit.get("extends")) or {}
+            stype = str((base.get("Service") or {}).get("Type") or "")
         if stype != "oneshot":
             out.add(name[:-len(".service")])
     return out
@@ -1530,7 +1536,7 @@ def bc_all_units(data: dict, root: str) -> set:
     """Units that MUST carry a classification: containers and long-running
     services. Containers and native units share ONE namespace -- a Quadlet named
     `x` generates `x.service` -- so one classification covers both spellings."""
-    return bc_containers(data) | bc_long_running_units(root)
+    return bc_containers(data) | bc_long_running_units(root, data)
 
 def bc_known_units(data: dict, root: str) -> set:
     """Every shipped unit stem, any type. Wider than all_units on purpose: a
