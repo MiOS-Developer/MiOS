@@ -12,6 +12,8 @@ build verdict: it counts FAILED rules at/above the configured severity and fails
 build iff that count is > 0. Severity ordering is structural (high>medium>low); a
 failed rule with no/unknown severity counts only under the "any" gate.
 """
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import sys
 import xml.etree.ElementTree as ET
 

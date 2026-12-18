@@ -34132,3 +34132,45 @@ next_files = [
   "tools/lib/generate-build-scripts.py",
 ]
 shrink_plan = "Promote the head of next_files into strict_files once it is annotated and mypy --strict reports zero errors for it; never add a path to strict_files without annotating it, never remove one. Untyped long tail stays out of the include-set until promoted."
+[cli_contract]
+# Task 1738: libexec tools that answer --help and --version through the shared
+# usr/libexec/mios/mios_cli.py scaffold. tests/test-task-1738-* enforces it.
+scaffold = "usr/libexec/mios/mios_cli.py"
+tools = [
+    "mios-a2a-mdns",
+    "mios-account-sync",
+    "mios-ai-capabilities-gen",
+    "mios-ai-manifest-gen",
+    "mios-cdp-fetch",
+    "mios-cephfs-provision",
+    "mios-credential",
+    "mios-dotfiles",
+    "mios-dotfiles-render",
+    "mios-first-password",
+    "mios-headscale-firstboot",
+    "mios-hermes-discord-reactions-patch",
+    "mios-k3s-cluster-config",
+    "mios-k3s-tailscale-frontdoors",
+    "mios-mcp-gateway",
+    "mios-mesh-lanes",
+    "mios-models",
+    "mios-nanokvm-render",
+    "mios-os-control",
+    "mios-os-recipe",
+    "mios-oscap-gate",
+    "mios-owner-password",
+    "mios-owui-accounts",
+    "mios-owui-bootstrap-admin",
+    "mios-owui-install-tools",
+    "mios-people",
+    "mios-pg-query",
+    "mios-power-sampler",
+    "mios-registry",
+    "mios-settings-names",
+    "mios-sync-toml",
+    "mios-sys-env",
+    "mios-tailscale-sync",
+    "mios-toml-get",
+    "mios-unit-presets",
+    "mios-version-lint",
+]

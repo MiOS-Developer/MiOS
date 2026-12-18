@@ -5,6 +5,8 @@
 """NO-HARDCODE-VERSION law enforcement: forbid hand-pinned versions in URLs, package pins, and image digests unless allowlisted."""
 
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import fnmatch
 import os

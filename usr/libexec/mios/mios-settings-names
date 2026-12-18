@@ -1,3 +1,5 @@
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 #!/usr/bin/env python3
 # AI-hint: Gives the power modes in GNOME Settings the names of the MiOS power profiles. Settings takes its texts from gettext; no package ships an en_US catalog for it, and every text that this one lacks comes from the next catalog or the program.
 # AI-related: usr/share/mios/mios.toml [desktop.topbar] power_profiles, automation/57-gnome.sh, tests/test-power-profiles.py

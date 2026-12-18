@@ -34,6 +34,8 @@ SSOT: DB endpoint + creds from MIOS_DB_* env (identical to mios-daemon); the
 app categories come from mios-apps. No hardcoded literals.
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import datetime
 import json
