@@ -2257,9 +2257,12 @@ class TestPortalHome(unittest.TestCase):
         self.assertTrue(self._sync(self._data(), self.hosting, check=True))
         self.assertFalse(os.path.exists(self.path))
 
-    def test_nothing_new_while_another_host_answers_the_name(self):
-        self.assertFalse(self._sync(self._data(), {}))
-        self.assertFalse(os.path.exists(self.path))
+    def test_written_while_another_host_answers_the_name(self):
+        """localhost serves only this machine's administrators: every other person needs the tailnet name, wherever
+        the service is hosted."""
+        self.assertTrue(self._sync(self._data(), {}))
+        want = f"https://portal.{self.SUFFIX}/"
+        self.assertEqual(self._read()["desktop"]["portal"]["gecko"], {"home_url": want, "newtab_url": want})
 
     def test_kept_while_this_node_stops_hosting(self):
         self._sync(self._data(), self.hosting)
