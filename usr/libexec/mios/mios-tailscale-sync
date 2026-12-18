@@ -671,6 +671,14 @@ def _tailnet_https(data: dict) -> int:
         return 0
 
 
+def _serve_routes(serve: dict) -> dict:
+    """[tailscale.serve.routes.*] with [tailscale.serve.defaults] (proto, path) filled in
+    under each route that does not state its own: a default is declared once, a route says
+    only what differs. Validation of the filled-in values stays in _render_endpoint."""
+    dflt = {k: v for k, v in ((serve.get("defaults") or {}).items()) if k in ("proto", "path")}
+    return {n: ({**dflt, **r} if isinstance(r, dict) else r) for n, r in (serve.get("routes") or {}).items()}
+
+
 def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None, str]:
     """One [tailscale.serve.routes.<name>] definition as a loopback proxy (its tailnet
     listener is the caller's), else (None, why). The definition is the ONE place a
@@ -735,7 +743,7 @@ def render_routes(data: dict) -> tuple[list[dict], list[str]]:
         return [], ["*: [network].loopback is not a loopback address -- no route is rendered"]
     front = _tailnet_https(data)
     out, errors = [], []
-    for name, r in sorted((serve.get("routes") or {}).items()):
+    for name, r in sorted(_serve_routes(serve).items()):
         if not isinstance(r, dict) or not r.get("enabled"):
             continue
         ep, why = _render_endpoint(name, r, ports, loop)
@@ -1109,7 +1117,7 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     front = _tailnet_https(data)
     if not loop or not front:
         return [], ["*: [network].loopback / [ports].tailnet_https do not resolve -- no service is rendered"], None
-    routes = ((ts.get("serve") or {}).get("routes")) or {}
+    routes = _serve_routes(ts.get("serve") or {})
     out = []
     for label, s in sorted(svcs.items()):
         if not isinstance(s, dict) or not s.get("enabled"):

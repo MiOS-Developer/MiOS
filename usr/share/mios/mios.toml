@@ -15800,6 +15800,12 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 [tailscale.serve]
 enabled    = true
 
+# What a route says only when it differs: the proxy protocol and the path it answers on.
+# mios-tailscale-sync (and the Portal's view of the routes) fall back to these.
+[tailscale.serve.defaults]
+proto = "https"
+path  = "/"
+
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
 # handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
@@ -15808,7 +15814,6 @@ enabled    = true
 # It needs no `credential`: that login refuses a published default itself, and the owner gets in without a password.
 [tailscale.serve.routes.portal]
 enabled = true
-proto = "https"
 front_door = true
 path = "/"
 upstream = "portal_tailnet"
@@ -15831,7 +15836,6 @@ auth_probe_paths = [
 # only world-readable regular files and refuses every symlink) behind this proxy.
 [tailscale.serve.routes.agent_share]
 enabled = false
-proto = "https"
 front_door = true
 path = "/share/"
 upstream = "agent_share"
@@ -15840,7 +15844,6 @@ require_auth = false
 # Browsable without sign-in on the tailnet (operator decision Q8); writes need the login.
 [tailscale.serve.routes.forge_http]
 enabled = false
-proto = "https"
 path = "/"
 upstream = "forge_http"
 require_auth = false
@@ -15856,7 +15859,6 @@ upstream = "forge_ssh"
 # carries it on the shared name, one machine at a time ([tailscale.services].order).
 [tailscale.serve.routes.code_server]
 enabled = true
-proto = "https"
 path = "/"
 upstream = "code_server"
 require_auth = true
@@ -15866,7 +15868,6 @@ credential = "code_server"
 # mios-ttyd-expose.service, whose handler the sync adopts once and then follows this toggle).
 [tailscale.serve.routes.ttyd_bash]
 enabled = false
-proto = "https"
 path = "/"
 upstream = "ttyd_bash"
 require_auth = true
