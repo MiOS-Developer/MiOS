@@ -4701,6 +4701,7 @@ main() {
     check_condition_fidelity
     check_libexec_python_shebangs
     check_db_ssot_export
+    check_pip_audit
     check_legibility_ratchet
     check_grandfather_ceiling
     check_legacy_archive
@@ -6002,6 +6003,26 @@ for f in ("usr/lib/mios/agent-pipe/mios_pipe/routing/codemode.py", "usr/libexec/
 print("\n".join(bad)); sys.exit(1 if bad else 0)' 2>&1)" || {
         _violations_from "check_codemode_no_dynamic_exec: " "$out"; return; }
     echo "[98-drift-checks]   no dynamic exec in code_mode sources"
+}
+
+# --- the build-resolved Python constraints.lock (task_1712) carries no known-vuln advisory ---
+# Mirrors cargo audit: the lock is written by 90-generate-sbom.sh, so absent = not built yet.
+check_pip_audit() {
+    echo "[98-drift-checks] Python constraints.lock passes pip-audit"
+    local lock="${MIOS_PIP_AUDIT_LOCK:-$ROOT/usr/share/mios/artifacts/sbom/constraints.lock}"
+    local bin="${MIOS_PIP_AUDIT_BIN:-pip-audit}"
+    [[ -f "$lock" ]] || { echo "[98-drift-checks]   no constraints.lock (image not built); skipped"; return 0; }
+    if ! command -v "$bin" >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "check_pip_audit: pip-audit is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"
+        else
+            echo "[98-drift-checks]   WARNING: pip-audit missing" >&2
+        fi
+        return 0
+    fi
+    local out; out="$("$bin" -r "$lock" --no-deps --disable-pip --progress-spinner off 2>&1)" || {
+        _violations_from "check_pip_audit: " "$out"; return; }
+    echo "[98-drift-checks]   no known-vulnerable Python pins"
 }
 
 main "$@"
