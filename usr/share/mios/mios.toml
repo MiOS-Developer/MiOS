@@ -23835,6 +23835,9 @@ render_extra           = ["llms.txt"]   # non-.md files mios-manual render also 
 
 # Retired AI-plane port numbers: every one has a [ports] successor key.
 retired_ports = [11434, 11450, 11441, 3030, 8432, 8441, 8442, 8633, 8640, 8641, 8642, 8888, 8899]
+# Replacement for each retired number: the [ports] KEY that now serves it (history: the pre-T-293
+# CLAUDE.md/README port tables). Every retired port must have one and every value must be a [ports] key.
+retired_port_successors = { 11434 = "llm_light", 11450 = "llm_light", 11441 = "llm_heavy", 3030 = "open_webui", 8432 = "pgvector", 8441 = "llm_heavy", 8442 = "llm_heavy", 8633 = "opencode_gateway", 8640 = "agent_pipe", 8641 = "agent_pipe", 8642 = "hermes", 8888 = "searxng", 8899 = "searxng" }
 # Living contract docs that must reference [ports] KEYS, never the numbers above.
 port_clean = [
   "README.md", "CLAUDE.md", "GEMINI.md", "AGENTS.md", "MiOS.md", "SECURITY.md",
