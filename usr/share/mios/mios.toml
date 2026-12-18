@@ -23664,13 +23664,13 @@ list = [
   { ordinal = "44", name = "firewall-ports", script = "44-firewall-ports.sh", fatal = true, apply_class = "universal", access = true, renders = true },
   { ordinal = "45", name = "firewall", script = "45-firewall.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "46", name = "sshd-port", script = "46-sshd-port.sh", fatal = true, apply_class = "universal", access = true },
-  { ordinal = "47", name = "init-service", script = "47-init-service.sh", fatal = true, apply_class = "universal" },
+  { ordinal = "47", name = "init-service", script = "47-init-service.sh", native = "enable-wants", units = ["mios-role.service", "mios-podman-gc.timer", "mios-webtools-firstboot.service"], fatal = true, apply_class = "universal" },
   { ordinal = "48", name = "mios-dropin-fanout", script = "48-mios-dropin-fanout.sh", fatal = true, apply_class = "universal" },
   { ordinal = "49", name = "cosign-policy", script = "49-cosign-policy.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "50", name = "uupd-installer", script = "50-uupd-installer.sh", fatal = false, apply_class = "universal" },
   { ordinal = "51", name = "hardening", script = "51-hardening.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "52", name = "apply-boot-fixes", script = "52-apply-boot-fixes.sh", fatal = true, apply_class = "universal" },
-  { ordinal = "53", name = "enable-log-copy-service", script = "53-enable-log-copy-service.sh", fatal = false, apply_class = "bake-only" },
+  { ordinal = "53", name = "enable-log-copy-service", script = "53-enable-log-copy-service.sh", native = "enable-wants", units = ["mios-copy-build-log.service"], fatal = false, apply_class = "bake-only" },
   { ordinal = "55", name = "native-build", script = "55-native-build.sh", fatal = true, apply_class = "universal" },
   { ordinal = "56", name = "fonts", script = "56-fonts.sh", fatal = true, apply_class = "universal" },
   # The sandbox's shared base copies native binaries and all three font families.
@@ -24709,12 +24709,13 @@ not_mirrored = [
 [legibility]
 # EVERY tracked file, dependencies included (ADR-0030). Shrink-only, really: it is no longer
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
+# task_3669: lowered by 2 each (max_files 166 -> 164, max_tracked_files 4588 -> 4586): 47-init-service.sh and 53-enable-log-copy-service.sh became native enable-wants rows in [build.phases].list.
 # drain goal: 3250 (floor before the step-16 re-baseline)
 # Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
 # task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
 # MiOS-PS5: +3 (Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md).
 # miosd head-feed: +2 (src/mios-rs/miosd/src/head_feed.rs, usr/lib/systemd/user/mios-head-feed.service).
-max_tracked_files = 4588
+max_tracked_files = 4586
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -24806,7 +24807,7 @@ globs = ["src/*", "tools/native/*", "rust-toolchain.toml"]
 
 [legibility.file_budget.domains.automation]  # phases as [build.phases] data run by the Rust build driver
 # drain goal: 160 (cap before the step-16 re-baseline)
-max_files = 166
+max_files = 164
 target_files = 15
 globs = ["automation/*", "Justfile", "Containerfile*"]
 

@@ -13,6 +13,7 @@ mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod drift;
+mod enable_wants;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
@@ -3596,6 +3597,17 @@ fn run_registered_phase(root: &std::path::Path, identity: &str) -> Result<(), (S
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "/etc/chrony.conf".into());
                 run_render_chrony(&toml, &output).map_err(|error| (error.to_string(), 1))
+            }
+            mios_resolver::phases::NativeHandler::EnableWants => {
+                let text = std::fs::read_to_string(&*toml).map_err(|error| (error.to_string(), 1))?;
+                let plan = enable_wants::plan(&text, &phase.script).map_err(|error| (error, 1))?;
+                let dir = std::env::var("SYSTEMD_UNIT_DIR")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| enable_wants::DEFAULT_UNIT_DIR.into());
+                enable_wants::apply(&plan, std::path::Path::new(&dir))
+                    .map(|_| ())
+                    .map_err(|error| (error, 1))
             }
             mios_resolver::phases::NativeHandler::Nut => {
                 let output = std::env::var("UPS_CONF_DIR")
