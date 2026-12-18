@@ -2047,6 +2047,7 @@ MIOS_DESKTOP_PORTAL_BUILDER_IONICE_CLASS=3
 MIOS_DESKTOP_PORTAL_BUILDER_JOBS=6
 MIOS_DESKTOP_PORTAL_BUILDER_LANE=artifact
 MIOS_DESKTOP_PORTAL_BUILDER_MIN_FREE_GB=40
+MIOS_DESKTOP_PORTAL_BUILDER_NETWORK=host
 MIOS_DESKTOP_PORTAL_BUILDER_NICE=10
 MIOS_DESKTOP_PORTAL_BUILDER_NPM_REGISTRY_URL=https://registry.npmjs.org
 MIOS_DESKTOP_PORTAL_BUILDER_PACKAGES=git-core,curl,ca-certificates,gnupg2,tar,xz,unzip,zip,bzip2,patch,diffutils,findutils,which,file,procps-ng,time,util-linux,m4,perl,make,python3,python3-devel,python3-pip,python3-pillow,nodejs,npm,ImageMagick,gcc,gcc-c++,clang,clang-devel,llvm,lld,nasm,cbindgen,rust,cargo,gtk3-devel,dbus-glib-devel,dbus-devel,alsa-lib-devel,pulseaudio-libs-devel,libXt-devel,libX11-devel,libXext-devel,libXrender-devel,libXtst-devel,libXrandr-devel,libXcomposite-devel,libXdamage-devel,libXfixes-devel,libXcursor-devel,libXi-devel,libxkbcommon-devel,wayland-devel,mesa-libgbm-devel,libdrm-devel,libnotify-devel,startup-notification-devel,freetype-devel,fontconfig-devel,pango-devel,cairo-devel,glib2-devel,zlib-devel,libffi-devel,mesa-dri-drivers,dejavu-sans-fonts,liberation-sans-fonts

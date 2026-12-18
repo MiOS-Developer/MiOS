@@ -48,7 +48,7 @@ out = {
     "PB_JOBS": get(b + "jobs"), "PB_CARGO_JOBS": get(b + "cargo_jobs"),
     "PB_SCOPE_MEM": get(b + "scope_memory_max"), "PB_SCOPE_SWAP": get(b + "scope_swap_max"),
     "PB_CMEM": get(b + "container_memory"), "PB_CMEMSWAP": get(b + "container_memory_swap"),
-    "PB_CPUS": get(b + "container_cpus"), "PB_NICE": get(b + "nice"), "PB_IONICE": get(b + "ionice_class"),
+    "PB_CPUS": get(b + "container_cpus"), "PB_NETWORK": get(b + "network"), "PB_NICE": get(b + "nice"), "PB_IONICE": get(b + "ionice_class"),
     "PB_LOCK": get(b + "heavy_lock"), "PB_WORK": get(b + "work_root"), "PB_ART": get(b + "artifact_root"),
     "PB_MIN_FREE_GB": get(b + "min_free_gb"), "PB_PRODUCT_TREE": get(b + "product_tree"),
     "PB_PRODUCT_DETAILS": get(b + "product_details_url"), "PB_ARCHIVE": get(b + "archive_url"),
@@ -175,7 +175,7 @@ for v in "${INPUT_VARS[@]}"; do RUN_ARGS+=(-e "$v"); done
 
 build_image() {
     log "building $PB_IMAGE from $PB_CONTAINERFILE_DIR (base $PB_BASE)"
-    "${PODMAN[@]}" build --memory "$PB_CMEM" --memory-swap "$PB_CMEMSWAP" --layers \
+    "${PODMAN[@]}" build --network="$PB_NETWORK" --memory "$PB_CMEM" --memory-swap "$PB_CMEMSWAP" --layers \
         --build-arg MIOS_PORTAL_BUILD_BASE="$PB_BASE" --build-arg MIOS_PORTAL_BUILD_PACKAGES="$PB_PACKAGES" \
         -t "$PB_IMAGE" "$PB_CONTAINERFILE_DIR"
 }
@@ -184,7 +184,7 @@ run_smoke() { # run_smoke RUN_DIR
     local run=$1 f
     local rc
     set +e
-    "${PODMAN[@]}" run "${RUN_ARGS[@]}" --network=host -v "$PB_WORK/work:/work:Z" -v "$run:/out:Z" \
+    "${PODMAN[@]}" run "${RUN_ARGS[@]}" --network="$PB_NETWORK" -v "$PB_WORK/work:/work:Z" -v "$run:/out:Z" \
         "$PB_IMAGE" smoke portal-blank=about:blank portal-home="$PB_PORTAL_URL" 2>&1 | tee "$run/smoke.log"
     rc=${PIPESTATUS[0]}
     set -e
@@ -228,7 +228,7 @@ log "lane=$PB_LANE product=$PRODUCT_KIND"
     [ "$a" -le "$max" ] || { max=$a; echo "$max" >"$RUN/.anon_peak"; }; sleep 1; done ) &
 SAMPLER=$!
 set +e
-"${PODMAN[@]}" run "${RUN_ARGS[@]}" -e PB_ICON=/work/inputs/icon.png "${PRODUCT_MOUNT[@]}" \
+"${PODMAN[@]}" run "${RUN_ARGS[@]}" --network="$PB_NETWORK" -e PB_ICON=/work/inputs/icon.png "${PRODUCT_MOUNT[@]}" \
     -v "$PB_WORK/work:/work:Z" -v "$RUN:/out:Z" "$PB_IMAGE" build 2>&1 | tee "$RUN/build.log"
 rc=${PIPESTATUS[0]}
 set -e
