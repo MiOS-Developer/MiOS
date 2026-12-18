@@ -13413,6 +13413,26 @@ pkgs = [
     "python3-pyflakes", "python3-cryptography", "python3-aiohttp", "python3-pydantic",
 ]
 
+# [windows.dsc] -- the Windows host as ONE DSC v3 document (task_3567, operator ruling Q12).
+# `mios-gen windows-dsc` renders this table plus [packages.windows].pkgs and
+# [bootstrap.prereqs.features] into one document; Get-MiOS.ps1 only installs DSC and runs
+# `dsc config set`. `dsc config test` is the Windows drift gate: it fails on any resource whose
+# inDesiredState is false. Package IDs are never repeated here: every winget ID comes from
+# [packages.windows].pkgs, every optional feature from [bootstrap.prereqs.features].
+[windows.dsc]
+enable          = true
+schema          = "https://aka.ms/dsc/schemas/v3/bundled/config/document.json"
+document_path   = "C:\\ProgramData\\MiOS\\mios.dsc.yaml"   # where mios-gen writes the rendered document
+package_resource = "Microsoft.WinGet/Package"                 # one resource per [packages.windows].pkgs ID
+feature_resource = "Microsoft.Windows/OptionalFeatures"       # one resource per [bootstrap.prereqs.features] value
+registry_resource = "Microsoft.Windows/Registry"
+set_cmd         = "dsc config set --file {document}"          # the only apply step Get-MiOS.ps1 runs
+test_cmd        = "dsc config test --file {document}"         # Windows drift gate; reports inDesiredState per resource
+# Registry values the host must keep (drift on any of these fails the gate).
+registry = [
+    "HKLM\\SOFTWARE\\MiOS|Managed|1",
+]
+
 [packages.windows-cross-build]
 enable = true
 # The SSOT Windows target needs both its Rust standard library and a real linker.
@@ -17437,8 +17457,8 @@ disk_gb             = 32      # always keep 32 GB free on C:\ for Windows-side
                               # artifacts (build outputs, podman cache, etc.)
 
 [bootstrap.prereqs]
-git_pkg             = "Git.Git"                         # Git for Windows (Install-* uses for clone)
-wsl_pkg             = "Microsoft.WSL"                   # WSL2 substrate (kernel + wsl.exe)
+# Package IDs that [packages.windows].pkgs already declares (Git, WSL, Windows Terminal, pwsh,
+# Clink, fastfetch) are declared ONLY there; the DSC document ([windows.dsc]) renders them.
 wsl_pre_release     = false                             # true: elevated prep runs `wsl --update --pre-release` (preview channel); false: plain `wsl --update` (stable)
 podman_pkg          = "RedHat.Podman-Desktop"           # Podman Desktop GUI + machine
 podman_cli_pkg      = "RedHat.Podman"                   # Podman CLI MSI (lays down podman.exe + PATH)
@@ -17449,11 +17469,7 @@ podman_cli_pkg      = "RedHat.Podman"                   # Podman CLI MSI (lays d
 podman_cli_msi_url     = "https://github.com/podman-container-tools/podman/releases/download/v6.2.0/podman-installer-windows-amd64.msi"
 podman_cli_msi_sha256  = "e4070491d0dba7138a06afd8e89e87a54b75b997801b5a81c911bc2869a743e9"
 podman_cli_msi_signer  = 'CN="Red Hat, LLC", OU=Podman, O="Red Hat, LLC", L=Raleigh, S=North Carolina, C=US, SERIALNUMBER=2945436, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US'
-terminal_pkg        = "Microsoft.WindowsTerminal"       # Windows Terminal (Install-MiOSWindowsTerminal)
-pwsh_pkg            = "Microsoft.PowerShell"            # pwsh 7+ (Install-MiOSPwsh7)
 ohmyposh_pkg        = "JanDeDobbeleer.OhMyPosh"         # oh-my-posh prompt (Install-MiOSOhMyPoshTheme)
-clink_pkg           = "chrisant996.Clink"               # CMD prompt engine, installed separately (GPL-3.0)
-fastfetch_pkg       = "fastfetch-cli.fastfetch"         # fastfetch (Install-MiOSFastfetch)
 appinstaller_pkg    = "Microsoft.AppInstaller"          # winget itself (bootstrap winget on truly bare Win 11 ≤ 21H2)
 # Direct-download URL for the App Installer MSIXBUNDLE. Used by
 # Ensure-MiOSWinget when winget is missing AND no source for it exists
