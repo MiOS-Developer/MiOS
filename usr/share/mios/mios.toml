@@ -24881,6 +24881,44 @@ max_leaked_fixtures = 0
 # 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
 max_checks_without_negative = 14
 
+[determinism]
+# The determinism gate (tests/test-task-2042-determinism-gate-render-twice.py):
+# `mios-dotfiles-render render` runs once per [[determinism.matrix]] row, each in a
+# fresh scratch root, and the rendered trees must be byte-identical across rows.
+# A committed artifact is a pure function of the SSOT, so TZ, LANG and the hash
+# seed (set-iteration order) may never reach it; a phantom drift-gate failure
+# nobody can reproduce is what a leak looks like.
+render_tool = "usr/libexec/mios/mios-dotfiles-render"
+# Files whose derive path the static rule scans (clock / ambient env / locale reads).
+derive_sources = ["usr/libexec/mios/mios-dotfiles-render", "usr/lib/mios/mios_toml.py"]
+# The only functions that may read the clock: the apply-only .mios-bak timestamp.
+clock_allowed_functions = ["_utc_stamp"]
+# Modules a derive path never imports (locale-sensitive collation, randomness, ids).
+forbidden_modules = ["locale", "random", "uuid"]
+# Environment reads on the derive path are limited to the SSOT's own inputs.
+env_allowed_prefixes = ["MIOS_"]
+env_allowed_names = ["XDG_CACHE_HOME"]
+
+[[determinism.matrix]]
+tz = "UTC"
+lang = "C"
+hash_seed = "0"
+
+[[determinism.matrix]]
+tz = "Pacific/Kiritimati"
+lang = "tr_TR.UTF-8"
+hash_seed = "1"
+
+[[determinism.matrix]]
+tz = "America/St_Johns"
+lang = "de_DE.UTF-8"
+hash_seed = "4242"
+
+[[determinism.matrix]]
+tz = "Asia/Kolkata"
+lang = "POSIX"
+hash_seed = "random"
+
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
 # hours, so the build stops first and the job can still store what it compiled
