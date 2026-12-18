@@ -4327,6 +4327,7 @@ main() {
     check_usr_over_etc
     check_projection_registry
     check_projection_coverage
+    check_projector_coverage
     check_db_seed_coverage
     check_verb_stub_backends
     check_account_column_parity
@@ -5258,6 +5259,7 @@ check_legibility_ratchet() {
 }
 
 # --- the legacy archive holds every dropped file at its last content and mode ---
+check_projector_coverage() { _run_py_check check_projector_coverage "tools/check-projector-coverage.py"; }
 check_legacy_archive() { _run_py_check check_legacy_archive "tools/drift-checks.py legacy-archive"; }
 
 check_header_integrity() {

@@ -6313,6 +6313,28 @@ test_edge_status() {
     _neg_gate check_edge_status || die "check_edge_status failed after restoration: ${_NEG_GATE_OUT}"
     log "check_edge_status negative test passed"
 }
+test_projector_coverage() {  # (a) a de-registered surface and (b) a revived standalone producer must each fail.
+    log "Testing check_projector_coverage"
+    _neg_gate check_projector_coverage || die "check_projector_coverage failed on the unmutated tree: $_NEG_GATE_OUT"
+    local toml="${ROOT}/usr/share/mios/mios.toml" bak; bak="$(mktemp)"; cp "$toml" "$bak"
+    python3 - "$toml" <<'PY'
+import sys; p=sys.argv[1]; s=open(p).read()
+open(p,"w").write(s.replace('"etc/btop", "etc/cockpit"','"etc/btop-neg-probe", "etc/cockpit"',1))
+PY
+    _neg_gate check_projector_coverage && { cp "$bak" "$toml"; die "check_projector_coverage passed with an unclaimed artifact"; }
+    [[ "$_NEG_GATE_OUT" == *"etc/btop-neg-probe"* ]] || { cp "$bak" "$toml"; die "check_projector_coverage did not name the unclaimed artifact: $_NEG_GATE_OUT"; }
+    cp "$bak" "$toml"
+    local prod="${ROOT}/automation/77-composefs-verity.sh"
+    python3 - "$toml" <<'PY'
+import sys; p=sys.argv[1]; s=open(p).read()
+open(p,"w").write(s.replace('"automation/77-composefs-verity.sh" = "task_2025"\n','',1))
+PY
+    _neg_gate check_projector_coverage && { cp "$bak" "$toml"; die "check_projector_coverage passed with a standalone producer"; }
+    [[ "$_NEG_GATE_OUT" == *"77-composefs-verity.sh"* ]] || { cp "$bak" "$toml"; die "check_projector_coverage did not name the standalone producer: $_NEG_GATE_OUT"; }
+    cp "$bak" "$toml"; rm -f "$bak"
+    _neg_gate check_projector_coverage || die "check_projector_coverage failed after restoration: $_NEG_GATE_OUT"
+}
+
 test_legacy_archive() {  # A stray file in the store must fail; tools/test_drift-checks.py TestLegacyArchive plants the rest.
     local p="${ROOT}/.archive/hooks/neg-probe"; mkdir -p "${p%/*}"; : > "$p"; _neg_gate check_legacy_archive && { rm -f "$p"; die "check_legacy_archive passed with a stray file in .archive"; }; rm -f "$p"; rmdir "${p%/*}" 2>/dev/null || :; _neg_gate check_legacy_archive || die "check_legacy_archive failed after restoration: $_NEG_GATE_OUT"; }
 
@@ -7499,6 +7521,7 @@ _run_test test_leaked_fixtures
     _run_test test_rust_categories
     _run_test test_agentpipe_mypy
     _run_test test_legacy_archive
+    _run_test test_projector_coverage
     _run_test test_keybind_collisions
     _run_test test_memory_poisoning_scan
     _run_test test_portal_product

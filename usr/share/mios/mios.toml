@@ -31989,3 +31989,34 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# Projector-coverage contract (task_2029): every projected artifact below must be claimed by a
+# [dotfiles.registry.*] surface (its target equals, or lies under, the artifact path), and every
+# demoted producer must hand off to the engine by carrying `handoff_token` instead of rendering
+# standalone. `pending` maps a path to the task that still owes its migration; the gate accepts
+# the gap while the task is open and fails once the gap closes, so the entry is removed with the
+# migration. Gate: check_projector_coverage (tools/check-projector-coverage.py).
+[projector_coverage]
+handoff_token = "miosd dotfiles"
+artifacts = [
+  "etc/btop", "etc/cockpit", "etc/chrony.conf", "etc/mios/ipa-enroll.env",
+  "usr/lib/kernel/cmdline", "usr/lib/ostree/prepare-root.conf",
+  "usr/share/mios/oh-my-posh", "usr/share/mios/quickshell",
+  "usr/share/mios/fastfetch", "usr/share/mios/branding",
+]
+producers = [
+  "tools/generate-cockpit-conf.py", "tools/generate-ipa-enroll-env.py",
+  "tools/generate-uki-cmdline.py", "automation/42-chrony-render.sh",
+  "automation/77-composefs-verity.sh",
+]
+[projector_coverage.pending]
+"etc/cockpit" = "task_2021"
+"etc/mios/ipa-enroll.env" = "task_2022"
+"etc/chrony.conf" = "task_2023"
+"usr/lib/kernel/cmdline" = "task_2024"
+"usr/lib/ostree/prepare-root.conf" = "task_2025"
+"tools/generate-cockpit-conf.py" = "task_2021"
+"tools/generate-ipa-enroll-env.py" = "task_2022"
+"automation/42-chrony-render.sh" = "task_2023"
+"tools/generate-uki-cmdline.py" = "task_2024"
+"automation/77-composefs-verity.sh" = "task_2025"
