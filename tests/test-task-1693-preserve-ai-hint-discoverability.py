@@ -21,6 +21,8 @@ def make_root(registry):
     shutil.copy(os.path.join(REPO, "usr/lib/mios/mios_toml.py"), os.path.join(d, "usr/lib/mios"))
     shutil.copytree(os.path.join(REPO, "usr/libexec/mios"), os.path.join(d, "usr/libexec/mios"), dirs_exist_ok=True,
                     ignore=lambda _d, names: [n for n in names if n not in ("mios-ai-tag",)])
+    shutil.copytree(os.path.join(REPO, "usr/lib/mios/mios_tools"), os.path.join(d, "usr/lib/mios/mios_tools"),
+                    dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     with open(os.path.join(d, BIN), "wb") as f:
         f.write(b"\x7fELF\x00\x00\x00 compiled")
     os.chmod(os.path.join(d, BIN), 0o755)

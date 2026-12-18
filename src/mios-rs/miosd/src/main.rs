@@ -17,6 +17,7 @@ mod desktop;
 mod env;
 mod summary;
 mod drift;
+mod healthcheck;
 mod enable_wants;
 mod seal_composefs;
 #[cfg(target_os = "linux")]
@@ -545,6 +546,16 @@ enum Commands {
     },
     /// Phase-runtime primitives for the bash shims: log, mask, root-merge.
     PhaseRt {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Append one validated row to the build version manifest (TSV + JSON sidecar).
+    RecordVersion {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Capture registry digests for every Quadlet image into the version manifest.
+    CaptureQuadletDigests {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -1211,6 +1222,8 @@ enum Commands {
     },
     /// Run native greenboot health check validation
     Greenboot,
+    /// Boot-health SLA for greenboot wanted.d (warn-only): core Quadlets active, Hermes answering on /v1
+    Healthcheck,
     /// Run native Tokio async supervisor daemon (telemetry, theme, backup, watchdog, state.json)
     Daemon {
         /// Directory for persistent daemon state (state.json)
@@ -2972,6 +2985,8 @@ async fn main() {
                 std::process::exit(code);
             }
         }
+        Commands::RecordVersion { args } => std::process::exit(mios_build::version_manifest::run_record(args)),
+        Commands::CaptureQuadletDigests { args } => std::process::exit(mios_build::version_manifest::run_capture(args)),
         Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(args)),
         Commands::BuildProgress {
             root,
@@ -3011,6 +3026,12 @@ async fn main() {
         Commands::Greenboot => {
             if let Err(e) = run_greenboot() {
                 eprintln!("[greenboot] Health check error: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Healthcheck => {
+            if let Err(e) = healthcheck::run() {
+                eprintln!("[healthcheck] {e}");
                 std::process::exit(1);
             }
         }

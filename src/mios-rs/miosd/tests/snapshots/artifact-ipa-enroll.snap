@@ -1,0 +1,12 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+# AI-hint: FreeIPA zero-touch enrollment settings projected from mios.toml [identity.ipa]; regenerate with mios-unit-gen ipa-enroll, never edit.
+# FreeIPA Zero-Touch Enrollment Config
+MIOS_IPA_ENABLED="false"
+MIOS_IPA_REALM="MIOS.INTERNAL"
+MIOS_IPA_SERVER="ipa.mios.internal"
+MIOS_IPA_DOMAIN="mios.internal"
+MIOS_IPA_ENROLL_PRINCIPAL="admin"
+MIOS_IPA_OTP_FILE="/etc/mios/secrets.env"
+MIOS_IPA_OTP_KEY="MIOS_IPA_OTP"

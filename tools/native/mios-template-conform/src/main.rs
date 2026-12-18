@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 mod diag;
+mod exclude;
 use diag::ConformError;
 
 /// Template-governed source files are text; anything larger is reported, never read whole.
@@ -565,6 +566,7 @@ fn run_conformance(
 
     let ceiling = cli_ceiling.unwrap_or(default_ceiling);
     let grandfathered = load_grandfathered(root_path);
+    let excludes = exclude::parse(&val)?;
 
     let mut unconforming: Vec<(String, String)> = Vec::new();
     let mut diagnostics: Vec<ConformError> = Vec::new();
@@ -594,7 +596,7 @@ fn run_conformance(
             Err(_) => continue,
         };
 
-        if grandfathered.contains(&rel_path) {
+        if exclude::is_excluded(&rel_path, &excludes) || grandfathered.contains(&rel_path) {
             continue;
         }
         let meta = match fs::symlink_metadata(p) {

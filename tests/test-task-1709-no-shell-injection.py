@@ -4,6 +4,7 @@ from unittest import mock
 import importlib.machinery, importlib.util, os, pathlib, re, stat, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "usr/libexec/mios"))  # mios_cli sits beside the tool
 MODELS = ROOT / "usr/libexec/mios/mios-models"
 V2V = ROOT / "usr/libexec/mios/mios-v2v-import"
 

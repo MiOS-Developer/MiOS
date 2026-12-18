@@ -1,0 +1,12 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+# AI-hint: ostree prepare-root (composefs mode, root/etc mount policy); generated from mios.toml [security].composefs_mode by automation/77-composefs-verity.sh.
+[composefs]
+enabled = verity
+
+[root]
+transient = false
+
+[etc]
+transient = false

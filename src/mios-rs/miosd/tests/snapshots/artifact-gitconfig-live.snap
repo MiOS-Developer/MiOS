@@ -1,0 +1,29 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+[user]
+	email = mios@localhost
+	signingkey = ABCD1234DEADBEEF
+	name = User
+[credential]
+	helper = store
+[commit]
+	gpgsign = true
+[remote "origin"]
+	url = git@github.com:someone/repo.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+
+[core]
+	editor = nano
+
+[init]
+	defaultBranch = main
+
+[pull]
+	rebase = true
+
+[alias]
+	co = checkout
+	br = branch
+	ci = commit
+	st = status

@@ -1,0 +1,70 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+{
+    "$help": "https://aka.ms/terminal-documentation",
+    "copyOnSelect": true,
+    "launchMode": "maximized",
+    "profiles": {
+        "defaults": {
+            "font": {
+                "face": "GeistMono Nerd Font Mono"
+            },
+            "colorScheme": "MiOS",
+            "padding": "0",
+            "scrollbarState": "hidden"
+        },
+        "list": [
+            {
+                "commandline": "pwsh.exe",
+                "name": "PowerShell"
+            }
+        ]
+    },
+    "schemes": [
+        {
+            "name": "Campbell",
+            "background": "#0C0C0C",
+            "foreground": "#CCCCCC",
+            "black": "#0C0C0C",
+            "red": "#C50F1F",
+            "green": "#13A10E",
+            "yellow": "#C19C00",
+            "blue": "#0037DA",
+            "purple": "#881798",
+            "cyan": "#3A96DD",
+            "white": "#CCCCCC",
+            "brightBlack": "#767676",
+            "brightRed": "#E74856",
+            "brightGreen": "#16C60C",
+            "brightYellow": "#F9F1A5",
+            "brightBlue": "#3B78FF",
+            "brightPurple": "#B4009E",
+            "brightCyan": "#61D6D6",
+            "brightWhite": "#F2F2F2"
+        },
+        {
+            "name": "MiOS",
+            "background": "#363450",
+            "foreground": "#E7DFD3",
+            "cursorColor": "#D4A98F",
+            "selectionBackground": "#425780",
+            "black": "#363450",
+            "red": "#BA8589",
+            "green": "#708F85",
+            "yellow": "#D4A98F",
+            "blue": "#425780",
+            "purple": "#806D67",
+            "cyan": "#B7C9D7",
+            "white": "#E7DFD3",
+            "brightBlack": "#A6A1A5",
+            "brightRed": "#D39A99",
+            "brightGreen": "#82B2A3",
+            "brightYellow": "#E2BD9F",
+            "brightBlue": "#92ACC4",
+            "brightPurple": "#B79A89",
+            "brightCyan": "#D8D5D0",
+            "brightWhite": "#EDE8DF"
+        }
+    ]
+}

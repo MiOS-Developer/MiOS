@@ -31,7 +31,8 @@ TOML = ("[ai_tag]\nmax_unconforming = 0\n"
 
 def tree(base, unit_text, grandfather=False):
     root = os.path.join(base, "fx")
-    for rel, src in (("usr/lib/mios/mios_toml.py", None), ("usr/libexec/mios/mios-ai-tag", None)):
+    for rel, src in (("usr/lib/mios/mios_toml.py", None), ("usr/libexec/mios/mios-ai-tag", None),
+                     ("usr/lib/mios/mios_tools/__init__.py", None), ("usr/lib/mios/mios_tools/ai_tag.py", None)):
         dst = os.path.join(root, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(os.path.join(REPO, rel), dst)
@@ -63,30 +64,30 @@ class Conform(unittest.TestCase):
 
     def test_conformant(self):
         self.assertEqual(self.case(GOOD),
-                         ("[conformance] checked=4 unconforming=0 ceiling=0\n", "", 0))
+                         ("[conformance] checked=6 unconforming=0 ceiling=0\n", "", 0))
 
     def test_missing_header(self):
         self.assertEqual(self.case(NOHDR), (
-            "[conformance] checked=4 unconforming=1 ceiling=0\n",
+            "[conformance] checked=6 unconforming=1 ceiling=0\n",
             "Non-conforming files:\n"
             f"    {UNIT}: Missing AI-hint header (required by unit)\n"
             "FAIL: 1 unconforming files exceeds ceiling 0\n", 1))
 
     def test_missing_body_marker(self):
         self.assertEqual(self.case(NOINST), (
-            "[conformance] checked=4 unconforming=1 ceiling=0\n",
+            "[conformance] checked=6 unconforming=1 ceiling=0\n",
             "Non-conforming files:\n"
             f"    {UNIT}: Missing required body marker '[Install]' (required by unit)\n"
             "FAIL: 1 unconforming files exceeds ceiling 0\n", 1))
 
     def test_grandfathered_is_skipped(self):
         self.assertEqual(self.case(NOHDR, grandfather=True),
-                         ("[conformance] checked=3 unconforming=0 ceiling=0\n", "", 0))
+                         ("[conformance] checked=5 unconforming=0 ceiling=0\n", "", 0))
 
     def test_negative_ceiling_flag_tolerates_but_still_reports(self):
         out, err, rc = self.case(NOHDR, "--max-unconforming", "1")
         self.assertEqual(rc, 0)
-        self.assertEqual(out, "[conformance] checked=4 unconforming=1 ceiling=1\n")
+        self.assertEqual(out, "[conformance] checked=6 unconforming=1 ceiling=1\n")
         self.assertIn("Missing AI-hint header", err)
         self.assertNotIn("FAIL:", err)
 

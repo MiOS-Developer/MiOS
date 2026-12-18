@@ -1,0 +1,7 @@
+```console
+$ mios-dotfiles-render check oh-my-posh
+? 1
+    oh-my-posh: usr/share/mios/oh-my-posh/mios.omp.json drifted from SSOT projection (line 50: committed='"background": "#1A407F",' projected='"background": "#425780",')
+[mios-dotfiles-render] FAIL: 1 surface(s) drifted -- re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) so every surface projects from the SSOT
+
+```

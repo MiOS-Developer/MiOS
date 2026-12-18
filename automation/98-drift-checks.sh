@@ -693,6 +693,52 @@ check_no_curl_pipe_sh() {
     fi
 }
 
+# task_2141 (ADR-0003): a step that fetches over the network must record what it
+# resolved. Per-file: any automation/NN-*.sh with a fetch site (scurl|curl|wget|
+# mios_fetch_verified) needs a mios_record_resolved/record_version/binaries.tsv
+# record, or an entry with a reason in [security.binary_fetch_exempt] (SSOT).
+check_fetch_recorded() {
+    _need_python || return 0
+    local out
+    out="$(python3 - "$ROOT" <<'PYEOF' 2>&1
+import re, sys, tomllib
+from pathlib import Path
+root = Path(sys.argv[1])
+exempt = tomllib.load(open(root / "usr/share/mios/mios.toml", "rb")).get("security", {}).get("binary_fetch_exempt", {})
+fetch = re.compile(r"(?<![\w-])(scurl|curl|wget|mios_fetch_verified)\s")
+rec = re.compile(r"mios_record_resolved|record_version|binaries\.tsv")
+bad = []
+seen = set()
+for f in sorted((root / "automation").glob("[0-9][0-9]-*.sh")):
+    if f.name.startswith("98-"):
+        continue
+    lines = [l for l in f.read_text(errors="replace").splitlines() if not l.lstrip().startswith("#")]
+    text = "\n".join(lines)
+    fetches, recs = bool(fetch.search(text)), bool(rec.search(text))
+    if f.name in exempt:
+        seen.add(f.name)
+        if not str(exempt[f.name]).strip():
+            bad.append(f"{f.name}: exempt entry has no reason")
+        elif recs:
+            bad.append(f"{f.name}: exempt but records; remove the exempt entry")
+        elif not fetches:
+            bad.append(f"{f.name}: exempt but has no fetch site; remove the entry")
+    elif fetches and not recs:
+        bad.append(f"{f.name}: fetches over the network with no record_version/mios_record_resolved")
+for name in exempt:
+    if name not in seen:
+        bad.append(f"{name}: exempt entry names a step that does not exist")
+print("\n".join(bad))
+PYEOF
+)" || true
+    if [[ -n "$out" ]]; then
+        printf '%s\n' "$out" | sed 's/^/    /' >&2
+        _violation "FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]"
+    else
+        echo "[98-drift-checks]   every automation fetch records a binaries.tsv/version row or is SSOT-exempt"
+    fi
+}
+
 check_no_hardcode_version() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-version-lint"
@@ -1955,6 +2001,11 @@ check_templates_compilation() {
     else
         echo "[98-drift-checks]   all templates compile and validate successfully"
     fi
+    # Law 16 vocabulary: every {{token}} in a template must be declared in [templates.placeholders] (task 1888).
+    local _decl _undecl
+    _decl="$(awk '/^\[templates\.placeholders\]/{f=1;next} /^\[/{f=0} f&&/^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/{sub(/[ \t]*=.*/,"");print}' "$ROOT/usr/share/mios/mios.toml")"
+    _undecl="$(grep -rhoE '\{\{[A-Za-z_][A-Za-z0-9_]*\}\}' "$ROOT/usr/share/mios/templates" 2>/dev/null | tr -d '{}' | sort -u | grep -vxF -f <(printf '%s\n' "$_decl") || true)"
+    [[ -z "$_undecl" ]] || _violation "templates use undeclared placeholder(s) (declare in [templates.placeholders]): $(echo $_undecl)"
 }
 
 
@@ -4325,6 +4376,24 @@ check_no_duplicate_value_key() {
     local bump="${MIOS_VALUE_DUP_BASELINE_BUMP:-0}"
     [[ -f "$snap_tool" ]] || { _violation "check_no_duplicate_value_key: resolver usr/libexec/mios/mios-env-snapshot is absent -- the gate has no environment to inspect"; return; }
     [[ -f "$baseline" || "$bump" == "1" ]] || { _violation "check_no_duplicate_value_key: ratchet ledger usr/share/mios/reference/value-dup-baseline.tsv is absent -- regenerate with MIOS_VALUE_DUP_BASELINE_BUMP=1"; return; }
+    local vd_lint vd_tmp vd_rc=1 vd_used=0
+    if [[ "$bump" != "1" ]] && grep -Eq '^use_rust_value_dup[[:space:]]*=[[:space:]]*true' "${ROOT}/usr/share/mios/mios.toml" \
+       && vd_lint="$(native_bin mios-ssot-lint "${MIOS_SSOT_LINT_BIN:-}")" && vd_tmp="$(mktemp -d)"; then
+        # compiled rule (task_2064); any setup failure falls through to the Python rule below
+        if (cd "$(dirname "$snap_tool")" && bash "$(basename "$snap_tool")") > "$vd_tmp/env" 2>/dev/null \
+           && MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_TOML_ROOT="${ROOT}" \
+              "$(native_bin mios-resolver)" --emit=names > "$vd_tmp/names.json" 2>/dev/null; then
+            vd_used=1
+            "$vd_lint" value-dup --env "$vd_tmp/env" --sources-json "$vd_tmp/names.json" \
+                --aliases "${ROOT}/usr/share/mios/reference/value-aliases.tsv" --baseline "$baseline" && vd_rc=0
+        fi
+        rm -rf "$vd_tmp"
+        if [[ "$vd_used" == 1 ]]; then
+            if [[ "$vd_rc" == 0 ]]; then echo "[98-drift-checks]   value-duplication within the recorded ratchet ceiling (compiled)"
+            else _violation "check_no_duplicate_value_key: resolved MIOS_* environment drifted from the value-duplication ratchet (usr/share/mios/reference/value-dup-baseline.tsv)"; fi
+            return
+        fi
+    fi
     if MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_TOML_ROOT="${ROOT}" \
        MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" MIOS_VALUE_DUP_BASELINE_BUMP="$bump" \
        python3 tools/drift-checks.py no-duplicate-value-key "$snap_tool" "$baseline"; then
@@ -4930,6 +4999,7 @@ main() {
     check_no_hardcode
     check_no_hardcode_version
     check_no_curl_pipe_sh
+    check_fetch_recorded
     check_pod_quadlets
     check_generated_templates
     check_k3s_workloads
@@ -5261,6 +5331,10 @@ check_rust_quality() {
     echo "[98-drift-checks] Rust quality: cargo fmt --check, clippy -D warnings, cargo test (both workspaces)"
     # Degrade open: a host without cargo cannot grade Rust, check_native_lint says the same.
     if ! command -v cargo >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "cargo missing under MIOS_DRIFT_REQUIRE_TOOLS=1, so check_rust_quality could not run"
+            return
+        fi
         echo "[98-drift-checks]   WARNING: cargo absent, Rust quality gate skipped" >&2
         return 0
     fi

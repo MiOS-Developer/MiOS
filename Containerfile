@@ -34,10 +34,17 @@ COPY .containerignore      /ctx/.containerignore
 
 FROM ${RUST_BUILDER_IMAGE} AS rust-builder
 WORKDIR /build
+# mios-node's wasmtime sandbox compiles a C helper for the musl target; cc finds
+# musl-gcc on PATH, and the slim Rust image carries only the glibc compiler.
+RUN command -v musl-gcc >/dev/null || { \
+        apt-get update -q && \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends musl-tools && \
+        rm -rf /var/lib/apt/lists/*; }
 ENV CARGO_TARGET_DIR=/build/tools/native/target
 COPY src/mios-rs /build/src/mios-rs
 COPY tools/native /build/tools/native
 COPY usr/share/mios/mios.toml /build/usr/share/mios/mios.toml
+# mios-ssot-walk embeds the legacy alias table at compile time.
 COPY usr/share/mios/reference/alias-derivation.tsv /build/usr/share/mios/reference/alias-derivation.tsv
 COPY automation/55-native-build.sh /build/automation/55-native-build.sh
 # Fetch locked host-platform graphs before offline metadata inspection; Windows

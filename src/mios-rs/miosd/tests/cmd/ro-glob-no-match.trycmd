@@ -1,0 +1,6 @@
+```console
+$ mios-dotfiles-render check zz-no-match-*
+? 2
+[mios-dotfiles-render] FATAL: 'zz-no-match-*' selects no registered surface
+
+```

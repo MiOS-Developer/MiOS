@@ -78,7 +78,10 @@ class GoldenParity(unittest.TestCase):
                 out = os.path.join(d, t)
                 r = scaffold(t, out)
                 self.assertEqual(r.returncode, 0, (t, r.stdout, r.stderr))
-                self.assertEqual(read_tree(out), snaps[t], "output drifted from golden for " + t)
+                # mios-new substitutes {{path}} with the file's own path (task 1919);
+                # the golden keeps the placeholder, so normalise the temp path back.
+                got = read_tree(out).replace(os.path.abspath(out), "{{path}}")
+                self.assertEqual(got, snaps[t], "output drifted from golden for " + t)
 
     def test_uncovered_types_scaffold_deterministically(self):
         with tempfile.TemporaryDirectory() as d:

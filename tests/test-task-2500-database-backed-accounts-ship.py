@@ -13,7 +13,7 @@ DOC = os.path.join(ROOT, "docs/design/doc-postgresos-accounts.md")
 
 
 def load_sync():
-    sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios"))
+    sys.path.insert(0, os.path.join(ROOT, "usr/libexec/mios"))
     path = os.path.join(ROOT, "usr/libexec/mios/mios-account-sync")
     loader = importlib.machinery.SourceFileLoader("mios_account_sync", path)
     spec = importlib.util.spec_from_loader("mios_account_sync", loader)

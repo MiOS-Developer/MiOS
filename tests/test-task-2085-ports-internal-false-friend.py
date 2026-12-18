@@ -21,7 +21,7 @@ def emit():
                MIOS_HOST_TOML="/nonexistent", MIOS_USER_TOML="/nonexistent")
     out = subprocess.run([sys.executable, os.path.join(ROOT, "usr/lib/mios/mios_toml.py"),
                           "--emit=shell"], env=env, capture_output=True, text=True, check=True).stdout
-    return dict(re.findall(r"^export (MIOS_PORT_\w+)=(\S+)$", out, re.M))
+    return dict(re.findall(r"^export (MIOS_PORTS_\w+)=(\S+)$", out, re.M))
 
 
 class PortsInternal(unittest.TestCase):
@@ -35,7 +35,7 @@ class PortsInternal(unittest.TestCase):
     def test_env_emitted(self):
         env = emit()
         for k, v in NEW.items():
-            self.assertEqual(env.get("MIOS_PORT_" + k.upper()), str(v), k)
+            self.assertEqual(env.get("MIOS_PORTS_" + k.upper()), str(v), k)
 
     def test_lint_whitelist_both_twins(self):
         for p in USERENVS:
