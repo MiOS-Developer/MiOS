@@ -1407,10 +1407,30 @@ function miosChatOff() {
   return !AIWindow.isAvailable;
 }
 
+// Firefox loads the sidebar's components (sidebar-main, sidebar-panel-header) only outside kiosk mode
+// (SidebarController.init skips them under BrowserHandler.kiosk), but the Portal's tab panel is made of them in kiosk mode
+// too (Portal Home starts it with --kiosk). Load them into the window the way init does, and upgrade the element.
+function miosLoadSidebarComponents(win) {
+  if (!win.customElements.get("sidebar-main") || !win.customElements.get("sidebar-panel-header")) {
+    // The window's own ChromeUtils, so "current" is the window's global (a data: subscript is refused as untrusted).
+    for (const n of ["sidebar-main", "sidebar-panel-header"]) {
+      if (!win.customElements.get(n)) win.ChromeUtils.importESModule("chrome://browser/content/sidebar/" + n + ".mjs", { global: "current" });
+    }
+  }
+  const sm = win.document.querySelector("sidebar-main");
+  if (sm) win.customElements.upgrade(sm);
+  return sm;
+}
+
 function hydrateSidebarFooter(win) {
   try {
-    const sm = win.document.querySelector("sidebar-main");
+    let sm = win.document.querySelector("sidebar-main");
     if (!sm) return;
+    if (typeof sm.requestUpdate !== "function") sm = miosLoadSidebarComponents(win);
+    if (!sm || typeof sm.requestUpdate !== "function") {
+      Cu.reportError("mios-autoconfig: sidebar footer hook: sidebar-main did not load");
+      return;
+    }
     if (!sm._miosFooterWired) {
       sm._miosFooterWired = true;
       // The terminal is offered where the window has its panel.
@@ -1418,6 +1438,9 @@ function hydrateSidebarFooter(win) {
         (!a.miosPanel || Boolean(win._miosPanels && win._miosPanels[a.miosPanel]))).map(a => Object.assign({}, a));
       sm.bottomActions = [];
       sm.isToolsOverflowing = () => false;
+      // sidebar-main draws nothing while the browser's own sidebar container is hidden, which it stays in kiosk mode;
+      // the Portal's tab panel shows it whatever that container says.
+      sm.shouldUpdate = () => true;
       Object.defineProperty(sm, "shouldShowOverflowButton", {
         get: () => false,
         set: () => {},
