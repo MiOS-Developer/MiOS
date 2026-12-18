@@ -23,6 +23,7 @@ flate2 = "1"
 tar = "0.4"
 mios-build = { path = "../mios-build" }
 mios-config = { path = "../mios-config" }
+miette.workspace = true
 mios-unit-gen = { path = "../../../tools/native/mios-unit-gen" }
 # The headless-Blade toggle core, shared with mios-launch (`miosd headless`).
 mios-service-core = { path = "../../../tools/native/mios-service-core" }

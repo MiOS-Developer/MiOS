@@ -490,6 +490,14 @@ mod topbar_runtime {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Compiled facade over the dotfiles engine (render|check|capture|apply|diff).
+    Dotfiles {
+        #[arg(value_parser = ["render", "check", "capture", "apply", "diff"])]
+        verb: String,
+        names: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Synchronize and maintain FHS Root Overlay and Windows/Linux host-guest topology parity at runtime
     FhsSync {
         #[arg(long, default_value = ".")]
@@ -1820,6 +1828,17 @@ async fn main() {
     };
 
     match &cli.command {
+        Commands::Dotfiles {
+            verb,
+            names,
+            dry_run,
+        } => match miosd::dotfiles::run(verb, names, *dry_run) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("[miosd] dotfiles: {error}");
+                std::process::exit(2);
+            }
+        },
         Commands::FhsSync {
             root,
             daemon,
