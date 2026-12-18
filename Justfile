@@ -149,7 +149,36 @@ cicd:
     bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
+# Local twin of the CI rust-gate: fmt, clippy, test, deny, audit over both
+# workspaces. Each step degrades open when cargo (or its subcommand) is absent,
+# unless MIOS_DRIFT_REQUIRE_TOOLS=1.
+gate-rust:
+    @if ! command -v cargo >/dev/null 2>&1; then \
+        if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = "1" ]; then echo "[gate-rust] cargo absent and MIOS_DRIFT_REQUIRE_TOOLS=1" >&2; exit 1; fi; \
+        echo "  SKIP: cargo absent -- the CI rust-gate will run these"; exit 0; \
+    fi; \
+    for ws in ./src/mios-rs ./tools/native; do \
+        excl=""; [ "$ws" = "./tools/native" ] && excl="--exclude mios-wallpaperd"; \
+        echo "[gate-rust] $ws cargo fmt --check"; \
+        (cd "$ws" && cargo fmt --all --check) || exit 1; \
+        echo "[gate-rust] $ws cargo clippy -- -D warnings"; \
+        (cd "$ws" && cargo clippy --workspace $excl --all-targets --locked -- -D warnings) || exit 1; \
+        echo "[gate-rust] $ws cargo test --workspace --locked"; \
+        (cd "$ws" && cargo test --workspace $excl --locked) || exit 1; \
+        for sub in deny audit; do \
+            if cargo "$sub" --version >/dev/null 2>&1; then \
+                echo "[gate-rust] $ws cargo $sub"; \
+                if [ "$sub" = deny ]; then (cd "$ws" && cargo deny check) || exit 1; \
+                else (cd "$ws" && cargo audit) || exit 1; fi; \
+            elif [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = "1" ]; then \
+                echo "[gate-rust] cargo-$sub absent and MIOS_DRIFT_REQUIRE_TOOLS=1" >&2; exit 1; \
+            else echo "  SKIP: cargo-$sub absent"; fi; \
+        done; \
+    done
+
 drift-gate:
+    @echo "[drift-gate] gate-rust"
+    @just gate-rust
     @echo "[drift-gate] 97-ssot-lint.sh"
     bash ./automation/97-ssot-lint.sh
     @echo "[drift-gate] lint-shell"
