@@ -401,6 +401,25 @@ def chat_streaming(client: OpenAI, msgs: list[dict[str, Any]],
             })
 
 
+def _native_vfio():
+    """[migration] use_native_vfio: layered mios.toml, default on when miosd exists."""
+    try:
+        import tomllib
+    except ImportError:
+        return False
+    val = None
+    for p in ("/usr/share/mios/mios.toml", "/etc/mios/mios.toml",
+              os.path.expanduser("~/.config/mios/mios.toml")):
+        try:
+            with open(p, "rb") as f:
+                v = (tomllib.load(f).get("migration") or {}).get("use_native_vfio")
+            if v is not None:
+                val = bool(v)
+        except (OSError, ValueError):
+            continue
+    return bool(val) and os.access("/usr/libexec/mios/miosd", os.X_OK)
+
+
 KNOWN_VERBS = {
     "desktop": ["/usr/bin/miosd", "desktop"],
     "terminal": ["/usr/libexec/mios/mios-terminal"],
@@ -847,6 +866,8 @@ def main(argv: list[str]) -> int:
     }
     if first in KNOWN_VERBS and KNOWN_VERBS[first] is not None:
         cmd = list(KNOWN_VERBS[first])
+        if first in ("vfio", "vfio-check", "vfio-toggle") and _native_vfio():
+            cmd = ["/usr/libexec/mios/miosd", "vfio", first[5:] or "config"]
         if first in _ssot_verb_urls:
             _url_key, _port_key = _ssot_verb_urls[first]
             try:

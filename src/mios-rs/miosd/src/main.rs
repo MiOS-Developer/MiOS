@@ -26,6 +26,8 @@ mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
 #[cfg(target_os = "linux")]
+mod vfio;
+#[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
 mod remote_sessions;
@@ -638,6 +640,16 @@ enum Commands {
         no_landing: bool,
         #[arg(long, default_value = "/")]
         root: String,
+    },
+    /// VFIO passthrough: config (write modprobe ids / interactive flow), check (binding + IOMMU report), toggle (--add/--remove/--status)
+    #[cfg(target_os = "linux")]
+    Vfio {
+        #[arg(value_parser = ["config", "check", "toggle"])]
+        sub: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// The boot default role-apply holds: the role's own target, or the headless-Blade toggle's while it is on
     #[cfg(target_os = "linux")]
@@ -2193,6 +2205,10 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        #[cfg(target_os = "linux")]
+        Commands::Vfio { sub, root, args } => {
+            std::process::exit(vfio::run(std::path::Path::new(root), sub, args));
+        }
         #[cfg(target_os = "linux")]
         Commands::BootTarget { role_target, root } => {
             println!(

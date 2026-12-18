@@ -11,6 +11,7 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
@@ -24595,7 +24596,7 @@ tracked_mb_headroom = 1
 ratchet_headroom_files = 5
 ratchet_headroom_lines_pct = 1
 # drain goal: 54941 (floor before the step-16 re-baseline)
-max_shell_lines   = 65887  # bash is glue only (Law 14). Re-baselined from approved merges.
+max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)
 max_ps_lines      = 36572  # no new PowerShell-as-program (Law 14)
 max_automation_phases = "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS}"  # one phase-count declaration, shared with build.ratchet
