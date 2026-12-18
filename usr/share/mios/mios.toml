@@ -4916,27 +4916,28 @@ surfaces = [
   { generator = "usr/libexec/mios/mios-manual", check = "check_manual_generated", output = "usr/share/doc/mios/ (MIOS-GEN marker interiors)" },
   { generator = "usr/libexec/mios/mios-manual", check = "check_comment_landing", output = "usr/share/doc/mios/ (harvested passages + mios-src anchors)" },
   { generator = "usr/libexec/mios/mios-manual", check = "check_docs_ratchet_monotone", output = "usr/share/mios/reference/doc-ratchet-floor.tsv" },
-  { generator = "tools/native/mios-gen/src/render.rs", check = "check_desktop_launchers", output = "usr/share/applications/*.desktop" },
+  { generator = "tools/native/mios-gen/src/render.rs", check = "check_desktop_launchers", output = "usr/share/applications/*.desktop", consumer = "desktop-file", consumer_paths = ["usr/share/applications/*.desktop"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_desktop_launchers", output = "etc/xdg/mimeapps.list (from [desktop.default_applications])" },
   { generator = "tools/native/mios-gen/src/ai.rs", check = "check_ai_manifests_fresh", output = "automation/manifest.json" },
-  { generator = "tools/native/mios-gen/src/ai_metadata.rs", check = "check_ai_metadata_fresh", output = "usr/share/mios/ai/v1/metadata.json" },
+  { generator = "tools/native/mios-gen/src/ai_metadata.rs", check = "check_ai_metadata_fresh", output = "usr/share/mios/ai/v1/metadata.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/ai/v1/metadata.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_dropins", output = "usr/share/mios/dropins/" },
-  { generator = "tools/native/mios-gen/src/pod_quadlets.rs", check = "check_pod_quadlets", output = "usr/share/containers/systemd/" },
+  { generator = "tools/native/mios-gen/src/pod_quadlets.rs", check = "check_pod_quadlets", output = "usr/share/containers/systemd/", consumer = "quadlet", consumer_paths = ["usr/share/containers/systemd"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_globals_generated", output = "automation/lib/globals.sh, automation/lib/globals.ps1" },
-  { generator = "tools/native/mios-gen/src/main.rs", check = "check_signature_policy", output = "usr/lib/containers/policy.json" },
+  { generator = "tools/native/mios-gen/src/main.rs", check = "check_signature_policy", output = "usr/lib/containers/policy.json", consumer = "containers-policy", consumer_paths = ["usr/lib/containers/policy.json"] },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_adr_index", output = "ADR.md" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_roadmap_index", output = "ROADMAP.md" },
   { generator = "tools/native/mios-bake-plan/src/main.rs", check = "check_bake_plan", output = "usr/lib/mios/bake/plan.d/NN-<group>.list, usr/lib/mios/bake/plan.d/firstboot.list, usr/share/mios/artifacts/sbom/bound-images.tsv" },
-  { generator = "tools/native/mios-gen/src/image.rs", check = "check_bib_configs_projection", output = "config/artifacts/bib.toml, config/artifacts/iso.toml" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_karg", output = "usr/lib/bootc/kargs.d/05-mios-blade.toml" },
+  { generator = "tools/native/mios-gen/src/image.rs", check = "check_bib_configs_projection", output = "config/artifacts/bib.toml, config/artifacts/iso.toml", consumer = "toml-parse", consumer_paths = ["config/artifacts/bib.toml", "config/artifacts/iso.toml"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_karg", output = "usr/lib/bootc/kargs.d/05-mios-blade.toml", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/kargs.d/05-mios-blade.toml"] },
   { generator = "tools/native/mios-gen/src/image.rs", check = "check_cargo_manifest_generated", output = "tools/native/Cargo.toml, tools/native/.cargo/config.toml, src/mios-rs/.cargo/config.toml" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_cockpit_projection", output = "etc/cockpit/cockpit.conf and the managed HA backend section of usr/lib/systemd/system-preset/90-mios.preset" },
-  { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft" },
+  { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft", consumer = "nft", consumer_paths = ["usr/share/mios/security/egress.nft"] },
   { generator = "tools/native/mios-gen/src/flatpak_overrides.rs", check = "check_flatpak_overrides", output = "var/lib/flatpak/overrides/global" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
-  { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json" },
+  { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
@@ -4946,7 +4947,7 @@ surfaces = [
   { generator = "tools/native/mios-task/src/overrides.rs", check = "check_task_store", output = "TASKS.md (rendered from tasks.jsonl)" },
   { generator = "tools/native/mios-size-ceiling/src/main.rs", check = "check_size_ceiling", output = "usr/share/mios/mios.toml [legibility].max_tracked_mb" },
   { generator = "tools/native/mios-toolchain-pin/src/main.rs", check = "check_toolchain_pin", output = "rust-toolchain.toml" },
-  { generator = "tools/native/mios-ai-config/src/main.rs", check = "check_ai_config_projection", output = "etc/mios/ai/config.json, usr/share/mios/ai/v1/config.json" },
+  { generator = "tools/native/mios-ai-config/src/main.rs", check = "check_ai_config_projection", output = "etc/mios/ai/config.json, usr/share/mios/ai/v1/config.json", consumer = "json-parse", consumer_paths = ["etc/mios/ai/config.json", "usr/share/mios/ai/v1/config.json"] },
   { generator = "tools/native/xtask/src/main.rs", check = "check_artifact_prompt", output = "ARTIFACT-PROMPT.md" },
   { generator = "usr/lib/mios/ts/portal/bundle.ts", check = "check_portal_home_bundle", output = "usr/share/mios/portal/home.js, usr/share/mios/configurator/mios.html" },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_ports_category_schema", output = "usr/share/mios/mios.toml [ports] flat table, plus the port-fallback default literals across automation/ usr/ etc/ tools/" },
@@ -5007,6 +5008,94 @@ exempt = [
   { generator = "tools/native/mios-gen/src/source_stage.rs", reason = "stages the root-overlay source and the exact-release Git seed into the image root during the Containerfile build; its outputs exist only in the built image, never in the tracked tree" },
 ]
 max_exempt = 3
+
+# Consumer leg. Every `surfaces` row names the validator its CONSUMER runs
+# (`consumer`, with `consumer_paths` globs of the rendered output); the gate
+# (tools/projection_consumers.py) executes it and fails naming the row on a
+# rejection. A row with no consumer is a finding unless it is listed below.
+# Shrink-only: drop an entry when its row gains a consumer, never add one.
+# kinds: parse-json / parse-toml (round trip), json-enum (a consumer schema:
+# `type` outside the enum is rejected), exec ({file} / {dir} substituted; a
+# validator that is not installed is reported as skipped, never as a pass).
+max_consumer_exempt = 52
+consumer_exempt = [
+  "usr/libexec/mios/mios-theme-render::check_dotfiles_projection",
+  "usr/libexec/mios/mios-sync-toml::check_toml_projection",
+  "automation/98-drift-checks.sh::check_drift_projection",
+  "usr/libexec/mios/mios-manual::check_manual_ledger",
+  "usr/libexec/mios/mios-manual::check_manual_generated",
+  "usr/libexec/mios/mios-manual::check_comment_landing",
+  "usr/libexec/mios/mios-manual::check_docs_ratchet_monotone",
+  "tools/native/mios-gen/src/render.rs::check_desktop_launchers",
+  "tools/native/mios-gen/src/ai.rs::check_ai_manifests_fresh",
+  "tools/native/mios-unit-gen/src/lib.rs::check_blade_dropins",
+  "tools/native/mios-gen/src/render.rs::check_globals_generated",
+  "tools/native/mios-gen/src/indexes.rs::check_adr_index",
+  "tools/native/mios-gen/src/indexes.rs::check_roadmap_index",
+  "tools/native/mios-bake-plan/src/main.rs::check_bake_plan",
+  "tools/native/mios-gen/src/image.rs::check_cargo_manifest_generated",
+  "tools/native/mios-unit-gen/src/lib.rs::check_cockpit_projection",
+  "tools/native/mios-gen/src/flatpak_overrides.rs::check_flatpak_overrides",
+  "tools/native/mios-gen/src/indexes.rs::check_gate_index",
+  "tools/native/mios-unit-gen/src/lib.rs::check_ipa_enroll_projection",
+  "tools/native/mios-gen/src/metal_vs_hosted.rs::check_metal_vs_hosted",
+  "tools/native/generate-names-registry/src/main.rs::check_names_registry",
+  "tools/native/mios-gen/src/indexes.rs::check_pipeline_numbering",
+  "tools/native/mios-unit-gen/src/lib.rs::check_uki_cmdline_projection",
+  "tools/native/mios-gen/src/render.rs::check_manpages",
+  "tools/native/mios-task/src/overrides.rs::check_task_store",
+  "tools/native/mios-size-ceiling/src/main.rs::check_size_ceiling",
+  "tools/native/mios-toolchain-pin/src/main.rs::check_toolchain_pin",
+  "tools/native/xtask/src/main.rs::check_artifact_prompt",
+  "usr/lib/mios/ts/portal/bundle.ts::check_portal_home_bundle",
+  "tools/native/mios-gen/src/render.rs::check_ports_category_schema",
+  "tools/native/mios-gen/src/render.rs::check_edge_generators",
+  "usr/libexec/mios/ux/wm_config_gen.py::check_edge_generators",
+  "usr/libexec/mios/desktop/gpu_terminal.py::check_edge_generators",
+  "usr/libexec/mios/win/wt_profile_inject.py::check_edge_generators",
+  "tools/native/mios-gen/src/terminal.rs::check_edge_generators",
+  "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py::check_edge_generators",
+  "usr/libexec/mios/win/xbox/render_spec.py::check_edge_generators",
+  "tools/native/mios-edge-status/src/main.rs::check_edge_status",
+  "tools/native/mios-gen/src/terminal.rs::check_tmux_theme",
+  "tools/native/mios-gen/src/btop_theme.rs::check_btop_theme",
+  "tools/native/mios-gen/src/terminal.rs::check_fastfetch",
+  "tools/native/mios-gen/src/lib.rs::check_names_registry",
+  "tools/native/mios-gen/src/docs.rs::check_standardize_docs",
+  "tools/native/mios-gen/src/docs.rs::check_sync_wiki",
+  "tools/native/mios-gen/src/bootstrap_sync.rs::check_bootstrap_sync",
+  "tools/native/mios-gen/src/env_snapshot.rs::check_resolved_env_lossless",
+  "tools/native/mios-gen/src/stream_hosts.rs::check_remote_projections",
+  "tools/native/mios-gen/src/remote_desktop.rs::check_remote_projections",
+  "tools/native/mios-gen/src/guacamole.rs::check_remote_projections",
+  "tools/native/mios-gen/src/dotfiles_sync.rs::check_dotfiles_projection",
+  "tools/native/mios-gen/src/pyfmt.rs::check_dotfiles_projection",
+  "tools/native/mios-gen/src/pyfmt.rs::check_ai_metadata_fresh",
+]
+
+[laws.projection_registry.consumers.json-parse]
+kind = "parse-json"
+
+[laws.projection_registry.consumers.toml-parse]
+kind = "parse-toml"
+
+[laws.projection_registry.consumers.containers-policy]
+kind = "json-enum"   # containers-policy.json(5): an unknown requirement type is how insecureAcceptEverything slips past a shape check
+enums = { type = ["insecureAcceptAnything", "reject", "signedBy", "sigstoreSigned"] }
+skip = ["signedIdentity"]   # its own `type` enum (matchRepository, ...) is a different schema
+
+[laws.projection_registry.consumers.nft]
+kind = "exec"
+argv = ["unshare", "-rn", "nft", "-c", "-f", "{file}"]   # -c parses and checks without loading; the private netns keeps it unprivileged
+
+[laws.projection_registry.consumers.quadlet]
+kind = "exec"
+argv = ["/usr/lib/systemd/system-generators/podman-system-generator", "-dryrun"]
+env = { QUADLET_UNIT_DIRS = "{dir}" }
+
+[laws.projection_registry.consumers.desktop-file]
+kind = "exec"
+argv = ["desktop-file-validate", "--no-hints", "{file}"]
 
 
 [security.sigstore]
