@@ -7,13 +7,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod ordering;
 pub mod preset;
+pub mod service_account;
 pub mod tmux_desktop;
 pub mod privilege;
 pub mod role_units;
 pub mod tmux_os;
 pub mod windows_quadlet;
 pub mod user_preset;
+pub mod unit_base;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]
@@ -29,6 +32,8 @@ pub enum UnitGenError {
     /// offending line with a caret) without adding a dependency to this crate.
     #[error("{0}")]
     Schema(SchemaError),
+    #[error("unit ordering error: {0}")]
+    Ordering(String),
 }
 
 /// Where and why a `[units.<name>.<Section>]` entry broke the typed schema.
@@ -97,6 +102,10 @@ pub struct ServiceSection {
     pub exec_start: Option<Directive>,
     pub environment: Option<Directive>,
     pub protect_system: Option<Directive>,
+    /// `[units.<name>.Service.sandbox]`: per-unit relaxations of
+    /// `[security.sandbox_baseline]` (task 1965), read by `push_sandbox_baseline`.
+    #[serde(rename = "sandbox")]
+    pub sandbox: Option<Extra>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -1553,6 +1562,62 @@ pub struct SsotRoot {
 #[derive(Deserialize, Debug, Clone)]
 pub struct SecurityTable {
     pub privileged_units: Option<PrivilegedUnitsRoster>,
+    pub sandbox_baseline: Option<SandboxBaseline>,
+}
+
+/// `[security.sandbox_baseline]`: deny-by-default directives baked into every
+/// long-running `.service` the generator renders. `enabled = false` (the
+/// vendor default until the shipped units are regenerated) keeps the renderer
+/// a pure projection; the unconfined roster and `[units.<n>.Service.sandbox]`
+/// are the two exits.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct SandboxBaseline {
+    pub enabled: Option<bool>,
+    /// `Key=Value` lines, emitted in this order; an empty value is legal
+    /// (`CapabilityBoundingSet=` drops every capability).
+    pub directives: Option<Vec<String>>,
+}
+
+/// Append the baseline to a `[Service]` body: skip keys the unit already
+/// declares, apply `sandbox` overrides (string = replace, `""`/false = omit,
+/// array = repeated lines), then emit overrides naming keys outside the
+/// baseline (e.g. `ReadWritePaths`) after it.
+fn push_sandbox_baseline(
+    out: &mut String,
+    baseline: &SandboxBaseline,
+    declared: &BTreeMap<&str, &toml::Value>,
+    sandbox: Option<&toml::value::Table>,
+) {
+    let empty = toml::value::Table::new();
+    let sandbox = sandbox.unwrap_or(&empty);
+    let mut seen: Vec<&str> = Vec::new();
+    let emit = |out: &mut String, k: &str, v: &toml::Value| match v {
+        toml::Value::String(s) if !s.is_empty() => out.push_str(&format!("{k}={s}\n")),
+        toml::Value::Array(a) => {
+            for i in a.iter().filter_map(|i| i.as_str()) {
+                out.push_str(&format!("{k}={i}\n"));
+            }
+        }
+        toml::Value::Boolean(true) => out.push_str(&format!("{k}=yes\n")),
+        _ => {}
+    };
+    for line in baseline.directives.iter().flatten() {
+        let (k, default) = line.split_once('=').unwrap_or((line.as_str(), ""));
+        seen.push(k);
+        if declared.contains_key(k) {
+            continue;
+        }
+        match sandbox.get(k) {
+            Some(v) => emit(out, k, v),
+            None if default.is_empty() => out.push_str(&format!("{k}=\n")),
+            None => out.push_str(&format!("{k}={default}\n")),
+        }
+    }
+    for (k, v) in sandbox {
+        if !seen.contains(&k.as_str()) && !declared.contains_key(k.as_str()) {
+            emit(out, k, v);
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -1849,6 +1914,12 @@ fn render_units_mode(
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
     validate_units_schema(ssot_toml)?;
     let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
+    let bound = service_account::bind(ssot_toml)?;
+    let ssot_toml = bound.as_str();
+    let order = ordering::check_ordering(ssot_toml, None)?;
+    if order.failed() {
+        return Err(UnitGenError::Ordering(order.errors().join("; ")));
+    }
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
@@ -1872,8 +1943,14 @@ fn render_units_mode(
         unconfined: Some(unconfined_units.clone()),
         ..privilege_roster
     };
+    let baseline: Option<SandboxBaseline> = root
+        .security
+        .as_ref()
+        .and_then(|s| s.sandbox_baseline.clone())
+        .filter(|b| b.enabled.unwrap_or(false));
 
-    if let Some(units) = root.units {
+    if let Some(mut units) = root.units {
+        unit_base::apply(&mut units, doc.get("unit_bases")).map_err(UnitGenError::GoldenMaster)?;
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
                 // Roster-only tables (external=true, preset keys) author no unit body.
@@ -1977,10 +2054,23 @@ fn render_units_mode(
                             }
                         }
 
-                        // No hardening baseline is injected: a generator that
-                        // adds undeclared directives is not a projection.
-                        // See tasks.jsonl task_267.
-                        let _ = (is_service, is_unconfined, &existing_keys);
+                        // Baseline only when [security.sandbox_baseline] is
+                        // enabled (task_267: off = pure projection; task 1965).
+                        if let (true, false, true, Some(b)) = (
+                            is_service,
+                            is_unconfined,
+                            filename.ends_with(".service")
+                                && existing_keys.get("Type").and_then(|v| v.as_str())
+                                    != Some("oneshot"),
+                            baseline.as_ref(),
+                        ) {
+                            push_sandbox_baseline(
+                                &mut out,
+                                b,
+                                &existing_keys,
+                                table.get("sandbox").and_then(|v| v.as_table()),
+                            );
+                        }
                     }
                 }
                 if !out.is_empty() {

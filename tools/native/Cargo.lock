@@ -2409,6 +2409,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-oscap-gate"
+version = "0.3.0"
+dependencies = [
+ "quick-xml",
+]
+
+[[package]]
 name = "mios-pc-control"
 version = "0.3.0"
 dependencies = [

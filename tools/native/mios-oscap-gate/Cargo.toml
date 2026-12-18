@@ -1,0 +1,11 @@
+# AI-hint: Crate manifest for mios-oscap-gate -- the compiled severity-gated verdict over an OpenSCAP ARF/XCCDF results file (BOOT-02).
+# AI-related: usr/libexec/mios/mios-oscap-gate, automation/86-oscap-compliance.sh, usr/share/mios/mios.toml
+[package]
+name = "mios-oscap-gate"
+version.workspace = true
+edition.workspace = true
+description = "Severity-gated pass/fail verdict over an OpenSCAP results file"
+
+[dependencies]
+quick-xml = "0.41"
+

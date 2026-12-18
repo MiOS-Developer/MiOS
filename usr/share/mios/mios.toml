@@ -61,6 +61,7 @@ method = "both"      # isolcpus | affinity | both
 max_exposure_score = 9.2
 unconfined = [
   "mios-hermes-worker.service",
+  "hermes-worker.service",  # the real unit name; ReadWritePaths=/etc/mios /var/lib/mios + sudo grant
   "mios-ceph-bootstrap.service",
   # GDM itself (remote login only, [remote.gnome]): it authenticates through PAM and starts the
   # greeter and each user's session as root, as the stock gdm.service does; NoNewPrivileges,
@@ -232,6 +233,23 @@ legacy_root = [
 "mios-freeipa-enroll.service" = "Runs ipa-client-install, which rewrites sssd, krb5 and PAM configuration and the host keytab."
 "mios-hermes-worker.service" = "Agent worker that execs operator-requested system commands under the broker; legacy, pending migration to a confined unit."
 "mios-gdm-remote.service" = "GDM authenticates through PAM and starts the greeter and each user session as root, as the stock gdm.service does."
+
+# [security.sandbox_baseline] -- deny-by-default Service directives baked into every long-running
+# generated .service (not Type=oneshot, not a roster unconfined unit). A unit opts out of or
+# relaxes ONE key with [units."x.service".Service.sandbox]: Key = "" omits it, Key = "v" replaces it,
+# and a key outside the baseline (ReadWritePaths) is added; a key the unit's [Service] declares wins.
+# Left disabled until the shipped units are regenerated with it (flip, then mios-unit-gen --write).
+[security.sandbox_baseline]
+enabled = false
+directives = [
+  "NoNewPrivileges=yes",
+  "ProtectSystem=strict",
+  "ProtectHome=yes",
+  "PrivateTmp=yes",
+  "SystemCallFilter=@system-service",
+  "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+  "CapabilityBoundingSet=",
+]
 
 # ----------------------------------------------------------------------------
 # [security.licensing] -- Permissive licensing & zero copyleft taint policy (Milestone M5 / R5).
@@ -2165,6 +2183,7 @@ windows_shared = [
   "mios-ssot-lint",
   "mios-task",
   "mios-mons",
+  "mios-oscap-gate",
   "mios-toml-get",
   "mios-template-compile",
   "mios-template-conform",
@@ -2283,6 +2302,7 @@ binaries = [
   "mios-unit-gen", "mios-unit-sandbox-lint", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
   "mios-install", "mios-gen", "mios-mcp-runner", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot",
   "mios-install", "mios-gen", "mios-fanctl", "mios-flatpaks", "mios-controls", "mios-displays", "mios-shot",
+  "mios-oscap-gate",
 ]
 install_dir = "/usr/bin"
 expose_bin = false
@@ -16130,6 +16150,12 @@ packages = [
   "python3", "python3-pip", "python3-devel"
 ]
 
+# Identity source (task_2004): this table is the ONLY place a service account's
+# user/uid/gid is declared; it also drives usr/lib/sysusers.d. A generated unit
+# binds to it with `service_account = "<key>"` inside [units.<unit>.Service]
+# (User=/Group= by name) or [containers.<n>.Container] (numeric ids); mios-unit-gen
+# fails the render on a unit that also declares User=/Group=, repeats a service
+# uid, or carries a ${MIOS_SERVICES_<KEY>_UID:-N} default that disagrees here.
 [services.forge]
 user = "mios-forge"
 uid  = 816
@@ -31630,6 +31656,10 @@ SuccessExitStatus = '0 1 2 3'
 [units."mios-bound-images-firstboot.service".Install]
 WantedBy = 'multi-user.target'
 
+[units."mios-cdi-detect.service"]
+extends = "gpu-detector"
+enable = true
+
 [units."mios-cdi-detect.service".Unit]
 comment = "# AI-hint: Systemd unit that executes mios-cdi-detect to identify and configure the correct CDI specification (WSL, VM, or bare metal) for GPU acceleration before the nvidia-cdi-refresh service.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' CDI spec detection (WSL vs bare metal vs VM)"
@@ -31638,8 +31668,8 @@ Before = 'nvidia-cdi-refresh.service'
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 
 [units."mios-cdi-detect.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
+Type = '@base'
+RemainAfterExit = '@base'
 comment_1 = "# The 2026-06-05 install failure was a set -euo pipefail trap in the script\n# (a bare `var=$(timeout ... powershell ...)` exits the shell when the pipeline\n# returns non-zero) -- fixed at the root in mios-cdi-detect itself, so the unit\n# runs clean with no ExecStart=- mask. All vendor branches are best-effort guarded."
 ExecStart = '/usr/libexec/mios/mios-cdi-detect'
 
@@ -32266,6 +32296,17 @@ StandardError = 'journal+console'
 [units."mios-git-root-init.service".Install]
 WantedBy = 'multi-user.target default.target'
 
+# Shared base for the GPU detector oneshots (task 1973). A unit opts in with `extends = "gpu-detector"`;
+# a directive set to "@base" takes the value here in place, and a key added here reaches every extending unit.
+# Only what every detector truly shares lives here: cdi-detect is deliberately not virtualization-gated.
+[unit_bases.gpu-detector.Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+
+[units."mios-gpu-amd.service"]
+extends = "gpu-detector"
+enable = true
+
 [units."mios-gpu-amd.service".Unit]
 comment = "# AI-hint: Configures AMD GPU hardware acceleration by loading the amdgpu module, generating CDI specifications for containerized ROCm/KFD access, and enforcing 0660 permissions on /dev/kfd for the render group.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' AMD GPU container plumbing (ROCm/KFD + DRI)"
@@ -32276,8 +32317,8 @@ After = 'systemd-modules-load.service systemd-udev-trigger.service'
 comment_1 = "# systemd-udev-settle is deprecated upstream (warns at boot). udev-trigger\n# fires the device coldplug; the [ -e /dev/... ] checks tolerate races."
 
 [units."mios-gpu-amd.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
+Type = '@base'
+RemainAfterExit = '@base'
 ExecStartPre = '/usr/sbin/modprobe -a amdgpu'
 comment_1 = '# /run/cdi declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2).'
 ExecStart = "/usr/bin/bash -c ' \\\n  # If amd-ctk ever lands in Fedora RPM repos, drop a CDI spec automatically. \\\n  # Until then containers must pass --device /dev/kfd --device /dev/dri \\\n  # --group-add keep-groups explicitly. \\\n  if command -v amd-ctk >/dev/null 2>&1; then \\\n    amd-ctk cdi generate --output=/run/cdi/amd.json || true; \\\n  fi; \\\n  # Defensive perms -- Fedora Rawhide already labels /dev/kfd as root:render \\\n  # 0660 via kernel, but pin it in case of drift. \\\n  chgrp render /dev/kfd 2>/dev/null || true; \\\n  chmod 0660   /dev/kfd 2>/dev/null || true; \\\n  exit 0'"
@@ -32286,6 +32327,10 @@ StandardError = 'journal'
 
 [units."mios-gpu-amd.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-gpu-detect.service"]
+extends = "gpu-detector"
+enable = true
 
 [units."mios-gpu-detect.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/gpu-detect to identify hardware GPU capabilities during boot, setting environment flags for display managers and graphics drivers.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -32297,9 +32342,9 @@ After = 'systemd-journald.socket'
 ConditionPathExists = '!/run/mios-gpu-detected'
 
 [units."mios-gpu-detect.service".Service]
-Type = 'oneshot'
+Type = '@base'
 ExecStart = '/usr/libexec/mios/gpu-detect'
-RemainAfterExit = 'yes'
+RemainAfterExit = '@base'
 
 [units."mios-gpu-detect.service".Install]
 WantedBy = 'sysinit.target'
@@ -32322,6 +32367,10 @@ RemainAfterExit = 'yes'
 [units."mios-gpu-roles.service".Install]
 WantedBy = 'multi-user.target'
 
+[units."mios-gpu-intel.service"]
+extends = "gpu-detector"
+enable = true
+
 [units."mios-gpu-intel.service".Unit]
 comment = "# AI-hint: Systemd unit that initializes iGPU drivers (i915/xe/amdgpu) and configures permissions for /dev/dri/renderD128 to enable hardware acceleration and unified render node access for Intel/AMD hardware.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu)"
@@ -32332,8 +32381,8 @@ After = 'systemd-modules-load.service systemd-udev-trigger.service'
 comment_1 = "# systemd-udev-settle is deprecated; using udev-trigger instead.\n# NOTE: Supports universal iGPU + dGPU hybrid configurations across all vendors.\n# Standardizes renderD128 access for Intel (QuickSync/NEO) and AMD (ROCm/VA-API)\n# while allowing co-existence with discrete NVIDIA or AMD hardware."
 
 [units."mios-gpu-intel.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
+Type = '@base'
+RemainAfterExit = '@base'
 ExecStartPre = '-/usr/sbin/modprobe -a i915 xe amdgpu'
 comment_1 = '# /run/cdi declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2).'
 ExecStart = "/usr/bin/bash -c ' \\\n  # Defensive perms on primary render node -- do not touch card* nodes (video group \\\n  # handled by 99-mios-gpu.rules at udev-add time). \\\n  if [ -e /dev/dri/renderD128 ]; then \\\n    chgrp render /dev/dri/renderD128 2>/dev/null || true; \\\n    chmod 0660   /dev/dri/renderD128 2>/dev/null || true; \\\n  fi; \\\n  exit 0'"
@@ -32342,6 +32391,10 @@ StandardError = 'journal'
 
 [units."mios-gpu-intel.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-gpu-nvidia.service"]
+extends = "gpu-detector"
+enable = true
 
 [units."mios-gpu-nvidia.service".Unit]
 comment = "# AI-hint: Systemd unit that ensures NVIDIA GPU modules are loaded and CDI configurations are generated for container passthrough, acting as a fallback or prerequisite for nvidia-cdi-refresh.service.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -32355,8 +32408,8 @@ Before = 'nvidia-cdi-refresh.service'
 comment_2 = "# This unit intentionally does NOT call nvidia-ctk directly when the upstream\n# nvidia-cdi-refresh.service is available (nvidia-container-toolkit >= v0.2.0).\n# It only ensures modules are loaded and /run/cdi exists before the\n# upstream service fires. On images without the upstream service (e.g. if\n# MiOS-1 ever ships nvidia-ctk manually) it falls back to direct generation."
 
 [units."mios-gpu-nvidia.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
+Type = '@base'
+RemainAfterExit = '@base'
 ExecStartPre = '/usr/sbin/modprobe -a nvidia nvidia_uvm nvidia_modeset nvidia_drm'
 comment_1 = '# /run/cdi declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2).'
 ExecStart = "/usr/bin/bash -c ' \\\n  if systemctl list-unit-files nvidia-cdi-refresh.service 2>/dev/null \\\n       | grep -q nvidia-cdi-refresh; then \\\n    echo \"nvidia-cdi-refresh.service present; deferring CDI generation to upstream\"; \\\n    exit 0; \\\n  fi; \\\n  if command -v nvidia-ctk >/dev/null 2>&1; then \\\n    nvidia-ctk cdi generate --output=/run/cdi/nvidia.yaml || true; \\\n  fi; \\\n  exit 0'"
@@ -32372,6 +32425,10 @@ DefaultDependencies = 'no'
 Requires = 'sysinit.target'
 After = 'sysinit.target'
 
+[units."mios-gpu-pv-detect.service"]
+extends = "gpu-detector"
+enable = true
+
 [units."mios-gpu-pv-detect.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/gpu-pv-detect to detect Hyper-V GPU Partitioning (GPU-PV) capabilities during boot, enabling hardware acceleration for guests on Microsoft Hyper-V hosts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hyper-V GPU-PV Guest Detection"
@@ -32381,12 +32438,16 @@ Before = 'display-manager.service'
 ConditionVirtualization = 'microsoft'
 
 [units."mios-gpu-pv-detect.service".Service]
-Type = 'oneshot'
+Type = '@base'
 ExecStart = '/usr/libexec/mios/gpu-pv-detect'
-RemainAfterExit = 'yes'
+RemainAfterExit = '@base'
 
 [units."mios-gpu-pv-detect.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-gpu-status.service"]
+extends = "gpu-detector"
+enable = true
 
 [units."mios-gpu-status.service".Unit]
 comment = "# AI-hint: Systemd unit that detects GPU hardware (NVIDIA, AMD, Intel) and virtualization status, exporting the results to /run/mios/gpu-passthrough.status and enabling the container_use_devices SELinux boolean.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -32398,8 +32459,8 @@ After = 'systemd-udev-trigger.service systemd-modules-load.service local-fs.targ
 comment_1 = "# systemd-udev-settle is deprecated; using udev-trigger instead.\n# Before=podman.socket docker.socket removed: combining DefaultDependencies=yes\n# (which implies After=basic.target -> After=sockets.target -> After=podman.socket)\n# with Before=podman.socket creates an ordering cycle that systemd resolves by\n# skipping all three GPU services. The service still runs before containers are\n# used because WantedBy=multi-user.target fires after sockets.target anyway."
 
 [units."mios-gpu-status.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
+Type = '@base'
+RemainAfterExit = '@base'
 RuntimeDirectory = 'mios'
 RuntimeDirectoryMode = '0755'
 ExecStart = "/usr/bin/bash -c ' \\\n  set +e; \\\n  HAS_NV=0; HAS_AMD=0; HAS_INTEL=0; \\\n  [ -e /dev/nvidia0 ]            && HAS_NV=1; \\\n  [ -e /dev/kfd ]                && HAS_AMD=1; \\\n  [ -e /dev/dri/renderD128 ]     && HAS_INTEL=1; \\\n  VIRT=$(systemd-detect-virt || echo none); \\\n  # /run/mios, /run/cdi, /var/lib/mios/gpu declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2). \\\n  { \\\n    echo \"timestamp=$(date -Is)\"; \\\n    echo \"virtualization=${VIRT}\"; \\\n    echo \"nvidia=${HAS_NV}\"; \\\n    echo \"amd=${HAS_AMD}\"; \\\n    echo \"intel=${HAS_INTEL}\"; \\\n    lspci -nn 2>/dev/null | grep -iE \"vga|3d|display\" || true; \\\n  } > /run/mios/gpu-passthrough.status; \\\n  # Non-persistent (in-memory) SELinux boolean -- build-time semanage handles \\\n  # persistence; this guarantees the boolean is on even if the policy merge \\\n  # dropped it. No-op on permissive / disabled / missing boolean. \\\n  if command -v setsebool >/dev/null 2>&1; then \\\n    setsebool container_use_devices on 2>/dev/null || true; \\\n  fi; \\\n  exit 0'"
@@ -35477,9 +35538,6 @@ enable = true
 [units."mios-luks-enroll.service"]
 enable = true
 
-[units."mios-gpu-detect.service"]
-enable = true
-
 [units."mios-gpu-roles.service"]
 enable = true
 
@@ -35487,9 +35545,6 @@ enable = true
 enable = true
 
 [units."mios-sriov-init.service"]
-enable = true
-
-[units."mios-cdi-detect.service"]
 enable = true
 
 [units."mios-libvirtd-setup.service"]
@@ -36151,21 +36206,6 @@ enable = false
 enable = true
 
 [units."mios-flatpak-install.service"]
-enable = true
-
-[units."mios-gpu-amd.service"]
-enable = true
-
-[units."mios-gpu-intel.service"]
-enable = true
-
-[units."mios-gpu-nvidia.service"]
-enable = true
-
-[units."mios-gpu-pv-detect.service"]
-enable = true
-
-[units."mios-gpu-status.service"]
 enable = true
 
 [units."mios-hermes-tail.service"]
