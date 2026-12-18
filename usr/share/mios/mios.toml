@@ -31989,3 +31989,13 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# AI-hint: Rebuild-and-compare reproducibility gate (task_1606). tools/mios-repro-compare.py walks two rootfs trees built from one commit and fails naming the FIRST divergent path.
+# AI-related: tools/mios-repro-compare.py, tests/test-task-1606-rebuild-compare-digest-gate.py
+[repro_gate]
+doc = "Scheduled/manual only (a double image build is too costly per push): the CI job builds the image twice from one commit with the same SOURCE_DATE_EPOCH, exports both rootfs trees and runs tools/mios-repro-compare.py A B. Exit 1 names the first divergent path and why; exit 0 means identical."
+trigger = ["schedule", "workflow_dispatch"]
+compare_tool = "tools/mios-repro-compare.py"
+# Paths legitimately varying per build (fnmatch against the path relative to the root).
+ignore = ["var/cache/*", "var/log/*", "run/*", "tmp/*", "usr/share/mios/build-info.json"]
+compare_mtime = true
