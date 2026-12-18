@@ -24795,6 +24795,27 @@ min_smoke_components = 24
 # its [deploy.formats.<f>.vm] shape, waits for SSH with the build's key, then
 # runs each probe in the guest. A failing probe, no SSH within `timeout`, or an
 # early QEMU exit (-no-reboot catches a greenboot rollback) fails the test.
+[testing.rust_coverage]
+# Line-coverage ratchet for the compiled tier (task_2198). `just gate-rust-coverage` runs
+# `cargo llvm-cov --summary-only` per crate and fails when the measured line
+# percentage is below the floor here; the same recipe is what the rust-gate CI
+# step calls, so local and CI numbers agree. Floors only move UP:
+# `just gate-rust-coverage ratchet` rewrites a floor to the measured value (rounded down
+# to 0.1) when it is higher, and refuses to lower one. llvm-tools-preview comes
+# from [build.toolchain].components; cargo-llvm-cov itself is `cargo install`ed.
+# A floor of 0.0 means "not yet measured": the first run on a toolchain host
+# should ratchet it.
+# AI-related: Justfile, tests/test-task-2198-cargo-llvm-cov-coverage.py
+[testing.rust_coverage.crates.miosd]
+workspace = "src/mios-rs"
+package   = "miosd"
+floor     = 0.0
+
+[testing.rust_coverage.crates.mios-resolver]
+workspace = "tools/native"
+package   = "mios-resolver"
+floor     = 0.0
+
 [testing.boot]
 timeout  = "30m"
 # Secure Boot needs SMM, which KVM nested under Hyper-V (WSL2, so MiOS-DEV)
