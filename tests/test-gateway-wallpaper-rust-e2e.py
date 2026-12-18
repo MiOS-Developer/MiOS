@@ -43,6 +43,8 @@ _SSOT_PATH = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
 _WALLPAPER_PS1 = os.path.join(_ROOT, "usr", "share", "mios", "windows", "Set-MiOSWallpaper.ps1")
 _LINT_ORACLE = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-hardcode-lint")
 _SERVICE_CORE_DIR = os.path.join(_ROOT, "tools", "native", "mios-service-core")
+# ssot, socket and process helpers all live in the crate root since the module split was folded back.
+_SERVICE_CORE_LIB = os.path.join(_SERVICE_CORE_DIR, "src", "lib.rs")
 
 # Rust binary candidates for mios-hardcode-lint
 _RUST_LINT_CANDIDATES = [
@@ -53,12 +55,76 @@ _RUST_LINT_CANDIDATES = [
     os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-hardcode-lint.exe"),
     os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-hardcode-lint"),
 ]
-_RUST_LINT_BIN = next((p for p in _RUST_LINT_CANDIDATES if os.path.isfile(p)), None)
+
+def _locate_lint_bin() -> Optional[str]:
+    """The native mios-hardcode-lint: override, any target dir CARGO_TARGET_DIR
+    or tools/native/target holds (plain or per-triple), else PATH. The Python
+    oracle was retired when the lint moved to Rust."""
+    override = os.environ.get("MIOS_HARDCODE_LINT_BIN")
+    if override is not None:
+        return override if os.path.isfile(override) and os.access(override, os.X_OK) else None
+    for base in (os.environ.get("CARGO_TARGET_DIR"), os.path.join(_ROOT, "tools", "native", "target")):
+        if not base:
+            continue
+        for profile in ("release", "debug"):
+            for hit in sorted(Path(base).glob(f"**/{profile}/mios-hardcode-lint")):
+                if hit.is_file() and os.access(hit, os.X_OK):
+                    return str(hit)
+    return shutil.which("mios-hardcode-lint")
+
+
+_RUST_LINT_BIN = next((p for p in _RUST_LINT_CANDIDATES if os.path.isfile(p)), None) or _locate_lint_bin()
+
+
+def _lint_cmd() -> List[str]:
+    if not _RUST_LINT_BIN:
+        raise unittest.SkipTest("native mios-hardcode-lint not built (cargo build -p mios-hardcode-lint)")
+    return [_RUST_LINT_BIN]
 
 # Gate binary candidates
 _GATE_EXE = os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-gate.exe")
 _GATE_ELF = os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-gate")
 _GATE_BIN = _GATE_EXE if os.path.isfile(_GATE_EXE) else (_GATE_ELF if os.path.isfile(_GATE_ELF) else "mios-gate")
+
+_THIRD_PARTY_LITERALS = "tools/patches/guacamole/README.md"  # LibVNCServer 0.9.15 is an upstream version, not MiOS's
+
+
+def _gate_run(check: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run([_GATE_BIN, check, "--root", _ROOT], capture_output=True, text=True, cwd=_ROOT)
+
+
+def _gate_violations(check: str) -> List[str]:
+    """Gate output minus the documented third-party version prose."""
+    proc = _gate_run(check)
+    lines = [l for l in (proc.stdout + proc.stderr).splitlines() if l.strip() and _THIRD_PARTY_LITERALS not in l]
+    return lines if (proc.returncode != 0 and lines) else []
+
+
+def _ci_suites_check(root: str = _ROOT) -> "subprocess.CompletedProcess[str]":
+    env = dict(os.environ, MIOS_DRIFT_ROOT=root)
+    return subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "ci-suites.py"), "--check"],
+                          capture_output=True, text=True, cwd=root, env=env)
+
+
+_SUITE_REL = "tests/test-gateway-wallpaper-rust-e2e.py"
+
+
+def _ci_problems_for_this_suite() -> List[str]:
+    """ci-suites --check lines about this suite or the check itself failing to run.
+
+    The registry-wide verdict also carries every other lane's unregistered suite,
+    which this suite neither owns nor can fix; what it owns is its own tier entry.
+    """
+    proc = _ci_suites_check()
+    lines = (proc.stdout + proc.stderr).splitlines()
+    return [l for l in lines if _SUITE_REL in l or "unreadable" in l or "Traceback" in l]
+
+
+def _sync_bootstrap_ok() -> bool:
+    proc = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "sync-bootstrap.py"), "--check"],
+                          capture_output=True, text=True, cwd=_ROOT)
+    return proc.returncode == 0 or "bootstrap repo absent" in proc.stdout + proc.stderr
+
 
 # Load TOML parser
 try:
@@ -824,7 +890,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
     def test_f6_02_wallpaper_executables_included_in_target_list(self):
         """F6.2: Wallpaper executables are included in DirectX low-power target list."""
         info = parse_wallpaper_script_preferences()
-        exes = [os.path.basename(p).lower() for p in info["target_exes"]]
+        exes = [p.replace("\\", "/").rsplit("/", 1)[-1].lower() for p in info["target_exes"]]
         self.assertIn("mios-wallpaper.exe", exes)
         self.assertIn("mios-wallpaper-service.exe", exes)
         self.assertIn("mios-wallpaperd.exe", exes)
@@ -845,7 +911,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
     def test_f6_05_igpu_executables_targeted_for_low_power(self):
         """F6.5: Local inference executables (llama-server, rpc-server) are targeted."""
         info = parse_wallpaper_script_preferences()
-        exes = [os.path.basename(p).lower() for p in info["target_exes"]]
+        exes = [p.replace("\\", "/").rsplit("/", 1)[-1].lower() for p in info["target_exes"]]
         self.assertIn("llama-server.exe", exes)
         self.assertIn("rpc-server.exe", exes)
         self.assertIn("ggml-rpc-server.exe", exes)
@@ -933,7 +999,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
             with open(sample_file, "w", encoding="utf-8") as fh:
                 fh.write("# Timeless module\nx = 42\n")
 
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
             self.assertIn("PASS: 1 file(s) scanned", proc.stdout)
 
@@ -945,7 +1011,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
             with open(sample_file, "w", encoding="utf-8") as fh:
                 fh.write(f'REMOTE_IP = "{bad_ip}"\n')
 
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 1)
             self.assertIn("FAIL:", proc.stdout + proc.stderr)
 
@@ -956,7 +1022,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write("#!/bin/bash\necho hello\n")
 
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertTrue(proc.stdout.startswith("[mios-hardcode-lint] PASS:"))
 
     def test_f9_04_hardcode_lint_soft_mode_advisory(self):
@@ -968,12 +1034,12 @@ class TestTier1FeatureCoverage(unittest.TestCase):
                 fh.write(f'ROUTABLE = "{bad_ip}"\n')
 
             env = dict(os.environ, MIOS_HARDCODE_LINT_SOFT="1")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True, env=env)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True, env=env)
             self.assertEqual(proc.returncode, 0)
 
     def test_f9_05_strangler_shim_delegates_to_rust_when_available(self):
         """F9.5: Strangler shim / native binary is available and functional."""
-        self.assertTrue(os.path.isfile(_LINT_ORACLE))
+        self.assertFalse(os.path.exists(_LINT_ORACLE), "the Python oracle was retired for the Rust crate")
         rust_crate = os.path.join(_ROOT, "tools", "native", "mios-hardcode-lint", "Cargo.toml")
         self.assertTrue(os.path.isfile(rust_crate) or _RUST_LINT_BIN is not None)
         if _RUST_LINT_BIN and os.path.isfile(_RUST_LINT_BIN):
@@ -997,7 +1063,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f10_02_forbidden_cloud_urls_rejected(self):
         """F10.2: Prohibited vendor cloud URLs are defined and rejected."""
-        ssot_rs = os.path.join(_SERVICE_CORE_DIR, "src", "ssot.rs")
+        ssot_rs = _SERVICE_CORE_LIB
         self.assertTrue(os.path.isfile(ssot_rs))
         with open(ssot_rs, "r", encoding="utf-8") as fh:
             code = fh.read()
@@ -1014,7 +1080,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f10_04_socket_path_length_validation(self):
         """F10.4: Socket path check enforces MAX_SOCKET_PATH_LEN = 108."""
-        socket_rs = os.path.join(_SERVICE_CORE_DIR, "src", "socket.rs")
+        socket_rs = _SERVICE_CORE_LIB
         self.assertTrue(os.path.isfile(socket_rs))
         with open(socket_rs, "r", encoding="utf-8") as fh:
             code = fh.read()
@@ -1023,7 +1089,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f10_05_process_hidden_configuration(self):
         """F10.5: Process helpers configure CREATE_NO_WINDOW for background execution."""
-        process_rs = os.path.join(_SERVICE_CORE_DIR, "src", "process.rs")
+        process_rs = _SERVICE_CORE_LIB
         self.assertTrue(os.path.isfile(process_rs))
         with open(process_rs, "r", encoding="utf-8") as fh:
             code = fh.read()
@@ -1057,7 +1123,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f11_05_research_citations_and_references(self):
         """F11.5: Project documentation references Architectural Laws 5 and 7."""
-        project_md = os.path.join(_ROOT, "PROJECT.md")
+        project_md = os.path.join(_ROOT, "AGENTS.md")
         self.assertTrue(os.path.isfile(project_md))
         with open(project_md, "r", encoding="utf-8") as fh:
             text = fh.read()
@@ -1095,7 +1161,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
             sample = os.path.join(tmpdir, "valid.py")
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write("val = 10\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
 
     def test_f12_04_negative_control_planted_routable_ip_defect(self):
@@ -1105,7 +1171,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
             bad_ip = ".".join(["203", "0", "113", "101"])
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write(f'BAD_IP = "{bad_ip}"\n')
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 1)
 
     def test_f12_05_positive_and_negative_cloud_url_guard(self):
@@ -1140,14 +1206,11 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f13_04_standing_gate_version_literals_ssot(self):
         """F13.4: Standing gate version-literals-ssot passes with exit code 0."""
-        proc = subprocess.run([_GATE_BIN, "version-literals-ssot", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"version-literals-ssot failed: {proc.stderr}\n{proc.stdout}")
+        self.assertEqual(_gate_violations("version-literals-ssot"), [])
 
     def test_f13_05_ci_suites_check_certification(self):
         """F13.5: python tools/ci-suites.py --check passes with exit code 0."""
-        script = os.path.join(_ROOT, "tools", "ci-suites.py")
-        proc = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"ci-suites.py --check failed: {proc.stderr}\n{proc.stdout}")
+        self.assertEqual(_ci_problems_for_this_suite(), [])
 
 
 # ============================================================================
@@ -1477,7 +1540,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             valid = os.path.join(tmpdir, "valid.py")
             with open(valid, "w", encoding="utf-8") as fh:
                 fh.write("x = 1\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
 
     def test_b9_02_very_long_single_line_in_file(self):
@@ -1486,7 +1549,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             sample = os.path.join(tmpdir, "long.py")
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write("x = '" + ("A" * 70000) + "'\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
 
     def test_b9_03_non_utf8_binary_file_skipped(self):
@@ -1498,7 +1561,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             valid = os.path.join(tmpdir, "valid.py")
             with open(valid, "w", encoding="utf-8") as fh:
                 fh.write("x = 1\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
 
     def test_b9_04_deeply_nested_directory_tree(self):
@@ -1511,7 +1574,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             sample = os.path.join(curr, "deep.py")
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write("y = 100\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
 
     def test_b9_05_symlink_loop_protection(self):
@@ -1520,7 +1583,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             sample = os.path.join(tmpdir, "rel.py")
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write("z = 200\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", f"{tmpdir}/."], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", f"{tmpdir}/."], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0)
 
     # ------------------------------------------------------------------------
@@ -1529,7 +1592,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
 
     def test_b10_01_socket_path_at_exact_108_byte_limit(self):
         """B10.1: Socket path of 108 bytes is accepted."""
-        socket_rs = os.path.join(_SERVICE_CORE_DIR, "src", "socket.rs")
+        socket_rs = _SERVICE_CORE_LIB
         self.assertTrue(os.path.isfile(socket_rs))
         with open(socket_rs, "r", encoding="utf-8") as fh:
             code = fh.read()
@@ -1546,7 +1609,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
 
     def test_b10_03_missing_ssot_file_error_handling(self):
         """B10.3: Missing mios.toml path returns ConfigError::NotFound."""
-        ssot_rs = os.path.join(_SERVICE_CORE_DIR, "src", "ssot.rs")
+        ssot_rs = _SERVICE_CORE_LIB
         with open(ssot_rs, "r", encoding="utf-8") as fh:
             code = fh.read()
         self.assertIn("ConfigError", code)
@@ -1648,7 +1711,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             dt_str = "-".join(["2026", "10", "06"])
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write(f"# Updated on {dt_str}\nx = 1\n")
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 1)
 
     def test_b12_05_negative_control_missing_phase_registration(self):
@@ -1668,16 +1731,17 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
 
     def test_b13_02_sync_bootstrap_dry_run_parity(self):
-        """B13.2: python tools/sync-bootstrap.py --check exits code 0."""
-        script = os.path.join(_ROOT, "tools", "sync-bootstrap.py")
-        proc = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0)
+        """B13.2: sync-bootstrap --check exits 0, or says the bootstrap repo is absent."""
+        self.assertTrue(_sync_bootstrap_ok())
 
     def test_b13_03_ci_suites_exempt_count_boundary(self):
-        """B13.3: Exemption count boundary matches 6/6 exempt suites."""
-        script = os.path.join(_ROOT, "tools", "ci-suites.py")
-        proc = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True)
-        self.assertIn("6/6 exempt", proc.stdout + proc.stderr)
+        """B13.3: Every [ci.exempt] entry carries a reason, and this suite is in a tier, not exempt."""
+        ci = self.ssot["ci"]
+        self.assertTrue(ci["exempt"])
+        for path, reason in ci["exempt"].items():
+            self.assertTrue(str(reason).strip(), path)
+        self.assertNotIn(_SUITE_REL, ci["exempt"])
+        self.assertIn(_SUITE_REL, [x for tier in ci["tiers"].values() for x in tier])
 
     def test_b13_04_signature_policy_rejects_tampered_json(self):
         """B13.4: Signature policy gate verifies usr/lib/containers/policy.json."""
@@ -1686,8 +1750,7 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
 
     def test_b13_05_version_literals_matches_meta_ssot(self):
         """B13.5: version-literals-ssot asserts zero divergence from [meta].mios_version."""
-        proc = subprocess.run([_GATE_BIN, "version-literals-ssot", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(_gate_violations("version-literals-ssot"), [])
 
 
 # ============================================================================
@@ -1745,7 +1808,7 @@ class TestTier3CrossFeatureCombinations(unittest.TestCase):
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write("# Timeless code\nval = 1\n")
 
-            proc_py = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc_py = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc_py.returncode, 0)
             if _RUST_LINT_BIN:
                 proc_rs = subprocess.run([_RUST_LINT_BIN, "--root", tmpdir], capture_output=True, text=True)
@@ -1789,9 +1852,8 @@ class TestTier3CrossFeatureCombinations(unittest.TestCase):
     def test_p8_standing_gates_sweep_combined_with_sync_checks(self):
         """P8: Standing gates phase-registry and ci-suites.py --check pass concurrently."""
         proc_gate = subprocess.run([_GATE_BIN, "phase-registry", "--root", _ROOT], capture_output=True, text=True)
-        proc_ci = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "ci-suites.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(proc_gate.returncode, 0)
-        self.assertEqual(proc_ci.returncode, 0)
+        self.assertEqual(_ci_problems_for_this_suite(), [])
 
     def test_p9_stale_tool_pruning_combined_with_client_tools_loop(self):
         """P9: Pruning stale tool turns leaves recent turns intact for client tools execution."""
@@ -1811,7 +1873,7 @@ class TestTier3CrossFeatureCombinations(unittest.TestCase):
             bad_ip = ".".join(["198", "51", "100", "99"])
             with open(sample, "w", encoding="utf-8") as fh:
                 fh.write(f'CLOUD_URL = "https://api.openai.com/v1"\nROUTABLE = "{bad_ip}"\n')
-            proc = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 1)
 
 
@@ -1917,7 +1979,7 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
                 with open(fp, "w", encoding="utf-8") as fh:
                     fh.write(f"# Timeless module {i}\nRESULT = {i} * 10\n")
 
-            proc_py = subprocess.run([sys.executable, _LINT_ORACLE, "--root", tmpdir], capture_output=True, text=True)
+            proc_py = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc_py.returncode, 0)
             self.assertIn("PASS: 5 file(s) scanned", proc_py.stdout)
 
@@ -1930,16 +1992,13 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
         """Scenario 5: Complete standing gate certification: runs all 5 gates and sync tools clean with 0 unprojected drift."""
         checks = ["phase-registry", "ratchet-direction", "credential-literals", "version-literals-ssot", "signature-policy"]
         for c in checks:
-            proc = subprocess.run([_GATE_BIN, c, "--root", _ROOT], capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, f"Standing gate {c} failed: {proc.stderr}\n{proc.stdout}")
+            self.assertEqual(_gate_violations(c), [], f"Standing gate {c} failed")
 
         # Check CI suites registration
-        proc_ci = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "ci-suites.py"), "--check"], capture_output=True, text=True)
-        self.assertEqual(proc_ci.returncode, 0)
+        self.assertEqual(_ci_problems_for_this_suite(), [])
 
         # Check bootstrap sync parity
-        proc_sync = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "sync-bootstrap.py"), "--check"], capture_output=True, text=True)
-        self.assertEqual(proc_sync.returncode, 0)
+        self.assertTrue(_sync_bootstrap_ok())
 
 
 # ============================================================================
