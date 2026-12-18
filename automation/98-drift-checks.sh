@@ -4325,6 +4325,24 @@ check_no_duplicate_value_key() {
     local bump="${MIOS_VALUE_DUP_BASELINE_BUMP:-0}"
     [[ -f "$snap_tool" ]] || { _violation "check_no_duplicate_value_key: resolver usr/libexec/mios/mios-env-snapshot is absent -- the gate has no environment to inspect"; return; }
     [[ -f "$baseline" || "$bump" == "1" ]] || { _violation "check_no_duplicate_value_key: ratchet ledger usr/share/mios/reference/value-dup-baseline.tsv is absent -- regenerate with MIOS_VALUE_DUP_BASELINE_BUMP=1"; return; }
+    local vd_lint vd_tmp vd_rc=1 vd_used=0
+    if [[ "$bump" != "1" ]] && grep -Eq '^use_rust_value_dup[[:space:]]*=[[:space:]]*true' "${ROOT}/usr/share/mios/mios.toml" \
+       && vd_lint="$(native_bin mios-ssot-lint "${MIOS_SSOT_LINT_BIN:-}")" && vd_tmp="$(mktemp -d)"; then
+        # compiled rule (task_2064); any setup failure falls through to the Python rule below
+        if (cd "$(dirname "$snap_tool")" && bash "$(basename "$snap_tool")") > "$vd_tmp/env" 2>/dev/null \
+           && MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_TOML_ROOT="${ROOT}" \
+              "$(native_bin mios-resolver)" --emit=names > "$vd_tmp/names.json" 2>/dev/null; then
+            vd_used=1
+            "$vd_lint" value-dup --env "$vd_tmp/env" --sources-json "$vd_tmp/names.json" \
+                --aliases "${ROOT}/usr/share/mios/reference/value-aliases.tsv" --baseline "$baseline" && vd_rc=0
+        fi
+        rm -rf "$vd_tmp"
+        if [[ "$vd_used" == 1 ]]; then
+            if [[ "$vd_rc" == 0 ]]; then echo "[98-drift-checks]   value-duplication within the recorded ratchet ceiling (compiled)"
+            else _violation "check_no_duplicate_value_key: resolved MIOS_* environment drifted from the value-duplication ratchet (usr/share/mios/reference/value-dup-baseline.tsv)"; fi
+            return
+        fi
+    fi
     if MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_TOML_ROOT="${ROOT}" \
        MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" MIOS_VALUE_DUP_BASELINE_BUMP="$bump" \
        python3 tools/drift-checks.py no-duplicate-value-key "$snap_tool" "$baseline"; then
