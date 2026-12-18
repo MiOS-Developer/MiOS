@@ -8,11 +8,11 @@ import os
 import platform
 import socket
 import subprocess
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
-from mios_config import _toml_section
+from mios_config import _toml_section  # type: ignore[attr-defined]  # re-export shim
 
-def _as_int(v, default: int = 0) -> int:
+def _as_int(v: Any, default: Any = 0) -> int:
     """Coerce an optional capacity value to int, falling back to ``default`` when it
     is unset/blank/non-numeric (mirrors server._opt_int_mb's tolerant coercion)."""
     try:
@@ -47,10 +47,10 @@ def _virtualization() -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
 
-def machines() -> tuple[dict, dict, str]:
+def machines() -> tuple[dict[str, Any], dict[str, Any], str]:
     """For the headings of MiOS AI: this machine, the others as [blades.<name>] describes them, and the
     id of this machine's [[remote.sessions.roles]] row (the same rule as `miosd sessions`)."""
-    roles = ((_toml_section("remote") or {}).get("sessions") or {}).get("roles") or []
+    roles: list[dict[str, Any]] = ((_toml_section("remote") or {}).get("sessions") or {}).get("roles") or []
     try:
         markers = bool(os.listdir("/etc/mios/blade.d"))
     except OSError:
@@ -66,8 +66,8 @@ def machines() -> tuple[dict, dict, str]:
               for name, cfg in (_toml_section("blades") or {}).items() if isinstance(cfg, dict)}
     return this, others, role.get("id", "")
 
-def load_blade_pool(local_blade: str, local_vram_budget_mb,
-                    local_load_ceil: Optional[float] = None) -> dict:
+def load_blade_pool(local_blade: str, local_vram_budget_mb: Any,
+                    local_load_ceil: Any = None) -> dict[str, dict[str, Any]]:
     _local_vram = _as_int(local_vram_budget_mb)
     _local_ceil = None
     if local_load_ceil is not None:
@@ -75,7 +75,7 @@ def load_blade_pool(local_blade: str, local_vram_budget_mb,
             _local_ceil = float(local_load_ceil)
         except (TypeError, ValueError):
             _local_ceil = None
-    pool: dict = {local_blade: {"vram_budget_mb": _local_vram, "load_ceil": _local_ceil}}
+    pool: dict[str, dict[str, Any]] = {local_blade: {"vram_budget_mb": _local_vram, "load_ceil": _local_ceil}}
     try:
         blades = _toml_section("blades")
     except Exception:  # noqa: BLE001 -- degrade-open: absent/broken section -> local only
@@ -101,9 +101,9 @@ def load_blade_pool(local_blade: str, local_vram_budget_mb,
             pool[name] = entry
     return pool
 
-def endpoint_blade_map(registry: dict, endpoint_key: Callable[[str], str],
-                       local_blade: str) -> dict:
-    out: dict = {}
+def endpoint_blade_map(registry: Any, endpoint_key: Callable[[str], str],
+                       local_blade: str) -> dict[str, str]:
+    out: dict[str, str] = {}
     if not isinstance(registry, dict):
         return out
     for _name, cfg in registry.items():
@@ -121,7 +121,7 @@ def endpoint_blade_map(registry: dict, endpoint_key: Callable[[str], str],
         out[key] = str(cfg.get("blade") or "").strip() or local_blade
     return out
 
-def blade_for_endpoint(ep_blade_map: dict, endpoint_key: Callable[[str], str],
+def blade_for_endpoint(ep_blade_map: dict[str, str], endpoint_key: Callable[[str], str],
                        ep: str, local_blade: str) -> str:
     """The blade an endpoint lives on; degrade-open to the LOCAL blade when unknown."""
     try:
@@ -129,7 +129,8 @@ def blade_for_endpoint(ep_blade_map: dict, endpoint_key: Callable[[str], str],
     except Exception:  # noqa: BLE001 -- degrade-open: unknown endpoint -> local blade
         return local_blade
 
-def blade_vram_budget(blade_pool: dict, blade_name: str, local_vram_budget_mb) -> int:
+def blade_vram_budget(blade_pool: dict[str, dict[str, Any]], blade_name: str,
+                      local_vram_budget_mb: Any) -> int:
     """The VRAM budget (MB) for a blade, degrading OPEN to the LOCAL scalar when the
     blade (or its capacity) is unknown -- so an endpoint whose blade can't be resolved
     is admitted against today's local budget, never wedged or locked out."""
