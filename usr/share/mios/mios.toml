@@ -19,11 +19,29 @@ use_compiled_ainode = true
 max_exposure_score = 9.2
 unconfined = [
   "mios-hermes-worker.service",
+  "hermes-worker.service",  # the real unit name; ReadWritePaths=/etc/mios /var/lib/mios + sudo grant
   "mios-ceph-bootstrap.service",
   # GDM itself (remote login only, [remote.gnome]): it authenticates through PAM and starts the
   # greeter and each user's session as root, as the stock gdm.service does; NoNewPrivileges,
   # ProtectHome or PrivateTmp would break those sessions.
   "mios-gdm-remote.service",
+]
+
+# [security.sandbox_baseline] -- deny-by-default Service directives baked into every long-running
+# generated .service (not Type=oneshot, not a roster unconfined unit). A unit opts out of or
+# relaxes ONE key with [units."x.service".Service.sandbox]: Key = "" omits it, Key = "v" replaces it,
+# and a key outside the baseline (ReadWritePaths) is added; a key the unit's [Service] declares wins.
+# Left disabled until the shipped units are regenerated with it (flip, then mios-unit-gen --write).
+[security.sandbox_baseline]
+enabled = false
+directives = [
+  "NoNewPrivileges=yes",
+  "ProtectSystem=strict",
+  "ProtectHome=yes",
+  "PrivateTmp=yes",
+  "SystemCallFilter=@system-service",
+  "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+  "CapabilityBoundingSet=",
 ]
 
 # ----------------------------------------------------------------------------
