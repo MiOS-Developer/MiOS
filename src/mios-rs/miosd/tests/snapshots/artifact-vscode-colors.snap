@@ -1,0 +1,17 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+{
+  "editor.fontSize": 14,
+  "telemetry.telemetryLevel": "off",
+  "update.channel": "https://updates.example.test//stable",
+  "workbench.colorCustomizations": {
+    "editor.background": "#363450",
+    "editor.lineHighlightBackground": "#222222",
+    "editor.foreground": "#E7DFD3",
+    "activityBar.background": "#425780",
+    "statusBar.background": "#425780",
+    "terminalCursor.foreground": "#D4A98F"
+  },
+  "files.autoSave": "onFocusChange"
+}

@@ -1,0 +1,41 @@
+```console
+$ mios-dotfiles-render render
+[mios-dotfiles-render] rendered btop -> etc/btop/themes/mios.theme
+[mios-dotfiles-render] rendered oh-my-posh -> usr/share/mios/oh-my-posh/mios.omp.json
+[mios-dotfiles-render] rendered rofi -> usr/share/mios/rofi/config.rasi
+[mios-dotfiles-render] rendered hyprlock -> etc/xdg/hypr/hyprlock.conf
+[mios-dotfiles-render] rendered quickshell -> usr/share/mios/quickshell/Theme.qml
+[mios-dotfiles-render] rendered fastfetch -> usr/share/mios/fastfetch/config.jsonc
+[mios-dotfiles-render] rendered app-shell -> usr/share/mios/branding/mios-app-shell.css
+[mios-dotfiles-render] rendered web -> usr/share/mios/theme/mios-web.css
+[mios-dotfiles-render] rendered gecko-chrome -> usr/share/mios/theme/gecko-userChrome.css
+[mios-dotfiles-render] rendered portal-surfer -> src/mios-portal/surfer.json
+[mios-dotfiles-render] rendered portal-mozconfig-common -> src/mios-portal/configs/common/mozconfig
+[mios-dotfiles-render] rendered portal-mozconfig-linux -> src/mios-portal/configs/linux/mozconfig
+[mios-dotfiles-render] rendered portal-mozconfig-windows -> src/mios-portal/configs/windows/mozconfig
+[mios-dotfiles-render] rendered portal-lane-artifact -> src/mios-portal/configs/lanes/artifact.mozconfig
+[mios-dotfiles-render] rendered portal-lane-full -> src/mios-portal/configs/lanes/full.mozconfig
+[mios-dotfiles-render] rendered portal-branding-prefs -> src/mios-portal/src/browser/branding/mios/pref/firefox-branding.js
+[mios-dotfiles-render] rendered portal-chrome -> src/mios-portal/src/browser/themes/custom/shared/shared.inc.css
+[mios-dotfiles-render] rendered portal-policies -> src/mios-portal/install/distribution/policies.json
+[mios-dotfiles-render] rendered portal-prefs -> src/mios-portal/install/browser/defaults/preferences/mios-portal.js
+[mios-dotfiles-render] rendered portal-autoconfig -> src/mios-portal/install/mios-autoconfig.cfg
+[mios-dotfiles-render] rendered portal-policies-installed -> usr/lib/mios/portal/distribution/policies.json
+[mios-dotfiles-render] rendered portal-prefs-installed -> usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js
+[mios-dotfiles-render] rendered portal-autoconfig-installed -> usr/lib/mios/portal/mios-autoconfig.cfg
+[mios-dotfiles-render] rendered fapolicyd-rules -> etc/fapolicyd/fapolicyd.rules
+[mios-dotfiles-render] rendered design-reference -> usr/share/doc/mios/reference/mios-design.html
+[mios-dotfiles-render] rendered cockpit-branding -> usr/share/cockpit/branding/mios/branding.css
+[mios-dotfiles-render] rendered term-osc -> usr/share/mios/theme/mios-colors.sh
+[mios-dotfiles-render] rendered btop-conf -> etc/btop/btop.conf
+[mios-dotfiles-render] rendered gitconfig -> etc/skel/.gitconfig
+[mios-dotfiles-render] rendered vscode-colors -> usr/share/mios/theme/fixtures/vscode-settings.expected.json
+[mios-dotfiles-render] rendered gitconfig-live -> usr/share/mios/theme/fixtures/gitconfig.expected.gitconfig
+[mios-dotfiles-render] rendered windows-terminal -> usr/share/mios/theme/fixtures/windows-terminal-settings.expected.json
+[mios-dotfiles-render] rendered windows-registry -> usr/share/mios/theme/fixtures/windows-registry.expected.json
+[mios-dotfiles-render] rendered shell-aliases -> etc/skel/.bashrc.d/mios
+[mios-dotfiles-render] rendered ssh-config -> usr/share/mios/theme/fixtures/ssh-config.expected
+[mios-dotfiles-render] rendered code-server-terminal -> usr/share/mios/themes/code-server-terminal.css
+[mios-dotfiles-render] rendered gtk4-edge -> etc/skel/.config/gtk-4.0/mios-edge.css
+
+```

@@ -1,0 +1,6 @@
+```console
+$ mios-dotfiles-render capture
+? 2
+[mios-dotfiles-render] capture needs a surface name (or 'all')
+
+```

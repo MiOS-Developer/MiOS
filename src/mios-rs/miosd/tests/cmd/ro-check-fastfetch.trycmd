@@ -1,0 +1,7 @@
+```console
+$ mios-dotfiles-render check fastfetch
+? 1
+    fastfetch: usr/share/mios/fastfetch/config.jsonc drifted from SSOT projection (line 45: committed='//   yellow = ansi_3_yellow = cursor   (sunset orange #F35C15)' projected='//   yellow = ansi_3_yellow = cursor   (sunset orange #D4A98F)')
+[mios-dotfiles-render] FAIL: 1 surface(s) drifted -- re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) so every surface projects from the SSOT
+
+```

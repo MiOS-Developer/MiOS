@@ -1,0 +1,25 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+# AI-hint: Git configuration template projected from [gitconfig] and [identity] SSOT sections.
+# AI-related: usr/share/mios/theme/templates/gitconfig.tmpl, etc/skel/.gitconfig
+#
+
+[user]
+	name = User
+	email = mios@localhost
+
+[core]
+	editor = nano
+
+[init]
+	defaultBranch = main
+
+[pull]
+	rebase = true
+
+[alias]
+	co = checkout
+	br = branch
+	ci = commit
+	st = status

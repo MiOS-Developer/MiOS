@@ -1,0 +1,6 @@
+```console
+$ mios-dotfiles-render frobnicate
+? 2
+[mios-dotfiles-render] unknown command 'frobnicate'
+
+```

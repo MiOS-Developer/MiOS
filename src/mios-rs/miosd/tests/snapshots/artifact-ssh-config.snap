@@ -1,0 +1,11 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+Host github.com
+	User git
+	IdentityFile ~/.ssh/github_key
+
+Host mios-*
+	User agent
+	Port 2222
+	IdentityFile ~/.ssh/agent_ssh_key

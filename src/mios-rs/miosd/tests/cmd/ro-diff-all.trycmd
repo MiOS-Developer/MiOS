@@ -1,0 +1,41 @@
+```console
+$ mios-dotfiles-render diff
+[mios-dotfiles-render] diff btop: WOULD-write /nonexistent-golden-home/.config/btop/themes/mios.theme [create]
+[mios-dotfiles-render] diff oh-my-posh: WOULD-write /nonexistent-golden-home/.config/oh-my-posh/mios.omp.json [create]
+[mios-dotfiles-render] diff rofi: WOULD-write /nonexistent-golden-home/.config/rofi/config.rasi [create]
+[mios-dotfiles-render] diff hyprlock: WOULD-write /nonexistent-golden-home/.config/hypr/hyprlock.conf [create]
+[mios-dotfiles-render] diff quickshell: WOULD-write /nonexistent-golden-home/.config/quickshell/Theme.qml [create]
+[mios-dotfiles-render] diff fastfetch: WOULD-write /nonexistent-golden-home/.config/fastfetch/config.jsonc [create]
+[mios-dotfiles-render] diff app-shell: no linux HOME target -- skipping
+[mios-dotfiles-render] diff web: WOULD-write /nonexistent-golden-home/.local/share/epiphany/user-stylesheet.css [create]
+[mios-dotfiles-render] diff gecko-chrome: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-surfer: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-mozconfig-common: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-mozconfig-linux: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-mozconfig-windows: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-lane-artifact: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-lane-full: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-branding-prefs: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-chrome: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-policies: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-prefs: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-autoconfig: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-policies-installed: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-prefs-installed: no linux HOME target -- skipping
+[mios-dotfiles-render] diff portal-autoconfig-installed: no linux HOME target -- skipping
+[mios-dotfiles-render] diff fapolicyd-rules: no linux HOME target -- skipping
+[mios-dotfiles-render] diff design-reference: no linux HOME target -- skipping
+[mios-dotfiles-render] diff cockpit-branding: no linux HOME target -- skipping
+[mios-dotfiles-render] diff term-osc: no linux HOME target -- skipping
+[mios-dotfiles-render] diff btop-conf: WOULD-write /nonexistent-golden-home/.config/btop/btop.conf [create]
+[mios-dotfiles-render] diff gitconfig: no linux HOME target -- skipping
+[mios-dotfiles-render] diff vscode-colors: WOULD-write /nonexistent-golden-home/.config/Code/User/settings.json [create]
+[mios-dotfiles-render] diff gitconfig-live: WOULD-write /nonexistent-golden-home/.gitconfig [create]
+[mios-dotfiles-render] diff windows-terminal: no linux HOME target -- skipping
+[mios-dotfiles-render] diff windows-registry: no linux HOME target -- skipping
+[mios-dotfiles-render] diff shell-aliases: WOULD-write /nonexistent-golden-home/.bashrc.d/mios [create]
+[mios-dotfiles-render] diff ssh-config: WOULD-write /nonexistent-golden-home/.ssh/config [create]
+[mios-dotfiles-render] diff code-server-terminal: no linux HOME target -- skipping
+[mios-dotfiles-render] diff gtk4-edge: WOULD-write /nonexistent-golden-home/.config/gtk-4.0/mios-edge.css [create]
+
+```

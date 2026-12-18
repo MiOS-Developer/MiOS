@@ -1,0 +1,5 @@
+```console
+$ mios-dotfiles-render capture btop
+[mios-dotfiles-render] captured btop: 42 token(s) -> usr/share/mios/theme/templates/btop-mios.theme.tmpl (round-trip verified)
+
+```

@@ -1,0 +1,5 @@
+```console
+$ mios-dotfiles-render check btop
+[mios-dotfiles-render] PASS: 37 theme surface(s) match the SSOT projection
+
+```

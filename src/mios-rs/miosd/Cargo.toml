@@ -35,3 +35,6 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 
 [dev-dependencies]
 tempfile.workspace = true
+# Task 2008 golden master: insta .snap per rendered artifact, trycmd per verb.
+insta = { version = "1.34", features = ["yaml"] }
+trycmd = "0.14"

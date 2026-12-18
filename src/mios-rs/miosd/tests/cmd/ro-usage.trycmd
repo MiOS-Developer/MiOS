@@ -1,0 +1,11 @@
+```console
+$ mios-dotfiles-render
+? 2
+usage: mios-dotfiles-render <render|check|capture|apply|diff> [surface...]
+  render [names]   write build-tree artifacts from templates (default: all registered)
+  check  [names]   diff committed artifact vs SSOT projection (drift-gate; exit 1 on drift)
+  capture <names|all>  templatize existing artifact(s), self-verifying the round-trip
+  apply  [names] [--dry-run]  write rendered surface(s) to LIVE HOME (backs up existing)
+  diff   [names]   show what `apply` WOULD write to live HOME (writes nothing)
+
+```
