@@ -27,6 +27,21 @@ unconfined = [
 ]
 
 # ----------------------------------------------------------------------------
+# [security.secureboot] -- the one MOK / Secure Boot parameter set read by the compiled
+# `mios-mok` verb (gen / enroll / enroll-ublue / status); no script keeps its own copy.
+# ----------------------------------------------------------------------------
+[security.secureboot]
+key_dir        = "/etc/pki/mios-module-signing"
+days           = 3650
+rsa_bits       = 4096
+org            = "MiOS-Developer"
+ca_cn          = "MiOS Module Signing CA"
+signing_cn     = "MiOS Module Signing"
+log_dir        = "/var/log/mios"
+mok_candidates = ["/etc/pki/mios/mok.der", "/etc/pki/akmods/certs/akmods-ublue.der"]
+ublue_certs    = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
+
+# ----------------------------------------------------------------------------
 # [security.licensing] -- Permissive licensing & zero copyleft taint policy (Milestone M5 / R5).
 # ----------------------------------------------------------------------------
 [security.licensing]

@@ -14,3 +14,13 @@ toml.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+
+# mios-mok: key generation, enrollment and status for the MOK / Secure Boot chain
+# ([security.secureboot]); replaces generate-mok-key.sh, enroll-mok.sh and mios-enroll-secure-boot.
+[[bin]]
+name = "mios-mok"
+path = "src/mok.rs"
+
+[[bin]]
+name = "mios-probe"
+path = "src/main.rs"
