@@ -18030,7 +18030,9 @@ max_boot_attempts = 3
 # image back, so it must never depend on the AI plane or a database. App-plane probes
 # (slow model loads, database integrity) live in wanted.d and only warn.
 [greenboot.required]
-scripts = ["10-mios-composefs.sh", "10-mios-role.sh", "20-podman.sh", "30-network.sh", "52-mios-composefs.sh"]
+scripts = ["10-mios-composefs.sh", "10-mios-role.sh", "20-podman.sh", "30-network.sh", "52-mios-composefs.sh", "60-mios-diff-bake-verify.sh"]
+# 60-mios-diff-bake-verify.sh gates only a deployment with a pending diff-bake (ADR-0018); an
+# ordinary boot skips it, so it never holds a normal boot on the AI plane.
 # A required.d script whose code mentions any of these is an app-plane probe.
 forbidden_markers = ["mios-db-doctor", "MIOS_GREENBOOT_CRITICAL_SERVICES", "/v1/models", "pgvector", "agent-pipe"]
 
