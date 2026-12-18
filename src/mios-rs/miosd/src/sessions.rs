@@ -5528,9 +5528,10 @@ mod tests {
             windows_host_probe: String::new(),
             tailnet: Ok(tailnet::Settings::default()),
             mesh_identity: None,
-            host_tags: vec!["tag:mios-blade".into(), "tag:mios-dev".into()],
-            guest_suffix: "-dev".into(),
-            guest_ssh_port: Some(22),
+            // Unset here; remote_cfg() takes them from the vendor SSOT.
+            host_tags: Vec::new(),
+            guest_suffix: String::new(),
+            guest_ssh_port: None,
             hosted_on: Default::default(),
             menu: MenuConfig {
                 title: "MiOS systems and apps".into(),
@@ -6310,6 +6311,16 @@ mod tests {
         let mut c = cfg(3);
         c.remote = Catalogue::from_doc(vendor_doc()).unwrap();
         assert!(c.remote.is_some(), "the vendor catalogue is enabled");
+        let doc = vendor_doc();
+        c.host_tags = doc["tailscale"]["services"]["host_tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tag| tag.as_str().unwrap().to_owned())
+            .collect();
+        c.guest_suffix = doc["guacamole"]["guest_suffix"].as_str().unwrap().into();
+        c.guest_ssh_port = u16::try_from(doc_port("ssh_wsl")).ok();
+        c.node_port = u16::try_from(doc_port("node")).unwrap();
         c
     }
 
@@ -7285,69 +7296,126 @@ mod tests {
         assert!(view.status.is_some() || view.reason.is_some());
     }
 
+    /// The fixture mesh: every host name, tailnet address, tag, guest name and port these tree
+    /// tests use is derived here, from the vendor SSOT, never written into a test.
+    struct Fleet {
+        base: std::net::Ipv4Addr,
+    }
+
+    impl Fleet {
+        /// Addresses come from the first IPv4 range of [remote.rdp].tailscale_cidrs.
+        fn new() -> Self {
+            let cidr = vendor_doc()["remote"]["rdp"]["tailscale_cidrs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(|cidr| cidr.split('/').next()?.parse().ok())
+                .expect("[remote.rdp].tailscale_cidrs names an IPv4 range");
+            Fleet { base: cidr }
+        }
+
+        /// The n-th fixture host playing `role`: "<role>-<n>".
+        fn name(&self, role: &str, n: u32) -> String {
+            format!("{role}-{n}")
+        }
+
+        /// The n-th tailnet address of the range.
+        fn address(&self, n: u32) -> String {
+            std::net::Ipv4Addr::from(u32::from(self.base) + n).to_string()
+        }
+
+        /// The WSL guest a Windows host carries ([guacamole].guest_suffix).
+        fn guest(&self, host: &str) -> String {
+            format!("{host}{}", remote_cfg().guest_suffix)
+        }
+
+        /// The tailnet tag of a [[remote.sessions.roles]] entry.
+        fn tag(&self, role: &str) -> String {
+            remote_cfg()
+                .remote
+                .unwrap()
+                .roles
+                .into_iter()
+                .find(|r| r.id == role)
+                .map(|r| r.tailscale_tag)
+                .filter(|tag| !tag.is_empty())
+                .unwrap_or_else(|| panic!("role {role} has a tailscale_tag"))
+        }
+
+        /// A listed host of `roles`, online.
+        fn host(&self, name: &str, n: u32, roles: &[&str]) -> Node {
+            Node {
+                name: name.into(),
+                address: self.address(n),
+                online: true,
+                roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                ..Node::default()
+            }
+        }
+
+        /// One `tailscale status` peer entry.
+        fn peer(
+            &self,
+            name: &str,
+            n: u32,
+            os: &str,
+            online: bool,
+            tags: &[String],
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "DNSName": format!("{name}.fixture."),
+                "HostName": name,
+                "OS": os,
+                "Online": online,
+                "Tags": tags,
+                "TailscaleIPs": [self.address(n)]
+            })
+        }
+    }
+
     /// Tagged MiOS hosts are always listed: an offline Blade, and a Windows host (SSH-only) that
     /// also brings its WSL guest (MiOS-DEV) on its forward of [ports].ssh_wsl, nested under it.
     #[test]
     fn tagged_hosts_are_listed_and_a_windows_host_brings_its_wsl_guest() {
         let c = remote_cfg();
+        let f = Fleet::new();
+        let (blade, win, phone) = (f.name("blade", 1), f.name("windows", 1), f.name("phone", 1));
+        let guest_name = f.guest(&win);
         let status = serde_json::json!({
             "Peer": {
-                "p1": {
-                    "DNSName": "blade-x.example.ts.net.",
-                    "HostName": "blade-x",
-                    "OS": "linux",
-                    "Online": false,
-                    "Tags": ["tag:mios-blade"],
-                    "TailscaleIPs": ["100.64.0.20"]
-                },
-                "p2": {
-                    "DNSName": "win-a.example.ts.net.",
-                    "HostName": "win-a",
-                    "OS": "windows",
-                    "Online": true,
-                    "Tags": ["tag:mios-dev"],
-                    "TailscaleIPs": ["100.64.0.30"]
-                },
-                "p3": {
-                    "DNSName": "phone.example.ts.net.",
-                    "HostName": "phone",
-                    "OS": "android",
-                    "Online": true,
-                    "TailscaleIPs": ["100.64.0.40"]
-                }
+                "p1": f.peer(&blade, 1, "linux", false, &[f.tag("blade")]),
+                "p2": f.peer(&win, 2, "windows", true, &[f.tag("dev")]),
+                "p3": f.peer(&phone, 3, "android", true, &[]),
             }
         });
         let candidates = collect_tailscale_candidates(&c, status.to_string().as_bytes());
-        let blade = candidates
-            .iter()
-            .find(|(n, _)| n.name == "blade-x")
-            .unwrap();
-        assert!(!blade.0.online && blade.0.tagged);
-        assert!(blade.0.roles.contains(&"blade".to_owned()));
-        let win = candidates.iter().find(|(n, _)| n.name == "win-a").unwrap();
-        assert!(win.0.ssh_only.as_deref().unwrap().contains("windows host"));
-        assert!(win.0.roles.contains(&"windows".to_owned()));
+        let found = candidates.iter().find(|(n, _)| n.name == blade).unwrap();
+        assert!(!found.0.online && found.0.tagged);
+        assert!(found.0.roles.contains(&"blade".to_owned()));
+        let host = candidates.iter().find(|(n, _)| n.name == win).unwrap();
+        assert!(host.0.ssh_only.as_deref().unwrap().contains("windows host"));
+        assert!(host.0.roles.contains(&"windows".to_owned()));
         assert!(
-            !win.0.roles.contains(&"dev".to_owned()),
+            !host.0.roles.contains(&"dev".to_owned()),
             "the guest's role is the guest's"
         );
         let (guest, configured) = candidates
             .iter()
-            .find(|(n, _)| n.name == "win-a-dev")
+            .find(|(n, _)| n.name == guest_name)
             .unwrap();
         assert!(*configured, "the guest is asked without the node probe");
-        assert_eq!(guest.address, "100.64.0.30");
-        assert_eq!(guest.ssh_port, Some(22));
-        assert_eq!(guest.host_key_alias.as_deref(), Some("win-a-dev"));
-        assert_eq!(guest.parent.as_deref(), Some("win-a"));
+        assert_eq!(guest.address, f.address(2));
+        assert_eq!(guest.ssh_port, c.guest_ssh_port);
+        assert_eq!(guest.host_key_alias.as_deref(), Some(guest_name.as_str()));
+        assert_eq!(guest.parent.as_deref(), Some(win.as_str()));
         assert_eq!(guest.roles, vec!["dev".to_owned()]);
-        assert!(!candidates.iter().any(|(n, _)| n.name == "phone"));
+        assert!(!candidates.iter().any(|(n, _)| n.name == phone));
         // The guest's queries dial the forward and trust the guest's own key name.
         let args = node_ssh_args(&c, guest).join(" ");
-        assert!(
-            args.contains("-p 22") && args.contains("HostKeyAlias=win-a-dev"),
-            "{args}"
-        );
+        let port = format!("-p {}", c.guest_ssh_port.unwrap());
+        let alias = format!("HostKeyAlias={guest_name}");
+        assert!(args.contains(&port) && args.contains(&alias), "{args}");
         // The SSH-only host is never asked for an inventory; the guest is.
         let nodes = query_candidate_nodes(
             &c,
@@ -7355,23 +7423,13 @@ mod tests {
             Instant::now() + Duration::from_secs(2),
             |_, _, _| false,
             |_c, node, _deadline| {
-                assert_ne!(node.name, "win-a", "a Windows host has no MiOS inventory");
+                assert_ne!(node.name, win, "a Windows host has no MiOS inventory");
                 Ok(Vec::<Session>::new())
             },
         );
         assert!(nodes
             .iter()
-            .any(|n| n.name == "win-a-dev" && n.error.is_none()));
-    }
-
-    fn host(name: &str, address: &str, roles: &[&str]) -> Node {
-        Node {
-            name: name.into(),
-            address: address.into(),
-            online: true,
-            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
-            ..Node::default()
-        }
+            .any(|n| n.name == guest_name && n.error.is_none()));
     }
 
     fn texts(table: &[Row]) -> Vec<String> {
@@ -7382,10 +7440,10 @@ mod tests {
         c: &Config,
         nodes: &[Node],
         view: MenuView,
-        toggled: &[&str],
+        toggled: &[String],
         query: &str,
     ) -> Vec<Row> {
-        let toggled = toggled.iter().map(|k| (*k).to_owned()).collect();
+        let toggled = toggled.iter().cloned().collect();
         menu_rows(MenuContext {
             c,
             nodes,
@@ -7401,28 +7459,46 @@ mod tests {
         })
     }
 
+    /// A tree header's text as the ASCII glyphs draw it.
+    fn header(open: bool, name: &str) -> String {
+        format!("{}{name}", if open { ASCII.open } else { ASCII.closed })
+    }
+
     /// The Systems tab is one tree: each Blade with what it runs nested under it (hosted_on,
     /// a shared address, a WSL guest), this node's branch first, remote desktops in a closed
     /// submenu per host, devices that are not MiOS hosts in a closed group of their own.
     #[test]
     fn systems_tab_nests_hosted_nodes_under_their_blade() {
         let mut c = remote_cfg();
-        c.hosted_on.insert("vm-1".into(), "blade-b".into());
-        let mut win = host("win-a", "100.64.0.30", &["windows"]);
-        win.ssh_only = Some("windows host: no MiOS session inventory; SSH shell only".into());
-        win.tagged = true;
-        let mut guest = host("win-a-dev", "100.64.0.30", &["dev"]);
-        guest.parent = Some("win-a".into());
-        guest.ssh_port = Some(22);
-        let mut kvm = host("kvm-1", "100.64.0.50", &["node"]);
-        kvm.ssh_only = Some("no MiOS node service answered on port 8650; SSH shell only".into());
+        let f = Fleet::new();
+        let (blade, win, vm, second, kvm_name) = (
+            f.name("blade", 1),
+            f.name("windows", 1),
+            f.name("vm", 1),
+            f.name("second-os", 1),
+            f.name("device", 1),
+        );
+        let guest_name = f.guest(&win);
+        c.hosted_on.insert(vm.clone(), blade.clone());
+        let mut host = f.host(&win, 2, &["windows"]);
+        host.ssh_only = Some("windows host: no MiOS session inventory".into());
+        host.tagged = true;
+        let mut guest = f.host(&guest_name, 2, &["dev"]);
+        guest.parent = Some(win.clone());
+        guest.ssh_port = c.guest_ssh_port;
+        let mut kvm = f.host(&kvm_name, 3, &["node"]);
+        kvm.ssh_only = Some(format!(
+            "no MiOS node service answered on port {}",
+            c.node_port
+        ));
+        let here = local(&["mios"]);
         let nodes = vec![
-            local(&["mios"]),
-            host("blade-b", "100.64.0.10", &["blade"]),
-            win,
+            here.clone(),
+            f.host(&blade, 1, &["blade"]),
+            host,
             guest,
-            host("vm-1", "100.64.0.60", &["node"]),
-            host("second-os", "100.64.0.10", &["node"]),
+            f.host(&vm, 4, &["node"]),
+            f.host(&second, 1, &["node"]),
             kvm,
         ];
         let parent = hosting(&c, &nodes);
@@ -7438,58 +7514,62 @@ mod tests {
                 .position(|l| l.trim_start().starts_with(prefix))
                 .unwrap_or_else(|| panic!("{prefix} in {lines:#?}"))
         };
+        // A host header is its name followed by the separator (a guest's name extends its host's).
+        let node = |name: &str| at(&format!("{}{}", header(true, name), ASCII.sep));
         let depth = |i: usize| (lines[i].len() - lines[i].trim_start().len()) / 4;
         // This node first, then the Blade with its hosted nodes one level in.
-        assert!(at("[-] here") < at("[-] blade-b"));
-        assert!(at("[-] blade-b") < at("[-] vm-1") && at("[-] vm-1") < at("[-] win-a  "));
-        assert_eq!(depth(at("[-] blade-b")), 0);
-        assert_eq!(depth(at("[-] vm-1")), 1);
-        assert_eq!(depth(at("[-] second-os")), 1);
-        assert_eq!(depth(at("[-] win-a-dev")), 1);
-        assert!(lines[at("[-] win-a-dev")].contains("100.64.0.30:22"));
+        assert!(node(&here.name) < node(&blade));
+        assert!(node(&blade) < node(&vm) && node(&vm) < node(&win));
+        assert_eq!(depth(node(&blade)), 0);
+        assert_eq!(depth(node(&vm)), 1);
+        assert_eq!(depth(node(&second)), 1);
+        assert_eq!(depth(node(&guest_name)), 1);
+        let reach = format!("{}:{}", f.address(2), c.guest_ssh_port.unwrap());
+        assert!(lines[node(&guest_name)].contains(&reach));
         // The Windows host offers an SSH shell, not a Tmux-OS session.
-        let win_at = at("[-] win-a  ");
-        assert_eq!(table[win_at + 1].0, Some(Choice::SshShell { node: 2 }));
+        assert_eq!(table[node(&win) + 1].0, Some(Choice::SshShell { node: 2 }));
         // Remote desktops are a closed submenu; the other-devices group is closed.
         assert!(lines
             .iter()
-            .any(|l| l.trim_start().starts_with("[+] Remote desktop")));
+            .any(|l| l.trim_start().starts_with(&header(false, "Remote desktop"))));
         assert!(!table
             .iter()
             .any(|r| matches!(r.0, Some(Choice::Remote { .. }))));
-        assert!(lines[at("[+] Other tailnet devices")].contains("1"));
-        assert!(!lines.iter().any(|l| l.contains("kvm-1")));
+        assert!(lines[at(&header(false, "Other tailnet devices"))].contains("1"));
+        assert!(!lines.iter().any(|l| l.contains(&kvm_name)));
         // Opening them shows their rows, each one level deeper than its header.
         let open = tree_table(
             &c,
             &nodes,
             MenuView::Systems,
-            &["rd:blade-b", OTHER_DEVICES],
+            &[format!("rd:{blade}"), OTHER_DEVICES.into()],
             "",
         );
         let open_lines = texts(&open);
         let rd = open_lines
             .iter()
-            .position(|l| l.trim_start().starts_with("[-] Remote desktop"))
+            .position(|l| l.trim_start().starts_with(&header(true, "Remote desktop")))
             .unwrap();
         assert!(matches!(
             open[rd + 1].0,
             Some(Choice::Remote { node: 1, .. }) | Some(Choice::Notice(_))
         ));
-        assert!(open_lines.iter().any(|l| l.contains("[-] kvm-1")));
+        assert!(open_lines
+            .iter()
+            .any(|l| l.contains(&header(true, &kvm_name))));
         // Closing a host hides everything it runs.
         let closed = texts(&tree_table(
             &c,
             &nodes,
             MenuView::Systems,
-            &["node:blade-b"],
+            &[format!("node:{blade}")],
             "",
         ));
-        assert!(closed.iter().any(|l| l.starts_with("[+] blade-b")));
-        assert!(!closed.iter().any(|l| l.contains("vm-1")));
+        assert!(closed.iter().any(|l| l.starts_with(&header(false, &blade))));
+        assert!(!closed.iter().any(|l| l.contains(&vm)));
         // A search opens every branch so nested rows can match.
-        let found = tree_table(&c, &nodes, MenuView::Systems, &[], "kvm");
-        assert!(texts(&found).iter().any(|l| l.contains("kvm-1")));
+        let found = tree_table(&c, &nodes, MenuView::Systems, &[], &kvm_name);
+        assert!(texts(&found).iter().any(|l| l.contains(&kvm_name)));
     }
 
     /// The Remote desktop tab lists each host's remote desktops directly under it, by Blade
@@ -7497,19 +7577,21 @@ mod tests {
     #[test]
     fn remote_desktop_tab_lists_offers_by_host() {
         let c = remote_cfg();
-        let mut kvm = host("kvm-1", "100.64.0.50", &["node"]);
+        let f = Fleet::new();
+        let blade = f.name("blade", 1);
+        let mut kvm = f.host(&f.name("device", 1), 3, &["node"]);
         kvm.ssh_only = Some("silent".into());
         let mut here = local(&[]);
         here.roles = vec!["blade".into()];
-        let nodes = vec![here, host("blade-b", "100.64.0.10", &["blade"]), kvm];
+        let nodes = vec![here, f.host(&blade, 1, &["blade"]), kvm];
         let table = tree_table(&c, &nodes, MenuView::Remote, &[], "");
         let lines = texts(&table);
-        let blade = lines
+        let at = lines
             .iter()
-            .position(|l| l.starts_with("[-] blade-b"))
+            .position(|l| l.starts_with(&header(true, &blade)))
             .expect("the Blade offers remote desktops");
         assert!(matches!(
-            table[blade + 1].0,
+            table[at + 1].0,
             Some(Choice::Remote { node: 1, .. }) | Some(Choice::Notice(_))
         ));
         assert!(!lines.iter().any(|l| l.contains("Other tailnet devices")));
@@ -7517,7 +7599,7 @@ mod tests {
             .iter()
             .any(|r| matches!(r.0, Some(Choice::New { .. }))));
         assert!(table.iter().any(|r| r.0 == Some(Choice::RemoteOptions)));
-        // The Systems tab offers no app catalogue, the Apps tab no hosts.
+        // The Apps tab lists no hosts.
         let apps = tree_table(&c, &nodes, MenuView::Apps, &[], "");
         assert!(!apps.iter().any(|r| matches!(r.0, Some(Choice::Toggle(_)))));
     }
@@ -7529,12 +7611,11 @@ mod tests {
         assert_eq!(MenuView::Apps.index(), 2);
         assert_eq!(MenuView::All.index(), 3);
         let mut c = remote_cfg();
-        c.hosted_on.insert("a".into(), "b".into());
-        c.hosted_on.insert("b".into(), "a".into());
-        let nodes = vec![
-            host("a", "100.64.0.1", &["node"]),
-            host("b", "100.64.0.2", &["node"]),
-        ];
+        let f = Fleet::new();
+        let (a, b) = (f.name("node", 1), f.name("node", 2));
+        c.hosted_on.insert(a.clone(), b.clone());
+        c.hosted_on.insert(b.clone(), a.clone());
+        let nodes = vec![f.host(&a, 1, &["node"]), f.host(&b, 2, &["node"])];
         let parent = hosting(&c, &nodes);
         assert!(parent.iter().any(Option::is_none), "{parent:?}");
     }
@@ -7545,13 +7626,15 @@ mod tests {
     fn painted_tree_keeps_nesting_and_four_tabs() {
         use ratatui::{backend::TestBackend, Terminal};
         let mut c = remote_cfg();
-        c.hosted_on.insert("vm-1".into(), "blade-b".into());
+        let f = Fleet::new();
+        let (blade, vm) = (f.name("blade", 1), f.name("vm", 1));
+        c.hosted_on.insert(vm.clone(), blade.clone());
         let nodes = vec![
             local(&["mios"]),
-            host("blade-b", "100.64.0.10", &["blade"]),
-            host("vm-1", "100.64.0.60", &["node"]),
+            f.host(&blade, 1, &["blade"]),
+            f.host(&vm, 2, &["node"]),
         ];
-        let table = tree_table(&c, &nodes, MenuView::Systems, &["rd:blade-b"], "");
+        let table = tree_table(&c, &nodes, MenuView::Systems, &[format!("rd:{blade}")], "");
         let mut terminal = Terminal::new(TestBackend::new(90, 30)).unwrap();
         let mut state = ListState::default();
         state.select(Some(TABS));
@@ -7577,19 +7660,16 @@ mod tests {
                     .collect::<String>()
             })
             .collect();
-        if let Ok(path) = std::env::var("MIOS_SELECTOR_PREVIEW") {
-            std::fs::write(path, screen.join("\n")).unwrap();
-        }
         let column = |name: &str| {
+            let text = header(true, name);
             screen
                 .iter()
-                .find_map(|line| line.find(name))
-                .unwrap_or_else(|| panic!("{name} in {screen:#?}"))
+                .find_map(|line| line.find(&text))
+                .unwrap_or_else(|| panic!("{text} in {screen:#?}"))
         };
-        assert!(column("[-] vm-1") > column("[-] blade-b"));
+        assert!(column(&vm) > column(&blade));
         assert!(screen.iter().any(|l| l.contains("Remote desktop")));
         assert_eq!(hit.navigation.len(), TABS);
         assert!(hit.navigation[3].x > hit.navigation[1].x);
     }
 }
-
