@@ -1,0 +1,22 @@
+# AI-hint: Cargo manifest for mios-argval -- native port of mios_argval.py (pre-broker verb-arg enum gate, task 1755).
+# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_argval.py
+[package]
+name = "mios-argval"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "mios_argval_native"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# The Python extension surface; the pure core below builds and tests without it.
+python = ["dep:pyo3"]
+
+[dependencies]
+# preserve_order: params iterate in catalog order, as the Python dict does (first reject wins).
+serde_json = { workspace = true, features = ["preserve_order"] }
+pyo3 = { version = "0.22", optional = true, features = ["extension-module"] }
+
+[dev-dependencies]
+proptest = "1"

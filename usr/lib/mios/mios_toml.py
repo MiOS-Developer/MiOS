@@ -1010,6 +1010,25 @@ def canonical_name(dotted_path: str) -> str:
     return body if body.startswith("MIOS_") else "MIOS_" + body
 
 
+_PORT_ALIAS_STEMS = None
+
+
+def _port_alias_stems():
+    """[ports] key -> alias stem, from reference/alias-derivation.tsv (peer of names.rs)."""
+    global _PORT_ALIAS_STEMS
+    if _PORT_ALIAS_STEMS is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "share", "mios", "reference", "alias-derivation.tsv")
+        stems = {}
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                cols = line.rstrip("\n").split("\t")
+                if line.startswith("#") or len(cols) < 2:
+                    continue
+                stems[cols[0]] = cols[1]
+        _PORT_ALIAS_STEMS = stems
+    return _PORT_ALIAS_STEMS
+
+
 def get_aliases(dotted_path):
     aliases = []
 
@@ -1243,10 +1262,9 @@ def get_aliases(dotted_path):
         pass
 
     elif dotted_path.startswith("ports."):
-        name = dotted_path[len("ports."):].upper().replace(".", "_").replace("-", "_")
-        # MIOS_<x>_PORT -- alongside the section-generic MIOS_PORTS_<x>, so NO consumer
-        _canon = {"GUACAMOLE_WEB": "GUACAMOLE"}.get(name, name)
-        aliases.extend([f"MIOS_PORT_{_canon}", f"MIOS_{_canon}_PORT"])
+        stem = _port_alias_stems().get(dotted_path[len("ports."):])
+        if stem:
+            aliases.extend([f"MIOS_PORT_{stem}", f"MIOS_{stem}_PORT"])
 
     elif dotted_path.startswith("image.sidecars."):
         name = dotted_path[len("image.sidecars."):].upper().replace(".", "_").replace("-", "_")
