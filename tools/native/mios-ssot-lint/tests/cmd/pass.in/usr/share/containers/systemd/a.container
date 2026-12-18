@@ -1,0 +1,2 @@
+ExecStart=/bin/app --port=${MIOS_PORT:-80}
+Environment=X=${MIOS_HOST}

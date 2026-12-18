@@ -6,3 +6,6 @@ edition.workspace = true
 
 [dependencies]
 # Pure standard library implementation for zero-dependency portability
+
+[dev-dependencies]
+trycmd = "0.14"

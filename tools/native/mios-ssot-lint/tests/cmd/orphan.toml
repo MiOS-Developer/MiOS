@@ -1,0 +1,17 @@
+bin.name = "mios-ssot-lint"
+env.add.MIOS_SSOT_LINT_ROOT = "."
+status.code = 1
+stdout = """
+[97-ssot-lint] SSOT-render conformance lint
+[97-ssot-lint]   quadlets: ./usr/share/containers/systemd
+[97-ssot-lint]   userenv:  ./tools/lib/userenv.sh
+[97-ssot-lint]   render:   ./usr/share/mios/reference/env-baseline.txt
+[97-ssot-lint] ---------------------------------------------------------
+[97-ssot-lint] checked 2 placeholder(s); 1 orphan(s).
+"""
+stderr = """
+[97-ssot-lint] ERROR: dead key $MIOS_HOST -- referenced in a Quadlet Exec=/Environment= line but MISSING from: userenv.sh slot/export + resolver emission (env-baseline)
+[97-ssot-lint] FAIL: 1 orphaned key(s) above are un-tunable (collapse to their inline :-default).
+[97-ssot-lint]   Fix each by (a) adding a typed slot in tools/lib/userenv.sh AND
+[97-ssot-lint]   (b) ensuring the resolver emits it (it then renders without an allowlist).
+"""

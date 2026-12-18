@@ -1,0 +1,7 @@
+bin.name = "mios-ssot-lint"
+env.add.MIOS_SSOT_LINT_ROOT = "."
+status.code = 2
+stdout = """
+[97-ssot-lint] FATAL: userenv.sh not found at ./tools/lib/userenv.sh
+"""
+stderr = ""
