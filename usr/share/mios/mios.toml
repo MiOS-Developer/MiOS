@@ -35320,7 +35320,6 @@ blocked_aliases = [
   "MIOS_AI_MEMORY_DIR",
   "MIOS_CODEMODE_WORKSPACE_ROOT",
   "MIOS_CODERUN_WORKSPACE_ROOT",
-  "MIOS_FRONTIER_STREAM_PATH",
   "MIOS_TOML",
 ]
 # AI-hint: cargo-mutants mutation testing (task_2181); survivors = behaviour no test observes.

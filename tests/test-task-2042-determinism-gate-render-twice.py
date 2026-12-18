@@ -47,7 +47,7 @@ def _surface_paths():
 def make_scratch(base, name, surfaces, tool_src=None):
     """A private copy of just what the renderer reads, so render never touches the worktree."""
     dst = os.path.join(base, name)
-    files = [CFG["render_tool"], "usr/share/mios/mios.toml"] + surfaces
+    files = [CFG["render_tool"], "usr/share/mios/mios.toml", "usr/share/mios/reference/alias-derivation.tsv"] + surfaces
     if os.path.isfile(os.path.join(ROOT, "usr/libexec/mios/mios_cli.py")):
         files.append("usr/libexec/mios/mios_cli.py")  # shared CLI scaffold the renderer imports
     for fn in os.listdir(os.path.join(ROOT, "usr/lib/mios")):
