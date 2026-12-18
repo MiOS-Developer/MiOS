@@ -156,7 +156,7 @@ def tfc__refs(exprs):
     return out
 
 
-def tfc_uncleaned(source):
+def tfc_uncleaned(source, failsafe=False):
     """Line numbers of the mkdtemp() calls in `source` whose directory nothing
     removes (see the rules above). Raises SyntaxError for unparsable source."""
     tree = ast.parse(source)
@@ -219,7 +219,24 @@ def tfc_uncleaned(source):
         top = scope(site)
         if top is not tree and any(isinstance(g, ast.Global) and key in g.names for g in ast.walk(top)):
             top = tree
-        return any(key in refs and within(r, top) for r, refs in found)
+        return any(key in refs and within(r, top) and safe(r) for r, refs in found)
+
+    def safe(r):
+        """Failure-path check (failsafe=True): a removal only counts when it runs
+        after a raising test -- in a finally:, a registration (addCleanup,
+        atexit.register), or a tearDown/cleanup function."""
+        if not failsafe:
+            return True
+        n = r
+        while n is not None:
+            up = parent.get(n)
+            if isinstance(up, ast.Try) and n in up.finalbody:
+                return True
+            if isinstance(n, tfc__FUNCS) and re.search(r"tear_?down|cleanup", n.name, re.I):
+                return True
+            n = up
+        return isinstance(r, ast.Call) and tfc__name(r.func) in (
+            "addCleanup", "addClassCleanup", "register", "enterContext", "callback")
 
     wrapped = any(
         isinstance(n, ast.Assign) and isinstance(n.value, ast.Name)
@@ -272,7 +289,7 @@ def tfc_uncleaned(source):
     return sorted(n.lineno for n in calls
                   if tfc__name(n.func) == tfc_MAKER and not cleaned(n, frozenset()))
 
-def tfc_main() -> int:
+def tfc_main(failsafe=False) -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT") or os.getcwd()
     try:
         paths = tracked(root, "tools/test_*.py", "tests/*.py",
@@ -291,12 +308,12 @@ def tfc_main() -> int:
             continue
         if tfc_MAKER not in s or rel.endswith("check-testhygiene.py"):
             continue
-        if not any(m in s for m in tfc_MARKERS):
+        if not failsafe and not any(m in s for m in tfc_MARKERS):
             viol.append("%s makes a temporary directory and never removes it -- "
                         "one survives every run" % rel)
             continue
         try:
-            lines = tfc_uncleaned(s)
+            lines = tfc_uncleaned(s, failsafe)
         except SyntaxError as exc:
             viol.append("%s does not parse (%s), so its temporary directories cannot be "
                         "traced" % (rel, exc.msg))
@@ -305,11 +322,34 @@ def tfc_main() -> int:
                     "another directory elsewhere in the file does not count; bind it and "
                     "remove it (rmtree/addCleanup/atexit), or make it inside a removed "
                     "directory (dir=)" % (rel, n) for n in lines)
+    if failsafe:
+        return tfc_failsafe_verdict(root, viol)
     print("\n".join(viol))
     if viol:
         return 1
     print("[check-temp-fixture-cleanup] every temp-dir fixture is removed",
           file=sys.stderr)
+    return 0
+
+
+def tfc_failsafe_verdict(root, viol) -> int:
+    """Ratchet: temp dirs removed only on the passing path may not exceed
+    [tests].max_failure_path_leaks (shrink-only)."""
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            ceiling = (tomllib.load(fh).get("tests") or {}).get("max_failure_path_leaks")
+    except (OSError, tomllib.TOMLDecodeError):
+        ceiling = None
+    if not isinstance(ceiling, int):
+        print("mios.toml has no [tests].max_failure_path_leaks -- an absent ceiling is a"
+              " failure, not a pass", file=sys.stderr)
+        return 1
+    if len(viol) > ceiling:
+        print("\n".join(viol))
+        print(f"failure-path leaks {len(viol)} > ceiling {ceiling}")
+        return 1
+    print(f"[check-failure-path-cleanup] {len(viol)}/{ceiling} temp dir(s) removed only"
+          " on the passing path", file=sys.stderr)
     return 0
 
 
@@ -864,7 +904,7 @@ def ml_main() -> int:
           f"(checked={checked} limit={max_lines} grandfathered={len(recorded)})")
     return 0
 
-_GATES = {"leaked-fixtures": lf_main, "temp-fixture-cleanup": tfc_main, "negatives-registered": nr_main, "rust-test-coverage": rtc_main, "schema-consumers": sc_main, "tracked-readable": tr_main, "module-length": ml_main}
+_GATES = {"leaked-fixtures": lf_main, "temp-fixture-cleanup": tfc_main, "failure-path-cleanup": lambda: tfc_main(True), "negatives-registered": nr_main, "rust-test-coverage": rtc_main, "schema-consumers": sc_main, "tracked-readable": tr_main, "module-length": ml_main}
 
 
 def main() -> int:
