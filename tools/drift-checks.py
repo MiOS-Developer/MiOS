@@ -3130,11 +3130,23 @@ def check_greenboot() -> int:
         return 1
 
     bodies, probed, ssot_driven = {}, set(), False
+    # App-plane probes live in wanted.d (task 3556) and still count as coverage.
+    wanted_dir = os.path.join(os.path.dirname(gb_dir), "wanted.d")
+    split_viol = []
+    req = gb.get("required") or {}
+    markers = [str(m) for m in (req.get("forbidden_markers") or [])]
+    req_ok = set(req.get("scripts") or [])
     if os.path.isdir(gb_dir):
         for name in sorted(os.listdir(gb_dir)):
+            if name.endswith(".sh") and req_ok and name not in req_ok:
+                split_viol.append("(54) greenboot required.d script %s is not listed in [greenboot.required].scripts" % name)
+    scan = [(gb_dir, True), (wanted_dir, False)]
+    for d, is_req in scan:
+      if os.path.isdir(d):
+        for name in sorted(os.listdir(d)):
             if not name.endswith(".sh"):
                 continue
-            fp = os.path.join(gb_dir, name)
+            fp = os.path.join(d, name)
             if not os.path.isfile(fp):
                 continue
             try:
@@ -3143,6 +3155,10 @@ def check_greenboot() -> int:
                 continue
             code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
             bodies[name] = code
+            if is_req:
+                for m in markers:
+                    if m and m in code:
+                        split_viol.append("(54) greenboot required.d script %s holds an app-plane probe (%s); move it to wanted.d" % (name, m))
             if "MIOS_GREENBOOT_CRITICAL_SERVICES" in code:
                 ssot_driven = True
             for m in re.finditer(r"\b(?:mios-)?([a-z0-9][a-z0-9_-]*)\.service\b", code):
@@ -3170,6 +3186,7 @@ def check_greenboot() -> int:
         if key not in probed:
             viol.append("(54) greenboot missing health-check script for critical service: %s (no required.d script references %s.service outside comments)" % (svc, svc))
 
+    viol += split_viol
     if viol:
         for v in viol:
             print(v)

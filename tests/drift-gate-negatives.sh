@@ -3327,7 +3327,7 @@ io.open(p,"w",encoding="utf-8",newline="\n").write(
 test_greenboot() {
     log "Testing check_greenboot"
     local toml="${ROOT}/usr/share/mios/mios.toml" backup="${ROOT}/usr/share/mios/mios.toml.negbak"
-    local script="${ROOT}/usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh" script_bak="${ROOT}/usr/lib/greenboot/check/40-mios-ai-plane.sh.negbak"
+    local script="${ROOT}/usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh" script_bak="${ROOT}/usr/lib/greenboot/check/40-mios-ai-plane.sh.negbak"
     local gb_sh="${ROOT}/automation/78-greenboot.sh" gb_bak="${ROOT}/automation/78-greenboot.sh.negbak"
     local old='critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]' neg_rc=0
     _mut() { python3 -c "import io,sys; s=io.open(sys.argv[1],encoding='utf-8').read(); io.open(sys.argv[1],'w',encoding='utf-8',newline='\n').write(s.replace(sys.argv[2],sys.argv[3]))" "$@"; }
