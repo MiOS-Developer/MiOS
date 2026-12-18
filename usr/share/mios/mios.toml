@@ -14394,6 +14394,16 @@ pkgs = [
     "libsss_nss_idmap",
 ]
 
+[sbom.python]
+# AI-hint: Python third-party surface as build-resolved SBOM data (task_1712): automation/90-generate-sbom.sh freezes the resolved agent venv into a pinned constraints.lock and a CycloneDX component list. Versions are resolved at build, never written here.
+# AI-related: automation/90-generate-sbom.sh, automation/72-hermes-agent.sh, usr/lib/mios/agent-pipe/requirements.txt, tests/test-task-1712-pin-audit-python-third.py
+venv = "/usr/lib/mios/agents/.venv"
+lock_name = "constraints.lock"
+components_name = "python-components.cyclonedx.json"
+# Third-party imports the shipped Python tools make; each must be declared in a manifest below.
+required_imports = ["fastapi", "uvicorn", "cryptography", "websockets", "huggingface_hub", "psycopg", "tomli"]
+manifests = ["usr/lib/mios/agent-pipe/requirements.txt"]
+
 [packages.ai]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 # Shared agent runtime packages are resolved by pip in phase 72. Keep SDK-only
