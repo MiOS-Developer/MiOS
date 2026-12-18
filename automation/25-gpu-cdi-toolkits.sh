@@ -97,4 +97,18 @@ _install_intel_sg() {
 
 _install_amd_ctk
 _install_intel_sg
+
+# MIOS_NATIVE toggle (default on): `miosd render-cdi --phase spec` does the work; MIOS_NATIVE=0 keeps the legacy body.
+_miosd=""
+for _c in "${MIOS_MIOSD_BIN:-}" /usr/libexec/mios/miosd \
+          "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/mios-rs/target/release/miosd" \
+          "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/mios-rs/target/debug/miosd"; do
+    if [[ -n "$_c" && -x "$_c" ]]; then _miosd="$_c"; break; fi
+done
+_native=0
+[[ "${MIOS_NATIVE:-1}" != 0 && -n "$_miosd" ]] && _native=1
+# A GPU-less build writes no spec and still succeeds (render-cdi degrades open).
+if [[ $_native -eq 1 ]]; then
+    "$_miosd" render-cdi --root "${MIOS_ROOT:-/}" --phase spec || warn "render-cdi spec phase failed (non-fatal, no GPU at build time)"
+fi
 mios_ok "Done"

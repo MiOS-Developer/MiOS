@@ -17,6 +17,7 @@ mod drift;
 mod framerate;
 #[cfg(target_os = "linux")]
 mod head_feed;
+mod render_cdi;
 #[cfg(target_os = "linux")]
 mod headless;
 #[cfg(target_os = "linux")]
@@ -520,6 +521,8 @@ enum Commands {
         #[arg(long, value_parser = ["pass", "fail", "warn", "skip", "missing"])]
         status: Option<String>,
     },
+    /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
+    RenderCdi(render_cdi::RenderCdiArgs),
     /// Float-first window placement on Hyprland ([desktop.hyprland.placement])
     #[cfg(target_os = "linux")]
     Placement {
@@ -2068,6 +2071,12 @@ async fn main() {
         Commands::Resume { action } => {
             if let Err(error) = resume::run(action) {
                 eprintln!("[miosd] resume: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderCdi(args) => {
+            if let Err(error) = render_cdi::run(args.clone()) {
+                eprintln!("[miosd] render-cdi: {error}");
                 std::process::exit(1);
             }
         }

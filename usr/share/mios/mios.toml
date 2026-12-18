@@ -4163,6 +4163,47 @@ specs  = ["amd.json", "amd.yaml", "wsl2-amd.yaml"]
 device = "intel.com/gpu=all"
 specs  = ["intel.yaml", "intel.json", "wsl2-intel.yaml"]
 
+# Inputs to `miosd render-cdi` (automation 23/25/26/27). `device_nodes`/`mounts` that
+# exist under the target root feed the SSOT-synthesised spec used when the vendor
+# `tool` is absent or no recorded output is replayed; none present = no spec, build ok.
+[gpu.render_cdi]
+cdi_version = "0.5.0"
+spec_dir    = "etc/cdi"
+unit_dir    = "usr/lib/systemd/system"
+wants       = "multi-user.target.wants"
+
+[gpu.render_cdi.nvidia]
+tool         = "nvidia-ctk"
+file         = "nvidia.yaml"
+device_nodes = ["/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", "/dev/nvidia-modeset", "/dev/nvidia0", "/dev/dxg"]
+mounts       = ["/usr/lib/wsl"]
+
+[gpu.render_cdi.amd]
+tool         = "amd-ctk"
+file         = "amd.yaml"
+device_nodes = ["/dev/kfd", "/dev/dri/renderD128"]
+
+[gpu.render_cdi.intel]
+tool         = "intel-cdi-specs-generator"
+file         = "intel.yaml"
+device_nodes = ["/dev/dri/renderD128", "/dev/dri/card0"]
+
+[gpu.render_cdi.passthrough]
+units = ["mios-gpu-status.service", "mios-gpu-nvidia.service", "mios-gpu-amd.service", "mios-gpu-intel.service", "nvidia-cdi-refresh.path"]
+
+[gpu.render_cdi.refresh]
+required       = true
+required_units = ["nvidia-cdi-refresh.path", "nvidia-cdi-refresh.service"]
+remove         = ["/usr/share/containers/oci/hooks.d/oci-nvidia-hook.json"]
+units          = ["nvidia-cdi-refresh.path", "nvidia-cdi-refresh.service", "nvidia-persistenced.service"]
+
+[gpu.render_cdi.vm_gating]
+chmod_644    = ["/usr/lib/systemd/system/cockpit.socket.d/listen.conf"]
+chmod_755    = ["/usr/libexec/mios-grd-setup"]
+modules_file = "/usr/lib/modules-load.d/mios.conf"
+modules      = ["hv_sock"]
+units        = ["mios-hyperv-enhanced.service"]
+
 [sandbox]
 enable = false
 # task_210: bwrap already confined the filesystem and the network for an opted-in
