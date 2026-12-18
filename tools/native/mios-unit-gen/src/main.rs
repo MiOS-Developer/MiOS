@@ -23,6 +23,26 @@ fn repo_root() -> PathBuf {
     }
 }
 
+/// Most undeclared names `--check` prints before stating the remainder.
+const UNDECLARED_NAME_CAP: usize = 10;
+
+/// Report lines for undeclared units: at most `cap` names, then an explicit
+/// "and N more" so a cut list never reads as complete coverage.
+fn undeclared_lines(undeclared: &[String], cap: usize) -> Vec<String> {
+    let mut out: Vec<String> = undeclared
+        .iter()
+        .take(cap)
+        .map(|f| format!("  UNDECLARED {f}  (ships without a [units.*] declaration)"))
+        .collect();
+    if undeclared.len() > cap {
+        out.push(format!(
+            "  UNDECLARED ... and {} more not named (run --list or --import --all)",
+            undeclared.len() - cap
+        ));
+    }
+    out
+}
+
 fn read_ssot(root: &Path) -> String {
     let ssot_path = root.join("usr/share/mios/mios.toml");
     match fs::read_to_string(&ssot_path) {
@@ -323,6 +343,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             p.undeclared.len()
         );
 
+        // Name what is undeclared (capped, remainder stated) so the summary
+        // line is actionable without a second `--list` run.
+        for line in undeclared_lines(&p.undeclared, UNDECLARED_NAME_CAP) {
+            eprintln!("{line}");
+        }
+
         // Coverage ratchet: a shipped unit or drop-in the SSOT does not declare
         // is outside the projection entirely. The ceiling only comes down, so a
         // hand-authored unit fails here instead of widening the hole.
@@ -338,9 +364,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 coverage_failed = true;
             }
             Some(max) if p.undeclared.len() > max => {
-                for f in &p.undeclared {
-                    eprintln!("  UNDECLARED {f}  (ships without a [units.*] declaration)");
-                }
                 eprintln!(
                     "  CEILING    {} undeclared > [unit_projection].{ceiling_key} = {max}: declare the unit, do not raise the ceiling",
                     p.undeclared.len()
