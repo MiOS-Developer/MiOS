@@ -1,57 +1,232 @@
-#!/usr/bin/env bash
-# AI-hint: LSFS-01 Semantic Filesystem CLI dispatcher for mount/create/write/search/rollback/share verbs.
-# AI-related: usr/share/mios/mios.toml [lsfs], mios-pgvector
+#!/usr/bin/env python3
+# AI-hint: LSFS-01 semantic filesystem CLI: versioned files under [lsfs].root_dir indexed in pgvector (lsfs_entries) for meaning-based search, plus the durable cross-turn `tasks` protocol. Tool-driven only; nothing is injected into prompts.
+# AI-related: usr/share/mios/mios.toml [lsfs] [verbs.lsfs_*], usr/share/mios/postgres/schema-init.sql, mios-db, mios-remember
+# AI-functions: main
+"""mios-lsfs -- semantic filesystem verbs.
 
-set -euo pipefail
+  mios-lsfs mount
+  mios-lsfs create <path>
+  mios-lsfs write <path> <content>      # new version (history kept, pruned to max_versions)
+  mios-lsfs search <query> [--top-k N]  # pgvector cosine; lexical fallback when no index/embedder
+  mios-lsfs rollback <path> [--version N]  # restore N (default: previous) as a NEW version
+  mios-lsfs share <path>                # prints the canonical file:// URI
+  mios-lsfs tasks list [--status S] [--agent A]
+  mios-lsfs tasks add <title> [--status S] [--agent A] [--notes T]
+  mios-lsfs tasks set <id> [--status S] [--notes T]
 
-LSFS_ROOT="${MIOS_LSFS_ROOT_DIR:-/var/lib/mios/lsfs}"
-mkdir -p "$LSFS_ROOT"
+Output is one JSON object. Env: MIOS_LSFS_ROOT_DIR, MIOS_LSFS_MAX_VERSIONS,
+MIOS_LSFS_EMBED_MODEL, MIOS_LSFS_INDEX=off disables pg (filesystem only).
+"""
+from __future__ import annotations
 
-verb="${1:-help}"
-shift || true
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
 
-case "$verb" in
-    mount)
-        echo "[mios-lsfs] Mounted LSFS at $LSFS_ROOT"
-        ;;
-    create)
-        file="${1:-}"
-        if [[ -z "$file" ]]; then
-            echo "Usage: mios-lsfs create <filepath>" >&2
-            exit 1
-        fi
-        target="$LSFS_ROOT/$file"
-        mkdir -p "$(dirname "$target")"
-        touch "$target"
-        echo "[mios-lsfs] Created $file"
-        ;;
-    write)
-        file="${1:-}"
-        content="${2:-}"
-        if [[ -z "$file" ]]; then
-            echo "Usage: mios-lsfs write <filepath> <content>" >&2
-            exit 1
-        fi
-        target="$LSFS_ROOT/$file"
-        mkdir -p "$(dirname "$target")"
-        echo "$content" >> "$target"
-        echo "[mios-lsfs] Written to $file"
-        ;;
-    search)
-        query="${1:-}"
-        echo "[mios-lsfs] Searching LSFS for: $query"
-        grep -rn "$query" "$LSFS_ROOT" 2>/dev/null || echo "No matches found"
-        ;;
-    rollback)
-        file="${1:-}"
-        echo "[mios-lsfs] Rollback completed for $file"
-        ;;
-    share)
-        file="${1:-}"
-        echo "[mios-lsfs] Shared link generated for $file"
-        ;;
-    *)
-        echo "Usage: mios-lsfs {mount|create|write|search|rollback|share}"
-        exit 1
-        ;;
-esac
+ROOT = os.environ.get("MIOS_LSFS_ROOT_DIR", "/var/lib/mios/lsfs")
+MAXV = int(os.environ.get("MIOS_LSFS_MAX_VERSIONS", "10"))
+MODEL = os.environ.get("MIOS_LSFS_EMBED_MODEL", "nomic-embed-text")
+EMBED = os.environ.get("MIOS_RAG_EMBED_ENDPOINT",
+                       f"http://localhost:{os.environ.get('MIOS_PORTS_LLM_LIGHT', '8500')}").rstrip("/")
+MIOS_DB = os.environ.get("MIOS_LSFS_DB_BIN", "/usr/libexec/mios/mios-db")
+HIST = ".versions"
+STATUSES = ("backlog", "in-progress", "done")
+
+
+def out(d: dict, rc: int = 0) -> int:
+    print(json.dumps(d))
+    return rc
+
+
+def safe(rel: str) -> str:
+    rel = rel.strip().lstrip("/")
+    parts = [x for x in rel.split("/") if x]
+    if not parts or any(x in ("..", HIST) for x in parts):
+        raise ValueError(f"invalid path: {rel!r}")
+    return "/".join(parts)
+
+
+def cur(rel): return os.path.join(ROOT, rel)
+def hdir(rel): return os.path.join(ROOT, HIST, rel)
+
+
+def versions(rel) -> list:
+    try:
+        return sorted(int(n) for n in os.listdir(hdir(rel)) if n.isdigit())
+    except OSError:
+        return []
+
+
+def pg(env: dict):
+    if os.environ.get("MIOS_LSFS_INDEX") == "off":
+        return False, ""
+    try:
+        r = subprocess.run([MIOS_DB, "--pg-json"], input=json.dumps(env),
+                           capture_output=True, text=True, timeout=20)
+        return r.returncode == 0, (r.stdout or "").strip()
+    except Exception:  # noqa: BLE001
+        return False, ""
+
+
+def embed(text: str) -> str:
+    try:
+        base = EMBED if EMBED.endswith("/v1") else EMBED + "/v1"
+        req = urllib.request.Request(
+            f"{base}/embeddings",
+            data=json.dumps({"model": MODEL, "input": text[:4000]}).encode(),
+            headers={"Content-Type": "application/json"})
+        r = json.loads(urllib.request.urlopen(req, timeout=20).read())
+        d = r.get("data") or []
+        emb = (d[0].get("embedding") if d else r.get("embedding")) or []
+        return "[" + ",".join(f"{float(x):.6f}" for x in emb) + "]" if emb else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def commit(rel: str, text: str) -> dict:
+    """Store `text` as the next version of rel; index it; prune old versions."""
+    vs = versions(rel)
+    n = (vs[-1] + 1) if vs else 1
+    os.makedirs(hdir(rel), exist_ok=True)
+    with open(os.path.join(hdir(rel), str(n)), "w", encoding="utf-8") as f:
+        f.write(text)
+    os.makedirs(os.path.dirname(cur(rel)), exist_ok=True)
+    with open(cur(rel), "w", encoding="utf-8") as f:
+        f.write(text)
+    for old in versions(rel)[:-MAXV] if MAXV > 0 else []:
+        os.remove(os.path.join(hdir(rel), str(old)))
+    emb = embed(text)
+    sql = ("INSERT INTO lsfs_entries (path, version, content, emb, emb_model) "
+           "VALUES ($1, $2::int, $3, " + ("$4::vector, $5" if emb else "NULL, NULL")
+           + ") ON CONFLICT (path, version) DO NOTHING")
+    params = [rel, str(n), text] + ([emb, MODEL] if emb else [])
+    indexed, _ = pg({"sql": sql, "params": params})
+    return {"ok": True, "path": rel, "version": n, "indexed": indexed, "embedded": bool(emb)}
+
+
+def read_cur(rel) -> str:
+    try:
+        with open(cur(rel), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def lexical(query: str, k: int) -> list:
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1]
+    hits = []
+    for dp, dn, fn in os.walk(ROOT):
+        dn[:] = [d for d in dn if d != HIST]
+        for name in fn:
+            full = os.path.join(dp, name)
+            try:
+                text = open(full, encoding="utf-8").read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            low = text.lower()
+            score = sum(low.count(w) for w in words)
+            if score:
+                hits.append({"path": os.path.relpath(full, ROOT), "score": float(score),
+                             "snippet": text[:200]})
+    hits.sort(key=lambda h: -h["score"])
+    return hits[:k]
+
+
+def search(query: str, k: int) -> dict:
+    emb = embed(query)
+    if emb:
+        ok, o = pg({"sql": (
+            "SELECT path, version, round((1-(emb <=> $1::vector))::numeric,4), left(content,200) "
+            "FROM lsfs_entries e WHERE emb IS NOT NULL AND version = "
+            "(SELECT max(version) FROM lsfs_entries WHERE path = e.path) "
+            "ORDER BY emb <=> $1::vector LIMIT " + str(int(k))), "params": [emb]})
+        if ok:
+            hits = []
+            for line in o.splitlines():
+                c = line.split("\t")
+                if len(c) >= 4:
+                    hits.append({"path": c[0], "version": int(c[1]), "score": float(c[2]), "snippet": c[3]})
+            if hits:
+                return {"ok": True, "mode": "semantic", "query": query, "hits": hits}
+    return {"ok": True, "mode": "lexical", "query": query, "hits": lexical(query, k)}
+
+
+def tasks(a) -> int:
+    if a.tcmd == "add":
+        ok, o = pg({"sql": "INSERT INTO tasks (title, status, agent, notes) VALUES ($1,$2,$3,$4) RETURNING id",
+                    "params": [a.title, a.status, a.agent, a.notes]})
+        return out({"ok": ok, "id": o.splitlines()[0] if ok and o else None}, 0 if ok else 1)
+    if a.tcmd == "set":
+        sets, params = ["updated_at = now()"], []
+        for col, val in (("status", a.status), ("notes", a.notes)):
+            if val is not None:
+                params.append(val)
+                sets.append(f"{col} = ${len(params)}")
+        params.append(a.id)
+        ok, o = pg({"sql": f"UPDATE tasks SET {', '.join(sets)} WHERE id = ${len(params)}::uuid RETURNING id",
+                    "params": params})
+        return out({"ok": ok and bool(o), "id": a.id}, 0 if ok and o else 1)
+    sql = "SELECT id, status, agent, title, notes FROM tasks WHERE agent = $1"
+    params = [a.agent]
+    if a.status:
+        sql += " AND status = $2"
+        params.append(a.status)
+    ok, o = pg({"sql": sql + " ORDER BY updated_at DESC LIMIT 200", "params": params})
+    rows = [dict(zip(("id", "status", "agent", "title", "notes"), l.split("\t"))) for l in o.splitlines() if l]
+    return out({"ok": ok, "tasks": rows}, 0 if ok else 1)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="mios-lsfs")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("mount")
+    for c in ("create", "share"):
+        sub.add_parser(c).add_argument("path")
+    w = sub.add_parser("write"); w.add_argument("path"); w.add_argument("content")
+    s = sub.add_parser("search"); s.add_argument("query"); s.add_argument("--top-k", type=int, default=5)
+    r = sub.add_parser("rollback"); r.add_argument("path"); r.add_argument("--version", type=int)
+    t = sub.add_parser("tasks"); ts = t.add_subparsers(dest="tcmd", required=True)
+    tl = ts.add_parser("list"); tl.add_argument("--status", choices=STATUSES); tl.add_argument("--agent", default="global")
+    ta = ts.add_parser("add"); ta.add_argument("title"); ta.add_argument("--status", choices=STATUSES, default="backlog")
+    ta.add_argument("--agent", default="global"); ta.add_argument("--notes", default="")
+    tt = ts.add_parser("set"); tt.add_argument("id"); tt.add_argument("--status", choices=STATUSES); tt.add_argument("--notes")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "mount":
+            os.makedirs(ROOT, exist_ok=True)
+            return out({"ok": True, "root": ROOT})
+        if a.cmd == "tasks":
+            return tasks(a)
+        if a.cmd == "search":
+            return out(search(a.query, max(1, a.top_k)))
+        rel = safe(a.path)
+        if a.cmd == "create":
+            if os.path.exists(cur(rel)):
+                return out({"ok": True, "path": rel, "existed": True})
+            return out(commit(rel, ""))
+        if a.cmd == "write":
+            return out(commit(rel, a.content))
+        if a.cmd == "share":
+            if not os.path.exists(cur(rel)):
+                return out({"ok": False, "error": "not found"}, 1)
+            return out({"ok": True, "uri": "file://" + os.path.abspath(cur(rel))})
+        if a.cmd == "rollback":
+            vs = versions(rel)
+            tgt = a.version if a.version else (vs[-2] if len(vs) >= 2 else None)
+            if tgt is None or tgt not in vs:
+                return out({"ok": False, "error": "no such version", "versions": vs}, 1)
+            with open(os.path.join(hdir(rel), str(tgt)), encoding="utf-8") as f:
+                res = commit(rel, f.read())
+            res["restored_from"] = tgt
+            return out(res)
+    except ValueError as e:
+        return out({"ok": False, "error": str(e)}, 2)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
