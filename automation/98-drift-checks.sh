@@ -4426,6 +4426,7 @@ main() {
     check_container_ports
     check_bootstrap_sync
     check_templates_parity
+    check_cross_repo_equivalence
     check_agent_pipe_budgets
     check_no_bare_port_literals
     check_dotfiles_projection
@@ -5640,6 +5641,14 @@ check_bootstrap_sync() {
         _violation "check_bootstrap_sync: native mios-gen is required; install the SSOT release catalog"; return; }
     local out; out="$("$bin" bootstrap-sync --root "$ROOT" --check 2>&1)" || {
         _violations_from "check_bootstrap_sync: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+
+# --- Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap ---
+check_cross_repo_equivalence() {
+    echo "[98-drift-checks] Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap"
+    local out; out="$(python3 "$ROOT/tools/check-cross-repo-equivalence.py" --root "$ROOT" 2>&1)" || {
+        _violations_from "check_cross_repo_equivalence: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
