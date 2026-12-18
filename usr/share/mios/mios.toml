@@ -22866,6 +22866,18 @@ pip_dir            = "pip"
 # its signature with the publisher's CA certificate, fetched from a second host. Firmware
 # trusts neither by default, so Secure Boot is off during the test. Change version and
 # sha256 together (<url>/v<version>/sha256sum.txt).
+# The answers the kickstart %post gives build-mios.sh so the install needs no console. Each is
+# one prompt's decision, declared here and exported by the kickstart (never defaulted there):
+#   total_root_merge -- MIOS_FHS_TOTAL_ROOT_MERGE: consent to 'git reset --hard' of / onto
+#                       mios.git ("Proceed with Total Root Merge?"); false makes the run abort
+#   install_mode     -- MIOS_INSTALL_MODE: "fhs" (overlay on the mutable base) or "bootc"
+#   prompt_timeout   -- MIOS_PROMPT_TIMEOUT seconds a leftover prompt waits before it takes its
+#                       own default; 1 = no wait
+[field.unattended]
+total_root_merge   = true
+install_mode       = "fhs"
+prompt_timeout     = 1
+
 [field.memtest]
 version            = "9.10"
 url                = "https://memtest.org/download"
