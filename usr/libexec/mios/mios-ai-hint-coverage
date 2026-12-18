@@ -133,7 +133,7 @@ def measure(tagger, roots):
             head = open(p, encoding="utf-8", errors="replace").read(8192)
         except OSError:
             head = ""
-        if tagger.existing_hint(head):
+        if tagger.hint_for(p, head, roots[0] if roots else "."):
             tagged += 1
         else:
             missing.append(p.replace("\\", "/"))
