@@ -32134,3 +32134,19 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+[env_alias_guard]
+# Consumer map for alias retirement (task_2080). An alias is a `derive` row's second column in
+# reference/value-aliases.tsv. Python under scan_roots that reads one directly via os.environ /
+# os.getenv hardwires that spelling, so retiring it silently yields an empty value. Every alias
+# listed here is BLOCKED from retirement until its readers resolve through mios_toml.resolved_export
+# (canonical name in the TSV); a new raw read of a derive alias not listed here fails
+# tests/test-task-2080-map-guardrail-direct-os.py. Shrink this list as readers migrate; never grow it.
+scan_roots = ["usr/lib/mios", "usr/libexec/mios"]
+blocked_aliases = [
+  "MIOS_AI_MEMORY_DIR",
+  "MIOS_CODEMODE_WORKSPACE_ROOT",
+  "MIOS_CODERUN_WORKSPACE_ROOT",
+  "MIOS_FRONTIER_STREAM_PATH",
+  "MIOS_TOML",
+]
