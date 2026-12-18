@@ -3784,7 +3784,7 @@ check_bash_phase_ratchet() {
     echo "[98-drift-checks]   bash phase script count ratchet check"
     local bin; bin="$(_gate_bin)" || { _violation "mios-gate is not built, so check_bash_phase_ratchet could not run"; return; }
     "$bin" phase-ratchet --root "$ROOT" || \
-        _violation "the automation/NN-*.sh count is not exactly [build.ratchet].max_phase_scripts -- fold a phase, or lower the ceiling to the count"
+        _violation "the automation/NN-*.sh count is not exactly [legibility].max_automation_phases -- fold a phase, or lower the ceiling to the count"
 }
 
 check_signature_policy() {

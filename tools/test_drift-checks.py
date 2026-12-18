@@ -1063,10 +1063,8 @@ class TestValueAliasRegistry(unittest.TestCase):
 # target (then target_tracked_files) and a string and a negative target_files against af498021,
 # and all four passed, because the comparison simply skipped what it could not read.
 _BUDGET_TOML = """\
-[build.ratchet]
-max_phase_scripts = 10
-
 [legibility]
+max_automation_phases = 10
 max_tracked_files = 2
 max_bootstrap_files = 1
 max_tracked_mb = 1
@@ -1135,11 +1133,11 @@ class TestFileBudgetFailsClosed(unittest.TestCase):
                     [f"[legibility].{key} is absent" for key in missing],
                     re.findall(r"^\[legibility\]\.\w+ is absent", r.stdout, flags=re.MULTILINE))
 
-    def test_phase_ceiling_requires_the_build_ratchet_key(self):
-        toml = _BUDGET_TOML.replace("max_phase_scripts = 10\n", "")
-        r = self._run(self._with(toml, max_automation_phases=10))
+    def test_phase_ceiling_requires_the_legibility_key(self):
+        toml = _BUDGET_TOML.replace("max_automation_phases = 10\n", "")
+        r = self._run(toml)
         self.assertEqual(1, r.returncode, r.stdout + r.stderr)
-        self.assertIn("[build.ratchet].max_phase_scripts must be a nonnegative integer", r.stdout)
+        self.assertIn("[legibility].max_automation_phases must be a nonnegative integer", r.stdout)
 
     # Headroom (operator ruling, 12-12 census): fail only past ceiling + allowance.
     @staticmethod

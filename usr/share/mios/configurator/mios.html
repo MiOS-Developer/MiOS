@@ -594,8 +594,6 @@ list = [
 { ordinal = "98", name = "drift-checks", script = "98-drift-checks.sh", fatal = true, apply_class = "containerfile" },
 { ordinal = "99", name = "postcheck", script = "99-postcheck.sh", fatal = true, apply_class = "containerfile" },
 ]
-[build.ratchet]
-max_phase_scripts = 80
 [ai_tag]
 max_untagged = 1
 max_unconforming = 0
@@ -10245,7 +10243,7 @@ ratchet_headroom_files = 5
 ratchet_headroom_lines_pct = 1
 max_shell_lines = 65887
 max_ps_lines = 36572
-max_automation_phases = "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS}"
+max_automation_phases = 80
 max_libexec_verbs = 339
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
 max_tooling_python_lines = 104272

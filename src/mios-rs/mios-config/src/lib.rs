@@ -402,25 +402,21 @@ pub mod validator {
                 }
             }
 
-            // 4. Check [build]
-            if let Some(build) = root_table.get("build") {
-                checked_sections.push("build".to_string());
-                if let Some(build_table) = build.as_table() {
-                    if let Some(ratchet) = build_table.get("ratchet") {
-                        if let Some(r_table) = ratchet.as_table() {
-                            if let Some(max_phase) = r_table.get("max_phase_scripts") {
-                                if let Some(limit) = max_phase.as_integer() {
-                                    if limit < 71 {
-                                        errors.push(ValidationError::RatchetViolation {
-                                        name: "build.ratchet.max_phase_scripts".to_string(),
-                                        current: limit as usize,
-                                        bound: 71,
-                                        message: "floor value cannot be reduced below established baseline 71".to_string(),
-                                    });
-                                    }
-                                }
-                            }
-                        }
+            // 4. Check [legibility]
+            if let Some(leg) = root_table.get("legibility") {
+                checked_sections.push("legibility".to_string());
+                if let Some(limit) = leg
+                    .get("max_automation_phases")
+                    .and_then(|v| v.as_integer())
+                {
+                    if limit < 71 {
+                        errors.push(ValidationError::RatchetViolation {
+                            name: "legibility.max_automation_phases".to_string(),
+                            current: limit.max(0) as usize,
+                            bound: 71,
+                            message: "floor value cannot be reduced below established baseline 71"
+                                .to_string(),
+                        });
                     }
                 }
             }
@@ -567,8 +563,8 @@ hermes = 8642
 agent_pipe = 8640
 llm_light = 11450
 
-[build.ratchet]
-max_phase_scripts = 72
+[legibility]
+max_automation_phases = 72
 
 [node]
 node_id = 101
@@ -646,8 +642,8 @@ fullname = "Operator"
 hostname = "mios"
 shell = "/bin/bash"
 
-[build.ratchet]
-max_phase_scripts = 50
+[legibility]
+max_automation_phases = 50
 "#;
             let report = MiosValidator::validate_str(sample);
             assert!(!report.is_valid);
@@ -930,21 +926,9 @@ pub struct BuildPhases {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct BuildRatchet {
-    #[serde(default = "default_max_phase_scripts")]
-    pub max_phase_scripts: usize,
-}
-
-fn default_max_phase_scripts() -> usize {
-    77
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct BuildConfig {
     #[serde(default)]
     pub phases: BuildPhases,
-    #[serde(default)]
-    pub ratchet: BuildRatchet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1108,7 +1092,6 @@ mod tests {
         let config = MiosConfig::load_from_path("../../../usr/share/mios/mios.toml")
             .expect("should deserialize real mios.toml");
         assert_eq!(config.identity.username, "user");
-        assert!(config.build.ratchet.max_phase_scripts > 0);
         assert!(!config.build.phases.list.is_empty());
         assert_eq!(config.node.port, 8650);
 

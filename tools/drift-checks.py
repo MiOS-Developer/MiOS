@@ -165,11 +165,10 @@ def check_legibility_ratchet() -> int:
     with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
         config = tomllib.load(fh)
         lim = dict(config.get("legibility") or {})
-    phase_cap = config.get("build", {}).get("ratchet", {}).get("max_phase_scripts")
+    phase_cap = lim.get("max_automation_phases")
     if type(phase_cap) is not int or phase_cap < 0:
-        print("mios.toml [build.ratchet].max_phase_scripts must be a nonnegative integer")
+        print("mios.toml [legibility].max_automation_phases must be a nonnegative integer")
         sys.exit(1)
-    lim["max_automation_phases"] = phase_cap
 
     # "not a work tree; skipping" also answered a git that REFUSED, and every
     # ratchet below is computed from this listing.

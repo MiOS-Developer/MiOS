@@ -3773,12 +3773,12 @@ test_bash_phase_ratchet() {
 
     # Slack is the hole the probe above fell through (a ceiling of 79 over 77
     # scripts), and an absent ceiling is not a default.
-    sed -i 's/^max_phase_scripts = \([0-9]*\)/max_phase_scripts = 9\1/' "$toml"
-    cmp -s "$bak" "$toml" && _bpr_fail "the slack plant landed nowhere -- [build.ratchet].max_phase_scripts moved"
+    sed -i 's/^max_automation_phases = \([0-9]*\)/max_automation_phases = 9\1/' "$toml"
+    cmp -s "$bak" "$toml" && _bpr_fail "the slack plant landed nowhere -- [legibility].max_automation_phases moved"
     _neg_gate check_bash_phase_ratchet && _bpr_fail "Check_bash_phase_ratchet passed with a ceiling above the phase-script count"
     cp "$bak" "$toml"
-    sed -i '/^max_phase_scripts = /d' "$toml"
-    _neg_gate check_bash_phase_ratchet && _bpr_fail "Check_bash_phase_ratchet passed with [build.ratchet].max_phase_scripts absent"
+    sed -i '/^max_automation_phases = /d' "$toml"
+    _neg_gate check_bash_phase_ratchet && _bpr_fail "Check_bash_phase_ratchet passed with [legibility].max_automation_phases absent"
 
     cp "$bak" "$toml"; rm -f "$bak"; unset -f _bpr_fail
     _neg_gate check_bash_phase_ratchet || die "Check_bash_phase_ratchet failed after restoration: $_NEG_GATE_OUT"

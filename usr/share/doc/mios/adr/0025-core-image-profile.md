@@ -95,8 +95,8 @@ limit the same pipeline yields the core first and the rest degrades open.
   hand-authors `FEDORA_PACKAGES` (31 names) for the cloud host.
 - **R4. The pipeline already has a phase registry.** `[build.phases].list`
   (`mios.toml:11250`) names every stage with `fatal` and `apply_class`
-  (`universal` | `containerfile` | `bake-only`); `max_phase_scripts = 77`
-  (`mios.toml:11331`). `build.sh` asks `miosd build --list` for the phase order
+  (`universal` | `containerfile` | `bake-only`); `[legibility].max_automation_phases`
+  (the one phase-count ceiling). `build.sh` asks `miosd build --list` for the phase order
   and refuses a short list (`automation/build.sh:224-259`), falling back to the
   `[0-9][0-9]-*.sh` glob (`automation/build.sh:272-279`). The Rust type is
   `Phase { ordinal, name, script, fatal, apply_class }`
@@ -286,8 +286,8 @@ hosts the runtime capability view the agents see.
 - **New `check_profile_integrity`:** every name in every profile resolves;
   `extends` is acyclic; exactly one profile is `floor = true` and it is ⊆ every
   non-`all` profile; every `targets` is a list; every
-  `variants.entries.*.profile` is a declared profile; `[build.phases]`
-  `max_phase_scripts` still bounds the phase count.
+  `variants.entries.*.profile` is a declared profile; `[legibility]`
+  `max_automation_phases` still bounds the phase count.
 - **New `check_devcontainer_projection`** (Law 8): re-render and diff the
   `build` / `image` blocks of every `devcontainer.json`; a hand edit fails.
 - **No new template type** (Law 16): retiring `.devcontainer/Containerfile`
