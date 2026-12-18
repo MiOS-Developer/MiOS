@@ -232,6 +232,7 @@ fn merge_layers<P: AsRef<Path>>(
                 })
             }
         };
+        crate::diagnose::check_layer(&path.display().to_string(), &body)?;
         let layer = body
             .parse::<toml::Table>()
             .map_err(|source| ResolverError::LayerParse {
