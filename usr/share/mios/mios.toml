@@ -268,6 +268,8 @@ signing_cn     = "MiOS Module Signing"
 log_dir        = "/var/log/mios"
 mok_candidates = ["/etc/pki/mios/mok.der", "/etc/pki/akmods/certs/akmods-ublue.der"]
 ublue_certs    = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
+# true = the bake FAILS when any out-of-tree extra/*.ko is unsigned (automation/68-bake-kvmfr.sh); false = warn and ship unsigned (degrade-open).
+enforce_module_signing = false
 
 # ----------------------------------------------------------------------------
 # [security.licensing] -- Permissive licensing & zero copyleft taint policy (Milestone M5 / R5).
