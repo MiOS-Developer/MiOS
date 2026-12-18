@@ -6,7 +6,12 @@ from __future__ import annotations
 import collections
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
+
+try:
+    from .events import TraceSpan
+except Exception:  # noqa: BLE001 -- degrade open: no pydantic -> plain dicts
+    TraceSpan = None  # type: ignore[assignment,misc]
 
 def new_trace_id() -> str:
     """A fresh trace id (16 hex chars)."""
@@ -23,12 +28,12 @@ class Span:
                  "status", "error", "_t0_wall", "_t0_perf", "_t1_perf", "ended")
 
     def __init__(self, trace_id: str, span_id: str, parent_id: str,
-                 name: str, attrs: Optional[dict] = None) -> None:
+                 name: str, attrs: Optional[Dict[str, Any]] = None) -> None:
         self.trace_id = str(trace_id)
         self.span_id = str(span_id)
         self.parent_id = str(parent_id or "")
         self.name = str(name)
-        self.attrs: Dict = dict(attrs or {})
+        self.attrs: Dict[str, Any] = dict(attrs or {})
         self.status = "open"
         self.error = ""
         self._t0_wall = time.time()       # epoch seconds, for display
@@ -51,8 +56,8 @@ class Span:
         end = self._t1_perf if self._t1_perf is not None else time.perf_counter()
         return round((end - self._t0_perf) * 1000.0, 3)
 
-    def to_dict(self) -> dict:
-        return {
+    def to_dict(self) -> Dict[str, Any]:
+        rec: Dict[str, Any] = {
             "trace_id": self.trace_id,
             "span_id": self.span_id,
             "parent_id": self.parent_id,
@@ -63,6 +68,12 @@ class Span:
             "duration_ms": self.duration_ms,
             "attrs": self.attrs,
         }
+        if TraceSpan is None:
+            return rec
+        try:
+            return TraceSpan(**rec).model_dump()
+        except Exception:  # noqa: BLE001 -- degrade open: emit the raw span
+            return rec
 
 class Tracer:
     """Bounded in-memory span buffer + id factory for one agent-pipe process."""
@@ -72,11 +83,11 @@ class Tracer:
         self.enabled = bool(enabled)
         self._max_traces = max(1, int(max_traces))
         self._max_spans = max(1, int(max_spans_per_trace))
-        self._traces: "collections.OrderedDict[str, List[dict]]" = collections.OrderedDict()
+        self._traces: "collections.OrderedDict[str, List[Dict[str, Any]]]" = collections.OrderedDict()
         self._seen: "collections.OrderedDict[str, int]" = collections.OrderedDict()
 
     def start_span(self, name: str, *, trace_id: str, parent_id: str = "",
-                   attrs: Optional[dict] = None) -> Span:
+                   attrs: Optional[Dict[str, Any]] = None) -> Span:
         """Create (but do not yet record) a span. Caller finish()es it then
         record()s it (server.py's context manager does both)."""
         return Span(trace_id, new_span_id(), parent_id, name, attrs)
@@ -100,13 +111,13 @@ class Tracer:
         if len(lst) < self._max_spans:
             lst.append(span.to_dict() if not isinstance(span, dict) else span)
 
-    def get_trace(self, trace_id: str) -> List[dict]:
+    def get_trace(self, trace_id: str) -> List[Dict[str, Any]]:
         """All recorded spans for a trace, in finish order (empty if unknown)."""
         return list(self._traces.get(str(trace_id), []))
 
-    def recent(self, n: int = 20) -> List[dict]:
+    def recent(self, n: int = 20) -> List[Dict[str, Any]]:
         """Most-recent traces (newest first) as {trace_id, spans, seen, name}."""
-        out: List[dict] = []
+        out: List[Dict[str, Any]] = []
         for tid in reversed(self._traces):
             spans = self._traces[tid]
             root = next((s for s in spans if not s.get("parent_id")), None)
@@ -120,7 +131,7 @@ class Tracer:
                 break
         return out
 
-    def stats(self) -> dict:
+    def stats(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled,
             "traces": len(self._traces),
