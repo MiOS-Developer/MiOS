@@ -23410,6 +23410,28 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
+# check_units_verify (98-drift-checks.sh): `systemd-analyze verify --root=<tree>`
+# over every shipped .service/.timer/.socket/.path/.target. Hard-gates on Linux
+# when MIOS_DRIFT_REQUIRE_TOOLS=1, CI=true or MIOS_BAKE=1; otherwise a missing
+# systemd-analyze is a SOFT skip. Output is ALWAYS printed on failure.
+[drift.units_verify]
+# Units supplied by RPMs or generators at image build, not by this tree. A
+# dangling "Unit <name> not found" against any other name is a violation.
+# Quadlet-generated services (X.container -> X.service, X.pod -> X-pod.service)
+# are derived from the tree and need no entry.
+external_units = ["virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service"]
+# Regexes for known findings accepted as baseline. Each is a real defect worth
+# fixing; remove the entry when the unit is fixed (the gate then ratchets).
+ignore = [
+  "is not executable",                       # --root confines lookup to the tree
+  "Can't show .*: Protocol error",           # man pages absent on the build host
+  "'\\(man\\)' failed",
+  "Failed to parse address value in '.*\\$\\{MIOS_",  # ${MIOS_*} expanded at bake
+  "Unit has no Listen setting",
+  "has a bad unit file setting",
+  "system\\.slice\\.d/",
+]
+
 [drift.lint]
 python = "python3"
 shellcheck = "shellcheck"

@@ -4118,6 +4118,64 @@ check_memory_poisoning_scan() {
     echo "[98-drift-checks]   memory-poisoning scan verified"
 }
 
+# --- every shipped unit loads under `systemd-analyze verify` (structural, not hardening) ---
+check_units_verify() {
+    echo "[98-drift-checks] every shipped unit passes systemd-analyze verify"
+    if [[ "$(uname -s)" != "Linux" ]] || ! command -v systemd-analyze >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" || "${CI:-}" == "true" || "${MIOS_BAKE:-0}" == "1" ]]; then
+            _violation "systemd-analyze is required in CI/bake and is unavailable, so unit structure is unverified"
+        else
+            echo "[98-drift-checks]   SKIP: systemd-analyze unavailable (non-Linux or not installed)" >&2
+        fi
+        return 0
+    fi
+    _need_python || return 0
+    local sd="$ROOT/usr/lib/systemd/system" units=() f
+    [[ -d "$sd" ]] || { echo "[98-drift-checks]   no $sd; nothing to verify"; return 0; }
+    for f in "$sd"/*.service "$sd"/*.timer "$sd"/*.socket "$sd"/*.path "$sd"/*.target; do
+        [[ -f "$f" ]] && units+=("$f")
+    done
+    [[ ${#units[@]} -gt 0 ]] || { echo "[98-drift-checks]   no units found"; return 0; }
+    local raw; raw="$(mktemp)" || { _violation "mktemp failed"; return; }
+    systemd-analyze verify --root="$ROOT" "${units[@]}" >"$raw" 2>&1 || true
+    local out
+    out="$(MIOS_DRIFT_ROOT="$ROOT" python3 - "$raw" <<'PY'
+import os, re, sys, tomllib
+root = os.environ["MIOS_DRIFT_ROOT"]
+cfg = {}
+for p in (root + "/usr/share/mios/mios.toml",):
+    try:
+        with open(p, "rb") as fh:
+            cfg = tomllib.load(fh).get("drift", {}).get("units_verify", {})
+    except OSError:
+        pass
+ign = [re.compile(x) for x in cfg.get("ignore", [])]
+known = set(cfg.get("external_units", []))
+qd = os.path.join(root, "usr/share/containers/systemd")
+sfx = {"container": ".service", "pod": "-pod.service", "network": "-network.service",
+       "volume": "-volume.service", "kube": ".service"}
+if os.path.isdir(qd):
+    for n in os.listdir(qd):
+        b, _, e = n.rpartition(".")
+        if e in sfx:
+            known.add(b + sfx[e])
+for line in open(sys.argv[1], errors="replace").read().splitlines():
+    if not line.strip() or any(r.search(line) for r in ign):
+        continue
+    m = re.search(r"Unit (\S+) not found", line)
+    if m and m.group(1) in known:
+        continue
+    print(line)
+PY
+)" || { rm -f "$raw"; _violation "check_units_verify filter failed"; return; }
+    rm -f "$raw"
+    if [[ -n "$out" ]]; then
+        _violation "systemd-analyze verify reported structural problems:"$'\n'"$out"
+        return
+    fi
+    echo "[98-drift-checks]   ${#units[@]} units verified clean"
+}
+
 main() {
     if [[ $# -eq 1 && -n "$1" ]]; then
         if declare -f "$1" >/dev/null; then
@@ -4185,6 +4243,7 @@ main() {
     check_no_mkdir_in_var
     check_quadlet_privilege
     check_unit_security
+    check_units_verify
     check_preset_roster_complete
     check_var_closure
     check_lint_is_final
