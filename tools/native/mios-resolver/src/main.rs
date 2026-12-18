@@ -54,8 +54,19 @@ fn main() -> Result<()> {
             }
         }
     } else if let Some(format) = args.emit {
-        let mut merged = match mios_resolver::resolve_merged(root, args.db_overlay) {
-            Ok(val) => val,
+        // A host fragment this account may not read (secrets kept root:mios-ai 0640)
+        // is left out and named, so a person outside that group still gets their
+        // own environment; root reads every layer, and a malformed layer still fails.
+        let mut merged = match mios_resolver::resolve_merged_readable(root, args.db_overlay) {
+            Ok((val, refused)) => {
+                for path in refused {
+                    eprintln!(
+                        "[mios-resolver] skipped {} (not readable by this account)",
+                        path.display()
+                    );
+                }
+                val
+            }
             Err(e) => {
                 eprintln!(
                     "[mios-resolver] Failed to extract merged TOML value: {:?}",
