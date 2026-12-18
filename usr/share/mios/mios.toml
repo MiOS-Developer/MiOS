@@ -15683,9 +15683,9 @@ swtpm_vtpm = true
 [headscale]
 # Port: [ports].headscale. MagicDNS base domain and tailnet prefix: [metal.mesh]
 # headscale_domain / vnet_cidr (mios-headscale-firstboot reads them there).
+# server_url / listen_addr are derived: http://control.<[metal.mesh].headscale_domain>:<[ports].headscale>
+# and 0.0.0.0:<[ports].headscale>. Set either key here (or in the host overlay) to override.
 enabled = false
-server_url = "http://control.mios.local:8085"
-listen_addr = "0.0.0.0:8085"
 metrics_listen_addr = "127.0.0.1:9090"
 config_path = "/etc/headscale/config.yaml"
 policy_path = "/usr/share/mios/mini/headscale-policy.hujson"

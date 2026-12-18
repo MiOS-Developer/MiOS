@@ -193,6 +193,14 @@ def hardware_name(dmi: str = "/sys/class/dmi/id", device_tree: str = "/proc/devi
     return f"mios-{slug}" if slug else ""
 
 
+def _headscale_url(data: dict) -> str:
+    """[headscale].server_url, else derived from [metal.mesh].headscale_domain + [ports].headscale."""
+    hs = data.get("headscale", {})
+    domain = data.get("metal", {}).get("mesh", {}).get("headscale_domain", "mesh.mios.local")
+    port = data.get("ports", {}).get("headscale", 8085)
+    return str(hs.get("server_url") or f"http://control.{domain}:{port}")
+
+
 def _load_config(data: dict | None = None) -> dict:
     data = _load_data() if data is None else data
     ts = data.get("tailscale", {})
@@ -201,7 +209,7 @@ def _load_config(data: dict | None = None) -> dict:
     return {
         "enabled": bool(ts.get("enabled", True)),
         "mode": str(ts.get("mode", "kernel")),
-        "login_server": str(ts.get("login_server", "") or (hs.get("server_url", "") if hs.get("enabled") else "")),
+        "login_server": str(ts.get("login_server", "") or (_headscale_url(data) if hs.get("enabled") else "")),
         "accept_routes": bool(ts.get("accept_routes", True)),
         "accept_dns": bool(ts.get("accept_dns", True)),
         "advertise_routes": str(ts.get("advertise_routes", "")),
