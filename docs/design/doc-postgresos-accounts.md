@@ -44,6 +44,11 @@ Alternative when live central identity is wanted: run **lldap pointed at the sam
 
 **Do not** ship libnss-pgsql as the primary engine (archived, Debian-removed, locks the box on DB outage) — mine it only for the passwd/shadow/group column schema. Always keep a break-glass local root account in `/etc/passwd` regardless of engine.
 
+### (a.1) Linux leg as shipped (task_2500)
+The userdb projection (`mios-userdb-render`) was removed: it turned every database row into a login without a check. The Linux leg now runs through `usr/libexec/mios/mios-account-sync`, which reads the people from PostgreSQL (`usr/lib/mios/mios_access.py`) and makes them real entries in `/etc/passwd`, `/etc/shadow` and `/etc/group` with `useradd`, so every NSS consumer (`getent passwd <name>`, `id`, `ssh`) resolves them with no extra NSS module in the login path. `[accounts].db_backed = true` ships on; the pass only *reports* until the owner activates it.
+
+Path to active: add `"logins"` to `[accounts].apply` in `/etc/mios/mios.toml` (the service must be able to write `/etc`), then run `sudo /usr/libexec/mios/mios-account-sync --check` to preview and `sudo /usr/libexec/mios/mios-account-sync` (or the daemon unit) to apply. Guards: the owner (UID 1000) and system accounts are never changed, administrator groups are never granted, and a person the database does not list is blocked, not deleted. Windows has no name-service integration point and is a separate mechanism (section 3b); nothing here is shared with it.
+
 ### (b) Windows / Xbox guest — **generation-time projection, optional runtime layer**
 Because Windows has no NSS/PAM, the baseline stays **generation-time**: a SetupComplete/autounattend PowerShell step reads the account set (from a DB-generated manifest or a SCIM/LDAP read of the SSOT) and calls `New-LocalUser` with correct group membership. This is exactly what MiOS already does — the DB-driven design *standardizes the feed*, it doesn't remove the New-LocalUser step.
 
