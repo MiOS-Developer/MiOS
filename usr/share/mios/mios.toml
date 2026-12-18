@@ -24949,6 +24949,11 @@ max_leaked_fixtures = 0
 # 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
 max_checks_without_negative = 14
 
+[tests.difftest]
+# Generated mios.toml documents per run of the resolver differential harness
+# (cargo test -p mios-resolver --features difftest); acceptance floor is 256.
+cases = 256
+
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
 # hours, so the build stops first and the job can still store what it compiled
