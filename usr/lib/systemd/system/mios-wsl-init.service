@@ -2,10 +2,15 @@
 # AI-related: /usr/libexec/mios/wsl-init, mios-role, mios-role.service, local-fs.target, multi-user.target
 [Unit]
 Description='MiOS' WSL2 Runtime Bridge
+ConditionVirtualization=wsl
 After=local-fs.target
 Before=mios-role.service
 
 [Service]
-ExecStart=/usr/libexec/mios/wsl-init
+Type=oneshot
+RemainAfterExit=yes
+# Native first; the bash stays as a degrade-open fallback until byte-parity is proven.
+ExecStart=/bin/sh -c '/usr/bin/miosd wsl init || exec /usr/libexec/mios/wsl-init'
 
 [Install]
+WantedBy=multi-user.target

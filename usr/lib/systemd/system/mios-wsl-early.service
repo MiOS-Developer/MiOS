@@ -3,13 +3,17 @@
 [Unit]
 Description='MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})
 Documentation=https://github.com/mios-dev/MiOS
+ConditionVirtualization=wsl
 DefaultDependencies=no
 After=systemd-tmpfiles-setup-dev.service systemd-remount-fs.service
 Before=sysinit.target basic.target shutdown.target
 Conflicts=shutdown.target
 
 [Service]
-ExecStart=/usr/libexec/mios/wsl-early
+Type=oneshot
+RemainAfterExit=yes
+# Native first; the bash stays as a degrade-open fallback until byte-parity is proven.
+ExecStart=/bin/sh -c '/usr/bin/miosd wsl early || exec /usr/libexec/mios/wsl-early'
 # Intentionally no sandboxing: this unit is what makes sandboxing possible
 # for everything else. Setting any of {PrivateTmp, ProtectSystem,
 # ReadWritePaths, ...} here would deadlock on the very issue we're fixing.
