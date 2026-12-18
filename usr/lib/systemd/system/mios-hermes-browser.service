@@ -60,6 +60,7 @@ Environment=XDG_RUNTIME_DIR=/run/mios-hermes-browser
 # window, run `mios-hermes-browser ensure` from an INTERACTIVE session (real
 # DISPLAY) -- the launcher auto-detects it and opens headed there.
 Environment=HERMES_BROWSER_HEADLESS=1
+Environment=HERMES_BROWSER_CDP_PORT=${MIOS_PORTS_CHROME_CDP:-9222}
 
 # Make the persistent profile dir on first start (idempotent). chmod
 # 0700 so only mios-hermes can read sensitive cookies / session state.

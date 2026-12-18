@@ -30,7 +30,7 @@ Environment=HERMES_BROWSER_HEADLESS=1
 # Dedicated CDP port + dedicated profile dir (isolated cookies/session from the
 # primary :9222 profile). kill_existing in the launcher is scoped to this
 # profile dir so it won't touch the primary browser.
-Environment=HERMES_BROWSER_CDP_PORT=9223
+Environment=HERMES_BROWSER_CDP_PORT=${MIOS_PORTS_CHROME_CDP_WORKER:-9223}
 Environment=HERMES_BROWSER_PROFILE_DIR=/var/lib/mios/hermes-browser/profile-w2
 Environment=HERMES_BROWSER_LOG=/var/lib/mios/hermes-browser/launch-w2.log
 StateDirectory=mios/hermes-browser/profile-w2
