@@ -6125,6 +6125,15 @@ deliverable_s = 900
 # question: relay mail is never typed into it.
 busy_markers = ["esc to interrupt", "enter to submit", "would you like", "allow the mios", "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires", "compacting context", "making room to continue", "do you want to", "waiting for permission"]
 
+# Where workspace heads and their workers get fresh Git worktrees ("~" = the agent's home).
+# root: new worktrees go here; a host with a separate volume for agent worktrees sets it in
+# /etc/mios/mios.d. base_repos: checkouts a head worktree may branch from, first owned one wins
+# (after [workspace].root/primary). base_fallback: an empty repo made on a clean host.
+[mcp.tmux.workspace.worktrees]
+root = "~/wt/mios-workspaces"
+base_repos = ["~/Projects/MiOS", "~/Projects/mios-integrate", "~/src/MiOS", "~/wt/mios-reconcile-main", "~/MiOS"]
+base_fallback = "~/.local/state/mios/head-workspace-base"
+
 # A visible native pane can own a noninteractive, resumable client.
 [mcp.tmux.workspace.dispatch.execution]
 codex = "headless"
