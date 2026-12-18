@@ -111,6 +111,15 @@ live-init:
 lint:
     podman run --rm --entrypoint /usr/bin/bootc {{LOCAL}} container lint
 
+# The sole golden-refresh path: insta accept + trycmd overwrite + goldenfile regeneration in one pass,
+# then drop any leftover pending artifact. check_no_pending_snapshots fails on anything left behind.
+test-accept:
+    @echo "[test-accept] refreshing every golden in one pass"
+    cd tools/native && INSTA_UPDATE=always TRYCMD=overwrite UPDATE_GOLDENFILES=1 cargo test --workspace --no-fail-fast
+    cd tools/native && if cargo insta --version >/dev/null 2>&1; then cargo insta accept --workspace; fi
+    git ls-files -z -co --exclude-standard -- '*.snap.new' '*.snap.pending' '*.pending-snap' '*.trycmd.new' '*.stdout.new' '*.stderr.new' | xargs -0 -r rm -f --
+    @echo "[test-accept] done; review `git status` and commit the refreshed goldens"
+
 lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh

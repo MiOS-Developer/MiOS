@@ -4284,6 +4284,7 @@ main() {
     check_docs_ratchet
     check_header_integrity
     check_legibility_ratchet
+    check_no_pending_snapshots
     check_legacy_archive
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
@@ -5266,6 +5267,38 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- no pending-accept snapshot artifact is tracked or committable; `just test-accept` is the only refresh ---
+check_no_pending_snapshots() {
+    echo "[98-drift-checks] no *.snap.new or other pending-accept golden artifact is tracked"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 - "$ROOT" <<'PYEOF' 2>&1
+import fnmatch, os, subprocess, sys, tomllib
+root = sys.argv[1]
+with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+    cfg = tomllib.load(fh).get("snapshots", {})
+globs = cfg.get("pending_globs") or []
+recipe = cfg.get("accept_recipe", "test-accept")
+if not globs:
+    print("[snapshots].pending_globs is empty or missing in mios.toml"); sys.exit(1)
+try:
+    # tracked plus untracked-not-ignored: what a commit could carry
+    names = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                           capture_output=True, check=True).stdout.decode("utf-8", "replace").split("\0")
+except (OSError, subprocess.CalledProcessError):
+    names = []
+    for d, ds, fs in os.walk(root):
+        ds[:] = [x for x in ds if x not in (".git", "target", ".devloop")]
+        names += [os.path.relpath(os.path.join(d, f), root) for f in fs]
+bad = sorted(n for n in names if n and os.path.exists(os.path.join(root, n))
+             and any(fnmatch.fnmatch(os.path.basename(n), g) for g in globs))
+for n in bad:
+    print("pending snapshot artifact: %s -- accept or discard it with `just %s`" % (n, recipe))
+sys.exit(1 if bad else 0)
+PYEOF
+)" || { _violations_from "check_no_pending_snapshots: " "$out"; return; }
+    echo "[98-drift-checks]   no pending snapshot artifacts"
 }
 
 main "$@"

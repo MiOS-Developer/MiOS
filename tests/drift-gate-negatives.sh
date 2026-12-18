@@ -5754,6 +5754,19 @@ test_bootstrap_sync() {
     log "check_bootstrap_sync negative test passed"
 }
 
+test_no_pending_snapshots() {
+    log "Testing check_no_pending_snapshots"
+    local probe="${ROOT}/tools/native/mios-negtest-pending/tests/snapshots/x.snap.new"
+    _neg_gate check_no_pending_snapshots || die "check_no_pending_snapshots failed on a clean tree: $_NEG_GATE_OUT"
+    mkdir -p "$(dirname "$probe")"; : > "$probe"
+    if _neg_gate check_no_pending_snapshots; then
+        rm -rf "${ROOT}/tools/native/mios-negtest-pending"; die "check_no_pending_snapshots passed despite a planted *.snap.new"
+    fi
+    rm -rf "${ROOT}/tools/native/mios-negtest-pending"
+    grep -q 'x.snap.new' <<<"$_NEG_GATE_OUT" || die "check_no_pending_snapshots did not name the planted file: $_NEG_GATE_OUT"
+    _neg_gate check_no_pending_snapshots || die "check_no_pending_snapshots still failing after the probe was removed: $_NEG_GATE_OUT"
+}
+
 test_legibility_ratchet() {
     log "Testing check_legibility_ratchet"
     local probe="${ROOT}/automation/mios-negtest-bulk.sh"
@@ -7337,6 +7350,7 @@ _run_test test_leaked_fixtures
     _run_test test_generator_host_parity
     _run_test test_generator_host_parity_unreadable_corpus
     _run_test test_legibility_ratchet
+    _run_test test_no_pending_snapshots
     _run_test test_bootstrap_sync
     _run_test test_no_inert_ssot_tables
     _run_test test_profile_integrity
