@@ -6,7 +6,7 @@
   "source_commit": "150b5b461796d99607c2d28ceadf977ee2970fc8",
   "export_kind": "portable repository snapshot",
   "counts": {
-    "instruction_skills": 16,
+    "instruction_skills": 12,
     "procedure_definitions": 12,
     "database_export_rows": 0,
     "local_catalog_files": 0,
@@ -43,7 +43,7 @@
       "format": "SKILL.md",
       "source": "/.agents/skills/dev-loop",
       "destination": "definitions/dev-loop",
-      "files": 58
+      "files": 59
     },
     {
       "name": "pipeline",
@@ -53,39 +53,18 @@
       "files": 1
     },
     {
-      "name": "source-command-loop-grill",
+      "name": "desktop-control",
       "format": "SKILL.md",
-      "source": "/.agents/skills/source-command-loop-grill",
-      "destination": "definitions/source-command-loop-grill",
-      "files": 1
+      "source": "/usr/share/mios/hermes/skills/desktop-control",
+      "destination": "definitions/desktop-control",
+      "files": 3
     },
     {
-      "name": "dev-pipeline",
+      "name": "find-and-launch",
       "format": "SKILL.md",
-      "source": "/.agents/plugins/mios-cicd/skills/dev-pipeline",
-      "destination": "definitions/dev-pipeline",
-      "files": 1
-    },
-    {
-      "name": "app-launch",
-      "format": "SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/app-launch",
-      "destination": "definitions/app-launch",
-      "files": 1
-    },
-    {
-      "name": "find-files-and-apps",
-      "format": "SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/find-files-and-apps",
-      "destination": "definitions/find-files-and-apps",
-      "files": 1
-    },
-    {
-      "name": "linux-control",
-      "format": "SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/linux-control",
-      "destination": "definitions/linux-control",
-      "files": 1
+      "source": "/usr/share/mios/hermes/skills/find-and-launch",
+      "destination": "definitions/find-and-launch",
+      "files": 2
     },
     {
       "name": "mios-environment",
@@ -127,13 +106,6 @@
       "format": "SKILL.md",
       "source": "/usr/share/mios/hermes/skills/self-improvement",
       "destination": "definitions/self-improvement",
-      "files": 1
-    },
-    {
-      "name": "windows-control",
-      "format": "SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/windows-control",
-      "destination": "definitions/windows-control",
       "files": 1
     },
     {
@@ -239,8 +211,8 @@
     {
       "path": "definitions/dev-loop/SKILL.md",
       "source": "/.agents/skills/dev-loop/SKILL.md",
-      "sha256": "9780834f0a3a3d553bdf4f28c154923071d1aefbad01e35e985f5bb675dbe9b4",
-      "bytes": 27639,
+      "sha256": "0830bd93717499d09459d6ab19a54efffcb039c8421a9ae637d805c2c7edb97a",
+      "bytes": 4538,
       "kind": "instruction-skill"
     },
     {
@@ -253,64 +225,64 @@
     {
       "path": "definitions/dev-loop/commands/codex/goal.md",
       "source": "/.agents/skills/dev-loop/commands/codex/goal.md",
-      "sha256": "63e101c28dbd87341e7c93793ad9f3eca5aa9410f6eb752de1b6475497eb5e56",
-      "bytes": 762,
+      "sha256": "87254d2f5b4f9494503ed7ed6f1960814176da023039cf21425cefea846395e8",
+      "bytes": 786,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/loop-grill.md",
       "source": "/.agents/skills/dev-loop/commands/codex/loop-grill.md",
-      "sha256": "94c1183c5ab9c9b2f286c49e0a01d8d8c51d4bc1b243c68b3f3951763f5c25ec",
-      "bytes": 153,
+      "sha256": "7f0b8761f781505808ba4cb1805cc86ea2f32c18d12a2760ecff4dbb397c5ff5",
+      "bytes": 177,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/loop-review.md",
       "source": "/.agents/skills/dev-loop/commands/codex/loop-review.md",
-      "sha256": "29a68c976d468946052a6307ea02ae8f2fefc9466d269cf393a7eed4be711b9c",
-      "bytes": 122,
+      "sha256": "2678aa1a09f391bcc95a6f3af834cb2e87f7739762cb728a6b4cc860f51b1b90",
+      "bytes": 146,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/research.md",
       "source": "/.agents/skills/dev-loop/commands/codex/research.md",
-      "sha256": "faa5ab394a6fb6f5c088a131dc47fcfa5334b4c82b77859592e49f0ae614d9ae",
-      "bytes": 312,
+      "sha256": "c45b22474fd868465c53523fb4541c4d7f5c85f82e20bbf31f5c693bad1fe39d",
+      "bytes": 336,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/review.md",
       "source": "/.agents/skills/dev-loop/commands/codex/review.md",
-      "sha256": "eff5916db0b8a7045ffc7954387f8f9ee0b8512126c749b414a2875a852695e3",
-      "bytes": 258,
+      "sha256": "591af4ef6483fffdf0279bc433c7e2115f810c41d7714603ef4869946523a555",
+      "bytes": 282,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/ship.md",
       "source": "/.agents/skills/dev-loop/commands/codex/ship.md",
-      "sha256": "93acb7350aef1f27bc2ccfc5f4991344fd54e213f586c4d3e4b0eaedad06d898",
-      "bytes": 269,
+      "sha256": "52650af643f4eb010fc3b38e3a75d5631475704fdc868a8a32d16d60805ec39c",
+      "bytes": 293,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/triage.md",
       "source": "/.agents/skills/dev-loop/commands/codex/triage.md",
-      "sha256": "938a61249408894feec6c44010e9e02671d3a09432a5b7d07721aaa1ae9a1f69",
-      "bytes": 255,
+      "sha256": "b936cecf5323d927cc43cc99a5198a0fe44edd025423c5dcf8444a56e3cb68ce",
+      "bytes": 279,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/codex/websearch.md",
       "source": "/.agents/skills/dev-loop/commands/codex/websearch.md",
-      "sha256": "2d3bed2ef5a0edf47781b374ac835ca1073f6b9ae539194b6c6d54b065d2914d",
-      "bytes": 235,
+      "sha256": "6a6e0269469cb00c2b1233e1a33effc552d8a3bfd6a2fbcaca1d7832a58efbda",
+      "bytes": 259,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/audit.md",
       "source": "/.agents/skills/dev-loop/commands/spark/audit.md",
-      "sha256": "37ec6bd583b468ade9c8f5973d031c98aa4a85df59501def8f56a93168ec4fc4",
-      "bytes": 582,
+      "sha256": "347c08aec39d8ad41026cb707bce9a2581260c76c94e5e9ac5da6b3016bb0289",
+      "bytes": 606,
       "kind": "instruction-skill"
     },
     {
@@ -323,64 +295,64 @@
     {
       "path": "definitions/dev-loop/commands/spark/goal.md",
       "source": "/.agents/skills/dev-loop/commands/spark/goal.md",
-      "sha256": "6954b8ceb677911a72232f71633fced1d164d7811b6e9e640d5d076dbfe5d464",
-      "bytes": 1521,
+      "sha256": "85c74e7600a9420e18905740dbcb911ad31b509ca78331ff7875357d798bbda6",
+      "bytes": 1569,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/loop-grill.md",
       "source": "/.agents/skills/dev-loop/commands/spark/loop-grill.md",
-      "sha256": "3d81bda2c92096b67cfdfb3aa2d68ab49b87693ea00e2cec4fb3383c3656a031",
-      "bytes": 708,
+      "sha256": "73479705373b021f47a11e8d5ea4e1eca17883922722a952c606f41a53901c36",
+      "bytes": 732,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/loop-review.md",
       "source": "/.agents/skills/dev-loop/commands/spark/loop-review.md",
-      "sha256": "a4d2626bdaf5d4a52ad298126a42add149880f2134010a09262f6284341b91da",
-      "bytes": 970,
+      "sha256": "eea9e05826e7ce318a85d199da739d2cacc816322f4f5a69a72276fb0218f0ad",
+      "bytes": 1018,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/research.md",
       "source": "/.agents/skills/dev-loop/commands/spark/research.md",
-      "sha256": "0a92a6d66a98d33263a5f71219f9ad3a60d9425e6d1393d5d1ce24c21e835ae6",
-      "bytes": 786,
+      "sha256": "e463dc445770e123fdbc0201e293c1196a37c815a31929f90ff337cb5ae48795",
+      "bytes": 834,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/review.md",
       "source": "/.agents/skills/dev-loop/commands/spark/review.md",
-      "sha256": "6a87fb76748f421024a1ea4d1085391a2125eeb145a8e189240c684cb9e2777b",
-      "bytes": 622,
+      "sha256": "8e9e71709c6ad67d86740807844eb2b22aa4b20c0cbd04c41d75d513602ae568",
+      "bytes": 646,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/ship.md",
       "source": "/.agents/skills/dev-loop/commands/spark/ship.md",
-      "sha256": "5f69af07feb59ed0d17b4d62b23129a847c74baa068ac890076ab47d7841e674",
-      "bytes": 776,
+      "sha256": "953a6ddb0ba517562eebc751315aeae97e708e8d95e2271d37a14dae614bab95",
+      "bytes": 800,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/sync.md",
       "source": "/.agents/skills/dev-loop/commands/spark/sync.md",
-      "sha256": "727cdbea25cabc1875d597723c452278a491249dddd067356683fdedaf92e9b8",
-      "bytes": 493,
+      "sha256": "ad9584017b7a10a0a206c7860cd2ba0b6f64cbb484ee5d3dbe152d97d73fcbea",
+      "bytes": 517,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/triage.md",
       "source": "/.agents/skills/dev-loop/commands/spark/triage.md",
-      "sha256": "f15b1267ac54d9aa8e4f427556026f1f922ad0f20b97e4c65fa51469fe496597",
-      "bytes": 844,
+      "sha256": "db2b56c21504f2fa61353c0ebe56a9e6d220d814579b9b52a7f6e0397df81fc8",
+      "bytes": 868,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/dev-loop/commands/spark/websearch.md",
       "source": "/.agents/skills/dev-loop/commands/spark/websearch.md",
-      "sha256": "73cdf81bf2d04da42e89773604bdffd2b68e77a5310ad688fe2ed2cf494c6597",
-      "bytes": 570,
+      "sha256": "511b51870c6a63b67cefcfb459f60448eee265d4c1281c4d3f518a568355dda5",
+      "bytes": 594,
       "kind": "instruction-skill"
     },
     {
@@ -643,45 +615,52 @@
       "kind": "instruction-skill"
     },
     {
+      "path": "definitions/dev-loop/references/protocol.md",
+      "source": "/.agents/skills/dev-loop/references/protocol.md",
+      "sha256": "e5fc877e134cebc57fa82abea96c1ff81153829309342bdad73f66ab605006b4",
+      "bytes": 26684,
+      "kind": "instruction-skill"
+    },
+    {
       "path": "definitions/pipeline/SKILL.md",
       "source": "/.agents/skills/pipeline/SKILL.md",
-      "sha256": "1af7ea9bd068bf654cd30fb4cc3ae852ab836f24aa39cdb04398fc4575d122b7",
-      "bytes": 1901,
+      "sha256": "3eab050db315cb63c81f7ced112a8d182f82301d75ab7ce52ec6bf4bcd95b397",
+      "bytes": 2179,
       "kind": "instruction-skill"
     },
     {
-      "path": "definitions/source-command-loop-grill/SKILL.md",
-      "source": "/.agents/skills/source-command-loop-grill/SKILL.md",
-      "sha256": "53ab0229631b4ab493d0763be8820859d9ea119c8386b1d8ffed8173cc637423",
-      "bytes": 427,
+      "path": "definitions/desktop-control/SKILL.md",
+      "source": "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+      "sha256": "9c61921a0e69d0cfe417b31505ed952528bfc95222c0cd325fe0a6e636b3c4db",
+      "bytes": 6672,
       "kind": "instruction-skill"
     },
     {
-      "path": "definitions/dev-pipeline/SKILL.md",
-      "source": "/.agents/plugins/mios-cicd/skills/dev-pipeline/SKILL.md",
-      "sha256": "a61d2a812b9a3071c2ac11da530a2cb78cf8bde4b1b340f89e65279d30ba91d5",
-      "bytes": 1057,
+      "path": "definitions/desktop-control/references/linux.md",
+      "source": "/usr/share/mios/hermes/skills/desktop-control/references/linux.md",
+      "sha256": "696a092f7628847ab9289236cc3f1cf479aaebfcf0642d0eaab0dee00b4b70d3",
+      "bytes": 4834,
       "kind": "instruction-skill"
     },
     {
-      "path": "definitions/app-launch/SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/app-launch/SKILL.md",
-      "sha256": "31dca9224fee2263f9260590b6442f95c38e80f0bab82e68fce2389ca89eab1b",
-      "bytes": 7875,
+      "path": "definitions/desktop-control/references/windows.md",
+      "source": "/usr/share/mios/hermes/skills/desktop-control/references/windows.md",
+      "sha256": "a1798f2580a3b5d8c30d9cc8917a1921d092a8827bc50733e1402a4d23f4a721",
+      "bytes": 4850,
       "kind": "instruction-skill"
     },
     {
-      "path": "definitions/find-files-and-apps/SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md",
-      "sha256": "a7725144b56df9524d42e86f44124d65493c64a7ea7e60127a192c024b1e34fa",
-      "bytes": 10222,
+      "path": "definitions/find-and-launch/SKILL.md",
+      "source": "/usr/share/mios/hermes/skills/find-and-launch/SKILL.md",
+      "sha256": "bcc9c995fa0562f1590c5de166a7cfc68694e4d12acded17e884269b046f9364",
+      "bytes": 8056,
       "kind": "instruction-skill"
     },
     {
-      "path": "definitions/linux-control/SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/linux-control/SKILL.md",
-      "sha256": "963c84b78ab804427d90ec6b7638d5e94d085a72e0bc2ba80e7a5b44081954a4",
-      "bytes": 8310,
+      "path": "definitions/find-and-launch/references/locate-and-examples.md",
+      "source": "/usr/share/mios/hermes/skills/find-and-launch/references/locate-and-examples.md",
+      "sha256": "7a48cf8dfe704b039483d7e6139333db3bf27f166082fca46f7081d8db832153",
+      "bytes": 5409,
       "kind": "instruction-skill"
     },
     {
@@ -724,13 +703,6 @@
       "source": "/usr/share/mios/hermes/skills/self-improvement/SKILL.md",
       "sha256": "a48f2ce5c3d50007100cfc8fff1f5fed538b6856b50e6fb8a0ee61ae1cd3a86e",
       "bytes": 4090,
-      "kind": "instruction-skill"
-    },
-    {
-      "path": "definitions/windows-control/SKILL.md",
-      "source": "/usr/share/mios/hermes/skills/windows-control/SKILL.md",
-      "sha256": "eff8d15f6b88bd95a5e5c5412baf475f701e6600db8286ab0da7efcacf29db14",
-      "bytes": 9536,
       "kind": "instruction-skill"
     },
     {
@@ -820,15 +792,15 @@
     {
       "path": "context/AGENTS.md",
       "source": "/AGENTS.md",
-      "sha256": "1680b9c5d796b0c65b79244c10e73c7a03b42197ecf9ea2b57fd79b466be2f6c",
-      "bytes": 26053,
+      "sha256": "f673c400ef94f4b585aef271571dbd0094a702057ca8abcb9962259bb372e024",
+      "bytes": 24566,
       "kind": "context"
     },
     {
       "path": "context/.agents/COORDINATION.md",
       "source": "/.agents/COORDINATION.md",
-      "sha256": "c7b36e7b6a4ba7036d310314bbb8c1e7bf0904df3dd6d23fb599332f0792ab05",
-      "bytes": 9236,
+      "sha256": "327fb0276dd7358f29d6246386e3028112b8ad209524fa781869bda2353e88d1",
+      "bytes": 8555,
       "kind": "context"
     },
     {
@@ -841,8 +813,8 @@
     {
       "path": "context/.agents/rules/AGENTS.md",
       "source": "/.agents/rules/AGENTS.md",
-      "sha256": "d33c29bc6e2402c7d789c3f42e09a540068afc5d43bbd0e288e2a2334595f4d2",
-      "bytes": 4985,
+      "sha256": "f05a4ac22a1716205403482e6d5909262e3e7e66d2b097fdc5c46cb4f6c4451b",
+      "bytes": 6856,
       "kind": "context"
     },
     {

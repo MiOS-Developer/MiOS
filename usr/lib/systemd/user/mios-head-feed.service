@@ -1,0 +1,12 @@
+# AI-hint: Runs `miosd head-feed serve`, which nudges the MiOS AI workspace head when it idles at an empty prompt ([mcp.tmux.workspace.feed]).
+[Unit]
+Description=MiOS AI workspace head feeder (wake an idle head with goal, agents and next tasks)
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/miosd head-feed serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

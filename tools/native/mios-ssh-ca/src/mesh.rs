@@ -43,6 +43,13 @@ pub struct Plan {
     pub host_keys_dir: PathBuf,
     /// A WSL guest seen through its Windows host: the name its host keys are trusted under.
     pub guest_alias: Option<String>,
+    /// [ssh.mesh.peers.<node>].login_key: the other mesh nodes' login identities
+    /// ("<type> <base64>"), each authorized for this login beside its own, so the nodes reach
+    /// each other's sshd with their mesh identities.
+    pub peer_keys: Vec<String>,
+    /// [ssh.mesh.peers.<node>].host_key under its names (and port): known_hosts lines, so a
+    /// peer's sshd is checked (StrictHostKeyChecking=yes) without a first-use prompt.
+    pub peer_hosts: Vec<String>,
 }
 
 fn at<'a>(doc: &'a Value, path: &str) -> Option<&'a Value> {
@@ -128,6 +135,72 @@ impl Plan {
                 }
             }
         }
+        // One table per node, so each node's share lands in a host-tier file of its own and the
+        // files merge (an array would be replaced by the last file).
+        let (mut peer_keys, mut peer_hosts) = (Vec::new(), Vec::new());
+        if let Some(peers) = at(doc, "ssh.mesh.peers") {
+            let peers = peers
+                .as_table()
+                .ok_or("[ssh.mesh.peers] must be a table of [ssh.mesh.peers.<node>] tables")?;
+            for (node, peer) in peers {
+                let bad = |what: &str| format!("[ssh.mesh.peers.{node}].{what}");
+                let key = |field: &str| -> Result<Option<String>, String> {
+                    match peer.get(field) {
+                        None => Ok(None),
+                        Some(v) => v
+                            .as_str()
+                            .and_then(peer_key)
+                            .map(Some)
+                            .ok_or_else(|| bad(&format!("{field} must be one SSH public key"))),
+                    }
+                };
+                if let Some(login) = key("login_key")? {
+                    if !peer_keys.contains(&login) {
+                        peer_keys.push(login);
+                    }
+                }
+                if let Some(host) = key("host_key")? {
+                    let mut names = vec![node.clone()];
+                    if let Some(list) = peer.get("names") {
+                        for name in list
+                            .as_array()
+                            .ok_or_else(|| bad("names must be an array of host names"))?
+                        {
+                            names.push(name.as_str().unwrap_or_default().to_owned());
+                        }
+                    }
+                    if names.iter().any(|name| {
+                        name.is_empty()
+                            || name.starts_with('-')
+                            || !name.chars().all(|ch| {
+                                ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '-' | '_')
+                            })
+                    }) {
+                        return Err(bad("names must be plain host names or addresses"));
+                    }
+                    let port = match peer.get("port") {
+                        None => 22,
+                        Some(v) => v
+                            .as_integer()
+                            .and_then(|p| u16::try_from(p).ok())
+                            .filter(|p| *p > 0)
+                            .ok_or_else(|| bad("port must be a TCP port"))?,
+                    };
+                    names.dedup();
+                    let names: Vec<String> = names
+                        .into_iter()
+                        .map(|n| {
+                            if port == 22 {
+                                n
+                            } else {
+                                format!("[{n}]:{port}")
+                            }
+                        })
+                        .collect();
+                    peer_hosts.push(format!("{} {host}", names.join(",")));
+                }
+            }
+        }
         let host_key_file = absolute(doc, "ssh.host_ca.host_key_file")?;
         let source = tailnet::Settings::from_doc(doc, wsl)?.source;
         Ok(Self {
@@ -144,6 +217,8 @@ impl Plan {
             guest_alias: (source == Source::WindowsHost)
                 .then(|| tailnet::guest_alias(hostname))
                 .filter(|alias| !alias.is_empty()),
+            peer_keys,
+            peer_hosts,
         })
     }
 
@@ -154,6 +229,18 @@ impl Plan {
             None => PathBuf::from(&self.identity_file),
         }
     }
+}
+
+/// One public key line as "<type> <base64>" (a trailing comment dropped), or None.
+pub fn peer_key(line: &str) -> Option<String> {
+    let mut fields = line.split_whitespace();
+    let (kind, body) = (fields.next()?, fields.next()?);
+    let typed = kind.starts_with("ssh-") || kind.starts_with("ecdsa-");
+    let base64 = body.len() >= 16
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    (typed && base64 && !line.chars().any(char::is_control)).then(|| format!("{kind} {body}"))
 }
 
 /// `current` with this tool's block holding `lines` (in place, else appended; no lines = no
@@ -423,7 +510,7 @@ pub fn root_step(
     run_login: &LoginStep<'_>,
 ) -> Result<Vec<String>, String> {
     let mut report = Vec::new();
-    let mut authorize = Vec::new();
+    let mut authorize = plan.peer_keys.clone();
     if !plan.secret_keys.is_empty() {
         let current = read_plain(&plan.secrets_env)?;
         if let Ok(m) = fs::symlink_metadata(&plan.secrets_env) {
@@ -470,15 +557,26 @@ pub fn root_step(
         &format!("mios-mesh@{hostname}"),
         &authorize,
     )?);
+    let mut lines = plan.peer_hosts.clone();
     if let Some(alias) = &plan.guest_alias {
-        let lines = guest_host_key_lines(&plan.host_keys_dir, alias)?;
-        let current = read_plain(&plan.known_hosts)?;
-        let next = managed(&current, &lines)
-            .map_err(|e| format!("{}: {e}", plan.known_hosts.display()))?;
-        if next != current {
-            write_atomic(&plan.known_hosts, &next, 0o644)?;
+        lines.splice(0..0, guest_host_key_lines(&plan.host_keys_dir, alias)?);
+    }
+    // The block also empties when the last peer leaves [ssh.mesh.peers].
+    let current = read_plain(&plan.known_hosts)?;
+    let next =
+        managed(&current, &lines).map_err(|e| format!("{}: {e}", plan.known_hosts.display()))?;
+    if next != current {
+        write_atomic(&plan.known_hosts, &next, 0o644)?;
+        if let Some(alias) = &plan.guest_alias {
             report.push(format!(
                 "trusted this guest's sshd host keys as {alias} in {}",
+                plan.known_hosts.display()
+            ));
+        }
+        if !plan.peer_hosts.is_empty() {
+            report.push(format!(
+                "trusted {} mesh peer host key(s) in {}",
+                plan.peer_hosts.len(),
                 plan.known_hosts.display()
             ));
         }
@@ -638,6 +736,43 @@ windows_cli = "/mnt/c/fixture/tailscale.exe"
             let err = Plan::from_doc(&doc(&SSOT.replace(from, to)), root, true, "b").unwrap_err();
             assert!(err.contains(want), "{to}: {err}");
         }
+    }
+
+    /// Each node's share is its own [ssh.mesh.peers.<node>] table: its login identity is
+    /// authorized here, its host key trusted under its names (bracketed with a non-22 port);
+    /// anything that is not one public key, or a name that could be an option, is refused.
+    #[test]
+    fn mesh_peers_become_authorized_identities_and_trusted_host_keys() {
+        let text = format!(
+            "{SSOT}\n[ssh.mesh.peers.blade-a]\nlogin_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureLogin mios-mesh@blade-a\"\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureHostA\"\nnames = [\"100.64.0.10\"]\nport = 8100\n[ssh.mesh.peers.dev-guest]\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureHostG\"\n"
+        );
+        let plan = Plan::from_doc(&doc(&text), Path::new("/"), false, "here").unwrap();
+        assert_eq!(
+            plan.peer_keys,
+            vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureLogin".to_owned()]
+        );
+        assert_eq!(
+            plan.peer_hosts,
+            vec![
+                "[blade-a]:8100,[100.64.0.10]:8100 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureHostA"
+                    .to_owned(),
+                "dev-guest ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureHostG".to_owned(),
+            ]
+        );
+        for bad in [
+            "[ssh.mesh.peers.x]\nlogin_key = \"not a key\"",
+            "[ssh.mesh.peers.x]\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureHostA\"\nnames = [\"-oProxyCommand=x\"]",
+            "[ssh.mesh.peers.x]\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAfixtureHostA\"\nport = 0",
+        ] {
+            let text = format!("{SSOT}\n{bad}\n");
+            assert!(Plan::from_doc(&doc(&text), Path::new("/"), false, "here").is_err(), "{bad}");
+        }
+        assert_eq!(
+            peer_key("ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB comment"),
+            Some("ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB".into())
+        );
+        assert_eq!(peer_key("ssh-rsa"), None);
+        assert_eq!(peer_key("command=x ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB"), None);
     }
 
     #[test]

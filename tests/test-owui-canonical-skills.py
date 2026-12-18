@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic maintained-skill import contracts: canonical full-file export, metadata-only discovery, operator collision/update/grant preservation, request races and no write retry. No service, credential or skill execution.
-# AI-related: usr/libexec/mios/mios-owui-install-skills, usr/share/mios/mios.toml [owui.skills], .agents/skills, usr/share/mios/hermes/skills, .agents/plugins/mios-cicd/skills
+# AI-related: usr/libexec/mios/mios-owui-install-skills, usr/share/mios/mios.toml [owui.skills], .agents/skills, usr/share/mios/hermes/skills
 import contextlib
 import copy
 import importlib.machinery
@@ -22,7 +22,7 @@ helper=importlib.util.module_from_spec(spec)
 loader.exec_module(helper)
 CONFIG=tomllib.loads((ROOT/'usr/share/mios/mios.toml').read_text())
 POLICY=helper.settings(CONFIG)
-AUTHORITATIVE=('.agents/skills','usr/share/mios/hermes/skills','.agents/plugins/mios-cicd/skills')
+AUTHORITATIVE=('.agents/skills','usr/share/mios/hermes/skills')
 
 
 def package(name='fixture',body='fixture body'):
@@ -66,10 +66,10 @@ class NativeAPI:
 
 
 class CanonicalSkills(unittest.TestCase):
-    def test_ship_exact16_and_all_supporting_files_without_body_in_summary(self):
+    def test_ship_exact12_and_all_supporting_files_without_body_in_summary(self):
         self.assertEqual(POLICY['source_dirs'],['/'+d for d in AUTHORITATIVE])
         catalog=helper.packages(POLICY,ROOT)
-        self.assertEqual(len(catalog),16)
+        self.assertEqual(len(catalog),12)
         self.assertEqual(sum(len(p['files']) for p in catalog),73)
         for p,slug in zip(catalog,POLICY['catalog']):
             self.assertEqual(p['id'],POLICY['id_prefix']+slug)
@@ -81,7 +81,12 @@ class CanonicalSkills(unittest.TestCase):
                 self.assertEqual(f['content'],(ROOT/owners[0]/slug/f['path']).read_text())
             self.assertTrue(p['is_active'])
         dev=next(p for p in catalog if p['id']=='mios-dev-loop')
-        self.assertEqual(len(dev['files']),58)
+        self.assertEqual(len(dev['files']),59)
+        # Merged skills keep their per-topic references/ files.
+        files={p['id']:sorted(f['path'] for f in p['files']) for p in catalog}
+        self.assertEqual(files['mios-desktop-control'],['SKILL.md','references/linux.md','references/windows.md'])
+        self.assertEqual(files['mios-find-and-launch'],['SKILL.md','references/locate-and-examples.md'])
+        self.assertIn('references/protocol.md',files['mios-dev-loop'])
         self.assertNotIn('files',dev['meta'])
         self.assertNotIn('content',dev['meta'])
 
