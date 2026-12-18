@@ -4,6 +4,7 @@
 """Unit test for mios_portal: auth round-trip + stats/asset shapes + swarm probe."""
 
 import asyncio
+import html
 import json
 import sys
 import types
@@ -1025,6 +1026,45 @@ def mcp_token(pipe, session, service):
         {**program, "grant_type": "authorization_code", "code": code, "code_verifier": verifier}))
     return got[0], json.loads(got[2]).get("access_token", "")
 
+def _vendor():
+    import os
+    import tomllib
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../share/mios/mios.toml"), "rb") as fh:
+        return tomllib.load(fh)
+
+
+def test_person_home_lists_only_the_persons_services():
+    """A signed-in person who is no administrator gets the [tailscale.services] names [users.<name>].services gives them,
+    worded and opened as [desktop.portal.person_home] says; never a name they were not given."""
+    import uuid
+    from unittest import mock
+    from mios_pipe import auth
+    from mios_pipe.kernel import config
+    from mios_pipe.routing import portal_home
+    vendor = _vendor()
+    cfg = vendor["desktop"]["portal"]["person_home"]
+    ways = cfg["services"]
+    links = sorted(n for n, w in ways.items() if w["scheme"] == "https")
+    others = sorted(n for n, w in ways.items() if w["scheme"] != "https")
+    withheld = sorted(set(vendor["tailscale"]["services"]) - set(ways) - set(cfg["skip"]))
+    suffix = f"t{uuid.uuid4().hex[:8]}.ts.net"
+    person = f"p{uuid.uuid4().hex[:8]}"
+    given = [*cfg["skip"], *links, *others]
+    section = lambda name: vendor.get(name, {})      # noqa: E731
+    with mock.patch.object(config, "_toml_section", section), \
+         mock.patch.object(portal_home, "mesh_suffixes", lambda _host: {suffix}):
+        page = auth.person_home({"username": person, "meta": {"services": given}}, f"portal.{suffix}").body.decode()
+        empty = auth.person_home({"username": person, "meta": {"services": list(cfg["skip"])}}, "").body.decode()
+    check("each https service is a link at its own tailnet name",
+          all(f'href="https://{n}.{suffix}/"' in page for n in links), page)
+    check("a service with its own client shows its address, never as a link",
+          all(f"<code>{n}.{suffix}</code>" in page and f"https://{n}." not in page for n in others), page)
+    check("names the person was not given never appear", not any(f"{n}.{suffix}" in page for n in withheld), page)
+    check("the page names the person and skips the Portal itself",
+          html.escape(cfg["title"].replace("{user}", person)) in page and f"{cfg['skip'][0]}.{suffix}" not in page, page)
+    check("a person given nothing is told so", html.escape(cfg["none"]) in empty, empty)
+
+
 def own_login(pipe, user="owner"):
     """Signs in with a password only PostgreSQL knows."""
     import mios_credentials
@@ -1085,8 +1125,10 @@ def test_the_shared_login_database_decides_everything():
         session, anna = own_login(pipe), own_login(pipe, "anna")
         check("everyone signs in with their own", bool(session and anna), (session, anna))
         check("nobody signs in with another person's", pipe.sign_in("owner's own", "anna") == "")
-        got = opened(anna), b"Only an administrator" in pipe.ask(pipe.tailnet, "/", Cookie=anna, Accept="text/html")[2]
-        check("someone who is no administrator cannot use the Portal's pages, terminals and tools", got == ((403, 403, 403), True), got)
+        note = html.escape(_vendor()["desktop"]["portal"]["person_home"]["note"]).encode()
+        got = opened(anna), note in pipe.ask(pipe.tailnet, "/", Cookie=anna, Accept="text/html")[2]
+        check("someone who is no administrator cannot use the Portal's pages, terminals and tools, and gets their own page",
+              got == ((403, 403, 403), True), got)
         pipe.store.run("UPDATE account SET is_admin = 1 WHERE name = 'anna'")
         check("an administrator can", opened(anna) == everything)
         got = ([pipe.ask(pipe.local, f"/portal/administrator?uid={uid}")[2] for uid in (1006, 1005)],
@@ -1395,6 +1437,7 @@ def test_a_wide_bind_refuses_every_other_machine():
 
 def main():
     test_portal_login_reads_the_applied_operator_credential()
+    test_person_home_lists_only_the_persons_services()
     test_the_tailnet_signs_in_and_this_machine_does_not()
     test_every_port_of_the_name_ai_asks_for_the_portal_login()
     test_a_session_lasts_only_while_postgresql_says_so()

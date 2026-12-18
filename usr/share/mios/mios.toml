@@ -24259,6 +24259,27 @@ surface_opacity_pct = 55            # Portal cards, buttons and sticky header ov
 # (MiOS-Xbox images boot Xbox mode into the MiOS Portal home). false = the Portal starts only when opened.
 start_on_login = true
 
+# What a signed-in person who is not an administrator sees instead of the Portal (mios_pipe/auth.py person_home): the
+# Portal's own pages run with the owner's rights, so they get a page of the [tailscale.services] names their
+# [users.<name>].services gives them, each at <name>.<MagicDNS suffix>. {user} is their login; {service} a name.
+[desktop.portal.person_home]
+title     = "MiOS for {user}"
+intro     = "Your MiOS services:"
+none      = "The owner has given you no services on MiOS yet."
+note      = "The Portal's own pages run with the owner's rights, so only an administrator opens them."
+sign_out  = "Sign out"
+skip      = ["portal"]          # names that lead back to this page
+# How each name is opened: https links in the browser; any other scheme is shown as an address for its own client.
+[desktop.portal.person_home.services.open-webui]
+label  = "Chat and web search"
+scheme = "https"
+[desktop.portal.person_home.services.forge]
+label  = "Forge (code and git)"
+scheme = "https"
+[desktop.portal.person_home.services.rdp-gnome]
+label  = "Remote desktop (open the address in a remote desktop client)"
+scheme = "rdp"
+
 # Off-image capped builder for the MiOS-Portal Gecko build (mp-04/mp-05; Law 12: the image never
 # fetches or compiles Gecko). usr/libexec/mios/mios-portal-build reads this table, builds the
 # builder image from containerfile_dir, and runs usr/share/mios/portal-build/mios-portal-build-inner

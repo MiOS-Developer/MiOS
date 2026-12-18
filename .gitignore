@@ -1044,9 +1044,18 @@ usr/share/mios/virtio/*.iso
 /usr/lib/mios/rustup/**
 /usr/lib/mios/cargo/
 /usr/lib/mios/cargo/**
-/usr/lib/mios/portal/libxul.so
-/usr/lib/mios/portal/omni.ja
-/usr/lib/mios/portal/browser/omni.ja
+# The Portal's Gecko runtime is installed per machine by phase 67 (automation/67-bake-portal.sh) at
+# [desktop.portal.gecko].install_dir. Tracking any of it lets a sync from this repo write one Gecko version's files
+# over another's and the Portal refuses to start ("Platform version ... is not compatible"). Only the three files
+# [dotfiles.registry.portal-*-installed] renders from mios.toml are tracked.
+/usr/lib/mios/portal/**
+!/usr/lib/mios/portal/distribution/
+!/usr/lib/mios/portal/distribution/policies.json
+!/usr/lib/mios/portal/browser/
+!/usr/lib/mios/portal/browser/defaults/
+!/usr/lib/mios/portal/browser/defaults/preferences/
+!/usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js
+!/usr/lib/mios/portal/mios-autoconfig.cfg
 /var/lib/mios/mcp/
 /var/lib/mios/mcp/**
 
