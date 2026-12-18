@@ -36,7 +36,9 @@ class RenderCdi(unittest.TestCase):
         import tomllib
         t = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
         rc = t["gpu"]["render_cdi"]
-        for vendor in t["gpu"]["cdi"]:
+        for vendor, spec in t["gpu"]["cdi"].items():
+            if "device" not in spec:  # shared sub-tables such as [gpu.cdi.scope]
+                continue
             self.assertIn(vendor, rc, f"[gpu.render_cdi.{vendor}] missing")
             self.assertTrue(rc[vendor]["device_nodes"])
         self.assertIn("hv_sock", rc["vm_gating"]["modules"])
