@@ -42,8 +42,8 @@ PY
 }
 
 find_bin() {
-    local n="$1" c
-    for c in "${MIOS_NATIVE_BIN_DIR:+$MIOS_NATIVE_BIN_DIR/$n}" \
+    local n="$1" c d="${MIOS_NATIVE_BIN_DIR:-}"
+    for c in "${d:+$d/$n}" \
              "$ROOT/tools/native/target/release/$n" "$ROOT/tools/native/target/debug/$n" \
              "${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/release/$n}" "${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/debug/$n}"; do
         [ -n "$c" ] && [ -x "$c" ] && { printf '%s' "$c"; return 0; }

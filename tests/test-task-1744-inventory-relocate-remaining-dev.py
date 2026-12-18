@@ -28,7 +28,10 @@ class Relocation(unittest.TestCase):
 
     def test_files_moved(self):
         for n in NAMES:
-            self.assertTrue((ROOT / f"tools/dev/{n}.py").is_file(), n)
+            if n == "ascii-sweep":  # task 1009 ported it to tools/native/mios-ascii-sweep
+                self.assertTrue((ROOT / "tools/native/mios-ascii-sweep/src/main.rs").is_file(), n)
+            else:
+                self.assertTrue((ROOT / f"tools/dev/{n}.py").is_file(), n)
             self.assertFalse((ROOT / f"tools/{n}.py").exists(), n)
 
     def test_no_stale_references(self):

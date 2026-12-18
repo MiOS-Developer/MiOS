@@ -34,8 +34,8 @@ ADMIT_MEM_PCT = 90.0
 MULTIBLADE_ENABLE = False
 VRAM_RECLAIM_IDLE = True
 
-VLLM_SLEEP_MODE = os.environ.get("MIOS_VLLM_SLEEP_MODE", "false").lower() in {"true", "1", "yes"}
-VLLM_SLEEP_LEVEL = int(os.environ.get("MIOS_VLLM_SLEEP_LEVEL", "1") or 1)
+VLLM_SLEEP_MODE = env_str("MIOS_VLLM_SLEEP_MODE", "false").lower() in {"true", "1", "yes"}
+VLLM_SLEEP_LEVEL = int(env_str("MIOS_VLLM_SLEEP_LEVEL", "1") or 1)
 _SLEEPING: set = set()
 
 _host_stats = None

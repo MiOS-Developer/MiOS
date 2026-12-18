@@ -19,6 +19,11 @@ def _lint(*files):
                           env={**os.environ, "MIOS_DRIFT_ROOT": ROOT})
 
 
+def _env_str(key, default=""):
+    v = os.environ.get(key)
+    return default if v is None else v
+
+
 class Lint(unittest.TestCase):
     def test_server_clean(self):
         r = _lint(SERVER)
@@ -56,7 +61,7 @@ class Probes(unittest.TestCase):
         want = {"_ceph_probe_timeout", "_ceph_json"}
         mod = ast.Module([n for n in tree.body if getattr(n, "name", None) in want], [])
         self.assertEqual({n.name for n in mod.body}, want)
-        ns = {"os": os, "asyncio": asyncio, "contextlib": contextlib, "json": json}
+        ns = {"os": os, "asyncio": asyncio, "contextlib": contextlib, "json": json, "env_str": _env_str}
         exec(compile(mod, SERVER, "exec"), ns)
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "ceph")
@@ -92,7 +97,7 @@ class Probes(unittest.TestCase):
         import ast
         tree = ast.parse(self._server_src())
         fn = [n for n in tree.body if getattr(n, "name", None) == "_ceph_probe_timeout"][0]
-        ns = {"os": os}
+        ns = {"os": os, "env_str": _env_str}
         exec(compile(ast.Module([fn], []), SERVER, "exec"), ns)
         for v, exp in (("abc", 5.0), ("-1", 5.0), ("2.5", 2.5)):
             os.environ["MIOS_CEPH_PROBE_TIMEOUT"] = v

@@ -16,7 +16,63 @@ mios_log "SBOM generation"
 ARTIFACT_DIR="${MIOS_USR_DIR:-/usr/share/mios}/artifacts/sbom"
 if ! mkdir -p "$ARTIFACT_DIR"; then
     mios_warn "Cannot create $ARTIFACT_DIR"
+    [ "${MIOS_SBOM_ASSERT:-0}" = 1 ] && exit 1
     exit 0
+fi
+
+# Publish gate (task_2155): MIOS_SBOM_ASSERT=1 is a verify-only mode, run by the
+# PUBLISH-guarded postcheck/CI step against the finished image. It fails closed
+# (exit 1) when a required SBOM or TSV is missing or empty; the bake path below
+# stays degrade-open. Required names come from [sbom.publish_gate] in mios.toml.
+_sbom_publish_gate() {
+    local toml="${MIOS_TOML:-}"
+    [ -n "$toml" ] || toml="$(_resolve_mios_toml 2>/dev/null || true)"
+    python3 -I - "$toml" "$ARTIFACT_DIR" <<'PY'
+import glob, json, os, pathlib, sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit("publish gate: tomllib unavailable")
+toml, art = sys.argv[1], sys.argv[2]
+cfg = {}
+if toml and os.path.isfile(toml):
+    cfg = tomllib.loads(pathlib.Path(toml).read_text()).get("sbom", {}).get("publish_gate", {})
+cdx = cfg.get("cyclonedx_glob", "mios-sbom-*.cyclonedx.json")
+spdx = cfg.get("spdx_glob", "mios-sbom-*.spdx.txt")
+tsvs = cfg.get("tsvs", ["binaries.tsv", "bound-images.tsv", "models.tsv"])
+bad = []
+def pick(g):
+    m = sorted(glob.glob(os.path.join(art, g)))
+    return m[-1] if m else None
+f = pick(cdx)
+if not f:
+    bad.append(f"missing CycloneDX SBOM ({cdx})")
+else:
+    try:
+        d = json.load(open(f))
+        if d.get("bomFormat") != "CycloneDX" or not d.get("components"):
+            bad.append(f"CycloneDX SBOM has no components: {os.path.basename(f)}")
+    except Exception as e:
+        bad.append(f"CycloneDX SBOM unreadable: {os.path.basename(f)}: {e}")
+f = pick(spdx)
+if not f:
+    bad.append(f"missing SPDX SBOM ({spdx})")
+elif "SPDXVersion" not in open(f, errors="replace").read():
+    bad.append(f"SPDX SBOM empty or malformed: {os.path.basename(f)}")
+for t in tsvs:
+    p = os.path.join(art, t)
+    if not os.path.isfile(p) or not any(l.strip() for l in open(p, errors="replace")):
+        bad.append(f"missing or empty {t}")
+for b in bad:
+    print(f"SBOM PUBLISH GATE FAIL: {b}", file=sys.stderr)
+if bad:
+    sys.exit(1)
+print(f"SBOM publish gate: ok ({art})")
+PY
+}
+if [ "${MIOS_SBOM_ASSERT:-0}" = 1 ]; then
+    _sbom_publish_gate
+    exit $?
 fi
 
 # Python third-party surface (task_1712): freeze the resolved agent venv into a

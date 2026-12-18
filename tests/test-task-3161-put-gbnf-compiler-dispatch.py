@@ -27,7 +27,8 @@ class Retired(unittest.TestCase):
 
     def test_no_live_reference(self):
         hits = [h for h in live_references(ROOT)
-                if h.name != pathlib.Path(__file__).name
+                if h.name not in (pathlib.Path(__file__).name,
+                                  "test-task-928-put-gbnf-compiler-dispatch.py")
                 and h != TOML]
         self.assertEqual(hits, [])
         self.assertNotIn("test-json-grammar-compiler", TOML.read_text())

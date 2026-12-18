@@ -53,10 +53,15 @@ def run_gen(tmp, root, fail=False, bin_path=None):
     assert os.path.realpath(root) != "/"
     dest = os.path.join(tmp, "dest")
     stub = os.path.join(tmp, "mios-unit-gen")
-    with open(stub, "w") as fh:
-        fh.write(STUB)
-    os.chmod(stub, 0o755)
     log = os.path.join(tmp, "stub.log")
+    # 33b runs the binary under `env -i`, so the stub cannot read STUB_LOG/STUB_FAIL/REF
+    # from its environment: bake them into the stub text instead.
+    head = "#!/bin/sh\nSTUB_LOG='%s'\nREF='%s'\n" % (log, REF)
+    if fail:
+        head += "STUB_FAIL=1\n"
+    with open(stub, "w") as fh:
+        fh.write(head + STUB.split("\n", 1)[1])
+    os.chmod(stub, 0o755)
     env = dict(os.environ, MIOS_ROOT=root, MIOS_UNIT_DEST=dest, MIOS_UNIT_REF=REF,
                MIOS_UNIT_GEN_BIN=bin_path or stub, STUB_LOG=log, REF=REF)
     if fail:

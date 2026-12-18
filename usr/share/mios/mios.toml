@@ -23,8 +23,11 @@ use_rust_tune = true # `mios tune --dry-run|--apply` is served by `miosd tune`; 
 # and raise the second when you port or add; never the reverse.
 max_bash_scripts = 297
 min_cargo_tests = 4147
+use_rust_value_dup = true # check_no_duplicate_value_key delegates to `mios-ssot-lint value-dup` when the binary exists; false keeps the Python rule
 use_rust_names_registry = false # inert: the Rust generate-names-registry port is not the default until flipped here
 use_rust_version_check = false # inert: the Rust mios-version-check port is not the default until flipped here
+use_rust_projector = false # true: mios-dotfiles-render execs `${MIOS_PROJECTOR:-miosd} dotfiles` for every surface; false: the Python path (byte-identical rollback)
+rust_surfaces = [] # per-surface cutover while use_rust_projector=false: a call naming only these surfaces goes to the Rust projector
 
 # Per-family override of use_rust_unit_gen: false renders that family with the Python reference.
 # A family stays true until its drift-gate is green; a flip never touches the other families.
@@ -265,6 +268,8 @@ signing_cn     = "MiOS Module Signing"
 log_dir        = "/var/log/mios"
 mok_candidates = ["/etc/pki/mios/mok.der", "/etc/pki/akmods/certs/akmods-ublue.der"]
 ublue_certs    = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
+# true = the bake FAILS when any out-of-tree extra/*.ko is unsigned (automation/68-bake-kvmfr.sh); false = warn and ship unsigned (degrade-open).
+enforce_module_signing = false
 
 # ----------------------------------------------------------------------------
 # [security.licensing] -- Permissive licensing & zero copyleft taint policy (Milestone M5 / R5).
@@ -5206,6 +5211,17 @@ tag_re = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 asset = "rekor-cli-linux-{arch}"
 checksums = "rekor_checksums.txt"
 
+# ADR-0003 fetch-record gate (task_2141). Every automation/NN-*.sh that fetches
+# over the network (scurl, curl, wget, mios_fetch_verified) must also record what
+# it resolved (mios_record_resolved / record_version -> binaries.tsv). A step that
+# fetches only non-binary data is listed here with the reason; nothing is exempt
+# inline. A stale entry (file gone, or the file now records) also fails the gate.
+[security.binary_fetch_exempt]
+"06-enable-external-repos.sh" = "repo definition files, no binary"
+"21-virt.sh" = "virtio-win driver ISO shipped as data, not an executable"
+"41-services.sh" = "ttyd web page HTML baked into a page, no binary"
+"73-model-prep.sh" = "model weight files, recorded by revision in the model seed manifest"
+
 # Ruling Q4: one MiOS key plus a backup, both operator-held publisher secrets
 # (task_3536). Only the public halves ship, from the tree's usr/share/pki/containers/,
 # and the image build fails until they are there.
@@ -5242,13 +5258,14 @@ kyverno_version   = "3.5.0"
 kyverno_namespace = "kyverno"
 
 [security.privileged_quadlets]
-max_privileged_root = 12
+max_privileged_root = 13
 root = [
   "mios-radosgw.container",                 # Ceph RADOS Gateway -- uid 0 for ceph admin/storage access
   "mios-k3s.container",                     # k3s server -- uid 0 (CNI, kubelet mounts)
   "mios-forge.container",                   # Forgejo data bootstrap as 0
   "mios-forgejo-runner.container",          # CI runner (DinD / --privileged)
   "mios-pxe-hub.container",                 # PXE/TFTP/DHCP -- privileged net
+  "mios-selkies.container",                 # Selkies NVENC desktop -- upstream image runs as 0, GPU CDI device
   "mios-webtools-crawl4ai.container",       # webtools pod -- upstream image runs as 0
   "mios-webtools-firecrawl-api.container",  # webtools pod -- upstream image runs as 0
   "mios-webtools-firecrawl-worker.container", # webtools pod -- upstream image runs as 0
@@ -5297,7 +5314,7 @@ floor = [
   "CapabilityBoundingSet=bounded",
   "SystemCallFilter=@system-service",
 ]
-max_baseline = 45
+max_baseline = 52
 baseline = [
   "hermes-dashboard.service",
   "k3s-agent.service",
@@ -5309,6 +5326,13 @@ baseline = [
   "mios-agents.service",
   "mios-attest.service",
   "mios-cockpit-link.service",
+  "mios-cdi-detect.service",
+  "mios-gpu-amd.service",
+  "mios-gpu-detect.service",
+  "mios-gpu-intel.service",
+  "mios-gpu-nvidia.service",
+  "mios-gpu-pv-detect.service",
+  "mios-gpu-status.service",
   "mios-compositor.service",
   "mios-cron-director.service",
   "mios-daemon.service",
@@ -5458,10 +5482,12 @@ exempt_files = [
   '^automation/manifest\.json$',
   '^build-mios\.ps1$',
   '^etc/btop/themes/mios\.theme$',
+  '^etc/mios/theme/(mios-theme\.css|theme\.json)$',
   '^etc/skel/\.config/alacritty/alacritty\.toml$',
   '^etc/skel/\.config/gtk-3\.0/mios-colors\.css$',
   '^etc/skel/\.config/gtk-4\.0/mios-colors\.css$',
   '^src/mios-portal/install/mios-autoconfig\.cfg$',
+  '^src/mios-rs/miosd/tests/(cmd/[^/]+\.trycmd|dotfiles_golden\.rs|snapshots/[^/]+\.snap)$',
   '^src/mios-portal/src/browser/themes/custom/shared/shared\.inc\.css$',
   '^src/mios-portal/surfer\.json$',
   '^src/mios-rs/miosd/src/dotfiles/template\.rs$',
@@ -5470,12 +5496,16 @@ exempt_files = [
   '^tests/test-mobile-controls-tab\.py$',
   '^tests/test-portal-product\.py$',
   '^tests/test-portal-terminal-init\.py$',
+  '^tests/golden/userenv-projection\.snap$',
   '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
+  '^tests/test-task-2008-capture-golden-master-trycmd\.py$',
+  '^tests/test-task-2057-give-mios-resolve-miette\.py$',
   '^tests/test-task-211-uishell-services-swarm\.py$',
   '^tools/native/mios-agent-relay/src/main\.rs$',
   '^tools/native/mios-gen/src/grub\.rs$',
   '^tools/native/mios-gen/src/terminal\.rs$',
   '^tools/native/mios-gen/tests/btop_theme\.rs$',
+  '^tools/native/mios-resolver/src/diagnose\.rs$',
   '^tools/native/mios-resolver/src/palette\.rs$',
   '^tools/native/mios-resolver/tests/golden/s[0-9]_[a-z_]+\.txt$',
   '^tools/patches/tuigreet-login-account\.patch$',
@@ -6443,9 +6473,9 @@ offload_cpu          = false
 # ── Tool-surface shaping. Per-lane tool CAP (weak lanes
 # like the iGPU llama.cpp time out grammar-constraining all 71 verbs; they get a
 # capped REAL subset, never zero) + endpoints that 400 on tool_choice=required.
-# Decision (task 3161): the unused JSON-Schema->GBNF compiler (mios_grammar.py) was retired, not wired. Constrained decoding is not a shipped capability; tool_choice=required is honoured by the lane itself, bounded by lane_tool_cap.
 # Decision (task_928): no MiOS-side GBNF compiler. llama.cpp builds its own grammar from the tools payload, which
 # lane_tool_cap already bounds; the unused JSON-Schema->GBNF module (mios_grammar.py) was retired rather than kept as a false capability.
+# Decision (task 3161): the unused JSON-Schema->GBNF compiler (mios_grammar.py) was retired, not wired. Constrained decoding is not a shipped capability; tool_choice=required is honoured by the lane itself, bounded by lane_tool_cap.
 lane_tool_cap        = "igpu:12,mobile:12"
 default_tool_cap     = 16
 no_tool_choice_hints = "llm_igpu"           # [ports] keys or host:port substrings whose llama.cpp rejects tool_choice=required
@@ -13767,7 +13797,7 @@ v1_engine      = true            # V1 engine (default since vLLM 0.8, V0 removed
 # [containers.mios-llm-heavy.engine.sglang]). mios.html keeps them under Advanced.
 [ai.sglang]
 enable             = false          # documents intent; the systemd unit is the real gate (disabled by default)
-bake_model         = "stelterlab/Qwen3-30B-A3B-Instruct-2507-AWQ"   # same model as [ai.vllm], served from /usr/share/mios/vllm/model. SGLang is the HiCache CPU KV-offload engine.
+bake_model         = "stelterlab/Qwen3-30B-A3B-Instruct-2507-AWQ"   # OPT-IN payload (~16 GB, ADR-0016 D7): named here, but automation/73-model-prep.sh bakes it only when [ai].heavy_engine resolves to vllm|sglang (default "auto" = not baked; first start of the heavy lane then needs egress or `cat provision`). Same model as [ai.vllm], served from /usr/share/mios/vllm/model. SGLang is the HiCache CPU KV-offload engine.
 served_name        = "mios-heavy"   # OpenAI served-model-name (= [nodes.local-heavy].model); the same lane name vLLM serves
 mem_fraction       = 0.85           # --mem-fraction-static: the ~16GB AWQ weights need >0.66; HiCache spills the rest of the 256k KV to CPU RAM.
 tool_parser        = "qwen25"       # --tool-call-parser: Qwen3-2507 emits Qwen <tool_call> blocks (qwen25 parser handles them); SGLang's qwen25 parser fits the Qwen3 family.
@@ -16066,6 +16096,13 @@ components_name = "python-components.cyclonedx.json"
 required_imports = ["fastapi", "uvicorn", "cryptography", "websockets", "huggingface_hub", "psycopg", "tomli"]
 manifests = ["usr/lib/mios/agent-pipe/requirements.txt"]
 
+[sbom.publish_gate]
+# AI-hint: Fail-closed PUBLISH gate (task_2155). `MIOS_SBOM_ASSERT=1 automation/90-generate-sbom.sh` exits 1 unless the image carries non-empty CycloneDX + SPDX SBOMs and every listed TSV; bake stays degrade-open. Run it only when PUBLISH == 'true'.
+# AI-related: automation/90-generate-sbom.sh, tests/test-task-2155-non-empty-sbom-fail.py
+cyclonedx_glob = "mios-sbom-*.cyclonedx.json"
+spdx_glob = "mios-sbom-*.spdx.txt"
+tsvs = ["binaries.tsv", "bound-images.tsv", "models.tsv"]
+
 [packages.ai]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 # Shared agent runtime packages are resolved by pip in phase 72. Keep SDK-only
@@ -16487,7 +16524,9 @@ placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FED
   "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB",
   # mios-sunshine.container (a user Quadlet): its port and web-UI port stay [ports] references in
   # the tracked file, never literals; automation/34-render-quadlets.sh bakes them.
-  "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
+  "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB",
+  # webtools/searxng quadlets (task 2094): loopback host and crawl4ai healthz port float to the layered SSOT at start.
+  "MIOS_NETWORK_LOOPBACK", "MIOS_PORTS_CRAWL4AI_INTERNAL"]
 
 [versions]
 fedora                   = "45"   # the base image's Fedora release; 05-repos.sh refuses a build where they differ
@@ -23216,9 +23255,9 @@ Wants = "network-online.target"
 ContainerName = "mios-searxng"
 Environment = [
   "SEARXNG_BASE_URL=http://localhost:${MIOS_PORTS_SEARXNG}/",
-  "SEARXNG_BIND_ADDRESS=127.0.0.1:${MIOS_PORTS_SEARXNG}",
-  "BIND_ADDRESS=127.0.0.1:${MIOS_PORTS_SEARXNG}",
-  "GRANIAN_HOST=127.0.0.1",
+  "SEARXNG_BIND_ADDRESS=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}",
+  "BIND_ADDRESS=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_SEARXNG}",
+  "GRANIAN_HOST=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}",
   "GRANIAN_PORT=${MIOS_PORTS_SEARXNG}",
   "GRANIAN_WORKERS=2",
   "GRANIAN_BLOCKING_THREADS=8",
@@ -23259,9 +23298,9 @@ Wants = "network-online.target"
 [containers.mios-webtools-crawl4ai.Container]
 ContainerName = "mios-webtools-crawl4ai"
 Environment = [
-  "MIOS_SERVICES_WEBTOOLS_CDP_URL=${MIOS_SERVICES_WEBTOOLS_CDP_URL:-http://127.0.0.1:${MIOS_PORTS_CHROME_CDP:-9222}}",
+  "MIOS_SERVICES_WEBTOOLS_CDP_URL=${MIOS_SERVICES_WEBTOOLS_CDP_URL:-http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CHROME_CDP:-9222}}",
   "MIOS_PORTS_CRAWL4AI=${MIOS_PORTS_CRAWL4AI:-8810}",
-  "MIOS_CRAWL_BIND=127.0.0.1",
+  "MIOS_CRAWL_BIND=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}",
   "MIOS_SERVICES_WEBTOOLS_CAMOUFOX=${MIOS_SERVICES_WEBTOOLS_CAMOUFOX:-true}",
   "MIOS_SERVICES_WEBTOOLS_MIN_CHARS=${MIOS_SERVICES_WEBTOOLS_MIN_CHARS:-200}"
 ]
@@ -23270,7 +23309,7 @@ Group = "0"
 Image = "${MIOS_CRAWL4AI_IMAGE:-localhost/mios-crawl4ai-slim:latest}"
 Label = [
   "org.opencontainers.image.title=mios-webtools-crawl4ai",
-  "io.podman_desktop.openInBrowser=http://localhost:11235/healthz"
+  "io.podman_desktop.openInBrowser=http://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CRAWL4AI_INTERNAL:-11235}/healthz"
 ]
 Pod = "mios-webtools.pod"
 User = "0"
@@ -23293,9 +23332,9 @@ After = "mios-webtools-firstboot.service"
 [containers.mios-webtools-firecrawl-api.Container]
 ContainerName = "mios-webtools-firecrawl-api"
 Environment = [
-  "REDIS_URL=redis://127.0.0.1:${MIOS_PORTS_REDIS:-8565}",
-  "REDIS_RATE_LIMIT_URL=redis://127.0.0.1:${MIOS_PORTS_REDIS:-8565}",
-  "HOST=127.0.0.1",
+  "REDIS_URL=redis://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REDIS:-8565}",
+  "REDIS_RATE_LIMIT_URL=redis://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REDIS:-8565}",
+  "HOST=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}",
   "PORT=${MIOS_PORTS_FIRECRAWL:-8820}",
   "USE_DB_AUTHENTICATION=false",
   "NUM_WORKERS_PER_QUEUE=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_WORKERS:-2}",
@@ -23338,9 +23377,9 @@ Wants = "mios-webtools-redis.service"
 [containers.mios-webtools-firecrawl-worker.Container]
 ContainerName = "mios-webtools-firecrawl-worker"
 Environment = [
-  "REDIS_URL=redis://127.0.0.1:${MIOS_PORTS_REDIS:-8565}",
-  "REDIS_RATE_LIMIT_URL=redis://127.0.0.1:${MIOS_PORTS_REDIS:-8565}",
-  "HOST=127.0.0.1",
+  "REDIS_URL=redis://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REDIS:-8565}",
+  "REDIS_RATE_LIMIT_URL=redis://${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_REDIS:-8565}",
+  "HOST=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}",
   "PORT=${MIOS_PORTS_FIRECRAWL:-8820}",
   "USE_DB_AUTHENTICATION=false",
   "NUM_WORKERS_PER_QUEUE=${MIOS_SERVICES_WEBTOOLS_FIRECRAWL_WORKERS:-2}",
@@ -23710,6 +23749,8 @@ seat_side = [
   "mios-ttyd-bash",             # browser pty
   "mios-ttyd-powershell",       # browser pty
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
+  "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
+  "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -23996,7 +24037,6 @@ mios-llm-heavy     = ["gpu-serving", "service-plane"]
 # The rest of the service plane: offloaded wholesale on a seat.
 mios-adguard                   = ["service-plane"]
 mios-cockpit-link              = ["service-plane"]
-mios-code-server               = ["service-plane"]
 mios-cpu-node                  = ["service-plane"]
 mios-forge                     = ["service-plane"]
 mios-forgejo-runner            = ["service-plane"]
@@ -25171,6 +25211,13 @@ bootstrap_only_keys = []
 diverged_files      = []
 reason              = ""
 
+# [template_exclude] -- shared vendored/generated exclude for every [templates.*] match. A tracked file
+# with any of these directory names in its path is never claimed by a template and is not counted as
+# checked (check-template-conformance and mios-template-conform). Lives beside [templates] rather than
+# inside it because every key of [templates] is a template type (mios new, template compile).
+[template_exclude]
+globs = ["target/", "dist/", "node_modules/", "web_dist/", "__pycache__/", ".git/", "vendor/"]
+
 [templates.adr]
 match = "^usr/share/doc/mios/adr/\\d{4}-.*\\.md$"
 comment = "md"
@@ -25323,7 +25370,7 @@ dest_dir = "tools/native"
 emit = "directory"
 
 [templates.typescript]
-match = "^[\\w./-]+\\.ts$"
+match = "^(usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+\\.ts$"
 comment = "slash"
 required_header = true
 required_markers = []
@@ -25334,7 +25381,7 @@ name_suffix = ".ts"
 emit = "file"
 
 [templates.powershell]
-match = "^[\\w./-]+\\.ps1$"
+match = "^((usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+|[\\w.-]+)\\.ps1$"
 comment = "hash"
 required_header = true
 required_markers = []
@@ -25345,7 +25392,7 @@ name_suffix = ".ps1"
 emit = "file"
 
 [templates.toml-config]
-match = "^[\\w./-]+\\.toml$"
+match = "^((usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+|[\\w.-]+)\\.toml$"
 comment = "hash"
 required_header = true
 required_markers = []
@@ -25378,7 +25425,7 @@ fixed_name = "Kitfile"
 emit = "file"
 
 [templates.json-schema]
-match = "^[\\w./-]+\\.json$"
+match = "^(usr|etc|var|srv|tools|automation|src|tests|installation|powershell|config)/[\\w./-]+\\.json$"
 comment = "hash"
 required_header = false
 required_markers = []
@@ -26325,6 +26372,51 @@ uid         = "1000"
 gid         = "1000"
 filename    = "mockname.py"
 path        = "usr/lib/mios/agent-pipe/mios_pipe/mockname.py"
+# Generator-rendered tokens: artifact-prompt (ap_*, rendered by xtask from [artifacts.daily]) and
+# research-prompt. `mios new` fills these with the defaults below so a scaffold never ships {{...}};
+# the drift check requires every {{token}} under usr/share/mios/templates/ to be declared here.
+mios_short_sha       = "0000000"
+project_name         = "mock-project"
+version_or_unknown   = "unknown"
+run_date_iso8601     = "2026-07-17"
+prior_report_or_none = "none"
+ap_blocked                  = "<ap_blocked>"
+ap_bundle                   = "<ap_bundle>"
+ap_cadence                  = "<ap_cadence>"
+ap_consumer                 = "<ap_consumer>"
+ap_contents_api_pattern     = "<ap_contents_api_pattern>"
+ap_dataset_format_enum      = "<ap_dataset_format_enum>"
+ap_file_dpo                 = "<ap_file_dpo>"
+ap_file_manifest            = "<ap_file_manifest>"
+ap_file_oci                 = "<ap_file_oci>"
+ap_file_sft                 = "<ap_file_sft>"
+ap_head_table               = "<ap_head_table>"
+ap_manifest_schema_name     = "<ap_manifest_schema_name>"
+ap_manifest_schema_version  = "<ap_manifest_schema_version>"
+ap_oci_layer_root           = "<ap_oci_layer_root>"
+ap_oci_layout_version       = "<ap_oci_layout_version>"
+ap_outputs_table            = "<ap_outputs_table>"
+ap_rejected                 = "<ap_rejected>"
+ap_repo_enum                = "<ap_repo_enum>"
+ap_scheduler                = "<ap_scheduler>"
+ap_scheduler_item           = "<ap_scheduler_item>"
+ap_self_contents_api        = "<ap_self_contents_api>"
+ap_self_head_api            = "<ap_self_head_api>"
+ap_self_sha                 = "<ap_self_sha>"
+ap_self_url                 = "<ap_self_url>"
+ap_self_url_fallback        = "<ap_self_url_fallback>"
+ap_sha_tokens               = "<ap_sha_tokens>"
+ap_split_rule               = "<ap_split_rule>"
+ap_sub_instructions         = "<ap_sub_instructions>"
+ap_submitted                = "<ap_submitted>"
+ap_task_id                  = "<ap_task_id>"
+ap_task_skill_line          = "<ap_task_skill_line>"
+ap_task_title               = "<ap_task_title>"
+ap_verdict_enum             = "<ap_verdict_enum>"
+ap_verdict_prefix           = "<ap_verdict_prefix>"
+ap_verdict_table            = "<ap_verdict_table>"
+ap_verdict_words            = "<ap_verdict_words>"
+ap_web_file_pattern         = "<ap_web_file_pattern>"
 
 # ----------------------------------------------------------------------------
 # [template_gate] -- `just template-gate` (tools/template-gate.sh): the template
@@ -27458,7 +27550,7 @@ ratchet_headroom_lines_pct = 1
 # drain goal: 54941 (floor before the step-16 re-baseline)
 max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)
-max_ps_lines      = 36322  # no new PowerShell-as-program (Law 14)
+max_ps_lines      = 36286  # no new PowerShell-as-program (Law 14)
 max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 max_libexec_verbs     = 338  # verbs only; 8 verbs folded into subdirs (task_1008); retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
@@ -28476,12 +28568,12 @@ tier = "unit"
 # Suites that are tracked but not run by a tier. Each reason is a measurement,
 # not a judgement; see [ci].max_exempt_suites.
 [ci.exempt]
-"tests/bake-smoke.sh" = "takes an image reference as its argument; the build and smoke jobs invoke it against the image they just produced"
-"tests/drift-gate-readonly.sh" = "a developer convenience wrapper over the gate tier; running it would duplicate that tier"
-"tests/drift-parity.sh" = "compares the bash gate against miosd drift-check --parity and needs the miosd binary built"
+"tests/bake-smoke.sh" = "takes an image reference as its argument; the build and smoke jobs invoke it against the image they just produced -- task_1417"
+"tests/drift-gate-readonly.sh" = "a developer convenience wrapper over the gate tier; running it would duplicate that tier -- task_2334"
+"tests/drift-parity.sh" = "compares the bash gate against miosd drift-check --parity and needs the miosd binary built -- task_2334"
 "tests/test-expand-from.py" = "the open-url-fallback-chain skill resolves to not_found, so the suite sees 0 steps where it expects 3 -- task_2330"
 "tests/test-reflection.py" = "needs a reachable refine backend; every connection attempt fails and reflection returns None -- task_2331"
-"tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier"
+"tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier -- task_1737"
 
 [ci.unclaimed]
 # Shrink-only baseline of test-named files no tier runs, found when the claim
@@ -31332,14 +31424,14 @@ comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=)
 [units."mios-wsl-early.service".Unit]
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 DefaultDependencies = 'no'
 After = 'systemd-tmpfiles-setup-dev.service systemd-remount-fs.service'
 Before = 'sysinit.target basic.target shutdown.target'
 Conflicts = 'shutdown.target'
 
 [units."mios-wsl-early.service".Service]
-ExecStart = '/usr/libexec/mios/wsl-early'
+ExecStart = "/bin/sh -c '/usr/bin/miosd wsl early || exec /usr/libexec/mios/wsl-early'"
 comment_1 = "# Intentionally no sandboxing: this unit is what makes sandboxing possible\n# for everything else. Setting any of {PrivateTmp, ProtectSystem,\n# ReadWritePaths, ...} here would deadlock on the very issue we're fixing."
 
 [units."mios-wsl-early.service".Install]
@@ -31591,7 +31683,7 @@ WantedBy = 'multi-user.target'
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker)"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'hermes-worker.service multi-user.target'
 ConditionPathExists = '/usr/libexec/mios/hermes-worker-firstboot'
@@ -32651,7 +32743,7 @@ WantedBy = 'multi-user.target'
 [units."mios-firstboot.target".Unit]
 comment = "# AI-hint: Defines the mios-firstboot.target unit to orchestrate initial provisioning services (CDI and libvirtd setup; GRD setup is obsolete, remote desktop is [remote.rdp]) during the first boot sequence of the MiOS system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot provisioning"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'multi-user.target'
 Wants = 'mios-cdi-detect.service mios-libvirtd-setup.service'
 
@@ -32793,13 +32885,13 @@ Documentation = 'https://github.com/mios-developer/mios'
 comment_1 = "# The image provides the exact release objects locally. Existing worktrees,\n# history and remotes are preserved; an idempotent check adds the configured\n# Forge remote after firstboot has provisioned its repository."
 After = 'mios-forge.service mios-forge-firstboot.service network-online.target'
 Wants = 'mios-forge.service network-online.target'
-ConditionPathExists = "/usr/libexec/mios/git-root-init.sh"
+ConditionPathExists = "/usr/bin/miosd"
 comment_2 = "# The helper validates image seed provenance and target topology before writing."
 
 [units."mios-git-root-init.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-ExecStart = '/usr/libexec/mios/git-root-init.sh'
+ExecStart = '/usr/bin/miosd root git-init'
 TimeoutStartSec = '180'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
@@ -33137,7 +33229,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-firstboot.service".Unit]
 comment = "# AI-hint: Initializes the Hermes gateway by generating the api.env file and ensuring the config.yaml matches the current schema, acting as a self-healing pre-boot step to provide required credentials and configuration for...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Agent first-boot config + key generation"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# Runs before the DIRECT-install hermes-agent.service so the gateway\n# starts with a valid $HERMES_HOME/config.yaml + api.env already on\n# disk. The pre-2026-05-14 ordering targeted mios-hermes.service /\n# mios-hermes-workspace.service -- both deleted when the Hermes\n# container Quadlets were removed; hermes-agent.service is the runtime\n# now."
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'mios-agent-pipe.service multi-user.target'
@@ -33207,7 +33299,7 @@ WantedBy = 'graphical.target'
 [units."mios-k3s-cluster-config.service".Unit]
 comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target'
 Before = 'k3s-agent.service k3s.service mios-k3s.service'
 
@@ -33670,7 +33762,7 @@ EnvironmentFile = '-/etc/mios/userenv.sh'
 comment_2 = '# Inline-default the knobs so the unit is correct even with no env file present.'
 Environment = ['MIOS_PGVECTOR_BACKUP_ENABLE=true', 'MIOS_PGVECTOR_BACKUP_DIR=/var/lib/mios/backups', 'MIOS_PGVECTOR_BACKUP_KEEP=7', 'MIOS_PGVECTOR_USER=mios', 'MIOS_PGVECTOR_DB=mios']
 comment_3 = "# SSOT [ports].pgvector: the pgvector container's postgres listens on that\n# port (Exec=postgres -c port=...), NOT the standard 5432. The value renders from\n# [ports].pgvector, and the shell fallback below expands from it."
-"Environment#2" = 'MIOS_PORTS_PGVECTOR=${MIOS_PORT_PGVECTOR}'
+"Environment#2" = 'MIOS_PORTS_PGVECTOR=${MIOS_PORTS_PGVECTOR}'
 comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME\n# proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the\n# pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach\n# it (silent degrade). podman needs its runtime and storage locks writable, so the\n# strict filesystem confinement below opens exactly those paths plus the dump dir."
 ProtectSystem = 'strict'
 ReadWritePaths = '/var/lib/mios /run /var/lib/containers'
@@ -34301,7 +34393,7 @@ RandomizedDelaySec = '120'
 WantedBy = 'timers.target'
 
 [units."mios-verify-root.service".Unit]
-comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/verify-root.sh to validate the integrity of the root filesystem during early boot, gated by the presence of /run/ostree-booted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that executes miosd root verify (fail-closed port of verify-root.sh) to validate the integrity of the root filesystem during early boot, gated by the presence of /run/ostree-booted.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Root Filesystem Verification"
 Documentation = 'file:///usr/share/doc/mios/COMPOSEFS-VERIFICATION.md'
 DefaultDependencies = 'no'
@@ -34313,7 +34405,7 @@ ConditionPathExists = '/run/ostree-booted'
 
 [units."mios-verify-root.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/libexec/mios/verify-root.sh'
+ExecStart = '/usr/bin/miosd root verify'
 RemainAfterExit = 'yes'
 comment_1 = "\n# Hardening -- this unit runs very early and touches no writable state."
 ProtectSystem = 'strict'
@@ -34479,7 +34571,7 @@ WantedBy = "multi-user.target"
 [units."mios-wsl-firstboot.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/wsl-firstboot to perform one-time initialization tasks specifically for WSL2 instances if the first-boot flag is not yet set.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 First Boot Initialization"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 ConditionVirtualization = 'wsl'
 ConditionPathExists = '!/var/lib/mios/.wsl-firstboot-done'
 After = 'local-fs.target'
@@ -34513,14 +34605,14 @@ After = 'local-fs.target'
 Before = 'mios-role.service'
 
 [units."mios-wsl-init.service".Service]
-ExecStart = '/usr/libexec/mios/wsl-init'
+ExecStart = "/bin/sh -c '/usr/bin/miosd wsl init || exec /usr/libexec/mios/wsl-init'"
 
 [units."mios-wsl-init.service".Install]
 
 [units."mios-wsl-interop-priority.service".Unit]
 comment = "# AI-hint: Disables WINE binfmt_misc handlers for windows/windowsPE to ensure WSL's WSLInterop handles .exe files, preventing Windows binaries from being incorrectly launched via WINE instead of the host OS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe)"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers\n# `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by\n# magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`\n# (interpreter /init), running a real Windows exe (powershell.exe, cmd.exe,\n# msrdc, the OS-control executor) launches it under WINE instead of on the real\n# Windows host -- so MiOS-Agent OS-control (window-list, launch verify, the\n# Windows executor) goes BLIND (count:0, WINE fixme noise in JSON). The WSL\n# 2.8.x upgrade re-ordered binfmt so WINE won. Operator-hit 2026-06-06.\n#\n# Fix: after systemd-binfmt registers everything, DISABLE the WINE handlers so\n# WSLInterop handles .exe. WINE apps still run via explicit `wine app.exe` (and\n# their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via\n# binfmt is dropped, which is the right trade for a WSL distro whose primary job\n# is real-Windows interop."
 After = 'systemd-binfmt.service'
 Wants = 'systemd-binfmt.service mios-wsl-keepalive.service'
@@ -34535,7 +34627,7 @@ WantedBy = 'multi-user.target default.target'
 comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.\n# AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target"
 comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the login (uid 1000)\n# on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
 Description = "'MiOS' WSL2 user-runtime-dir fallback"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target systemd-sysusers.service'
 Before = 'multi-user.target'
 
@@ -35168,7 +35260,7 @@ WantedBy = 'default.target'
 [user_units."mios-wsl-theme-bridge.service".Unit]
 comment = "# AI-hint: Systemd user service that executes a script to sync Windows system registry light/dark modes with GNOME gsettings color-schemes specifically for WSL environments.\n# AI-related: /usr/libexec/mios/wsl-theme-bridge.sh, default.target"
 Description = "'MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme)"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# WSL-only. On bare metal / Hyper-V / QEMU MiOS hosts the Windows\n# registry isn't reachable and the Wayland compositor is GNOME's own,\n# so theme propagation happens through the regular xdg-desktop-portal\n# path -- no bridge needed (or possible)."
 ConditionVirtualization = 'wsl'
 ConditionPathIsDirectory = '/mnt/wslg'
@@ -35427,7 +35519,7 @@ ignore = ["var/cache/*", "var/log/*", "run/*", "tmp/*", "usr/share/mios/build-in
 compare_mtime = true
 [namespace_bijection]
 comment = "# AI-hint: Env names intentionally derived from more than one SSOT path; tools/namespace-bijection.py fails any other shared name and any stale entry.\n"
-allowed = ["MIOS_FIELD_LIVE_CHAT_PORT", "MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_SSH_PORT", "MIOS_USER_FULLNAME"]
+allowed = ["MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_USER_FULLNAME"]
 [verify_snapshot]
 # AI-hint: Isolated verification trees: tools/mios-verify-snapshot adds a detached scratch worktree at a named commit so measurements never read a tree another agent is editing.
 # AI-related: tools/mios-verify-snapshot, tests/test-task-2439-concurrent-agent-shares-this.py
@@ -35459,6 +35551,13 @@ akmods_certs = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs
 strict_files = [
   "usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py",
   "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/kvgc.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/models.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/promptfmt.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/promptver.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/tokenize.py",
 ]
 # Resolver first (public API: load_merged / section / colors), then the projectors under tools/lib.
 next_files = [
@@ -35551,7 +35650,6 @@ blocked_aliases = [
   "MIOS_AI_MEMORY_DIR",
   "MIOS_CODEMODE_WORKSPACE_ROOT",
   "MIOS_CODERUN_WORKSPACE_ROOT",
-  "MIOS_FRONTIER_STREAM_PATH",
   "MIOS_TOML",
 ]
 # AI-hint: cargo-mutants mutation testing (task_2181); survivors = behaviour no test observes.

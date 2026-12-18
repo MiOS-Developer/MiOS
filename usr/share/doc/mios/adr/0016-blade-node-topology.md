@@ -556,6 +556,14 @@ operator can weigh. And `[ai.vllm].bake_model` is baked by default while `[ai.vl
 which is not Law 12 discipline but an unreviewed default; the payload, not the image, is what should
 become opt-in there.
 
+**Decision (task_3191): option (a), opt-in.** The vLLM/SGLang AWQ snapshot (~16 GB, the SSOT's
+figure; not re-measured, because weighing it needs the Hugging Face download an offline lane cannot
+make) is baked only when `[ai].heavy_engine` resolves to `vllm` or `sglang`
+(`automation/73-model-prep.sh`). The default `auto` bakes nothing, so a seat, `headless` or
+`controller` blade no longer carries weights for a lane it cannot start. The cost moves to the
+minority that enables the lane: its first start needs egress (or `cat provision` from MiOS-Data),
+which is a documented, chosen exception to Law 12, and the build log now says so.
+
 ### 8. A seat is stateless by definition, and skew between seat and blade must be visible
 
 Memory, sessions, skills and events live on the blade. A seat keeps nothing, which is the honest

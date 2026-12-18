@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: The three largest drift checks, lifted out of their shell heredocs so they can be imported, linted and tested.
 # AI-related: mios_manifest, mios_capreg, mios_surface, mios_comments, /usr/libexec/mios/mios-resolver, /usr/share/mios/mios.toml, mios-resolver, mios-env-snapshot, mios-drift-ctx-test, mios-bootstrap
-# AI-functions: check_resolver_differential_parity, check_legibility_ratchet, lines, _is_generated, check_no_inert_ssot_tables, check_no_duplicate_value_key, emit, esc, unesc, _shape, check_unwired_modules
+# AI-functions: check_ratchet_ceilings_present, check_resolver_differential_parity, check_legibility_ratchet, lines, _is_generated, check_no_inert_ssot_tables, check_no_duplicate_value_key, emit, esc, unesc, _shape, check_unwired_modules
 """Each subcommand is one check: it prints violations and exits non-zero.
 
 They lived as heredocs inside the shell gate, where nothing could import or
@@ -5288,9 +5288,9 @@ def check_doc_port_scheme() -> int:
     # Code surface scanning (task_946 / LAW5-01).
     code_exemptions, scanned_exempt_hits = set(exemptions), set()
     max_ex = docs.get("max_retired_code_exemptions")
-    if max_ex is not None and (type(max_ex) is not int or max_ex < 0):
-        viol.append("[docs].max_retired_code_exemptions must be a nonnegative integer")
-    elif max_ex is not None and len(code_exemptions) != max_ex:
+    if type(max_ex) is not int or max_ex < 0:
+        viol.append("[docs].max_retired_code_exemptions is absent or not a nonnegative integer -- no ceiling is configured")
+    elif len(code_exemptions) != max_ex:
         tag = "EXCEEDS ceiling" if len(code_exemptions) > max_ex else "is BELOW ceiling"
         viol.append(f"[docs].retired_code_exemptions count {len(code_exemptions)} {tag} {max_ex}" +
                     (" -- lower max_retired_code_exemptions to lock in progress" if len(code_exemptions) < max_ex else ""))
@@ -5728,6 +5728,52 @@ def check_config_history() -> int:
     return subprocess.run([sys.executable, t]).returncode
 
 
+# Every shrink-only ratchet ceiling the checks above read, by TOML path. A ceiling that is
+# absent leaves its gate with nothing to compare against, which looks like a pass. Each entry
+# is asserted present here (and never defaulted to the current measurement).
+_RATCHET_CEILINGS = (
+    ("legibility", ("max_tracked_files", "max_tracked_mb", "max_shell_lines", "max_ps_lines",
+                    "max_tooling_python_lines", "max_libexec_verbs", "max_top_level_entries",
+                    "max_directories", "max_tree_depth", "max_automation_phases",
+                    "max_bootstrap_files")),
+    ("docs", ("max_unmigrated_narrative", "max_overlong_hints", "max_stale_refs",
+              "max_undocumented_components", "max_retired_code_exemptions")),
+    ("resolver", ("max_key_divergence", "max_value_divergence")),
+    ("testing.negative_coverage_exempt", ("max_exempt",)),
+    ("langx", ("libexec_bash_ceiling",)),
+)
+
+
+def _missing_ratchet_ceilings(data) -> list:
+    """Names of every ratchet ceiling absent or not a nonnegative number in `data`."""
+    def _bad(v):
+        return isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
+    out = []
+    for path, keys in _RATCHET_CEILINGS:
+        node = data
+        for part in path.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        for k in keys:
+            if not isinstance(node, dict) or _bad(node.get(k)):
+                out.append("[%s].%s" % (path, k))
+    crates = (((data.get("testing") or {}).get("rust_coverage") or {}).get("crates") or {})
+    for name, spec in sorted(crates.items()):
+        if not isinstance(spec, dict) or _bad(spec.get("floor")):
+            out.append("[testing.rust_coverage.crates.%s].floor" % name)
+    return out
+
+
+def check_ratchet_ceilings_present() -> int:
+    import os, tomllib
+    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        data = tomllib.load(fh)
+    missing = _missing_ratchet_ceilings(data)
+    for key in missing:
+        print("%s is absent or not a nonnegative number -- the ratchet has no ceiling to compare against" % key)
+    return 1 if missing else 0
+
+
 _SUBCOMMAND_NAMES = (
     "agent-schema",
     "firstboot-tier", "bound-image-store", "cephfs-ssot", "verb-stub-backends", "no-bare-port-literals",
@@ -5752,7 +5798,7 @@ _SUBCOMMAND_NAMES = (
     "unit-dependency-closure", "docs-ratchet", "generator-host-parity",
     "doc-port-scheme", "blade-reconcile-schema", "memory-poisoning-scan",
     "preset-roster-complete", "portal-product", "no-adhoc-httpx-client", "hex-literal-leak",
-    "config-history",
+    "config-history", "ratchet-ceilings-present",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 

@@ -155,9 +155,146 @@ pub fn merge_dropins(base: &Value, dropins: &[(String, Value)]) -> Value {
     out
 }
 
+/// Section path the walk never descends into (mios_toml.walk).
+pub const WALK_SKIP_PATH: &str = "routing.domains";
+
+/// Flatten `data` into `(dotted_path, leaf)` pairs, in table order, skipping
+/// the `routing.domains` subtree. Twin of mios_toml.walk(); a non-table input
+/// yields nothing.
+pub fn walk(data: &Value) -> Vec<(String, Value)> {
+    fn go(t: &toml::Table, prefix: &str, out: &mut Vec<(String, Value)>) {
+        for (k, v) in t {
+            let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+            if path == WALK_SKIP_PATH {
+                continue;
+            }
+            match v {
+                Value::Table(child) => go(child, &path, out),
+                leaf => out.push((path, leaf.clone())),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Value::Table(t) = data {
+        go(t, "", &mut out);
+    }
+    out
+}
+
+fn list_member(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Integer(i) => i.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Boolean(b) => b.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn as_int(v: &Value) -> Option<i64> {
+    match v {
+        Value::Integer(i) => Some(*i),
+        Value::Float(f) if f.is_finite() => Some(*f as i64),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Value of a leaf as exported. Twin of mios_toml.process_val(): booleans
+/// become the strings `true`/`false`; a `ports.*` value (not `ports.stack_id`,
+/// not the pinned DNS port 53) that reads as an integer gets `stack_offset`
+/// added and stays an integer; arrays join with commas; anything else is kept.
+pub fn process_val(dotted: &str, v: &Value, stack_offset: i64) -> Value {
+    if let Value::Boolean(b) = v {
+        return Value::String(b.to_string());
+    }
+    if dotted.starts_with("ports.") && dotted != "ports.stack_id" {
+        if let Some(n) = as_int(v) {
+            if n != 53 {
+                return Value::Integer(n + stack_offset);
+            }
+        }
+    }
+    if let Value::Array(items) = v {
+        return Value::String(items.iter().map(list_member).collect::<Vec<_>>().join(","));
+    }
+    v.clone()
+}
+
+/// Rows of `alias-derivation.tsv` text as `(ports key, alias stem)`: tab
+/// separated, `#` lines and rows with fewer than two columns skipped.
+pub fn parse_alias_table(tsv: &str) -> Vec<(String, String)> {
+    tsv.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut c = l.split('\t');
+            match (c.next(), c.next()) {
+                (Some(k), Some(stem)) => Some((k.to_string(), stem.to_string())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Alias stem of `[ports]` key `key` in `tsv` (the later row wins, as in the
+/// Python reader), or None when the key has no legacy aliases.
+pub fn alias_lookup(tsv: &str, key: &str) -> Option<String> {
+    parse_alias_table(tsv).into_iter().rev().find(|(k, _)| k == key).map(|(_, s)| s)
+}
+
+/// The vendor alias table compiled in.
+pub const VENDOR_ALIAS_TSV: &str =
+    include_str!("../../../../usr/share/mios/reference/alias-derivation.tsv");
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walk_flattens_and_skips_routing_domains() {
+        let v: Value = toml::from_str("[a]\nx=1\n[a.b]\ny='s'\n[routing.domains.d]\nz=1\n[routing]\nr=2\n").unwrap();
+        let p: Vec<String> = walk(&v).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(p, ["a.b.y", "a.x", "routing.r"]);
+        assert!(walk(&Value::Integer(1)).is_empty());
+    }
+
+    #[test]
+    fn process_val_rules() {
+        let i = |n| Value::Integer(n);
+        assert_eq!(process_val("x.y", &Value::Boolean(true), 0), Value::String("true".into()));
+        assert_eq!(process_val("ports.http", &i(8080), 10000), i(18080));
+        assert_eq!(process_val("ports.dns", &i(53), 10000), i(53));
+        assert_eq!(process_val("ports.stack_id", &i(1), 10000), i(1));
+        assert_eq!(process_val("ports.s", &Value::String("80".into()), 5), i(85));
+        assert_eq!(process_val("ports.s", &Value::String("abc".into()), 5), Value::String("abc".into()));
+        assert_eq!(process_val("ai.n", &i(8080), 10000), i(8080));
+        let l: Value = toml::from_str("a=['x', 7, true]").unwrap();
+        assert_eq!(process_val("k", &l["a"], 0), Value::String("x,7,true".into()));
+    }
+
+    #[test]
+    fn alias_lookup_reproduces_the_tsv() {
+        let rows = parse_alias_table(VENDOR_ALIAS_TSV);
+        assert!(rows.len() >= 10);
+        for (k, stem) in &rows {
+            assert_eq!(alias_lookup(VENDOR_ALIAS_TSV, k).as_deref(), Some(stem.as_str()));
+        }
+        assert_eq!(alias_lookup(VENDOR_ALIAS_TSV, "guacamole_web").as_deref(), Some("GUACAMOLE"));
+        assert_eq!(alias_lookup(VENDOR_ALIAS_TSV, "no_such_port"), None);
+        assert_eq!(alias_lookup("# c\nonly\nk\tS\n", "only"), None);
+    }
+
+    #[test]
+    fn alias_rows_match_names_generated() {
+        let names = include_str!("../../../../usr/share/mios/names.generated.txt");
+        for (k, stem) in parse_alias_table(VENDOR_ALIAS_TSV) {
+            let line = names
+                .lines()
+                .find(|l| l.starts_with(&format!("ports.{k}\t")) || l.starts_with(&format!("ports.{k}  ")))
+                .unwrap_or_else(|| panic!("ports.{k} missing"));
+            assert!(line.contains(&format!("MIOS_PORT_{stem}")), "{line}");
+        }
+    }
 
     fn rules(text: &str) -> WalkRules {
         WalkRules::from_ssot(&toml::from_str::<Value>(text).unwrap())
