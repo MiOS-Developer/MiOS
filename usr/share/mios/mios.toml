@@ -5303,6 +5303,17 @@ lane = "cpu"
 api = "llamacpp"
 health_gate = true             # joins only after proof-gated native RPC serving succeeds
 
+# Wasm guest hardware allowlist (task_2566): the mios_sys_gpio_read / mios_sys_gpio_write /
+# mios_sys_i2c_transfer host imports (src/mios-rs/mios-node/src/device.rs) answer PermissionDenied
+# for any pin, bus or address not listed here. Deny-by-default: an empty list grants nothing.
+# Not an inference lane (no endpoint); the lane loaders skip it. Guests never reach /dev/mem.
+[nodes.hardware_allowlist]
+gpio_pins          = [4, 17, 27, 22]   # BCM pins a guest may read
+gpio_read_only_pins = [4]              # subset of gpio_pins a guest may read but never write
+i2c_buses          = [1]               # /dev/i2c-N buses a guest may open
+i2c_addresses      = [0x48, 0x68, 0x76, 0x77]   # 7-bit device addresses on those buses
+max_i2c_transfer_len = 256             # bytes per write or read phase
+
 # ─── Inference Lanes (WS-1 / WS-2) ────────────────────────────────────
 [lanes.light]
 stream_thinking  = true
