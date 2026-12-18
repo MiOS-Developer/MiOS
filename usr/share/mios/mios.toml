@@ -33170,3 +33170,12 @@ Driver = "bridge"
 lc_all = "C"
 tz = "UTC"
 source_date_epoch = "1700000000"
+# AI-hint: Rebuild-and-compare reproducibility gate (task_1606). tools/mios-repro-compare.py walks two rootfs trees built from one commit and fails naming the FIRST divergent path.
+# AI-related: tools/mios-repro-compare.py, tests/test-task-1606-rebuild-compare-digest-gate.py
+[repro_gate]
+doc = "Scheduled/manual only (a double image build is too costly per push): the CI job builds the image twice from one commit with the same SOURCE_DATE_EPOCH, exports both rootfs trees and runs tools/mios-repro-compare.py A B. Exit 1 names the first divergent path and why; exit 0 means identical."
+trigger = ["schedule", "workflow_dispatch"]
+compare_tool = "tools/mios-repro-compare.py"
+# Paths legitimately varying per build (fnmatch against the path relative to the root).
+ignore = ["var/cache/*", "var/log/*", "run/*", "tmp/*", "usr/share/mios/build-info.json"]
+compare_mtime = true
