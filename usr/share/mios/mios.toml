@@ -1993,7 +1993,7 @@ fail_closed = true
 tables = [
   "agent_inbox", "agent_memory", "config_event", "directory_entry", "event",
   "fact_ledger", "gateway_sessions", "kanban", "knowledge",
-  "log_digest", "mios_rag", "peer_reputation", "pending_action",
+  "log_digest", "manifest_leaf", "manifest_node", "mios_rag", "peer_reputation", "pending_action",
   "progress_ledger", "scratch", "session", "skill_invocation",
   "system_logs", "tasks", "threat_events", "tool_call",
 ]
@@ -6514,6 +6514,16 @@ evict_ttl_days      = 90     # evict evictable rows not accessed within this man
 evict_max_rows      = 50000  # hard row cap; overflow (lowest-value first) is evicted
 evict_min_access    = 1      # only evict rows recalled FEWER than this many times (1 = never recalled)
 evict_batch         = 500    # max rows removed per sweep (blast-radius bound)
+manifest_enable       = true   # POST /v1/retrieval/manifest: prune manifest.json node summaries top-down, then rank the surviving leaves
+manifest_root         = "/var/lib/mios/ai/manifest"   # directory tree of manifest.json files; an absent directory is an empty tree
+manifest_top_k        = 5      # leaf documents returned per query
+manifest_beam_width   = 3      # at most this many child branches are followed at each node
+manifest_branch_ratio = 0.5    # a child is followed only if it scores at least this fraction of the best sibling
+manifest_max_depth    = 6      # deepest level walked below the root
+manifest_min_score    = 0.0    # leaves below this cosine are dropped from a vector-ranked answer
+manifest_max_leaf_embeds = 64  # surviving leaves embedded on demand per query when no stored vector exists
+manifest_sync_max_embeds = 2000 # summaries embedded per sync; the rest stay pending until the next one
+manifest_cache_s      = 300    # seconds the on-disk tree stays cached in the gateway
 
 # ── WS-6 runtime HITL approval gate. 'enable' on by default; 'mode'
 # = 'log' (NON-BLOCKING: record + emit a hitl_request event then proceed -- the
@@ -11144,7 +11154,7 @@ connections_without_proof = ["host   all  all  127.0.0.1/32  trust", "host   all
 mios = { account = "root" }       # the administrator: sudo, and the programs that set up the database
 
 mios_memory = { may = [
-  "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
+  "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, manifest_leaf, manifest_node, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
   "SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb",
   "SELECT (id, kind, name, uid, enabled, is_admin) ON account",      # who is an administrator, never a password
 ] }

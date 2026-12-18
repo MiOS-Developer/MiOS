@@ -4226,6 +4226,16 @@ _mios_input MIOS_VERSIONS_K3S MIOS_VERSION_K3S || { return 1 2>/dev/null || exit
 : "${MIOS_KNOWLEDGE_EVICT_MIN_ACCESS:=1}"
 : "${MIOS_KNOWLEDGE_EVICT_TTL_DAYS:=90}"
 : "${MIOS_KNOWLEDGE_HOT_THRESHOLD:=5}"
+: "${MIOS_KNOWLEDGE_MANIFEST_BEAM_WIDTH:=3}"
+: "${MIOS_KNOWLEDGE_MANIFEST_BRANCH_RATIO:=0.5}"
+: "${MIOS_KNOWLEDGE_MANIFEST_CACHE_S:=300}"
+: "${MIOS_KNOWLEDGE_MANIFEST_ENABLE:=true}"
+: "${MIOS_KNOWLEDGE_MANIFEST_MAX_DEPTH:=6}"
+: "${MIOS_KNOWLEDGE_MANIFEST_MAX_LEAF_EMBEDS:=64}"
+: "${MIOS_KNOWLEDGE_MANIFEST_MIN_SCORE:=0.0}"
+: "${MIOS_KNOWLEDGE_MANIFEST_ROOT:=/var/lib/mios/ai/manifest}"
+: "${MIOS_KNOWLEDGE_MANIFEST_SYNC_MAX_EMBEDS:=2000}"
+: "${MIOS_KNOWLEDGE_MANIFEST_TOP_K:=5}"
 : "${MIOS_KNOWLEDGE_RANK_ACCESS:=0.02}"
 : "${MIOS_KNOWLEDGE_RANK_AGE:=0.3}"
 : "${MIOS_KNOWLEDGE_RANK_HOT:=0.03}"
@@ -5267,7 +5277,7 @@ _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_HEALTH_MAY MIOS_PG_SIGNIN_ROLES_MIOS
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_HEALTH_SERVICES MIOS_PG_SIGNIN_ROLES_MIOS_HEALTH_SERVICES || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_HEALTH_SERVICES:=greenboot-healthcheck.service}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_MEMORY_MAY MIOS_PG_SIGNIN_ROLES_MIOS_MEMORY_MAY || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_MEMORY_MAY:=SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call,SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb,SELECT (id, kind, name, uid, enabled, is_admin) ON account}"
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_MEMORY_MAY:=SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, manifest_leaf, manifest_node, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call,SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb,SELECT (id, kind, name, uid, enabled, is_admin) ON account}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPERATOR_ACCOUNT MIOS_PG_SIGNIN_ROLES_MIOS_OPERATOR_ACCOUNT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPERATOR_ACCOUNT:=operator}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPERATOR_IN MIOS_PG_SIGNIN_ROLES_MIOS_OPERATOR_IN || { return 1 2>/dev/null || exit 1; }

@@ -437,7 +437,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_lanes.py` | Re-export shim for mios_pipe.routing.lanes |
 | `usr/lib/mios/agent-pipe/mios_lanes_resolver.py` | Re-export shim for mios_pipe.routing.lanes_resolver |
 | `usr/lib/mios/agent-pipe/mios_manifest.py` | Re-export shim for mios_pipe.lifecycle.manifest |
-| `usr/lib/mios/agent-pipe/mios_manifest_rag.py` | MiOS system and orchestration module providing mios manifest rag capabilities. |
+| `usr/lib/mios/agent-pipe/mios_manifest_rag.py` | Manifest-guided tree retrieval: prune node summaries top-down, then rank surviving leaves by vector similarity. |
 | `usr/lib/mios/agent-pipe/mios_mcp.py` | Declarative MCP server lifecycle manager and dynamic tool schema converter in agent-pipe. |
 | `usr/lib/mios/agent-pipe/mios_mcp_schema.py` | Strict OpenAI tool schemas and caller-owned function/custom namespace projection. |
 | `usr/lib/mios/agent-pipe/mios_mcp_transport.py` | Upstream FOSS MCP SDK v2 client transports for stdio, Streamable HTTP and legacy SSE. |

@@ -4784,6 +4784,82 @@ async def v1_system_psi() -> JSONResponse:
     """task_429: Linux PSI telemetry, resource stall averages, and load-shedding status."""
     return JSONResponse(get_psi_monitor().get_metrics_dict())
 
+_MANIFEST_TREE: dict[str, Any] = {"at": 0.0, "root": "", "rag": None}
+
+def _manifest_tuning() -> dict[str, Any]:
+    return {
+        "top_k": _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_TOP_K", "manifest_top_k", 5),
+        "beam_width": _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_BEAM_WIDTH", "manifest_beam_width", 3),
+        "branch_ratio": _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_BRANCH_RATIO", "manifest_branch_ratio", 0.5, float),
+        "max_depth": _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_MAX_DEPTH", "manifest_max_depth", 6),
+        "min_score": _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_MIN_SCORE", "manifest_min_score", 0.0, float),
+    }
+
+def _manifest_disk_tree(tuning: dict[str, Any], fresh: bool = False):
+    import copy
+    from mios_manifest_rag import load_manifest_tree
+    root = str(os.environ.get("MIOS_KNOWLEDGE_MANIFEST_ROOT")
+               or _KN_TOML.get("manifest_root") or "/var/lib/mios/ai/manifest")
+    ttl = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_CACHE_S", "manifest_cache_s", 300, float)
+    cached = _MANIFEST_TREE
+    if fresh or cached["rag"] is None or cached["root"] != root \
+            or time.time() - cached["at"] >= ttl:
+        cached.update(at=time.time(), root=root, rag=load_manifest_tree(root))
+    rag = copy.copy(cached["rag"])
+    for key, value in tuning.items():
+        setattr(rag, key, value)
+    return rag
+
+@app.post("/v1/retrieval/manifest")
+async def v1_retrieval_manifest(request: Request) -> JSONResponse:
+    """task_3221: manifest-guided tree retrieval (action=query) and tree-to-Postgres sync (action=sync)."""
+    from mios_pipe.kernel.config import _cfg_bool
+    if not _cfg_bool(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_ENABLE", "manifest_enable", True):
+        return JSONResponse(status_code=404, content={"error": "manifest retrieval is disabled"})
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "a JSON object is required"})
+    import mios_manifest_rag as _mrag
+
+    async def _embed(text: str, prefix: str):
+        return await _embed_one(text, prefix=prefix, caller="manifest_retrieval")
+
+    tuning = _manifest_tuning()
+    action = str(body.get("action") or "query")
+    if action == "sync":
+        rag = await asyncio.to_thread(_manifest_disk_tree, tuning, True)
+        out = await _mrag.sync_to_pg(
+            rag, _mios_pg.execute, _embed, emb_version=EMB_VERSION,
+            max_embeds=_cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_SYNC_MAX_EMBEDS",
+                                "manifest_sync_max_embeds", 2000))
+        if out is None:
+            return JSONResponse(status_code=503, content={"error": "the database is unavailable"})
+        return JSONResponse({"object": "manifest.sync", **out})
+    if action != "query":
+        return JSONResponse(status_code=400, content={"error": f"Unknown action: {action}"})
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return JSONResponse(status_code=400, content={"error": "query must be a non-empty string"})
+    try:
+        tuning["top_k"] = min(50, max(1, int(body.get("top_k") or tuning["top_k"])))
+    except (TypeError, ValueError):
+        return JSONResponse(status_code=400, content={"error": "top_k must be an integer"})
+    flat = body.get("flat") is True
+    found = None if flat else await _mrag.pg_retrieve(_mios_pg.execute, query, _embed, **tuning)
+    if found is None:
+        rag = await asyncio.to_thread(_manifest_disk_tree, tuning)
+        found = await _mrag.aretrieve(
+            rag, query, _embed, flat=flat,
+            max_leaf_embeds=_cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_MAX_LEAF_EMBEDS",
+                                     "manifest_max_leaf_embeds", 64))
+        found[1].setdefault("source", "manifest")
+    docs, stats = found
+    return JSONResponse({"object": "manifest.retrieval", "query": query,
+                         "documents": docs, "stats": stats})
+
 globals()["portal_stats_logic"] = sys.modules["mios_portal"].portal_stats_logic
 globals()["portal_service_detail_logic"] = sys.modules["mios_portal"].portal_service_detail_logic
 globals()["portal_swarm_logic"] = sys.modules["mios_portal"].portal_swarm_logic
