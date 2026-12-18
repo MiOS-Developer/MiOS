@@ -366,7 +366,6 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   │   ├─ mios-wslg.sh                  WSLg detection
 │   │   └─ zz-mios-motd.sh               last-in-order MOTD render
 │   ├─ fapolicyd/fapolicyd.rules     fapolicyd trust rules (deny-by-default)
-│   ├─ sysusers.d/cephadm.conf       ceph admin user
 │   └─ wsl.conf                      WSL2 config (force-installed in 08-system-files-overlay)
 │
 ├─ var/lib/mios/                  runtime mutable (created at first boot via tmpfiles.d)

@@ -1,3 +1,5 @@
+<!-- AI-hint: Mutation audit of the drift gate heredocs (task 2391): which checks turn red under a deliberate edit, and the follow-up for the remaining check_* subcommands. -->
+<!-- AI-related: automation/98-drift-checks.sh, tools/drift-checks.py, tests/test-task-2391-audit-remaining-gate-heredocs.py -->
 # Gate heredoc mutation audit (task 2391)
 
 Row premise (53 heredocs, 2340 lines) is stale: c315d40f6 moved the gate's Python into

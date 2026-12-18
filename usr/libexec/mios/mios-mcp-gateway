@@ -13,6 +13,9 @@ its identity headers reach the MCP servers. The dedicated agents backend revalid
 mios-tailscale-sync writes the settings file (argv[1]) from [mcp.gateway] and the tailnet's name. Without
 that file the gateway knows no host of its own, so it refuses everything.
 """
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import asyncio

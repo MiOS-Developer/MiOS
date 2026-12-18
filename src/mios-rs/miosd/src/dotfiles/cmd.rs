@@ -37,8 +37,11 @@ pub fn classify(rests: &[String]) -> Class {
 
 /// Group engine output lines by surface, preserving first-seen order.
 pub fn parse_surfaces(raw: &str) -> Vec<(String, Vec<String>)> {
-    let re = Regex::new(r"^\[mios-dotfiles-render\] (?:diff|apply) ([A-Za-z0-9_-]+): (.*)$").unwrap();
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let Ok(re) = Regex::new(r"^\[mios-dotfiles-render\] (?:diff|apply) ([A-Za-z0-9_-]+): (.*)$")
+    else {
+        return out;
+    };
     for line in raw.lines() {
         if let Some(c) = re.captures(line.trim()) {
             let (n, r) = (c[1].to_string(), c[2].to_string());
@@ -52,14 +55,19 @@ pub fn parse_surfaces(raw: &str) -> Vec<(String, Vec<String>)> {
 }
 
 fn dest_of(rests: &[String]) -> String {
-    let up = Regex::new(r"up-to-date \((.*)\)$").unwrap();
-    let would = Regex::new(r"WOULD-write (.*?) \[").unwrap();
-    let wrote = Regex::new(r"^wrote (.*)$").unwrap();
+    let patterns: Vec<Regex> = [
+        r"up-to-date \((.*)\)$",
+        r"WOULD-write (.*?) \[",
+        r"^wrote (.*)$",
+    ]
+    .iter()
+    .filter_map(|p| Regex::new(p).ok())
+    .collect();
     for r in rests {
         if r.contains("registry") {
             return "(Windows registry HKCU\\Console\\MiOS)".into();
         }
-        for re in [&up, &would, &wrote] {
+        for re in &patterns {
             if let Some(c) = re.captures(r) {
                 return c[1].to_string();
             }

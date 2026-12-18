@@ -596,6 +596,7 @@ class TestRemoteAgentControl(unittest.IsolatedAsyncioTestCase):
         candidates = [
             ROOT / "tools/native/target" / target / "debug/mios-agent-relay",
             ROOT / "tools/native/target" / target / "release/mios-agent-relay",
+            Path("/usr/libexec/mios/mios-agent-relay"),  # the image build tests the relay it has just installed
         ]
         binary = Path(os.environ["MIOS_TEST_AGENT_RELAY"]) if os.environ.get("MIOS_TEST_AGENT_RELAY") else next((p for p in candidates if p.is_file()), candidates[0])
         self.assertTrue(binary.is_file(), "build the native relay or set MIOS_TEST_AGENT_RELAY")

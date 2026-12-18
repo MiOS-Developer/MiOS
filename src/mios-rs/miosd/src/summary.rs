@@ -219,7 +219,7 @@ pub fn gather(root: &Path) -> Facts {
         }
     }
     let osr = rd("/etc/os-release");
-    let distro = osr.lines().find(|l| l.starts_with("PRETTY_NAME")).map(|l| l.splitn(2, '=').nth(1).unwrap_or("").trim_matches('"').to_string()).unwrap_or_default();
+    let distro = osr.lines().find(|l| l.starts_with("PRETTY_NAME")).map(|l| l.split_once('=').map_or("", |(_, v)| v).trim_matches('"').to_string()).unwrap_or_default();
     let df = cmd("df", &["-h", "/"]).and_then(|s| {
         let w: Vec<String> = s.lines().last()?.split_whitespace().map(String::from).collect();
         (w.len() >= 5).then(|| [w[1].clone(), w[2].clone(), w[3].clone(), w[4].clone()])

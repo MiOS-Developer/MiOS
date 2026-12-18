@@ -3,6 +3,9 @@
 # AI-related: /usr/lib/pam.d/system-auth, /usr/libexec/mios/mios-pg-query, /usr/share/mios/mios.toml
 # AI-functions: load_cephfs_config, get_user_info, run_cmd, log_event, cmd_validate, cmd_create, cmd_delete, main
 """mios-cephfs-provision -- CephFS user subvolume + keyring provisioning utility."""
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 

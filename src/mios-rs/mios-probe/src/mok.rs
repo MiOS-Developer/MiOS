@@ -169,10 +169,10 @@ fn status(root: &Path, cfg: &Cfg, over: Option<&str>) -> &'static str {
     let Some(key) = pick_key(root, cfg, over) else { return "Not-enrolled" };
     let Some(fp) = fingerprint(&key) else { return "Error" };
     let target = fp.replace(':', "").to_lowercase();
-    if norm_fps(&out("mokutil", &["--list-enrolled"])).iter().any(|f| *f == target) {
+    if norm_fps(&out("mokutil", &["--list-enrolled"])).contains(&target) {
         return "Enrolled";
     }
-    if norm_fps(&out("mokutil", &["--list-new"])).iter().any(|f| *f == target) {
+    if norm_fps(&out("mokutil", &["--list-new"])).contains(&target) {
         return "Pending";
     }
     let subj = out("openssl", &["x509","-inform","DER","-in",&key,"-subject","-noout"]);

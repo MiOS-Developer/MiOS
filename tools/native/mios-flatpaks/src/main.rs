@@ -69,7 +69,7 @@ pub fn add_plan(args: &[String], is_remote: &dyn Fn(&str) -> bool, helper: bool)
         .map(|a| match a.split_once(':') {
             Some((r, p)) => Step::Flatpak(install_argv(r, &[p.to_string()])),
             None if helper => Step::Helper(a.clone()),
-            None => Step::Flatpak(install_argv("flathub", &[a.clone()])),
+            None => Step::Flatpak(install_argv("flathub", std::slice::from_ref(a))),
         })
         .collect()
 }

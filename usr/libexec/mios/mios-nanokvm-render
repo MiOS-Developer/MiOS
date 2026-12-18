@@ -10,6 +10,9 @@ Usage:
 
 --status reads a saved `tailscale status --json`; without it the local tailscale CLI is asked.
 """
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 

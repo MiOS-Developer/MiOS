@@ -212,6 +212,8 @@ pub fn resolve_native_generator(ctx: &DriftCtx, name: &str) -> Option<std::path:
 }
 
 /// Compare all projections and restore all snapshots even when generation fails.
+// No check calls the native variant yet; its comparison is covered by the tests below.
+#[allow(dead_code)]
 pub fn regen_and_compare_native(ctx: &DriftCtx, bin_name: &str, targets: &[&str]) -> Verdict {
     let Some(bin) = resolve_native_generator(ctx, bin_name) else {
         return Verdict::Fail(format!("native generator not built: {bin_name} -- build it: cd tools/native && cargo build -p {bin_name}"));
@@ -241,6 +243,7 @@ pub fn regen_and_compare_native(ctx: &DriftCtx, bin_name: &str, targets: &[&str]
     })
 }
 
+#[allow(dead_code)]
 fn compare_native_run(
     ctx: &DriftCtx,
     label: &str,

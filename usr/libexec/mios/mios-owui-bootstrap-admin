@@ -33,6 +33,9 @@ Exit 0 when the admin was created or reconciled (or, with --verify, is present);
 database or its schema is not ready. mios-credential apply records the credential as
 applied only on 0, and mios-hermes-firstboot ignores the code, so firstboot never blocks.
 """
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import json

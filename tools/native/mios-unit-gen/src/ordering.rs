@@ -64,10 +64,10 @@ impl Graph {
             }
             match key {
                 "After" => {
-                    self.before.get_mut(t).unwrap().insert(unit.to_string());
+                    self.before.entry(t.to_string()).or_default().insert(unit.to_string());
                 }
                 "Before" => {
-                    self.before.get_mut(unit).unwrap().insert(t.to_string());
+                    self.before.entry(unit.to_string()).or_default().insert(t.to_string());
                 }
                 "Requires" | "BindsTo" => {
                     self.requires.insert((unit.to_string(), t.to_string()));
@@ -182,7 +182,7 @@ fn analyse(g: Graph) -> OrderingReport {
         for m in &g[n] {
             match state.get(m.as_str()) {
                 Some(1) => {
-                    let i = path.iter().position(|p| *p == m).unwrap();
+                    let i = path.iter().position(|p| *p == m).unwrap_or(0);
                     let mut c: Vec<String> = path[i..].iter().map(|s| s.to_string()).collect();
                     c.push(m.clone());
                     out.push(c);
@@ -203,14 +203,14 @@ fn analyse(g: Graph) -> OrderingReport {
     let mut indeg: BTreeMap<&str, usize> = g.before.keys().map(|k| (k.as_str(), 0)).collect();
     for ms in g.before.values() {
         for m in ms {
-            *indeg.get_mut(m.as_str()).unwrap() += 1;
+            *indeg.entry(m.as_str()).or_insert(0) += 1;
         }
     }
     let mut ready: BTreeSet<&str> = indeg.iter().filter(|(_, d)| **d == 0).map(|(k, _)| *k).collect();
     while let Some(n) = ready.pop_first() {
         report.order.push(n.to_string());
         for m in &g.before[n] {
-            let d = indeg.get_mut(m.as_str()).unwrap();
+            let d = indeg.entry(m.as_str()).or_insert(1);
             *d -= 1;
             if *d == 0 {
                 ready.insert(m.as_str());

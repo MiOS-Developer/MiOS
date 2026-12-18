@@ -909,6 +909,61 @@ async def _remove_private_directory(temporary, budget_seconds=5.0):
                 raise
         await asyncio.sleep(0.05)
 
+
+def _claim_private_directory(path):
+    """Hold a lock in a bridge's private directory for as long as this process lives.
+
+    The kernel drops the lock however the process ends, SIGKILL included. It is
+    taken before the file gets its name, so a sweep never sees it unlocked.
+    """
+    import fcntl
+    draft = os.path.join(path, ".owner.lock.new")
+    fd = os.open(draft, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.rename(draft, os.path.join(path, ".owner.lock"))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _sweep_orphan_bridges(base):
+    """Stop the private tmux servers whose bridge died before its own cleanup ran.
+
+    tmux daemonizes, so a killed bridge leaves its server and anchor shell
+    running for good. Only this user's directories whose owner lock is free are
+    removed; a directory without a lock has an unknown owner and stays.
+    """
+    import fcntl
+    swept = 0
+    uid = os.getuid()
+    try:
+        with os.scandir(base) as found:
+            entries = [e for e in found if e.name.startswith((f"uid-{uid}-", "mios-tmux-"))]
+    except OSError:
+        return 0
+    for entry in entries:
+        fd = -1
+        try:
+            if not entry.is_dir(follow_symlinks=False) or entry.stat(follow_symlinks=False).st_uid != uid:
+                continue
+            fd = os.open(os.path.join(entry.path, ".owner.lock"), os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            socket = os.path.join(entry.path, f"tmux-{uid}", "mcp-headless")
+            if os.path.lexists(socket):
+                subprocess.run(["tmux", "-S", socket, "kill-server"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=10)
+                swept += 1
+            shutil.rmtree(entry.path, ignore_errors=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    return swept
+
+
 def _next_workspace_slot(rows, head, reserve_first):
     """Workspace ordinals are not tmux-mcp's recyclable per-transport slots."""
     used = {1} if reserve_first else set()
@@ -949,6 +1004,7 @@ class _TmuxBridge:
         self.error = None
         self.directory = None
         self.socket_dir = None
+        self.owner_locks = []
         self.env = None
         self.tools = []
         self.names = {}
@@ -1015,6 +1071,8 @@ class _TmuxBridge:
             os.chmod(self.socket_dir.name, 0o700)
             self.directory = tempfile.TemporaryDirectory(prefix="mios-tmux-", dir=base)
             os.chmod(self.directory.name, 0o700)
+            self.owner_locks = [_claim_private_directory(d.name) for d in (self.socket_dir, self.directory)]
+            await asyncio.to_thread(_sweep_orphan_bridges, base)
             projector = os.environ.get("MIOS_GEN") or os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "mios-gen")
             if not os.path.isfile(projector):
@@ -1144,6 +1202,9 @@ class _TmuxBridge:
                     if self.socket_dir:
                         await _remove_private_directory(self.socket_dir)
                     await _remove_private_directory(self.directory)
+            for lock in self.owner_locks:
+                os.close(lock)
+            self.owner_locks = []
 
     async def _tmux(self, *args, check=False):
         command = ["tmux", "-u", "-L", "mcp-headless", "-f", os.devnull, *args]

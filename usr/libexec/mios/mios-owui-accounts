@@ -15,6 +15,9 @@ account gets [owui.accounts].others_role and keeps its chats: nothing is deleted
 
 It signs in to Open WebUI through the trusted header like a person, so Open WebUI's own rules apply to every change.
 Run it as root: it reads the header's secret name and copies Open WebUI's database."""
+import os  # noqa: E402
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
 import os

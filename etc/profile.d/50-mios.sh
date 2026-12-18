@@ -616,7 +616,8 @@ if command -v mios-cursor-ensure >/dev/null 2>&1 \
 fi
 
 if [ -n "${DISPLAY:-}" ] && [ -x /usr/libexec/mios/mios-cursor-apply ]; then
-    /usr/libexec/mios/mios-cursor-apply >/dev/null 2>&1 || true
+    # Bounded and in the background: a display that accepts no connection must not hold the shell.
+    (timeout 10 /usr/libexec/mios/mios-cursor-apply >/dev/null 2>&1 &) 2>/dev/null || true
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
@@ -1121,7 +1122,7 @@ if [ -z "${QT_QPA_PLATFORM:-}" ]; then
 fi
 
 if command -v mios-cursor-apply >/dev/null 2>&1; then
-    (mios-cursor-apply >/dev/null 2>&1 &) 2>/dev/null || true
+    (timeout 10 mios-cursor-apply >/dev/null 2>&1 &) 2>/dev/null || true
 fi
 }
 _mios_profile_step

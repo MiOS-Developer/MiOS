@@ -105,7 +105,7 @@ pub fn run(args: &[String]) -> i32 {
             println!(
                 "{}: rpm-gpg policy violation: {}{}",
                 if enforce { "ERROR" } else { "WARN" },
-                f.file_name().unwrap().to_string_lossy(),
+                f.file_name().unwrap_or_default().to_string_lossy(),
                 v
             );
         }
