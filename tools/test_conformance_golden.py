@@ -129,13 +129,15 @@ class TestConformanceGolden(unittest.TestCase):
             f.write("#!/usr/bin/env python3\n# AI-hint: Test tool\n# AI-related: none\n# AI-functions: main\ndef main(): pass\n")
 
     def install_tagger_fixture(self):
-        tagger_dir = os.path.join(self.tmpdir, "usr/libexec/mios")
+        tagger_dir = os.path.join(self.tmpdir, "usr/lib/mios/mios_tools")
         os.makedirs(tagger_dir, exist_ok=True)
-        shutil.copy2(os.path.join(SYS_LIBEXEC, "mios-ai-tag"),
-                     os.path.join(tagger_dir, "mios-ai-tag"))
+        os.makedirs(os.path.join(self.tmpdir, "usr/libexec/mios"), exist_ok=True)
+        for name in ("__init__.py", "ai_tag.py"):
+            shutil.copy2(os.path.join(ROOT, "usr/lib/mios/mios_tools", name),
+                         os.path.join(tagger_dir, name))
 
     def remove_tagger_fixture(self):
-        os.unlink(os.path.join(self.tmpdir, "usr/libexec/mios/mios-ai-tag"))
+        os.unlink(os.path.join(self.tmpdir, "usr/lib/mios/mios_tools/ai_tag.py"))
 
     def test_templates_match_independent_golden_snapshot(self):
         self.assertTrue(os.path.isfile(GOLDEN_SNAPSHOT), "Independent golden snapshot missing: tests/templates/golden.snap")
@@ -234,13 +236,19 @@ class TestConformanceGolden(unittest.TestCase):
         self.assertNotIn("NATIVE-CHECKER-WAS-RUN", stdout + stderr)
 
     def test_unimportable_tagger_fails_with_clear_strict_diagnostic(self):
-        tagger_dir = os.path.join(self.tmpdir, "usr/libexec/mios")
+        tagger_dir = os.path.join(self.tmpdir, "usr/lib/mios/mios_tools")
         os.makedirs(tagger_dir, exist_ok=True)
-        with open(os.path.join(tagger_dir, "mios-ai-tag"), "w", encoding="utf-8") as f:
+        with open(os.path.join(tagger_dir, "__init__.py"), "w", encoding="utf-8"):
+            pass
+        with open(os.path.join(tagger_dir, "ai_tag.py"), "w", encoding="utf-8") as f:
             f.write("raise RuntimeError('fixture import failure')\n")
 
+        # The checker imports mios_tools from MIOS_THEME_ROOT/usr/lib/mios, so
+        # point it at the scratch tree that carries the broken module.
+        shutil.copy2(os.path.join(ROOT, "usr/lib/mios/mios_toml.py"),
+                     os.path.join(self.tmpdir, "usr/lib/mios/mios_toml.py"))
         code, _stdout, stderr = self.run_python_checker(
-            env_overrides={"CI": "true"},
+            env_overrides={"CI": "true", "MIOS_THEME_ROOT": self.tmpdir},
         )
         self.assertEqual(code, 1)
         self.assertIn("mios-ai-tag at", stderr)
