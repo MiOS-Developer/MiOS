@@ -26284,6 +26284,13 @@ calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] 
 [[generation.sync.steps]]
 id = "firewalld.streaming"
 calls = [{ tool = "mios-gen", args = ["stream-firewall", "--root", "{root}"] }]
+# Rendered by miosd (checked by check_chrony_projection / check_nut_projection); listed so CI's sync step refreshes them.
+[[generation.sync.steps]]
+id = "chrony.projection"
+calls = [{ tool = "miosd", args = ["render-chrony", "--toml", "{root}/usr/share/mios/mios.toml", "--out", "{root}/etc/chrony.conf"] }]
+[[generation.sync.steps]]
+id = "nut.projection"
+calls = [{ tool = "miosd", args = ["render-nut", "--toml", "{root}/usr/share/mios/mios.toml", "--out-dir", "{root}/etc/ups"] }]
 [[generation.sync.steps]]
 id = "quadlets.projection"
 calls = [{ tool = "mios-gen", args = ["pod-quadlets", "--root", "{root}"] }]
