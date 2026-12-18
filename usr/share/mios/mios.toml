@@ -24061,6 +24061,18 @@ dest_dir = "usr/share/doc/mios/manual"
 # No skip list: [docs].blocklist_globs is the one exclusion, so distill lands
 # every block the narrative ratchet counts.
 
+[docs.harvest]
+# End state of usr/share/doc/mios/manual/_harvest/: a bounded APPENDIX, not a
+# second manual. Passages stay there with their mios-src anchors; the ledger
+# (manual-corpus.tsv) keeps provenance. The ceilings below are measured and
+# ratchet DOWN only (tools/check-docs.py ratchet-monotone fails when the area
+# holds more files or words than allowed), so prose cannot pile up here while
+# the narrative count falls: it has to be distilled into a chapter and removed.
+end_state = "appendix"
+dir       = "usr/share/doc/mios/manual/_harvest"
+max_files = 36
+max_words = 20105
+
 [docs.sanitize]
 # Applied to every scraped comment before it reaches a doc. Order matters:
 # rewrites first, then redaction.
