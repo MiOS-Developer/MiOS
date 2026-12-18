@@ -8,6 +8,7 @@ pub mod artifacts;
 pub mod masking;
 pub mod phase_cli;
 pub mod phase_log;
+pub mod version_manifest;
 pub mod root_merge;
 pub mod field_hypervisor;
 pub mod monitor;

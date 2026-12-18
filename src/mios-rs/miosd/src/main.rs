@@ -548,6 +548,16 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Append one validated row to the build version manifest (TSV + JSON sidecar).
+    RecordVersion {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Capture registry digests for every Quadlet image into the version manifest.
+    CaptureQuadletDigests {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Update the single build-stage ledger and render its cumulative status.
     BuildProgress {
         #[arg(long, default_value = ".")]
@@ -2972,6 +2982,8 @@ async fn main() {
                 std::process::exit(code);
             }
         }
+        Commands::RecordVersion { args } => std::process::exit(mios_build::version_manifest::run_record(&args)),
+        Commands::CaptureQuadletDigests { args } => std::process::exit(mios_build::version_manifest::run_capture(&args)),
         Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(&args)),
         Commands::BuildProgress {
             root,
