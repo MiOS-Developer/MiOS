@@ -5432,12 +5432,11 @@ model    = "mios-agent-cpu"    # canonical CPU Modelfile tag, never a raw base
 lane     = "cpu"
 api      = "llamacpp"          # /slots KV-paging, no tool_choice=required
 health_gate = true
-# Local iGPU lane -- served natively on the Windows host via llama.cpp+Vulkan
-# on localhost loopback per Architectural Law 5 (MIOS_AI_ENDPOINT).
+# Local iGPU lane -- served inside the VM by the mios-llm-igpu quadlet (llama.cpp +
+# Vulkan over the guest's /dev/dri render node, [llamacpp.igpu]); it rolls back with the image.
 [nodes.local-igpu]
 endpoint    = "http://127.0.0.1:${MIOS_PORTS_LLM_IGPU}/v1"
-host_served = "usr/share/mios/windows/MiOS-iGPU-Server.cfg"  # served on the Windows host, not by a shipped unit; check_structured verifies it listens on this lane's port
-model       = "mios-igpu"         # llama.cpp + Vulkan alias served on the host
+model       = "mios-igpu"         # alias mios-llm-igpu serves
 lane        = "igpu"
 api         = "llamacpp"
 health_gate = true
@@ -6213,7 +6212,7 @@ windows_interop_user = ""        # windows-interop: "" runs as the caller; "auto
 
   [os_control.nodes.igpu]
   endpoint = ""    # e.g. in /etc/mios: endpoint = "http://100.x.y.z:8950"
-  desc     = "iGPU Windows host -- launch + verify on its own desktop over the tailnet (also runs mios-igpu-server.ps1 for inference)."
+  desc     = "iGPU Windows host -- launch + verify on its own desktop over the tailnet (inference runs in-VM as mios-llm-igpu)."
 
 [computer_use]
 verify_after_act = true
@@ -11073,6 +11072,15 @@ need_mib = 552
 # and cards ROCm does not cover (gfx1013, Renoir Vega): llama.cpp's Vulkan build on the
 # render node of the first DRM device bound to one of `drivers` (or `resource`'s PCI).
 # Admission fails closed when there is none; the CPU lanes keep serving.
+# The in-VM iGPU inference lane (mios-llm-igpu): the guest's own render node, one GGUF.
+[llamacpp.igpu]
+model_file  = "mios-igpu.gguf"   # under [llamacpp].models_dir
+gpu_layers  = 99
+context     = 16384
+threads     = 4
+device      = "/dev/dri/renderD128"   # the guest render node the iGPU is exposed as (overlay when probed otherwise)
+device_gid  = "video"
+
 [llamacpp.heavy_vulkan]
 image_key = "llm_light_vulkan"
 drivers = ["amdgpu"]
@@ -15407,8 +15415,8 @@ agent_share        = 8790     # mios-agent-share: the read-only inter-agent shar
 tailnet_https      = 443      # the tailnet HTTPS front door `tailscale serve` listens on (front_door routes of [tailscale.serve.routes.*]); protocol-pinned.
 llm_heavy          = 8520    # Primary native llama.cpp dGPU lane (OpenAI /v1); validated CUDA/Vulkan backend. [nodes.local-heavy].
 llm_distributed    = 8530    # Proof-gated native llama.cpp RPC model sharding; loopback OpenAI /v1.
-llm_igpu           = 8540    # mios-igpu: local iGPU inference lane (llama.cpp + Vulkan on Windows host)
-igpu               = 11436   # Windows host iGPU Vulkan inference listener port
+llm_igpu           = 8540    # mios-llm-igpu: in-VM iGPU inference lane (llama.cpp + Vulkan, loopback OpenAI /v1)
+igpu               = 11436   # retired Windows-host listener (mios-igpu-server.ps1 is gone); kept only so the pinned lane hints still resolve
 rpc_igpu           = 8550    # mios-rpc-igpu: cross-lane llama.cpp RPC server on iGPU
 arbiter            = 8760    # mios-policy-arbiter: risk-tier arbiter (verb/risk allow-list enforcer). LOOPBACK only. (Mirrors agent.arbiter_port; SSOT migrated here for port-table completeness.)
 daemon_agent       = 8740    # mios-daemon-agent: background inference worker lane (low-priority; CPU-affined). LOOPBACK only.
@@ -21855,6 +21863,40 @@ ConditionPathExists = "${MIOS_LLAMACPP_MODELS_DIR}/.ready"
 # The image drop-in is projected before every start (a oneshot that does not stay active).
 Requires = "mios-heavy-engine.service"
 After = "network-online.target mios-cdi-detect.service mios-heavy-engine.service mios-webtools-firstboot.service"
+
+[containers.mios-llm-igpu.Container]
+AddDevice = "${MIOS_LLAMACPP_IGPU_DEVICE}"
+ContainerName = "mios-llm-igpu"
+Entrypoint = "/app/llama-server"
+Exec = "--model /models/${MIOS_LLAMACPP_IGPU_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_IGPU_MODEL} --host 127.0.0.1 --port ${MIOS_PORTS_LLM_IGPU} --device Vulkan0 --n-gpu-layers ${MIOS_LLAMACPP_IGPU_GPU_LAYERS} --ctx-size ${MIOS_LLAMACPP_IGPU_CONTEXT} --threads ${MIOS_LLAMACPP_IGPU_THREADS} --jinja"
+GroupAdd = "${MIOS_LLAMACPP_IGPU_DEVICE_GID}"
+Image = "${MIOS_LLM_LIGHT_VULKAN_IMAGE}"
+Group = "${MIOS_SERVICES_LLAMACPP_GID:-827}"
+User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
+Environment = ["HOME=/var/lib/mios/llamacpp"]
+HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_IGPU}/health || exit 1"
+HealthInterval = "30s"
+HealthRetries = 3
+HealthStartPeriod = "120s"
+Network = "host"
+DropCapability = "ALL"
+NoNewPrivileges = true
+ReadOnly = true
+Volume = ["${MIOS_LLAMACPP_MODELS_DIR}:/models:ro"]
+
+[containers.mios-llm-igpu.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-llm-igpu.Service]
+Delegate = "yes"
+Restart = "on-failure"
+RestartSec = "30s"
+TimeoutStartSec = "600s"
+
+[containers.mios-llm-igpu.Unit]
+Description = "'MiOS' iGPU lane, llama.cpp Vulkan in-VM (OpenAI /v1 on loopback)"
+After = "network-online.target"
+ConditionPathExists = ["${MIOS_LLAMACPP_MODELS_DIR}/.ready", "${MIOS_LLAMACPP_IGPU_DEVICE}"]
 
 [containers.mios-llm-light.Container]
 # Static /usr data stays at its image label. Firstboot labels verified mutable
