@@ -18,8 +18,12 @@ mod enable_wants;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
+mod fetch_verify;
 mod head_feed;
 mod render_cdi;
+mod root_tree;
+mod selinux;
+mod ssot_regen;
 #[cfg(target_os = "linux")]
 mod headless;
 mod portal_spec;
@@ -561,11 +565,30 @@ enum Commands {
         #[command(subcommand)]
         action: resume::ResumeCommand,
     },
+    /// Render the build-time SELinux policy from [selinux]
+    RenderSelinux(selinux::RenderSelinuxArgs),
+    /// Verify what a network-fetch bake pulled against its pinned ref or checksum and record it in the SBOM
+    FetchVerify {
+        #[command(subcommand)]
+        action: fetch_verify::FetchVerifyCommand,
+    },
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
         #[command(subcommand)]
         action: head_feed::HeadFeedCommand,
+    },
+    /// Regenerate every mios.toml-derived projection; exit non-zero if any generator fails
+    SsotRegen {
+        /// Repository / system root (default: MIOS_ROOT, else /)
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+    },
+    /// Root-as-git-tree machinery: verify | git-init | sync (port of verify-root.sh, git-root-init.sh, mios-sync-to-root)
+    #[cfg(target_os = "linux")]
+    Root {
+        #[command(subcommand)]
+        action: root_tree::RootCommand,
     },
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
@@ -2362,12 +2385,34 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::RenderSelinux(args) => {
+            if let Err(error) = selinux::run(args.clone()) {
+                eprintln!("[miosd] render-selinux: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::FetchVerify { action } => {
+            if let Err(error) = fetch_verify::run(&action) {
+                eprintln!("[miosd] fetch-verify: {error}");
+                std::process::exit(1);
+            }
+        }
         #[cfg(target_os = "linux")]
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
                 eprintln!("[miosd] head-feed: {error}");
                 std::process::exit(1);
             }
+        }
+        Commands::SsotRegen { root } => {
+            if let Err(error) = ssot_regen::run(root.clone()) {
+                eprintln!("[miosd] ssot-regen: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Root { action } => {
+            std::process::exit(root_tree::run(action.clone()));
         }
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {
