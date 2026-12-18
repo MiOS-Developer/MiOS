@@ -45,6 +45,8 @@
 
 Description='MiOS' code-run sandbox (%i) -- dry-run / test boundary, NOT agent runtime
 After=network-online.target
+# Rootless-only: never run under the system manager, where User=root would be real root.
+ConditionUser=!@system
 
 [Container]
 Image=localhost/mios-coderun-sandbox:latest

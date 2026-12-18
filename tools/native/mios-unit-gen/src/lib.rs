@@ -9,6 +9,7 @@ use thiserror::Error;
 
 pub mod tmux_desktop;
 pub mod tmux_os;
+pub mod user_preset;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]
@@ -409,6 +410,7 @@ pub enum DeploymentKind {
     UkiCmdline,
     Cockpit,
     HaBackendPreset,
+    UserPreset,
     IpaEnroll,
     BootcInstall,
     Keybindings,
@@ -1110,6 +1112,17 @@ pub fn project_deployment(
                 &fs::read_to_string(root.join(HA_BACKEND_PRESET))?,
             )?,
         )]),
+        DeploymentKind::UserPreset => {
+            let ssot = fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?;
+            let bad = user_preset::user_scope_violations(&ssot, Some(root))?;
+            if !bad.is_empty() {
+                return Err(UnitGenError::GoldenMaster(bad.join("\n")));
+            }
+            BTreeMap::from([(
+                user_preset::USER_PRESET.to_owned(),
+                user_preset::render_user_preset(&ssot)?,
+            )])
+        }
         DeploymentKind::IpaEnroll => BTreeMap::from([(
             IPA_ENROLL_ENV.to_owned(),
             render_ipa_enroll(&fs::read_to_string(

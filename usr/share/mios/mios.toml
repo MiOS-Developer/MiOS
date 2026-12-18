@@ -26581,6 +26581,59 @@ fresnel_alpha = 1.0
 palette_bevel = "fg"
 bevel_alpha = 1.0
 
+[user_preset]
+# Presets for the per-user systemd instance (user@UID.service), projected by
+# `mios-unit-gen user-preset` to usr/lib/systemd/user-preset/90-mios.preset. Every unit named
+# here must ship under usr/lib/systemd/user ([user_units.*] or a hand-kept file); the install
+# target of a user unit is default.target or graphical-session.target, never multi-user.target.
+header = "# AI-hint: Defines the user-session startup sequence for MiOS, enabling WSLg compatibility, environment injection, and the critical launcher broker/computer-use server for agent-to-host command execution.\n# AI-related: mios-wsl-theme-bridge, mios-wsl-graphical-session, mios-wsl-env-import, mios-computer-use-server, mios-launcher, mios-remember, UID.service, mios-wsl-theme-bridge.service, gnome-session.service, mios-wsl-graphical-session.service\n"
+
+[[user_preset.entry]]
+join = true
+comment = "# /usr/lib/systemd/user-preset/90-mios.preset\n#\n# Preset evaluated when systemd's per-user instance (user@$UID.service)\n# starts up for the first time. ConditionVirtualization=wsl on the unit\n# itself keeps it inert on non-WSL deployments, so enabling it here is\n# safe across every MiOS shape."
+enable = ["mios-wsl-theme-bridge.service"]
+
+[[user_preset.entry]]
+comment = "# Controller ownership follows logind and explicit session routes on graphical and text logins."
+enable = ["mios-inputd.service"]
+
+[[user_preset.entry]]
+comment = "# WSLg-only graphical-session.target activator. Without this, the\n# user-systemd graphical-session.target stays INACTIVE because no\n# gnome-session.service exists to pull it in -- which then fails\n# every BindsTo=graphical-session.target unit (xdg-desktop-portal-\n# gnome and friends), which then cascades dependency failures to\n# xdg-desktop-portal frontend, which then takes down every flatpak\n# that touches a portal (nautilus / epiphany / gnome-software).\n# ConditionPathIsDirectory=/mnt/wslg on the unit gates it to WSLg\n# only; bare-metal MiOS keeps the canonical gnome-session activation\n# path."
+enable = ["mios-wsl-graphical-session.service"]
+
+[[user_preset.entry]]
+comment = "# WSLg-only env-import precondition. graphical-session.service\n# Requires= this unit so the systemd-user environment carries\n# XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY / DISPLAY / XDG_SESSION_TYPE\n# before xdg-desktop-portal-gnome activates -- otherwise the portal\n# frontend starts but rejects every dbus call from nautilus /\n# epiphany / gnome-software with NameHasNoOwner."
+enable = ["mios-wsl-env-import.service"]
+
+[[user_preset.entry]]
+comment = "# [wsl2.kernel]: the MiOS desktop headless on the WSL guest's vkms card, for the desktop operator\n# only. ConditionVirtualization=wsl keeps it inert elsewhere; its ExecCondition skips it (naming the\n# missing step) until mios-wsl-kms.service loaded the device. Its session brings the VNC transport."
+enable = ["mios-wsl-desktop.service"]
+
+[[user_preset.entry]]
+comment = "# Remote desktops: they listen without anybody at the screen ([remote.vnc], [remote.rdp])."
+enable = ["mios-vnc.service", "mios-rdp-native.service", "mios-rdp-vnc.service"]
+
+[[user_preset.entry]]
+comment = "# Computer-use node server (dual MCP + A2A + executor for this desktop). Gated\n# on the unit by graphical-session.target membership, so it activates only with\n# a real Wayland desktop (bare-metal GNOME or WSLg) and stays inert on headless\n# nodes. Binds loopback by default; the central agent-pipe consumes it over\n# loopback/tailnet (full MCP + A2A federation). Off-switch: disable here or set\n# [computer_use].bind_address = \"\" in mios.toml."
+enable = ["mios-computer-use-server.service"]
+
+[[user_preset.entry]]
+comment = "# Launcher broker (operator-side; /run/mios-launcher/launcher.sock). The agent\n# plane dispatches EVERY host-execution verb (app launch, OS/window control,\n# winget, mios-remember, system_status, ...) THROUGH this broker. Without it the\n# agent's tool_calls fail with \"missing broker socket\" and the pipeline cannot\n# truly act -- only in-process tools (web_search) work. It runs in the operator's\n# session so GUI launches land on their WSLg desktop (never Session 0). Gap found\n# on the fresh MiOS-DEV VM 2026-06-05: WantedBy=default.target but never\n# preset-enabled, so it never autostarted -> every broker verb failed."
+enable = ["mios-launcher.service"]
+
+[[user_preset.entry]]
+comment = "# Portal status view: publishes the relay owner's agent observation frame to\n# /run/mios/status. ConditionGroup=mios-ai on the unit keeps it inert for every\n# login that is not in the Portal's reader group."
+enable = ["mios-status-agents.service", "mios-workspace-dispatch.service"]
+
+[[user_preset.entry]]
+join = true
+comment = "# Starts only on a configured connector with a private workspace-peer.env."
+enable = ["mios-workspace-peer.service"]
+
+[[user_preset.entry]]
+comment = "# Portal home: the timer publishes the login's global session inventory (miosd\n# sessions --list) to /run/mios/status for the Terminals and Desktops sections.\n# ConditionGroup=mios-ai on both units keeps it inert for every other login."
+enable = ["mios-portal-sessions.timer"]
+
 # Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
