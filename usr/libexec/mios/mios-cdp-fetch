@@ -17,6 +17,8 @@ Headless + observational (no visible window): the same CDP surface the agent's
 browser_navigate uses, exposed as a deterministic verb the pipeline can call so
 the answer is grounded in the actual page, not the model's guess.
 """
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import os
 import sys
 import json

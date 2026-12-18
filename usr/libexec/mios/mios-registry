@@ -3,6 +3,8 @@
 # AI-related: /usr/lib/mios/agent-pipe/mios_registry.py, /usr/lib/mios/agent-pipe/mios_manifest.py, /usr/share/mios/mios.toml, /usr/share/mios/ai/v1/packages/registry.json, /automation/lib/generate-packages.sh
 # AI-functions: _items, _project, _emit_toml, cmd_generate, cmd_list, cmd_verify, main
 """mios-registry -- list / verify / generate the local MiOS package registry (WS-A17)."""
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import json
 import os

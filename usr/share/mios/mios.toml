@@ -32134,3 +32134,46 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+[cli_contract]
+# Task 1738: libexec tools that answer --help and --version through the shared
+# usr/libexec/mios/mios_cli.py scaffold. tests/test-task-1738-* enforces it.
+scaffold = "usr/libexec/mios/mios_cli.py"
+tools = [
+    "mios-a2a-mdns",
+    "mios-account-sync",
+    "mios-ai-capabilities-gen",
+    "mios-ai-manifest-gen",
+    "mios-cdp-fetch",
+    "mios-cephfs-provision",
+    "mios-credential",
+    "mios-dotfiles",
+    "mios-dotfiles-render",
+    "mios-first-password",
+    "mios-headscale-firstboot",
+    "mios-hermes-discord-reactions-patch",
+    "mios-k3s-cluster-config",
+    "mios-k3s-tailscale-frontdoors",
+    "mios-mcp-gateway",
+    "mios-mesh-lanes",
+    "mios-models",
+    "mios-nanokvm-render",
+    "mios-os-control",
+    "mios-os-recipe",
+    "mios-oscap-gate",
+    "mios-owner-password",
+    "mios-owui-accounts",
+    "mios-owui-bootstrap-admin",
+    "mios-owui-install-tools",
+    "mios-people",
+    "mios-pg-query",
+    "mios-power-sampler",
+    "mios-registry",
+    "mios-settings-names",
+    "mios-sync-toml",
+    "mios-sys-env",
+    "mios-tailscale-sync",
+    "mios-toml-get",
+    "mios-unit-presets",
+    "mios-version-lint",
+]

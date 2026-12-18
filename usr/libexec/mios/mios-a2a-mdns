@@ -26,6 +26,8 @@ Every external dependency (avahi-tools present, daemon up, template readable) is
 optional: any miss logs and yields nothing, so discovery degrades to the explicit
 [a2a].nodes / discover_cidr paths.
 """
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import ipaddress
 import json
 import os

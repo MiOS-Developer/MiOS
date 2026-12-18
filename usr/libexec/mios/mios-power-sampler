@@ -8,6 +8,8 @@
 # AI-related: usr/lib/systemd/system/mios-power-sampler.service, usr/share/mios/quickshell/Sysmon.qml,
 # usr/libexec/mios/mios-sysmon-line, usr/share/mios/mios.toml [desktop.topbar.sysmon], tests/test-power-sampler.py
 """Publish a coarse CPU package power reading for unprivileged readers without exposing RAPL energy_uj."""
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import glob
 import os

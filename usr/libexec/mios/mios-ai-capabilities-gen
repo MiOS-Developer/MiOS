@@ -13,6 +13,8 @@ capability); server.py RE-filters per caller via mios_capreg.build_capability_ma
 + mios_pdp at request time. Paths override via MIOS_TOML / MIOS_CAPS_OUT.
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import json
 import os

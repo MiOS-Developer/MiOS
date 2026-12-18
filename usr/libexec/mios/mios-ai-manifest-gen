@@ -11,6 +11,8 @@ Usage:
 The generated manifest is the COMMITTED, diffable projection of the live verb
 catalog (registry_kind="verb-catalog") -- distinct from the file-backed Hermes
 build-tools registry (ai/v1/tools.json, registry_kind="hermes-build-tools")."""
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import json
 import os

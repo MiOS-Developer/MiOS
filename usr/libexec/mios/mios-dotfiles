@@ -15,6 +15,8 @@ An optional trailing surface-name list narrows diff/sync to those surfaces
 (passed straight through to the engine); default is every registered surface.
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import collections
 import os
