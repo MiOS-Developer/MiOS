@@ -1820,7 +1820,7 @@ runtime_ref_directives = [
 # A channel, never a version number: CI and every workstation track the same
 # current stable, so they still agree, and nothing freezes on an old release.
 channel = "stable"
-components = ["clippy", "rustfmt"]
+components = ["clippy", "rustfmt", "llvm-tools-preview"]
 # Where every MiOS image keeps that toolchain, so it can rebuild its own native
 # catalog: the channel, components and [build.native.linux] target with its
 # linker, provisioned by `automation/55-native-build.sh --toolchain` in the image
