@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::normalize;
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -29,7 +31,7 @@ fn scan_unit_names(dir: &Path, out: &mut BTreeSet<String>) {
             continue;
         }
         if let Ok(c) = fs::read_to_string(&f) {
-            collect_mios_names(&c, out);
+            collect_mios_names(&normalize::ingest(&c), out);
         }
     }
 }
@@ -58,8 +60,7 @@ fn collect_mios_names(text: &str, out: &mut BTreeSet<String>) {
 }
 
 fn read_lines(path: &Path) -> BTreeSet<String> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
+    normalize::ingest(&fs::read_to_string(path).unwrap_or_default())
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -165,6 +166,26 @@ pub fn census_main(root: &Path, args: &[String]) -> i32 {
         );
         return 1;
     };
+    // Normalization assertion: the committed census and its inputs must be
+    // LF / BOM-free / newline-terminated, or the byte-exact gates false-drift.
+    let mut bad = 0;
+    for (label, p) in [
+        ("baseline census", base.clone()),
+        ("env-baseline", root.join("usr/share/mios/reference/env-baseline.txt")),
+        ("referenced names", root.join("usr/share/mios/referenced_names.txt")),
+    ] {
+        if let Ok(t) = fs::read_to_string(&p) {
+            for d in normalize::defects(&t) {
+                eprintln!("[namespace-census] ERROR: {} {} has {} (pin eol=lf in .gitattributes)", label, p.display(), d);
+                bad += 1;
+            }
+        }
+    }
+    if bad > 0 {
+        eprintln!("[namespace-census] FAIL: {} normalization defect(s)", bad);
+        return 1;
+    }
+    let base_txt = normalize::ingest(&base_txt);
     let known: BTreeSet<&str> = base_txt
         .lines()
         .filter_map(|l| {

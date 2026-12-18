@@ -1,14 +1,26 @@
 #!/usr/bin/bash
-# AI-hint: Greenboot required gate that verifies the [greenboot].critical_services baked by a self-rebuilt (diff-baked) deployment are active; on failure it records the failing set for fail.d/60-mios-diff-rollback.sh, which queues the rollback.
+# AI-hint: Greenboot required gate that verifies the [greenboot].critical_services baked by a self-rebuilt (diff-baked) deployment are active, and only when a pending diff exists; on failure it records the failing set for fail.d/60-mios-diff-rollback.sh, which queues the rollback.
 # AI-related: usr/lib/greenboot/fail.d/60-mios-diff-rollback.sh, usr/share/mios/mios.toml [greenboot], tests/test-greenboot-diff-rollback.py
 set -uo pipefail
 
 STATE_DIR="${MIOS_GB_STATE_DIR:-/var/lib/mios/greenboot}"
 TOML="${MIOS_GB_TOML:-/usr/share/mios/mios.toml}"
 OVERLAYS="${MIOS_GB_OVERLAYS:-/etc/mios/mios.toml}"
+DIFF_DIR="${MIOS_GB_DIFF_DIR:-/var/lib/mios/diff-bake}"
 
 if [[ ! -e /run/ostree-booted ]] && [[ "${GREENBOOT_FORCE:-0}" != "1" ]]; then
     echo "[greenboot] INFO: not booted under ostree/bootc -- skipping diff-bake verification"
+    exit 0
+fi
+
+# Only a diff-baked deployment is gated: with no pending diff (the set fail.d quarantines) this
+# boot carries no self-rebuilt change, and required.d must not hold an ordinary boot on the
+# AI plane ([greenboot.required], task 3556).
+shopt -s nullglob
+pending=("$DIFF_DIR"/pending*)
+shopt -u nullglob
+if [[ ${#pending[@]} -eq 0 ]]; then
+    echo "[greenboot] INFO: no pending diff-bake under $DIFF_DIR -- nothing to verify"
     exit 0
 fi
 

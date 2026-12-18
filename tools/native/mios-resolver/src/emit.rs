@@ -1083,6 +1083,7 @@ pub mod emit_shell {
                 ref_names.display()
             )
         })?;
+        let text = mios_ssot_walk::normalize_text(&text);
         let mut names: std::collections::BTreeSet<String> = text
             .lines()
             .map(str::trim)
@@ -1162,6 +1163,7 @@ pub mod emit_shell {
         if let Some(ref_path) = ref_names_path {
             if ref_path.exists() {
                 if let Ok(content) = fs::read_to_string(ref_path) {
+                    let content = mios_ssot_walk::normalize_text(&content);
                     for line in content.lines() {
                         let name = line.trim();
                         if valid_environment_name(name)

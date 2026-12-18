@@ -11,6 +11,9 @@
 // is not a table or not an array contributes nothing, and a non-string member is
 // skipped. tests/test-resolver-dropin-parity.py fuzzes those shapes across both.
 
+pub mod ingest;
+pub use ingest::normalize_text;
+
 use std::collections::BTreeSet;
 use toml::Value;
 
