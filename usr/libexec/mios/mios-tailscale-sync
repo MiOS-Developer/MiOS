@@ -748,6 +748,9 @@ def render_routes(data: dict) -> tuple[list[dict], list[str]]:
                 errors.append(f"{name}: a front_door route is https on [ports].tailnet_https")
                 continue
             ep["port"] = front
+            # Operator decision [tailscale.serve].reclaim_root: the Portal owns "/" on the front door,
+            # so a hand-made handler there (a one-off directory listing) is replaced, not left standing.
+            ep["reclaim"] = bool(serve.get("reclaim_root")) and ep["path"] == "/"
         out.append(ep)
     errors += _collisions(out)
     bad = {e.split(":", 1)[0] for e in errors}
@@ -811,7 +814,7 @@ def plan_serve(desired: list[dict], live: dict, owned: dict) -> list[tuple[str, 
         elif live[k] == r["target"]:
             plan.append(("keep" if k in owned else "adopt", r))
         else:
-            plan.append(("replace" if owned.get(k) == live[k] else "conflict", r))
+            plan.append(("replace" if owned.get(k) == live[k] or r.get("reclaim") else "conflict", r))
     for k, target in sorted(owned.items()):
         if k in want or not _is_rkey(k):
             continue

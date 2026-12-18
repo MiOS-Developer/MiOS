@@ -15799,6 +15799,9 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 # only the shared names of [tailscale.services] are served there, by the guest's mios-tailscale-sync.
 [tailscale.serve]
 enabled    = true
+# Operator decision (task 3792): the tailnet HTTPS root serves the login-gated Portal or nothing -- never a directory
+# listing. true = mios-tailscale-sync replaces any hand-made handler on the front door's "/" with the Portal route.
+reclaim_root = true
 
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
 # handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
