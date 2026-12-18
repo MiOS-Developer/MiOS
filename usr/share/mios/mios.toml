@@ -24646,7 +24646,8 @@ not_mirrored = [
 # task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
 # MiOS-PS5: +3 (Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md).
 # miosd head-feed: +2 (src/mios-rs/miosd/src/head_feed.rs, usr/lib/systemd/user/mios-head-feed.service).
-max_tracked_files = 4588
+# task_3658: lowered by the 4 byte-identical getty@tty3..6 unit copies under docs/agy/w10-live-boot (kept: getty@tty2.service).
+max_tracked_files = 4584
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -24720,7 +24721,8 @@ globs = ["usr/libexec/*", "usr/bin/*"]
 
 [legibility.file_budget.domains.docs]  # one manual volume per domain; one ADR log
 # drain goal: 542 (cap before the step-16 re-baseline)
-max_files = 684
+# task_3658: 684 - 4 (getty@tty3..6 copies of docs/agy/w10-live-boot).
+max_files = 680
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 
