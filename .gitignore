@@ -484,6 +484,10 @@ etc/dconf/profile/*
 !/etc/mios/
 etc/mios/*
 !/etc/mios/kb.conf.toml
+!/etc/mios/theme/
+etc/mios/theme/*
+!/etc/mios/theme/theme.json
+!/etc/mios/theme/mios-theme.css
 !/etc/mios/eval-criteria.json
 !/etc/mios/clevis-luks.env
 !/etc/mios/system-prompts/

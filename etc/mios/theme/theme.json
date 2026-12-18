@@ -1,0 +1,281 @@
+{
+  "accent": "#425780",
+  "acrylic": true,
+  "agent_poll_ms": 10000,
+  "bg": "#363450",
+  "cursor": "#D4A98F",
+  "design": {
+    "bar_centre_px": 22,
+    "bar_px": 28,
+    "control_px": 16,
+    "corner_power": 2.0,
+    "gap_px": 8,
+    "hairline_px": 1,
+    "inset_px": 6,
+    "panel_pad_px": 14,
+    "radius_px": 28,
+    "tab_offset_px": 48
+  },
+  "earth": "#806D67",
+  "error": "#BA8589",
+  "fg": "#E7DFD3",
+  "font_family": "GeistMono Nerd Font Mono",
+  "font_size": 12,
+  "hyprbars": {
+    "alignment": "left",
+    "bar_button_padding": 6,
+    "bar_height": 28,
+    "bar_padding": 48,
+    "buttons": [
+      16,
+      16,
+      16
+    ],
+    "enabled": true,
+    "pill_padding": 6
+  },
+  "info": "#425780",
+  "keymap": [],
+  "launcher": "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle",
+  "muted": "#A6A1A5",
+  "opacity_pct": 50,
+  "radius_px": 28,
+  "search": {
+    "debounce_ms": 120,
+    "file_min_chars": 2,
+    "result_limit": 40,
+    "row_height_px": 40,
+    "top_fraction": 0.22,
+    "visible_rows": 7,
+    "width_px": 640
+  },
+  "search_actions": [
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal",
+      "id": "terminal",
+      "label": "MiOS Terminal"
+    },
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action ai",
+      "id": "ai",
+      "label": "MiOS AI"
+    },
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action agents",
+      "id": "agents",
+      "label": "MiOS Agents"
+    },
+    {
+      "desktop_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal --action system",
+      "id": "system",
+      "label": "MiOS System Monitor"
+    }
+  ],
+  "shell": {
+    "app_icon_px": 32,
+    "app_tile_px": 88,
+    "corner_power": 2.0,
+    "dock_autohide": false,
+    "dock_fullscreen_reveal": true,
+    "dock_height_px": 56,
+    "dock_hide_delay_ms": 600,
+    "dock_pinned": [
+      "mios-terminal",
+      "mios-portal",
+      "mios-ai",
+      "org.gnome.Nautilus.Devel",
+      "org.gnome.Software"
+    ],
+    "dock_reveal_px": 2,
+    "drawer_fill_opacity_pct": 55,
+    "drawer_full_pane": true,
+    "drawer_height_fraction": 0.6,
+    "drawer_pane_margin_px": 48,
+    "drawer_width_fraction": 0.72,
+    "edge_margin_px": 8,
+    "fill_opacity_pct": 22,
+    "glass_states": {
+      "focused_pct": 22,
+      "fullscreen_pct": 22,
+      "maximized_pct": 22,
+      "tiled_pct": 22,
+      "vr_passthrough_pct": 22
+    },
+    "hover_opacity_pct": 50,
+    "inset_px": 6,
+    "notification_opacity_pct": 92,
+    "notification_width_px": 310,
+    "outline_opacity_pct": 14,
+    "scrim_opacity_pct": 60,
+    "selection_opacity_pct": 65,
+    "title_font_step_px": 4,
+    "top_height_px": 28,
+    "top_width_px": 640
+  },
+  "silver": "#D8D5D0",
+  "subtle": "#B7C9D7",
+  "success": "#708F85",
+  "terminal_command": "alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal",
+  "topbar": {
+    "app_menu": true,
+    "clock_24h": true,
+    "commands": {
+      "account": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users",
+      "display": "/usr/bin/mios-displays gui",
+      "lock": "hyprlock",
+      "logout": "hyprctl dispatch 'hl.dsp.exit()'",
+      "network": "nm-connection-editor",
+      "power_settings": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center power",
+      "poweroff": "systemctl poweroff",
+      "reboot": "systemctl reboot",
+      "settings": "/usr/libexec/mios/mios-configurator-launch",
+      "sound": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center sound",
+      "suspend": "systemctl suspend"
+    },
+    "date_format": "ddd d MMM",
+    "fullscreen_hide_delay_ms": 600,
+    "fullscreen_reveal": true,
+    "fullscreen_reveal_px": 2,
+    "popup_ms": 200,
+    "popups": {
+      "network": {
+        "modules": {
+          "settings": {
+            "enabled": true,
+            "order": 2
+          },
+          "status": {
+            "enabled": true,
+            "order": 1
+          }
+        }
+      },
+      "power": {
+        "modules": {
+          "power": {
+            "enabled": true,
+            "order": 4
+          },
+          "profile": {
+            "enabled": true,
+            "order": 1
+          },
+          "session": {
+            "enabled": true,
+            "order": 3
+          },
+          "settings": {
+            "enabled": true,
+            "order": 2
+          }
+        }
+      },
+      "sound": {
+        "modules": {
+          "input": {
+            "enabled": true,
+            "order": 2
+          },
+          "output": {
+            "enabled": true,
+            "order": 1
+          },
+          "settings": {
+            "enabled": true,
+            "order": 3
+          }
+        }
+      }
+    },
+    "power_profiles": [
+      {
+        "icon": "\udb80\udf2a",
+        "label": "MiOS Power Saver",
+        "profile": "power-saver",
+        "settings": "P_ower Saver"
+      },
+      {
+        "icon": "\udb81\uddd1",
+        "label": "MiOS Balanced",
+        "profile": "balanced",
+        "settings": "Ba_lanced"
+      },
+      {
+        "icon": "\udb81\udcc5",
+        "label": "MiOS Performance",
+        "profile": "performance",
+        "settings": "P_erformance"
+      },
+      {
+        "icon": "\udb80\ude97",
+        "label": "MiOS Gaming",
+        "profile": "gaming"
+      }
+    ],
+    "sample_interval_ms": 1000,
+    "show_seconds": false,
+    "sysmon": {
+      "cpu_temp_chips": [
+        "k10temp",
+        "zenpower",
+        "coretemp",
+        "cpu_thermal"
+      ],
+      "enabled": true,
+      "gpu_smoothing": 0.5,
+      "gpu_temp_chips": [
+        "amdgpu",
+        "radeon",
+        "i915",
+        "xe",
+        "nouveau"
+      ],
+      "hover_details": true,
+      "interval_ms": 1000,
+      "items": [
+        "cpu",
+        "ram",
+        "gpu",
+        "temp",
+        "net"
+      ],
+      "mobile_items": [
+        "cpu",
+        "ram",
+        "gpu",
+        "temp",
+        "net"
+      ],
+      "net_interfaces": [],
+      "passthrough_drivers": [
+        "vfio-pci",
+        "pci-stub"
+      ],
+      "power_interval_s": 1,
+      "rediscover_s": 60,
+      "warn_pct": 85,
+      "warn_temp_c": 85
+    },
+    "visibility": {
+      "app_menu": true,
+      "batteries": true,
+      "clock": true,
+      "date": false,
+      "fps": false,
+      "network": false,
+      "notifications": true,
+      "power": true,
+      "sound": false,
+      "sysmon": false,
+      "workspaces": false
+    },
+    "volume_max_pct": 100,
+    "volume_osd_ms": 1500,
+    "volume_scroll": true,
+    "volume_scroll_step_pct": 5,
+    "week_starts_on": 1,
+    "window_fps": true
+  },
+  "warning": "#D4A98F",
+  "workspace_count": 10
+}

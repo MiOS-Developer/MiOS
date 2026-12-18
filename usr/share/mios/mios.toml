@@ -24684,6 +24684,14 @@ template = "usr/share/mios/theme/templates/cockpit.conf.tmpl"
 target   = "etc/cockpit/cockpit.conf"
 section  = "cockpit"
 literals = "js"
+# The CSS/QML-facing bridge every desktop surface reads (mios-sync-theme; MIOS_THEME_OUT_DIR retargets the write).
+# Tokens @MIOS:bridge.*@ come from usr/lib/mios/mios_theme_bridge.py.
+[dotfiles.registry.theme-bridge-json]
+template = "usr/share/mios/theme/templates/theme.json.tmpl"
+target   = "etc/mios/theme/theme.json"
+[dotfiles.registry.theme-bridge-css]
+template = "usr/share/mios/theme/templates/mios-theme.css.tmpl"
+target   = "etc/mios/theme/mios-theme.css"
 
 # MiOS-Portal product tree (src/mios-portal/, from [desktop.portal.gecko] and [desktop.portal.builder]).
 # Rendered here and committed; the off-image build copy (usr/libexec/mios/mios-portal-tree stage) only
