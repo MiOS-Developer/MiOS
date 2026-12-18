@@ -2,13 +2,13 @@
 # AI-doc: usr/share/doc/mios/manual/identity.md
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Any, Dict, List
 
 NEUTRAL = 0.5
 
 class PeerReputation:
     def __init__(self, recent_penalty: float = 0.15) -> None:
-        self._stats: Dict[str, dict] = {}
+        self._stats: Dict[str, Dict[str, Any]] = {}
         self._recent_penalty = float(recent_penalty)
 
     def record(self, peer_id: str, ok: bool) -> None:
@@ -32,7 +32,7 @@ class PeerReputation:
             return NEUTRAL
         base = (s["ok"] + 1.0) / (s["ok"] + s["bad"] + 2.0)
         base -= self._recent_penalty * s["streak_bad"]
-        return max(0.0, min(1.0, base))
+        return float(max(0.0, min(1.0, base)))
 
     def rank(self, peer_ids: List[str]) -> List[str]:
         """Candidates best-first. STABLE: equal scores keep input order, so an
@@ -41,14 +41,14 @@ class PeerReputation:
         idx = {p: i for i, p in enumerate(peer_ids)}
         return sorted(peer_ids, key=lambda p: (-self.score(p), idx[p]))
 
-    def snapshot(self) -> Dict[str, dict]:
+    def snapshot(self) -> Dict[str, Dict[str, Any]]:
         """Per-peer {ok, bad, streak_bad, score} for inspection/observability."""
         return {
             p: {**s, "score": round(self.score(p), 3)}
             for p, s in self._stats.items()
         }
 
-    def rows(self) -> List[dict]:
+    def rows(self) -> List[Dict[str, Any]]:
         """The state as DB-insertable rows (the FLUSH form): one per peer with the
         raw counters only (NOT the derived score -- that's recomputed). Sorted +
         deterministic. server.py upserts these into the `peer_reputation` table."""
@@ -57,11 +57,11 @@ class PeerReputation:
             for p, s in sorted(self._stats.items())
         ]
 
-    def restore(self, rows) -> None:
+    def restore(self, rows: Any) -> None:
         """Load persisted counter rows back into state (REPLACING current), so
         reputation survives a restart. The inverse of rows(). Degrade-open: a
         malformed row is skipped (a bad row never wipes the rest)."""
-        out: Dict[str, dict] = {}
+        out: Dict[str, Dict[str, Any]] = {}
         for r in (rows or []):
             try:
                 pid = str((r or {}).get("peer_id") or "").strip()

@@ -10,17 +10,21 @@ import os
 import time
 from typing import Any, Callable, Optional, Tuple
 
+PassportFn = Callable[[str, dict[str, Any]], Optional[dict[str, Any]]]
+VerifyFn = Callable[[dict[str, Any], Tuple[str, dict[str, Any]]], Tuple[bool, str]]
+
 log = logging.getLogger("mios-agent-pipe")
 
 TABLE = "a2a_delegation"
 METADATA_KEY = "mios_principal"
 
-def text_digest(text) -> str:
+def text_digest(text: Any) -> str:
     """SHA-256 hex of the delegated instruction text -- binds the signature to the
     exact instruction so a man-in-the-middle cannot swap the task."""
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
 
-def build_claims(agent, principal, peer_id, context_id, text) -> dict:
+def build_claims(agent: Any, principal: Any, peer_id: Any, context_id: Any,
+                 text: Any) -> dict[str, str]:
     """The signed-over claim set: who is acting (agent), on whose behalf
     (principal; "" = autonomous), to whom (peer), in which context, about what
     (text digest)."""
@@ -32,20 +36,20 @@ def build_claims(agent, principal, peer_id, context_id, text) -> dict:
         "text_sha256": text_digest(text),
     }
 
-def build_metadata(agent, principal, peer_id, context_id, text,
-                   sign_fn: Callable[[str, dict], Optional[dict]]) -> dict:
+def build_metadata(agent: Any, principal: Any, peer_id: Any, context_id: Any,
+                   text: Any, sign_fn: PassportFn) -> dict[str, Any]:
     """{'claims':…, 'passport':envelope|None}. The passport is None when no key is
     provisioned -- intentional (unsigned but still attributable)."""
     claims = build_claims(agent, principal, peer_id, context_id, text)
     return {"claims": claims, "passport": sign_fn(TABLE, claims)}
 
-def verify(metadata: Optional[dict], delivered_text,
-           verify_fn: Callable[[dict, Tuple[str, dict]], Tuple[bool, str]]
-           ) -> "Tuple[Optional[bool], str, dict]":
-    block = (metadata or {}).get(METADATA_KEY) if isinstance(metadata, dict) else None
+def verify(metadata: Optional[dict[str, Any]], delivered_text: Any,
+           verify_fn: VerifyFn) -> "Tuple[Optional[bool], str, dict[str, Any]]":
+    block = metadata.get(METADATA_KEY) if isinstance(metadata, dict) else None
     if not isinstance(block, dict):
         return None, "absent", {}
-    claims = block.get("claims") if isinstance(block.get("claims"), dict) else {}
+    raw_claims = block.get("claims")
+    claims: dict[str, Any] = raw_claims if isinstance(raw_claims, dict) else {}
     passport = block.get("passport")
     if claims.get("text_sha256") != text_digest(delivered_text):
         return False, "text_digest_mismatch", claims
@@ -54,17 +58,19 @@ def verify(metadata: Optional[dict], delivered_text,
     ok, reason = verify_fn(passport, (TABLE, claims))
     return ok, reason, claims
 
-PASSPORT_ENABLE = None
-PASSPORT_ALGO = None
-PASSPORT_KEY_DIR = None
-PASSPORT_AGENT_NAME = None
+PASSPORT_ENABLE: Optional[bool] = None
+PASSPORT_ALGO: Optional[str] = None
+PASSPORT_KEY_DIR: str = ""
+PASSPORT_AGENT_NAME: str = ""
 
-_passport_priv = None  # cached private key object
+_passport_priv: Any = None  # cached private key object
 _passport_pub_cache: dict[str, Any] = {}
 _passport_load_attempted = False
 
-def configure(*, passport_enable=None, passport_algo=None, passport_key_dir=None,
-              passport_agent_name=None) -> None:
+def configure(*, passport_enable: Optional[bool] = None,
+              passport_algo: Optional[str] = None,
+              passport_key_dir: Optional[str] = None,
+              passport_agent_name: Optional[str] = None) -> None:
     """Inject server.py's surface-pinned PASSPORT_* config consts under their EXACT
     original names. An unset keyword leaves the prior binding; the guard is
     ``is not None`` so a real falsey value (PASSPORT_ENABLE=False) still overrides
@@ -79,14 +85,14 @@ def configure(*, passport_enable=None, passport_algo=None, passport_key_dir=None
     if passport_agent_name is not None:
         PASSPORT_AGENT_NAME = passport_agent_name
 
-def _passport_canonical_json(obj) -> str:
+def _passport_canonical_json(obj: Any) -> str:
     """Deterministic JSON encoding -- matches the mios-passport CLI
     exactly so a signature emitted by one path is verifiable by
     the other."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"),
                       default=str)
 
-def _passport_op_hash(table: str, fields: dict) -> str:
+def _passport_op_hash(table: str, fields: dict[str, Any]) -> str:
     """SHA-256 of `table:canonical-json(fields-minus-passport)`.
     Identical algorithm to mios-passport CLI's op_hash so the two
     sides agree on what's being signed."""
@@ -96,7 +102,7 @@ def _passport_op_hash(table: str, fields: dict) -> str:
     canon = f"{table}:{_passport_canonical_json(payload)}"
     return "sha256:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
-def _passport_load_priv():
+def _passport_load_priv() -> Any:
     """Best-effort load of this service's Ed25519 private key.
     Returns the key object on success; sets _passport_priv to a
     sentinel False on failure so we don't retry repeatedly."""
@@ -143,7 +149,7 @@ def _passport_kid() -> str:
     except Exception:
         return f"{PASSPORT_AGENT_NAME}-v1"
 
-def _passport_load_public(agent: str):
+def _passport_load_public(agent: str) -> Any:
     """Resolve an agent's public key. Filesystem first; the
     agent_keypair row as the offline fallback so a verifier
     without filesystem access can still validate."""
@@ -162,7 +168,7 @@ def _passport_load_public(agent: str):
         log.warning("passport: pub key load failed for %s: %s", agent, e)
     return None
 
-def _passport_sign(table: str, fields: dict) -> Optional[dict]:
+def _passport_sign(table: str, fields: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Return a passport envelope for a (table, fields) write, or
     None if signing is disabled / no key available. The envelope is
     safe to attach as `fields["passport"]` -- the op_hash is
@@ -192,8 +198,8 @@ def _passport_sign(table: str, fields: dict) -> Optional[dict]:
         log.warning("passport: sign failed for %s: %s", table, e)
         return None
 
-def _passport_verify(envelope: dict,
-                     payload_for_hash: Optional[tuple] = None
+def _passport_verify(envelope: dict[str, Any],
+                     payload_for_hash: Optional[Tuple[str, dict[str, Any]]] = None
                      ) -> tuple[bool, str]:
     """Verify a passport envelope. (table, fields) tuple in
     payload_for_hash binds the op_hash check. Same algorithm as
@@ -215,13 +221,13 @@ def _passport_verify(envelope: dict,
         recomputed = _passport_op_hash(table, fields)
         if recomputed != declared_hash:
             return False, "op_hash_mismatch"
-    pub = _passport_load_public(agent)
+    pub = _passport_load_public(str(agent))
     if pub is None:
         return False, f"no_public_key:{agent}"
     try:
         from cryptography.exceptions import InvalidSignature
         pub.verify(
-            base64.b64decode(sig_b64),
+            base64.b64decode(str(sig_b64)),
             f"{agent}\n{ts}\n{nonce}\n{declared_hash}".encode("utf-8"),
         )
     except InvalidSignature:
