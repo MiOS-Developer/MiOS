@@ -28,7 +28,7 @@ _GIT_USER = "nobody"
 # The producer units whose cadence and budget [portal.status] must respect ([units.*] in the SSOT).
 _SPEC_TIMER, _SPEC_SERVICE = "mios-podman-ps.timer", "mios-podman-ps.service"
 # [portal.status] keys a user tier never moves: every producer and reader must agree on them.
-_PINNED = ("snapshot_dir", "repo_root")
+_PINNED = ("snapshot_dir", "repo_root", "index_dir")
 
 _KEYS = ("snapshot_dir", "repo_root", "goal_state", "goal_docs", "refresh_s", "cache_s", "stale_after_s",
          "task_rows", "agent_rows", "probe_timeout_s", "request_timeout_s")
@@ -74,6 +74,7 @@ def _cfg(doc):
     try:
         section = doc["portal"]["status"]
         cfg = {key: section[key] for key in _KEYS}
+        cfg["index_dir"] = section.get("index_dir")
         relay = doc["mcp"]["agents"]
         cfg["max_state_bytes"] = relay["max_state_bytes"]
         cfg["max_agents"] = relay["max_agents"]
@@ -85,6 +86,8 @@ def _cfg(doc):
     for key in ("snapshot_dir", "repo_root"):
         if not isinstance(cfg[key], str) or not os.path.isabs(cfg[key]):
             return None
+    if cfg["index_dir"] is not None and (not isinstance(cfg["index_dir"], str) or not os.path.isabs(cfg["index_dir"])):
+        return None
     if not (_safe_rel(cfg["goal_state"]) and _safe_rel(cfg["goal_docs"])):
         return None
     ranges = {**_INT_RANGES, "max_state_bytes": (1, 1 << 30), "max_agents": (1, 1 << 16)}
@@ -184,7 +187,57 @@ def _probe_reads(root, rel, drop):
         return bool(info.st_mode & stat.S_IRUSR)
     return bool(info.st_mode & (stat.S_IRGRP if info.st_gid == drop["group"] else stat.S_IROTH))
 
-def _git_dirty(root, timeout):
+# Runs as the throwaway account: copy <repo>/.git/index to <dir>/index when the source's identity changed
+# since the last seed, so the account's own refreshed index survives until a deployment replaces the source.
+_SEED = (
+    "import os, shutil, sys\n"
+    "src, d = sys.argv[1:3]\n"
+    "st = os.stat(src)\n"
+    "stamp = '%d %d %d' % (st.st_ino, st.st_size, st.st_mtime_ns)\n"
+    "try:\n"
+    "    same = open(os.path.join(d, 'seed')).read() == stamp and os.path.exists(os.path.join(d, 'index'))\n"
+    "except OSError:\n"
+    "    same = False\n"
+    "if not same:\n"
+    "    shutil.copyfile(src, os.path.join(d, 'index.new'))\n"
+    "    os.replace(os.path.join(d, 'index.new'), os.path.join(d, 'index'))\n"
+    "    open(os.path.join(d, 'seed'), 'w').write(stamp)\n")
+
+def _private_index(root, index_dir, identity, exe, env, timeout):
+    """Path of the throwaway account's own refreshed copy of <root>/.git/index, or None (the caller then
+    probes the shared index as before). Root only creates the account's 0700 directory and hands it over
+    (no write into it): seeding and refreshing run as the account, so a tree a bootc deployment left
+    stat-stale is hashed once, not on every run."""
+    uid, gid = identity
+    try:
+        try:
+            os.mkdir(index_dir, 0o700)
+            fd = os.open(index_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fchown(fd, uid, gid)
+            finally:
+                os.close(fd)
+        except FileExistsError:
+            pass
+        info = os.lstat(index_dir)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_gid != gid
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            return None
+        drop = {"user": uid, "group": gid, "extra_groups": []} if os.geteuid() == 0 else {}
+        src = os.path.join(root, ".git", "index")
+        run = dict(capture_output=True, timeout=timeout, env=env, cwd="/", **drop)
+        if subprocess.run([sys.executable, "-I", "-c", _SEED, src, index_dir], **run).returncode != 0:
+            return None
+        private = os.path.join(index_dir, "index")
+        run["env"] = {**env, "GIT_INDEX_FILE": private}
+        # exit 1 only says some file differs; the refresh has still rewritten the index
+        subprocess.run([exe, "-c", "core.fsmonitor=false", "-c", f"safe.directory={root}", "-C", root,
+                        "update-index", "-q", "--refresh"], **run)
+        return private
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+def _git_dirty(root, timeout, index_dir=None):
     """Modified tracked files. Under root, git runs as the throwaway account with no supplementary
     groups; an unprivileged caller runs it only over its own repo. No system, global or home config
     is read, core.fsmonitor is off, only <root> is a safe.directory. A file reported modified that
@@ -202,11 +255,15 @@ def _git_dirty(root, timeout):
             return None
         drop = {"user": identity[0], "group": identity[1], "extra_groups": []}
     elif info.st_uid == os.geteuid():
-        drop = {}
+        drop, identity = {}, (os.geteuid(), os.getegid())
     else:
         return None
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0",
            "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    if index_dir:
+        private = _private_index(root, index_dir, identity, exe, env, timeout)
+        if private:
+            env["GIT_INDEX_FILE"] = private
     try:
         proc = subprocess.run([exe, "-c", "core.fsmonitor=false", "-c", f"safe.directory={root}", "-C", root,
                                "status", "--porcelain", "-z", "-uno"], capture_output=True,
@@ -250,7 +307,7 @@ def write_spec(cfg, now=None):
     """Write <snapshot_dir>/spec.json (mios.status.spec.v1) and return its path."""
     doc = {"schema": SPEC_SCHEMA, "ts": int(time.time()) if now is None else now,
            "bootc": _bootc_probe(cfg["probe_timeout_s"]),
-           "git_dirty": _git_dirty(cfg["repo_root"], cfg["probe_timeout_s"])}
+           "git_dirty": _git_dirty(cfg["repo_root"], cfg["probe_timeout_s"], cfg.get("index_dir"))}
     path = os.path.join(cfg["snapshot_dir"], "spec.json")
     _atomic_write(path, doc)
     return path
