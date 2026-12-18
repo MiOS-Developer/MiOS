@@ -1,0 +1,99 @@
+#!/bin/bash
+# AI-hint: Android USB tether link: status classifies attached handsets as NCM (ok) or RNDIS-only (degraded); setup_host addresses the NCM interface; every id, name and address comes from [edge.android_tether].
+# AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-ncm.rules, tests/test-task-3153-usb-cdc-ncm-gadget.py
+# AI-functions: cfg_load, find_link, cmd_status, cmd_setup_host
+# Usage: mios-tether-android {status|setup_host} [--dry-run]
+# Exit: 0 ok, 1 no handset, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.
+# Env: MIOS_TOML (SSOT path), MIOS_SYSFS (default /sys), MIOS_IP (default ip).
+# Gadget-side switching (rndis.gs4 -> ncm, UDC unbind by writing "none") is the
+# handset's business and is never assumed here: an RNDIS-only handset is reported.
+set -eu
+
+# Layers, lowest first (vendor, host, user); MIOS_TOML replaces them all.
+if [ -n "${MIOS_TOML:-}" ]; then
+    TOMLS="$MIOS_TOML"
+else
+    TOMLS="$(dirname "$(readlink -f "$0")")/../../share/mios/mios.toml /etc/mios/mios.toml $HOME/.config/mios/mios.toml"
+fi
+SYSFS="${MIOS_SYSFS:-/sys}"
+IP="${MIOS_IP:-ip}"
+
+cfg_load() {
+    out="$(python3 -I - $TOMLS <<'PY'
+import os, sys, tomllib
+t = {}
+for p in sys.argv[1:]:
+    if os.access(p, os.R_OK):
+        t.update(tomllib.load(open(p, "rb")).get("edge", {}).get("android_tether", {}))
+if not all(k in t for k in ("interface", "host_addr", "node_addr", "prefix_len", "protocol_preference", "ncm_product_ids", "rndis_product_ids")):
+    sys.exit(3)
+for k in ("interface", "host_addr", "node_addr", "prefix_len"):
+    print(f"{k}={t[k]}")
+for k in ("protocol_preference", "ncm_product_ids", "rndis_product_ids"):
+    print(f"{k}=" + " ".join(t[k]))
+PY
+)" || { echo "mios-tether-android: [edge.android_tether] missing or incomplete in the SSOT layers" >&2; exit 65; }
+    while IFS='=' read -r k v; do
+        case "$k" in
+            interface) IFACE="$v" ;; host_addr) HOST_ADDR="$v" ;; node_addr) NODE_ADDR="$v" ;;
+            prefix_len) PREFIX="$v" ;; protocol_preference) PREF="$v" ;;
+            ncm_product_ids) NCM_IDS="$v" ;; rndis_product_ids) RNDIS_IDS="$v" ;;
+        esac
+    done <<<"$out"
+}
+
+in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# Sets LINK_IFACE, LINK_PROTO (ncm|rndis|none) by walking net interfaces' USB parents.
+find_link() {
+    LINK_IFACE=""; LINK_PROTO=none
+    for p in $PREF; do
+        for n in "$SYSFS"/class/net/*; do
+            [ -e "$n" ] || continue
+            d="$(readlink -f "$n/device" 2>/dev/null)" || continue
+            while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -r "$d/idVendor" ]; do d="$(dirname "$d")"; done
+            [ -r "$d/idVendor" ] || continue
+            id="$(cat "$d/idVendor"):$(cat "$d/idProduct")"
+            if { [ "$p" = ncm ] && in_list "$id" "$NCM_IDS"; } || { [ "$p" = rndis ] && in_list "$id" "$RNDIS_IDS"; }; then
+                LINK_IFACE="$(basename "$n")"; LINK_PROTO="$p"; return 0
+            fi
+        done
+    done
+}
+
+cmd_status() {
+    echo "interface=$IFACE host=$HOST_ADDR/$PREFIX node=$NODE_ADDR preference=$PREF"
+    [ "$DRY" = 1 ] && return 0
+    find_link
+    case "$LINK_PROTO" in
+        ncm)   echo "state=ok protocol=ncm link=$LINK_IFACE"; return 0 ;;
+        rndis) echo "state=degraded protocol=rndis link=$LINK_IFACE reason=rndis-only-handset"; return 2 ;;
+        *)     echo "state=absent"; return 1 ;;
+    esac
+}
+
+cmd_setup_host() {
+    find_link
+    if [ "$DRY" = 1 ] && [ "$LINK_PROTO" = none ]; then LINK_IFACE="$IFACE"; LINK_PROTO=ncm; fi
+    case "$LINK_PROTO" in
+        none)  echo "state=absent"; return 1 ;;
+        rndis) echo "state=degraded protocol=rndis link=$LINK_IFACE reason=rndis-only-handset"; return 2 ;;
+    esac
+    run() { if [ "$DRY" = 1 ]; then echo "+ $*"; else "$@"; fi; }
+    if [ "$LINK_IFACE" != "$IFACE" ]; then
+        run "$IP" link set "$LINK_IFACE" down
+        run "$IP" link set "$LINK_IFACE" name "$IFACE"
+    fi
+    run "$IP" addr replace "$HOST_ADDR/$PREFIX" dev "$IFACE"
+    run "$IP" link set "$IFACE" up
+    echo "state=ok protocol=ncm link=$IFACE host=$HOST_ADDR/$PREFIX node=$NODE_ADDR"
+}
+
+VERB="${1:-}"; DRY=0
+[ "${2:-}" = "--dry-run" ] && DRY=1
+cfg_load
+case "$VERB" in
+    status) cmd_status ;;
+    setup_host) cmd_setup_host ;;
+    *) echo "usage: mios-tether-android {status|setup_host} [--dry-run]" >&2; exit 64 ;;
+esac

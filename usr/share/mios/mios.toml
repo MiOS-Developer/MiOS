@@ -33347,3 +33347,17 @@ allowed = ["MIOS_FIELD_LIVE_CHAT_PORT", "MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER
 # AI-related: tools/mios-verify-snapshot, tests/test-task-2439-concurrent-agent-shares-this.py
 root = "/var/tmp/mios-verify"
 default_ref = "HEAD"
+# Android USB tether: the CDC-NCM link every Android-node task depends on.
+# Consumer: usr/libexec/mios/mios-tether-android (status, setup_host). The udev
+# rule usr/lib/udev/rules.d/99-mios-ncm.rules carries the same NCM ids (udev
+# cannot read this file); tests/test-task-3153-usb-cdc-ncm-gadget.py pins them equal.
+# Gadget-side switching is documented, never assumed: the stock AOSP gadget
+# instance is rndis.gs4 and Android init unbinds by writing "none" to UDC.
+[edge.android_tether]
+interface           = "mios-tether0"                 # host-side name the NCM link is given
+protocol_preference = ["ncm", "rndis"]               # first entry wins; rndis is accepted only as degraded
+ncm_product_ids     = ["18d1:4eeb", "18d1:4eec"]     # NCM, NCM+ADB
+rndis_product_ids   = ["18d1:4ee3", "18d1:4ee4"]     # RNDIS-only, RNDIS+ADB: reported degraded
+host_addr           = "10.42.0.1"                    # address given to the host end
+node_addr           = "10.42.0.2"                    # handset end
+prefix_len          = 30

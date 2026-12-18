@@ -1,0 +1,4 @@
+# AI-hint: Tags Android handsets in CDC-NCM gadget mode (18d1:4eeb NCM, 18d1:4eec NCM+ADB) for mios-tether-android.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-tether-android, tests/test-task-3153-usb-cdc-ncm-gadget.py
+# Ids mirror [edge.android_tether].ncm_product_ids (udev cannot read the SSOT; a test pins them equal).
+ACTION=="add|bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", ATTR{idProduct}=="4eeb|4eec", ENV{MIOS_TETHER_PROTO}="ncm", TAG+="mios-tether"
