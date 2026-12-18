@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Command-line tool/utility written in Python.
-# AI-related: /usr/share/mios/templates/python-tool
+# AI-related: {{path}}
 
 import argparse
 import sys

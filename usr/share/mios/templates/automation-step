@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Numbered automation step script executed in image builds or firstboot.
-# AI-related: /usr/share/mios/templates/automation-step
+# AI-related: {{path}}
 # AI-functions: run_step
 
 set -euo pipefail

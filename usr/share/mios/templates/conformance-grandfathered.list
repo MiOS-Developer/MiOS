@@ -424,3 +424,4 @@ usr/share/doc/mios/reference/ANTIFAB-FABRICATION-GAPS.md
 usr/share/doc/mios/reference/PIPE-LEAK-RELIABILITY-GAPS.md
 usr/share/mios/hermes/config-worker.yaml
 usr/share/mios/windows/Set-MiOSWallpaper.ps1
+usr/libexec/mios/mios-codemode-api.py
