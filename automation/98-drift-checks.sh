@@ -3679,6 +3679,46 @@ check_guacamole_consistency() {
     echo "[98-drift-checks]   every .desktop launcher in sync"
 }
 
+# Law 18 THIN-GLUE-BUDGET: bash under [laws.thin_glue].roots over max_lines or
+# max_functions must sit on the shrink-only [laws.thin_glue].grandfathered roster.
+check_bash_thin_glue_budget() {
+    local toml="$ROOT/usr/share/mios/mios.toml" sec ml mf roots r f n fc over="" stale="" roster
+    sec=$(tr -d '\r' <"$toml" | awk '/^\[/{f=0} /^\[laws\.thin_glue\]/{f=1;next} f')
+    ml=$(sed -n 's/^max_lines[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' <<<"$sec")
+    mf=$(sed -n 's/^max_functions[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' <<<"$sec")
+    roots=$(grep -E '^roots[[:space:]]*=' <<<"$sec" | grep -oE '"[^"]+"' | tr -d '"')
+    roster=$(awk '/^\]/{g=0} /^grandfathered[[:space:]]*=/{g=1;next} g' <<<"$sec" | { grep -oE '"[^"]+"' || true; } | tr -d '"')
+    if [[ -z "$ml" || -z "$mf" || -z "$roots" ]]; then
+        _violation "Law 18: [laws.thin_glue] max_lines/max_functions/roots missing from mios.toml"
+        return
+    fi
+    _tg_over() { # file -> 0 when over budget
+        n=$(wc -l <"$ROOT/$1"); fc=$(grep -cE '^[[:space:]]*(function[[:space:]]+[A-Za-z_][A-Za-z0-9_:.-]*|[A-Za-z_][A-Za-z0-9_:.-]*[[:space:]]*\(\))' "$ROOT/$1" || true)
+        (( n > ml || fc > mf ))
+    }
+    while IFS= read -r f; do
+        [[ -f "$ROOT/$f" ]] || continue
+        IFS= read -r n <"$ROOT/$f" || true
+        [[ "$n" =~ ^#!.*(bash|/sh)([[:space:]]|$) ]] || continue
+        _tg_over "$f" || continue
+        grep -qxF "$f" <<<"$roster" || over+="    $f ($n lines, $fc functions)"$'\n'
+    done < <(for r in $roots; do (cd "$ROOT" && { git ls-files "$r"; git ls-files --others --exclude-standard "$r"; }) 2>/dev/null; done | sort -u)
+    while IFS= read -r f; do
+        [[ -z "$f" ]] && continue
+        if [[ ! -f "$ROOT/$f" ]] || ! _tg_over "$f"; then stale+="    $f"$'\n'; fi
+    done <<<"$roster"
+    if [[ -n "$over" ]]; then
+        printf '%s' "$over" >&2
+        _violation "Law 18 THIN-GLUE-BUDGET: bash over ${ml} lines or ${mf} functions -- port it to a Rust static binary instead of growing bash"
+    fi
+    if [[ -n "$stale" ]]; then
+        printf '%s' "$stale" >&2
+        _violation "Law 18: [laws.thin_glue].grandfathered lists files that are gone or now within budget -- delete them from the roster (it is shrink-only)"
+    fi
+    [[ -z "$over$stale" ]] && echo "[98-drift-checks]   Law 18 thin-glue budget holds; roster is tight"
+    return 0
+}
+
 check_law_enforcers() {
     local bin; bin="$(_gate_bin)" || bin=""
     if [[ -z "$bin" ]]; then
@@ -4726,6 +4766,7 @@ main() {
     check_generator_host_parity
     check_v2v_import_ssot
     check_law_enforcers
+    check_bash_thin_glue_budget
     check_usr_over_etc
     check_projection_registry
     check_projection_coverage

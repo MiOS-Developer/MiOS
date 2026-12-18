@@ -4717,6 +4717,78 @@ laws = [
   { id = 15, slug = "DOUBLE-REPO-TRIPLE-CHECK", applies_to = "both", enforced_by = "process:CLAUDE.md/AGENTS.md (both repos); parity via 98-drift-checks.sh checks 22+27" },
   { id = 16, slug = "ONE-TEMPLATE-PER-TYPE",    applies_to = "both", enforced_by = "98-drift-checks.sh:check_template_conformance" },
   { id = 17, slug = "NO-EVAL-ON-AGENT-ARGS",  applies_to = "both", enforced_by = "98-drift-checks.sh:check_no_eval_on_args; usr/libexec/mios/test_mios_subprocess_safety.py (candidate; mirrored in mios-bootstrap)" },
+  { id = 18, slug = "THIN-GLUE-BUDGET",          applies_to = "both", enforced_by = "98-drift-checks.sh:check_bash_thin_glue_budget" },
+]
+
+# Law 18 THIN-GLUE-BUDGET: bash under automation/ and usr/libexec/mios/ is glue.
+# A bash script over max_lines lines or max_functions functions must be ported to
+# a Rust static binary (Law 14), not grown. The roster is SHRINK-ONLY: it may only
+# lose entries -- check_bash_thin_glue_budget fails a new oversized script AND a
+# roster entry that is missing or has dropped under budget (delete it then).
+[laws.thin_glue]
+max_lines = 200
+max_functions = 8
+roots = ["automation", "usr/libexec/mios"]
+grandfathered = [
+  "automation/38-selinux.sh",
+  "automation/50-uupd-installer.sh",
+  "automation/59-tools.sh",
+  "automation/61-flatpak-bake.sh",
+  "automation/65-bake-hyprland.sh",
+  "automation/71-bake-rdp-server.sh",
+  "automation/72-hermes-agent.sh",
+  "automation/98-drift-checks.sh",
+  "automation/99-postcheck.sh",
+  "automation/build.sh",
+  "automation/lib/agreements-banner.sh",
+  "automation/lib/common.sh",
+  "automation/lib/globals.sh",
+  "automation/lib/packages.sh",
+  "automation/lib/upstream-latest.sh",
+  "usr/libexec/mios/57-mios-sys-build.sh",
+  "usr/libexec/mios/ai/heavy-resource-guard",
+  "usr/libexec/mios/capability-audit.sh",
+  "usr/libexec/mios/ceph-bootstrap.sh",
+  "usr/libexec/mios/flatpak-launch",
+  "usr/libexec/mios/hardware-iommu.sh",
+  "usr/libexec/mios/launch-sovereign-hypervisor.sh",
+  "usr/libexec/mios/mios-ai-firstboot",
+  "usr/libexec/mios/mios-apps",
+  "usr/libexec/mios/mios-blade",
+  "usr/libexec/mios/mios-build-driver",
+  "usr/libexec/mios/mios-cache-clear",
+  "usr/libexec/mios/mios-coderun-session",
+  "usr/libexec/mios/mios-doctor",
+  "usr/libexec/mios/mios-env-probe",
+  "usr/libexec/mios/mios-find",
+  "usr/libexec/mios/mios-flatpak",
+  "usr/libexec/mios/mios-gpu-passthrough",
+  "usr/libexec/mios/mios-gpu-roles",
+  "usr/libexec/mios/mios-greeter-session",
+  "usr/libexec/mios/mios-gui",
+  "usr/libexec/mios/mios-hermes-firstboot",
+  "usr/libexec/mios/mios-installer",
+  "usr/libexec/mios/mios-launch",
+  "usr/libexec/mios/mios-open-url",
+  "usr/libexec/mios/mios-portal-build",
+  "usr/libexec/mios/mios-powershell",
+  "usr/libexec/mios/mios-rdp",
+  "usr/libexec/mios/mios-shared-data",
+  "usr/libexec/mios/mios-steamcmd",
+  "usr/libexec/mios/mios-sync-theme",
+  "usr/libexec/mios/mios-terminal",
+  "usr/libexec/mios/mios-vendor-refresh",
+  "usr/libexec/mios/mios-window",
+  "usr/libexec/mios/mios-windows",
+  "usr/libexec/mios/mios-winget",
+  "usr/libexec/mios/ps5/mios-ps5",
+  "usr/libexec/mios/role-apply",
+  "usr/libexec/mios/system-profile.sh",
+  "usr/libexec/mios/system-summary.sh",
+  "usr/libexec/mios/system-sync-env.sh",
+  "usr/libexec/mios/tune-performance.sh",
+  "usr/libexec/mios/vfio-config.sh",
+  "usr/libexec/mios/xbox-repair.sh",
 ]
 
 [laws.target_languages]
