@@ -4285,6 +4285,7 @@ main() {
     check_header_integrity
     check_legibility_ratchet
     check_legacy_archive
+    check_no_blocking_in_async
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -5259,6 +5260,8 @@ check_legibility_ratchet() {
 
 # --- the legacy archive holds every dropped file at its last content and mode ---
 check_legacy_archive() { _run_py_check check_legacy_archive "tools/drift-checks.py legacy-archive"; }
+
+check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/check-no-blocking-in-async.py"; }
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"

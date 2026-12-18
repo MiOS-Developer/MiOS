@@ -978,10 +978,34 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-def _check_user_cephfs(uid_str: str, tenant_id: str, fs_name: str, keyring_dir: str):
-    import os
-    import subprocess
-    import json
+def _ceph_probe_timeout() -> float:
+    """[storage.cephfs].probe_timeout_s via MIOS_CEPH_PROBE_TIMEOUT; literal 5 fallback."""
+    try:
+        v = float(os.environ.get("MIOS_CEPH_PROBE_TIMEOUT", "5"))
+        return v if v > 0 else 5.0
+    except ValueError:
+        return 5.0
+
+
+async def _ceph_json(*args: str):
+    """Run `ceph <args>` without blocking the loop; parsed JSON, or None on any failure."""
+    proc = await asyncio.create_subprocess_exec(
+        "ceph", *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=_ceph_probe_timeout())
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
+    if proc.returncode != 0:
+        return None
+    return json.loads(out.decode("utf-8", "replace"))
+
+
+async def _check_user_cephfs(uid_str: str, tenant_id: str, fs_name: str, keyring_dir: str):
     keyring_path = f"{keyring_dir}/client.{uid_str}"
     keyring_present = os.path.exists(keyring_path)
 
@@ -989,11 +1013,10 @@ def _check_user_cephfs(uid_str: str, tenant_id: str, fs_name: str, keyring_dir: 
     subvolume_path = ""
 
     try:
-        cmd = ["ceph", "fs", "subvolume", "info", fs_name, f"{uid_str}-home", "--group_name", f"{tenant_id}-users", "--format", "json"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if proc.returncode == 0:
+        info = await _ceph_json("fs", "subvolume", "info", fs_name, f"{uid_str}-home",
+                                "--group_name", f"{tenant_id}-users", "--format", "json")
+        if info is not None:
             subvolume_exists = True
-            info = json.loads(proc.stdout)
             subvolume_path = info.get("path", "")
     except Exception:
         pass
@@ -1007,7 +1030,6 @@ def _check_user_cephfs(uid_str: str, tenant_id: str, fs_name: str, keyring_dir: 
 
 @app.get("/v1/storage/cephfs/users")
 async def cephfs_users():
-    import os
     cephfs_enable = os.environ.get("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if not cephfs_enable:
         return {"enabled": False}
@@ -1023,7 +1045,7 @@ async def cephfs_users():
                 if name.startswith("client."):
                     uid_str = name.split(".", 1)[1]
                     if uid_str.isdigit():
-                        info = _check_user_cephfs(uid_str, tenant_id, fs_name, keyring_dir)
+                        info = await _check_user_cephfs(uid_str, tenant_id, fs_name, keyring_dir)
                         users.append(info)
         except Exception:
             pass
@@ -1031,9 +1053,6 @@ async def cephfs_users():
 
 @app.get("/v1/storage/cephfs/health")
 async def cephfs_health():
-    import os
-    import subprocess
-    import json
     cephfs_enable = os.environ.get("MIOS_STORAGE_CEPHFS_ENABLE", "false").lower() in ("true", "1", "yes", "on")
     if not cephfs_enable:
         return {"enabled": False}
@@ -1042,17 +1061,17 @@ async def cephfs_health():
     df_data = {}
 
     try:
-        proc_h = subprocess.run(["ceph", "health", "--format", "json"], capture_output=True, text=True, timeout=5)
-        if proc_h.returncode == 0:
-            health_data = json.loads(proc_h.stdout)
+        h = await _ceph_json("health", "--format", "json")
+        if h is not None:
+            health_data = h
     except Exception as e:
         log.warning("CephFS health probe failed: %s", e)
         health_data = {"status": "UNAVAILABLE", "error": "CephFS health probe unavailable"}
 
     try:
-        proc_d = subprocess.run(["ceph", "df", "--format", "json"], capture_output=True, text=True, timeout=5)
-        if proc_d.returncode == 0:
-            df_data = json.loads(proc_d.stdout)
+        d = await _ceph_json("df", "--format", "json")
+        if d is not None:
+            df_data = d
     except Exception:
         pass
 

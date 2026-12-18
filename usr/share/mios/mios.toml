@@ -19741,6 +19741,7 @@ enable                          = false          # home folders on CephFS; servi
 cluster_name                    = "ceph"
 monitors                        = ["127.0.0.1:6789"]   # set in /etc/mios/mios.d: the addresses the machines reach each other on
 fs_name                         = "cephfs"
+probe_timeout_s                 = 5              # per ceph health/df/subvolume probe in agent-pipe; env MIOS_CEPH_PROBE_TIMEOUT
 tenant_id                       = "mios"                # Subvolume group name prefix
 
 # Pool layout
