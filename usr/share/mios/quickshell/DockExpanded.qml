@@ -36,6 +36,8 @@ FocusScope {
     property int section: 0                 // 0 search, 1 targets, 2 windows, 3 apps
     property var selectedWindow: null
     property string status: ""
+    property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
+    readonly property bool portalPane: pane === "services" || pane === "swarm"
     property bool dragging: false            // a preview is being dragged onto a target chip
 
     // ---- windows: every Hyprland window of this session, minimized (special workspaces) included ---------------------
@@ -299,12 +301,63 @@ FocusScope {
             font.pixelSize: ex.theme.smallFontSize
         }
 
+        // panes: Services and Swarm render natively from PortalData; Terminals opens the configured terminal emulator
+        Row {
+            id: paneRow
+            spacing: ex.gap
+            Repeater {
+                model: [{id: "apps", label: "Apps"}, {id: "services", label: "Services"}, {id: "swarm", label: "Swarm"}, {id: "terminals", label: "Terminals"}]
+                delegate: Item {
+                    id: paneChip
+                    required property var modelData
+                    width: paneText.implicitWidth + 2 * ex.gap
+                    height: ex.theme.smallFontSize * 2
+                    GlassSurface {
+                        anchors.fill: parent
+                        radius: Glass.cornerFor(height)
+                        color: ex.pane === paneChip.modelData.id ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
+                             : paneHit.containsMouse ? ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity) : "transparent"
+                    }
+                    Text {
+                        id: paneText
+                        anchors.centerIn: parent
+                        text: paneChip.modelData.label
+                        color: ex.theme.fg
+                        font.family: ex.theme.fontFamily
+                        font.pixelSize: ex.theme.smallFontSize
+                    }
+                    MouseArea {
+                        id: paneHit
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (paneChip.modelData.id === "terminals") { if (AppLaunch.openTerminal("MiOS")) ex.closeRequested() }
+                            else ex.pane = paneChip.modelData.id
+                        }
+                    }
+                }
+            }
+        }
+        PortalData { id: portalData }
+        Loader {
+            id: portalPaneLoader
+            width: parent.width
+            height: Math.max(0, col.height - y)
+            active: ex.open && ex.portalPane
+            visible: active
+            sourceComponent: ex.pane === "swarm" ? swarmPane : servicesPane
+        }
+        Component { id: servicesPane; ServicesView { portal: portalData; theme: ex.theme } }
+        Component { id: swarmPane; SwarmView { portal: portalData; theme: ex.theme } }
+
         // apps
         GridView {
             id: appGrid
+            visible: !ex.portalPane
             width: Math.max(ex.theme.appTile, Math.floor(parent.width / ex.theme.appTile) * ex.theme.appTile)
             anchors.horizontalCenter: parent.horizontalCenter
-            height: Math.max(0, col.height - y)
+            height: ex.portalPane ? 0 : Math.max(0, col.height - y)
             cellWidth: ex.theme.appTile
             cellHeight: ex.theme.appTile
             clip: true

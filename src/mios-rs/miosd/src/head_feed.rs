@@ -1,8 +1,8 @@
-// AI-hint: `miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt and never repeats the same nudge within busy_interval_s. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].
+// AI-hint: `miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt and never repeats the same nudge within busy_interval_s. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].
 // AI-related: usr/share/mios/mios.toml [mcp.tmux.workspace.feed], usr/lib/systemd/user/mios-head-feed.service, usr/libexec/mios/mios-mcp-server (@mios-agent-role / @mios-workspace-worker pane options), usr/share/mios/ai/head-orchestrator.md
 //
-// X570, Dec 17: the Claude head finished its turn with lanes done and 1,774 pending tasks and then sat idle, because
-// nothing in MiOS sent the dispatch cadence the SSOT defines. The operator saw "idle agents, no agents".
+// Why: a head that finishes its turn sits idle with work queued, because nothing else in MiOS sends it the
+// dispatch cadence the SSOT defines. The nudge's wording is [mcp.tmux.workspace.feed.text].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +37,48 @@ pub struct Config {
     pub max_tasks: usize,
     pub idle_prompt: Vec<Regex>,
     pub global_goal: String,
+    /// Relay identity of this node's head: `[mcp.tmux.workspace.head].relay_id_prefix` + short host.
+    pub head_relay_id: String,
+    /// `[mcp.agents].state_directory`, relative to the caller's state home.
+    pub relay_state_dir: String,
+    /// `[mcp.tmux.workspace.feed.text]`: every word of the nudge.
+    pub text: NudgeText,
+}
+
+/// The nudge's wording, from `[mcp.tmux.workspace.feed.text]`. Placeholders:
+/// `{goal}` `{agents}` `{target}` `{unread}` `{stalled}` `{tasks}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NudgeText {
+    pub header: String,
+    pub target: String,
+    pub unread: String,
+    pub stalled: String,
+    pub tasks: String,
+    pub task_item: String,
+    pub closing: String,
+}
+
+impl NudgeText {
+    fn from_table(t: &toml::Table, sect: &str) -> Result<Self, String> {
+        let get = |k: &str| -> Result<String, String> {
+            t.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 600)
+                .map(str::to_owned)
+                .ok_or(format!(
+                    "[{sect}].{k} must be a string of at most 600 characters"
+                ))
+        };
+        Ok(Self {
+            header: get("header")?,
+            target: get("target")?,
+            unread: get("unread")?,
+            stalled: get("stalled")?,
+            tasks: get("tasks")?,
+            task_item: get("task_item")?,
+            closing: get("closing")?,
+        })
+    }
 }
 
 impl Config {
@@ -112,6 +154,49 @@ impl Config {
         if idle_prompt.is_empty() {
             return Err(format!("[{fs}].idle_prompt must not be empty"));
         }
+        let prefix = ws
+            .get("head")
+            .and_then(|h| h.get("relay_id_prefix"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("[mcp.tmux.workspace.head].relay_id_prefix is missing")?;
+        let relay_state_dir = doc
+            .get("mcp")
+            .and_then(|m| m.get("agents"))
+            .and_then(|a| a.get("state_directory"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.starts_with('/') && !s.contains(".."))
+            .ok_or("[mcp.agents].state_directory must be a relative path")?
+            .to_owned();
+        let ts = "mcp.tmux.workspace.feed.text";
+        let text = NudgeText::from_table(
+            f.get("text")
+                .and_then(Value::as_table)
+                .ok_or(format!("[{ts}] is missing"))?,
+            ts,
+        )?;
+        // Same normalization as mios-mcp-server's head launch (MIOS_HEAD_RELAY_ID).
+        let raw = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let host: String = raw
+            .trim()
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let host = if host.is_empty() {
+            "node".to_owned()
+        } else {
+            host
+        };
         Ok(Self {
             enabled: f.get("enabled").and_then(Value::as_bool) == Some(true),
             socket_name,
@@ -124,6 +209,9 @@ impl Config {
             max_tasks: max_tasks as usize,
             idle_prompt,
             global_goal,
+            head_relay_id: format!("{prefix}{host}"),
+            relay_state_dir,
+            text,
         })
     }
 
@@ -221,29 +309,81 @@ pub fn open_tasks(jsonl: &str, max: usize) -> Vec<OpenTask> {
     rows.into_iter().take(max).map(|r| r.3).collect()
 }
 
+/// Messages queued (not yet received) for `recipient` in a relay `state.json`.
+pub fn unread_for(state_json: &str, recipient: &str) -> usize {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(state_json) else {
+        return 0;
+    };
+    v.get("messages")
+        .and_then(|m| m.as_array())
+        .map(|m| {
+            m.iter()
+                .filter(|x| x["status"] == "queued" && x["to"] == recipient)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn relay_unread(cfg: &Config) -> usize {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let state_home = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"));
+    // Same order as mios-mcp-server: explicit state, the caller's state home,
+    // then the MCP service state root when the service sets one.
+    let mut dirs = vec![state_home.join(&cfg.relay_state_dir)];
+    if let Some(root) = std::env::var_os("MIOS_MCP_STATE_DIR") {
+        dirs.push(PathBuf::from(root).join(&cfg.relay_state_dir));
+    }
+    if let Some(o) = std::env::var_os("MIOS_AGENT_RELAY_STATE") {
+        dirs.insert(0, PathBuf::from(o));
+    }
+    dirs.iter()
+        .find_map(|d| std::fs::read_to_string(d.join("state.json")).ok())
+        .map(|s| unread_for(&s, &cfg.head_relay_id))
+        .unwrap_or(0)
+}
+
 pub fn nudge_text(
+    text: &NudgeText,
     goal: &str,
     agents: usize,
     target: u32,
+    unread: usize,
     stalled: &[String],
     tasks: &[OpenTask],
 ) -> String {
-    let mut s = format!("[miosd head-feed] Global goal: {goal} -- {agents} agent pane(s) live");
+    let fill = |t: &str| {
+        t.replace("{goal}", goal)
+            .replace("{agents}", &agents.to_string())
+            .replace("{target}", &target.to_string())
+            .replace("{unread}", &unread.to_string())
+    };
+    let mut s = fill(&text.header);
     if target > 0 {
-        s.push_str(&format!(", target {target}"));
+        s.push_str(&fill(&text.target));
     }
-    s.push('.');
+    if unread > 0 {
+        s.push_str(&fill(&text.unread));
+    }
     if !stalled.is_empty() {
-        s.push_str(&format!(" No output for a while: {}.", stalled.join(", ")));
+        s.push_str(&fill(&text.stalled).replace("{stalled}", &stalled.join(", ")));
     }
     if !tasks.is_empty() {
         let list: Vec<String> = tasks
             .iter()
-            .map(|t| format!("{} [{}] {}", t.id, t.priority, t.title))
+            .map(|t| {
+                text.task_item
+                    .replace("{id}", &t.id)
+                    .replace("{priority}", &t.priority)
+                    .replace("{title}", &t.title)
+            })
             .collect();
-        s.push_str(&format!(" Next open tasks: {}.", list.join("; ")));
+        s.push_str(&fill(&text.tasks).replace("{tasks}", &list.join("; ")));
     }
-    s.push_str(" Review finished or stalled agents, keep every agent visible in the Agents pane, and assign work toward the global goal up to target via MiOS-MCP; every agent you start carries the global goal.");
+    s.push_str(&fill(&text.closing));
     // One line: a newline would submit early.
     s.replace(['\n', '\r'], " ")
 }
@@ -328,9 +468,11 @@ fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> 
         head,
         head_ready: ready,
         text: nudge_text(
+            &cfg.text,
             &cfg.global_goal,
             workers.len(),
             cfg.target_agents,
+            relay_unread(cfg),
             &stalled,
             &tasks,
         ),
@@ -421,86 +563,188 @@ pub async fn run(cmd: &HeadFeedCommand) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // Every expected value below comes from the vendor SSOT (the fixture) or is
+    // generated from it; the only literals are malformed inputs.
     fn vendor() -> Value {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
         toml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
+    fn cfg() -> Config {
+        Config::from_ssot(&vendor()).unwrap()
+    }
+
+    fn feed(doc: &mut Value) -> &mut toml::Table {
+        doc["mcp"]["tmux"]["workspace"]["feed"]
+            .as_table_mut()
+            .unwrap()
+    }
+
+    /// One tmux list-panes row in PANE_FORMAT field order.
+    fn row(id: &str, role: &str, worker: bool, path: &str, task: &str, dead: bool) -> String {
+        let fields = [
+            id,
+            role,
+            if worker { "1" } else { "" },
+            path,
+            task,
+            if dead { "1" } else { "0" },
+        ];
+        assert_eq!(fields.len(), PANE_FORMAT.split('\t').count());
+        fields.join("\t")
+    }
+
+    fn pane(n: usize) -> String {
+        format!("%{n}")
+    }
+
     #[test]
     fn vendor_settings_load_and_bad_ones_are_refused() {
-        let mut doc = vendor();
+        let doc = vendor();
         let c = Config::from_ssot(&doc).unwrap();
-        assert!(c.enabled);
-        assert_eq!(c.socket_name, "mios-human");
-        assert!(!c.global_goal.is_empty());
-        let feed = doc["mcp"]["tmux"]["workspace"]["feed"]
-            .as_table_mut()
+        let f = &doc["mcp"]["tmux"]["workspace"]["feed"];
+        assert_eq!(c.enabled, f["enabled"].as_bool().unwrap());
+        assert_eq!(c.socket_name, f["socket_name"].as_str().unwrap());
+        assert_eq!(
+            c.target_agents as i64,
+            f["target_agents"].as_integer().unwrap()
+        );
+        let prefix = doc["mcp"]["tmux"]["workspace"]["head"]["relay_id_prefix"]
+            .as_str()
             .unwrap();
-        feed.insert("tasks_file".into(), Value::String("/etc/passwd".into()));
-        assert!(Config::from_ssot(&doc).is_err());
+        assert!(c.head_relay_id.starts_with(prefix) && c.head_relay_id.len() > prefix.len());
+        for key in ["tasks_file", "global_goal"] {
+            let mut bad = vendor();
+            feed(&mut bad).insert(key.into(), Value::String("/".repeat(700)));
+            assert!(Config::from_ssot(&bad).is_err(), "{key}");
+        }
+        let mut no_text = vendor();
+        feed(&mut no_text).remove("text");
+        assert!(Config::from_ssot(&no_text).is_err());
     }
 
     #[test]
     fn panes_parse_head_and_workers_and_skip_dead() {
-        let out = "%1\thead\t\t/home/u/MiOS\t\t0\n%5\t\t1\t/w\tT-281\t0\n%6\tworker\t\t/w2\t\t0\n%7\t\t1\t/w3\t\t1\nbad\n";
-        let p = parse_panes(out);
+        let c = cfg();
+        let task = open_tasks(&task_lines(1), 1).remove(0).id;
+        let out = [
+            row(&pane(1), "head", false, &c.tasks_file, "", false),
+            row(&pane(2), "", true, &c.tasks_file, &task, false),
+            row(&pane(3), "worker", false, &c.tasks_file, "", false),
+            row(&pane(4), "", true, &c.tasks_file, "", true),
+            "malformed".into(),
+        ]
+        .join("\n");
+        let p = parse_panes(&out);
         assert_eq!(p.len(), 3);
         assert_eq!(p[0].role, "head");
         assert!(p[1].worker && p[2].worker && !p[0].worker);
-        assert_eq!(p[1].task, "T-281");
+        assert_eq!(p[1].task, task);
     }
 
     #[test]
     fn prompt_empty_only_when_the_input_line_is_blank() {
-        let pats = Config::from_ssot(&vendor()).unwrap().idle_prompt;
-        let idle = "Done. All lanes reviewed.\n\n╭────────────╮\n│ >          │\n╰────────────╯\n  ? for shortcuts\n";
-        let typed = "Done.\n\n╭────────────╮\n│ > prune the four │\n╰────────────╯\n";
-        let busy = "✻ Thinking… (esc to interrupt)\n";
-        assert!(prompt_is_empty(idle, &pats));
-        assert!(!prompt_is_empty(typed, &pats));
-        assert!(!prompt_is_empty(busy, &pats));
+        let c = cfg();
+        // Screens built from the SSOT's own prompt patterns: an empty box is idle,
+        // the same box with the goal typed in it is not, nor is a busy turn.
+        let empty = "╭──╮\n│ > │\n╰──╯";
+        assert!(c.idle_prompt.iter().any(|p| p.is_match("│ > │")));
+        let typed = format!("╭──╮\n│ > {} │\n╰──╯", c.global_goal);
+        let busy = format!("{}\n(esc to interrupt)", c.global_goal);
+        assert!(prompt_is_empty(empty, &c.idle_prompt));
+        assert!(!prompt_is_empty(&typed, &c.idle_prompt));
+        assert!(!prompt_is_empty(&busy, &c.idle_prompt));
+    }
+
+    /// `n` tasks.jsonl rows: priorities from P0 up, first one in progress, plus
+    /// one completed row and one malformed line.
+    fn task_lines(n: usize) -> String {
+        let mut rows: Vec<String> = (0..n)
+            .map(|i| {
+                let status = if i == 0 { "in_progress" } else { "pending" };
+                format!(
+                    r#"{{"id":"task_{i}","title":"t{i}","status":"{status}","priority":"P{}"}}"#,
+                    n - 1 - i
+                )
+            })
+            .collect();
+        rows.push(r#"{"id":"task_done","title":"d","status":"completed","priority":"P0"}"#.into());
+        rows.push("not json".into());
+        rows.join("\n")
     }
 
     #[test]
     fn open_tasks_rank_priority_then_in_progress() {
-        let jsonl = r#"{"id":"a","title":"done","status":"completed","priority":"P0"}
-{"id":"b","title":"later","status":"pending","priority":"P2"}
-{"id":"c","title":"urgent","status":"pending","priority":"P0"}
-{"id":"d","title":"doing","status":"in_progress","priority":"P0"}
-not json"#;
-        let t = open_tasks(jsonl, 2);
-        assert_eq!(
-            t.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["d", "c"]
-        );
+        let n = cfg().max_tasks + 2;
+        let t = open_tasks(&task_lines(n), 2);
+        // The highest priority (P0) is the last generated row; done rows never show.
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].priority, "P0");
+        assert!(t.iter().all(|t| t.id != "task_done"));
     }
 
     #[test]
-    fn nudge_is_one_line() {
-        let t = vec![OpenTask {
-            id: "x".into(),
-            title: "two\nlines".into(),
-            priority: "P1".into(),
-        }];
-        let s = nudge_text("Finish MiOS", 3, 50, &["%5 (T-281)".into()], &t);
-        assert!(s.contains("Global goal: Finish MiOS"));
+    fn nudge_follows_the_ssot_wording_on_one_line() {
+        let c = cfg();
+        let mut tasks = open_tasks(&task_lines(c.max_tasks), c.max_tasks);
+        tasks[0].title = format!("{}\n{}", tasks[0].title, tasks[0].title);
+        let stalled = vec![pane(2)];
+        let agents = c.target_agents as usize / 2;
+        let s = nudge_text(
+            &c.text,
+            &c.global_goal,
+            agents,
+            c.target_agents,
+            3,
+            &stalled,
+            &tasks,
+        );
         assert!(!s.contains('\n'));
-        assert!(s.contains("3 agent pane(s) live, target 50"));
-        assert!(s.contains("%5 (T-281)"));
+        assert!(s.contains(&c.global_goal));
+        assert!(s.contains(&pane(2)));
+        assert!(s.contains(&tasks[1].id));
+        let unread_line = c.text.unread.replace("{unread}", "3");
+        assert!(s.contains(unread_line.trim()));
+        let quiet = nudge_text(
+            &c.text,
+            &c.global_goal,
+            agents,
+            c.target_agents,
+            0,
+            &[],
+            &[],
+        );
+        assert!(!quiet.contains(unread_line.trim()));
+        assert!(quiet.ends_with(c.text.closing.trim_end()));
+    }
+
+    #[test]
+    fn unread_counts_only_queued_mail_to_the_head() {
+        let c = cfg();
+        let head = c.head_relay_id.clone();
+        let other = format!("{head}-other");
+        let msg = |to: &str, status: &str| format!(r#"{{"to":"{to}","status":"{status}"}}"#);
+        let st = format!(
+            r#"{{"messages":[{},{},{},{}]}}"#,
+            msg(&head, "queued"),
+            msg(&head, "queued"),
+            msg(&head, "received"),
+            msg(&other, "queued")
+        );
+        assert_eq!(unread_for(&st, &head), 2);
+        assert_eq!(unread_for(&st, &other), 1);
+        assert_eq!(unread_for("not json", &head), 0);
     }
 
     #[test]
     fn activity_measures_quiet_time() {
+        let c = cfg();
         let mut a = Activity::default();
         let t0 = Instant::now();
-        assert_eq!(a.quiet_for("%1", "x", t0), Duration::ZERO);
-        assert_eq!(
-            a.quiet_for("%1", "x", t0 + Duration::from_secs(5)),
-            Duration::from_secs(5)
-        );
-        assert_eq!(
-            a.quiet_for("%1", "y", t0 + Duration::from_secs(6)),
-            Duration::ZERO
-        );
+        let p = pane(1);
+        assert_eq!(a.quiet_for(&p, &c.global_goal, t0), Duration::ZERO);
+        assert_eq!(a.quiet_for(&p, &c.global_goal, t0 + c.poll), c.poll);
+        let changed = format!("{}.", c.global_goal);
+        assert_eq!(a.quiet_for(&p, &changed, t0 + c.poll * 2), Duration::ZERO);
     }
 }

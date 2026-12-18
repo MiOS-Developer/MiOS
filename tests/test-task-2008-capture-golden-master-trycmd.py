@@ -310,7 +310,8 @@ def _registry(root):
 def build_root(tmp):
     """A MIOS_THEME_ROOT holding only what the engine reads/writes."""
     root = os.path.join(tmp, "root")
-    for rel in (TOOL_REL, "usr/lib/mios/mios_toml.py", "usr/share/mios/mios.toml"):
+    for rel in (TOOL_REL, "usr/lib/mios/mios_toml.py", "usr/lib/mios/mios_people.py",
+                "usr/lib/mios/mios_db_login.py", "usr/share/mios/mios.toml"):
         os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
         shutil.copy2(os.path.join(REPO, rel), os.path.join(root, rel))
     shutil.copytree(os.path.join(REPO, "usr/share/mios/theme"), os.path.join(root, "usr/share/mios/theme"))

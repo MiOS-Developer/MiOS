@@ -227,7 +227,7 @@ export function renderBand(t: Totals, samples: Sample[], limits: Limits, compact
 }
 
 /** One machine at a glance: state, figures (or why there are none), and the ways in. */
-export function renderMachineCard(h: HostRow, live: HostLive | undefined, stream: string, limits: Limits): string {
+export function renderMachineCard(h: HostRow, live: HostLive | undefined, _stream: string, limits: Limits): string {
   const st: LiveState = !h.online ? "off" : h.kind !== "mios" ? "none" : live ? live.state : "loading";
   const s = live && (st === "ok" || st === "self") ? live.stats : null;
   const tone: Tone = !h.online ? "muted" : st === "signin" || st === "error" ? "warn" : (s && s.failed) ? "bad" : "ok";
@@ -243,17 +243,20 @@ export function renderMachineCard(h: HostRow, live: HostLive | undefined, stream
       '<div class="mh-meta"><span>Load ' + esc(s.load && s.load.length ? s.load.join(" ") : "-") + "</span><span>Up " + esc(fmtUptime(s.uptime_s)) + "</span>" +
       (s.failed ? meshBadge(s.failed + (s.failed === 1 ? " failed service" : " failed services"), "bad") : meshBadge("services ok", "ok")) + "</div>";
   } else if (st === "off") body = '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>';
-  else if (st === "signin") body = '<p class="mh-off"><b>Not signed in there.</b> ' + meshLink(h.portal, "Sign in on " + h.label, "") + " to see its figures here.</p>";
+  else if (st === "signin") body = '<p class="mh-off">Metrics unavailable for this sign-in.</p>';
   else if (st === "error") body = '<p class="mh-off"><b>No figures.</b> Its Portal does not answer.</p>';
   else if (st === "blocked") body = '<p class="mh-note">Its figures are on its own Portal: it has no secure address.</p>';
   else if (st === "loading") body = '<p class="mh-empty" data-state="loading">Asking ' + esc(h.label) + "...</p>";
   else body = '<p class="mh-note">' + esc(h.kind === "windows" ? "A Windows machine: its desktops are on Remote desktops." : h.kind === "device" ? "A NanoKVM: its screen is on its viewer." : "Its figures are on its own Portal.") + "</p>";
-  const desk = stream ? meshLink(stream, "Desktop") : h.kind === "device" ? meshLink(h.portal, "Viewer") : meshLink(routeHref(h.name, "desktops"), "Desktop");
-  return '<article class="mh-card mh-mcard' + (h.online ? "" : " off") + '" data-host="' + esc(h.name) + '" data-live-state="' + st + '"><h3>' + dot(tone) +
-    '<span class="mh-t">' + esc(h.label) + "</span>" + meshBadge(h.self ? "this machine" : kind, h.self ? "ok" : "") + "</h3>" +
+  const desk = h.kind === "device" ? meshLink(h.portal, "Viewer") : "";
+  const sessions = h.online && h.kind !== "device"
+    ? '<div data-desktop-slot="' + esc(h.name) + '" aria-label="Desktop sessions"></div>' : "";
+  return '<details class="mh-card mh-mcard' + (h.online ? "" : " off") + '" data-host="' + esc(h.name) +
+    '" data-destination="' + esc(h.name) + '" data-live-state="' + st + '"><summary>' + dot(tone) +
+    '<span class="mh-t">' + esc(h.label) + "</span>" + meshBadge(h.self ? "this machine" : kind, h.self ? "ok" : "") + "</summary>" +
     '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span>" + (s && s.os ? "<span>" + esc(s.os) + "</span>" : "") + "</div>" + body +
     '<div class="mh-actions">' + meshLink(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online && h.kind === "mios" ? meshLink(h.terminal, "Terminal") + meshLink(h.ssh, "SSH") : "") + (h.online ? desk : "") + "</div></article>";
+    (h.online && h.kind === "mios" ? meshLink(h.terminal, "Terminal") + meshLink(h.ssh, "SSH") : "") + (h.online ? desk : "") + "</div>" + sessions + "</details>";
 }
 
 /** The live desktops: one view-only frame per machine with a stream (connected by app.ts only while on screen), a
@@ -322,7 +325,8 @@ export function meshCss(style: Style | undefined): string {
 .mh-spark .a{fill:color-mix(in srgb,var(--c-link) var(--mh-area-mix),transparent);stroke:none}
 .mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
 .mh-mcard{display:grid;gap:var(--mh-sp-5);align-content:start}
-.mh-mcard h3{margin:0}
+.mh-mcard summary{margin:0;cursor:pointer}
+.mh-mcard summary:focus-visible{outline:var(--mh-focus) solid var(--c-link);outline-offset:var(--mh-sp-3)}
 .mh-figs{display:grid;gap:var(--mh-sp-6);grid-template-columns:repeat(3,minmax(0,1fr))}
 .mh-mfig{display:grid;gap:var(--mh-sp-2);font-size:var(--mh-fs-md);font-variant-numeric:tabular-nums;min-width:0}
 .mh-mcard .mh-actions{margin-top:auto}
