@@ -399,6 +399,7 @@ const HA_PRESET_END: &str = "# MIOS-GEN: HA-BACKEND-PRESET END";
 pub const IPA_ENROLL_ENV: &str = "etc/mios/ipa-enroll.env";
 pub const BOOTC_INSTALL_CONF: &str = "usr/lib/bootc/install/00-mios.toml";
 pub const REPART_ROOT_CONF: &str = "usr/lib/repart.d/50-root.conf";
+pub const BIB_DISK_YAML: &str = "usr/lib/image-builder/bootc/disk.yaml";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DROPINS: &str = "usr/share/mios/dropins";
 
@@ -767,6 +768,39 @@ pub fn render_repart_root(ssot: &str) -> Result<String, UnitGenError> {
     Ok(format!("# AI-hint: Root partition for systemd-repart projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.\n[Partition]\nType=root\n# Grows to fill the disk: no SizeMaxBytes.\nSizeMinBytes={min}G\nPaddingMinBytes={pad}G\nFormat={fs}\n"))
 }
 
+/// The partition table bootc-image-builder reads from the image
+/// (usr/lib/image-builder/bootc/disk.yaml): the CoreOS layout and labels, with the
+/// root filesystem and its verity feature taken from [bootc_install]. No
+/// `mkfs_options` map is emitted (the builder cannot parse one), so --rootfs and
+/// this table cannot disagree.
+pub fn render_disk_yaml(ssot: &str) -> Result<String, UnitGenError> {
+    let doc: toml::Value = toml::from_str(ssot)?;
+    let install = config_value(&doc, "root", "bootc_install")?;
+    let fs = install_fs(install)?;
+    let label = config_value(install, "bootc_install", "root_label")?
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            UnitGenError::GoldenMaster("[bootc_install].root_label must be a non-empty string".into())
+        })?;
+    let verity = config_value(install, "bootc_install", "root_verity")?
+        .as_bool()
+        .ok_or_else(|| {
+            UnitGenError::GoldenMaster("[bootc_install].root_verity must be a boolean".into())
+        })?;
+    if verity && fs != "ext4" {
+        return Err(UnitGenError::GoldenMaster(format!(
+            "[bootc_install].root_verity needs root_fs_type = \"ext4\", not {fs:?}"
+        )));
+    }
+    let features = if verity {
+        "\n        features: [verity]"
+    } else {
+        ""
+    };
+    Ok(format!("# AI-hint: bootc-image-builder partition table projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.\nmount_configuration: systemd\npartition_table:\n  type: gpt\n  uuid: \"00000000-0000-4000-a000-000000000000\"\n  partitions:\n    - size: 1 MiB\n      bootable: true\n      type: 21686148-6449-6E6F-744E-656564454649\n      uuid: FAC7F1FB-3E8D-4137-A512-961DE09A5549\n    - size: 501 MiB\n      type: C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n      uuid: 68B2905B-DF3E-4FB3-80FA-49D1E773AA33\n      payload_type: filesystem\n      payload:\n        type: vfat\n        mountpoint: /boot/efi\n        label: EFI-SYSTEM\n        fstab_options: umask=0077,shortname=winnt\n        fstab_freq: 0\n        fstab_passno: 2\n    - size: 1 GiB\n      type: 0FC63DAF-8483-4772-8E79-3D69D8477DE4\n      uuid: CB07C243-BC44-4717-853E-28852021225B\n      payload_type: filesystem\n      payload:\n        type: ext4\n        mountpoint: /boot\n        label: boot\n        fstab_options: defaults\n        fstab_freq: 1\n        fstab_passno: 2\n    - type: 0FC63DAF-8483-4772-8E79-3D69D8477DE4\n      uuid: 6264D520-3FB9-423F-8AB8-7A0A8E3D3562\n      payload_type: filesystem\n      payload:\n        type: {fs}\n        mountpoint: /\n        label: {label}{features}\n        fstab_options: defaults\n        fstab_freq: 0\n        fstab_passno: 0\n"))
+}
+
 /// The enrollment consumer sources this file in Bash. Escape double-quote
 /// syntax rather than letting a TOML value become a shell expansion.
 pub fn render_ipa_enroll(ssot: &str) -> Result<String, UnitGenError> {
@@ -1121,6 +1155,7 @@ pub fn project_deployment(
             BTreeMap::from([
                 (BOOTC_INSTALL_CONF.to_owned(), render_bootc_install(&ssot)?),
                 (REPART_ROOT_CONF.to_owned(), render_repart_root(&ssot)?),
+                (BIB_DISK_YAML.to_owned(), render_disk_yaml(&ssot)?),
             ])
         }
     };

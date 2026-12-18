@@ -4252,7 +4252,7 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
   { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf" },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
@@ -11991,6 +11991,10 @@ bound_images    = "stored"
 # hold the floor. 80 GB holds the rechunked image layers.
 root_min_gb     = 80
 root_padding_gb = 1
+# Root filesystem label (CoreOS keeps "root") and fs-verity on it, projected
+# into usr/lib/image-builder/bootc/disk.yaml for bootc-image-builder.
+root_label      = "root"
+root_verity     = true
 [deployment]
 # BIB-supported types: ami, anaconda-iso, bootc-installer, gce, iso,
 # ova, pxe-tar-xz, qcow2, raw, vhd, vmdk. Names below map directly

@@ -687,6 +687,8 @@ usr/lib/bootc/*
 !/usr/lib/bootc/kargs.d/**
 !/usr/lib/bootc/install/
 !/usr/lib/bootc/install/**
+!/usr/lib/image-builder/
+!/usr/lib/image-builder/**
 !/usr/lib/bootc/bound-images.d/
 usr/lib/bootc/bound-images.d/*
 !/usr/lib/bootc/bound-images.d/.gitkeep

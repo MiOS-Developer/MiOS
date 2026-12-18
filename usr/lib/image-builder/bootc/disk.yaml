@@ -1,0 +1,43 @@
+# AI-hint: bootc-image-builder partition table projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.
+mount_configuration: systemd
+partition_table:
+  type: gpt
+  uuid: "00000000-0000-4000-a000-000000000000"
+  partitions:
+    - size: 1 MiB
+      bootable: true
+      type: 21686148-6449-6E6F-744E-656564454649
+      uuid: FAC7F1FB-3E8D-4137-A512-961DE09A5549
+    - size: 501 MiB
+      type: C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+      uuid: 68B2905B-DF3E-4FB3-80FA-49D1E773AA33
+      payload_type: filesystem
+      payload:
+        type: vfat
+        mountpoint: /boot/efi
+        label: EFI-SYSTEM
+        fstab_options: umask=0077,shortname=winnt
+        fstab_freq: 0
+        fstab_passno: 2
+    - size: 1 GiB
+      type: 0FC63DAF-8483-4772-8E79-3D69D8477DE4
+      uuid: CB07C243-BC44-4717-853E-28852021225B
+      payload_type: filesystem
+      payload:
+        type: ext4
+        mountpoint: /boot
+        label: boot
+        fstab_options: defaults
+        fstab_freq: 1
+        fstab_passno: 2
+    - type: 0FC63DAF-8483-4772-8E79-3D69D8477DE4
+      uuid: 6264D520-3FB9-423F-8AB8-7A0A8E3D3562
+      payload_type: filesystem
+      payload:
+        type: ext4
+        mountpoint: /
+        label: root
+        features: [verity]
+        fstab_options: defaults
+        fstab_freq: 0
+        fstab_passno: 0
