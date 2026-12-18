@@ -7,6 +7,9 @@ Requires=mios-portal-person@%i.socket
 After=mios-portal-person@%i.socket network-online.target
 Wants=mios-ttyd-person@%i.service
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/python3
+# A start that keeps failing (a setting the person cannot read) stops after 5 tries in 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple

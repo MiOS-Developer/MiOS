@@ -1,6 +1,6 @@
 // AI-hint: Fast native static CLI for querying the layered mios.toml SSOT.
 // AI-related: usr/libexec/mios/mios-toml-get, usr/lib/mios/mios_toml.py
-// AI-functions: main, get_section, format_scalar, run
+// AI-functions: main, get_section, format_scalar, merged_for_caller, run
 
 use std::env;
 use std::fs;
@@ -55,6 +55,27 @@ fn load_vendor_data(root: Option<&Path>) -> Result<Value, String> {
     }
 }
 
+/// Every tier this caller may read. An account that is refused a host-tier fragment (secrets, root:mios-ai 0640) still
+/// gets every other value, and stderr names what it skipped: the strict merge alone failed on that one file and left
+/// the caller with nothing, so a person's terminal read every key as "" and never started.
+fn merged_for_caller(root: Option<&Path>) -> Value {
+    match mios_resolver::resolve_merged(root, false) {
+        Ok(merged) => merged,
+        Err(strict) => match mios_resolver::resolve_merged_readable(root, false) {
+            Ok((merged, refused)) => {
+                for path in refused {
+                    eprintln!("mios-toml-get: skipped {} (not readable by this account)", path.display());
+                }
+                merged
+            }
+            Err(_) => {
+                eprintln!("mios-toml-get: {strict}");
+                Value::Table(toml::Table::new())
+            }
+        },
+    }
+}
+
 pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         return Err((USAGE.to_string(), 2));
@@ -81,8 +102,7 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     let data = if use_vendor {
         load_vendor_data(root_path).unwrap_or_else(|_| Value::Table(toml::Table::new()))
     } else {
-        mios_resolver::resolve_merged(root_path, false)
-            .unwrap_or_else(|_| Value::Table(toml::Table::new()))
+        merged_for_caller(root_path)
     };
 
     if rest[0] == "--section" {
