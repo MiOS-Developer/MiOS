@@ -15539,6 +15539,16 @@ groups = ["sys", "cuda", "heavy", "extra"]
 # registry serves what a machine builds itself.
 firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-sandbox"]
 
+# Opt-in proof that every registry image in `core` exists and is pullable (tools/check-bake-registry.py).
+# Digests are resolved at build and recorded in the SBOM table, never hand-pinned (ADR-0003). Not opted in,
+# no skopeo or no network is a loud SKIPPED, and a failure under MIOS_DRIFT_REQUIRE_TOOLS=1.
+[build.bake.registry_proof]
+optin_env = "MIOS_BAKE_REGISTRY_PROOF"
+sbom = "usr/share/mios/artifacts/sbom/bake-registry-digests.tsv"
+timeout_s = 60
+resolver = "/usr/libexec/mios/mios-bake-plan"   # `latest-image` maps a :latest the registry never published to its release tag
+network_error_regex = "no such host|dial tcp|connection refused|i/o timeout|timeout|network is unreachable|temporary failure in name resolution|tls handshake"
+
 [build.bake.firstboot_justifications]
 "sglang" = "Heavy GPU inference image (~20GB)"
 "vllm" = "Heavy GPU inference image (~27GB)"
