@@ -4163,6 +4163,14 @@ specs  = ["amd.json", "amd.yaml", "wsl2-amd.yaml"]
 device = "intel.com/gpu=all"
 specs  = ["intel.yaml", "intel.json", "wsl2-intel.yaml"]
 
+# mios-cdi-gen scoping. The built-in floor (/dev/mem, /dev/kmem, /dev/port, /dev/nvram,
+# /sys, /proc) is always refused; these keys only add to it.
+[gpu.cdi.scope]
+permissions     = "rw"    # cgroup device permissions per node (r, w, rw, rwm)
+map_ownership   = true    # carry the host node uid/gid into each deviceNode
+denied_nodes    = []
+denied_prefixes = []
+
 [sandbox]
 enable = false
 # task_210: bwrap already confined the filesystem and the network for an opted-in

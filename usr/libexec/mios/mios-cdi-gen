@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 from typing import Any, Dict, List, Optional
 
 
@@ -93,6 +94,56 @@ def find_dri_devices(vendor_id: Optional[str] = None) -> List[Dict[str, str]]:
                 break
         matches.append({"render": node, "card": card, "vendor": detected})
     return matches
+
+
+# Scope floor: never configurable away. [gpu.cdi.scope] may only add to it.
+_DENIED_NODES = {"/dev/mem", "/dev/kmem", "/dev/port", "/dev/nvram"}
+_DENIED_PREFIXES = ("/sys/", "/proc/", "/dev/mem/")
+_TOML_LAYERS = ("/usr/share/mios/mios.toml", "/etc/mios/mios.toml",
+                "~/.config/mios/mios.toml")
+
+
+def scope_policy() -> Dict[str, Any]:
+    """Merge [gpu.cdi.scope] across the mios.toml layers (highest layer wins per key)."""
+    layers = os.environ.get("MIOS_CDI_GEN_TOML")
+    paths = layers.split(os.pathsep) if layers else [os.path.expanduser(p) for p in _TOML_LAYERS]
+    scope: Dict[str, Any] = {}
+    for path in paths:
+        try:
+            with open(path, "rb") as source:
+                scope.update(tomllib.load(source).get("gpu", {}).get("cdi", {}).get("scope", {}))
+        except (OSError, ValueError):
+            continue
+    perms = scope.get("permissions", "rw")
+    return {"permissions": perms if perms in ("r", "w", "rw", "rwm") else "rw",
+            "map_ownership": scope.get("map_ownership", True) is not False,
+            "denied_nodes": _DENIED_NODES | {d for d in scope.get("denied_nodes", []) if isinstance(d, str)},
+            "denied_prefixes": _DENIED_PREFIXES + tuple(d for d in scope.get("denied_prefixes", []) if isinstance(d, str))}
+
+
+def scoped_node(path: str) -> Dict[str, Any]:
+    """Exact character node: type, major/minor, least-privilege permissions, host owner mapping."""
+    policy = scope_policy()
+    info = os.stat(path)
+    node: Dict[str, Any] = {"path": path, "type": "c", "major": os.major(info.st_rdev),
+                            "minor": os.minor(info.st_rdev), "permissions": policy["permissions"]}
+    if policy["map_ownership"]:
+        node["uid"], node["gid"] = info.st_uid, info.st_gid
+    return node
+
+
+def assert_scoped(spec: Dict[str, Any]) -> None:
+    """Refuse any spec exposing memory devices or raw sysfs/procfs paths."""
+    policy = scope_policy()
+    edits = [spec.get("containerEdits", {})] + [d.get("containerEdits", {}) for d in spec.get("devices", [])]
+    for edit in edits:
+        paths = [n.get("hostPath") or n.get("path", "") for n in edit.get("deviceNodes", []) if isinstance(n, dict)]
+        paths += [m.get("hostPath", "") for m in edit.get("mounts", []) if isinstance(m, dict)]
+        for path in paths:
+            norm = os.path.normpath(path) if isinstance(path, str) else ""
+            if (not norm or norm in policy["denied_nodes"]
+                    or (norm + "/").startswith(policy["denied_prefixes"])):
+                raise RuntimeError("CDI scope violation: refusing host path " + repr(path))
 
 
 def _empty_spec(kind: str) -> Dict[str, Any]:
@@ -182,7 +233,7 @@ def _build_dri_spec(dri_nodes: List[Dict[str, str]], vendor: str) -> Dict[str, A
         paths = [node["render"]] + ([node["card"]] if node["card"] else [])
         if not all(_is_character_device(path) for path in paths):
             raise RuntimeError("DRM ownership changed during CDI generation")
-        nodes = [{"path": path} for path in paths] + kfd
+        nodes = [scoped_node(path) for path in paths] + [scoped_node(k["path"]) for k in kfd]
         spec["devices"].append({"name": str(index), "containerEdits": {"deviceNodes": nodes}})
         for entry in nodes:
             if entry not in all_nodes:
@@ -325,6 +376,7 @@ def main() -> int:
             else:
                 nodes = find_dri_devices("0x1002" if vendor == "amd" else "0x8086")
                 spec = build_amd_cdi_spec(nodes) if vendor == "amd" else build_intel_cdi_spec(nodes)
+            assert_scoped(spec)
             if not spec["devices"]:
                 unavailable[vendor] = "no matching host-bound character devices"
                 continue
