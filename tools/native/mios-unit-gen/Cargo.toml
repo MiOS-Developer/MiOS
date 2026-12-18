@@ -13,3 +13,4 @@ toml = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest = "1.4"
