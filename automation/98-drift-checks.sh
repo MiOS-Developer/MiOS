@@ -4283,6 +4283,7 @@ main() {
     check_unit_dependency_closure
     check_docs_ratchet
     check_header_integrity
+    check_libexec_python_shebangs
     check_legibility_ratchet
     check_legacy_archive
     check_docs_ratchet_monotone
@@ -5266,6 +5267,26 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- libexec Python tools use the one sanctioned shebang (task 1736) ---
+# Hardcoded venv or /usr/bin interpreters break console-script packaging; the
+# few grandfathered hardened-mode (-I/-B) entries are listed by name and may
+# only shrink.
+check_libexec_python_shebangs() {
+    echo "[98-drift-checks] every libexec Python tool uses '#!/usr/bin/env python3'"
+    local f l n bad=0 grand=" mios-k3s-agent-guard mios-workspace-peer mios-workspace-dispatch mios-build-journal mios-power-sampler "
+    for f in "$ROOT"/usr/libexec/mios/*; do
+        [[ -f "$f" ]] || continue
+        l="$(head -n1 "$f" 2>/dev/null | tr -d '\r')" || continue
+        [[ "$l" == '#!'*python* ]] || continue
+        [[ "$l" == '#!/usr/bin/env python3' ]] && continue
+        n="${f##*/}"
+        [[ "$grand" == *" $n "* ]] && continue
+        _violation "check_libexec_python_shebangs: usr/libexec/mios/$n has '$l'; use '#!/usr/bin/env python3'"
+        bad=1
+    done
+    (( bad )) || echo "[98-drift-checks]   libexec Python shebangs uniform"
 }
 
 main "$@"
