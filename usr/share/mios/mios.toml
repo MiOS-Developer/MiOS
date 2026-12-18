@@ -26286,7 +26286,7 @@ excluded_sections = ["containers", "verbs", "recipes", "packages", "dotfiles", "
 # Their legacy aliases still emit.
 mostly_dead_sections = ["ai", "image", "bootstrap", "profile", "sandbox", "security"]
 emit_keep = [
-  "MIOS_AI_BAKE_MODELS", "MIOS_AI_DIR", "MIOS_AI_EMBED_MODEL", "MIOS_AI_ENDPOINT",
+  "MIOS_AI_HEAVY_ENGINE", "MIOS_AI_BAKE_MODELS", "MIOS_AI_DIR", "MIOS_AI_EMBED_MODEL", "MIOS_AI_ENDPOINT",
   "MIOS_AI_JOURNAL", "MIOS_AI_MCP_DIR", "MIOS_AI_MEMORY_DIR", "MIOS_AI_MODEL", "MIOS_AI_AGENT_MODEL",
   "MIOS_AI_MODELS_DIR", "MIOS_AI_RAM_FLOOR_GB", "MIOS_AI_SCRATCH_DIR",
   "MIOS_IMAGE_NAME", "MIOS_IMAGE_REF", "MIOS_IMAGE_TAG",
@@ -26296,6 +26296,21 @@ emit_keep = [
   "MIOS_SECURITY_SIGSTORE_COSIGN_VERSION", "MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL",
   "MIOS_HEADLESS", "MIOS_MONITOR_RUNNING", "MIOS_NO_COLOR", "MIOS_NO_MONITOR",
 ]
+# Why each mostly-dead section stays suppressed (task_3584): a key added there is
+# NOT exported unless its MIOS_* name is in emit_keep, so a consumer reading an
+# unlisted name silently gets its fallback (heavy_load_format did). The test
+# tests/test-task-3584-ai-walk-mostly-dead.py names any such unreachable key.
+[generation.walk.mostly_dead_reasons]
+ai = "most [ai] keys are read through mios_toml / the agent services directly; only the env names a shell or Quadlet consumer reads are listed in emit_keep"
+image = "image identity is read from [image] by the build; only the name/ref/tag env triple is exported"
+bootstrap = "bootstrap choices are read by the installer from the profile; only the mode is exported"
+profile = "[profile] keys are retired or archetype-resolved; none are exported"
+sandbox = "sandbox settings are read by the sandbox runner; only the enable flag is exported"
+security = "security policy is read by the gates and runtime directly; only the listed policy env names are exported"
+
+# MIOS_* names a consumer mentions that are deliberately never exported.
+[generation.walk.emit_exempt]
+names = ["MIOS_AI_API_KEY"]   # secret: an optional lookup in mios-theme-render, never a generated global
 
 # One ordered projection plan for native mios-gen sync on Linux and Windows.
 # Remaining Python/Bash adapters stay declared until their native ports prove parity.
