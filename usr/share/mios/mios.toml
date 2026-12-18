@@ -11,6 +11,7 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+use_rust_argval = true # mios_argval enum gate: compiled mios_argval_native when importable, else the Python body (degrade-open)
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
