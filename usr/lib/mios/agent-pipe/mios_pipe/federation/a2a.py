@@ -4,13 +4,9 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import collections
-import datetime
-import hashlib
 import json
 import os
-import time
 import uuid
 import logging
 from typing import Any, Optional
@@ -19,7 +15,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from mios_config import PORT, MCP_SERVER_PORT, _toml_section
+from mios_config import PORT, _toml_section
 import mios_capreg
 import mios_interop
 import mios_crl
@@ -136,29 +132,20 @@ A2A_PROTOCOL_VERSION = str(
     or (_toml_section("a2a") or {}).get("protocol_version")
     or "1.0").strip()
 
-_TS_SUBMITTED = "TASK_STATE_SUBMITTED"
-_TS_WORKING = "TASK_STATE_WORKING"
-_TS_COMPLETED = "TASK_STATE_COMPLETED"
-_TS_FAILED = "TASK_STATE_FAILED"
-_TS_CANCELED = "TASK_STATE_CANCELED"
-_TS_REJECTED = "TASK_STATE_REJECTED"
-_ROLE_USER = "ROLE_USER"
-_ROLE_AGENT = "ROLE_AGENT"
-_A2A_ROLE_TO_V1 = {"user": _ROLE_USER, "agent": _ROLE_AGENT}
-_A2A_TEXT_MEDIA_TYPE = "text/plain"
-_A2A_ERROR_DOMAIN = "a2a-protocol.org"
-_A2A_ERRINFO_TYPE = "type.googleapis.com/google.rpc.ErrorInfo"
-
-def _a2a_role_v1(role) -> str:
-    """Normalise a Message role to its v1.0 token (liberal in / strict out)."""
-    r = str(role or "").strip()
-    return _A2A_ROLE_TO_V1.get(r.lower(), r if r.startswith("ROLE_") else _ROLE_USER)
-
-def _a2a_text_part(text: str) -> dict:
-    """A v1.0 A2A text Part: the `text` member (v1.0 discriminates Parts by which
-    member is present, NOT by a `kind` tag) plus its mediaType. v0.3's `kind:"text"`
-    is gone."""
-    return {"text": str(text or ""), "mediaType": _A2A_TEXT_MEDIA_TYPE}
+from mios_pipe.federation.a2a_msg import (  # noqa: F401 -- re-exported
+    _TS_SUBMITTED, _TS_WORKING, _TS_COMPLETED, _TS_FAILED, _TS_CANCELED,
+    _TS_REJECTED, _ROLE_USER, _ROLE_AGENT, _A2A_ROLE_TO_V1, _A2A_TEXT_MEDIA_TYPE,
+    _A2A_ERROR_DOMAIN, _A2A_ERRINFO_TYPE, _A2A_ERR_TASK_NOT_FOUND,
+    _A2A_ERR_TASK_NOT_CANCELABLE, _A2A_ERR_UNSUPPORTED_OP,
+    _A2A_REASON_TASK_NOT_FOUND, _A2A_REASON_TASK_NOT_CANCELABLE,
+    _A2A_REASON_UNSUPPORTED_OP, _A2A_REASON_INVALID_ARGUMENT,
+    _a2a_role_v1, _a2a_text_part, _a2a_now, _a2a_text_from_message,
+    _a2a_make_task, _a2a_rpc_ok, _a2a_rpc_err,
+)
+from mios_pipe.federation import a2a_crl as _crl
+from mios_pipe.federation import passport as _passport_doc
+from mios_pipe.federation.passport import (  # noqa: F401 -- re-exported
+    AGENT_PASSPORT_VERSION, AGNTCY_OASF_SCHEMA_VERSION)
 
 from mios_pipe.federation.agentcard_sign import (
     _JWS_ALG_EDDSA,
@@ -187,284 +174,40 @@ def _verify_agent_card_signature(card: dict, *, public_key=None) -> "tuple[Optio
     )
 
 def _build_agent_card() -> dict:
-    """Render the A2A v1.0 AgentCard from MiOS SSOT (no hardcoded skills).
-
-    Each mios.toml [agents.*] entry becomes one A2A skill: id=agent name,
-    tags=its strengths, description from role+lane. This is exactly the
-    data _pick_fanout_agents scores, now exposed in the open standard."""
-    base = f"http://localhost:{PORT}"
-    skills = []
-    for name, cfg in _AGENT_REGISTRY.items():
-        role = str(cfg.get("role", "general"))
-        lane = _agent_lane(cfg)
-        tags = _agent_skill_tags(cfg)
-        desc_bits = [f"{role} agent on the {lane} inference lane"]
-        if cfg.get("default"):
-            desc_bits.append("primary/default orchestrator")
-        if cfg.get("strengths"):
-            desc_bits.append(
-                "strengths: " + ", ".join(str(s) for s in cfg["strengths"]))
-        skills.append({
-            "id": name,
-            "name": f"{name} ({role})",
-            "description": "; ".join(desc_bits),
-            "tags": tags,
-            "inputModes": ["text/plain", "application/json"],
-            "outputModes": ["text/plain"],
-        })
-    card: dict = {
-        "name": os.environ.get("MIOS_A2A_AGENT_NAME", "MiOS AI"),
-        "description": app.description,
-        "version": app.version,
-        "supportedInterfaces": [
-            {"url": f"{base}/a2a", "protocolBinding": "JSONRPC",
-             "protocolVersion": A2A_PROTOCOL_VERSION},
-            {"url": f"{base}/v1", "protocolBinding": "OpenAI",
-             "protocolVersion": A2A_PROTOCOL_VERSION},
-        ],
-        "provider": {
-            "organization": "MiOS",
-            # [urls].repo under its one canonical name (ADR-0016 Decision 1).
-            "url": os.environ.get(
-                "MIOS_URLS_REPO", "https://github.com/mios-developer/MiOS.git"),
-        },
-        "capabilities": {
-            "streaming": True,
-            "pushNotifications": True,
-        },
-        "defaultInputModes": ["text/plain", "application/json", "image/png"],
-        "defaultOutputModes": ["text/plain"],
-        "skills": skills,
-        "x-mios": {
-            "openai_chat_completions": f"{base}/v1/chat/completions",
-            "mcp_server": "mios-mcp-server (stdio JSON-RPC 2.0, spec "
-                          "2025-06-18; tool catalog via this server's "
-                          "/v1/verbs)",
-            "verb_catalog_size": len(_VERB_CATALOG),
-            "stateTransitionHistory": True,
-            "contextSharing": True,
-            "discovery": {
-                "tools": f"{base}/v1/verbs",
-                "tool_search": f"{base}/v1/tool-search",
-                "a2a_skill_directory": f"{base}/a2a/skills",
-                "capabilities": f"{base}/v1/capabilities",
-                "capability_dag": f"{base}/v1/capabilities/dag",
-                "context": f"{base}/a2a/contexts/{{contextId}}",
-                "health": f"{base}/health",
-            },
-        },
-    }
+    """Render the signed A2A v1.0 AgentCard (builder: federation/agentcard.py)."""
+    from mios_pipe.federation.agentcard import build_agent_card
     _a2a_sec = (_toml_section("a2a") or {}).get("security") or {}
-    card["securitySchemes"] = (
+    schemes = (
         _a2a_sec.get("schemes")
         if isinstance(_a2a_sec, dict) and isinstance(_a2a_sec.get("schemes"), dict)
         else {"bearer": {"httpAuthSecurityScheme": {
             "scheme": "bearer",
             "description": "MiOS shared API key or a per-caller key "
                            "(Authorization: Bearer <token>)."}}})
-    if _API_REQUIRE_AUTH:
-        card["security"] = [{k: []} for k in card["securitySchemes"]]
+    card = build_agent_card(
+        base=f"http://localhost:{PORT}", protocol_version=A2A_PROTOCOL_VERSION,
+        name=os.environ.get("MIOS_A2A_AGENT_NAME", "MiOS AI"),
+        description=app.description, version=app.version,
+        provider_url=os.environ.get(
+            "MIOS_URLS_REPO", "https://github.com/mios-developer/MiOS.git"),
+        registry=_AGENT_REGISTRY, agent_lane=_agent_lane,
+        agent_skill_tags=_agent_skill_tags, verb_catalog_size=len(_VERB_CATALOG),
+        security_schemes=schemes, require_auth=bool(_API_REQUIRE_AUTH))
     _sig = _agent_card_signature(card)
     if _sig:
         card["signatures"] = [_sig]
     return card
 
-AGENT_PASSPORT_VERSION = "0.1.0"
 
 _canonical_json = _jcs_canonicalize  # one RFC-8785 canonicaliser
 
 def _build_agent_passport() -> dict:
-    """Render the Open Agent Passport (v0.1.0) from MiOS SSOT, Ed25519-signed when
-    a private key is configured ([agent_passport].signing_key_path or
-    MIOS_AGENT_PASSPORT_KEY); otherwise unsigned + flagged. No hardcoded identity
-    -- every value flows from [agent_passport]/[identity] with MiOS defaults."""
-    ap = _toml_section("agent_passport") or {}
-    ident = _toml_section("identity") or {}
-    base = f"http://localhost:{PORT}"
-    domain = str(os.environ.get("MIOS_PUBLIC_DOMAIN") or ap.get("domain") or (_toml_section("a2a") or {}).get("public_domain") or "localhost")
-    agent_id = str((_toml_section("ai") or {}).get("agent_model") or "MiOS AI")
-    cur = str(ap.get("spend_currency") or "USD")
-    now = int(time.time())
-    ttl_days = int(ap.get("validity_days", 90))
-    doc = {
-        "version": AGENT_PASSPORT_VERSION,
-        "issuer": {
-            "domain": domain,
-            "legalName": str(ap.get("legal_name") or ident.get("org") or "MiOS"),
-            "displayName": str(ap.get("display_name") or "MiOS AI"),
-            "logo": str(ap.get("logo") or f"https://{domain}/favicon.svg"),
-            "signingKeyDns": str(ap.get("signing_key_dns") or f"_agent-passport.{domain}"),
-            "contact": {
-                "email": str(ap.get("contact_email") or ident.get("email") or f"admin@{domain}"),
-                "url": str(ap.get("contact_url") or f"https://{domain}"),
-            },
-        },
-        "agent": {
-            "id": f"{domain}:{agent_id}",
-            "displayName": agent_id,
-            "purpose": str(ap.get("purpose")
-                           or "Local agentic operating-system assistant (MiOS)."),
-            "model": agent_id,
-            "endpoints": {"rest": f"{base}/v1", "a2a": f"{base}/a2a"},
-        },
-        "authority": {
-            "scope": list(ap.get("scope") or ["assist.local", "tools.invoke", "web.search"]),
-            "spendCeiling": {
-                "amount": float(ap.get("spend_ceiling_amount", 0)),
-                "currency": cur,
-                "perEngagement": bool(ap.get("spend_per_engagement", True)),
-            },
-            "humanInLoop": {
-                "above": {"amount": float(ap.get("hitl_above_amount", 0)), "currency": cur},
-                "escalation": str(ap.get("escalation") or ident.get("email")
-                                  or f"admin@{domain}"),
-                "slaHours": int(ap.get("sla_hours", 24)),
-            },
-            "decisionAudit": str(ap.get("decision_audit") or f"{base}/a2a/contexts/{{id}}"),
-            "termsUrl": str(ap.get("terms_url") or f"https://{domain}/terms"),
-        },
-        "counterparties": {"openTo": str(ap.get("open_to") or "allowlist")},
-        "compliance": {
-            "dataClassification": str(ap.get("data_classification") or "local-only"),
-            "regions": list(ap.get("regions") or ["US"]),
-            "subprocessors": list(ap.get("subprocessors") or []),
-            "humanReviewLog": bool(ap.get("human_review_log", True)),
-        },
-        "issuedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-        "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                   time.gmtime(now + ttl_days * 86400)),
-        "signature": {"alg": "ed25519",
-                      "keyId": str(ap.get("key_id") or "mios-ap-1"), "value": ""},
-    }
-    revurl = ap.get("revocation_list_url")
-    if revurl:
-        doc["revocationListUrl"] = str(revurl)
-    keypath = (os.environ.get("MIOS_AGENT_PASSPORT_KEY")
-               or str(ap.get("signing_key_path") or ""))
-    signed = False
-    if keypath and os.path.isfile(keypath):
-        try:
-            import base64
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-                Ed25519PrivateKey)
-            from cryptography.hazmat.primitives import serialization
-            raw = open(keypath, "rb").read()
-            try:
-                key = serialization.load_pem_private_key(raw, password=None)
-            except Exception:
-                key = Ed25519PrivateKey.from_private_bytes(raw[-32:])
-            sig = key.sign(_canonical_json(doc))
-            doc["signature"]["value"] = base64.urlsafe_b64encode(sig).decode().rstrip("=")
-            signed = True
-        except Exception as e:
-            log.warning("agent-passport signing failed: %s", e)
-    if not signed:
-        doc["x-mios-unsigned"] = (
-            "UNSIGNED: provision an Ed25519 key via [agent_passport].signing_key_path "
-            "(or MIOS_AGENT_PASSPORT_KEY) and publish the DNS TXT at signingKeyDns "
-            "(v=ap1; kid=<keyId>; alg=ed25519; pk=<base64url-public-key>) to make this "
-            "passport verifiable. The document is schema-valid as-is.")
-    return doc
-
-AGNTCY_OASF_SCHEMA_VERSION = "0.7.0"
+    return _passport_doc.build_agent_passport(_canonical_json)
 
 def _build_agntcy_manifest() -> dict:
-    """Render the MiOS agent in OASF shape. SSOT-derived (no hardcoded
-    features); skills come from _AGENT_REGISTRY [[mios.toml [agents.*]]],
-    tools come from _VERB_CATALOG, protocols from the live A2A/MCP surfaces.
- 'true ACP/A2A/MCP + AGNTCY layer'."""
-    card = _build_agent_card()
-    base = f"http://localhost:{PORT}"
-    features = []
-    for sk in (card.get("skills") or []):
-        tags = list(sk.get("tags") or [])
-        features.append({
-            "name": sk.get("id"),
-            "display_name": sk.get("name"),
-            "description": sk.get("description"),
-            "category": (tags[0] if tags else "general"),
-            "tags": tags,
-            "input_modes": sk.get("inputModes") or [],
-            "output_modes": sk.get("outputModes") or [],
-        })
-    resources = []
-    for vname, vcfg in (_VERB_CATALOG or {}).items():
-        if not isinstance(vcfg, dict):
-            continue
-        if str(vcfg.get("tier", "")).lower() == "rare":
-            continue
-        resources.append({
-            "name": vname,
-            "kind": "tool",
-            "section": vcfg.get("section"),
-            "description": vcfg.get("desc"),
-            "permission": vcfg.get("permission", "read"),
-        })
-    return {
-        "$schema": ("https://github.com/agntcy/oasf/blob/main/"
-                    f"schema/v{AGNTCY_OASF_SCHEMA_VERSION}/agent.json"),
-        "oasf_version": AGNTCY_OASF_SCHEMA_VERSION,
-        "id": os.environ.get("MIOS_AGNTCY_AGENT_ID",
-                             "agent.mios.local-mios"),
-        "name": card.get("name"),
-        "description": card.get("description"),
-        "version": card.get("version"),
-        "vendor": "MiOS",
-        "homepage": (card.get("provider") or {}).get("url"),
-        "license": os.environ.get("MIOS_AGNTCY_LICENSE", "MIT"),
-        "protocols": [
-            {
-                "name": "A2A",
-                "version": A2A_PROTOCOL_VERSION,
-                "endpoints": {
-                    "agent_card": f"{base}/.well-known/agent-card.json",
-                    "task_rpc":   f"{base}/a2a",
-                    "context":    f"{base}/a2a/contexts/{{contextId}}",
-                    "peers":      f"{base}/v1/a2a/peers",
-                    "skills":     f"{base}/v1/a2a/skills",
-                    "dispatch":   f"{base}/v1/a2a/dispatch",
-                },
-            },
-            {
-                "name": "MCP",
-                "version": "2025-06-18",
-                "transport": "streamable-http",
-                "endpoints": {
-                    "server":     f"http://127.0.0.1:{MCP_SERVER_PORT}/",
-                    "clients":    f"{base}/v1/mcp/clients",
-                    "tools":      f"{base}/v1/mcp/tools",
-                    "dispatch":   f"{base}/v1/mcp/dispatch",
-                },
-            },
-            {
-                "name": "OpenAI",
-                "version": "v1",
-                "endpoints": {
-                    "chat_completions":
-                        f"{base}/v1/chat/completions",
-                    "verbs":      f"{base}/v1/verbs",
-                    "tool_search": f"{base}/v1/tool-search",
-                },
-            },
-        ],
-        "capabilities": {
-            "streaming": (card.get("capabilities") or {}).get("streaming", False),
-            "tool_use": True,
-            "shared_context": (card.get("x-mios") or {})
-                              .get("contextSharing", False),
-            "federated_discovery": True,   # P1.1+P1.2 client halves are live
-            "agent_to_agent_delegation": True,  # P2.2 a2a_delegate verb
-            "push_notifications": (card.get("capabilities") or {})
-                                  .get("pushNotifications", False),
-        },
-        "features": features,
-        "resources": resources,
-        "x-mios": {
-            "source": "agent-pipe SSOT (mios.toml [agents.*] + [verbs.*])",
-            "verb_catalog_size": len(_VERB_CATALOG or {}),
-            "agents_in_registry": len(_AGENT_REGISTRY or {}),
-        },
-    }
+    return _passport_doc.build_agntcy_manifest(
+        _build_agent_card(), protocol_version=A2A_PROTOCOL_VERSION,
+        verb_catalog=_VERB_CATALOG, agent_registry=_AGENT_REGISTRY)
 
 async def a2a_skill_directory_logic() -> JSONResponse:
     """Logic for GET /a2a/skills (server.py keeps the thin @app route)."""
@@ -576,97 +319,19 @@ _CRL_PATH = os.environ.get("MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json")
 _CRL_CACHE: dict = {"mtime": -1.0, "crl": None}
 
 def _load_crl() -> "mios_crl.CRL":
-    """WS-A10 principal/cert revocation list, loaded from MIOS_CRL_PATH (a JSON
-    list or {"revoked":[...]}) + cached by mtime. INERT BY DEFAULT: no CRL file
-    -> an empty CRL (nothing revoked), so the revocation check is a no-op until an
-    operator publishes a CRL. Degrade-open."""
-    try:
-        st = os.stat(_CRL_PATH)
-        if _CRL_CACHE["crl"] is None or st.st_mtime != _CRL_CACHE["mtime"]:
-            with open(_CRL_PATH, encoding="utf-8") as fh:
-                _CRL_CACHE["crl"] = mios_crl.CRL.load(json.load(fh))
-            _CRL_CACHE["mtime"] = st.st_mtime
-        return _CRL_CACHE["crl"]
-    except Exception:  # noqa: BLE001 -- missing/unreadable -> empty CRL (inert)
-        return _CRL_CACHE["crl"] if _CRL_CACHE["crl"] is not None else mios_crl.CRL()
-
-def _crl_fingerprint(token: str) -> str:
-    """Stable, NON-SECRET id for a caller key: sha256 of the bearer token. The CRL
-    stores this fingerprint rather than the raw token, and the inbound gate hashes a
-    presented token the same way to test membership -- so a key is revocable without
-    persisting the credential itself."""
-    return "sha256:" + hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+    return _crl.load_crl(_CRL_PATH, _CRL_CACHE)
 
 def _crl_reload() -> "mios_crl.CRL":
-    """Force a re-read of the CRL from disk, BYPASSING the mtime cache. Used right
-    after a write so a freshly-revoked id is live on the very next check even when the
-    filesystem's mtime resolution is too coarse to register the change."""
-    _CRL_CACHE["mtime"] = -1.0
-    return _load_crl()
+    return _crl.crl_reload(_CRL_PATH, _CRL_CACHE)
 
 def _crl_persist_revoke(ids) -> int:
-    """Append revocation ids to the CRL file (_CRL_PATH) in the {"revoked":[...]} shape
-    mios_crl.CRL.load reads, atomically, then HOT-RELOAD. Idempotent (set union);
-    returns how many ids were newly added. Creates the parent dir if absent. Raises
-    OSError when the store is unwritable (the caller maps that to an error response)."""
-    want = [str(x).strip() for x in (ids or []) if str(x).strip()]
-    if not want:
-        return 0
-    existing: list = []
-    try:
-        with open(_CRL_PATH, encoding="utf-8") as fh:
-            cur = json.load(fh)
-        if isinstance(cur, dict):
-            existing = list(cur.get("revoked") or [])
-        elif isinstance(cur, (list, tuple)):
-            existing = list(cur)
-    except (OSError, ValueError):
-        existing = []                     # missing/empty/corrupt -> start a fresh set
-    existing = [str(x) for x in existing]
-    merged = list(dict.fromkeys(existing + want))      # order-stable union
-    added = len(merged) - len(dict.fromkeys(existing))
-    os.makedirs(os.path.dirname(_CRL_PATH) or ".", exist_ok=True)
-    tmp = _CRL_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"revoked": merged}, fh)
-    os.replace(tmp, _CRL_PATH)            # atomic publish
-    _crl_reload()                         # cache-bust so the next check sees it
-    return added
+    return _crl.crl_persist_revoke(_CRL_PATH, _CRL_CACHE, ids)
 
 def _caller_key_revoked(token, entry=None) -> bool:
-    try:
-        crl = _load_crl()
-        if len(crl) == 0:                 # inert default -> nothing revoked, fast path
-            return False
-        cands = []
-        t = str(token or "").strip()
-        if t:
-            cands.append(_crl_fingerprint(t))
-        if isinstance(entry, dict):
-            for k in ("id", "kid", "fingerprint", "principal"):
-                v = entry.get(k)
-                if v:
-                    cands.append(str(v))
-        return any(crl.is_revoked(c) for c in cands)
-    except Exception:  # noqa: BLE001 -- degrade-open
-        return False
+    return _crl.caller_key_revoked(_CRL_PATH, _CRL_CACHE, token, entry)
 
-def _revoke_ids_from_body(body) -> list:
-    """The CRL id(s) a revoke request names. A raw `token` is converted to its
-    (non-secret) fingerprint; an explicit id/fingerprint/kid/principal is taken
-    verbatim. These map onto how _load_caller_keys keys a caller (token->fingerprint)
-    and how the CRL already matches a principal/agent id."""
-    if not isinstance(body, dict):
-        return []
-    ids: list = []
-    tok = str(body.get("token") or "").strip()
-    if tok:
-        ids.append(_crl_fingerprint(tok))
-    for k in ("id", "fingerprint", "kid", "principal"):
-        v = body.get(k)
-        if v and str(v).strip():
-            ids.append(str(v).strip())
-    return list(dict.fromkeys(ids))       # de-dup, order-stable
+_crl_fingerprint = _crl.crl_fingerprint
+_revoke_ids_from_body = _crl.revoke_ids_from_body
 
 async def caller_key_revoke_logic(request) -> JSONResponse:
     _tok = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
@@ -709,56 +374,6 @@ _A2A_TASKS: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
 _A2A_TASKS_LOCK = asyncio.Lock()
 _A2A_TASKS_MAX = int(os.environ.get("MIOS_A2A_TASKS_MAX", "512"))
 _A2A_TERMINAL = {_TS_COMPLETED, _TS_FAILED, _TS_CANCELED, _TS_REJECTED}
-
-_A2A_ERR_TASK_NOT_FOUND = -32001
-_A2A_ERR_TASK_NOT_CANCELABLE = -32002
-_A2A_ERR_UNSUPPORTED_OP = -32004
-_A2A_REASON_TASK_NOT_FOUND = "TASK_NOT_FOUND"
-_A2A_REASON_TASK_NOT_CANCELABLE = "TASK_NOT_CANCELABLE"
-_A2A_REASON_UNSUPPORTED_OP = "UNSUPPORTED_OPERATION"
-_A2A_REASON_INVALID_ARGUMENT = "INVALID_ARGUMENT"
-
-def _a2a_now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-def _a2a_text_from_message(msg: dict) -> str:
-    """Concatenate the text of a Message's text Parts. LIBERAL on input: accepts a
-    v1.0 Part (the `text` member present, discriminated by member presence -- no
-    `kind` tag) AND a v0.3 Part (an explicit kind/type == 'text'). A Part that
-    explicitly declares a NON-text kind/type is skipped even if some text rides
-    along."""
-    if not isinstance(msg, dict):
-        return ""
-    out: list = []
-    for p in (msg.get("parts") or []):
-        if not isinstance(p, dict):
-            continue
-        disc = p.get("kind") or p.get("type")
-        t = p.get("text")
-        if disc == "text" or (disc is None and isinstance(t, str) and t):
-            if t:
-                out.append(str(t))
-    return "\n".join(out)
-
-def _a2a_make_task(context_id: str, in_msg: dict) -> dict:
-    """Create a fresh Task in state=TASK_STATE_SUBMITTED with the inbound Message in
-    history; mint a contextId/messageId/taskId if absent. The stored inbound
-    message's role is normalised to its v1.0 token (liberal in / strict out); v1.0
-    Task/Message carry no `kind` discriminator."""
-    task_id = str(uuid.uuid4())
-    ctx = (context_id or in_msg.get("contextId") or "").strip() or str(uuid.uuid4())
-    in_msg = dict(in_msg or {})
-    in_msg["role"] = _a2a_role_v1(in_msg.get("role"))
-    in_msg.setdefault("messageId", str(uuid.uuid4()))
-    in_msg["contextId"] = ctx
-    in_msg["taskId"] = task_id
-    return {
-        "id": task_id,
-        "contextId": ctx,
-        "status": {"state": _TS_SUBMITTED, "timestamp": _a2a_now()},
-        "history": [in_msg],
-        "artifacts": [],
-    }
 
 async def _a2a_task_record(task: dict) -> None:
     """Insert/refresh a Task in the LRU store; evict oldest beyond cap."""
@@ -869,205 +484,9 @@ async def _a2a_dispatch_send(task: dict) -> dict:
     await _a2a_fire_push_notifications(task)
     return task
 
-def _a2a_rpc_ok(mid, result: dict) -> dict:
-    return {"jsonrpc": "2.0", "id": mid, "result": result}
-
-def _a2a_rpc_err(mid, code: int, message: str, data=None,
-                 *, reason=None, metadata=None) -> dict:
-    """A JSON-RPC 2.0 error in A2A v1.0 shape (§9.5): the standard numeric
-    `code` + `message`, and `data` as an ARRAY of typed detail objects (ProtoJSON
-    `Any`, each carrying an `@type`). When `reason` is given a google.rpc.ErrorInfo
-    detail is attached (reason + domain + optional metadata); an explicit `data`
-    overrides. A bare error (no reason/data) stays a valid minimal JSON-RPC error."""
-    e: dict = {"code": code, "message": message}
-    if data is not None:
-        e["data"] = data
-    elif reason is not None:
-        info = {"@type": _A2A_ERRINFO_TYPE, "reason": reason,
-                "domain": _A2A_ERROR_DOMAIN}
-        if metadata:
-            info["metadata"] = {k: str(v) for k, v in metadata.items()}
-        e["data"] = [info]
-    return {"jsonrpc": "2.0", "id": mid, "error": e}
-
 async def _a2a_jsonrpc_dispatch(msg: dict) -> dict:
-    mid = msg.get("id")
-    method = str(msg.get("method") or "")
-    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-
-    if method in ("message/send", "message:send", "SendMessage"):
-        in_msg = params.get("message") or {}
-        if not isinstance(in_msg, dict):
-            return _a2a_rpc_err(mid, -32602, "params.message must be an object",
-                                reason=_A2A_REASON_INVALID_ARGUMENT)
-        if not _a2a_text_from_message(in_msg):
-            return _a2a_rpc_err(mid, -32602,
-                                "params.message has no text Parts",
-                                reason=_A2A_REASON_INVALID_ARGUMENT)
-        _pv, _preason, _pclaims = _a2a_verify_principal(in_msg)
-        if _pv is True:
-            log.info("a2a inbound: principal verified (agent=%s on behalf of %s)",
-                     _pclaims.get("agent") or "?", _pclaims.get("principal") or "-")
-        elif _pv is False:
-            log.warning("a2a inbound: principal verify FAILED (%s)", _preason)
-            if _A2A_PRINCIPAL_MODE == "verify":      # audit the failure, allow through
-                _a2a_principal_audit("verify_failed", _preason, _pclaims)
-            elif _A2A_PRINCIPAL_REQUIRE:
-                return _a2a_rpc_err(mid, -32600,
-                                    f"signed principal required: {_preason}")
-        else:                                        # _pv is None -> no principal block
-            if _A2A_PRINCIPAL_MODE == "verify":      # audit the absence, allow through
-                _a2a_principal_audit("absent", _preason or "absent", _pclaims)
-            elif _A2A_PRINCIPAL_REQUIRE:
-                return _a2a_rpc_err(mid, -32600, "signed principal required: absent")
-        task = _a2a_make_task(in_msg.get("contextId") or "", in_msg)
-        await _a2a_task_record(task)
-        task = await _a2a_dispatch_send(task)
-        return _a2a_rpc_ok(mid, {"task": task})
-
-    if method in ("tasks/get", "GetTask"):
-        tid = str(params.get("id") or "").strip()
-        if not tid:
-            return _a2a_rpc_err(mid, -32602, "missing task id",
-                                reason=_A2A_REASON_INVALID_ARGUMENT)
-        async with _A2A_TASKS_LOCK:
-            t = _A2A_TASKS.get(tid)
-            if t is not None:
-                _A2A_TASKS.move_to_end(tid)
-        if t is None:
-            return _a2a_rpc_err(mid, _A2A_ERR_TASK_NOT_FOUND, "task not found",
-                                reason=_A2A_REASON_TASK_NOT_FOUND,
-                                metadata={"taskId": tid})
-        try:
-            hl = int(params.get("historyLength") or 0)
-        except (TypeError, ValueError):
-            hl = 0
-        if hl > 0 and isinstance(t.get("history"), list):
-            t = dict(t); t["history"] = t["history"][-hl:]
-        return _a2a_rpc_ok(mid, t)
-
-    if method in ("tasks/cancel", "CancelTask"):
-        tid = str(params.get("id") or "").strip()
-        if not tid:
-            return _a2a_rpc_err(mid, -32602, "missing task id",
-                                reason=_A2A_REASON_INVALID_ARGUMENT)
-        async with _A2A_TASKS_LOCK:
-            t = _A2A_TASKS.get(tid)
-            if t is None:
-                return _a2a_rpc_err(mid, _A2A_ERR_TASK_NOT_FOUND,
-                                    "task not found",
-                                    reason=_A2A_REASON_TASK_NOT_FOUND,
-                                    metadata={"taskId": tid})
-            state = ((t.get("status") or {}).get("state") or "")
-            if state in _A2A_TERMINAL:
-                if state != _TS_CANCELED:
-                    return _a2a_rpc_err(mid, _A2A_ERR_TASK_NOT_CANCELABLE,
-                                        f"task already {state}",
-                                        reason=_A2A_REASON_TASK_NOT_CANCELABLE,
-                                        metadata={"taskId": tid, "state": state})
-            else:
-                t["status"] = {"state": _TS_CANCELED, "timestamp": _a2a_now()}
-                await _a2a_fire_push_notifications(t)
-        return _a2a_rpc_ok(mid, t)
-
-    if method in ("tasks/list", "ListTasks"):
-        ctx = str(params.get("contextId") or "").strip()
-        try:
-            page_size = int(params.get("pageSize") or 50)
-        except (TypeError, ValueError):
-            page_size = 50
-        page_size = max(1, min(page_size, 200))
-        async with _A2A_TASKS_LOCK:
-            items = list(_A2A_TASKS.values())
-        if ctx:
-            items = [t for t in items if t.get("contextId") == ctx]
-        total = len(items)
-        items = list(reversed(items))[:page_size]
-        return _a2a_rpc_ok(mid, {"tasks": items, "nextPageToken": "",
-                                 "pageSize": page_size, "totalSize": total})
-
-    if method in ("tasks/pushNotificationConfig/set",
-                  "tasks.pushNotificationConfig.set",
-                  "SetTaskPushNotificationConfig",
-                  "CreateTaskPushNotificationConfig"):
-        tid = str(params.get("taskId")
-                  or params.get("id") or "").strip()
-        pcfg = params.get("pushNotificationConfig") or params.get("config")
-        if not tid:
-            return _a2a_rpc_err(mid, -32602, "missing taskId")
-        if not isinstance(pcfg, dict) or not pcfg.get("url"):
-            return _a2a_rpc_err(mid, -32602,
-                                "pushNotificationConfig.url required")
-        async with _A2A_TASKS_LOCK:
-            if tid not in _A2A_TASKS:
-                return _a2a_rpc_err(mid, _A2A_ERR_TASK_NOT_FOUND,
-                                    "task not found")
-        cfg_id = str(pcfg.get("id") or _a2a_make_push_cfg_id())
-        entry = {
-            "id":             cfg_id,
-            "url":            str(pcfg.get("url")),
-            "token":          pcfg.get("token"),
-            "authentication": pcfg.get("authentication"),
-        }
-        async with _A2A_PUSH_LOCK:
-            _A2A_PUSH_CONFIGS.setdefault(tid, {})[cfg_id] = entry
-        return _a2a_rpc_ok(mid, {"taskId": tid,
-                                 "pushNotificationConfig": entry})
-
-    if method in ("tasks/pushNotificationConfig/get",
-                  "tasks.pushNotificationConfig.get",
-                  "GetTaskPushNotificationConfig"):
-        tid = str(params.get("taskId")
-                  or params.get("id") or "").strip()
-        cfg_id = str(params.get("pushNotificationConfigId")
-                     or params.get("configId") or "").strip()
-        if not tid or not cfg_id:
-            return _a2a_rpc_err(mid, -32602,
-                                "taskId + pushNotificationConfigId required")
-        async with _A2A_PUSH_LOCK:
-            entry = (_A2A_PUSH_CONFIGS.get(tid) or {}).get(cfg_id)
-        if not entry:
-            return _a2a_rpc_err(mid, _A2A_ERR_TASK_NOT_FOUND,
-                                "push config not found")
-        return _a2a_rpc_ok(mid, {"taskId": tid,
-                                 "pushNotificationConfig": entry})
-
-    if method in ("tasks/pushNotificationConfig/list",
-                  "tasks.pushNotificationConfig.list",
-                  "ListTaskPushNotificationConfig"):
-        tid = str(params.get("taskId")
-                  or params.get("id") or "").strip()
-        if not tid:
-            return _a2a_rpc_err(mid, -32602, "taskId required")
-        async with _A2A_PUSH_LOCK:
-            entries = list((_A2A_PUSH_CONFIGS.get(tid) or {}).values())
-        return _a2a_rpc_ok(mid, {"taskId": tid,
-                                 "pushNotificationConfigs": entries})
-
-    if method in ("tasks/pushNotificationConfig/delete",
-                  "tasks.pushNotificationConfig.delete",
-                  "DeleteTaskPushNotificationConfig"):
-        tid = str(params.get("taskId")
-                  or params.get("id") or "").strip()
-        cfg_id = str(params.get("pushNotificationConfigId")
-                     or params.get("configId") or "").strip()
-        if not tid or not cfg_id:
-            return _a2a_rpc_err(mid, -32602,
-                                "taskId + pushNotificationConfigId required")
-        async with _A2A_PUSH_LOCK:
-            bucket = _A2A_PUSH_CONFIGS.get(tid) or {}
-            removed = bucket.pop(cfg_id, None) is not None
-            if not bucket:
-                _A2A_PUSH_CONFIGS.pop(tid, None)
-        return _a2a_rpc_ok(mid, {"taskId": tid,
-                                 "deleted": bool(removed)})
-
-    if method in ("message/stream", "tasks/resubscribe", "SubscribeToTask"):
-        return _a2a_rpc_err(mid, _A2A_ERR_UNSUPPORTED_OP,
-                            f"{method} not supported (no resubscribe token bus)",
-                            reason=_A2A_REASON_UNSUPPORTED_OP)
-
-    return _a2a_rpc_err(mid, -32601, f"unknown method: {method}")
+    from mios_pipe.federation.a2a_rpc import jsonrpc_dispatch
+    return await jsonrpc_dispatch(msg)
 
 _A2A_STREAM_ENABLED = os.environ.get("MIOS_A2A_STREAM", "1") != "0"
 
