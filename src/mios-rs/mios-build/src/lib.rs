@@ -1993,55 +1993,38 @@ struct MiosTomlRoot {
 /// Each variant is a case that used to resolve to a six-phase hardcoded default
 /// and exit 0, which made a build that ran six of seventy-one phases
 /// indistinguishable from a complete one.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum RegistryError {
+    #[error("cannot read the phase registry at {path}: {source}")]
+    #[diagnostic(
+        code(mios::build::registry_unreadable),
+        help("run from the repo root or set MIOS_ROOT so mios.toml resolves")
+    )]
     Unreadable {
         path: String,
         source: std::io::Error,
     },
-    Unparseable {
-        path: String,
-        detail: String,
-    },
-    Missing {
-        path: String,
-    },
-    Empty {
-        path: String,
-    },
-}
-
-impl fmt::Display for RegistryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable { path, source } => {
-                write!(f, "cannot read the phase registry at {}: {}", path, source)
-            }
-            Self::Unparseable { path, detail } => {
-                write!(f, "cannot parse {} as TOML: {}", path, detail)
-            }
-            Self::Missing { path } => write!(
-                f,
-                "{} declares no [build.phases].list -- the phase order is SSOT-owned \
-                 and there is no default to fall back to",
-                path
-            ),
-            Self::Empty { path } => write!(
-                f,
-                "[build.phases].list in {} is empty -- a build of zero phases is not a build",
-                path
-            ),
-        }
-    }
-}
-
-impl std::error::Error for RegistryError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable { source, .. } => Some(source),
-            _ => None,
-        }
-    }
+    #[error("cannot parse {path} as TOML: {detail}")]
+    #[diagnostic(
+        code(mios::build::registry_unparseable),
+        help("`mios-check {path}` reports the exact line and span")
+    )]
+    Unparseable { path: String, detail: String },
+    #[error(
+        "{path} declares no [build.phases].list -- the phase order is SSOT-owned \
+         and there is no default to fall back to"
+    )]
+    #[diagnostic(
+        code(mios::build::registry_missing),
+        help("add [build.phases].list to mios.toml")
+    )]
+    Missing { path: String },
+    #[error("[build.phases].list in {path} is empty -- a build of zero phases is not a build")]
+    #[diagnostic(
+        code(mios::build::registry_empty),
+        help("list the phase scripts under [build.phases].list")
+    )]
+    Empty { path: String },
 }
 
 impl PhaseRegistry {

@@ -1742,7 +1742,7 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> miette::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let prog_name = args
         .first()
@@ -1758,7 +1758,13 @@ async fn main() {
             .get(1)
             .map(|s| s.as_str())
             .unwrap_or("/usr/share/mios/mios.toml");
-        let report = mios_config::MiosValidator::validate_file(path);
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| miette::miette!("cannot read {path}: {e}"))?;
+        let diagnostics = mios_config::diagnostics::diagnose_str(path, &source);
+        for d in diagnostics {
+            eprintln!("{:?}", miette::Report::new(d));
+        }
+        let report = mios_config::MiosValidator::validate_str(&source);
         println!("{}", report.format_human());
         std::process::exit(if report.is_valid { 0 } else { 1 });
     }
@@ -2419,7 +2425,7 @@ async fn main() {
                         std::process::exit(1);
                     }
                 }
-                return;
+                return Ok(());
             }
             if let Err(e) =
                 mios_build::run_build_selected(phase, *plan, *list, *sections, profile.as_deref())
@@ -2885,6 +2891,8 @@ async fn main() {
             std::process::exit(workspace::dispatch(action, root_path));
         }
     }
+    #[allow(unreachable_code)]
+    Ok(())
 }
 
 /// Collect *.container and *.image at `qdir` and one level below it.

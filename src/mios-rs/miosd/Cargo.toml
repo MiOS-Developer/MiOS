@@ -10,6 +10,7 @@ default-run = "miosd"
 mios-resolver = { path = "../../../tools/native/mios-resolver" }
 clap = { workspace = true, features = ["cargo"] }
 toml.workspace = true
+miette.workspace = true
 toml_edit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
