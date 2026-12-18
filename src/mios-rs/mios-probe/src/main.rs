@@ -116,11 +116,13 @@ mod probes {
             .unwrap_or_else(|_| "?".to_string())
     }
 
-    /// Free whole gigabytes, or None when undeterminable. None is never "enough".
-    /// `df -BG` matches the retired shell probe byte for byte; it rounds up (task_963).
+    /// Whole free gibibytes, truncated, or None when undeterminable. None is never "enough".
+    /// Reads `df -Pk` (POSIX, KiB) and floors: `df -BG` rounds UP, so 26.2 GiB free
+    /// read as 27 and passed a floor of 27 (task_963). The reported figure is the
+    /// compared figure, so a printed "26G" can never sit beside an [OK] for a 27 floor.
     fn free_gib(path: &Path) -> Option<u64> {
         let out = std::process::Command::new("df")
-            .arg("-BG")
+            .arg("-Pk")
             .arg(path)
             .output()
             .ok()?;
@@ -129,8 +131,8 @@ mod probes {
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let line = text.lines().nth(1)?;
-        let field = line.split_whitespace().nth(3)?;
-        field.trim_end_matches('G').parse().ok()
+        let kib: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+        Some(kib / (1024 * 1024))
     }
 
     fn on_path(tool: &str) -> bool {
