@@ -4049,6 +4049,12 @@ def check_value_aliases() -> int:
         sys.stderr.write("    [value-alias-drift] " + msg + "\n")
     return 1 if bad else 0
 
+_NEG_GATE_CALL = __import__('re').compile(r'98-drift-checks\.sh|97-ssot-lint|\b_neg_gate\b|\bcheck_[a-zA-Z0-9_]+|\b_[a-zA-Z0-9_]+_(?:run|cmd|fail)\b|tools/|usr/libexec/')
+
+def _neg_sites(text: str) -> int:
+    """Gate call sites: lines naming a gate, so `_neg_gate check_x` is one call, not two."""
+    return sum(1 for ln in text.splitlines() if _NEG_GATE_CALL.search(ln))
+
 def check_negatives_are_effective() -> int:
     import sys, re, os
 
@@ -4064,6 +4070,21 @@ def check_negatives_are_effective() -> int:
 
     fn_matches = list(re.finditer(r'^(test_[a-zA-Z0-9_]+)\(\)\s*\{', content, re.MULTILINE))
     ineffective = []
+
+    # Tests granted a single-phase exemption in the SSOT (shrink-only).
+    single_phase = set()
+    try:
+        import tomllib
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as _fh:
+            single_phase = set(tomllib.load(_fh).get("drift", {}).get("negatives_effective", {}).get("single_phase", []))
+    except (OSError, ValueError):
+        pass
+    # Non-test helper functions in the harness that are themselves two-phase.
+    helpers = []
+    for hm in re.finditer(r'^(?!test_)([a-zA-Z_][a-zA-Z0-9_]*)\(\)\s*[{(][ \t]*\n(.*?)^[})]', content, re.MULTILINE | re.DOTALL):
+        hbody = re.sub(r'#.*$', '', hm.group(2), flags=re.MULTILINE)
+        if _neg_sites(hbody) >= 2 and re.search(r'\b(die|return\s+[1-9]|FAIL)\b', hbody):
+            helpers.append(hm.group(1))
 
     for i, m in enumerate(fn_matches):
         fn_name = m.group(1)
@@ -4091,12 +4112,25 @@ def check_negatives_are_effective() -> int:
             body_no_logs_body
         ))
 
-        if not (has_die and has_gate_invoc):
-            ineffective.append(fn_name)
+        # A call to a two-phase helper (plant -> assert red -> restore -> assert
+        # green) carries the failure assertion and both gate runs for its caller.
+        calls_helper = bool(helpers) and bool(re.search(
+            r'\b(?:' + '|'.join(map(re.escape, helpers)) + r')\b', body_no_logs_body))
+
+        if not ((has_die and has_gate_invoc) or calls_helper):
+            ineffective.append((fn_name, "lacks failure assertion or gate invocation"))
+            continue
+
+        # Red -> green: a mutation test calls its target at least twice (once
+        # expecting failure, once after restore). One call proves one direction.
+        if fn_name in single_phase or calls_helper:
+            continue
+        if _neg_sites(body_no_logs_body) < 2:
+            ineffective.append((fn_name, "invokes its gate once -- no red/green pair around a mutation"))
 
     if ineffective:
-        for fn in ineffective:
-            sys.stderr.write(f"    [ineffective-negative] {fn} lacks failure assertion or gate invocation\n")
+        for fn, why in ineffective:
+            sys.stderr.write(f"    [ineffective-negative] {fn} {why}\n")
         return 1
 
     return 0

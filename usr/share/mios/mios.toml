@@ -23410,6 +23410,16 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
+[drift.negatives_effective]
+# check_negatives_are_effective: every test_ fn in tests/drift-gate-negatives.sh must call
+# its gate at least twice around a mutation (red, then green after restore). Shrink-only
+# exemptions for tests that today prove only the red direction; fix the test, then drop it here.
+single_phase = [
+  "test_check_no_silent_tool_skips",
+  "test_hardcode_lint_anchored_allowlist",
+  "test_require_tools"
+]
+
 [drift.lint]
 python = "python3"
 shellcheck = "shellcheck"
