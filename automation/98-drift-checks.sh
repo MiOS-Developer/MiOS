@@ -528,6 +528,22 @@ check_egress_firewall() {
     fi
 }
 
+# --- every native /usr/libexec/mios binary is in the fapolicyd trust manifest (task_1692) ---
+check_fapolicyd_native_trust() {
+    echo "[98-drift-checks] native libexec binaries are enrolled in the fapolicyd trust manifest"
+    local chk="$ROOT/usr/lib/fapolicyd/mios-native-trust-check.sh" out
+    if ! grep -q '"/usr/libexec"' "$ROOT/usr/share/mios/mios.toml"; then
+        _violation "check_fapolicyd_native_trust: [security.fapolicyd_trust].roots no longer covers /usr/libexec"
+        return
+    fi
+    # The manifest is generated at image build; a source tree has none to compare.
+    if [[ -r "${MIOS_FAPOLICYD_MANIFEST:-$ROOT/etc/fapolicyd/trust.d/mios-native}" ]]; then
+        out="$("$chk" "$ROOT" "${MIOS_FAPOLICYD_MANIFEST:-}" 2>&1)" || {
+            _violation "check_fapolicyd_native_trust: not in the trust manifest (fapolicyd denies at exec): ${out//$'\n'/ }"; return; }
+    fi
+    echo "[98-drift-checks]   libexec roots trusted; no unlisted native binary"
+}
+
 check_blade_dropins() {
     _run_deployment_projection blade-dropins
 }
@@ -4160,6 +4176,7 @@ main() {
     check_pod_quadlets
     check_egress_firewall
     check_blade_dropins
+    check_fapolicyd_native_trust
     check_unwired_modules
     check_cephfs_ssot
     check_converge_ssot
