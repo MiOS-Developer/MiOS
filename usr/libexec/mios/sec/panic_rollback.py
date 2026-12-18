@@ -72,6 +72,7 @@ class PanicRollbackHandler:
                             reason = match.group(1) if match else "Kernel panic detected"
                             panics.append({
                                 "filename": fname,
+                                "id": f"{fname}:{int(os.path.getmtime(fpath))}",
                                 "reason": reason,
                                 "snippet": text[:300],
                                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(fpath))),
@@ -94,16 +95,23 @@ class PanicRollbackHandler:
                 with open(state_file, "r", encoding="utf-8") as f:
                     return json.load(f)
             except Exception:
-                pass
+                try:  # keep the unreadable file for the operator; start from zero
+                    os.replace(state_file, state_file + ".corrupt")
+                except OSError:
+                    pass
         return {"failure_count": 0, "history": []}
 
     def record_failure(
         self,
         reason: str = "panic",
         state_file: str = "/var/lib/mios/boot_fails.json",
+        panic_id: Optional[str] = None,
     ) -> int:
         """Increments persistent boot failure count and records incident timestamp."""
         state = self.read_state(state_file)
+        seen = list(state.get("seen", []))
+        if panic_id:
+            seen.append(panic_id)
         count = state.get("failure_count", 0) + 1
         history = state.get("history", [])
 
@@ -111,7 +119,7 @@ class PanicRollbackHandler:
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "reason": reason,
         })
-        new_state = {"failure_count": count, "history": history[-10:]}
+        new_state = {"failure_count": count, "history": history[-10:], "seen": seen[-50:]}
 
         if self.mock or self.dry_run:
             self._in_memory_state = new_state
@@ -125,8 +133,10 @@ class PanicRollbackHandler:
             return count
 
         os.makedirs(os.path.dirname(state_file), exist_ok=True)
-        with open(state_file, "w", encoding="utf-8") as f:
+        tmp = state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(new_state, f, indent=2)
+        os.replace(tmp, state_file)  # a crash mid-write must not leave half a JSON file
 
         return count
 
@@ -177,8 +187,17 @@ class PanicRollbackHandler:
         current_fails = state.get("failure_count", 0)
 
         # If panic found in pstore, record failure
-        if panics and current_fails < len(panics):
-            current_fails = self.record_failure(reason=panics[0]["reason"], state_file=state_file)
+        if self.mock:
+            if panics and current_fails < len(panics):
+                current_fails = self.record_failure(reason=panics[0]["reason"], state_file=state_file)
+        else:
+            # Each boot's panic is one failure; a dump already counted on an earlier
+            # evaluation (same file and mtime) is not counted twice.
+            seen = set(state.get("seen", []))
+            for panic in panics:
+                if panic["id"] not in seen:
+                    current_fails = self.record_failure(
+                        reason=panic["reason"], state_file=state_file, panic_id=panic["id"])
 
         rollback_triggered = current_fails >= max_failures
         rollback_success = False
