@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# AI-hint: Launches an explicitly selected Windows program on the MiOS desktop.
+# AI-related: usr/share/applications/mios-winapp.desktop, usr/share/mios/mios.toml
 """Launch an explicitly selected Windows program on the MiOS desktop."""
 import argparse
 import hashlib

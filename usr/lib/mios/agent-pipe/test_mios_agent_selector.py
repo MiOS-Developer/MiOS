@@ -1,3 +1,5 @@
+# AI-hint: Selector routing checks using stand-in executables; no agent is started.
+# AI-related: usr/lib/mios/agent-pipe/, usr/share/mios/mios.toml
 """Exercise selector routing with stand-in vendor executables; no agent is started."""
 import importlib.machinery
 import importlib.util
