@@ -2838,6 +2838,12 @@ fields = [
   { key = "mons.game.training.personality_colors.refined", min = 0, max = 15 },
   { key = "mons.game.training.personality_colors.protective", min = 0, max = 15 },
   { key = "terminal.default_action", options = ["ai", "terminal"] },
+  { key = "terminal.desktop.env.default.views", label = "Desktop views shown by default" },
+  { key = "terminal.desktop.views.agents.order", min = 0 },
+  { key = "terminal.desktop.views.system.order", min = 0 },
+  { key = "terminal.desktop.views.logs.order", min = 0 },
+  { key = "terminal.desktop.views.tasks.order", min = 0 },
+  { key = "terminal.desktop.views.input.order", min = 0 },
   { key = "theme.system_backdrop", options = ["acrylic", "mica", "default"] },
   { key = "theme.cursor_shape", options = ["filledBox", "bar", "emptyBox", "underscore", "vintage", "doubleUnderscore"] },
   { key = "theme.scrollbar_state", options = ["hidden", "visible", "always"] },
@@ -16961,6 +16967,46 @@ title               = "MiOS Build Monitor"
 cols                = 80
 rows                = 20      # 80x20 is the native SSOT size globally
 worker_split_percent    = 50  # fullscreen right-side worker grid
+
+# [terminal.desktop] -- the terminal desktop's single family (task 3625).
+# Namespace/session, layout and views read from here; [terminal.desktop.env.<id>]
+# holds per-environment overrides (an absent key inherits the base value).
+# Absorption of the legacy keys ([keybindings].socket_name, [terminal].socket_root,
+# [mcp.tmux.workspace] geometry, [terminal.monitor], [mcp.agents.observation],
+# [dashboard], [btop]) lands as each reader is repointed; this table is the
+# destination, and [terminal.monitor] is the one schema shared with mios-bootstrap.
+[terminal.desktop]
+schema = 1
+absorbs = ["keybindings.socket_name", "terminal.socket_root", "terminal.windows", "mcp.tmux.workspace.layout", "terminal.monitor", "mcp.agents.observation", "dashboard", "btop"]
+environments = ["sysrescue", "vm", "wsl", "cloud", "windows"]
+
+[terminal.desktop.layout]
+head_roles = ["chat", "metrics"]
+views_order = ["agents", "system", "logs", "tasks", "input"]
+
+[terminal.desktop.views.agents]
+order = 1
+label = "Agents"
+[terminal.desktop.views.system]
+order = 2
+label = "System"
+[terminal.desktop.views.logs]
+order = 3
+label = "Logs"
+[terminal.desktop.views.tasks]
+order = 4
+label = "Tasks"
+[terminal.desktop.views.input]
+order = 5
+label = "Input"
+
+[terminal.desktop.env.default]
+views = ["agents", "system", "logs", "tasks", "input"]
+[terminal.desktop.env.sysrescue]
+[terminal.desktop.env.vm]
+[terminal.desktop.env.wsl]
+[terminal.desktop.env.cloud]
+[terminal.desktop.env.windows]
 
 [terminal.monitor.desktop_panel]
 default_view = "agents"
