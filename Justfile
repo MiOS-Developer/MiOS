@@ -231,7 +231,7 @@ drift-gate:
 build: preflight flight-status
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    bash tools/stage-portal.sh || exit 3; \
+    if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
     trap 'rm -rf -- .staged-portal' EXIT; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
@@ -257,12 +257,16 @@ build: preflight flight-status
 # ([ide].base_local_key) builds FROM whenever it is in the local store. The floor bakes no
 # signed RPM ([build.rpm_artifacts] are signed only by phase bake-hyprland, outside core; CI's
 # core job passes no RPM key either), so the release key is used when given, not required.
+# Nor does the floor run the Portal phase ([desktop.portal.gecko].phase_script), the only reader
+# of .staged-portal: it then stages an empty one instead of building the browser.
 build-core:
     _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get "$@"; }; \
     _profile="$(python3 -c 'import sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb"))["profiles"]; print(next(k for k, v in p.items() if isinstance(v, dict) and v.get("floor") is True))' "{{justfile_directory()}}/usr/share/mios/mios.toml")" \
         || { echo "[FAIL] SSOT [profiles] has no floor profile" >&2; exit 3; }; \
     _tag="$(_get image core_local_tag)" || { echo "[FAIL] SSOT [image].core_local_tag unresolved" >&2; exit 3; }; \
-    MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip just build
+    _portal="$(python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); script = d["desktop"]["portal"]["gecko"]["phase_script"]; names = {p["name"] for p in d["build"]["phases"]["list"] if p.get("script") == script}; prof = d["profiles"][sys.argv[2]]; print("required" if prof.get("all") or names & set(prof.get("phases", [])) else "skip")' "{{justfile_directory()}}/usr/share/mios/mios.toml" "$_profile")" \
+        || { echo "[FAIL] SSOT Portal phase ([desktop.portal.gecko].phase_script) unresolved" >&2; exit 3; }; \
+    MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip MIOS_BUILD_PORTAL="$_portal" just build
 
 # MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
 # just made, so the core pipeline stays untouched. Every input comes from SSOT [ps5].
