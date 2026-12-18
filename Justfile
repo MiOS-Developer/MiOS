@@ -111,6 +111,11 @@ live-init:
 lint:
     podman run --rm --entrypoint /usr/bin/bootc {{LOCAL}} container lint
 
+vet:
+    @echo "[vet] cargo vet --locked in both Rust workspaces"
+    cd tools/native && cargo vet --locked
+    cd src/mios-rs && cargo vet --locked
+
 lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh
