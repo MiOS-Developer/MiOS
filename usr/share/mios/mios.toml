@@ -12116,6 +12116,9 @@ node_auth_key_file       = "/etc/mios/secrets/tailscale-authkey"
 pull_secret    = ""
 auth_file      = "/etc/ostree/auth.json"
 rebase_stamp   = "/etc/mios-cloud/rebased"
+# The Ignition rebase target must be registry/path[:tag][@sha256:<digest>]; gce-ignition refuses
+# anything else instead of rendering a first-boot rebase that can never succeed.
+image_ref_pattern = '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
 dropin         = "/etc/mios/mios.d/55-cloud-gce.toml"
 
 # The VM's host drop-in, written after [deployment.cloud.overlay] (50-cloud.toml).
