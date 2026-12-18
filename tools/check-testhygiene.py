@@ -588,37 +588,38 @@ def sc_declared_tables(root: str) -> list:
             out.append(name)
     return out
 
-def sc_has_consumer(root: str, table: str) -> bool:
-    """True when some non-doc file outside the schema itself names the table.
+# Consumer manifest: `-- consumer: <table> <file>` lines in schema-init.sql. A
+# table is live only when its manifest file really addresses it in access shape;
+# a bare-name search cannot tell a reader from a word that happens to collide.
+sc_CONSUMER_LINE = re.compile(r"^--\s*consumer:\s*(\S+)\s+(\S+)\s*$", re.M)
 
-    git grep exits 1 for "no match" and >1 for "could not search"; only the
-    first is a verdict.
-    """
-    short = table.split(".")[-1]
+def sc_manifest(root: str) -> list:
+    path = os.path.join(root, sc_SCHEMA)
+    if not os.path.isfile(path):
+        return []
+    sql = open(path, encoding="utf-8", errors="replace").read()
+    return sc_CONSUMER_LINE.findall(sql)
+
+def sc_file_addresses(root: str, rel: str, table: str):
+    """None when rel is a legitimate, tracked consumer file addressing table in
+    SQL position (optional schema qualifier) or as a quoted name; else the reason."""
+    if rel == sc_SCHEMA or rel.endswith(sc_NON_CONSUMER_SUFFIXES) \
+            or any(d in rel for d in sc_NON_CONSUMER_DIRS):
+        return "is a doc/config/schema surface, which mentions a table without consuming it"
+    if not sc_is_tracked(root, rel):
+        return "is not tracked"
     try:
-        r = subprocess.run(["git", "-C", root, "grep", "-l", "--", short],
-                           capture_output=True, text=True)
-    except OSError as exc:
-        raise GitUnavailable("git could not be run in %s: %s" % (root, exc))
-    if r.returncode > 1:
-        raise GitUnavailable(
-            "git grep failed in %s (exit %d): %s"
-            % (root, r.returncode, (r.stderr or "").strip() or "no message"))
-    for f in r.stdout.split():
-        if f == sc_SCHEMA:
-            continue
-        if f.endswith(sc_NON_CONSUMER_SUFFIXES):
-            continue
-        if any(d in f for d in sc_NON_CONSUMER_DIRS):
-            continue
-        try:
-            with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
-                if sc_GENERATED_MARKER in fh.read(4096):
-                    continue
-        except OSError:
-            pass
-        return True
-    return False
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return "cannot be read"
+    if sc_GENERATED_MARKER in text[:4096]:
+        return "is generated from mios.toml, so it only echoes the SSOT"
+    short = re.escape(table.split(".")[-1])
+    if re.search(r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+(?:\w+\.)?%s\b" % short, text, re.I) \
+            or re.search(r"[\"']%s[\"']" % short, text):
+        return None
+    return "does not address the table in a SQL keyword position or as a quoted name"
 
 def sc_main() -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or "."
@@ -646,21 +647,33 @@ def sc_main() -> int:
         return 0
 
     bad, live_registered = [], set()
+    consumers, badrows = {}, set()
+    try:
+        for t, f in sc_manifest(root):
+            if t not in tables:
+                bad.append(f"consumer manifest names {t}, which schema-init.sql does not declare")
+                continue
+            why = sc_file_addresses(root, f, t)
+            if why:
+                badrows.add(t)
+                bad.append(f"consumer manifest: {f} for {t} {why}")
+            else:
+                consumers.setdefault(t, f)
+    except GitUnavailable as exc:
+        print("cannot verify consumer manifest: %s" % exc)
+        return 1
     for t in tables:
-        try:
-            consumed = sc_has_consumer(root, t)
-        except GitUnavailable as exc:
-            print("cannot search the tree for table consumers: %s" % exc)
-            return 1
+        consumed = t in consumers
         if t in registered:
             if consumed:
                 bad.append(f"{t} is in [schema].unconsumed but now HAS a consumer "
                            f"-- remove its entry; the register only shrinks")
             else:
                 live_registered.add(t)
-        elif not consumed:
-            bad.append(f"{t} has no reader and no writer anywhere -- wire it, drop "
-                       f"it, or record it in [schema].unconsumed with a reason")
+        elif not consumed and t not in badrows:
+            bad.append(f"{t} has no reader and no writer declared -- add a "
+                       f"`-- consumer: {t} <file>` line to schema-init.sql, drop it, "
+                       f"or record it in [schema].unconsumed with a reason")
     for t in sorted(set(registered) - set(tables)):
         bad.append(f"[schema].unconsumed names {t}, which schema-init.sql no "
                    f"longer declares -- drop the entry")
