@@ -23294,6 +23294,31 @@ probes = [
   "sudo -n bootc status",
 ]
 
+# The WSL member of the boot test (task_3551). A WSL distro has no QEMU disk,
+# firmware or SSH: the exported root filesystem is installed with `wsl --install
+# --from-file` (or `wsl --import`), systemd starts as PID 1 ([wsl2] boot), and
+# each probe runs through `wsl -d <distro> -- sh -c <probe>`. Only the probes
+# that apply to a WSL guest are listed: there is no bootc deployment and no
+# greenboot there. A failing probe, or a distro whose systemd never settles,
+# fails the test; the failure names the probe and its output.
+[testing.boot_wsl]
+format      = "wsl2"
+distro      = "mios-boot-test"
+timeout     = "10m"
+# Tried in order; the first the host's wsl.exe accepts is used.
+install     = [
+  ["wsl.exe", "--install", "--from-file", "{artifact}", "--name", "{distro}", "--no-launch"],
+  ["wsl.exe", "--import", "{distro}", "{install_dir}", "{artifact}", "--version", "2"],
+]
+run         = ["wsl.exe", "-d", "{distro}", "--", "sh", "-c", "{probe}"]
+cleanup     = ["wsl.exe", "--unregister", "{distro}"]
+# is-system-running reaches running or degraded; a unit that failed to start
+# still boots a usable WSL distro, so degraded passes and every other state fails.
+probes = [
+  "state=$(systemctl is-system-running --wait); case \"$state\" in running|degraded) exit 0;; *) echo \"is-system-running: $state\" >&2; exit 1;; esac",
+  "systemctl is-active multi-user.target",
+]
+
 # What every MiOS image holds, whatever its profile (task_3464). The top-level
 # lists are the floor. sections.<s>, phases.<p> and profiles.<q> add probes
 # only when the asserted profile selects that [packages] section, registered
