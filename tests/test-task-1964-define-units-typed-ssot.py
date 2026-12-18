@@ -61,9 +61,12 @@ class TypedUnitSchema(unittest.TestCase):
         env.setdefault("CARGO_TARGET_DIR", os.environ.get(
             "MIOS_TEST_TARGET_DIR", os.path.join(tempfile.gettempdir(), "mios-1964-target")))
         env.setdefault("CARGO_BUILD_JOBS", "4")
-        r = subprocess.run(
-            [cargo, "test", "-p", "mios-unit-gen", "--offline", "--lib", "units_schema"],
-            cwd=ROOT / "tools/native", env=env, capture_output=True, text=True)
+        argv = [cargo, "test", "-p", "mios-unit-gen", "--lib", "units_schema"]
+        r = subprocess.run(argv[:4] + ["--offline"] + argv[4:],
+                           cwd=ROOT / "tools/native", env=env, capture_output=True, text=True)
+        if r.returncode and "failed to select a version" in r.stderr:
+            # Offline resolution fails when the lockfile pins a yanked crate; retry online.
+            r = subprocess.run(argv, cwd=ROOT / "tools/native", env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         self.assertRegex(r.stdout, r"test result: ok\. [1-9]\d* passed")
 
