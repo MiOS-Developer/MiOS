@@ -1,6 +1,9 @@
 // AI-hint: Rust native tool for version SSOT verification (WS-LANG / ADR-0011 / task_1078).
 // Reads VERSION, mios.toml [meta].mios_version, and Containerfile ARG MIOS_VERSION to verify parity.
 
+#![deny(clippy::unwrap_used, clippy::panic, clippy::todo)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
