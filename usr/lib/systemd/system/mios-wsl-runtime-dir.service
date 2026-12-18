@@ -1,6 +1,9 @@
 # AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.
 # AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target
 [Unit]
+Description='MiOS' WSL2 user-runtime-dir fallback
+Documentation=https://github.com/mios-dev/MiOS
+ConditionVirtualization=wsl
 # 'MiOS' WSL2 user-runtime-directory fallback.
 # pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's
 # default-user invocation does open a PAM session, but `wsl -u root` followed
@@ -11,12 +14,12 @@
 # This service unconditionally creates the directory for the login (uid 1000)
 # on WSL2 boots so the cascade can't happen. On a real logind session
 # the directory already exists -- install -d is idempotent and a no-op.
-Description='MiOS' WSL2 user-runtime-dir fallback
-Documentation=https://github.com/mios-dev/MiOS
 After=local-fs.target systemd-sysusers.service
 Before=multi-user.target
 
 [Service]
+Type=oneshot
+RemainAfterExit=yes
 # The login has uid 1000. Failures are non-fatal: a login created later gets
 # the directory at the next boot.
 ExecStart=/bin/bash -c '\
@@ -40,3 +43,4 @@ ExecStart=/bin/bash -c '\
     systemctl start "user@$UID_.service" 2>/dev/null || true'
 
 [Install]
+WantedBy=multi-user.target
