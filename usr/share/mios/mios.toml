@@ -27183,6 +27183,18 @@ gui     = "full desktop session"
 artifacts = ["qcow2/qcow2/*.qcow2", "qcow2/*.qcow2"]
 status  = "shipping"
 
+# The QEMU virtual machine the qcow2 is made for; `miosd artifact-boot-test
+# qcow2` boots this shape (firmware and probes: [testing.boot]). UEFI and GPT,
+# so Generation 2; the template and switch are Hyper-V and libvirt names.
+[deploy.formats.qcow2.vm]
+generation           = 2
+processors           = 4
+# Never below [preflight].min_ram_gb, which miosd enforces.
+memory               = "8GB"
+dynamic_memory       = false
+# libvirt's NAT network.
+switch               = "default"
+
 # Hyper-V disk: BIB's VHD (bib_type, gated by [deployment].target_vhd) converted
 # to a `subformat` VHDX, its config rendered per build by `miosd artifact-build`.
 # Never published (GitHub assets stop at 2 GiB a file, GHCR at 10 GB a layer):
