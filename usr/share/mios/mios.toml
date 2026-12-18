@@ -15590,6 +15590,16 @@ ca_cert = "/usr/share/mios/pki/mios-module-ca.der"
 signing_cert = "/usr/share/mios/pki/mios-module-signing.der"
 secret_name = "mios_module_signing_key"
 authority = "MiOS Module Signing CA"
+# Host GPU driver ingestion (task 2648): every GPU kernel module a physical host loads is signed
+# at image build, never compiled on the host. out_of_tree modules are built by akmods and signed
+# by mios_sign_modules into extra_dir; in_tree modules ship in the kernel RPM already signed by
+# the distribution key, so they only need to be present (verified, not re-signed).
+[build.module_signing.gpu]
+extra_dir     = "/usr/lib/modules/{kver}/extra"
+out_of_tree   = ["nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"]
+in_tree       = ["amdgpu", "xe", "i915"]
+boot_load     = ["nvidia", "nvidia_drm", "amdgpu", "xe", "i915"]   # loaded at boot on every deployment shape (modules-load.d)
+runtime_build = false                                              # never akmods/dkms on the host
 
 [build.artifacts]
 output_dir = "build"
