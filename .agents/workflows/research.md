@@ -13,6 +13,6 @@ Alias: `/rs <base> [upstream]`
 
 ## Execution Protocol
 
-1. Query upstream git changes using `python3 reference/research.py diff $ARGUMENTS`.
+1. Query upstream git changes using `python3 .agents/skills/dev-loop/reference/research.py diff $ARGUMENTS`.
 2. Inspect deleted files, changed signatures, and deprecated modules.
 3. Generate `UPSTREAM_BRIEF.md` detailing breaking changes and necessary architectural adaptations.

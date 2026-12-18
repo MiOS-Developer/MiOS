@@ -669,6 +669,19 @@ _seed_one_skill() {
     else
         _log "skill ${target} already current (or operator-customised) -- not overwriting"
     fi
+    # A MiOS-managed skill's references/ files (loaded on demand by skill_view) follow its SKILL.md.
+    grep -q 'MiOS-managed' "$target" 2>/dev/null || return 0
+    local ref rel_ref
+    for ref in "$(dirname "$src")"/references/*.md; do
+        [[ -f "$ref" ]] || continue
+        rel_ref="references/$(basename "$ref")"
+        cmp -s "$ref" "${dest_dir}/${rel_ref}" && continue
+        mkdir -p "${dest_dir}/references"
+        cp -f "$ref" "${dest_dir}/${rel_ref}"
+        chown "$owner" "${dest_dir}/references" "${dest_dir}/${rel_ref}" 2>/dev/null || true
+        chmod 0644 "${dest_dir}/${rel_ref}" 2>/dev/null || true
+        _log "seeded skill reference ${dest_dir}/${rel_ref}"
+    done
 }
 
 _soul_ctx="$(_build_soul_runtime_ctx)"

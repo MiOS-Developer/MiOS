@@ -21,6 +21,20 @@ case "$VARIANT" in
         ;;
 esac
 
+# MIOS_TTYD_PERSON=1 (mios-ttyd-person@.service): a person's own terminal, run as that person, for that person's own
+# Portal ([desktop.portal.person]): their socket, their shell, the socket's group their own.
+PERSON="${MIOS_TTYD_PERSON:-0}"
+if [[ "$PERSON" == 1 ]]; then
+    MIOS_TTYD_BASH_SHELL="$("$_here/mios-toml-get" desktop.portal.person shell 2>/dev/null || true)"
+    MIOS_TTYD_BASH_SHELL="${MIOS_TTYD_BASH_SHELL:-/bin/bash -l}"
+    _sock="$("$_here/mios-toml-get" desktop.portal.person terminal_socket 2>/dev/null || true)"
+    MIOS_TTYD_SOCKET="${_sock//\{user\}/$(id -un)}"
+    if [[ "$MIOS_TTYD_SOCKET" != /* ]]; then       # never the owner's [ttyd].socket
+        echo "Mios-ttyd-launch: a person's terminal needs an absolute [desktop.portal.person].terminal_socket" >&2
+        exit 2
+    fi
+fi
+
 if [[ "$VARIANT" == "bash" ]]; then
     SHELL_CMD="${MIOS_TTYD_BASH_SHELL:-}"
     if [[ -z "$SHELL_CMD" ]]; then
@@ -58,7 +72,9 @@ if [[ "$SOCKET" != /* ]]; then
     echo "Mios-ttyd-launch: the web terminal needs an absolute [ttyd].socket" >&2
     exit 2
 fi
-ARGS=("-i" "$SOCKET" "-U" "$(id -un):mios-agent-pipe")
+SOCKET_GROUP=mios-agent-pipe
+if [[ "$PERSON" == 1 ]]; then SOCKET_GROUP="$(id -gn)"; fi       # only the person's own Portal opens it
+ARGS=("-i" "$SOCKET" "-U" "$(id -un):$SOCKET_GROUP")
 if [[ "${WRITABLE,,}" == "true" || "$WRITABLE" == "1" ]]; then
     ARGS+=("-W")
 fi

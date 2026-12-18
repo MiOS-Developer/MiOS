@@ -8,6 +8,6 @@ argument-hint: [repo_dir]
 Inspect target repository structures, detect build systems and linters, and generate project-native contracts.
 
 ## Execution Protocol
-1. Run audit inspection engine: `python3 reference/audit.py ${ARGUMENTS:-.}`.
+1. Run audit inspection engine: `python3 .agents/skills/dev-loop/reference/audit.py ${ARGUMENTS:-.}`.
 2. Extract project invariants, active test suites, and package definitions.
 3. Generate or synchronize hierarchical `AGENTS.md` operational contracts defining disjoint worktree partitions.

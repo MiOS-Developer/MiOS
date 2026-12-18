@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4593,
-  "total_metadata_entries": 3865,
-  "total_hints": 3857,
-  "total_functions_indexed": 3238,
-  "total_related_links": 8492,
+  "total_files_scanned": 4685,
+  "total_metadata_entries": 3878,
+  "total_hints": 3870,
+  "total_functions_indexed": 3254,
+  "total_related_links": 8488,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -42,6 +42,15 @@
         "usr/share/mios/mios.toml",
         "tools/sync-generated.sh"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": ".agents/skills/dev-loop/references/protocol.md",
+      "hint": "Full MiOS dev-loop protocol moved out of SKILL.md for progressive disclosure: iteration lifecycle, worktree hygiene, verification discipline, phantom triage, merge gate, disambiguation, artifacts, templates, goal engine, 7-phase state machine, two-clock ratchet, MCP role profiles and MiOS conformance invariants.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -582,15 +591,13 @@
     },
     {
       "path": ".github/ai-instructions.md",
-      "hint": "Entry point for repository AI agents working in the MiOS repo. Frames what MiOS is (an immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), points at the canonical agent contract, and lists the build/lint/manifest quick-action commands. The repo root IS the deployed system root.",
+      "hint": "Thin .github pointer for repository AI agents to the canonical AGENTS.md constitution (-> /usr/share/mios/ai/system.md). Holds no rules of its own.",
       "related": [
+        "AGENTS.md",
         "usr/share/mios/ai/system.md",
         "usr/share/mios/ai/INDEX.md",
         "CLAUDE.md",
-        "AGENTS.md",
-        "automation/ai-bootstrap.sh",
-        "Justfile",
-        "mios-bootstrap"
+        "GEMINI.md"
       ],
       "functions": [],
       "doc": null,
@@ -810,15 +817,12 @@
     },
     {
       "path": "CLAUDE.md",
-      "hint": "Thin redirector entry stub for mios.git \u2014 the MiOS system FHS overlay and OCI/bootc image source, where the repo root IS the deployed system root. Defers all agent identity and system rules to AGENTS.md -> /usr/share/mios/ai/system.md.",
+      "hint": "Thin pointer for mios.git that imports the canonical AGENTS.md constitution (the import line below), so the harness that reads this file loads AGENTS.md -> /usr/share/mios/ai/system.md. Holds no rules of its own.",
       "related": [
         "AGENTS.md",
         "/usr/share/mios/ai/system.md",
-        "/etc/mios/ai/system-prompt.md",
-        "~/.config/mios/system-prompt.md",
-        "usr/share/mios/mios.toml",
-        "usr/share/mios/ai/INDEX.md",
-        "MIOS_AI_ENDPOINT"
+        "GEMINI.md",
+        ".github/ai-instructions.md"
       ],
       "functions": [],
       "doc": null,
@@ -887,17 +891,12 @@
     },
     {
       "path": "GEMINI.md",
-      "hint": "Thin redirector entry stub for mios.git \u2014 the system FHS overlay and OCI/bootc image source of MiOS. Defers all agent identity and system rules to AGENTS.md -> /usr/share/mios/ai/system.md and binds every agent to MIOS_AI_ENDPOINT per Architectural Law 5.",
+      "hint": "Thin pointer for mios.git to the canonical AGENTS.md constitution (-> /usr/share/mios/ai/system.md). Holds no rules of its own.",
       "related": [
         "AGENTS.md",
         "/usr/share/mios/ai/system.md",
-        "/etc/mios/ai/system-prompt.md",
-        "~/.config/mios/system-prompt.md",
-        "MIOS_AI_ENDPOINT",
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "mios-llm-light",
-        "mios-agent-pipe",
-        "mios-pgvector"
+        "CLAUDE.md",
+        ".github/ai-instructions.md"
       ],
       "functions": [],
       "doc": null,
@@ -2674,6 +2673,15 @@
       "has_shebang": true
     },
     {
+      "path": "automation/tests/test-44-firewall-ports.sh",
+      "hint": "Offline regression test for firewall port projection validation before miosd is invoked.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "automation/tests/test-97-ssot-lint.sh",
       "hint": "bash Self-contained test harness for automation/97-ssot-lint.sh -- builds throwaway fixture trees (a fully-wired key, a both-sides orphan, ...",
       "related": [],
@@ -2741,18 +2749,6 @@
       "related": [
         "commands/",
         ".agents/skills/pipeline/SKILL.md",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "commands/gemini/dev-loop.toml",
-      "hint": "Dev-loop command definition for multi-harness CLI dispatch.",
-      "related": [
-        "commands/",
         "usr/share/mios/mios.toml"
       ],
       "functions": [],
@@ -3143,7 +3139,7 @@
     },
     {
       "path": "docs/design/mios-field-hypervisor.md",
-      "hint": "MiOS-Field hypervisor and blade architecture (milestone M7): the L0-L3 layer model, sibling L2 VMs on a RAM-resident SystemRescue admin plane, GPU arbitration, session paths, single-live Quadlets, spec corrections, decisions and phases F0-F10.",
+      "hint": "MiOS-Field hypervisor and blade architecture (milestone M7): one L1 flow from the Field deployment environment to the installed MiOS-Metal admin plane, sibling L2 VMs, GPU arbitration, and L3 Quadlets.",
       "related": [
         "usr/share/mios/mios.toml [field]",
         "[metal.gpu]",
@@ -3425,6 +3421,15 @@
     {
       "path": "docs/research/spike-vscode-edge-to-edge-terminal.md",
       "hint": "Research spike on why the VS Code edge-to-edge terminal styling kept reverting on remote hosts, and the dotfiles projection fix.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "docs/research/systemd-creds-secrets-design-2026-12.md",
+      "hint": "Q15 design evidence for task_3569; this is research only and contains no credential material.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -5226,7 +5231,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/tests/ratchet.rs",
-      "hint": "Integration tests for mios-gate's ratchet-direction check against throwaway git repos -- the HEAD comparison is the whole behaviour and cannot be unit-tested.",
+      "hint": "Integration tests for mios-gate's ratchet-direction check against temporary Git histories and worktrees.",
       "related": [
         "src/mios-rs/mios-gate/src/ratchet.rs",
         "usr/share/mios/mios.toml"
@@ -5644,6 +5649,40 @@
         "paint",
         "settle_resize"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/dotfiles/mod.rs",
+      "hint": "Typed runtime projections for the operator-owned dotfiles registry.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/dotfiles/registry.rs",
+      "hint": "Serde-backed schema for [dotfiles.registry.*], shared by the renderer and drift gate.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-dotfiles-render"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/dotfiles/template.rs",
+      "hint": "Pure @MIOS token substitution shared by native dotfiles projectors.",
+      "related": [
+        "usr/libexec/mios/mios-dotfiles-render",
+        "src/mios-rs/miosd/src/lib.rs",
+        "mios-config"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -6208,7 +6247,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/sessions.rs",
-      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
+      "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), drawn as a mesh tree (each Blade or host with the nodes it runs nested under it: [terminal.sessions.hosted_on], shared addresses, WSL guests; every [tailscale.services].host_tags peer listed, silent devices SSH-only in a closed group) on four tabs (Systems, Remote desktop, Apps, All; Left/Right fold), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-terminal",
@@ -6423,6 +6462,15 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/root.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/tests/dotfiles_registry.rs",
+      "hint": "Offline parity fixtures for the typed dotfiles registry loader.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "slash",
       "has_shebang": false
     },
@@ -10340,6 +10388,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mios-generate-icons.py",
+      "hint": "Proves the icon emitter consumes mios-sync-theme's shared palette projection, preserves the old SVG golden, and honors a layered accent override offline.",
+      "related": [
+        "usr/libexec/mios/mios-generate-icons",
+        "usr/libexec/mios/mios-sync-theme",
+        "usr/lib/mios/mios_toml.py",
+        "tests/golden/mios-generate-icons.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-mios-gpu-driver.ps1",
       "hint": "Pester-free behaviour tests for usr/share/mios/windows/xbox/mios-gpu-driver.ps1 (xb-09 / XB-3). Dot-sources the script with -LibraryOnly, replaces its I/O seams (PCI enumeration, bound driver, HTTP, download, Authenticode, extraction, installer) with mocks, and drives Invoke-MiOSGpuDriver against a spec rendered from the merged SSOT (live mios.toml + staged xbox-gpu.toml). No network, no installs. Positive and negative controls; exit 0 only if every case passes.",
       "related": [
@@ -11313,8 +11375,7 @@
         "usr/libexec/mios/mios-owui-install-skills",
         "usr/share/mios/mios.toml [owui.skills]",
         ".agents/skills",
-        "usr/share/mios/hermes/skills",
-        ".agents/plugins/mios-cicd/skills"
+        "usr/share/mios/hermes/skills"
       ],
       "functions": [],
       "doc": null,
@@ -12818,6 +12879,18 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test-theme-render-import.py",
+      "hint": "Synthetic regression check for bounded mios_toml loading by mios-theme-render in source and installed FHS layouts.",
+      "related": [
+        "usr/libexec/mios/mios-theme-render",
+        "usr/lib/mios/mios_toml.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-theme-render-web-css.py",
       "hint": "Hermetic tests that mios-theme-render --web never destroys user Gecko CSS (MiOS-owned marker block, timestamped backups) and that AppMenu.qml renders app-supplied strings as plain text.",
       "related": [
@@ -13407,7 +13480,7 @@
     },
     {
       "path": "tests/test-workspace-supervision.py",
-      "hint": "Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace role projection, pre-tool workspace-only guard, and native Rust daemon typed supervision.",
+      "hint": "Positive, negative, live-observation canary, and rollback-gate tests for MiOS workspace and role agent projection (per-CLI schemas), pre-tool workspace-only guard, and native Rust daemon typed supervision.",
       "related": [
         "tools/native/mios-agent-relay/src/supervision.rs",
         "usr/libexec/mios/mios-workspace-guard",
@@ -13644,6 +13717,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test_var_persistence_contract.py",
+      "hint": "Offline fixture for the bootc runtime-state retention contract.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/ch16-immutable-root-and-composefs-sealing.md",
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/wallpaper/WebCapture.qml",
@@ -14690,6 +14772,15 @@
         "quirk_findings",
         "Outcome::new_findings"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-controls/src/workspace.rs",
+      "hint": "Native workspace monitor. Accept only public inventory frames on stdin.",
+      "related": [],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -18650,6 +18741,21 @@
       "has_shebang": true
     },
     {
+      "path": "tools/test_render-mios-workspace-agent.py",
+      "hint": "Sibling unit tests for tools/render-mios-workspace-agent.py: per-CLI agent schemas (Vibe keys, Codex fields, Claude role frontmatter), subagents.json projection, single-source routing injection and the OpenCode workspace commands.",
+      "related": [
+        "tools/render-mios-workspace-agent.py",
+        ".agents/agents/",
+        "usr/share/mios/ai/mios-workspace-agent.md",
+        "usr/share/mios/ai/system.md",
+        "tests/test-workspace-supervision.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tools/test_routing_security.py",
       "hint": "Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact; pin the model router's advertised context to SSOT [routing].router_ctx.",
       "related": [
@@ -21908,6 +22014,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/skills.py",
+      "hint": "Type-checked skill catalog projection and execution inside the routing package.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/smartroute.py",
       "hint": "WS-A16 cost/quality SmartRouting core, designed per researched best practice (LiteLLM router + adaptive/cascading routing): LOCAL-FIRST...",
       "related": [],
@@ -22526,10 +22641,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_skills.py",
-      "hint": "SKILLS execution cluster extracted verbatim from server.py (refactor R7/mios_skills wave).",
+      "hint": "Compatibility re-exports for the skill routing implementation.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -23009,6 +23124,15 @@
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_allowlist.py",
+      "hint": "Offline regression test for the Agent Pipe security host allowlist parser and SSOT wiring.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_arbiter.py",
@@ -25392,7 +25516,8 @@
         "/usr/share/mios/portal/home.js"
       ],
       "functions": [
-        "bootPortalHome"
+        "bootPortalHome",
+        "fetchLatestFeed"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -26089,7 +26214,7 @@
     },
     {
       "path": "usr/lib/systemd/system/NetworkManager.service.d/10-mios-container-gate.conf",
-      "hint": "Configures NetworkManager to skip execution within OCI containers via ConditionVirtualization=!container to prevent port conflicts and service overlap in containerized environments.",
+      "hint": "Configures NetworkManager to skip execution within OCI containers via ConditionVirtualization=!container, and under WSL2 mirrored networking writes a runtime rule that leaves the WSL-owned eth*/loopback0 unmanaged.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -33297,10 +33422,10 @@
     },
     {
       "path": "usr/libexec/mios/mios-generate-icons",
-      "hint": "Generates the MiOS XDG icon theme index.theme and SVG icon stubs",
+      "hint": "Generates the MiOS XDG icon theme index.theme and SVG icon stubs from mios-sync-theme's shared-resolver palette projection.",
       "related": [
         "usr/libexec/mios/mios-sync-theme",
-        "usr/share/mios/mios.toml [colors]"
+        "/etc/mios/theme/theme.json"
       ],
       "functions": [],
       "doc": null,
@@ -34505,7 +34630,6 @@
         "usr/share/mios/mios.toml [owui.skills]",
         ".agents/skills",
         "usr/share/mios/hermes/skills",
-        ".agents/plugins/mios-cicd/skills",
         "usr/libexec/mios/mios-hermes-firstboot",
         "tests/test-owui-canonical-skills.py"
       ],
@@ -42038,7 +42162,7 @@
     },
     {
       "path": "usr/share/doc/mios/manual/ch16-immutable-root-and-composefs-sealing.md",
-      "hint": "Chapter 16: Immutable Root and Composefs Sealing. Explains composefs structures and /usr partition read-only mounts. Covers system file validation against trusted cryptographic hashes. Describes how upgrades resolve changes between base and current states.",
+      "hint": "Chapter 16: Immutable Root and Composefs Sealing. Explains composefs structures, /usr replacement, /etc reconciliation, and /var runtime-state retention across bootc updates. Covers tracked tmpfiles, systemd directories and Quadlet data paths, with volatile and unverified path classes.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -46029,14 +46153,50 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hermes/skills/app-launch/SKILL.md",
-      "hint": "Defines the canonical `app-launch` skill for the Hermes agent, mandating the use of the `launch_windows_app` tool to resolve and execute any application, game, or service via the MiOS broker instead of direct shell commands.",
+      "path": "usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+      "hint": "Hermes skill for desktop control under MiOS: Windows-host window management and windows_desktop_* input through the Win32 broker, and Linux/Wayland linux_desktop_* control (AT-SPI first, vision fallback, WSLg and federated remote nodes); per-OS detail lives in references/windows.md and references/linux.md.",
       "related": [
-        "/usr/share/mios/hermes/skills/app-launch/SKILL.md._",
-        "mios-launch",
-        "mios-hermes",
-        "mios-launcher",
-        "localhost:9090"
+        "/usr/share/mios/hermes/skills/desktop-control/SKILL.md._",
+        "/etc/mios/ai/v1/mcp.json",
+        "/etc/mios/ai/v1/a2a-peers.json",
+        "mios-computer-use",
+        "mios-pc-control",
+        "mios-pc-vision",
+        "mios-grounding",
+        "mios-computer-use-server",
+        "mios-env-probe"
+      ],
+      "functions": [
+        "list_windows",
+        "window_state",
+        "screen_layout",
+        "focus_window",
+        "move_window_to_region",
+        "place_window_at_pixel",
+        "resize_window",
+        "minimize_window",
+        "maximize_window",
+        "restore_window",
+        "close_window",
+        "windows_desktop_click_element",
+        "linux_desktop_locate_element",
+        "linux_desktop_click"
+      ],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hermes/skills/desktop-control/references/linux.md",
+      "hint": "Linux/Wayland reference for the desktop-control Hermes skill: environment-adaptive linux_desktop_* backends, the AT-SPI semantic path and the vision fallback, write-class input verbs, decision tree, worked examples and driving a federated remote desktop over MCP or A2A.",
+      "related": [
+        "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+        "/etc/mios/ai/v1/mcp.json",
+        "/etc/mios/ai/v1/a2a-peers.json",
+        "usr/share/doc/mios/concepts/computer-use-federation.md",
+        "mios-computer-use-server",
+        "mios-pc-vision",
+        "mios-grounding"
       ],
       "functions": [],
       "doc": null,
@@ -46044,38 +46204,53 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md",
-      "hint": "Defines the logic for locating files and applications across Linux and Windows filesystems by mapping user intent to specific discovery tools (find_file_fast, app_search, list_installed_apps, linux_file_search, windows_file_search) to resolve concrete paths; the NTFS file index (windows_file_search / find_file_fast) is the authoritative answer for whether a file/app exists on any Windows drive, so never fabricate a negative without querying it.",
+      "path": "usr/share/mios/hermes/skills/desktop-control/references/windows.md",
+      "hint": "Windows-host reference for the desktop-control Hermes skill: window-management verb table, multi-window arrangements, windows_desktop_* element/click/type/key verbs, the reliable click loop and hardening, all routed through the Win32 helper via the launcher broker.",
       "related": [
-        "/usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md._",
+        "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
+        "list_windows",
+        "focus_window",
+        "move_window_to_region",
+        "place_window_at_pixel",
+        "resize_window",
+        "windows_desktop_click_element"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hermes/skills/find-and-launch/SKILL.md",
+      "hint": "Hermes skill that locates files and apps across the Linux FHS and the Windows drives (find_file_fast, app_search, list_installed_apps, linux_file_search, windows_file_search) and launches anything through launch_windows_app plus verify_launch via the operator-side launcher broker; query syntax, resolution order and examples live in references/.",
+      "related": [
+        "/usr/share/mios/hermes/skills/find-and-launch/SKILL.md._",
+        "/usr/share/mios/hermes/skills/find-and-launch/references/locate-and-examples.md",
+        "mios-launch",
+        "mios-launcher",
         "/usr/lib/mios/agent-pipe"
       ],
       "functions": [
+        "launch_windows_app",
+        "resolve_launch_command",
+        "verify_launch",
         "app_search",
         "find_file_fast",
         "windows_file_search",
         "linux_file_search",
-        "list_installed_apps",
-        "resolve_launch_command",
-        "verify_launch"
+        "list_installed_apps"
       ],
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hermes/skills/linux-control/SKILL.md",
-      "hint": "Defines the linux-control skill for interacting with Linux/Wayland desktops via the linux_desktop_* verbs, providing an environment-adaptive interface for UI automation using AT-SPI semantic trees or vision-based fallbacks.",
+      "path": "usr/share/mios/hermes/skills/find-and-launch/references/locate-and-examples.md",
+      "hint": "Reference for the find-and-launch Hermes skill: NTFS index query syntax, generative app-name resolution on Linux and Windows, the shell launch paths that fail from the agent uid, the locate anti-patterns and worked examples.",
       "related": [
-        "/etc/mios/ai/v1/mcp.json",
-        "/etc/mios/ai/v1/a2a-peers.json",
-        "mios-computer-use",
-        "mios-pc-control",
-        "mios-env-probe",
-        "mios-environment",
-        "mios-grounding",
-        "mios-pc-vision",
-        "mios-computer-use-server"
+        "/usr/share/mios/hermes/skills/find-and-launch/SKILL.md",
+        "mios-launch",
+        "mios-launcher"
       ],
       "functions": [],
       "doc": null,
@@ -46170,33 +46345,6 @@
         "mios-tool-clone",
         "mios-windows",
         "mios-windows-extended"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/hermes/skills/windows-control/SKILL.md",
-      "hint": "Defines the windows-control skill for the Hermes agent to manage Windows host window state (focus/move/resize/minimize/maximize/restore/close/query) and drive the Windows desktop (click UI elements, type text, press keys) via native Win32-backed broker dispatch verbs, resolving windows by title and elements by name rather than by raw hwnd or coordinates.",
-      "related": [
-        "list_windows",
-        "focus_window",
-        "move_window_to_region",
-        "place_window_at_pixel",
-        "resize_window",
-        "minimize_window",
-        "maximize_window",
-        "restore_window",
-        "close_window",
-        "window_state",
-        "screen_layout",
-        "windows_desktop_click",
-        "windows_desktop_click_element",
-        "windows_desktop_find_element_by_name",
-        "windows_desktop_list_elements",
-        "windows_desktop_type_text",
-        "windows_desktop_press_key"
       ],
       "functions": [],
       "doc": null,
@@ -48868,20 +49016,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
-    },
-    {
-      "path": "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
-      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Field target USB partitions at runtime.",
-      "related": [
-        "/usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
-        "/usr/share/mios/mios.toml",
-        "MiOS-Field.bat",
-        "build-mios.ps1"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
     },
     {
       "path": "usr/share/mios/ventoy/mios-kickstart.cfg",
