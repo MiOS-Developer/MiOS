@@ -4392,6 +4392,7 @@ main() {
     check_portal_product
     check_portal_home_bundle
     check_llms_txt
+    check_native_workspace_gated
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
@@ -4870,6 +4871,54 @@ check_manual_generated() {
     echo "[98-drift-checks] generated manual chapters in docs match SSOT output verbatim"
     local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 usr/libexec/mios/mios-manual             --root "$ROOT" render --check 2>&1)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   $out"
+}
+
+# --- every native crate dir is a resolved workspace member and CI runs cargo test --workspace ---
+check_native_workspace_gated() {
+    echo "[98-drift-checks] every native crate dir is a workspace member and CI tests the workspace"
+    local ws wsdir cargo_bin metadata out rc n_ws=0
+    local -a wss=(tools/native src/mios-rs)
+    cargo_bin="${MIOS_CARGO_BIN:-$(command -v cargo 2>/dev/null || true)}"
+    if [[ -z "$cargo_bin" ]]; then
+        _violation "check_native_workspace_gated: cargo is required to resolve workspace members (cargo metadata)"
+        return
+    fi
+    for ws in "${wss[@]}"; do
+        wsdir="$ROOT/$ws"
+        [[ -f "$wsdir/Cargo.toml" ]] || continue
+        n_ws=$((n_ws + 1))
+        metadata="$("$cargo_bin" metadata --no-deps --offline --format-version 1 --manifest-path "$wsdir/Cargo.toml" 2>&1)" || {
+            _violation "check_native_workspace_gated: cargo metadata failed for $ws/Cargo.toml: ${metadata##*$'\n'}"
+            continue
+        }
+        rc=0
+        out="$(WS_DIR="$wsdir" python3 -c '
+import json, os, sys
+root = os.path.realpath(os.environ["WS_DIR"])
+members = {os.path.realpath(os.path.dirname(p["manifest_path"])) for p in json.load(sys.stdin)["packages"]}
+for dp, dns, fns in os.walk(root):
+    dns[:] = [d for d in dns if d not in ("target", ".cargo", ".git", "node_modules")]
+    if dp != root and "Cargo.toml" in fns and os.path.realpath(dp) not in members:
+        print(os.path.relpath(dp, root))
+' <<<"$metadata")" || rc=$?
+        if (( rc != 0 )); then
+            _violation "check_native_workspace_gated: could not compare crate dirs with members for $ws"
+        elif [[ -n "$out" ]]; then
+            while IFS= read -r line; do
+                _violation "check_native_workspace_gated: $ws/$line has a Cargo.toml but is not a workspace member -- clippy, fmt, deny and tests never see it; add it to members (SSOT [cargo] generator)"
+            done <<<"$out"
+        fi
+    done
+    local ci_steps=0 wf
+    for wf in "$ROOT"/.github/workflows/*.yml; do
+        [[ -f "$wf" ]] || continue
+        ci_steps=$((ci_steps + $(grep -cE '^[[:space:]]*cargo test --workspace([[:space:]]|$)' "$wf" || true)))
+    done
+    if (( ci_steps < n_ws )); then
+        _violation "check_native_workspace_gated: CI workflows run cargo test --workspace $ci_steps time(s) for $n_ws workspaces -- every workspace needs its own step"
+    else
+        echo "[98-drift-checks]   $n_ws workspaces fully member-covered; CI runs cargo test --workspace ($ci_steps steps)"
+    fi
 }
 
 # --- llms.txt follows the llms.txt format (llmstxt.org) ---

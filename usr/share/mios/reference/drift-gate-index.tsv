@@ -249,3 +249,4 @@
 248	check_portal_product	MiOS-Portal spec, rendered product tree, scoped Gecko linkage exception and phase header verified
 249	check_portal_home_bundle	Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal
 250	check_llms_txt	llms.txt follows the llms.txt format (llmstxt.org)
+251	check_native_workspace_gated	every native crate dir is a workspace member and CI runs cargo test --workspace
