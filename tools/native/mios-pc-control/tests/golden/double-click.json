@@ -1,0 +1,19 @@
+[
+  {
+    "args": [
+      "double-click",
+      "7",
+      "8"
+    ],
+    "code": 0,
+    "host": [
+      "cursor 7,8",
+      "sleep 50",
+      "click left",
+      "sleep 50",
+      "click left"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] double-click at (7,8)\n"
+  }
+]

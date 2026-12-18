@@ -133,8 +133,8 @@ class CloseWindowForce(unittest.TestCase):
         self.assertIn("$force = ($b.force -eq $true)", server)
         self.assertIn("force refused:", server, "one process, and all of its windows named")
         self.assertIn("Stop-Process -Id $procId -Force", server)
-        helper = (ROOT / "usr/share/mios/windows/mios-pc-control.ps1").read_text(encoding="utf-8")
-        self.assertIn("-contains '--force'", helper)
+        helper = (ROOT / "tools/native/mios-pc-control/src/run.rs").read_text(encoding="utf-8")
+        self.assertIn('eq_ignore_ascii_case("--force")', helper)
         pc = (ROOT / "usr/libexec/mios/mios-pc-control").read_text(encoding="utf-8")
         self.assertIn('payload["force"] = True', pc)
 

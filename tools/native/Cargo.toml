@@ -22,6 +22,7 @@ members = [
     "mios-launch",
     "mios-mcp-runner",
     "mios-mons",
+    "mios-pc-control",
     "mios-pip-gravity",
     "mios-render-quadlets",
     "mios-resolver",
