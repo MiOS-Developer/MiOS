@@ -143,6 +143,27 @@ _default_arbiter_port = int((_toml_section("ports") or {}).get("arbiter", 8760) 
 _HITL_ARBITER_URL = _raw_arbiter_url if _raw_arbiter_url else f"http://127.0.0.1:{_default_arbiter_port}"
 _HITL_ARBITER_FAIL = str((_toml_section("ai") or {}).get("hitl_arbiter_fail")
                          or "closed").strip().lower()
+# Only an explicit "open" lets a dead arbiter permit; any other value (typo, empty) fails closed.
+_ARBITER_FAIL_CLOSED = _HITL_ARBITER_FAIL != "open"
+# Loud degraded state: set while the arbiter cannot give a verdict, cleared on the next good one.
+_ARBITER_DEGRADED: dict = {"degraded": False, "reason": "", "since": 0.0}
+
+def arbiter_degraded() -> dict:
+    """Snapshot of the arbiter health as seen by the gate (for health/status surfaces)."""
+    return dict(_ARBITER_DEGRADED, url=_HITL_ARBITER_URL, fail_closed=_ARBITER_FAIL_CLOSED)
+
+def _arbiter_mark(ok: bool, reason: str = "") -> None:
+    if ok:
+        if _ARBITER_DEGRADED["degraded"]:
+            log.warning("HITL arbiter RECOVERED (%s)", _HITL_ARBITER_URL)
+        _ARBITER_DEGRADED.update(degraded=False, reason="", since=0.0)
+    elif not _ARBITER_DEGRADED["degraded"]:
+        _ARBITER_DEGRADED.update(degraded=True, reason=reason, since=time.time())
+        log.error("HITL arbiter DEGRADED (%s): %s -- %s", _HITL_ARBITER_URL, reason,
+                  "dangerous verbs are REFUSED (fail-closed)" if _ARBITER_FAIL_CLOSED
+                  else "dangerous verbs proceed (hitl_arbiter_fail=open)")
+    else:
+        _ARBITER_DEGRADED["reason"] = reason
 
 def _emit_arbiter_audit_event(kind: str, summary: str, payload: dict) -> None:
     try:
@@ -177,6 +198,7 @@ async def _hitl_arbiter_verdict(tool: str, args: dict) -> "Optional[str]":
         if r.status_code == 200:
             v = r.json() if r.content else {}
             if isinstance(v, dict) and not v.get("allow", True):
+                _arbiter_mark(True)
                 reason = str(v.get("reason") or f"'{tool}' denied by the policy arbiter.")
                 log.info("HITL arbiter: DENY %s (tier=%s): %s",
                          tool, vperm, reason)
@@ -186,8 +208,10 @@ async def _hitl_arbiter_verdict(tool: str, args: dict) -> "Optional[str]":
                     {"verb": tool, "tier": vperm, "args": args, "reason": reason},
                 )
                 return reason
+            _arbiter_mark(True)
             return None  # explicit allow (or no verdict field) -> proceed
-        if _HITL_ARBITER_FAIL == "closed":
+        _arbiter_mark(False, f"HTTP {r.status_code}")
+        if _ARBITER_FAIL_CLOSED:
             reason = (f"'{tool}' blocked: policy arbiter returned HTTP {r.status_code} "
                       f"(fail-closed).")
             _emit_arbiter_audit_event(
@@ -199,7 +223,8 @@ async def _hitl_arbiter_verdict(tool: str, args: dict) -> "Optional[str]":
         return None
     except Exception as e:  # noqa: BLE001 -- fail-closed
         log.warning("HITL arbiter unreachable for %s: %s", tool, e)
-        if _HITL_ARBITER_FAIL == "closed":
+        _arbiter_mark(False, f"unreachable: {type(e).__name__}")
+        if _ARBITER_FAIL_CLOSED:
             reason = f"'{tool}' blocked: policy arbiter unreachable (fail-closed)."
             _emit_arbiter_audit_event(
                 "arbiter_unreachable",
