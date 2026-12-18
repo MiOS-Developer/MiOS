@@ -1,5 +1,5 @@
 // AI-hint: Fail-closed Rust port of the security-enrollment tools (Secure Boot MOK enrollment, clevis LUKS projection, keyring autounlock, SELinux staged policy load); every run appends one audit line and a failed security assertion exits non-zero.
-// AI-related: usr/libexec/mios/mios-enroll-secure-boot, usr/libexec/mios/mios-clevis-luks-gen, usr/libexec/mios/mios-keyring-autounlock, usr/libexec/mios/selinux-init, usr/share/mios/mios.toml, tests/test-task-1698-port-security-enrollment-tools.py
+// AI-related: usr/libexec/mios/sec/mios-enroll-secure-boot, usr/libexec/mios/mios-clevis-luks-gen, usr/libexec/mios/mios-keyring-autounlock, usr/libexec/mios/selinux-init, usr/share/mios/mios.toml, tests/test-task-1698-port-security-enrollment-tools.py
 // AI-functions: main, audit, enroll_secure_boot, clevis_luks_gen, keyring_autounlock, selinux_init
 
 //! `mios-security-enroll <tool> [args]`. Standard library only, so it builds as a static binary.

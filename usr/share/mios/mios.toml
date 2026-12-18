@@ -25678,7 +25678,7 @@ grandfathered = [
   "usr/libexec/mios/mios-daemon",
   "usr/libexec/mios/mios-gamepad-hypr3d",
   "usr/libexec/mios/mios-mcp-server",
-  "usr/libexec/mios/mios-mdev-define-gen",
+  "usr/libexec/mios/virt/mios-mdev-define-gen",
   "usr/libexec/mios/mios-models",
   "usr/libexec/mios/mios-registry",
   "usr/libexec/mios/mios-seccomp-filter",
@@ -27193,7 +27193,7 @@ max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from appro
 # drain goal: 27878 (floor before the step-16 re-baseline)
 max_ps_lines      = 36322  # no new PowerShell-as-program (Law 14)
 max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
-max_libexec_verbs     = 349  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
+max_libexec_verbs     = 347  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
 # the deepest directory chain, measured on the tracked tree. Exact ceilings; they only come down.
 max_top_level_entries = 72
