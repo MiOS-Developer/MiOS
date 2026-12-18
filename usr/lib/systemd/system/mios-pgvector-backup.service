@@ -25,7 +25,7 @@ Environment=MIOS_PGVECTOR_DB=mios
 # SSOT [ports].pgvector: the pgvector container's postgres listens on that
 # port (Exec=postgres -c port=...), NOT the standard 5432. The value renders from
 # [ports].pgvector, and the shell fallback below expands from it.
-Environment=MIOS_PORTS_PGVECTOR=${MIOS_PORT_PGVECTOR}
+Environment=MIOS_PORTS_PGVECTOR=${MIOS_PORTS_PGVECTOR}
 # Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME
 # proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the
 # pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach
