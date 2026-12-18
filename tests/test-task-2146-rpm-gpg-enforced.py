@@ -71,6 +71,21 @@ class Policy(unittest.TestCase):
         self.assertIn("xfedora-44", r.stdout)
 
 
+class SwitchedOffCoprs(unittest.TestCase):
+    def test_only_switched_off_copr_files_go(self):
+        src = open(SCRIPT, encoding="utf-8").read()
+        fn = re.search(r"^prune_disabled_coprs\(\) \{.*?^\}\n", src, re.S | re.M).group(0)
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("_copr:off.repo", "[a]\nenabled=0\nrepo_gpgcheck=0\n"),
+                               ("_copr:on.repo", "[b]\nenabled=1\nrepo_gpgcheck=0\n"),
+                               ("_copr:unset.repo", "[c]\nrepo_gpgcheck=0\n"),
+                               ("vendor.repo", "[d]\nenabled=0\nrepo_gpgcheck=0\n")):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            subprocess.run(["bash", "-euc", "mios_log(){ :; }\n" + fn + 'prune_disabled_coprs "$1"', "_", d], check=True)
+            self.assertEqual(sorted(os.listdir(d)), ["_copr:on.repo", "_copr:unset.repo", "vendor.repo"])
+
+
 def read(*p):
     return open(os.path.join(ROOT, *p)).read()
 
