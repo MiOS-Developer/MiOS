@@ -7,6 +7,7 @@
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
+mod compliance_gate;
 #[cfg(target_os = "linux")]
 mod compositor;
 #[cfg(target_os = "linux")]
@@ -17,6 +18,7 @@ mod env;
 mod summary;
 mod drift;
 mod enable_wants;
+mod seal_composefs;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
@@ -35,6 +37,7 @@ mod ide;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
+mod render_small;
 #[cfg(target_os = "linux")]
 mod vfio;
 #[cfg(target_os = "linux")]
@@ -508,12 +511,17 @@ mod topbar_runtime {
 enum Commands {
     /// Compiled facade over the dotfiles engine (render|check|capture|apply|diff).
     Dotfiles {
-        #[arg(value_parser = ["render", "check", "capture", "apply", "diff"])]
+        /// render|check|capture|apply|diff go to the engine facade; status|sync project
+        /// the SSOT dotfiles to the live HOME (task 2034; `sync --bridge-only` = boot theme bridge).
+        #[arg(value_parser = ["render", "check", "capture", "apply", "diff", "status", "sync"])]
         verb: String,
         /// Surface names (capture also accepts `all`)
         names: Vec<String>,
         #[arg(long)]
         dry_run: bool,
+        /// sync only: regenerate just the /etc/mios/theme bridge
+        #[arg(long)]
+        bridge_only: bool,
         /// Repo/system root for the native render|capture verbs (task 2014)
         #[arg(long, default_value = ".")]
         root: String,
@@ -588,6 +596,8 @@ enum Commands {
     },
     /// One-screen system overview (`mios summary`)
     Summary,
+    /// Seal composefs/fs-verity (prepare-root.conf) or verify it with --check ([security].composefs_mode)
+    SealComposefs(seal_composefs::SealComposefsArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
@@ -606,6 +616,8 @@ enum Commands {
         #[command(subcommand)]
         action: root_tree::RootCommand,
     },
+    /// OpenSCAP scan-only build gate: [compliance] config, datastream, oscap run, severity verdict
+    ComplianceGate(compliance_gate::ComplianceGateArgs),
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
     ShellWatchdog {
@@ -1080,6 +1092,35 @@ enum Commands {
         /// Target /etc/ups configuration directory
         #[arg(long, default_value = "/etc/ups")]
         out_dir: String,
+    },
+    /// Write the default hostname file (`<hostname>\n`)
+    RenderHostname {
+        #[arg(long)]
+        hostname: String,
+        #[arg(long)]
+        out: String,
+        /// mios.toml consulted for [build.native_render].enable
+        #[arg(long)]
+        toml: Option<String>,
+    },
+    /// Fan [blade.requires] capability drop-ins out under a root
+    RenderDropins {
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// Render sshd drop-ins from [ports], [ssh], [ssh.ca], [ssh.host_ca]
+    RenderSshd {
+        #[arg(long, default_value = "/usr/share/mios/mios.toml")]
+        toml: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// Print (or --apply) the flatpak overrides from [flatpak.overrides.global]
+    RenderLocale {
+        #[arg(long, default_value = "/usr/share/mios/mios.toml")]
+        toml: String,
+        #[arg(long)]
+        apply: bool,
     },
     /// Configure firewalld offline rules for MiOS services
     FirewallPorts,
@@ -2138,8 +2179,17 @@ async fn main() {
             verb,
             names,
             dry_run,
+            bridge_only,
             root,
         } => {
+            if matches!(verb.as_str(), "status" | "sync") {
+                let mut a = vec![verb.clone()];
+                a.extend(names.iter().cloned());
+                if *bridge_only {
+                    a.push("--bridge-only".to_string());
+                }
+                std::process::exit(miosd::dotfiles::cmd::run(&a));
+            }
             // render|capture are ported natively (task 2014); the remaining
             // verbs still go through the engine facade (task 2009).
             if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
@@ -2450,6 +2500,12 @@ async fn main() {
         }
         Commands::Summary => std::process::exit(summary::run()),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
+        Commands::SealComposefs(args) => {
+            if let Err(error) = seal_composefs::run(args) {
+                eprintln!("[miosd] seal-composefs: {error}");
+                std::process::exit(1);
+            }
+        }
         #[cfg(target_os = "linux")]
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
@@ -2467,6 +2523,7 @@ async fn main() {
         Commands::Root { action } => {
             std::process::exit(root_tree::run(action.clone()));
         }
+        Commands::ComplianceGate(args) => std::process::exit(compliance_gate::run(args)),
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {
             if let Err(error) = shell_watchdog::run(action).await {
@@ -3022,6 +3079,30 @@ async fn main() {
         Commands::RenderNut { toml, out_dir } => {
             if let Err(e) = run_render_nut(toml, out_dir) {
                 eprintln!("[miosd] Render nut error: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderHostname { hostname, out, toml } => {
+            if let Err(e) = render_small::render_hostname(hostname, out, toml.as_deref()) {
+                eprintln!("[miosd] {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderDropins { root } => {
+            if let Err(e) = render_small::render_dropins(root) {
+                eprintln!("[miosd] ERROR: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderSshd { toml, root } => {
+            if let Err(e) = render_small::render_sshd(toml, root) {
+                eprintln!("[miosd] {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderLocale { toml, apply } => {
+            if let Err(e) = render_small::render_locale(toml, *apply) {
+                eprintln!("[miosd] {}", e);
                 std::process::exit(1);
             }
         }

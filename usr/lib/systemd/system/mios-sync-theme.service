@@ -8,7 +8,9 @@ Before=mios-agent-pipe.service hermes-dashboard.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/libexec/mios/mios-sync-theme --bridge-only
+# miosd first; the Python script is the degrade-open last resort when miosd is
+# absent or exits non-zero (e.g. a build without the dotfiles subcommand).
+ExecStart=/bin/sh -c 'if command -v miosd >/dev/null 2>&1 && miosd dotfiles sync --bridge-only; then exit 0; fi; exec /usr/libexec/mios/mios-sync-theme --bridge-only'
 # Best-effort: a missing python3/tomllib must never block boot. Consumers
 # (Theme.qml, mios-app-shell.css include sites) all degrade-open to the
 # vendor-default palette when /etc/mios/theme/* is absent.

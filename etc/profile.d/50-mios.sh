@@ -936,6 +936,13 @@ mios() {
             ;;
         dotfiles)
             shift
+            # miosd first; the Python verb is the degrade-open fallback when miosd is
+            # missing or lacks the subcommand (exit 2 = unknown subcommand).
+            if command -v miosd >/dev/null 2>&1; then
+                miosd dotfiles "$@"
+                _mios_dot_rc=$?
+                [[ "$_mios_dot_rc" -ne 2 ]] && return "$_mios_dot_rc"
+            fi
             if [[ -x /usr/libexec/mios/mios-dotfiles ]]; then
                 /usr/libexec/mios/mios-dotfiles "$@"
             elif [[ -x /mnt/m/usr/libexec/mios/mios-dotfiles ]]; then

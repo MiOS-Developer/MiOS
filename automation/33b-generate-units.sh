@@ -29,7 +29,8 @@ if [[ -n "$rust_fams" ]]; then
     scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
     mkdir -p "$scratch/usr/share/mios"
     cp "$ROOT/usr/share/mios/mios.toml" "$scratch/usr/share/mios/mios.toml"
-    MIOS_ROOT="$scratch" "$_bin" --write >/dev/null
+    # env -i: exported MIOS_* values must not bake into the generated units.
+    env -i PATH=/usr/bin:/bin MIOS_ROOT="$scratch" "$_bin" --write >/dev/null
     while IFS= read -r -d '' f; do
         rel="${f#"$scratch/usr/lib/systemd/system/"}"
         unit="${rel%%/*}"; unit="${unit%.d}"; fam="${unit##*.}"

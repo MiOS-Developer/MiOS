@@ -252,6 +252,21 @@ directives = [
 ]
 
 # ----------------------------------------------------------------------------
+# [security.secureboot] -- the one MOK / Secure Boot parameter set read by the compiled
+# `mios-mok` verb (gen / enroll / enroll-ublue / status); no script keeps its own copy.
+# ----------------------------------------------------------------------------
+[security.secureboot]
+key_dir        = "/etc/pki/mios-module-signing"
+days           = 3650
+rsa_bits       = 4096
+org            = "MiOS-Developer"
+ca_cn          = "MiOS Module Signing CA"
+signing_cn     = "MiOS Module Signing"
+log_dir        = "/var/log/mios"
+mok_candidates = ["/etc/pki/mios/mok.der", "/etc/pki/akmods/certs/akmods-ublue.der"]
+ublue_certs    = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
+
+# ----------------------------------------------------------------------------
 # [security.licensing] -- Permissive licensing & zero copyleft taint policy (Milestone M5 / R5).
 # ----------------------------------------------------------------------------
 [security.licensing]
@@ -1849,6 +1864,8 @@ enable_units = [
   "fapolicyd.service"
 ]
 composefs_mode = "verity"
+# true = phase 77 is a shim over `miosd seal-composefs` (and `--check` verifies the posture); false = legacy bash sealing (miosd is the default).
+composefs_native = true
 mask_systemd_remount_fs = true
 
 
@@ -6524,6 +6541,11 @@ head_frac = 0.6    # fraction of the char/line budget kept as head; the rest is 
 
 [dci]
 flow_enabled = false
+# task_3219: consequential prompts run the 4-archetype deliberation and persist the
+# Decision Packet to fact_ledger (source = "dci_decision_packet").
+deliberate_enabled = true
+deliberate_r_max   = 2
+# consequential_patterns = []   # regexes overriding the built-in high-consequence set
 
 [verity]
 sentence_abbreviations = [
@@ -16990,6 +17012,9 @@ skopeo = "skopeo"
 bootc = "bootc"
 jq = "jq"
 rsync = "rsync"
+# Native render toggle: false makes miosd render-{sshd,dropins,hostname,locale} (phases 46, 48, 12, 10) log and skip.
+[build.native_render]
+enable = true
 
 [build.monitor]
 log_directories = ["/var/log/mios", "/tmp"]
@@ -26127,6 +26152,7 @@ list = [
   { ordinal = "30", name = "dns-config", script = "30-dns-config.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "31", name = "subuid-alloc", script = "31-subuid-alloc.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "33", name = "generate-quadlets", script = "33-generate-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
+  { ordinal = "33b", name = "generate-units", script = "33b-generate-units.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "34", name = "render-quadlets", script = "34-render-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "35", name = "render-ports", script = "35-render-ports.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "36", name = "ceph-k3s", script = "36-ceph-k3s.sh", fatal = false, apply_class = "universal" },

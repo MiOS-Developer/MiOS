@@ -173,6 +173,56 @@ def _default_responder(archetype: Archetype,
 
 
 # ---------------------------------------------------------------------------
+# task_3219: consequential-prompt gate + Decision Packet from a live DCI flow
+# ---------------------------------------------------------------------------
+import re as _re
+
+DEFAULT_CONSEQUENTIAL_PATTERNS = (
+    r"\b(delete|remove|wipe|erase|format|destroy|drop|truncate|purge)\b",
+    r"\b(rm\s+-rf|mkfs|dd\s+if=|git\s+push|force[- ]push|reset\s+--hard)\b",
+    r"\b(deploy|publish|release|install|uninstall|upgrade|reboot|shutdown|"
+    r"bootc\s+switch|bootc\s+upgrade|daemon-reload|systemctl\s+(stop|disable|mask))\b",
+    r"\b(production|prod|credentials?|secrets?|passwords?|api[- ]keys?|"
+    r"firewall|kernel\s+args?|partition)\b",
+)
+
+def is_consequential(text: str, patterns=None) -> bool:
+    """True when the prompt names a high-consequence operation."""
+    if not text:
+        return False
+    for pat in (patterns or DEFAULT_CONSEQUENTIAL_PATTERNS):
+        try:
+            if _re.search(pat, text, _re.IGNORECASE):
+                return True
+        except _re.error:
+            continue
+    return False
+
+def packet_from_flow(result: dict, session_id: str | None = None) -> DecisionPacket:
+    """Map a run_dci_flow() result onto the structured DecisionPacket."""
+    result = result or {}
+    decision = result.get("decision") or {}
+    dissents = result.get("dissents") or []
+    chosen = [str(decision["content"])] if decision.get("content") else []
+    objections = [str(d.get("content") or "")[:500] for d in dissents]
+    n = int(result.get("rounds_used") or 0)
+    if decision and not dissents and result.get("converged"):
+        score = 1.0
+    elif decision:
+        score = 0.5 if dissents else 0.75
+    else:
+        score = 0.0
+    return DecisionPacket(
+        session_id=session_id or str(uuid.uuid4()),
+        chosen_actions=chosen,
+        residual_objections=objections,
+        reopen_conditions=["Reopen if critical safety objection raised."]
+        + (["Reopen: deliberation did not converge."] if not result.get("converged") else []),
+        round_count=n,
+        consensus_score=score,
+    )
+
+# ---------------------------------------------------------------------------
 # task_329: Bounded Reflection Loop Convergence
 # ---------------------------------------------------------------------------
 import difflib
