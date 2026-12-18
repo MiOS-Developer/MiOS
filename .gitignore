@@ -578,6 +578,10 @@ etc/sysctl.d/*
 
 !/usr/share/applications/mios-*.desktop
 usr/share/mios/ai/*
+# task_3657: rendered by `mios-gen sync` (indexes.projection, boundaries.manifest); build outputs, not tracked
+usr/share/mios/reference/drift-gate-index.tsv
+usr/share/mios/reference/pipeline-index.tsv
+usr/share/mios/pipe-boundaries.manifest.json
 !/usr/share/mios/ai/v1/
 !/usr/share/mios/ai/v1/**
 !/usr/share/mios/ai/system.md
