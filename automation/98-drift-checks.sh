@@ -837,18 +837,15 @@ check_edge_generators() {
 
 check_edge_status() {
     echo "[98-drift-checks] every [theme.edge.reach] artifact measures at its declared reach (mios-edge-status)"
-    if ! command -v cargo >/dev/null 2>&1; then
-        _violation "cargo is not installed, so mios-edge-status cannot run -- an unmeasured reach table is not a pass"
+    local edge_bin
+    edge_bin="$(native_bin mios-edge-status)" || {
+        _violation "mios-edge-status is not built, so the reach table is unmeasured -- the one native build step (automation/55-native-build.sh) builds it; checks never compile"
         return
-    fi
-    if [[ ! -f "$ROOT/tools/native/mios-edge-status/Cargo.toml" ]]; then
-        _violation "tools/native/mios-edge-status/Cargo.toml absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
+    }
     local bs="${MIOS_BOOTSTRAP_ROOT:-$ROOT/../mios-bootstrap}" out rc=0
     local -a args=(--root "$ROOT")
     [[ -d "$bs" ]] && args+=(--bootstrap "$bs")
-    out="$(cd "$ROOT/tools/native" && cargo run -q -p mios-edge-status -- "${args[@]}" 2>&1)" || rc=$?
+    out="$(cd "$ROOT/tools/native" && "$edge_bin" "${args[@]}" 2>&1)" || rc=$?
     if (( rc != 0 )); then
         printf '%s\n' "$out" | grep -vE '^edge [^ ]+ ' | sed 's/^/    /' >&2 || :
         _violations_from "mios-edge-status exit ${rc}: " "$(printf '%s\n' "$out" | grep -E 'DRIFT|unclassified|unmeasured|error|mios-edge-status' || true)"
@@ -2194,13 +2191,9 @@ _run_bake_plan_check() {
             [[ -n "$c" && -x "$c" ]] && { bin="$c"; break; }
         done
     fi
-    if [[ -z "$bin" ]] && command -v cargo >/dev/null 2>&1; then
-        cargo build --release --manifest-path "$ROOT/tools/native/Cargo.toml" -p mios-bake-plan >/dev/null 2>&1 || true
-        [[ -x "$ROOT/tools/native/target/release/mios-bake-plan" ]] && bin="$ROOT/tools/native/target/release/mios-bake-plan"
-    fi
     if [[ -z "$bin" ]]; then
         # No Python fallback: certifying a different program is the defect.
-        _violation "mios-bake-plan is not built for release, so check_bake_plan could not certify what stage 85 runs -- build it: cd tools/native && cargo build --release -p mios-bake-plan"
+        _violation "mios-bake-plan is not built for release, so check_bake_plan could not certify what stage 85 runs -- the one native build step (automation/55-native-build.sh) builds it; checks never compile"
         return
     fi
     # Pin MIOS_ROOT and every SSOT tier: unpinned, the binary takes its root from

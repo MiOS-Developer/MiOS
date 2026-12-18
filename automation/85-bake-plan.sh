@@ -18,12 +18,26 @@ source "$_self_dir/lib/common.sh" 2>/dev/null || {
 
 mios_log "Projecting bake-plan lists from mios.toml SSOT"
 
+# Deterministic epoch (task_2066): the plan is projected under the same
+# SOURCE_DATE_EPOCH the one native build step (55-native-build.sh) uses, keyed
+# off the commit time. This phase only EXECs prebuilt binaries; it never runs
+# cargo, so a missing binary is a hard failure, not a compile.
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+    SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || true)"
+fi
+if ! [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+    mios_err "SOURCE_DATE_EPOCH is unset and ${ROOT} has no git commit time to derive it from"
+    exit 1
+fi
+export SOURCE_DATE_EPOCH
+
 # No `command -v miosd` branch: unreachable at bake (task_962), and it ran the
 # Python anyway. Below dispatches by path, never by lookup.
 
-if [[ -x "/usr/libexec/mios/mios-bake-plan" ]]; then
-    mios_log "Using native /usr/libexec/mios/mios-bake-plan"
-    if ! /usr/libexec/mios/mios-bake-plan; then
+_libexec="${MIOS_LIBEXEC_DIR:-/usr/libexec/mios}"
+if [[ -x "${_libexec}/mios-bake-plan" ]]; then
+    mios_log "Using native ${_libexec}/mios-bake-plan"
+    if ! "${_libexec}/mios-bake-plan"; then
         mios_err "failed to generate bake plan lists (native binary)"
         exit 1
     fi

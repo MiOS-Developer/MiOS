@@ -88,6 +88,12 @@ if [[ -z "${CARGO_HOME:-}" ]]; then
         fi
     fi
 fi
+# Deterministic epoch (task_2066): the one build step is keyed off the commit time; an explicit value wins.
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+    SOURCE_DATE_EPOCH="$(git -C "$ROOT_DIR" log -1 --format=%ct 2>/dev/null || true)"
+fi
+[[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || { echo '[55-native-build] SOURCE_DATE_EPOCH is unset and no git commit time is available' >&2; exit 1; }
+export SOURCE_DATE_EPOCH
 target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/tools/native/target}"
 mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
