@@ -1252,6 +1252,8 @@ check_firstboot_degrade_open() {
     _run_py_check check_firstboot_degrade_open "tools/check-runtime.py firstboot-degrade-open"
 }
 
+check_exec_start_resolves() { _run_py_check check_exec_start_resolves "tools/check-runtime.py exec-start-resolves"; }
+
 check_vendor_urls() {
     local pattern='https?://(api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|api\.cohere\.|api\.mistral\.|api\.cline\.bot|api\.cursor\.com|api\.githubcopilot\.com)'
     local hits="" f active
@@ -4416,6 +4418,7 @@ main() {
     check_var_closure
     check_lint_is_final
     check_firstboot_degrade_open
+    check_exec_start_resolves
     check_vendor_urls
     check_resolver_twin_parity
     check_ci_workflow_parity
