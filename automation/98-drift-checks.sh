@@ -5224,6 +5224,10 @@ check_rust_quality() {
     echo "[98-drift-checks] Rust quality: cargo fmt --check, clippy -D warnings, cargo test (both workspaces)"
     # Degrade open: a host without cargo cannot grade Rust, check_native_lint says the same.
     if ! command -v cargo >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "cargo missing under MIOS_DRIFT_REQUIRE_TOOLS=1, so check_rust_quality could not run"
+            return
+        fi
         echo "[98-drift-checks]   WARNING: cargo absent, Rust quality gate skipped" >&2
         return 0
     fi
