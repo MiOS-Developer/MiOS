@@ -114,6 +114,33 @@ except ImportError:
 
 pq_MIOS_TOML_RELATIVE = "usr/share/mios/mios.toml"
 
+def pq_derived_roster_problems(root, toml_path, declared_root):
+    """Derive the privileged roster from the unit files; report any unit not declared."""
+    if tomllib is None:
+        return []
+    with open(toml_path, "rb") as f:
+        sec = tomllib.load(f).get("security", {}).get("privileged_quadlets", {})
+    declared = set(declared_root) | set(sec.get("elevated", []))
+    directives = sec.get("elevation_directives", [])
+    out = []
+    for rel in ("usr/share/containers/systemd", "etc/containers/systemd"):
+        d = os.path.join(root, rel)
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".container"):
+                continue
+            with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+                lines = [l.strip() for l in f if not l.lstrip().startswith("#")]
+            user = next((l.split("=", 1)[1].strip() for l in lines if l.startswith("User=")), "")
+            hits = [x for x in directives if any((l.replace(" ", "").startswith(x.replace(" ", "")) and not (x.endswith("=") and l.strip() == x)) or
+                    (x.startswith("--") and x in l) for l in lines)]
+            if (user in ("", "root", "0") or hits) and name not in declared:
+                why = f"carries {hits[0]}" if hits else f"runs as root (User={user})"
+                out.append(f"VIOLATION: Quadlet '{name}' {why} but is in neither [security.privileged_quadlets].root nor .elevated")
+    return out
+
+
 def pq_main() -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT", os.environ.get("MIOS_TOML_ROOT", "."))
     path = os.path.join(root, pq_MIOS_TOML_RELATIVE)
@@ -165,6 +192,7 @@ def pq_main() -> int:
                         root_entries.append((unit_name, comment))
 
     problems = []
+    problems.extend(pq_derived_roster_problems(root, path, {u for u, _ in root_entries}))
 
     if max_privileged_root is None:
         problems.append("VIOLATION: [security.privileged_quadlets].max_privileged_root is not declared")

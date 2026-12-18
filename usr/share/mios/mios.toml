@@ -4371,6 +4371,22 @@ root = [
   "mios-coderun-sandbox@.container",        # user-scope sandbox -- Network=none + ReadOnly + DropCapability=ALL
   "mios-microvm-krun@.container",           # user-scope libkrun microVM -- Network=none + ReadOnly + DropCapability=ALL
 ]
+# Directives that grant a container more than the default (Law 6). The roster of
+# privileged units is DERIVED from the unit files: every Quadlet that runs as root
+# or carries any of these must appear in `root` or `elevated`. The tree conforms to
+# these lists; never extend them just to make a gate pass.
+elevation_directives = [
+  "Privileged=true", "AddCapability=", "SecurityLabelDisable=true", "SecurityLabelType=spc_t",
+  "Network=host", "Pid=host", "Ipc=host", "UserNS=host", "AddDevice=", "--privileged", "--pid=host", "--cap-add",
+]
+# Non-root units that nevertheless carry an elevation directive (not already in `root`).
+elevated = [
+  "mios-adguard.container",                 # CAP_NET_BIND_SERVICE for :53
+  "mios-enforcer.container",                # eBPF/ptrace/net-admin caps + host pid/net -- runtime enforcement
+  "mios-llm-worker@.container",             # GPU CDI device for worker lane
+  "mios-login-db.container",                # host network + watchdog device
+  "mios-login-vote.container",              # host network
+]
 # Units legitimately without Group=/Delegate=yes (Law 6 exempt from those two keys only).
 no_group_delegate = [
   "mios-coderun-sandbox@.container",        # rootless user unit -- Delegate n/a
