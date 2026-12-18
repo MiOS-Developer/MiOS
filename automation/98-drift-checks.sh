@@ -2755,6 +2755,28 @@ check_agentpipe_mypy() {
     fi
 }
 
+# --- agent-pipe ruff lint + format drift (task_1782) ---
+check_agentpipe_ruff() {
+    echo "[98-drift-checks] agent-pipe ruff lint + format"
+    local cfg="$ROOT/pyproject.toml" tree="usr/lib/mios/agent-pipe"
+    if ! command -v ruff >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "ruff missing under MIOS_DRIFT_REQUIRE_TOOLS=1"
+        else
+            echo "[98-drift-checks]   WARNING: ruff missing, skipping lint/format gate" >&2
+        fi
+        return 0
+    fi
+    local out
+    if ! out="$(cd "$ROOT" && ruff check --config "$cfg" "$tree" 2>&1)"; then
+        _violations_from "check_agentpipe_ruff: " "$out"
+    elif ! out="$(cd "$ROOT" && ruff format --check --config "$cfg" "$tree" 2>&1)"; then
+        _violations_from "check_agentpipe_ruff: " "$out"
+    else
+        echo "[98-drift-checks]   agent-pipe ruff lint and format clean"
+    fi
+}
+
 check_test_hermeticity() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py test-hermeticity
@@ -4240,6 +4262,7 @@ main() {
     check_rechunk_budget
     check_python_lint
     check_agentpipe_mypy
+    check_agentpipe_ruff
     check_test_hermeticity
     check_negative_test_coverage
     check_soft_mode_not_committed

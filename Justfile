@@ -149,7 +149,12 @@ cicd:
     bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
-drift-gate:
+# agent-pipe gate: ruff lint + format drift (task_1782)
+agent-pipe-check:
+    ruff check --config pyproject.toml usr/lib/mios/agent-pipe
+    ruff format --check --config pyproject.toml usr/lib/mios/agent-pipe
+
+drift-gate: agent-pipe-check
     @echo "[drift-gate] 97-ssot-lint.sh"
     bash ./automation/97-ssot-lint.sh
     @echo "[drift-gate] lint-shell"
