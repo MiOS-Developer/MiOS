@@ -1409,6 +1409,36 @@ def cmd_apply(names, dry_run):
     return rc
 
 
+def _rust_projector_wanted(names):
+    """[migration] use_rust_projector (MIOS_USE_RUST_PROJECTOR overrides) routes every surface;
+    otherwise [migration] rust_surfaces routes a call that names only listed surfaces."""
+    env = os.environ.get("MIOS_USE_RUST_PROJECTOR", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    try:
+        if mios_toml.get("migration", "use_rust_projector", False) is True:
+            return True
+        listed = mios_toml.get("migration", "rust_surfaces", []) or []
+    except Exception:
+        return False
+    return bool(names) and bool(listed) and all(n in listed for n in names)
+
+
+def _maybe_exec_rust_projector(args):
+    """Exec `${MIOS_PROJECTOR:-miosd} dotfiles <args>` when the toggle selects it; a missing
+    binary degrades open to the Python path (the default, byte-unchanged)."""
+    names = [a for a in args[1:] if not a.startswith("-")]
+    if not _rust_projector_wanted(names):
+        return
+    exe = shutil.which(os.environ.get("MIOS_PROJECTOR") or "miosd")
+    if not exe:
+        sys.stderr.write("[mios-dotfiles-render] rust projector not found; using the Python path\n")
+        return
+    os.execv(exe, [exe, "dotfiles"] + list(args))
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         sys.stderr.write(
@@ -1421,6 +1451,7 @@ def main(argv):
             "  diff   [names]   show what `apply` WOULD write to live HOME (writes nothing)\n")
         return 2
     cmd, rest = argv[1], argv[2:]
+    _maybe_exec_rust_projector(argv[1:])
     try:
         return _dispatch(cmd, rest)
     except mios_toml.EdgeInsetsError as e:
