@@ -10,6 +10,8 @@ pub mod project;
 pub mod registry;
 pub mod template;
 
+pub mod cmd;
+
 // Compiled facade over the dotfiles engine (task 2009). Strangler seam: every
 // verb execs the engine with inherited stdio, so stdout/stderr/exit are the
 // engine's own, byte for byte. Ported slices replace one verb at a time

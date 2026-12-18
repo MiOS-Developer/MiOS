@@ -510,12 +510,17 @@ mod topbar_runtime {
 enum Commands {
     /// Compiled facade over the dotfiles engine (render|check|capture|apply|diff).
     Dotfiles {
-        #[arg(value_parser = ["render", "check", "capture", "apply", "diff"])]
+        /// render|check|capture|apply|diff go to the engine facade; status|sync project
+        /// the SSOT dotfiles to the live HOME (task 2034; `sync --bridge-only` = boot theme bridge).
+        #[arg(value_parser = ["render", "check", "capture", "apply", "diff", "status", "sync"])]
         verb: String,
         /// Surface names (capture also accepts `all`)
         names: Vec<String>,
         #[arg(long)]
         dry_run: bool,
+        /// sync only: regenerate just the /etc/mios/theme bridge
+        #[arg(long)]
+        bridge_only: bool,
         /// Repo/system root for the native render|capture verbs (task 2014)
         #[arg(long, default_value = ".")]
         root: String,
@@ -2144,8 +2149,17 @@ async fn main() {
             verb,
             names,
             dry_run,
+            bridge_only,
             root,
         } => {
+            if matches!(verb.as_str(), "status" | "sync") {
+                let mut a = vec![verb.clone()];
+                a.extend(names.iter().cloned());
+                if *bridge_only {
+                    a.push("--bridge-only".to_string());
+                }
+                std::process::exit(miosd::dotfiles::cmd::run(&a));
+            }
             // render|capture are ported natively (task 2014); the remaining
             // verbs still go through the engine facade (task 2009).
             if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
