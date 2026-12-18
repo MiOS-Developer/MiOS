@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Enables external DNF repositories (Terra, Kubernetes, ublue-os COPR) for MiOS by fetching .repo files into...
+# AI-hint: Enables external DNF repositories (Terra, Kubernetes, CrowdSec) for MiOS by fetching .repo files into...
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
 
@@ -8,40 +8,6 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 source "$(dirname "$0")/lib/common.sh"
-
-enable_copr() {
-    local repo="$1"
-    local fallback_chroot="${2:-}"
-
-    mios_log "COPR enable: $repo"
-    if $DNF_BIN "${DNF_SETOPT[@]}" copr enable -y "$repo" 2>/dev/null; then
-        return 0
-    fi
-
-    local fedora_ver=""
-    if [ -f /etc/os-release ]; then
-        fedora_ver=$(grep -oP 'platform:f\K[0-9]+' /etc/os-release || true)
-    fi
-    if [ -z "$fedora_ver" ] && command -v rpm &>/dev/null; then
-        fedora_ver=$(rpm -q --qf '%{VERSION}' fedora-release 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
-    fi
-
-    if [ -n "$fedora_ver" ]; then
-        mios_log "Detected Fedora $fedora_ver, retrying COPR with explicit chroot"
-        if $DNF_BIN "${DNF_SETOPT[@]}" copr enable -y "$repo" "fedora-${fedora_ver}-x86_64" 2>/dev/null; then
-            return 0
-        fi
-    fi
-
-    if [ -n "$fallback_chroot" ]; then
-        mios_log "Retrying COPR with fallback chroot: $fallback_chroot"
-        if $DNF_BIN "${DNF_SETOPT[@]}" copr enable -y "$repo" "$fallback_chroot" 2>/dev/null; then
-            return 0
-        fi
-    fi
-
-    return 1
-}
 
 REPO_DIR=/etc/yum.repos.d
 _fver="${MIOS_VERSIONS_FEDORA:?mios.toml [versions].fedora is unset}"
@@ -93,24 +59,19 @@ else
     mios_skip "Kubernetes repo already present"
 fi
 
-if [[ ! -f "${REPO_DIR}/ublue-os-packages.repo" ]]; then
-    mios_log "Enabling ublue-os/packages COPR"
-    _fver="${MIOS_VERSIONS_FEDORA:?mios.toml [versions].fedora is unset}"
-    if try_fetch "${MIOS_URL_UBLUE_REPO:-https://copr.fedorainfracloud.org/coprs/ublue-os/packages/repo/fedora-${_fver}/ublue-os-packages-fedora-${_fver}.repo}" \
-                 "${REPO_DIR}/ublue-os-packages.repo" "ublue-os/packages COPR"; then
-        if ! grep -q '^priority=' "${REPO_DIR}/ublue-os-packages.repo"; then
-            sed -i '/^\[/a priority=75' "${REPO_DIR}/ublue-os-packages.repo"
+# COPR never signs its repo metadata, so the [security.rpm] gate below refuses it. The base
+# image leaves its own COPR repo files behind switched off; drop each one no section enables.
+prune_disabled_coprs() {
+    local dir="$1" f
+    for f in "$dir"/_copr:*.repo; do
+        [[ -f "$f" ]] || continue
+        if grep -q '^enabled=0' "$f" && ! grep -qE '^enabled=(1|true|yes)' "$f"; then
+            mios_log "Removing switched-off COPR repo ${f##*/}"
+            rm -f "$f"
         fi
-    fi
-else
-    mios_skip "ublue-os/packages COPR already present"
-fi
-
-if ! [ -f /etc/yum.repos.d/_copr:copr.fedorainfracloud.org:aleasto:waydroid.repo ]; then
-    enable_copr "aleasto/waydroid" "fedora-${_fver}-x86_64" || mios_warn "Aleasto/waydroid COPR enable failed"
-else
-    mios_skip "aleasto/waydroid COPR already present"
-fi
+    done
+}
+prune_disabled_coprs "$REPO_DIR"
 
 # Project required dependency repositories natively, without a COPR plugin.
 _resolver="${MIOS_RESOLVER_BIN:-/usr/bin/mios-resolver}"
