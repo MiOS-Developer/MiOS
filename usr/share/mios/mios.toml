@@ -24321,6 +24321,10 @@ scope_swap_max = "0"
 container_memory = "14g"               # podman --memory / --memory-swap (inner cap; the scope bites first)
 container_memory_swap = "14g"
 container_cpus = 8
+# podman --network of the builder image build, the build run and the smoke run: all three fetch
+# (dnf, Firefox source, npm). Host networking, as `just build` and the image bake use: inside
+# MiOS-DEV the default bridge network times out on every dnf repo (X570, Dec 18).
+network = "host"
 nice = 10
 ionice_class = 3
 heavy_lock = "/var/lib/mios-build/portal/heavy.lock"   # HEAVY_LOCK overrides it for one run
