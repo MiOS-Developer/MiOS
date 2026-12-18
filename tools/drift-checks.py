@@ -4579,6 +4579,33 @@ def check_ps_encoding_and_bom() -> int:
         return 1
     return 0
 
+def _unit_has_effective_hardening(content: str) -> bool:
+    """True when [Service] sets at least one hardening directive to an effective value.
+
+    Comments, other sections and disabling values (NoNewPrivileges=no, ProtectSystem=no)
+    do not count."""
+    sec = None
+    svc = {}
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            sec = line
+            continue
+        if sec == "[Service]" and "=" in line:
+            k, v = line.split("=", 1)
+            svc[k.strip()] = v.strip()
+    on = ("yes", "true", "1", "on")
+    return bool(
+        svc.get("NoNewPrivileges", "").lower() in on
+        or svc.get("ProtectSystem", "") in ("strict", "full")
+        or svc.get("PrivateTmp", "").lower() in on
+        or svc.get("ProtectHome", "").lower() in on + ("read-only", "tmpfs")
+        or svc.get("SystemCallFilter", "")
+        or svc.get("CapabilityBoundingSet", "")
+    )
+
 def check_unit_security() -> int:
     import os, sys, glob, re, subprocess, shutil
     import tomllib as _toml
@@ -4646,7 +4673,7 @@ def check_unit_security() -> int:
                         continue
                     long_running_units.append(f)
                     if f not in unconfined_roster:
-                        has_directive = any(d in content for d in hardening_directives)
+                        has_directive = _unit_has_effective_hardening(content)
                         if not has_directive:
                             rel = os.path.relpath(fp, root).replace(os.sep, '/')
                             static_viols.append(f"{rel}: long-running service lacks basic sandboxing directives ({', '.join(hardening_directives[:4])})")
