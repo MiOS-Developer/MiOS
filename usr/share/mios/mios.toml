@@ -5083,6 +5083,56 @@ oversize = [
 
 
 # ----------------------------------------------------------------------------
+# [debt.module_ceiling_grandfathered] -- task 1724. The <=[refactor].max_lines module ceiling
+# covers every Python file (.py or python shebang) under usr/libexec/mios, usr/lib/mios and
+# tools (agent-pipe is governed by [refactor]). A file over the ceiling must be listed here
+# with its current line count; the count only ratchets DOWN. A new oversized file is NOT
+# added here -- split it. An entry that falls to the ceiling or below, or whose file is gone,
+# fails the gate until it is deleted from this table.
+[debt.module_ceiling_grandfathered]
+"tools/check-runtime.py" = 1028
+"tools/check-ssot.py" = 1960
+"tools/check-testhygiene.py" = 930
+"tools/drift-checks.py" = 5498
+"tools/test_check-ssot.py" = 1790
+"tools/test_check-testhygiene.py" = 952
+"tools/test_ci-suites.py" = 1342
+"tools/test_drift-checks.py" = 1521
+"usr/lib/mios/mios_agent_tui.py" = 807
+"usr/lib/mios/mios_credentials.py" = 2360
+"usr/lib/mios/mios_mcp_federation.py" = 994
+"usr/lib/mios/mios_toml.py" = 1814
+"usr/lib/mios/mios_translate.py" = 1027
+"usr/lib/mios/mios_worker_launch.py" = 3024
+"usr/libexec/mios/audio/wakeword.py" = 862
+"usr/libexec/mios/mios-blade-enroll" = 821
+"usr/libexec/mios/mios-computer-use" = 1864
+"usr/libexec/mios/mios-daemon" = 2991
+"usr/libexec/mios/mios-dotfiles-render" = 1406
+"usr/libexec/mios/mios-gamepad-hypr3d" = 1743
+"usr/libexec/mios/mios-ipkvm-manager" = 923
+"usr/libexec/mios/mios-manual" = 1807
+"usr/libexec/mios/mios-mcp-server" = 4614
+"usr/libexec/mios/mios-mon.py" = 3050
+"usr/libexec/mios/mios-portal-probe" = 922
+"usr/libexec/mios/mios-portal-winpack" = 1203
+"usr/libexec/mios/mios-rdp-rfb-bridge" = 2173
+"usr/libexec/mios/mios-shadow-test" = 1062
+"usr/libexec/mios/mios-skills" = 916
+"usr/libexec/mios/mios-socket-swap" = 964
+"usr/libexec/mios/mios-tailscale-sync" = 2143
+"usr/libexec/mios/mios-user-cephfs" = 1040
+"usr/libexec/mios/mios-workspace-dispatch" = 1050
+"usr/libexec/mios/test_mios_tailscale_sync.py" = 2302
+"usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
+"usr/libexec/mios/win/unattend_validate.py" = 935
+"usr/libexec/mios/win/xbox/answer.py" = 1589
+"usr/libexec/mios/win/xbox/conform.py" = 1424
+"usr/libexec/mios/win/xbox/render_spec.py" = 1843
+"usr/libexec/mios/win/xbox/resolve_latest.py" = 1159
+
+
+# ----------------------------------------------------------------------------
 # [shell_session] -- SHELL-01 persistent PTY substrate. See manual ch56.
 [shell_session]
 enable       = false   # off by default: a long-lived shell is state the agent can accumulate

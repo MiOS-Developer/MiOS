@@ -852,9 +852,60 @@ def ml_scan(root: str) -> tuple:
             f"[refactor].oversize names a file that no longer exists: {rel}")
     return bad, checked
 
+ml_TREE_ROOTS = ("usr/libexec/mios", "usr/lib/mios", "tools")
+
+def ml__is_python(path: str) -> bool:
+    if path.endswith(".py"):
+        return True
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(200)
+    except OSError:
+        return False
+    return first.startswith(b"#!") and b"python" in first
+
+def ml_tree_scan(root: str) -> tuple:
+    """Tree-wide ceiling (task 1724): every python file under ml_TREE_ROOTS, agent-pipe
+    excluded (governed by [refactor]). Return (violations, checked)."""
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        data = tomllib.load(fh)
+    max_lines = int((data.get("refactor") or {}).get("max_lines") or 800)
+    grand = ((data.get("debt") or {}).get("module_ceiling_grandfathered") or {})
+    seen, bad, checked = set(), [], 0
+    for top in ml_TREE_ROOTS:
+        for dirpath, dirs, files in os.walk(os.path.join(root, top)):
+            dirs[:] = [d for d in dirs if d not in ("agent-pipe", "vendored", "__pycache__", "target", "node_modules")]
+            for fn in files:
+                full = os.path.join(dirpath, fn)
+                if os.path.islink(full) or not os.path.isfile(full) or not ml__is_python(full):
+                    continue
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                checked += 1
+                n = ml__count(full)
+                if rel in grand:
+                    seen.add(rel)
+                    if n > int(grand[rel]):
+                        bad.append(f"{rel} grew to {n} lines, above its grandfathered {grand[rel]} "
+                                   f"-- [debt.module_ceiling_grandfathered] only ratchets DOWN")
+                    elif n <= max_lines:
+                        bad.append(f"{rel} is now {n} lines, within the {max_lines}-line ceiling "
+                                   f"-- delete its [debt.module_ceiling_grandfathered] entry")
+                    elif n < int(grand[rel]):
+                        bad.append(f"{rel} is now {n} lines (recorded {grand[rel]}) -- "
+                                   f"lower its [debt.module_ceiling_grandfathered] entry")
+                elif n > max_lines:
+                    bad.append(f"{rel} is {n} lines, above the {max_lines}-line ceiling -- "
+                               f"split it; do NOT add it to [debt.module_ceiling_grandfathered]")
+    for rel in sorted(set(grand) - seen):
+        bad.append(f"[debt.module_ceiling_grandfathered] names a file that no longer exists: {rel}")
+    return bad, checked
+
 def ml_main() -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or "."
     bad, checked = ml_scan(root)
+    tbad, tchecked = ml_tree_scan(root)
+    bad += tbad
+    checked += tchecked
     if bad:
         for line in bad:
             print(line)
