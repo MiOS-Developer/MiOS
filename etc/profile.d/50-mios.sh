@@ -1419,3 +1419,12 @@ fi
 _mios_profile_step
 
 unset -f _mios_profile_step 2>/dev/null || true
+
+# ============================================================================
+# Snippet: 99-mios-aliases.sh (folded; runs last, as the 99 prefix ordered it)
+# ============================================================================
+# System-wide MiOS AI CLI convenience aliases
+alias zai="zai-cli" 2>/dev/null || true
+if ! command -v code >/dev/null 2>&1 && command -v codium >/dev/null 2>&1; then
+    alias code="codium" 2>/dev/null || true
+fi
