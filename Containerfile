@@ -189,6 +189,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     fi; \
     chmod 0644 /usr/share/mios/source-revision /usr/share/mios/source-state; \
     dnf clean all; \
+    rm -rf /tmp/build; \
     find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf {} +; \
     find /var -mindepth 1 -maxdepth 1 ! -name tmp ! -name cache -exec rm -rf {} +; \
     find /run -mindepth 1 -maxdepth 1 ! -name "secrets" -exec rm -rf {} + 2>/dev/null || true
