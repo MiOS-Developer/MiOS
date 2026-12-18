@@ -3,34 +3,135 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 import mios_hopbudget   # WS-4 effort-width width cap (pure module; never imports server)
 
-from mios_config import (  # noqa: E402
+from mios_config import (  # type: ignore[attr-defined]  # noqa: E402
     _toml_section,
     BACKEND,
     BACKEND_MODEL,
     _AGENT_AUTH_BY_HOSTPORT,
 )
 
-_is_remote_endpoint = None
-_opt_int_mb = None
-log = None
+_TOKEN_RE = re.compile(r"^[a-z0-9_.:-]*$")
+
+
+def _token(v: str) -> str:
+    if not _TOKEN_RE.match(v):
+        raise ValueError(f"malformed token {v!r}")
+    return v
+
+
+class EngineBinding(BaseModel):
+    """One `engines[label]` binding: where a lane's copy of the agent answers."""
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str
+    model: str
+
+
+class AgentSpec(BaseModel):
+    """`[agents.<name>]` row. Field order is the registry key order."""
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str
+    model: str
+    role: str
+    default: bool
+    strengths: list[str]
+    lane: str
+    denied_verbs: list[str]
+    allowed_verbs: list[str]
+    max_permission: str
+    fanout: bool
+    cpu_endpoint: str
+    cpu_model: str
+    health_gate: bool
+    failover_agents: list[str]
+    research_only: bool
+    kind: str
+    enabled: bool
+    transport: str
+    timeout_s: int = Field(ge=0)
+    auth: dict[str, Any]
+    trust: dict[str, Any]
+    engines: dict[str, EngineBinding] = Field(default_factory=dict)
+
+    @field_validator("lane", "kind", "transport")
+    @classmethod
+    def _tok(cls, v: str) -> str:
+        return _token(v)
+
+
+class NodeSpec(BaseModel):
+    """`[nodes.<name>]` row injected as `node:<name>`."""
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str
+    model: str
+    role: str
+    job: str
+    default: bool
+    strengths: list[str]
+    lane: str
+    blade: str
+    sub_lane: str
+    vram_mb: int | None
+    ram_mb: int | None
+    tool_capable: bool
+    fanout: bool
+    cpu_endpoint: str
+    cpu_model: str
+    api: str
+    health_gate: bool
+    failover_agents: list[str]
+    research_only: bool
+    kind: str = ""          # optional: only emitted when set (exclude_unset)
+    model_kind: str = ""    # optional: only emitted when set
+    chat_template_kwargs: dict[str, bool] = Field(default_factory=dict)  # optional
+    engines: dict[str, EngineBinding] = Field(default_factory=dict)
+
+    @field_validator("lane", "sub_lane", "api", "kind", "model_kind")
+    @classmethod
+    def _tok(cls, v: str) -> str:
+        return _token(v)
+
+
+def _dump(spec: BaseModel) -> dict[str, Any]:
+    """Plain dict for the dispatcher; optional node fields appear only when set."""
+    return spec.model_dump(exclude_unset=True)
+
+
+def _unset(*_a: Any, **_k: Any) -> Any:
+    raise TypeError("mios_agentreg: dependency not configured (call configure())")
+
+_is_remote_endpoint: Callable[[str], bool] = _unset
+_opt_int_mb: Callable[[Any], int | None] = _unset
+log: logging.Logger = logging.getLogger("mios.agentreg")
 CATALOG_FAIL_MODE = "warn"
 NODES_RESEARCH_ONLY = False
 
-_AGENT_REGISTRY: dict = {}
-_agent_binding = None
-_endpoint_key = None
-_ROLE_SYSTEM_DIR = None
-EFFORT_DEFAULT = None
-SWARM_MAX_WIDTH = None
+_AGENT_REGISTRY: dict[str, dict[str, Any]] = {}
+_agent_binding: Callable[[dict[str, Any], Any], tuple[str, str]] = _unset
+_endpoint_key: Callable[[str], Any] = _unset
+_ROLE_SYSTEM_DIR: str = ""
+EFFORT_DEFAULT: Any = None
+SWARM_MAX_WIDTH: int = 0
 
-def configure(*, is_remote_endpoint=None, opt_int_mb=None, logger=None,
-              catalog_fail_mode=None, nodes_research_only=None,
-              agent_registry=None, agent_binding=None, endpoint_key=None,
-              role_system_dir=None, effort_default=None, swarm_max_width=None) -> None:
+def configure(*, is_remote_endpoint: Callable[[str], bool] | None = None,
+              opt_int_mb: Callable[[Any], int | None] | None = None,
+              logger: logging.Logger | None = None,
+              catalog_fail_mode: str | None = None,
+              nodes_research_only: bool | None = None,
+              agent_registry: dict[str, dict[str, Any]] | None = None,
+              agent_binding: Callable[[dict[str, Any], Any], tuple[str, str]] | None = None,
+              endpoint_key: Callable[[str], Any] | None = None,
+              role_system_dir: str | None = None, effort_default: Any = None,
+              swarm_max_width: int | None = None) -> None:
     global _is_remote_endpoint, _opt_int_mb, log
     global CATALOG_FAIL_MODE, NODES_RESEARCH_ONLY
     global _AGENT_REGISTRY, _agent_binding, _endpoint_key
@@ -58,8 +159,8 @@ def configure(*, is_remote_endpoint=None, opt_int_mb=None, logger=None,
     if swarm_max_width is not None:
         SWARM_MAX_WIDTH = swarm_max_width
 
-def _build_agent_engines(raw_cfg: dict, entry: dict) -> dict:
-    engines: dict = {}
+def _build_agent_engines(raw_cfg: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    engines: dict[str, Any] = {}
     home = (str(entry.get("lane") or "").strip() or "gpu")
     if entry.get("endpoint"):
         engines[home] = {"endpoint": entry["endpoint"],
@@ -78,8 +179,8 @@ def _build_agent_engines(raw_cfg: dict, entry: dict) -> dict:
                     }
     return engines
 
-def _load_agent_registry() -> dict[str, dict]:
-    registry: dict[str, dict] = {}
+def _load_agent_registry() -> dict[str, dict[str, Any]]:
+    registry: dict[str, dict[str, Any]] = {}
     try:
         raw_agents = _toml_section("agents") or {}
         agents = {k: v.copy() for k, v in raw_agents.items() if isinstance(v, dict)}
@@ -97,7 +198,7 @@ def _load_agent_registry() -> dict[str, dict]:
                 or not bool(cfg.get("enabled", True))
                 or _is_remote_endpoint(_ep_x)
             )
-            registry[name] = {
+            _entry: dict[str, Any] = {
                 "endpoint": os.path.expandvars(str(cfg.get("endpoint", ""))).rstrip("/"),
                 "model":    str(cfg.get("model", name)),
                 "role":     str(cfg.get("role", "general")),
@@ -123,7 +224,8 @@ def _load_agent_registry() -> dict[str, dict]:
                 "auth":  cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {},
                 "trust": cfg.get("trust") if isinstance(cfg.get("trust"), dict) else {},
             }
-            registry[name]["engines"] = _build_agent_engines(cfg, registry[name])
+            _entry["engines"] = _build_agent_engines(cfg, _entry)
+            registry[name] = _dump(AgentSpec.model_validate(_entry))
             _auth_t = str((registry[name].get("auth") or {}).get("header_template") or "").strip()
             _ep0 = registry[name].get("endpoint") or ""
             if _auth_t and _ep0:
@@ -142,7 +244,7 @@ def _load_agent_registry() -> dict[str, dict]:
         }
     return registry
 
-def _load_node_pool(registry: dict[str, dict]) -> int:
+def _load_node_pool(registry: dict[str, dict[str, Any]]) -> int:
     try:
         nodes = _toml_section("nodes")
     except Exception as e:  # noqa: BLE001 -- degrade-open
@@ -160,7 +262,7 @@ def _load_node_pool(registry: dict[str, dict]) -> int:
         lane = str(cfg.get("lane", "")).lower().strip() or "gpu"
         _is_local = ("localhost" in ep) or ("127.0.0.1" in ep)
         health_gate = bool(cfg.get("health_gate", not _is_local))
-        entry: dict = {
+        entry: dict[str, Any] = {
             "endpoint": ep,
             "model":    str(cfg.get("model") or "mios-agent"),
             "role":     str(cfg.get("role", "research")),
@@ -196,14 +298,18 @@ def _load_node_pool(registry: dict[str, dict]) -> int:
         if isinstance(template, dict) and isinstance(template.get("enable_thinking"), bool):
             entry["chat_template_kwargs"] = {"enable_thinking": template["enable_thinking"]}
         entry["engines"] = _build_agent_engines(cfg, entry)
-        registry[f"node:{name}"] = entry
+        try:
+            registry[f"node:{name}"] = _dump(NodeSpec.model_validate(entry))
+        except ValueError as e:  # noqa: BLE001 -- one bad node must not drop the pool
+            log.warning("node %r rejected by NodeSpec: %s", name, e)
+            continue
         n += 1
     if n:
         log.info("node pool: injected %d research-worker node(s) "
                  "(ONE canonical MiOS Modelfile dispatched per node)", n)
     return n
 
-def _agent_lane(cfg: dict) -> str:
+def _agent_lane(cfg: dict[str, Any]) -> str:
     lane = str(cfg.get("lane", "")).lower().strip()
     if lane in ("cpu", "gpu", "igpu", "accelerator", "mobile"):
         return lane
@@ -218,7 +324,7 @@ def _agent_lane(cfg: dict) -> str:
         return "cpu"
     return "gpu"
 
-def _render_agent_catalog(registry: dict) -> str:
+def _render_agent_catalog(registry: dict[str, Any]) -> str:
     if not registry:
         return ""
     lines = [
@@ -246,13 +352,13 @@ def _role_system(aname: str) -> str:
     except (OSError, UnicodeDecodeError):
         return ""
 
-def _dedup_pool_by_target(pool: list) -> list:
+def _dedup_pool_by_target(pool: list[str]) -> list[str]:
     def _rank(a: str) -> int:
         if str(a).startswith("node:"):
             return 0
         return 2 if (_AGENT_REGISTRY.get(a) or {}).get("research_only") else 1
-    seen: set = set()
-    keep: set = set()
+    seen: set[Any] = set()
+    keep: set[str] = set()
     for a in sorted(pool, key=lambda x: (_rank(x), str(x))):
         c = _AGENT_REGISTRY.get(a) or {}
         try:
@@ -271,7 +377,8 @@ def _dedup_pool_by_target(pool: list) -> list:
         seen.add(key)
         keep.add(a)
     out = [a for a in pool if a in keep]   # restore natural order (primary first)
-    _eff_w = (mios_hopbudget.effort_width(EFFORT_DEFAULT, base=2, cap=SWARM_MAX_WIDTH)
+    _eff_w = (mios_hopbudget.effort_width(  # type: ignore[attr-defined]
+                  EFFORT_DEFAULT, base=2, cap=SWARM_MAX_WIDTH)
               if SWARM_MAX_WIDTH > 0 else 0)
     if _eff_w > 0 and len(out) > _eff_w:
         out = out[:_eff_w]
