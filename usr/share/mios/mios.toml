@@ -1732,7 +1732,7 @@ enabled = true
 name = "MiOS compositor and matching vendored SDK (ashbuk COPR)"
 baseurl = "https://download.copr.fedorainfracloud.org/results/ashbuk/Hyprland-Fedora/fedora-$releasever-$basearch/"
 gpgkey = "https://download.copr.fedorainfracloud.org/results/ashbuk/Hyprland-Fedora/pubkey.gpg"
-includepkgs = ["hyprland"]
+includepkgs = ["hyprland", "hyprwayland-scanner-devel"]
 
 # Keep current shell dependencies without replacing the held compositor/SDK provider.
 [repos.external.hyprland-dependencies]
