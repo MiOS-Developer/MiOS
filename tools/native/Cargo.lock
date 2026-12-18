@@ -2228,6 +2228,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-diag"
+version = "0.3.0"
+dependencies = [
+ "miette",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "mios-displays"
 version = "0.3.0"
 dependencies = [
@@ -2426,6 +2435,8 @@ dependencies = [
 name = "mios-size-ceiling"
 version = "0.3.0"
 dependencies = [
+ "miette",
+ "mios-diag",
  "toml",
 ]
 
