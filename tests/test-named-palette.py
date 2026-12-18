@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # AI-hint: Named palettes ([theme].palette_name over [theme.palettes.<name>]): a person's tier picks one and both resolvers
 #          (mios_toml.py and the native mios-resolver) lay it over [colors] and [theme.palette.dark/light]; "mios", an empty
-#          name and an unknown name keep [colors]. Also pins soft-warm-autumn-16 (Gaboo's desktop) to its sixteen swatches.
+#          name and an unknown name keep [colors]. Every palette, its name and its colours are read from mios.toml: each one
+#          is sixteen distinct ANSI swatches and every role it sets is one of them.
 # AI-related: usr/lib/mios/mios_toml.py, tools/native/mios-resolver/src/palette.rs, tools/native/mios-resolver/src/layers.rs, usr/share/mios/mios.toml [theme.palettes]
 import os, subprocess, sys, tempfile, tomllib, unittest
 from pathlib import Path
@@ -11,8 +12,15 @@ sys.path.insert(0, str(ROOT / "usr/lib/mios"))
 import mios_toml  # noqa: E402
 
 VENDOR = ROOT / "usr/share/mios/mios.toml"
-AUTUMN = ["#3E2A22", "#943630", "#5E643B", "#8C5230", "#23384A", "#7A4458", "#26636B", "#DFD5C5",
-          "#42403E", "#DF9B76", "#8FA08C", "#D6A85A", "#B2ABA1", "#C9ABB5", "#A8C3BC", "#F5EFE2"]
+SSOT = tomllib.loads(VENDOR.read_text())
+PALETTES = SSOT["theme"].get("palettes", {})
+DEFAULT_NAME = SSOT["theme"]["palette_name"]
+VARIANTS = ("dark", "light")
+UNKNOWN = DEFAULT_NAME + "-" + "-".join(PALETTES)      # a name no table carries, built from the SSOT's own names
+
+
+def colour_keys(palette):
+    return {k: v for k, v in palette.items() if isinstance(v, str) and k != "label"}
 
 
 def native_resolver():
@@ -28,6 +36,8 @@ def native_resolver():
 
 class NamedPalette(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(PALETTES, "mios.toml names no [theme.palettes]")
+        self.assertNotIn(DEFAULT_NAME, PALETTES, "the vendor default must keep [colors] as written")
         self.tmp = tempfile.TemporaryDirectory()
         self.user = Path(self.tmp.name, "mios.toml")
         self.env = {"MIOS_USER_TOML": str(self.user), "MIOS_USER_TOML_D": str(Path(self.tmp.name, "mios.d")),
@@ -37,50 +47,55 @@ class NamedPalette(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def python_merge(self, name):
+    def select(self, name):
         self.user.write_text(f'[theme]\npalette_name = "{name}"\n')
+
+    def python_merge(self, name):
+        self.select(name)
         merged = {}
         for p in (str(VENDOR), str(self.user)):
             mios_toml.deep_merge(merged, mios_toml._load_one(p))
         return mios_toml.apply_named_palette(merged)
 
-    def test_vendor_palette_is_the_sixteen_swatches(self):
-        data = tomllib.loads(VENDOR.read_text())
-        autumn = data["theme"]["palettes"]["soft-warm-autumn-16"]
-        slots = [v for k, v in autumn.items() if k.startswith("ansi_")]
-        self.assertEqual(slots, AUTUMN)
-        self.assertEqual(len(set(slots)), 16)
-        for key, value in autumn.items():      # every role is one of the sixteen
-            if isinstance(value, str) and key != "label":
-                self.assertIn(value, AUTUMN, key)
-        for variant in ("dark", "light"):
-            for key, value in autumn[variant].items():
-                self.assertIn(value, AUTUMN, f"{variant}.{key}")
-        self.assertEqual(data["theme"]["palette_name"], "mios")
+    def test_every_palette_is_sixteen_swatches(self):
+        for name, palette in PALETTES.items():
+            with self.subTest(name):
+                slots = [v for k, v in palette.items() if k.startswith("ansi_")]
+                self.assertEqual(len(slots), 16)
+                self.assertEqual(len(set(slots)), 16)
+                self.assertEqual(set(colour_keys(palette)) - set(SSOT["colors"]), set(), "keys outside [colors]")
+                for key, value in colour_keys(palette).items():
+                    self.assertIn(value, slots, key)
+                for variant in VARIANTS:
+                    for key, value in palette.get(variant, {}).items():
+                        self.assertIn(value, slots, f"{variant}.{key}")
 
     def test_python_selection(self):
-        merged = self.python_merge("soft-warm-autumn-16")
-        colors = mios_toml.colors(merged)
-        self.assertEqual((colors["bg"], colors["fg"], colors["accent"]), ("#3E2A22", "#F5EFE2", "#26636B"))
-        self.assertNotIn("label", merged["colors"])
-        self.assertEqual(merged["theme"]["palette"]["dark"]["canvas"], "#23384A")
-        self.assertEqual(merged["theme"]["palette"]["light"]["bg"], "#F5EFE2")
+        for name, palette in PALETTES.items():
+            with self.subTest(name):
+                merged = self.python_merge(name)
+                self.assertEqual({k: merged["colors"][k] for k in colour_keys(palette)}, colour_keys(palette))
+                self.assertNotIn("label", merged["colors"])
+                for variant in VARIANTS:
+                    for key, value in palette.get(variant, {}).items():
+                        self.assertEqual(merged["theme"]["palette"][variant][key], value)
 
     def test_python_default_and_unknown_keep_colors(self):
-        vendor_bg = tomllib.loads(VENDOR.read_text())["colors"]["bg"]
-        for name in ("mios", "", "no-such-palette"):
-            self.assertEqual(mios_toml.colors(self.python_merge(name))["bg"], vendor_bg, name)
+        for name in (DEFAULT_NAME, "", UNKNOWN):
+            with self.subTest(name):
+                self.assertEqual(mios_toml.colors(self.python_merge(name))["bg"], SSOT["colors"]["bg"])
 
     def test_native_matches(self):
         binary = native_resolver()
         if not binary:
             self.skipTest("mios-resolver is not built (cd tools/native && cargo build -p mios-resolver)")
-        for name, bg in (("soft-warm-autumn-16", "#3E2A22"), ("no-such-palette", None)):
-            self.user.write_text(f'[theme]\npalette_name = "{name}"\n')
-            out = subprocess.run([binary, "--root", str(ROOT), "--emit", "shell"], capture_output=True, text=True,
-                                 env={**os.environ, **self.env, "MIOS_TOML_ROOT": str(ROOT)}, check=True).stdout
-            want = bg or tomllib.loads(VENDOR.read_text())["colors"]["bg"]
-            self.assertIn(f"export MIOS_COLOR_BG='{want}'", out, name)
+        cases = [(name, colour_keys(p).get("bg", SSOT["colors"]["bg"])) for name, p in PALETTES.items()]
+        for name, bg in cases + [(UNKNOWN, SSOT["colors"]["bg"])]:
+            with self.subTest(name):
+                self.select(name)
+                out = subprocess.run([binary, "--root", str(ROOT), "--emit", "shell"], capture_output=True, text=True,
+                                     env={**os.environ, **self.env, "MIOS_TOML_ROOT": str(ROOT)}, check=True).stdout
+                self.assertIn(f"export MIOS_COLOR_BG='{bg}'", out)
 
 
 if __name__ == "__main__":
