@@ -2442,6 +2442,12 @@ groups = [
   { id = "windows-setup", label = "Windows", text = "Windows machines, WSL and setting up Windows without questions.", applies = "the next time the Windows setup runs", tables = ["windows", "wsl2", "autounattend", "bootstrap", "preflight", "install_phases"] },
   { id = "mios-image", label = "Updates and the MiOS image", text = "What the next MiOS image is made of and how it is delivered.", applies = "with the next MiOS build", tables = ["updates", "image", "packages", "repos", "build", "editions", "profiles", "deployment", "deploy", "bootc_install", "field", "versions", "offline"] },
 ]
+# The UI level of a table or key (a dotted path; the nearest listed path above a key decides, anything unlisted is "common"):
+# common settings open first on a group's page, then the group's "Admin settings" and "Extras" sections, closed.
+levels = { admin = ["sandbox", "hitl", "admission", "budget", "reliability", "slo", "drift_monitor", "verity", "uki", "audit", "compliance", "greenboot", "kargs", "psi", "firewall", "ports", "quadlets", "services", "k3s"], extras = ["mons", "btop", "rde", "dashboard", "templates", "variants", "finetune", "artifacts", "nanokvm", "powershell"] }
+# The tier a save of a table or key goes to, by the same nearest-path rule: "host" is /etc/mios/mios.d/ (machine settings, written by
+# root), anything unlisted is "user" (~/.config/mios/). Never the vendor file /usr/share/mios/mios.toml: no level writes there.
+tiers = { host = ["ports", "firewall", "quadlets", "services", "k3s", "kargs", "uki", "verity", "network", "tailscale", "boot", "storage", "greenboot"] }
 # What a group shows first, in cards; the cards of the first group are the steps of the guide. "colors" shows the color sets.
 cards = [
   { group = "setup", label = "You", text = "Your name and what MiOS AI should know about you.", keys = ["user.name", "user.pronouns", "user.bio", "identity.location"] },
