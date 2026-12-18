@@ -33,10 +33,12 @@ const TERMINAL: &str = "/usr/libexec/mios/mios-terminal";
 const FORMAT: &str = "#{session_name}\t#{session_windows}\t#{session_attached}";
 
 // Bounds on remote discovery. The selector runs with the terminal in raw mode, so no peer
-// query may block it: [terminal.sessions] has no dedicated overall-deadline key, so the
-// deadline for the whole tailnet sweep is ssh_timeout_s (the SSOT connect timeout) plus
-// PEER_DEADLINE_GRACE for the remote `tmux list-sessions` round trip. Every ssh child still
-// running at the deadline is killed (its whole process group) and reported as timed out.
+// query may block it (it lists this node at once and polls for the peers): the deadline for
+// the whole tailnet sweep is [terminal.sessions].query_timeout_s, never less than ssh_timeout_s
+// (the SSOT connect timeout) plus PEER_DEADLINE_GRACE for the remote inventory round trip. A
+// loaded peer (MiOS-DEV under a build) needs seconds to log in AND seconds to answer, so the
+// connect timeout alone timed every such peer out. Every ssh child still running at the
+// deadline is killed (its whole process group) and reported as timed out.
 const PEER_DEADLINE_GRACE: Duration = Duration::from_secs(2);
 /// Local `tmux list-sessions` bound (a wedged local tmux server must not freeze the selector).
 const LOCAL_DEADLINE: Duration = Duration::from_secs(2);
@@ -55,6 +57,9 @@ struct Config {
     ssh_user: String,
     ssh_port: i64,
     ssh_timeout: i64,
+    /// [terminal.sessions].query_timeout_s: the whole tailnet sweep's budget (0 = connect
+    /// timeout + PEER_DEADLINE_GRACE).
+    query_timeout: i64,
     peers: Vec<PeerConfig>,
     inventory_program: String,
     tmux_binary: PathBuf,
@@ -641,6 +646,12 @@ fn config(root: &Path) -> Result<Config, String> {
         },
         ssh_port: integer(&v, "terminal.sessions.ssh_port")?,
         ssh_timeout: integer(&v, "terminal.sessions.ssh_timeout_s")?,
+        query_timeout: v
+            .get("terminal")
+            .and_then(|t| t.get("sessions"))
+            .and_then(|s| s.get("query_timeout_s"))
+            .and_then(Value::as_integer)
+            .unwrap_or(0),
         peers,
         inventory_program: inventory_program(&v)?,
         tmux_binary: PathBuf::from(string(&v, "keybindings.tmux.desktop.binary")?),
@@ -1248,10 +1259,7 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
         return Ok(windows_peer(c, node, deadline));
     }
 
-    let program = peer_config(c, &node.name, &node.address)
-        .and_then(|peer| peer.inventory_program.as_deref())
-        .unwrap_or(&c.inventory_program);
-    let remote = format!("{} sessions --root / --list --local", shell_quote(program));
+    let remote = inventory_command(&inventory_programs(c, node));
     let out = run_bounded(
         Command::new("ssh").args(node_ssh_args(c, node)).arg(remote),
         deadline,
@@ -1288,9 +1296,39 @@ fn remote_sessions(c: &Config, node: &Node, deadline: Instant) -> Result<PeerInv
     Ok(visible_sessions(c, parse_sessions(&String::from_utf8_lossy(&out.stdout))).into())
 }
 
-/// Deadline for one whole tailnet sweep (see PEER_DEADLINE_GRACE).
+/// The programs a peer's native inventory is asked of, in order: its own route's
+/// `inventory_program`, then this node's ([terminal.remote_login].worker), deduplicated. A route
+/// can name a helper that falls behind the peer's SSOT (an old miosd copy that can no longer
+/// parse [terminal.sessions.menu]); the peer's installed worker then still answers.
+fn inventory_programs(c: &Config, node: &Node) -> Vec<String> {
+    let mut programs: Vec<String> = Vec::new();
+    let own =
+        peer_config(c, &node.name, &node.address).and_then(|peer| peer.inventory_program.clone());
+    for program in own.into_iter().chain([c.inventory_program.clone()]) {
+        if !programs.contains(&program) {
+            programs.push(program);
+        }
+    }
+    programs
+}
+
+/// One remote shell command trying each program in turn: the first whose `sessions --list
+/// --local` prints a JSON object answers (exit 0); a missing program is skipped, and a failing
+/// one leaves its stderr and status, so the last failure is what the selector reports (and an
+/// older miosd's "unexpected argument '--local'" still selects the legacy listing).
+fn inventory_command(programs: &[String]) -> String {
+    let list: Vec<String> = programs.iter().map(|p| shell_quote(p)).collect();
+    format!(
+        "s=127; for p in {}; do [ -x \"$p\" ] || continue; o=$(\"$p\" sessions --root / --list --local); s=$?; if [ $s -eq 0 ]; then case $o in '{{'*) printf '%s\\n' \"$o\"; exit 0;; esac; echo \"$p: no session inventory in its answer\" >&2; s=3; fi; done; exit $s",
+        list.join(" ")
+    )
+}
+
+/// Deadline for one whole tailnet sweep (see PEER_DEADLINE_GRACE): query_timeout_s, but never
+/// less than the connect timeout plus the round-trip grace.
 fn peer_deadline(c: &Config) -> Duration {
-    Duration::from_secs(c.ssh_timeout.clamp(1, 60) as u64) + PEER_DEADLINE_GRACE
+    let floor = Duration::from_secs(c.ssh_timeout.clamp(1, 60) as u64) + PEER_DEADLINE_GRACE;
+    floor.max(Duration::from_secs(c.query_timeout.clamp(0, 120) as u64))
 }
 
 /// This node only (bounded; shown before any peer answers).
@@ -1881,10 +1919,12 @@ where
                 continue;
             }
             s.spawn(|| {
+                let mut silent = false;
                 if !*configured
                     && c.require_node_probe
                     && !probe_fn(&node.address, c.node_port, deadline)
                 {
+                    silent = true;
                     // No MiOS node service answered: a tagged MiOS host is still listed (its
                     // inventory is asked anyway); any other device is listed SSH-only.
                     if !node.tagged {
@@ -1908,6 +1948,16 @@ where
                         if !roles.is_empty() {
                             node.roles = roles;
                         }
+                    }
+                    // A tagged host that runs neither the MiOS node service nor the session
+                    // sshd (an etcd VM carrying a MiOS tag) has no MiOS sessions to list: say
+                    // that, not a raw ssh error.
+                    Err(e) if silent && e.contains("Connection refused") => {
+                        node.error = Some(format!(
+                            "no MiOS session service (nothing on MiOS node port {} or session SSH port {})",
+                            c.node_port,
+                            node.ssh_port.map(i64::from).unwrap_or(c.ssh_port)
+                        ))
                     }
                     Err(e) => node.error = Some(e),
                 }
@@ -5501,6 +5551,7 @@ mod tests {
             ssh_user: "u".into(),
             ssh_port: 22,
             ssh_timeout,
+            query_timeout: 0,
             peers: Vec::new(),
             inventory_program: "/usr/bin/miosd".into(),
             tmux_binary: "/usr/libexec/mios/mios-tmux".into(),
@@ -5661,6 +5712,93 @@ mod tests {
         assert_eq!(peer_deadline(&cfg(3)), Duration::from_secs(5));
         assert_eq!(peer_deadline(&cfg(0)), Duration::from_secs(3));
         assert_eq!(peer_deadline(&cfg(100_000)), Duration::from_secs(62));
+        // query_timeout_s widens the sweep for slow peers; it never shrinks it below the floor.
+        let mut slow = cfg(3);
+        slow.query_timeout = 12;
+        assert_eq!(peer_deadline(&slow), Duration::from_secs(12));
+        slow.query_timeout = 1;
+        assert_eq!(peer_deadline(&slow), Duration::from_secs(5));
+    }
+
+    /// Runs `inventory_command` in a real sh with fake programs: the first that prints a JSON
+    /// object answers; a stale one that refuses the SSOT, or prints no JSON, falls through.
+    fn run_inventory(programs: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for (i, (name, body)) in programs.iter().enumerate() {
+            let path = dir.path().join(format!("{i}-{name}"));
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            paths.push(path.display().to_string());
+        }
+        paths.insert(
+            1.min(paths.len()),
+            dir.path().join("missing").display().to_string(),
+        );
+        let out = Command::new("sh")
+            .args(["-c", &inventory_command(&paths)])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn inventory_falls_through_a_stale_helper_to_the_installed_worker() {
+        let stale =
+            "echo '[miosd] sessions: invalid terminal.sessions.menu: invalid length 4' >&2; exit 1";
+        let good = r#"echo '{"nodes":[]}'"#;
+        let (code, out, _) = run_inventory(&[("stale", stale), ("miosd", good)]);
+        assert_eq!(code, Some(0));
+        assert_eq!(out.trim(), r#"{"nodes":[]}"#);
+        // Non-JSON on success is not an inventory either.
+        let (code, out, _) = run_inventory(&[("chatty", "echo hello"), ("miosd", good)]);
+        assert_eq!((code, out.trim()), (Some(0), r#"{"nodes":[]}"#));
+        // Control: when every program fails, the last failure's status and stderr survive
+        // (so an old miosd's "unexpected argument '--local'" still selects the legacy listing).
+        let old = "echo \"error: unexpected argument '--local' found\" >&2; exit 2";
+        let (code, out, err) = run_inventory(&[("stale", stale), ("old", old)]);
+        assert_eq!(code, Some(2));
+        assert!(out.is_empty());
+        assert!(err.contains("unexpected argument '--local'"));
+        let (code, _, err) = run_inventory(&[("chatty", "echo hello")]);
+        assert_eq!(code, Some(3));
+        assert!(err.contains("no session inventory"));
+    }
+
+    #[test]
+    fn inventory_programs_put_the_route_helper_first_then_the_worker_once() {
+        let mut c = cfg(3);
+        let node = Node {
+            name: "x570-dev".into(),
+            address: "100.1.2.3".into(),
+            ..Node::default()
+        };
+        assert_eq!(
+            inventory_programs(&c, &node),
+            vec!["/usr/bin/miosd".to_owned()]
+        );
+        c.peers.push(PeerConfig {
+            node: "x570-dev".into(),
+            inventory_program: Some("/usr/libexec/mios/mios-session-inventory".into()),
+            ..PeerConfig::default()
+        });
+        assert_eq!(
+            inventory_programs(&c, &node),
+            vec![
+                "/usr/libexec/mios/mios-session-inventory".to_owned(),
+                "/usr/bin/miosd".to_owned()
+            ]
+        );
+        c.peers[0].inventory_program = Some("/usr/bin/miosd".into());
+        assert_eq!(
+            inventory_programs(&c, &node),
+            vec!["/usr/bin/miosd".to_owned()]
+        );
     }
 
     fn through_sh(word: &str) -> String {
