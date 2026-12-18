@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 mod census;
+mod normalize;
 mod rpm_gpg;
 
 fn find_root() -> PathBuf {

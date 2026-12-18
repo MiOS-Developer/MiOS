@@ -232,6 +232,8 @@ fn merge_layers<P: AsRef<Path>>(
                 })
             }
         };
+        // A CRLF/BOM checkout must resolve exactly like an LF one.
+        let body = mios_ssot_walk::normalize_text(&body).into_owned();
         crate::diagnose::check_layer(&path.display().to_string(), &body)?;
         let layer = body
             .parse::<toml::Table>()
