@@ -100,7 +100,9 @@ emit() {
 # never sourced for validation; unsafe declared non-bare values are skipped,
 # undeclared unsafe values fail, and [security.secret_keys] fail closed.
 generate_rust_env() {
-    local _line _key _value _secret _required_key
+    local _line _key _value _required_key _secrets
+    # Read once: the resolver emits thousands of keys, and each read parses all of mios.toml.
+    _secrets=",$(_read_security_array "secret_keys" | tr '\n' ',')"
     local -a _required_keys=(
         MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME
         MIOS_AI_ENDPOINT MIOS_AI_MODEL MIOS_AI_EMBED_MODEL
@@ -134,12 +136,10 @@ generate_rust_env() {
                 return 1
             fi
         done
-        while IFS= read -r _secret; do
-            if [[ "$_key" == "$_secret" ]]; then
-                printf 'Mios-sync-env: ERROR native resolver emitted a secret key (%s); output withheld\n' "$_key" >&2
-                return 1
-            fi
-        done < <(_read_security_array "secret_keys")
+        if [[ "$_secrets" == *",${_key},"* ]]; then
+            printf 'Mios-sync-env: ERROR native resolver emitted a secret key (%s); output withheld\n' "$_key" >&2
+            return 1
+        fi
         if ! _is_bare "$_value"; then
             if [[ "$_NON_BARE_OK" == *",${_key},"* ]]; then
                 printf 'mios-sync-env: skip %s (declared in [security.non_bare_env])\n' "$_key" >&2
