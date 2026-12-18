@@ -24646,7 +24646,7 @@ not_mirrored = [
 # task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
 # MiOS-PS5: +3 (Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md).
 # miosd head-feed: +2 (src/mios-rs/miosd/src/head_feed.rs, usr/lib/systemd/user/mios-head-feed.service).
-max_tracked_files = 4588
+max_tracked_files = 4578
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -24755,7 +24755,7 @@ globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".de
 
 [legibility.file_budget.domains.data]  # usr data as SSOT tables or one bundle per domain
 # drain goal: 428 (cap before the step-16 re-baseline)
-max_files = 713
+max_files = 703                 # task_3660: kargs.d 19->13 files, dracut.conf.d 5->1
 target_files = 60
 globs = ["usr/*"]
 

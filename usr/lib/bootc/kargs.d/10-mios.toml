@@ -1,13 +1,22 @@
-# AI-hint: Defines bootc kernel arguments for x86_64 systems, disabling memory randomization and configuring NVIDIA driver behavior; lockdown=integrity lives solely in 30-security.toml.
+# AI-hint: Folded kargs.d drop-in (task_3660, ADR-0030): verbose boot, memory and NVIDIA/Intel GPU probe arguments; order and duplicates of the 4 source files preserved.
 # AI-doc: usr/share/doc/mios/manual/kargs.d.md
-
-kargs = [
-  "init_on_alloc=0",
-  "init_on_free=0",
-  "page_alloc.shuffle=0",
-  "rd.driver.blacklist=nouveau",
-  "modprobe.blacklist=nouveau",
-  "nvidia-drm.modeset=1",
-  "nvidia.NVreg_PreserveVideoMemoryAllocations=1",
-]
+# Folded from: 10-mios-verbose.toml 10-mios.toml 10-nvidia.toml 12-intel-xe.toml
 match-architectures = ["x86_64"]
+kargs = [
+    "systemd.show-status=true",
+    "systemd.log_level=info",
+    "console=tty0",
+    "console=ttyS0,115200n8",
+    "init_on_alloc=0",
+    "init_on_free=0",
+    "page_alloc.shuffle=0",
+    "rd.driver.blacklist=nouveau",
+    "modprobe.blacklist=nouveau",
+    "nvidia-drm.modeset=1",
+    "nvidia.NVreg_PreserveVideoMemoryAllocations=1",
+    "nvidia.NVreg_OpenRmEnableUnsupportedGpus=1",
+    "nvidia-drm.modeset=1",
+    "nvidia-drm.fbdev=1",
+    "i915.force_probe=*",
+    "xe.force_probe=*",
+]
