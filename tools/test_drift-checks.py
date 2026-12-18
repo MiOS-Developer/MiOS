@@ -32,6 +32,31 @@ def _load():
 
 MOD = _load()
 
+def strip_shell_comments(text):
+    """Drop shell comments, keeping a `#` inside quotes, `$#` and `${#x}`.
+    A comment is a `#` that starts a word outside any quote, so an invocation
+    named only in a comment is not an invocation."""
+    out, quote = [], None
+    for line in text.split("\n"):
+        keep = []
+        for i, ch in enumerate(line):
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "\"'":
+                quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1] in " \t;&|(" ):
+                break
+            keep.append(ch)
+        out.append("".join(keep))
+    return "\n".join(out)
+
+def gate_invokes(gate, name):
+    """True when the gate runs `tools/drift-checks.py <name>` outside a comment."""
+    pattern = r'tools/drift-checks\.py["\x27]?\s+' + re.escape(name) + r'(?=[\s"\x27);&|]|$)'
+    return re.search(pattern, strip_shell_comments(gate)) is not None
+
+
 class TestConfiguredResolver(unittest.TestCase):
     def test_missing_catalog_binary_refuses_installed_fallback(self):
         with tempfile.TemporaryDirectory() as catalog:
@@ -316,8 +341,7 @@ class TestExtractedChecks(unittest.TestCase):
             gate = fh.read()
         import inspect
         for name in MOD.SUBCOMMANDS:
-            pattern = r'tools/drift-checks\.py["\x27]?\s+' + re.escape(name) + r'(?=[\s"\x27)]|$)'
-            if re.search(pattern, gate):
+            if gate_invokes(gate, name):
                 continue
             # Ported to native: the entry here must re-enter the gate's own
             # function, and that function must not call back -- one mechanism.
