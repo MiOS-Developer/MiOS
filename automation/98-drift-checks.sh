@@ -81,7 +81,7 @@ _subject_present() {
 _need_python() {
     # Folded from 56 copies; fails, not skips, under MIOS_DRIFT_REQUIRE_TOOLS=1.
     command -v python3 >/dev/null 2>&1 && return 0
-    if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+    if _template_conformance_is_strict; then
         _violation "python3 is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"
     else
         echo "[98-drift-checks]   WARNING: python3 missing" >&2
@@ -224,7 +224,7 @@ _require_python3() {
     if command -v python3 >/dev/null 2>&1; then
         return 0
     fi
-    if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+    if _template_conformance_is_strict; then
         _violation "python3 is required by critical security/law checks but absent (MIOS_DRIFT_REQUIRE_TOOLS=1; )"
     fi
     return 1
@@ -4799,10 +4799,7 @@ check_ps_encoding_and_bom() {
 # --- systemd unit security hardening options meet baseline policy ---
 check_unit_security() {
     echo "[98-drift-checks] systemd unit security hardening options meet baseline policy"
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-        echo "[98-drift-checks]   WARNING: python missing" >&2
-        return 0
-    fi
+    _need_python || return 0
     local out
     if ! out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-security 2>&1)"; then
         _violations_from "check_unit_security: " "$out"
@@ -4818,10 +4815,7 @@ check_unit_security() {
 # --- systemd preset roster declares explicit enable/disable policy for every MiOS unit ---
 check_preset_roster_complete() {
     echo "[98-drift-checks] systemd preset roster declares explicit enable/disable policy for every MiOS unit"
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-        echo "[98-drift-checks]   WARNING: python missing" >&2
-        return 0
-    fi
+    _need_python || return 0
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py preset-roster-complete 2>&1)" || {
         _violations_from "check_preset_roster_complete: " "$out"; return; }
     echo "[98-drift-checks]   systemd preset roster is complete (no orphans, all units declared)"
@@ -4830,10 +4824,7 @@ check_preset_roster_complete() {
 # --- systemd units form complete dependency closure without missing targets ---
 check_unit_dependency_closure() {
     echo "[98-drift-checks] systemd units form complete dependency closure without missing targets"
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-        echo "[98-drift-checks]   WARNING: python missing" >&2
-        return 0
-    fi
+    _need_python || return 0
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-dependency-closure)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   All systemd unit and Quadlet dependency references resolved cleanly"
