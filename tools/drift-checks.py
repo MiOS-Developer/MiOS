@@ -157,6 +157,16 @@ def check_resolver_differential_parity() -> int:
 # A sibling unit test, by either naming convention in the tree.
 _TEST_BASENAME = re.compile(r"^test[-_]")
 
+def _tree_dirs(rels):
+    """Every directory that holds a tracked file, ancestors included."""
+    out = set()
+    for r in rels:
+        parts = r.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            out.add("/".join(parts[:i]))
+    return out
+
+
 def check_legibility_ratchet() -> int:
     import os, subprocess, sys
     import tomllib
@@ -263,6 +273,10 @@ def check_legibility_ratchet() -> int:
         # against check_module_test_coverage: adding the test that gate demands
         # tripped this one, so the cheapest way to stay green was to not write
         # the test. Floor re-baselined down by the 16 already present.
+        # Tree shape (task_3531, M6 T1): the shallow-tree goal measured, so no axis regresses.
+        "max_top_level_entries": len({r.split("/", 1)[0] for r in rels}),
+        "max_directories": len(_tree_dirs(rels)),
+        "max_tree_depth": max([d.count("/") + 1 for d in _tree_dirs(rels)] or [0]),
         "max_libexec_verbs": len([r for r in rels if r.startswith("usr/libexec/mios/")
                                   and r.count("/") == 3
                                   and not _TEST_BASENAME.match(r.rsplit("/", 1)[-1])]),
@@ -374,7 +388,9 @@ def check_legibility_ratchet() -> int:
         allow = _allow(k, cap) if type(cap) is int else 0
         if got > cap + allow:
             viol.append("%s = %d, %s. This ratchet only comes DOWN: "
-                        "fold or delete, do not raise it." % (k.replace("max_", ""), got, _over(cap, allow)))
+                        "fold or delete, do not raise it."
+                        % ({"max_top_level_entries": "top-level entries"}.get(k, k.replace("max_", "")),
+                           got, _over(cap, allow)))
     print("[legibility] " + "  ".join("%s=%d/%s" % (k.replace("max_", ""), v, lim.get(k, "-"))
                                       for k, v in sorted(measured.items())), file=sys.stderr)
     print("[legibility] headroom files=+%d lines=+%d%%" % (hr_files, hr_pct), file=sys.stderr)

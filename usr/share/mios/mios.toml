@@ -24680,6 +24680,11 @@ max_shell_lines   = 65887  # bash is glue only (Law 14). Re-baselined from appro
 max_ps_lines      = 36572  # no new PowerShell-as-program (Law 14)
 max_automation_phases = "${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS}"  # one phase-count declaration, shared with build.ratchet
 max_libexec_verbs     = 339  # verbs only; retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
+# Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
+# the deepest directory chain, measured on the tracked tree. Exact ceilings; they only come down.
+max_top_level_entries = 72
+max_directories       = 847
+max_tree_depth        = 9
 
 # Script mass that converts to Rust binaries; the AI plane is exempt.
 python_ai_plane_prefixes = ["usr/lib/mios/agent-pipe/", "usr/lib/mios/agents/"]
