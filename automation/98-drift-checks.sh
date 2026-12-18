@@ -4283,6 +4283,7 @@ main() {
     check_unit_dependency_closure
     check_docs_ratchet
     check_header_integrity
+    check_libexec_build_cruft
     check_legibility_ratchet
     check_legacy_archive
     check_docs_ratchet_monotone
@@ -5067,6 +5068,17 @@ check_adr_index() {
 }
 
 # --- every SQL table declared in schema-init.sql has a reader or a writer, or a registered reason ---
+check_libexec_build_cruft() {
+    echo "[98-drift-checks] no tracked *.bak, *.retrytest* or __pycache__ under usr/libexec/mios"
+    local hits; hits="$(git -C "$ROOT" ls-files -- usr/libexec/mios 2>/dev/null \
+        | grep -E '(\.bak$|\.retrytest|(^|/)__pycache__/|\.py[co]$)' || true)"
+    if [[ -n "$hits" ]]; then
+        _violation "tracked build cruft under usr/libexec/mios (git rm it, then regenerate automation/manifest.json): ${hits//$'\n'/ }"
+        return
+    fi
+    echo "[98-drift-checks]   no tracked build cruft under usr/libexec/mios"
+}
+
 check_schema_consumers() {
     echo "[98-drift-checks] every SQL table declared in schema-init.sql has a reader or a writer, or a registered reason"
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py schema-consumers 2>&1)" || { _violations_from "check_schema_consumers: " "$out"; return; }
