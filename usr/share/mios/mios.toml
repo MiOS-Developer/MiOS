@@ -22184,6 +22184,11 @@ min_disk_gb        = 512
 # (installation/mios-common.{sh,ps1}) writes it here and tools/install.sh reads it from here
 # first; media staged before this key existed still carry <MiOS-Repo>/mios-latest.tar.
 image_archive      = "images/mios-latest.tar"
+# Where `just all` leaves its disk artifacts (raw, iso, qcow2, vhdx, wsl2 rootfs) and which file
+# extensions the stager copies from them into <MiOS-Data>/images/. Space-separated, relative to the
+# repo root; the OCI archive (build/oci-archive) is staged separately at image_archive.
+artifact_dirs      = "build build/raw build/iso build/qcow2 build/vhdx build/wsl2"
+artifact_exts      = "vhdx raw qcow2 iso gz"
 
 # Offline package mirrors inside the MiOS-Data volume (ADR-0008 D4, task_241). `stage` and
 # `update` (installation/mios-common.{sh,ps1}) fill each enabled mirror into its <name>_dir,
