@@ -16352,6 +16352,8 @@ firecrawl_workers  = 2                        # NUM_WORKERS_PER_QUEUE for firecr
 firecrawl_bull_key = "mios"                   # BULL_AUTH_KEY shared between the firecrawl api + worker (loopback-only pod)
 firecrawl_log_level = "INFO"                  # LOGGING_LEVEL for the firecrawl stack
 
+# Changing a pod member, image or port here changes the k3s projection too: re-run `mios-gen pod-quadlets`
+# AND `mios-gen k3s`; automation/98-drift-checks.sh (check_k3s_workloads) fails when the second is skipped.
 [pods.mios-system]
 description = "'MiOS' System pod (dns, storage, admin, sec, pxe, k3s, remote-desktop)"
 network     = "host"
