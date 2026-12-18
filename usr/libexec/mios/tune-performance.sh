@@ -4,6 +4,101 @@
 
 set -euo pipefail
 
+# --- Non-interactive plan/apply surface (task 1684) -------------------------------------------
+# `--dry-run` prints one `PLAN ...` line per mutation the interactive flow would make; `--apply`
+# is a shim to `miosd tune --apply` (checked writes). The line format is shared with miosd tune.
+# Flags: --isolated LIST --host LIST --method isolcpus|affinity|both --root DIR (defaults: [tune]).
+tune_expand() {  # "8-9,12" -> "8 9 12"
+    local part out=() a b
+    IFS=',' read -ra parts <<<"$1"
+    for part in "${parts[@]}"; do
+        part="${part// /}"; [[ -z "$part" ]] && continue
+        if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}
+            (( a <= b )) || { echo "tune: reversed range '$part'" >&2; return 1; }
+            for ((i=a; i<=b; i++)); do out+=("$i"); done
+        elif [[ "$part" =~ ^[0-9]+$ ]]; then out+=("$part")
+        else echo "tune: bad cpu list '$1'" >&2; return 1; fi
+    done
+    (( ${#out[@]} )) || { echo "tune: empty cpu list" >&2; return 1; }
+    echo "${out[*]}"
+}
+
+tune_toml() {  # tune_toml ROOT KEY -> last non-empty [tune] KEY across the vendor then host layer
+    local root="$1" key="$2" f val=""
+    for f in "$root/usr/share/mios/mios.toml" "$root/etc/mios/mios.toml"; do
+        [[ -f "$f" ]] || continue
+        local v
+        v=$(awk -v k="$key" '/^\[/{t=($0=="[tune]")} t && $1==k && $2=="=" {sub(/^[^=]*= *"/,""); sub(/".*$/,""); print; exit}' "$f")
+        [[ -n "$v" ]] && val="$v"
+    done
+    printf '%s' "$val"
+}
+
+tune_plan() {
+    local root=/ iso_spec="" host_spec="" method=""
+    while (( $# )); do
+        case "$1" in
+            --isolated) iso_spec="$2"; shift 2 ;;
+            --host) host_spec="$2"; shift 2 ;;
+            --method) method="$2"; shift 2 ;;
+            --root) root="$2"; shift 2 ;;
+            *) echo "tune: unknown option $1" >&2; return 2 ;;
+        esac
+    done
+    root="${root%/}"
+    [[ -n "$iso_spec" ]] || iso_spec=$(tune_toml "$root" isolated_cpus)
+    [[ -n "$host_spec" ]] || host_spec=$(tune_toml "$root" host_cpus)
+    [[ -n "$method" ]] || method=$(tune_toml "$root" method)
+    method="${method:-both}"
+    [[ "$method" =~ ^(isolcpus|affinity|both)$ ]] || { echo "tune: unknown method '$method'" >&2; return 1; }
+    [[ -n "$iso_spec" ]] || { echo "tune: no isolated cpus: set [tune].isolated_cpus or --isolated" >&2; return 1; }
+    [[ -n "$host_spec" ]] || { echo "tune: no host cpus: set [tune].host_cpus or --host" >&2; return 1; }
+    local iso_l host_l iso host_sp c h
+    iso_l=$(tune_expand "$iso_spec") || return 1
+    host_l=$(tune_expand "$host_spec") || return 1
+    for c in $iso_l; do for h in $host_l; do
+        [[ "$c" == "$h" ]] && { echo "tune: isolated and host cpu sets overlap" >&2; return 1; }
+    done; done
+    iso="${iso_l// /,}"; host_sp="$host_l"
+    if [[ "$method" != affinity ]]; then
+        local params="isolcpus=$iso nohz_full=$iso rcu_nocbs=$iso" e
+        if [[ -d "$root/boot/loader/entries" ]] && command -v bootctl &>/dev/null; then
+            while IFS= read -r e; do
+                echo "PLAN cmdline systemd-boot /${e#"$root"/} $params"
+            done < <(find "$root/boot/loader/entries" -maxdepth 1 -name '*.conf' ! -name '*backup*' | LC_ALL=C sort)
+            echo "PLAN exec bootctl update"
+        elif [[ -f "$root/etc/default/grub" ]]; then
+            echo "PLAN cmdline grub /etc/default/grub $params"
+            if command -v grub-mkconfig &>/dev/null; then echo "PLAN exec grub-mkconfig -o /boot/grub/grub.cfg"
+            elif command -v grub2-mkconfig &>/dev/null; then echo "PLAN exec grub2-mkconfig -o /boot/grub2/grub.cfg"; fi
+        else
+            echo "PLAN manual-cmdline $params"
+        fi
+    fi
+    if [[ "$method" != isolcpus ]]; then
+        echo "PLAN file /etc/systemd/system.conf CPUAffinity=$host_sp"
+        echo "PLAN exec systemctl daemon-reexec"
+        echo "PLAN affinity all-processes $host_sp"
+    fi
+    echo "PLAN file /etc/libvirt/hooks/qemu mode=0755"
+    local n
+    for n in cpu-topology cpu-isolate cpu-verify; do echo "PLAN file /usr/local/bin/$n mode=0755"; done
+}
+
+case "${1:-}" in
+    --dry-run) shift; tune_plan "$@"; exit $? ;;
+    --apply)
+        shift
+        if [[ "$(awk '/^\[/{t=($0=="[migration]")} t && $1=="use_rust_tune" {print $3; exit}' /usr/share/mios/mios.toml 2>/dev/null)" == false ]]; then
+            echo "tune: [migration].use_rust_tune is false; --apply disabled" >&2; exit 1
+        fi
+        for _m in /usr/libexec/mios/miosd miosd; do
+            command -v "$_m" &>/dev/null && exec "$_m" tune --apply "$@"
+        done
+        echo "tune: miosd not found; --apply needs the native binary" >&2; exit 1 ;;
+esac
+
 readonly RED='\033[0;31m'
 readonly GREEN='\033[0;32m'
 readonly YELLOW='\033[1;33m'

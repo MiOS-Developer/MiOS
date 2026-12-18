@@ -11,6 +11,16 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+use_rust_tune = true # `mios tune --dry-run|--apply` is served by `miosd tune`; the interactive flow stays in tune-performance.sh
+
+# ----------------------------------------------------------------------------
+# [tune] -- CPU isolation parameters for `miosd tune` / tune-performance.sh (--dry-run, --apply).
+# Empty = unset (pass --isolated/--host); lists are "8-15,24-31" style and must not overlap.
+# ----------------------------------------------------------------------------
+[tune]
+isolated_cpus = ""   # CPUs reserved for VMs (isolcpus, nohz_full, rcu_nocbs)
+host_cpus = ""       # CPUs the host keeps (systemd CPUAffinity, libvirt hook)
+method = "both"      # isolcpus | affinity | both
 
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
