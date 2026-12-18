@@ -6121,6 +6121,9 @@ busy_interval_s = 120
 health_interval_s = 300
 evidence_s = 300
 deliverable_s = 900
+# Screen text (case-insensitive) that means a pane is mid-turn or showing a
+# question: relay mail is never typed into it.
+busy_markers = ["esc to interrupt", "enter to submit", "would you like", "allow the mios", "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires", "compacting context", "making room to continue", "do you want to", "waiting for permission"]
 
 # A visible native pane can own a noninteractive, resumable client.
 [mcp.tmux.workspace.dispatch.execution]
@@ -6142,6 +6145,18 @@ max_tasks = 5
 global_goal = "Complete MiOS to its spec (.devloop/GOALS.md): built, installed and self-hosting from the SSOT, every service HA on k3s and reachable as a Tailscale service across the mesh, usable from any node through the Portal and desktop."
 # Empty input line of a waiting CLI: Claude/agy box ("│ > │"), Codex/Gemini/OpenCode ("> " / "› ").
 idle_prompt = ['^\s*[│|]\s*[>❯›]\s*[│|]?\s*$', '^\s*[>❯›]\s*$']
+
+# Every word miosd head-feed types into an idle head. Placeholders: {goal}
+# {agents} {target} {unread} {stalled} {tasks}; task_item uses {id} {priority}
+# {title}. Each part is appended only when it has something to say.
+[mcp.tmux.workspace.feed.text]
+header = "[miosd head-feed] Global goal: {goal} -- {agents} agent pane(s) live"
+target = ", target {target}."
+unread = " {unread} unread MiOS-MCP relay message(s) from agents: read your relay inbox first and answer each one (finished lanes commit and push their own branch, then you open the PR)."
+stalled = " No output for a while: {stalled}."
+tasks = " Next open tasks: {tasks}."
+task_item = "{id} [{priority}] {title}"
+closing = " Review finished or stalled agents, keep every agent visible in the Agents pane, and assign work toward the global goal up to target via MiOS-MCP; every agent you start carries the global goal."
 
 [mcp.tmux.workspace.head]
 role = "orchestrator"

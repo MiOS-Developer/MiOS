@@ -534,12 +534,15 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(mod["idle"]("› a draft"))
 
     def test_empty_line_editor_prompt_is_idle(self):
-        box = "╭────╮\n│ >  │\n╰────╯\n  ? for shortcuts"
-        self.assertTrue(mod["idle"](box))
-        self.assertTrue(mod["idle"]("done.\n❯ \n"))
-        self.assertFalse(mod["idle"]("╭────╮\n│ > commit this │\n╰────╯"))
-        self.assertFalse(mod["idle"]("✶ Working… (esc to interrupt)\n│ >  │"))
-        self.assertFalse(mod["idle"]("Do you want to proceed?\n❯ 1. Yes"))
+        # Screens built from the SSOT: an empty prompt line is idle, the same line
+        # with text in it is not, and every busy marker vetoes idle.
+        goal = cfg["mcp"]["tmux"]["workspace"]["feed"]["global_goal"]
+        empty = "│ > │"
+        self.assertTrue(any(p.search(empty) for p in env["IDLE_PROMPT"]))
+        self.assertTrue(mod["idle"](goal+"\n"+empty))
+        self.assertFalse(mod["idle"](goal+"\n│ > "+goal+" │"))
+        for marker in cfg["mcp"]["tmux"]["workspace"]["dispatch"]["busy_markers"]:
+            self.assertFalse(mod["idle"](marker+"\n"+empty), marker)
 
     def test_geometry_and_zoom(self):
         self.assertTrue(mod["distorted"]([(14,8),(69,9)]))

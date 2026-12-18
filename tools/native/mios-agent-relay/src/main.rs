@@ -5336,26 +5336,34 @@ mod tests {
     }
     #[test]
     fn lane_takes_over_its_id_once_the_prior_runtime_exited() {
+        // pid_max itself is never a live pid: the previous turn's MCP server is gone.
+        let pid_max: u64 = fs::read_to_string("/proc/sys/kernel/pid_max")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let token = |c: char| json!(c.to_string().repeat(64));
+        let lane = format!("agent:{}", std::process::id());
         let mut state = json!({"agents":{},"messages":[]});
-        let mut r = request("register", "lane-07-x570");
-        // A pid that cannot exist: the previous turn's MCP server is gone.
-        r["runtime_pid"] = json!("4194999");
+        let mut r = request("register", &lane);
+        r["runtime_pid"] = json!(pid_max.to_string());
         r["runtime_start"] = json!("1");
         dispatch(&mut state, &r, 10).unwrap();
-        let mut next = request("register", "lane-07-x570");
-        next["token"] = json!("c".repeat(64));
+        let mut next = request("register", &lane);
+        next["token"] = token('c');
         next["runtime_pid"] = json!(std::process::id().to_string());
         next["runtime_start"] = json!("2");
         dispatch(&mut state, &next, 12).unwrap();
-        // While that runtime is alive, a third token is refused.
-        let mut third = request("register", "lane-07-x570");
-        third["token"] = json!("d".repeat(64));
+        // While that runtime is alive, another token is refused.
+        let mut third = request("register", &lane);
+        third["token"] = token('d');
         assert!(dispatch(&mut state, &third, 14).is_err());
         // No recorded runtime: never taken over.
+        let bare_id = format!("{lane}-bare");
         let mut bare = json!({"agents":{},"messages":[]});
-        dispatch(&mut bare, &request("register", "lane-08-x570"), 10).unwrap();
-        let mut steal = request("register", "lane-08-x570");
-        steal["token"] = json!("e".repeat(64));
+        dispatch(&mut bare, &request("register", &bare_id), 10).unwrap();
+        let mut steal = request("register", &bare_id);
+        steal["token"] = token('e');
         assert!(dispatch(&mut bare, &steal, 12).is_err());
     }
     fn observer_request() -> Value {
