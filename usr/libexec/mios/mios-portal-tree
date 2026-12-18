@@ -251,7 +251,7 @@ def cmd_stage(args):
         "resolved": {k: versions[k] for k in sorted(filled)},
         "files": files,
     }
-    with open(os.path.join(out, STAGE_MANIFEST), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out, STAGE_MANIFEST), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(manifest, fh, indent=2, sort_keys=True)
         fh.write("\n")
     os.chmod(os.path.join(out, STAGE_MANIFEST), _FILE_MODE)

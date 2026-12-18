@@ -504,7 +504,7 @@ def main() -> int:
     if a.manifest and os.path.exists(a.manifest):
         with open(a.manifest, encoding="utf-8") as fh:
             done = {ln.strip() for ln in fh if ln.strip()}
-    mh = open(a.manifest, "a", encoding="utf-8") if (a.manifest and not a.dry_run) else None
+    mh = open(a.manifest, "a", encoding="utf-8", newline="\n") if (a.manifest and not a.dry_run) else None
 
     files = [p for p in walk(a.root) if p not in done]
     stats = {"pending": len(files), "tagged": 0, "reused_hint": 0, "generated": 0,

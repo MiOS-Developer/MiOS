@@ -276,7 +276,7 @@ def cmd_create(args: argparse.Namespace) -> int:
             return _emit({"ok": False, "verb": "create", "path": path,
                           "error": f"mkdir_failed:{e}"})
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
     except OSError as e:
         return _emit({"ok": False, "verb": "create", "path": path,
@@ -319,7 +319,7 @@ def cmd_str_replace(args: argparse.Namespace) -> int:
                       "note": "supply a larger old block to make it unique"})
     new_body = body.replace(old, new, 1)
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(new_body)
     except OSError as e:
         return _emit({"ok": False, "verb": "str_replace", "path": path,
@@ -359,7 +359,7 @@ def cmd_insert(args: argparse.Namespace) -> int:
                       "error": f"line_past_eof:{line}>{len(lines)}"})
     lines.insert(line, content)
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.writelines(lines)
     except OSError as e:
         return _emit({"ok": False, "verb": "insert", "path": path,

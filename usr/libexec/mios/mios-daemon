@@ -412,7 +412,7 @@ def _atomic_write_state() -> None:
         snapshot["ts"] = time.time()
         snapshot["miosd"] = _native_sample(snapshot["ts"])
         tmp = STATE_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(snapshot, separators=(",", ":")))
+        tmp.write_text(json.dumps(snapshot, separators=(",", ":")), newline="\n")
         os.chmod(tmp, 0o644)
         tmp.replace(STATE_FILE)
 
@@ -1211,7 +1211,7 @@ def _verify_one_launch(app: str) -> dict:
 def _atomic_write_launch_failures(failures: list[dict]) -> None:
     LAUNCH_FAILURES_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = LAUNCH_FAILURES_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(failures, separators=(",", ":"), indent=2))
+    tmp.write_text(json.dumps(failures, separators=(",", ":"), indent=2), newline="\n")
     os.chmod(tmp, 0o644)
     tmp.replace(LAUNCH_FAILURES_FILE)
 
@@ -1848,7 +1848,7 @@ def task_collector_loop() -> None:
             for target, content in ((NUDGES_MD, md),
                                     (NUDGES_JSON, json.dumps(parsed, indent=2))):
                 tmp = target.with_suffix(target.suffix + ".tmp")
-                tmp.write_text(content, encoding="utf-8")
+                tmp.write_text(content, encoding="utf-8", newline="\n")
                 os.chmod(tmp, 0o644)
                 tmp.replace(target)
             _update_state("nudges", {

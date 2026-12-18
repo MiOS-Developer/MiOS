@@ -323,7 +323,7 @@ def write_stats(runtime_dir: str, doc: dict) -> None:
     try:
         os.makedirs(d, exist_ok=True)
         tmp = os.path.join(d, "stats.json.tmp")
-        with open(tmp, "w") as f:
+        with open(tmp, "w", newline="\n") as f:
             json.dump(doc, f)
         os.replace(tmp, os.path.join(d, "stats.json"))
     except OSError:
@@ -364,7 +364,7 @@ def write_display_hint(runtime_dir: str, output: str, dpi: float | None) -> None
         return
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
-        with open(tmp, "w") as f:
+        with open(tmp, "w", newline="\n") as f:
             json.dump(data, f)
             f.flush()
             os.fsync(f.fileno())

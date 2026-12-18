@@ -206,7 +206,7 @@ def _export_admin_api_key(conn, uid: str) -> None:
             return
         out = Path(os.environ.get("MIOS_OWUI_API_KEY_FILE", "/etc/mios/owui-admin.key"))
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(key + "\n", encoding="utf-8")
+        out.write_text(key + "\n", encoding="utf-8", newline="\n")
         out.chmod(0o640)
         try:
             import grp

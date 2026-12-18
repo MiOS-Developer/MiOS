@@ -115,7 +115,7 @@ class SwapState:
     def save(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         tmp_file = self.state_file.with_suffix(".tmp")
-        with open(tmp_file, "w", encoding="utf-8") as f:
+        with open(tmp_file, "w", encoding="utf-8", newline="\n") as f:
             json.dump(self.data, f, indent=2)
         tmp_file.replace(self.state_file)
 

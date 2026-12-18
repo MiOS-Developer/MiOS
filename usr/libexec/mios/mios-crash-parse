@@ -148,7 +148,7 @@ def main(argv: List[str] | None = None) -> int:
     if args.output:
         p = pathlib.Path(args.output)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(report, encoding="utf-8")
+        p.write_text(report, encoding="utf-8", newline="\n")
         print(f"Crash report written to {args.output}")
     else:
         print(report)

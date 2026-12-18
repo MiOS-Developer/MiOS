@@ -162,7 +162,7 @@ class GpuNumaDiscovery:
             f"NUMA_CPU_NODE={affinity['NUMA_CPU_NODE']}\n"
             f"NUMACTL_ARGS={affinity['NUMACTL_ARGS']}\n"
         )
-        output_path.write_text(content, encoding="utf-8")
+        output_path.write_text(content, encoding="utf-8", newline="\n")
         log.info("Wrote GPU NUMA environment file to %s", output_path)
 
 

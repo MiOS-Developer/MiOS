@@ -3926,7 +3926,7 @@ def check_v2v_import_ssot() -> int:
     probe = {"output_format": ("-of", "negprobe-fmt"), "output_storage": ("-os", "negprobe-pool")}
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "mios.toml")
-        with open(p, "w", encoding="utf-8") as fh:
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
             fh.write("[virt.v2v]\n" + "".join(f'{k} = "{v}"\n' for k, (_, v) in probe.items()))
         out = planned(p)
     bad += [f"mios-v2v-import ignores [virt.v2v].{k}: a probe SSOT set it to '{v}' and '{flag} {v}' never appeared"

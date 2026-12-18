@@ -35,7 +35,11 @@ def _ssot_root():
         raise RuntimeError("layered SSOT could not be resolved for PostgreSQL maintenance") from None
 
 _SSOT = _ssot_root()
-_PORTS = _SSOT.get("ports") or {}
+try:
+    from mios_tools import config as _typed_cfg  # typed [ports]; raises on a malformed table
+    _PORTS = _typed_cfg.typed_ports(_SSOT)
+except ImportError:  # an older /usr/lib/mios without mios_tools: raw table
+    _PORTS = _SSOT.get("ports") or {}
 _DB = _SSOT.get("database") or {}
 # Sub-table keys as constants: spelled inline they are indistinguishable from a
 # read of a same-named top-level table to check_no_inert_ssot_tables.

@@ -75,7 +75,7 @@ def transport_snapshot(meta_file: str, payload_file: str, remote_dest: str, dry_
 
     # Write transport receipt
     receipt_file = os.path.join(remote_dest, f"{snap_id}.transport-receipt.json")
-    with open(receipt_file, "w", encoding="utf-8") as f:
+    with open(receipt_file, "w", encoding="utf-8", newline="\n") as f:
         json.dump(receipt, f, indent=2)
 
     receipt["dest_meta"] = dest_meta

@@ -84,7 +84,7 @@ def _run(args) -> int:
             text = lib.export(rows, layer=args.layer)
             out = pathlib.Path(args.out)
             tmp = out.with_name(out.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
+            tmp.write_text(text, encoding="utf-8", newline="\n")
             os.replace(tmp, out)
             print(f"mios-db-export: wrote {out}")
             return OK

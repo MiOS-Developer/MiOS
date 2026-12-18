@@ -39,7 +39,7 @@ def handle_hotplug(
             probe_attr = os.path.join(sysfs_dev, "driver_probe")
             if os.path.exists(probe_attr):
                 try:
-                    with open(probe_attr, "w") as f:
+                    with open(probe_attr, "w", newline="\n") as f:
                         f.write("1\n")
                 except OSError:
                     pass

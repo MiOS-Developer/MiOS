@@ -111,7 +111,7 @@ def main(args: list[str]) -> int:
             if after.get(unit) != "enabled":
                 failed.append(f"{unit}: enablement was not confirmed after preset ({after.get(unit, 'missing')})")
                 continue
-            (seen / unit).write_text(section)
+            (seen / unit).write_text(section, newline="\n")
             enabled += [unit] if before[unit] == "disabled" else []
     if enabled:
         print(f"[mios-unit-presets] enabled, starting at the next boot: {' '.join(enabled)}")

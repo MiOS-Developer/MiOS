@@ -460,7 +460,7 @@ class VideoEncoderProbe:
         target_file = Path(out_path)
         try:
             target_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(target_file, "w", encoding="utf-8") as f:
+            with open(target_file, "w", encoding="utf-8", newline="\n") as f:
                 f.write(content)
             logger.info("Successfully wrote video encoder configuration to %s", out_path)
             return True
