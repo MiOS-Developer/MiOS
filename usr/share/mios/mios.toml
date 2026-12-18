@@ -4505,6 +4505,16 @@ exempt_files = [
     ".*mios-fix-wslg\\.ps1$",
     ".*MiOS-Field-FileChecker\\.ps1$"
 ]
+# Every bare-port entry is anchored: a leading ":" and a trailing "(?![0-9])" so it
+# cannot match inside a longer numeric run (":8283" must not hide ":82830").
+# Do NOT merge or loosen these: internal != published false-friends that differ by a
+# digit or two and must stay distinct violations:
+#   firecrawl 3002 != 8302, searxng 8888 != 8899, crawl4ai 11235 != 8235,
+#   forgejo 3000 != 8300, postgres 5432 != 8432, SSH 2222 != 8222.
+# Intentionally exempt canonical ports (MIOS_AI_ENDPOINT :8640, :8642, :4317, :8644)
+# stay exempt through their own anchored entries when listed here, never as substrings.
+# Drop an entry once its port floats to a [ports] key (:11436 with [ports].igpu,
+# :8283 if letta is retired).
 exempt_patterns = [
     "0\\.0\\.0\\.0",
     "localhost:80(?![0-9])",
@@ -4513,17 +4523,17 @@ exempt_patterns = [
     "127\\.0\\.0\\.1:443(?![0-9])",
     "localhost/mios",
     "wsl\\.localhost",
-    "localhost:8700",
-    "localhost:8720",
-    "localhost:8575",
-    ":8700",
-    ":8720",
-    ":8575",
-    ":11436",
-    ":8740",
-    ":11435",
-    ":9222",
-    ":8283"
+    "localhost:8700(?![0-9])",
+    "localhost:8720(?![0-9])",
+    "localhost:8575(?![0-9])",
+    ":8700(?![0-9])",
+    ":8720(?![0-9])",
+    ":8575(?![0-9])",
+    ":11436(?![0-9])",
+    ":8740(?![0-9])",
+    ":11435(?![0-9])",
+    ":9222(?![0-9])",
+    ":8283(?![0-9])"
 ]
 
 
