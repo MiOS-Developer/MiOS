@@ -397,7 +397,10 @@ windows = "Windows"
         assert!(panel_bar.contains(PANEL_TOPBAR));
         assert!(panel_bar.contains("--item apps"));
         assert!(panel_bar.contains("mouse_window_y"));
-        let release = out.lines().find(|line| line.contains("MouseUp1Pane")).unwrap();
+        let release = out
+            .lines()
+            .find(|line| line.contains("MouseUp1Pane"))
+            .unwrap();
         assert!(release.contains("#{==:#{pane_id},#{@mios-workspace-head}}"));
         assert!(release.contains("send-keys -M"));
         assert!(!out.contains("MouseDown3Pane") && !out.contains("MouseUp3Pane"));

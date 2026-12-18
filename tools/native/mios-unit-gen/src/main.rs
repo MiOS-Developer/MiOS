@@ -34,7 +34,11 @@ fn read_ssot(root: &Path) -> String {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> miette::Result<()> {
+    run().map_err(|e| miette::miette!("{e}"))
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|arg| arg == "keybindings")
         && args.iter().any(|arg| arg == "--emit-json")
