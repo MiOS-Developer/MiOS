@@ -3,23 +3,23 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import Any, List
 
-import mios_tokenize
+from . import tokenize as mios_tokenize
 
 class CompactionPlan:
     """The compaction decision: which messages to summarize vs keep verbatim."""
 
     __slots__ = ("to_summarize", "to_keep", "needed", "kept_tokens")
 
-    def __init__(self, to_summarize: list, to_keep: list,
+    def __init__(self, to_summarize: list[dict[str, Any]], to_keep: list[dict[str, Any]],
                  needed: bool, kept_tokens: int) -> None:
         self.to_summarize = to_summarize   # oldest messages to fold into a summary
         self.to_keep = to_keep             # messages kept verbatim (in order)
         self.needed = needed               # False -> history already fit, no-op
         self.kept_tokens = kept_tokens
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "needed": self.needed,
             "to_summarize": len(self.to_summarize),
@@ -27,7 +27,7 @@ class CompactionPlan:
             "kept_tokens": self.kept_tokens,
         }
 
-def plan_compaction(messages: List[dict], budget: int, *,
+def plan_compaction(messages: List[dict[str, Any]], budget: int, *,
                     keep_recent: int = 4, keep_system: bool = True) -> CompactionPlan:
     msgs = [m for m in (messages or []) if isinstance(m, dict)]
     total = mios_tokenize.count_messages(msgs)

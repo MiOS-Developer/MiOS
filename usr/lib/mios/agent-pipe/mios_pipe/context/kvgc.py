@@ -3,20 +3,21 @@
 
 from __future__ import annotations
 
-from typing import Iterable, List, Optional
+from typing import Any, Iterable, Optional
 
 class GcPlan:
     """A GC decision: which files to evict, which to keep, and bytes freed."""
 
     __slots__ = ("evict", "kept", "freed_bytes", "reasons")
 
-    def __init__(self, evict: list, kept: list, freed_bytes: int, reasons: dict) -> None:
+    def __init__(self, evict: list[str], kept: list[str], freed_bytes: int,
+                 reasons: dict[str, str]) -> None:
         self.evict = evict
         self.kept = kept
         self.freed_bytes = freed_bytes
         self.reasons = reasons  # path -> "ttl" | "size_cap"
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "evict": len(self.evict),
             "kept": len(self.kept),
@@ -24,10 +25,10 @@ class GcPlan:
             "reasons": dict(self.reasons),
         }
 
-def plan_gc(files: Iterable[dict], *, ttl_s: float, max_bytes: int,
+def plan_gc(files: Optional[Iterable[dict[str, Any]]], *, ttl_s: float, max_bytes: int,
             now: float, protect: Optional[Iterable[str]] = None) -> GcPlan:
     prot = {str(p) for p in (protect or [])}
-    items = []
+    items: list[dict[str, Any]] = []
     for f in files or []:
         try:
             items.append({
@@ -37,10 +38,10 @@ def plan_gc(files: Iterable[dict], *, ttl_s: float, max_bytes: int,
             })
         except (TypeError, ValueError):
             continue
-    evict: List[str] = []
-    reasons: dict = {}
+    evict: list[str] = []
+    reasons: dict[str, str] = {}
 
-    survivors = []
+    survivors: list[dict[str, Any]] = []
     for it in items:
         if it["path"] in prot:
             survivors.append(it)
@@ -53,9 +54,9 @@ def plan_gc(files: Iterable[dict], *, ttl_s: float, max_bytes: int,
 
     if max_bytes and sum(s["size"] for s in survivors) > int(max_bytes):
         evictable = sorted((s for s in survivors if s["path"] not in prot),
-                           key=lambda s: s["mtime"])
+                           key=lambda s: float(s["mtime"]))
         total = sum(s["size"] for s in survivors)
-        ev_set = set()
+        ev_set: set[str] = set()
         for s in evictable:
             if total <= int(max_bytes):
                 break
@@ -65,6 +66,7 @@ def plan_gc(files: Iterable[dict], *, ttl_s: float, max_bytes: int,
             total -= s["size"]
         survivors = [s for s in survivors if s["path"] not in ev_set]
 
-    freed = sum(it["size"] for it in items if it["path"] in set(evict))
+    evict_set = set(evict)
+    freed = sum(it["size"] for it in items if it["path"] in evict_set)
     kept = [s["path"] for s in survivors]
     return GcPlan(evict, kept, freed, reasons)

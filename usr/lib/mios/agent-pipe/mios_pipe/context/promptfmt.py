@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
-def _council_role_lens(name: str, cfg: dict) -> str:
+def _council_role_lens(name: str, cfg: dict[str, Any]) -> str:
     role = str(cfg.get("role", "")).strip().lower()
     strengths = [str(s).strip() for s in (cfg.get("strengths") or [])
                  if str(s).strip()]
@@ -27,7 +28,7 @@ def _council_role_lens(name: str, cfg: dict) -> str:
         "not restate the question, do not preface with role labels."
     )
 
-def _format_satisfaction_block(rows: list[dict]) -> str:
+def _format_satisfaction_block(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return ""
     parts = [
@@ -60,7 +61,7 @@ def _format_satisfaction_block(rows: list[dict]) -> str:
                 "it was done; state plainly that it was not performed.")
     return "\n".join(parts)
 
-def _format_tool_history(rows: list[dict]) -> str:
+def _format_tool_history(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return ""
     parts = ["Tool history (chronological; CHECK THIS BEFORE WRITING):"]
@@ -80,7 +81,7 @@ def _format_tool_history(rows: list[dict]) -> str:
             parts.append(f"      result: {preview}")
     return "\n".join(parts)
 
-def _build_agent_hint(refined: dict, target_name: str) -> str:
+def _build_agent_hint(refined: dict[str, Any], target_name: str) -> str:
     intent = str(refined.get("intent") or "").strip()
     outcome = str(refined.get("intended_outcome") or "").strip()
     refined_text = str(refined.get("refined_text") or "").strip()
@@ -129,7 +130,7 @@ def _build_agent_hint(refined: dict, target_name: str) -> str:
             lines.append(line)
     return "\n".join(lines)
 
-def _multi_task_preamble(queued: list[dict],
+def _multi_task_preamble(queued: list[dict[str, Any]],
                          active_idx: int = 0) -> str:
     """Render a short user-facing preamble surfacing what's in the
     queue. Goes at the TOP of the polished reply so the operator

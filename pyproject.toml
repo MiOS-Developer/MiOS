@@ -6,6 +6,13 @@ python_version = "3.11"
 files = [
     "usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py",
     "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/kvgc.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/models.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/promptfmt.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/promptver.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/tokenize.py",
 ]
 mypy_path = "usr/lib/mios/agent-pipe"
 follow_imports = "silent"
