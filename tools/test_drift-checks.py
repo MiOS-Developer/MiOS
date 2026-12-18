@@ -112,6 +112,7 @@ win_llm_light = 11450
 legacy_internal = 8888
 [docs]
 retired_ports = {retired}
+retired_port_successors = {{ {", ".join(f'{p} = "win_llm_light"' for p in __import__("json").loads(retired))} }}
 port_clean = {paths}
 retired_code_exemptions = {exemptions}
 max_retired_code_exemptions = {ceiling}

@@ -5048,6 +5048,17 @@ def check_doc_port_scheme() -> int:
             return 1
 
     viol = []
+    # Replacement for each retired number is SSOT data ([docs].retired_port_successors).
+    succ = docs.get("retired_port_successors")
+    succ = succ if isinstance(succ, dict) else {}
+    live_keys = data.get("ports") if isinstance(data.get("ports"), dict) else {}
+    for p in retired:
+        if succ.get(str(p)) not in live_keys:
+            viol.append(f"[docs].retired_port_successors has no live [ports] key for retired port {p}")
+
+    def _repl(p):
+        return f"{p} is retired; use [ports].{succ.get(str(p), '?')}"
+
     pat = re.compile(rf"(^|[^0-9])({'|'.join(str(p) for p in retired)})([^0-9]|$)")
     # Only this renderer-owned comment is provenance. Remove the comment, not
     # its entire line: a port reference following it must still fail.
@@ -5106,7 +5117,7 @@ def check_doc_port_scheme() -> int:
             elif line.strip().startswith("<!-- /MIOS-GEN:ports:"):
                 category = None
             if pat.search(line) and line.strip() not in pinned_rows.get(category, set()):
-                viol.append(f"retired port literal in {f}:{idx}: {raw_line.strip()}")
+                viol.append(f"retired port literal in {f}:{idx} ({_repl(pat.search(line).group(2))}): {raw_line.strip()}")
 
     # Code surface scanning (task_946 / LAW5-01).
     code_exemptions, scanned_exempt_hits = set(exemptions), set()
@@ -5141,7 +5152,7 @@ def check_doc_port_scheme() -> int:
                         if rel_path in code_exemptions:
                             scanned_exempt_hits.add(rel_path)
                         else:
-                            viol.append(f"retired port {m.group(2)} in code file {rel_path}:{idx}: {line.strip()}")
+                            viol.append(f"retired port {m.group(2)} in code file {rel_path}:{idx} ({_repl(m.group(2))}): {line.strip()}")
     for sf in sorted(code_exemptions - scanned_exempt_hits):
         viol.append(f"[docs].retired_code_exemptions contains clean file {sf} -- remove it to shrink the register")
     if viol:
