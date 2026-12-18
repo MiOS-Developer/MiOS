@@ -23623,6 +23623,23 @@ url                = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/
 sha256             = "fcc0f623708ddbd7656df152510ba018bad618bfc99879e73809255fb11a48ff"
 title              = "Install MiOS, step 1: Fedora Server"
 
+# L1 admin hypervisor image (M7): `miosd artifact-build field-hypervisor` takes the newest
+# SystemRescue release at or above min_release (nothing else is pinned, ADR-0003), checks the
+# ISO against the .sha256 upstream publishes beside it, records that digest in the SBOM, and
+# builds the SRM with `sysrescue-customize --auto`. `miosd artifact-boot-test field-hypervisor`
+# boots it under QEMU with copytoram and checksum and reads the probes from the serial console.
+[field.hypervisor]
+min_release        = "13.03"
+releases_url       = "https://fastly-cdn.system-rescue.org/releases"
+iso_pattern        = "systemrescue-{release}-amd64.iso"
+packages           = ["qemu-desktop", "libvirt", "edk2-ovmf", "swtpm", "dnsmasq", "bridge-utils"]
+modules            = ["kvm", "kvm_intel", "kvm_amd", "vfio", "vfio_pci", "vfio_iommu_type1"]
+services           = ["libvirtd"]
+boot_options       = ["copytoram", "checksum"]
+probes             = ["kvm", "vfio", "libvirtd", "checksum"]
+memory             = "4096"
+timeout            = "300s"
+
 [field.live_chat]
 enabled            = true
 model              = "lfm2-700m"
