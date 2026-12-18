@@ -45,3 +45,10 @@ The database-managed accounts subsystem implements a normalized PostgreSQL accou
 ## Synchronization Lifecycles
 - Linux: `mios-account-project.service` (oneshot on boot) and `mios-account-project.timer` (periodic 15m reconciliation).
 - Windows: Scheduled task executing `MiOS-AccountSync.ps1` single-pass loopback query via WSL2.
+
+## Linux leg: active path (task_2500)
+`/usr/libexec/mios/mios-userdb-render` (service + 60 s timer, enabled with `[accounts].db_backed`) renders each enabled
+`account` row whose `os_targets` has `linux` as `/etc/userdb/<name>.user`; nss-systemd then resolves it (`getent passwd <name>`, `id <name>`).
+It reports only until `[accounts].apply` contains `"userdb"`. Never rendered: the owner (UID 1000), names already in `/etc/passwd`, services,
+`reserved_prefixes` rows, any password, any group outside `[accounts].groups`. Only records listed in `/var/lib/mios/accounts-userdb.json` are removed.
+Verify: `sudo mios-userdb-render --check`, set `apply = ["userdb"]`, run it, then `getent passwd <name>`. Windows is a separate mechanism, out of scope here.
