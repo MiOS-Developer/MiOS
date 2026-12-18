@@ -1,5 +1,4 @@
 # Generated from usr/share/mios/ai/mios-workspace-agent.md; do not edit.
-name = "mios-workspace"
 description = "MiOS AI Workspace head or assigned worker with native MCP tools and verified task handoff."
 agent_type = "agent"
 display_name = "MiOS Workspace"

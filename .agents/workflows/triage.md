@@ -12,6 +12,6 @@ Usage:
 Alias: `/tr "<command>"`
 
 ## Protocol
-1. Executes the failing command across multiple iterations: `python3 reference/triage.py "$ARGUMENTS"`.
+1. Executes the failing command across multiple iterations: `python3 .agents/skills/dev-loop/reference/triage.py "$ARGUMENTS"`.
 2. Differentiates `INDEX_LOCK`, `RESOURCE_STARVATION`, `FLAKY_TEST`, and `DETERMINISTIC_BUG`.
 3. Emits `repro.sh` and logs diagnostics to `TRIAGE.md`.

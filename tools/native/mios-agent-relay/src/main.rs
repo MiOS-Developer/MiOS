@@ -1513,6 +1513,31 @@ fn same_head_runtime(prior: &Value, request: &Value) -> bool {
         && workspace_process_start(pid).ok() == Some(start)
 }
 
+/// A lease whose recorded MCP runtime process no longer exists can be taken
+/// over by a new registration of the same identifier: a lane's next turn
+/// starts a fresh MCP server and must be able to read the replies queued for
+/// it. A live process (even one whose start time does not match, i.e. a
+/// reused or forged pid) keeps the lease.
+#[cfg(target_os = "linux")]
+fn prior_runtime_exited(prior: &Value) -> bool {
+    let Some(pid) = prior["runtime_pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+        return false;
+    };
+    if prior["runtime_start"].as_u64().is_none() || pid == 0 {
+        return false;
+    }
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(record) => record
+            .rsplit_once(") ")
+            .and_then(|(_, f)| f.split_whitespace().next())
+            == Some("Z"),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn prior_runtime_exited(_: &Value) -> bool { false }
+
 #[cfg(not(target_os = "linux"))]
 fn same_head_runtime(_: &Value, _: &Value) -> bool { false }
 
@@ -1602,7 +1627,10 @@ fn dispatch_relay(
         });
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
-            if prior["token_hash"] != digest(token) && !same_head_runtime(prior, request) {
+            if prior["token_hash"] != digest(token)
+                && !same_head_runtime(prior, request)
+                && !prior_runtime_exited(prior)
+            {
                 return Err("agent identifier already registered by another lease".into());
             }
         } else if agents.len() as u64 >= max_agents {
@@ -5305,6 +5333,38 @@ mod tests {
         r["token"] = json!("b".repeat(64));
         assert!(dispatch(&mut state, &r, 12).is_err());
         assert_eq!(state, before);
+    }
+    #[test]
+    fn lane_takes_over_its_id_once_the_prior_runtime_exited() {
+        // pid_max itself is never a live pid: the previous turn's MCP server is gone.
+        let pid_max: u64 = fs::read_to_string("/proc/sys/kernel/pid_max")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let token = |c: char| json!(c.to_string().repeat(64));
+        let lane = format!("agent:{}", std::process::id());
+        let mut state = json!({"agents":{},"messages":[]});
+        let mut r = request("register", &lane);
+        r["runtime_pid"] = json!(pid_max.to_string());
+        r["runtime_start"] = json!("1");
+        dispatch(&mut state, &r, 10).unwrap();
+        let mut next = request("register", &lane);
+        next["token"] = token('c');
+        next["runtime_pid"] = json!(std::process::id().to_string());
+        next["runtime_start"] = json!("2");
+        dispatch(&mut state, &next, 12).unwrap();
+        // While that runtime is alive, another token is refused.
+        let mut third = request("register", &lane);
+        third["token"] = token('d');
+        assert!(dispatch(&mut state, &third, 14).is_err());
+        // No recorded runtime: never taken over.
+        let bare_id = format!("{lane}-bare");
+        let mut bare = json!({"agents":{},"messages":[]});
+        dispatch(&mut bare, &request("register", &bare_id), 10).unwrap();
+        let mut steal = request("register", &bare_id);
+        steal["token"] = token('e');
+        assert!(dispatch(&mut bare, &steal, 12).is_err());
     }
     fn observer_request() -> Value {
         json!({"action":"observe","observation":{"max_rows":32,"human_socket":"mios-human",

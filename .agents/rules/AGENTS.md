@@ -47,3 +47,21 @@ When executing in CI/CD pipeline cycles or automated dev-loops:
 - **Zero Hardcoded Master/Worker/Monitor Roles**: No agent harness is permanently hardcoded as Master, Orchestrator, Worker, or Monitor. Absolutely **ANY AGENT** can be dynamically promoted to Orchestrator or Monitor based on whichever Agent CLI is invoked.
 - **Session Leases**: Each running participant registers its own session, keeps its lease private and refreshes it through receive calls. Acknowledgements certify reading only. Automatic role arbitration and conversation transfer are not implemented; follow [the coordination contract](../COORDINATION.md).
 - **Native MiOS-MCP + tmux-mcp Everywhere**: Use the combined server's terminal tools and `mios_tmux_nested_workflow` for worker execution, and `mios_agent_send/receive/ack` for addressed messages. A native CLI head binds to its verified human pane; unbound automation uses private headless sessions. Observation does not consume inboxes.
+
+- **Promoted dev-loop manager**: load `.agents/skills/dev-loop/SKILL.md` (or `/dev-loop`). A promoted manager may spawn nested CLI lanes through the dev-loop adapters (`.agents/skills/dev-loop/reference/adapters.py`, detached via `job.py spawn`), use a harness's parallel fleet or autopilot agent modes where it offers them, manage interactive sessions in tmux and delegate to team workflows. For `/goal`, follow `.agents/workflows/goal.md` (`GOALS.md` stopping conditions). A task that starts with `lanes:` makes the agent the L0 host: run `sh .agents/skills/dev-loop/reference/devloop.sh --config <lanes.json>` and report each lane's result; every lane writes its Definition of Done first, runs both controls before claiming done, stages explicit paths only and ends with a machine-readable report. A pipeline run (`.agents/skills/pipeline/SKILL.md`) also packages SBOMs, container manifests and UKI cmdline drop-ins.
+
+## 6. MiOS MCP plugin (`.agents/plugins/mios-mcp/`)
+
+When the `mios-mcp` plugin is active, the following MCP tools are available:
+
+1. **`mios-control`** — The MiOS MCP server exposing all `[verbs.*]` and `[recipes.*]` from `mios.toml` as MCP tools.
+   - Use `tools/list` to discover available system verbs (launch, configure, status, etc.)
+   - Use `tools/call` to execute verbs via agent-pipe dispatch
+   - Falls back to SSOT floor (mios.toml verbs+recipes) when agent-pipe is unavailable
+2. **`dev-loop`** — Multi-harness dev-loop orchestrator for lane management, verification gates, and task ledger operations.
+
+## 7. Agent definitions
+
+The specialist roles are hand-written in `.agents/agents/<role>.md`. `tools/render-mios-workspace-agent.py`
+projects them (with `usr/share/mios/ai/mios-workspace-agent.md`) into `.agents/subagents.json`,
+`.claude/agents/<role>.md` and each CLI's `mios-workspace` agent; edit the sources, then re-run it.

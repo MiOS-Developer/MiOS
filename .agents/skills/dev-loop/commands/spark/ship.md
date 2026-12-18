@@ -8,7 +8,7 @@ argument-hint: [source_branch] [target_branch]
 Reconcile completed feature lanes into the trunk branch atomically with merge gates.
 
 ## Execution Protocol
-1. Run shipping engine: `python3 reference/ship.py ${ARGUMENTS}`.
+1. Run shipping engine: `python3 .agents/skills/dev-loop/reference/ship.py ${ARGUMENTS}`.
 2. Verify pre-merge status (`git status --porcelain` is clean).
 3. Execute pre-merge test gate inside the lane worktree.
 4. Merge into target branch using `--no-ff`. On conflict, immediately execute `git merge --abort`.

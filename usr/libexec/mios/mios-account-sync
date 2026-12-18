@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # AI-hint: Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access), whom mios-people renders from mios.toml. It only reports until [accounts].apply names "logins" (and always with --check), never changes the owner's login (UID 1000) or a system account, and never gives anyone an administrator's group.
 # AI-related: usr/lib/mios/mios_access.py, mios-account-sync.service, usr/share/mios/mios.toml, account (pgvector table)
-# AI-functions: shadow, packaged_logins, rules, plan, change_login, sync, forge_logins, main
+# AI-functions: shadow, packaged_logins, rules, plan, portal_plan, active_portals, change_login, sync, forge_logins, main
 """Makes the Linux logins of this machine follow the people in PostgreSQL.
 
   mios-account-sync            one pass, which also compares the logins of Forge
   mios-account-sync --check    prints what a pass would change, and changes nothing
   mios-account-sync --daemon   a pass every 30 seconds; prints only what is new
+
+Each pass also starts the own Portal (mios-portal-person@<login>.socket) of every person who is not an
+administrator, has "portal" and a Linux login here, and stops it for everyone else ([desktop.portal.person]).
 
 It changes nothing and prints what it would change, until the owner adds "logins" to
 [accounts].apply in /etc/mios/mios.toml and the service may write /etc. The owner's login
@@ -55,7 +58,8 @@ def rules(data: dict) -> dict:
     closed = mios_toml.section(data, "pgvector.signin").get("closed") is True
     return {"apply": list(accounts.get("apply") or ()), "keep": list(accounts.get("keep") or ()),
             "groups": [g for g in accounts.get("groups") or () if g not in admin_groups],
-            "open_database": not closed and people.get("logins_before_database_closed") is not True}
+            "open_database": not closed and people.get("logins_before_database_closed") is not True,
+            "portals": mios_toml.section(data, "desktop.portal.person").get("enable") is True}
 
 
 def plan(people, logins, passwords, members, packaged, allowed, open_database=False) -> list[tuple]:
@@ -106,6 +110,36 @@ def plan(people, logins, passwords, members, packaged, allowed, open_database=Fa
     return steps
 
 
+PORTAL_UNIT = "mios-portal-person@{}.socket"       # the person's own Portal ([desktop.portal.person])
+
+
+def portal_plan(people, logins, enabled: bool, active: set) -> list[tuple]:
+    """[(what, login, command, None)]: start the socket of the own Portal of each person who is not an administrator, has
+    "portal" in PostgreSQL and a Linux login here with the same number; stop it for everyone else. `active` are the
+    logins whose socket runs now. enabled: [desktop.portal.person].enable."""
+    logins = {login.pw_name: login.pw_uid for login in logins}
+    want = set()
+    if enabled:
+        want = {p["name"] for p in people if p["linux"] and not p["admin"] and "portal" in p["services"]
+                and p["uid"] > mios_access.OWNER_UID and logins.get(p["name"]) == p["uid"]}
+    steps = [(f"start the Portal of {n}", n, ["systemctl", "start", PORTAL_UNIT.format(n)], None)
+             for n in sorted(want - active)]
+    steps += [(f"stop the Portal of {n}", n, ["systemctl", "stop", PORTAL_UNIT.format(n),
+                                              PORTAL_UNIT.format(n).replace(".socket", ".service"),
+                                              f"mios-ttyd-person@{n}.service"], None)
+              for n in sorted(active - want)]
+    return steps
+
+
+def active_portals() -> set:
+    """The logins whose own Portal socket runs now."""
+    done = subprocess.run(["systemctl", "list-units", "--plain", "--no-legend", "--state=active,activating,failed",
+                           PORTAL_UNIT.format("*")], capture_output=True, text=True)
+    prefix, suffix = PORTAL_UNIT.split("{}")
+    return {unit[len(prefix):-len(suffix)] for unit in (line.split()[0] for line in done.stdout.splitlines() if line.split())
+            if unit.startswith(prefix) and unit.endswith(suffix)}
+
+
 def change_login(name: str, command: list[str], stdin: str | None = None) -> bool:
     """Every command that changes a login runs here. The owner's login and the system accounts are
     the machine's own: no command ever runs for them, whatever PostgreSQL says."""
@@ -141,7 +175,11 @@ def sync(settings: dict, check: bool = False) -> tuple[list[str], list[dict]]:
     for _what, name, command, stdin in steps if apply else ():
         if command:
             change_login(name, command, stdin)
-    return [("" if apply else "would ") + what for what, *_rest in steps], people
+    lines = [("" if apply else "would ") + what for what, *_rest in steps]
+    portals = portal_plan(people, pwd.getpwall(), settings.get("portals", False), active_portals())
+    for _what, name, command, _stdin in portals if not check else ():
+        change_login(name, command)
+    return lines + [("would " if check else "") + what for what, *_rest in portals], people
 
 
 def forge_logins(people: list[dict], data: dict) -> list[str]:
