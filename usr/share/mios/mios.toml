@@ -26931,7 +26931,7 @@ target_files = 25
 globs = ["etc/*"]
 
 [legibility.file_budget.domains.harness]  # per-harness shims rendered from one source at dev setup
-max_files = 127
+max_files = 112
 target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 

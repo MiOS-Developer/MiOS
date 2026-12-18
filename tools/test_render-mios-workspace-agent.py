@@ -77,8 +77,10 @@ class TestRenderProjections(unittest.TestCase):
         self.assertNotIn("tools", fields)
         self.assertNotIn("aliases", fields)
         self.assertIn("# probe", text)
+        rendered = render.render_roles(
+            {n: (ROOT / ".agents/agents" / f"{n}.md").read_text(encoding="utf-8") for n in ROLE_NAMES}, "")
         for name in ROLE_NAMES:
-            tracked = (ROOT / ".claude/agents" / f"{name}.md").read_text(encoding="utf-8")
+            tracked = rendered[f".claude/agents/{name}.md"]
             fields = _frontmatter(tracked)
             self.assertEqual(fields["name"], json.dumps(name))
             self.assertTrue(fields["description"].strip('"'))
