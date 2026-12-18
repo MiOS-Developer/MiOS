@@ -9991,6 +9991,26 @@ health_url = ""
 max_age_s = 120
 probe_interval_s = 30
 
+# Trace plan for the light lane's llama-swap proxy (task 3415). The lane's behaviour under load
+# and failure is MEASURED, not assumed: every claim below stays "unverified" until a trace on the
+# shipped model map (usr/share/mios/llamacpp/llama-swap.yaml) records it. Nothing here changes
+# lane policy; the map sets no healthCheckTimeout or stop-timeout key, so the proxy's own
+# defaults apply and no fixed kill delay is stated anywhere in MiOS.
+[llamacpp.swap_trace]
+endpoint_port_key = "llm_light"          # [ports] key of the proxy under test
+concurrency       = [1, 4, 8]            # simultaneous /v1 requests per trial step
+measure           = ["queue_wait_s", "swap_s", "ttl_unload_s", "child_rss_mib", "http_status"]
+hung_child_cmd    = "sleep 3600"         # disposable child that never becomes healthy
+trial_deadline_s  = 300                  # abort a trial that has not settled by then
+log_unit          = "mios-llm-light"     # journal unit the failure must appear in
+# claim -> status; "verified" only with a trace under .artifacts/ cited in the row's evidence
+[llamacpp.swap_trace.claims]
+fixed_five_second_kill     = "unverified"   # not documented by the map; do not state it as shipped
+durable_kv_cache           = "unverified"   # --slot-save-path is an explicit slot API, not automatic persistence
+lru_memory_eviction        = "unverified"   # only ttl expiry and swap are in the map
+oom_child_restart          = "unverified"
+hung_child_bounded_failure = "unverified"
+
 [llamacpp.light_runtime]
 dropin = "/etc/containers/systemd/mios-llm-light.container.d/30-mios-light-backend.conf"
 cuda_information_dir = "/proc/driver/nvidia/gpus"
