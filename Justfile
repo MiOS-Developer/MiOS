@@ -231,23 +231,43 @@ drift-gate:
 build: preflight flight-status
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    bash tools/stage-portal.sh || exit 3; \
+    [ -d .git ] || { echo "[FAIL] .git is not a directory (a linked git worktree?): the Containerfile copies .git into the build context, so build from a full clone" >&2; exit 3; }; \
+    if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
     trap 'rm -rf -- .staged-portal' EXIT; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
-    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _rpm_secret=""; if [ "${MIOS_BUILD_RPM_SIGNING:-required}" != skip ] || [ -n "${MIOS_RPM_SIGNING_KEY_FILE:-}" ]; then \
+        _rpm_secret="--secret $(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host \
+    podman build --retry 5 --retry-delay 3s --no-cache --network=host --cap-add all --device /dev/fuse \
         $_gh_secret \
-        --secret "$_rpm_mount" $_mod_secret \
+        $_rpm_secret $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
+        --build-arg MIOS_PROFILES_DEFAULT="${MIOS_PROFILES_DEFAULT:-}" \
+        --build-arg MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES:-1}" \
         -t {{LOCAL}} .; _rc=$?; exit $_rc
     @echo "[OK] Built: {{LOCAL}}"
+
+# The core profile (the [profiles] floor) of the same pipeline, without bound images, tagged
+# [image].core_local_tag: what CI publishes as [image].core_ref, and the base the IDE
+# ([ide].base_local_key) builds FROM whenever it is in the local store. The floor bakes no
+# signed RPM ([build.rpm_artifacts] are signed only by phase bake-hyprland, outside core; CI's
+# core job passes no RPM key either), so the release key is used when given, not required.
+# Nor does the floor run the Portal phase ([desktop.portal.gecko].phase_script), the only reader
+# of .staged-portal: it then stages an empty one instead of building the browser.
+build-core:
+    _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get "$@"; }; \
+    _profile="$(python3 -c 'import sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb"))["profiles"]; print(next(k for k, v in p.items() if isinstance(v, dict) and v.get("floor") is True))' "{{justfile_directory()}}/usr/share/mios/mios.toml")" \
+        || { echo "[FAIL] SSOT [profiles] has no floor profile" >&2; exit 3; }; \
+    _tag="$(_get image core_local_tag)" || { echo "[FAIL] SSOT [image].core_local_tag unresolved" >&2; exit 3; }; \
+    _portal="$(python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); script = d["desktop"]["portal"]["gecko"]["phase_script"]; names = {p["name"] for p in d["build"]["phases"]["list"] if p.get("script") == script}; prof = d["profiles"][sys.argv[2]]; print("required" if prof.get("all") or names & set(prof.get("phases", [])) else "skip")' "{{justfile_directory()}}/usr/share/mios/mios.toml" "$_profile")" \
+        || { echo "[FAIL] SSOT Portal phase ([desktop.portal.gecko].phase_script) unresolved" >&2; exit 3; }; \
+    MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip MIOS_BUILD_PORTAL="$_portal" just build
 
 # MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
 # just made, so the core pipeline stays untouched. Every input comes from SSOT [ps5].

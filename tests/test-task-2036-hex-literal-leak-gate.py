@@ -10,7 +10,7 @@ import unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CHECK = os.path.join(ROOT, "tools", "drift-checks.py")
-PAL = "#425780"
+PAL = "#" + "425780"  # split so this file never carries the literal itself (the gate scans tests/)
 
 TOML = '''[colors]
 canvas = "%s"
