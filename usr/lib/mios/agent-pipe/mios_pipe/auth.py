@@ -393,8 +393,7 @@ class TailnetSignIn:
         if session is None:
             response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
         elif session:
-            response = _page("<p>Only an administrator may use the Portal. Its pages run with the owner's rights.</p>", 403
-                             ) if browser else _refuse("administrators only", 403)
+            response = person_home(session, conn.headers.get("host", ""), 403) if browser else _refuse("administrators only", 403)
         elif browser and own:       # another page must not sign the person out either
             response = RedirectResponse("/login", status_code=303)
             _forget(response, conn)
@@ -531,6 +530,32 @@ async def _signed_in(conn):
                     return session
             return {}
     return None
+
+
+def person_home(session, host_header, status=403):
+    """The page of a signed-in person who is not an administrator: the [tailscale.services] names account.meta gives them
+    ([users.<name>].services), each at <name>.<MagicDNS suffix>. Wording and how each name opens: [desktop.portal.person_home]."""
+    from mios_pipe.kernel.config import _toml_section
+    from mios_pipe.routing import portal_home
+    cfg = ((_toml_section("desktop") or {}).get("portal") or {}).get("person_home") or {}
+    ways = cfg.get("services") or {}
+    user = str(session.get("username") or "")
+    suffix = next((x for x in sorted(portal_home.mesh_suffixes(host_header)) if not x.startswith("=")), "")
+    skip = set(cfg.get("skip") or ())
+    names = [str(n) for n in ((session.get("meta") or {}).get("services") or []) if str(n) not in skip]
+    rows = []
+    for name in names:
+        way = ways.get(name) or {}
+        label = html.escape(str(way.get("label") or name))
+        address = f"{name}.{suffix}" if suffix else name
+        if suffix and str(way.get("scheme") or "https") == "https":
+            rows.append(f'<li><a href="https://{html.escape(address)}/">{label}</a></li>')
+        else:
+            rows.append(f"<li>{label}: <code>{html.escape(address)}</code></li>")
+    text = lambda key: html.escape(str(cfg.get(key) or "").replace("{user}", user))     # noqa: E731
+    body = (f"<h1>{text('title')}</h1><p>{text('intro')}</p><ul>{''.join(rows)}</ul>" if rows else
+            f"<h1>{text('title')}</h1><p>{text('none')}</p>")
+    return _page(f"{body}<p>{text('note')}</p><p><a href=\"/portal/logout\">{text('sign_out')}</a></p>", status)
 
 
 def _operates(session):
