@@ -37,6 +37,7 @@ SCAN_DIRS=(
 )
 
 VIOLATIONS=0
+SKIPPED_CHECKS=()
 _violation() {
     # 61 checks can reach a _violation BEFORE their header echo, and in
     # single-check mode errexit then aborts main() -- rc=1 and total silence.
@@ -85,8 +86,19 @@ _need_python() {
         _violation "python3 is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"
     else
         echo "[98-drift-checks]   WARNING: python3 missing" >&2
+        local __f __n=""
+        for __f in "${FUNCNAME[@]:1}"; do case "$__f" in check_*) __n="$__f"; break ;; esac; done
+        SKIPPED_CHECKS+=("${__n:-unknown-check} (python3 missing)")
     fi
     return 1
+}
+
+# Summary line shared by both exit paths: skips are counted and named so a
+# run that skipped checks never reads as a run that executed them all.
+_skip_summary() {
+    [[ ${#SKIPPED_CHECKS[@]} -gt 0 ]] || return 0
+    echo "[98-drift-checks] SKIPPED: ${#SKIPPED_CHECKS[@]} check(s) did not run:" >&2
+    printf '[98-drift-checks]   skipped: %s\n' "${SKIPPED_CHECKS[@]}" >&2
 }
 
 _gate_bin() {
@@ -4126,6 +4138,7 @@ main() {
             # A trap, so a check that dies under errexit is still held to it.
             trap '_assert_read_only "$_RO_WHO" || exit 1' EXIT
             "$1"
+            _skip_summary
             if [[ "$VIOLATIONS" -eq 0 ]]; then
                 exit 0
             fi
@@ -4397,8 +4410,13 @@ main() {
     set -e
 
     echo "[98-drift-checks]"
+    _skip_summary
     if [[ "$VIOLATIONS" -eq 0 ]]; then
-        echo "[98-drift-checks] PASS: no AI-plane source drift"
+        if [[ ${#SKIPPED_CHECKS[@]} -gt 0 ]]; then
+            echo "[98-drift-checks] PASS-WITH-SKIPS: no drift found by the ${#SKIPPED_CHECKS[@]}-check-short run (see SKIPPED above)"
+        else
+            echo "[98-drift-checks] PASS: no AI-plane source drift"
+        fi
         exit 0
     fi
     echo "[98-drift-checks] FAIL: $VIOLATIONS drift violation above" >&2
