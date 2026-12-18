@@ -1955,6 +1955,11 @@ check_templates_compilation() {
     else
         echo "[98-drift-checks]   all templates compile and validate successfully"
     fi
+    # Law 16 vocabulary: every {{token}} in a template must be declared in [templates.placeholders] (task 1888).
+    local _decl _undecl
+    _decl="$(awk '/^\[templates\.placeholders\]/{f=1;next} /^\[/{f=0} f&&/^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/{sub(/[ \t]*=.*/,"");print}' "$ROOT/usr/share/mios/mios.toml")"
+    _undecl="$(grep -rhoE '\{\{[A-Za-z_][A-Za-z0-9_]*\}\}' "$ROOT/usr/share/mios/templates" 2>/dev/null | tr -d '{}' | sort -u | grep -vxF -f <(printf '%s\n' "$_decl") || true)"
+    [[ -z "$_undecl" ]] || _violation "templates use undeclared placeholder(s) (declare in [templates.placeholders]): $(echo $_undecl)"
 }
 
 
