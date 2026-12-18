@@ -5,7 +5,7 @@
 [Unit]
 After=network-online.target
 ConditionUser=!@system
-Description='MiOS' IDE: code-server in the full MiOS devcontainer image (rootless, the operator)
+Description='MiOS' IDE: code-server in the MiOS core devcontainer image (rootless, the operator)
 Documentation=file:///usr/share/doc/mios/guides/ide.md
 Wants=network-online.target
 
