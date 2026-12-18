@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from mios_pipe.kernel.config import env_str
 
 import mios_hopbudget   # WS-4 effort-width width cap (pure module; never imports server)
 
@@ -315,9 +316,9 @@ def _agent_lane(cfg: dict[str, Any]) -> str:
         return lane
     ep = str(cfg.get("endpoint", ""))
     mdl = str(cfg.get("model", "")).lower()
-    _light_port = os.environ.get("MIOS_PORTS_LLM_LIGHT", "8500")
-    _cpu_port = os.environ.get("MIOS_PORTS_CPU_NODE", "8510")
-    _daemon_port = os.environ.get("MIOS_PORTS_DAEMON_AGENT", "8740")
+    _light_port = env_str("MIOS_PORTS_LLM_LIGHT", "8500")
+    _cpu_port = env_str("MIOS_PORTS_CPU_NODE", "8510")
+    _daemon_port = env_str("MIOS_PORTS_DAEMON_AGENT", "8740")
     if (":" + _light_port) in ep or "igpu" in mdl:        # iGPU / light lane
         return "igpu"
     if (":" + _daemon_port) in ep or (":" + _cpu_port) in ep or "cpu" in mdl:

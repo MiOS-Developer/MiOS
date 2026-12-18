@@ -1,6 +1,7 @@
 # AI-hint: Cold-export and zstd compression module for knowledge table eviction (CONV-09).
 
 import os
+from mios_pipe.kernel.config import env_str
 import json
 import uuid
 import datetime
@@ -67,8 +68,8 @@ async def cold_sweep(pg, plan: dict, table: str, dest_dir: str, zstd_level: int)
     except Exception:
         kn_toml = {}
 
-    min_access = int(os.environ.get("MIOS_KNOWLEDGE_EVICT_MIN_ACCESS") or kn_toml.get("evict_min_access") or 1)
-    ttl_days = int(os.environ.get("MIOS_KNOWLEDGE_EVICT_TTL_DAYS") or kn_toml.get("evict_ttl_days") or 90)
+    min_access = int(env_str("MIOS_KNOWLEDGE_EVICT_MIN_ACCESS") or kn_toml.get("evict_min_access") or 1)
+    ttl_days = int(env_str("MIOS_KNOWLEDGE_EVICT_TTL_DAYS") or kn_toml.get("evict_ttl_days") or 90)
 
     row_ids = []
 

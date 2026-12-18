@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 import urllib.parse
@@ -164,7 +165,7 @@ async def _enumerate_windows() -> dict:
             ep.get("registration_id") == "computer_use.executor_endpoint"
             for ep in endpoints
         )
-        has_linux_gui = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+        has_linux_gui = bool(env_str("HYPRLAND_INSTANCE_SIGNATURE"))
         is_wsl_bridge = os.path.exists("/mnt/c/Windows/System32/tasklist.exe")
         probes = []
         if os.name != "nt" and (not has_local_os_control or has_cu_endpoint or has_linux_gui or not is_wsl_bridge):
@@ -394,9 +395,9 @@ def _verify_os_action(tool: str, args: dict, result: dict,
     return ok
 
 _LAST_OPENED_WINDOW: dict = {}
-_LAST_OPENED_WINDOW_CAP = int(os.environ.get("MIOS_LAST_WINDOW_CAP", "256") or 256)
+_LAST_OPENED_WINDOW_CAP = int(env_str("MIOS_LAST_WINDOW_CAP", "256") or 256)
 _LAST_LAUNCH_ATTEMPT: dict = {}
-_LAST_LAUNCH_TTL_S = float(os.environ.get("MIOS_LAST_LAUNCH_TTL_S", "600") or 600)
+_LAST_LAUNCH_TTL_S = float(env_str("MIOS_LAST_LAUNCH_TTL_S", "600") or 600)
 
 def _launch_session_key(session_key: Optional[str] = None) -> Optional[str]:
     try:

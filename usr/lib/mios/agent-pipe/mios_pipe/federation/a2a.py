@@ -7,6 +7,7 @@ import asyncio
 import collections
 import json
 import os
+from mios_pipe.kernel.config import env_str
 import uuid
 import logging
 from typing import Any, Optional
@@ -128,7 +129,7 @@ def configure(*, app=None, agent_registry=None, verb_catalog=None,
         g["_reload_membership"] = reload_membership
 
 A2A_PROTOCOL_VERSION = str(
-    os.environ.get("MIOS_A2A_PROTOCOL_VERSION")
+    env_str("MIOS_A2A_PROTOCOL_VERSION")
     or (_toml_section("a2a") or {}).get("protocol_version")
     or "1.0").strip()
 
@@ -186,9 +187,9 @@ def _build_agent_card() -> dict:
                            "(Authorization: Bearer <token>)."}}})
     card = build_agent_card(
         base=f"http://localhost:{PORT}", protocol_version=A2A_PROTOCOL_VERSION,
-        name=os.environ.get("MIOS_A2A_AGENT_NAME", "MiOS AI"),
+        name=env_str("MIOS_A2A_AGENT_NAME", "MiOS AI"),
         description=app.description, version=app.version,
-        provider_url=os.environ.get(
+        provider_url=env_str(
             "MIOS_URLS_REPO", "https://github.com/mios-developer/MiOS.git"),
         registry=_AGENT_REGISTRY, agent_lane=_agent_lane,
         agent_skill_tags=_agent_skill_tags, verb_catalog_size=len(_VERB_CATALOG),
@@ -278,7 +279,7 @@ def _a2a_context(ctx_id: str) -> dict:
     }
 
 def _principal_mode() -> str:
-    raw = str(os.environ.get(
+    raw = str(env_str(
         "MIOS_A2A_PRINCIPAL_MODE",
         str((_toml_section("agent_passport") or {}).get("principal_mode", "off")))
         ).strip().lower()
@@ -319,7 +320,7 @@ def _a2a_principal_metadata(text: str, peer_id: str,
     return _a2a_pp.build_metadata(PASSPORT_AGENT_NAME, principal, peer_id,
                                   context_id, text, _passport_sign)
 
-_CRL_PATH = os.environ.get("MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json")
+_CRL_PATH = env_str("MIOS_CRL_PATH", "/usr/share/mios/ai/v1/crl.json")
 _CRL_CACHE: dict = {"mtime": -1.0, "crl": None}
 
 def _load_crl() -> "mios_crl.CRL":
@@ -376,7 +377,7 @@ def _a2a_verify_principal(in_msg: dict) -> "tuple[Optional[bool], str, dict]":
 
 _A2A_TASKS: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
 _A2A_TASKS_LOCK = asyncio.Lock()
-_A2A_TASKS_MAX = int(os.environ.get("MIOS_A2A_TASKS_MAX", "512"))
+_A2A_TASKS_MAX = int(env_str("MIOS_A2A_TASKS_MAX", "512"))
 _A2A_TERMINAL = {_TS_COMPLETED, _TS_FAILED, _TS_CANCELED, _TS_REJECTED}
 
 async def _a2a_task_record(task: dict) -> None:
@@ -445,7 +446,7 @@ async def _a2a_dispatch_send(task: dict) -> dict:
     await _a2a_task_record(task)
     await _a2a_fire_push_notifications(task)
     body = {
-        "model": os.environ.get("MIOS_A2A_DEFAULT_MODEL", "MiOS AI"),
+        "model": env_str("MIOS_A2A_DEFAULT_MODEL", "MiOS AI"),
         "messages": [{"role": "user", "content": text}],
         "stream": False,
         "metadata": {"chat_id": task.get("contextId") or task["id"]},
@@ -492,7 +493,7 @@ async def _a2a_jsonrpc_dispatch(msg: dict) -> dict:
     from mios_pipe.federation.a2a_rpc import jsonrpc_dispatch
     return await jsonrpc_dispatch(msg)
 
-_A2A_STREAM_ENABLED = os.environ.get("MIOS_A2A_STREAM", "1") != "0"
+_A2A_STREAM_ENABLED = env_str("MIOS_A2A_STREAM", "1") != "0"
 
 def _a2a_sse(mid, result=None, error=None) -> bytes:
     """One A2A JSON-RPC-over-SSE frame (data: <json>\\n\\n)."""

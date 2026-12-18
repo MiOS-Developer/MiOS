@@ -92,6 +92,7 @@ def diff_manifest(generated: Dict[str, Any], committed: Dict[str, Any]) -> List[
 # the defaults below (the pre-model literals), so the served bytes are unchanged.
 # ---------------------------------------------------------------------------
 import os
+from mios_pipe.kernel.config import env_str
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -183,13 +184,13 @@ def build_ai_manifest(
     return AiManifest.model_validate({
         "$schema": f"https://github.com/agntcy/oasf/blob/main/schema/v{oasf}/agent.json",
         "oasf_version": oasf,
-        "id": os.environ.get("MIOS_AGNTCY_AGENT_ID", str(c.get("agent_id") or "agent.mios.local-mios")),
+        "id": env_str("MIOS_AGNTCY_AGENT_ID", str(c.get("agent_id") or "agent.mios.local-mios")),
         "name": card.get("name"),
         "description": card.get("description"),
         "version": card.get("version"),
         "vendor": str(c.get("vendor") or "MiOS"),
         "homepage": (card.get("provider") or {}).get("url"),
-        "license": os.environ.get("MIOS_AGNTCY_LICENSE", str(c.get("license") or "MIT")),
+        "license": env_str("MIOS_AGNTCY_LICENSE", str(c.get("license") or "MIT")),
         "protocols": protocols,
         "capabilities": {
             "streaming": caps.get("streaming", False),

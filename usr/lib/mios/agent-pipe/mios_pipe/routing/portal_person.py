@@ -15,6 +15,7 @@ import asyncio
 import html
 import json
 import os
+from mios_pipe.kernel.config import env_str
 import pwd
 import re
 import socket
@@ -38,7 +39,7 @@ def settings() -> dict:
 
 def person_mode() -> bool:
     """Whether this process is a person's Portal (mios-portal-person@.service sets PERSON_ENV)."""
-    return os.environ.get(PERSON_ENV) == "1"
+    return env_str(PERSON_ENV) == "1"
 
 
 def own_name() -> str:

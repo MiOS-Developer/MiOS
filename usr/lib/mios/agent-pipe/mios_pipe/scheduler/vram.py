@@ -8,6 +8,7 @@ import asyncio
 import collections
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 from typing import Optional
 
@@ -21,8 +22,8 @@ _HOST_STATS_CACHE: dict = {"t": 0.0, "v": None}
 _RESIDENT_CACHE: dict = {}
 _ENDPOINT_RESERVED: dict = {}
 
-VRAM_CHECKPOINT_ENABLE = os.environ.get("MIOS_VRAM_CHECKPOINT", "true").lower() not in {"false", "0", "no"}
-VRAM_BUDGET_MB = int(os.environ.get("MIOS_VRAM_BUDGET_MB", "23000"))
+VRAM_CHECKPOINT_ENABLE = env_str("MIOS_VRAM_CHECKPOINT", "true").lower() not in {"false", "0", "no"}
+VRAM_BUDGET_MB = int(env_str("MIOS_VRAM_BUDGET_MB", "23000"))
 VRAM_TURN_HEADROOM_MB = 2000
 REFINE_ENDPOINT = ""
 REFINE_MODEL = ""
@@ -92,7 +93,7 @@ def configure(*, vram_checkpoint_enable=None, vram_budget_mb=None,
 def _checkpoint_keep_models() -> set:
     """Models that must stay resident across turns."""
     keep = set()
-    for m in (REFINE_MODEL, POLISH_MODEL, os.environ.get("MIOS_AGENT_PIPE_BACKEND_MODEL", "")):
+    for m in (REFINE_MODEL, POLISH_MODEL, env_str("MIOS_AGENT_PIPE_BACKEND_MODEL", "")):
         if m:
             keep.add(m)
     return keep

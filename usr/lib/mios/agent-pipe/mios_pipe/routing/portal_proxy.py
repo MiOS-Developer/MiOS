@@ -11,6 +11,7 @@ import inspect
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -98,7 +99,7 @@ def _strip_portal_cookie(cookie_hdr: str) -> str:
 def resolve_public_url(request: Any, svc: dict, default_host: str, public_host_cfg: str = "") -> str:
     """Resolve external URL for a Portal card using explicit host override or request Host/proto."""
     path = str(svc.get("path") or "/")
-    explicit = os.environ.get("MIOS_PUBLIC_HOST", "").strip() or str(public_host_cfg or "").strip()
+    explicit = env_str("MIOS_PUBLIC_HOST", "").strip() or str(public_host_cfg or "").strip()
     if explicit:
         return f"https://{explicit}:{svc['port']}{path}"
     headers = getattr(request, "headers", None) or {}

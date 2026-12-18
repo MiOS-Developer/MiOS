@@ -13,7 +13,8 @@ from typing import Optional
 
 from mios_config import _AUTH_HOSTPORTS, _DISPATCH_TOML, _toml_section
 import os
-KV_SLOTS_DIR = (os.environ.get("MIOS_KV_SLOTS_DIR", "")
+from mios_pipe.kernel.config import env_str   # noqa: E402
+KV_SLOTS_DIR = (env_str("MIOS_KV_SLOTS_DIR", "")
                 or str(_DISPATCH_TOML.get("kv_slots_dir", "") or "")).strip()
 from mios_endpoints import _endpoint_is_llamacpp
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -395,7 +396,7 @@ async def _call_agent_complete(name, cfg, body, headers, client,
         _ep, _adm_model = _agent_binding(cfg, _engine)
 
         big_model = _host_threshold_val("big_ram_model", "mistral-magistral-small-2509")
-        is_heavy = (_adm_model == big_model or (_engine in ("vllm", "sglang") or (isinstance(_ep, str) and f":{os.environ.get('MIOS_PORTS_LLM_HEAVY', '8520')}" in _ep)))
+        is_heavy = (_adm_model == big_model or (_engine in ("vllm", "sglang") or (isinstance(_ep, str) and f":{env_str('MIOS_PORTS_LLM_HEAVY', '8520')}" in _ep)))
         if is_heavy:
             cpu_load = _get_cpu_load()
             vram_pct = _get_gpu_vram_usage()
@@ -797,7 +798,7 @@ def _get_llm_light_config() -> dict:
     global _LLM_LIGHT_YAML_CACHE
     if _LLM_LIGHT_YAML_CACHE:
         return _LLM_LIGHT_YAML_CACHE
-    yaml_path = os.environ.get("MIOS_LLM_LIGHT_YAML", "/usr/share/mios/llamacpp/mios-llm-light.yaml")
+    yaml_path = env_str("MIOS_LLM_LIGHT_YAML", "/usr/share/mios/llamacpp/mios-llm-light.yaml")
     if not os.path.exists(yaml_path):
         return {}
     try:

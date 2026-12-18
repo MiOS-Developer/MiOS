@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+from mios_pipe.kernel.config import env_str
 import time
 
 from mios_config import PORT, MCP_SERVER_PORT, _toml_section
@@ -24,7 +25,7 @@ def build_agent_passport(canonical_json) -> dict:
     ap = _toml_section("agent_passport") or {}
     ident = _toml_section("identity") or {}
     base = f"http://localhost:{PORT}"
-    domain = str(os.environ.get("MIOS_PUBLIC_DOMAIN") or ap.get("domain") or (_toml_section("a2a") or {}).get("public_domain") or "localhost")
+    domain = str(env_str("MIOS_PUBLIC_DOMAIN") or ap.get("domain") or (_toml_section("a2a") or {}).get("public_domain") or "localhost")
     agent_id = str((_toml_section("ai") or {}).get("agent_model") or "MiOS AI")
     cur = str(ap.get("spend_currency") or "USD")
     now = int(time.time())
@@ -82,7 +83,7 @@ def build_agent_passport(canonical_json) -> dict:
     revurl = ap.get("revocation_list_url")
     if revurl:
         doc["revocationListUrl"] = str(revurl)
-    keypath = (os.environ.get("MIOS_AGENT_PASSPORT_KEY")
+    keypath = (env_str("MIOS_AGENT_PASSPORT_KEY")
                or str(ap.get("signing_key_path") or ""))
     signed = False
     if keypath and os.path.isfile(keypath):
@@ -145,14 +146,14 @@ def build_agntcy_manifest(card: dict, *, protocol_version: str, verb_catalog: di
         "$schema": ("https://github.com/agntcy/oasf/blob/main/"
                     f"schema/v{AGNTCY_OASF_SCHEMA_VERSION}/agent.json"),
         "oasf_version": AGNTCY_OASF_SCHEMA_VERSION,
-        "id": os.environ.get("MIOS_AGNTCY_AGENT_ID",
+        "id": env_str("MIOS_AGNTCY_AGENT_ID",
                              "agent.mios.local-mios"),
         "name": card.get("name"),
         "description": card.get("description"),
         "version": card.get("version"),
         "vendor": "MiOS",
         "homepage": (card.get("provider") or {}).get("url"),
-        "license": os.environ.get("MIOS_AGNTCY_LICENSE", "MIT"),
+        "license": env_str("MIOS_AGNTCY_LICENSE", "MIT"),
         "protocols": [
             {
                 "name": "A2A",

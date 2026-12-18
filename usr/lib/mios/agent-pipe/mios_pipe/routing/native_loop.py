@@ -18,6 +18,7 @@ def _is_cpu_lane(ep: str) -> bool:
 import asyncio
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 import logging
@@ -70,7 +71,7 @@ def _is_punt(_out: str) -> bool:
     _facty = bool(re.search(r"\[\d+\]|\b20\d\d\b|\b\d{3,}\b", t)) or len(t) > 600
     return not _facty
 
-_ANTIFAB_ENABLE = os.environ.get(
+_ANTIFAB_ENABLE = env_str(
     "MIOS_VERITY_ANTIFAB_ENABLE", "true").strip().lower() not in {"false", "0", "no", "off"}
 
 def _antifab_min_entities() -> int:
@@ -78,7 +79,7 @@ def _antifab_min_entities() -> int:
     judged; below this the signal is too thin to trust -> degrade-open. SSOT:
     [verity].antifab_min_entities -> MIOS_VERITY_ANTIFAB_MIN_ENTITIES (live)."""
     try:
-        return int(os.environ.get("MIOS_VERITY_ANTIFAB_MIN_ENTITIES", "").strip() or 3)
+        return int(env_str("MIOS_VERITY_ANTIFAB_MIN_ENTITIES", "").strip() or 3)
     except ValueError:  # malformed override -> fall back to the degrade-open default
         return 3
 
@@ -87,7 +88,7 @@ def _antifab_ground_min() -> float:
     the section's named entities are mostly absent from every fetched source ->
     fabricated. SSOT: [verity].antifab_ground_min -> MIOS_VERITY_ANTIFAB_GROUND_MIN."""
     try:
-        return float(os.environ.get("MIOS_VERITY_ANTIFAB_GROUND_MIN", "").strip() or 0.34)
+        return float(env_str("MIOS_VERITY_ANTIFAB_GROUND_MIN", "").strip() or 0.34)
     except ValueError:
         return 0.34
 
@@ -693,7 +694,7 @@ async def _respond_native_loop_direct(
     from mios_config import _toml_section, is_agent_alias
     explicit_model = bool(requested_model) and not is_agent_alias(requested_model, _toml_section)
     automatic_fallback = not explicit_model and not any(
-        str(os.environ.get(key) or "").strip()
+        str(env_str(key) or "").strip()
         for key in ("MIOS_AGENT_PIPE_BACKEND", "MIOS_AGENT_PIPE_BACKEND_MODEL"))
     _backend = BACKEND
     _backend_model = str(requested_model) if explicit_model else BACKEND_MODEL

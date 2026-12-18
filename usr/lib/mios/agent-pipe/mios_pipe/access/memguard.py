@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import List, Optional
 
@@ -53,7 +54,7 @@ def _judge_mode() -> str:
     verdict degrades to the structural scan when the lane is down; any other value =>
     structural-only (the judge is skipped). Default "model" so the model path is used
     when the micro lane is up and degrades fail-safe when it isn't."""
-    v = os.environ.get("MIOS_MEMGUARD_JUDGE_MODE")
+    v = env_str("MIOS_MEMGUARD_JUDGE_MODE")
     if v in (None, ""):
         try:
             v = _toml_section("pgvector").get("memguard_judge_mode", "model")
