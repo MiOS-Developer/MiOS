@@ -15305,6 +15305,7 @@ desktop.launchers.mios-svc-forge.comment  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_
 desktop.launchers.mios-svc-forge.icon  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_ICON
 desktop.launchers.mios-svc-forge.categories  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_CATEGORIES
 desktop.launchers.mios-svc-forge.keywords  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_KEYWORDS
+desktop.portal.builder.network  MIOS_DESKTOP_PORTAL_BUILDER_NETWORK
 desktop.launchers.mios-svc-forge.ai_hint  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_AI_HINT
 desktop.launchers.mios-svc-guacamole.port_key  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_PORT_KEY
 desktop.launchers.mios-svc-guacamole.title  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_TITLE

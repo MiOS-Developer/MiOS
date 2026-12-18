@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
+import tomllib
+VENDOR = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
 # Sibling modules (mios_toml) always come from this checkout. MIOS_LAUNCHER_DIR
 # selects only which mios_worker_launch.py is under test, e.g. a pre-change copy.
 sys.path.insert(0, str(ROOT / "usr" / "lib" / "mios"))
@@ -1134,20 +1136,30 @@ class WorktreeWitnessTests(unittest.TestCase):
     def test_ensure_head_worktree_from_root_generates_owned_git_worktree(self):
         fake_home = Path(self.temp.name) / "home"
         fake_home.mkdir()
-        wt, rev, created = launcher.ensure_head_worktree(
-            "agy", data={"workspace": {"root": str(self.temp.name), "primary": "owned"}},
-            cwd="/", home=str(fake_home),
-        )
+        data = {"workspace": {"root": str(self.temp.name), "primary": "owned"},
+                "mcp": VENDOR["mcp"]}
+        wt_root, _, _ = launcher._worktree_settings(data, fake_home)
+        wt, rev, created = launcher.ensure_head_worktree("agy", data=data, cwd="/", home=str(fake_home))
         self.assertTrue(created)
         self.assertNotEqual(wt, str(self.root))
-        self.assertTrue(wt.startswith(str(fake_home / "wt" / "mios-workspaces")))
+        self.assertTrue(wt.startswith(str(wt_root)))
         wt_rev, wt_common = launcher.worktree_identity(wt)
         root_rev, root_common = launcher.worktree_identity(str(self.root))
         self.assertEqual(wt_rev, rev)
         self.assertEqual(wt_rev, root_rev)
         self.assertEqual(wt_common, root_common)
         # Spawning a worker worktree from the generated head worktree shares common dir & revision
-        worker_wt = launcher.ensure_worker_worktree(wt, "worker-1", rev, home=str(fake_home))
+        worker_wt = launcher.ensure_worker_worktree(wt, "worker-1", rev, data=data, home=str(fake_home))
+        self.assertTrue(worker_wt.startswith(str(wt_root)))
+        # A host override of the root moves new worktrees, nothing else changes.
+        moved = Path(self.temp.name) / "agents-volume"
+        override = {**data, "mcp": {**data["mcp"], "tmux": {**data["mcp"]["tmux"], "workspace": {
+            **data["mcp"]["tmux"]["workspace"],
+            "worktrees": {**data["mcp"]["tmux"]["workspace"]["worktrees"], "root": str(moved)}}}}}
+        self.assertTrue(launcher.ensure_worker_worktree(wt, "worker-2", rev, data=override,
+                                                        home=str(fake_home)).startswith(str(moved)))
+        with self.assertRaises(launcher.Blocked):
+            launcher.ensure_worker_worktree(wt, "worker-3", rev, data={}, home=str(fake_home))
         self.assertNotEqual(worker_wt, wt)
         w_rev, w_common = launcher.worktree_identity(worker_wt)
         self.assertEqual(w_rev, rev)
