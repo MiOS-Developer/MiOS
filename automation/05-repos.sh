@@ -7,6 +7,20 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/packages.sh"
 source "${SCRIPT_DIR}/lib/common.sh"
+source "${SCRIPT_DIR}/lib/repo-hygiene.sh"
+
+# A packit COPR project lives only as long as the upstream pull request it was
+# built for. A .repo for one inherited from the base 404s on every metadata
+# refresh afterwards, so it goes before the first dnf call of the build. A live
+# host's repositories are the operator's: they are reported, not removed.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    while IFS= read -r _packit_repo; do
+        [[ -n "$_packit_repo" ]] && mios_warn "ephemeral packit COPR repo left in place on a live host: ${_packit_repo}"
+    done < <(mios_ephemeral_repo_files "")
+else
+    mios_log "Remove ephemeral packit COPR repos"
+    mios_purge_ephemeral_repos ""
+fi
 
 mios_log "Elevate base repos to priority 98"
 if [[ -d /etc/yum.repos.d ]]; then
@@ -31,22 +45,26 @@ fi
 # projection of [versions].fedora -- comparing against it would compare the
 # SSOT with itself. The base's RPM database is not overlaid: the package that
 # provides system-release carries the base's release as its version.
-_base_fver="$(rpm -q --whatprovides system-release --qf '%{VERSION}\n' 2>/dev/null | grep -m1 -E '^[0-9]+$' || true)"
-if [[ -z "$_base_fver" ]]; then
-    # No RPM answer: only an unmodified Fedora os-release is evidence.
-    for _osr in /etc/os-release /usr/lib/os-release; do
-        [[ -r "$_osr" ]] || continue
-        if grep -Eq '^ID="?fedora"?$' "$_osr"; then
-            _base_fver="$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9][0-9]*\)"\{0,1\}$/\1/p' "$_osr")"
-        fi
-        break
-    done
-fi
+# mios_base_release (lib/repo-hygiene.sh) reads it, falling back to an
+# unmodified Fedora os-release when the RPM database has no answer.
+_base_fver="$(mios_base_release "")"
 if [[ -z "$_base_fver" ]]; then
     mios_warn "neither the RPM database nor a Fedora os-release names the base's release; using [versions].fedora=${_fver} unchecked"
 elif [[ "$_base_fver" != "$_fver" ]]; then
     mios_err "the base image is Fedora ${_base_fver} but mios.toml [versions].fedora is ${_fver}; set it to ${_base_fver}"
     exit 1
+fi
+
+# $releasever is pinned to the base's release: the overlaid os-release carries
+# the MiOS project version in VERSION_ID, and PackageKit resolves $releasever
+# from that field. The RPM answer wins; [versions].fedora stands in only when
+# the base named no release and the check above could not run. A live host
+# follows [bootstrap.linux].pin_releasever.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 && "${MIOS_BOOTSTRAP_LINUX_PIN_RELEASEVER:-true}" != true ]]; then
+    mios_skip "\$releasever is not pinned ([bootstrap.linux].pin_releasever is off)"
+else
+    mios_pin_releasever "" "${_base_fver:-$_fver}"
+    mios_ok "Pinned dnf \$releasever to ${_base_fver:-$_fver} (/etc/dnf/vars/releasever)"
 fi
 
 mios_log "Import Fedora ${_fver} GPG key"

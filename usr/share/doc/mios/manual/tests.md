@@ -720,9 +720,9 @@ must be named by the literal check.
 CI-only extras the dev image does not carry: sandbox tests (bubblewrap),
 composefs sealing (mkcomposefs, composefs-info), unit verification
 (systemd-analyze), the lint tier's pwsh and the analyzer's .NET runtime, and
-test-ukify-stage's real-compiler tier (ukify + the systemd-boot EFI stub; the
-image's own kernel is the input). A suite that cannot run its live tier exits
-77, which fails unless [ci.tool_skips] registers it: provide the tool here.
+the systemd-boot EFI program test-usb-format installs. A suite that cannot run
+its live tier exits 77, which fails unless [ci.tool_skips] registers it:
+provide the tool here.
 
 <!-- mios-src:da7776b618c7 from usr/share/mios/mios.toml:12330-12335 -->
 ### names-registry.py is deleted (task_1713); the probe plants...

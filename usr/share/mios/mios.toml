@@ -4123,6 +4123,25 @@ allow_ssh              = true
 allow_cockpit          = true   # opens 9090/tcp
 allow_libvirt_bridge   = true   # for VM networking
 
+# ----------------------------------------------------------------------------
+# [registry] -- how image pulls survive anonymous-registry rate limits (HTTP 429).
+# mios-registry-config renders these into /etc/containers/registries.conf.d and
+# containers.conf.d at first boot, and `mios-registry-config pull` is the bounded
+# retry wrapper for service pulls. Credentials are NEVER stored here: auth_file
+# names a podman auth.json path (login once with `podman login --authfile`).
+# ----------------------------------------------------------------------------
+[registry]
+enable      = true
+# Operator-selected pull-through mirrors, tried before the origin registry:
+#   mirrors = [{ location = "docker.io", mirror = "mirror.example.net/dockerhub", insecure = false }]
+mirrors     = []
+auth_file   = ""     # "" = podman default; else an auth.json path (a reference, never a value)
+retries     = 3      # podman --retry: bounded attempts per pull (0 disables)
+retry_delay = "10s"  # podman --retry-delay between attempts
+# After the bounded retries fail on a 429, the recovery policy: "use-local" accepts an
+# already-present local image, "fail" stops with a diagnostic.
+on_rate_limit = "use-local"
+
 # K3s advertises this host's address via its explicit --node-ip CLI flag.
 # Empty retains upstream detection. Set a node's mesh address in its host
 # overlay; never derive it from the machine building the image. A dual-stack
@@ -13496,6 +13515,18 @@ machine_os_tag  = "6.2"
 # GHCR package ownership does not follow repository transfers. Publish in
 # the current repository organization with its repository-scoped token.
 machine_os_mirror = "ghcr.io/mios-developer/machine-os"
+
+[install.answer]
+# Zero-touch identity (mios-install filesystem --skip-finalize). The answer file is
+# resolved from the filesystem labelled `label` (file name `file`), then from `url`
+# ("" = none), then by prompting on a TTY; with none of them the install fails before
+# touching the disk. Its mesh.preauth_key and cluster.k3s_token become systemd-creds
+# ciphertext in /etc/credstore.encrypted (never a plain file); mesh.login_server becomes
+# [tailscale].login_server in the host tier. See tools/native/mios-install/src/answer.rs.
+label         = "MiOS-Repo"
+file          = "mios-answer.toml"
+url           = ""
+url_timeout_s = 30
 
 [bootc_install]
 # Read by mios-install and `mios-unit-gen bootc-install` (ADR-0014).
@@ -26022,7 +26053,7 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 "legibility.file_budget.domains.data.max_files" = "Operator decision in the 12-10 main-red census: re-baselined to main's measured count at 3a5a2f758 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged"
 "legibility.file_budget.domains.tools.max_files" = "Operator decision in the 12-10 main-red census: re-baselined to main's measured count at 3a5a2f758 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged"
 "legibility.file_budget.domains.misc.max_files" = "Operator decision in the 12-10 main-red census: re-baselined to main's measured count at 3a5a2f758 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged"
-"ci.max_exempt_suites" = "Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling to 6, once Hermes supports 3.15"
+"ci.max_exempt_suites" = "Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling drops by one, once Hermes supports 3.15. Lowered 7 -> 6 when tests/test-directory-dispatch.sh entered the unit tier (task_2329)"
 "laws.projection_registry.max_exempt" = "Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)"
 
 # Global relay capacity can scale within this explicit bound. The ratchet gate
@@ -26286,6 +26317,12 @@ max_key_divergence = 0
 # Python's repr of nested arrays/tables, which needs preserve_order on
 # the toml crate to match -- task_2317, with a toolchain that can link.
 max_value_divergence = 0
+# Every tier-file write keeps the content it replaces here, one folder per tier file, mode 0600;
+# `mios-resolver rollback` restores one. A login that may not write here (its own user tier) keeps
+# its versions under $XDG_STATE_HOME/mios/config-history instead.
+config_history_dir = "/var/lib/mios/config-history"
+# Versions kept per tier file; 0 keeps none.
+config_history_keep = 10
 
 [tasks]
 # AGY task hygiene ratchet over the frozen AGY-TASKS.md. Duplicate task IDs make dependencies ambiguous.
@@ -27270,7 +27307,6 @@ mirror_files = [
   "installation/mios-common.sh",
   "installation/mios-install.sh",
   "installation/mios-install.ps1",
-  "installation/bin/7z.dll",
   # The Linux installer names the login with it before this repo is on the machine.
   "usr/libexec/mios/user/uid_enforce.py",
   # The one MiOS dev image; the same bytes build from either repo root.
@@ -27825,8 +27861,8 @@ package_sets = ["devcontainer", "tmux-desktop-build"]  # the second builds the s
 repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.rpm"]
 # CI-only extras the harness needs beyond that set: sandbox tests (bubblewrap),
 # composefs sealing (mkcomposefs, composefs-info), unit verification
-# (systemd-analyze), the lint tier's pwsh and a Fedora-built .NET SDK, and
-# the real OVMF firmware/descriptor
+# (systemd-analyze), the lint tier's pwsh and a Fedora-built .NET SDK, the
+# systemd-boot EFI program test-usb-format installs, and the real OVMF firmware/descriptor
 # package used by the Xbox firmware regression. A suite that cannot run its live
 # tier exits 77, which fails unless [ci.tool_skips] registers it: provide the tool here.
 # Desktop resilience runs real offscreen QML/lint and a non-activating GObject D-Bus fixture.
@@ -27840,7 +27876,7 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
-            "systemd-ukify", "systemd-boot-unsigned", "lua", "edk2-ovmf",
+            "systemd-boot-unsigned", "lua", "edk2-ovmf",
             "quickshell", "qt6-qtdeclarative-devel", "python3-gobject",
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
             "openssh", "postgresql-server"]
@@ -27888,6 +27924,7 @@ unit = [
     "tests/powershell/run-pester.sh",
     "tests/test-baresafe-emit.py",
     "tests/test-sandbox-seccomp.sh",
+    "tests/test-directory-dispatch.sh",
     "tests/test-powershell-flatten.sh",
     "tests/test-pgvector-major-upgrade.sh",
     "tests/test-mios-manual-harvest.sh",
@@ -27897,6 +27934,7 @@ unit = [
     "tests/test-hermes-browser-launch.py",
     "tests/test-agent-browser-capability.py",
     "tests/test-postcheck-unit-execs.sh",
+    "tests/test-repo-hygiene.sh",
     "tests/test-chrony-ptp-dropin.sh",
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
@@ -27976,6 +28014,7 @@ unit = [
     "tests/test-subuid-alloc.py",
     "tests/test-egpu-hotplug.py",
     "tests/test-adguard-dns.py",
+    "tests/test-uki-cmdline.py",
     "tests/test-sbom-export.py",
     "tests/test-cosign-publish.py",
     "tests/test-ebpf.py",

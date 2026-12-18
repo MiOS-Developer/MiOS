@@ -1309,6 +1309,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shlex 2.0.1",
+ "tempfile",
  "thiserror 1.0.69",
  "toml",
 ]

@@ -645,6 +645,31 @@ class TestTailscaleSync(unittest.TestCase):
         tmp_key = calls[0].split("--auth-key=file:", 1)[1].split()[0]
         self.assertFalse(os.path.exists(tmp_key), f"temporary key copy left at {tmp_key}")
 
+    def test_enrolls_from_the_install_credential(self) -> None:
+        """The unit's ImportCredential=mios.tailscale.authkey puts the install answer's key in
+        $CREDENTIALS_DIRECTORY; the sync runs `tailscale up` with that file."""
+        with tempfile.TemporaryDirectory() as cd:
+            with open(os.path.join(cd, "mios.tailscale.authkey"), "w") as f:
+                f.write(_KEY)
+            out: dict = {}
+            calls = run_sync(_SCRIPT, _CLOUD + 'login_server = "https://hs.example"\n', {},
+                             state="NeedsLogin", out=out,
+                             extra_env={"CREDENTIALS_DIRECTORY": cd})
+        ups = [c for c in calls if c.startswith("up ")]
+        self.assertEqual(len(ups), 1, calls)
+        self.assertIn("--login-server=https://hs.example", ups[0])
+        self.assertIn(f"--auth-key=file:{cd}/mios.tailscale.authkey", ups[0])
+        self.assertNotIn(_KEY, ups[0])
+        self.assertEqual(out.get("seen_key"), _KEY)
+        self.assertEqual(out["rc"], 0)
+
+    def test_a_headscale_node_without_a_key_fails_instead_of_succeeding(self) -> None:
+        out: dict = {}
+        calls = run_sync(_SCRIPT, _CLOUD + 'login_server = "https://hs.example"\n', {},
+                         state="NeedsLogin", out=out)
+        self.assertEqual([c for c in calls if c.startswith("up ")], [])
+        self.assertEqual(out["rc"], 1)
+
     def test_socket_argument_addresses_tailscaled(self) -> None:
         calls = run_sync(_SCRIPT, _CLOUD, {}, args=("--socket=/run/ts/x.sock",))
         self.assertEqual(len(calls), 1, calls)

@@ -1,0 +1,14 @@
+# AI-hint: Renders [registry] mirrors and pull-retry settings from mios.toml into /etc/containers before any service pulls an image.
+# AI-doc: usr/share/doc/mios/manual/system.md
+[Unit]
+Description='MiOS' registry mirror and pull-retry config
+Before=network-online.target
+ConditionPathExists=/usr/libexec/mios/mios-registry-config
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/mios/mios-registry-config render
+
+[Install]
+WantedBy=multi-user.target
