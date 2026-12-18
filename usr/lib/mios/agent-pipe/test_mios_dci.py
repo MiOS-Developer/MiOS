@@ -34,6 +34,8 @@ def t_schema():
     props = s.get("properties") or {}
     check("schema: has act/content/confidence/targets props",
           {"act", "content", "confidence", "targets"}.issubset(props))
+    check("schema: derived from the pydantic model",
+          e._derive_act_schema(e._DciActModel) == s and s["required"] == ["act", "content", "confidence"])
     check("schema: act enum IS _DCI_ACT_NAMES",
           props.get("act", {}).get("enum") == e._DCI_ACT_NAMES)
     check("schema: confidence is bounded 0..1",

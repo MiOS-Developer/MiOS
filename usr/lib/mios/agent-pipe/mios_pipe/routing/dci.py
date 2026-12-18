@@ -3,30 +3,31 @@
 
 from __future__ import annotations
 
-from mios_lanes_resolver import _pick_inference_backend, _inference_headers
+from mios_lanes_resolver import _pick_inference_backend, _inference_headers  # type: ignore[attr-defined]  # runtime re-export shim
 
 import asyncio
 import json
 import logging
 import os
 import re
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
+from pydantic import BaseModel, Field
 
-from mios_jsonsalvage import loads_lenient as _loads_lenient
-from mios_config import _STACK_MODEL, _LIGHT_BASE, _toml_section
+from mios_jsonsalvage import loads_lenient as _loads_lenient  # type: ignore[attr-defined]  # runtime re-export shim
+from mios_config import _STACK_MODEL, _LIGHT_BASE, _toml_section  # type: ignore[attr-defined]  # runtime re-export shim
 from mios_pipe.dbwrite import tool_call_sql
 
 log = logging.getLogger("mios-agent-pipe")
 
-_db_post = None
-_db_create = None
-_db_fire = None
-_apply_outbound_auth = None
+_db_post: Any = None
+_db_create: Any = None
+_db_fire: Any = None
+_apply_outbound_auth: Any = None
 
-def configure(*, db_post=None, db_create=None, db_fire=None,
-              apply_outbound_auth=None) -> None:
+def configure(*, db_post: Any = None, db_create: Any = None, db_fire: Any = None,
+              apply_outbound_auth: Any = None) -> None:
     """Inject the server.py runtime helpers the DCI flow/critic call back into."""
     global _db_post, _db_create, _db_fire, _apply_outbound_auth
     if db_post is not None:
@@ -47,7 +48,7 @@ DCI_ENDPOINT = os.environ.get(
 DCI_TIMEOUT_S = int(os.environ.get("MIOS_AGENT_PIPE_DCI_TIMEOUT_S", "20"))
 DCI_MAX_TOKENS = int(os.environ.get("MIOS_AGENT_PIPE_DCI_MAX_TOKENS", "400"))
 
-_DCI_ACTS: dict[str, dict] = {
+_DCI_ACTS: dict[str, dict[str, str]] = {
     "frame":         {"family": "orienting",   "intent": "establish the problem definition"},
     "clarify":       {"family": "orienting",   "intent": "request or supply clarification"},
     "reframe":       {"family": "orienting",   "intent": "restate the problem with a shifted lens"},
@@ -64,22 +65,46 @@ _DCI_ACTS: dict[str, dict] = {
     "recommend":     {"family": "decisional",  "intent": "advance a specific action / decision"},
 }
 
-_DCI_ACT_NAMES = sorted(_DCI_ACTS.keys())
+_DCI_ACT_NAMES: list[str] = sorted(_DCI_ACTS.keys())
 
-_DCI_ACT_SCHEMA: dict = {
-    "type": "object",
-    "properties": {
-        "act":        {"type": "string", "enum": _DCI_ACT_NAMES,
-                       "description": "Which of the 14 DCI epistemic acts you are emitting."},
-        "content":    {"type": "string",
-                       "description": "Free-form payload, 1-3 sentences. Mirror the chat language."},
-        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0,
-                       "description": "0.0 = highly uncertain; 1.0 = certain."},
-        "targets":    {"type": "array", "items": {"type": "string"},
-                       "description": "Optional list of prior act-ids this act addresses (Phase B.2 tension tracking)."},
-    },
-    "required": ["act", "content", "confidence"],
-}
+
+_ACT_ENUM_EXTRA: dict[str, Any] = {"enum": _DCI_ACT_NAMES}
+
+
+class _DciActModel(BaseModel):
+    """Typed shape of one DCI act. The wire schema is DERIVED from this model
+    (see _derive_act_schema), so a field added here reaches the model's
+    structured-output contract and cannot drift from the act vocabulary."""
+
+    act: str = Field(
+        json_schema_extra=_ACT_ENUM_EXTRA,
+        description=f"Which of the {len(_DCI_ACTS)} DCI epistemic acts you are emitting.")
+    content: str = Field(
+        description="Free-form payload, 1-3 sentences. Mirror the chat language.")
+    confidence: float = Field(
+        ge=0.0, le=1.0, description="0.0 = highly uncertain; 1.0 = certain.")
+    targets: list[str] = Field(
+        default_factory=list,
+        description="Optional list of prior act-ids this act addresses (Phase B.2 tension tracking).")
+
+
+_SCHEMA_KEY_ORDER = ("type", "enum", "items", "minimum", "maximum", "description")
+
+
+def _derive_act_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Project a pydantic model onto the compact wire schema: no titles, a
+    fixed key order, required = the fields without defaults."""
+    raw = model.model_json_schema()
+    props: dict[str, Any] = {}
+    for name, spec in raw["properties"].items():
+        clean = {k: v for k, v in spec.items() if k != "title" and k != "default"}
+        ordered = {k: clean.pop(k) for k in _SCHEMA_KEY_ORDER if k in clean}
+        props[name] = {**ordered, **clean}
+    return {"type": "object", "properties": props,
+            "required": list(raw.get("required", []))}
+
+
+_DCI_ACT_SCHEMA: dict[str, Any] = _derive_act_schema(_DciActModel)
 
 _DCI_CRITIC_SYSTEM = (
     "You are a DCI Challenger agent (Deliberative Collective\n"
@@ -120,7 +145,7 @@ DCI_FLOW_R_MAX = int(os.environ.get("MIOS_AGENT_PIPE_DCI_FLOW_R_MAX", "3"))
 DCI_FLOW_TIMEOUT_S = int(os.environ.get(
     "MIOS_AGENT_PIPE_DCI_FLOW_TIMEOUT_S", "20"))
 
-_PERSONA_ALLOWED_ACTS: dict[str, set] = {
+_PERSONA_ALLOWED_ACTS: dict[str, set[str]] = {
     "framer":     {"frame", "clarify", "reframe"},
     "explorer":   {"propose", "extend", "spawn"},
     "challenger": {"ask", "challenge"},
@@ -130,7 +155,7 @@ _PERSONA_ALLOWED_ACTS: dict[str, set] = {
 
 _DCI_DISSENT_ACTS = frozenset(_PERSONA_ALLOWED_ACTS["challenger"])
 
-def _persona_prompt(role: str, role_desc: str, allowed_acts: set) -> str:
+def _persona_prompt(role: str, role_desc: str, allowed_acts: set[str]) -> str:
     """Build a hard-constraint persona prompt: MUST emit one of the
     listed acts, with each act's intent inline so the model picks
     the right one for its cognitive role."""
@@ -198,8 +223,8 @@ async def _dci_call_persona(
     persona_name: str,
     system_prompt: str,
     user_text: str,
-    workspace: dict,
-) -> Optional[dict]:
+    workspace: dict[str, Any],
+) -> Optional[dict[str, Any]]:
     """One persona round: gives the persona the workspace state +
     asks for ONE typed act. Returns the parsed act dict (with
     persona name appended) or None on any error."""
@@ -270,14 +295,14 @@ async def _dci_call_persona(
 
 async def run_dci_flow(
     user_text: str,
-    envelope: dict,
+    envelope: dict[str, Any],
     *,
     session_id: Optional[str] = None,
     r_max: Optional[int] = None,
-) -> dict:
+) -> dict[str, Any]:
     if r_max is None:
         r_max = DCI_FLOW_R_MAX
-    workspace: dict = {
+    workspace: dict[str, Any] = {
         "user_prompt":  user_text[:600],
         "envelope":     {
             "tool":    (envelope.get("tool_call") or {}).get("function", {}).get("name"),
@@ -290,8 +315,8 @@ async def run_dci_flow(
         "challenges":   [],    # Challenger acts
         "syntheses":    [],    # Integrator non-final acts
     }
-    rounds: list = []
-    decision: Optional[dict] = None
+    rounds: list[Any] = []
+    decision: Optional[dict[str, Any]] = None
     for r_idx in range(1, r_max + 1):
         round_acts = []
         for persona_name, system_prompt in _DCI_PERSONAS:
@@ -386,7 +411,7 @@ DCI_FLOW_TRIGGER_CONF = float(os.environ.get(
 
 async def critic_then_maybe_flow(
     user_text: str,
-    envelope: dict,
+    envelope: dict[str, Any],
     *,
     session_id: Optional[str] = None,
 ) -> None:
@@ -426,10 +451,10 @@ async def critic_then_maybe_flow(
 
 async def dci_critic_pass(
     user_text: str,
-    envelope: dict,
+    envelope: dict[str, Any],
     *,
     session_id: Optional[str] = None,
-) -> Optional[dict]:
+) -> Optional[dict[str, Any]]:
     if not DCI_ENABLED or not user_text:
         return None
     compact = {
