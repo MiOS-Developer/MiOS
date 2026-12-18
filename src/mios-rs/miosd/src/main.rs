@@ -901,6 +901,14 @@ enum Commands {
         #[arg(long)]
         shell: bool,
     },
+    /// Resolve [packages.<section>] (list = deduped requires_sections closure, enabled = enable state)
+    /// over the MIOS_TOML / user / host / vendor override cascade; mirrors automation/lib/packages.sh
+    Packages {
+        /// `list` or `enabled`
+        action: String,
+        /// Section name under [packages.*]
+        section: String,
+    },
     /// Render ports from mios.toml to install.env with stack_id offset
     RenderPorts {
         /// Input TOML file path
@@ -1677,6 +1685,194 @@ fn operator_image_hash(root: &std::path::Path) -> Result<String, String> {
         return Err("mios-credential bake-hash did not print one sha512-crypt hash".into());
     }
     Ok(hash)
+}
+
+/// Override cascade of automation/lib/packages.sh, highest priority first.
+fn packages_cascade() -> Vec<std::path::PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    let mut c: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(t) = std::env::var("MIOS_TOML") {
+        if !t.is_empty() {
+            c.push(t.into());
+        }
+    }
+    c.push(format!("{home}/.config/mios/mios.toml").into());
+    for p in [
+        "/etc/mios/mios.toml",
+        "/ctx/mios-bootstrap/mios.toml",
+        "/usr/share/mios/mios.toml",
+        "/ctx/usr/share/mios/mios.toml",
+    ] {
+        c.push(p.into());
+    }
+    c.retain(|p| p.is_file());
+    c
+}
+
+fn packages_str_array(v: &toml::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn packages_authoritative(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Table(t) => t.iter().any(|(k, x)| {
+            (k == "build_catalog_authoritative" && x.as_bool() == Some(true))
+                || packages_authoritative(x)
+        }),
+        _ => false,
+    }
+}
+
+enum PkgErr {
+    /// Authoritative catalog missing/unreadable/lacking the section (shell rc 2).
+    Catalog(String),
+    /// Root section undeclared or empty (shell rc 1, silent for get_packages).
+    Undeclared,
+    Other(String),
+}
+
+fn packages_section_table(doc: &toml::Value, section: &str) -> Option<toml::Value> {
+    doc.get("packages")?.get(section).cloned()
+}
+
+fn packages_load(path: &std::path::Path) -> Option<toml::Value> {
+    std::fs::read_to_string(path).ok()?.parse::<toml::Value>().ok()
+}
+
+/// `_get_raw_packages`: first cascade file declaring the section with a non-empty list.
+fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<String>, PkgErr> {
+    for f in cascade {
+        let Some(doc) = packages_load(f) else { continue };
+        let Some(tbl) = packages_section_table(&doc, section) else {
+            continue;
+        };
+        let pkgs = if packages_authoritative(&doc) {
+            let cat = f.parent().unwrap_or(std::path::Path::new(".")).join("package_sets.json");
+            let raw = std::fs::read_to_string(&cat).map_err(|_| {
+                PkgErr::Catalog(format!("authoritative package catalog is missing: {}", cat.display()))
+            })?;
+            let json: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+                PkgErr::Catalog("authoritative package_sets.json is unreadable".into())
+            })?;
+            let entry = json
+                .as_array()
+                .and_then(|a| a.iter().find(|e| e["name"].as_str() == Some(section)))
+                .ok_or_else(|| {
+                    PkgErr::Catalog(format!("authoritative package_sets.json lacks [packages.{section}]"))
+                })?;
+            entry["pkgs"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default()
+        } else {
+            tbl.get("pkgs").map(packages_str_array).unwrap_or_default()
+        };
+        if !pkgs.is_empty() {
+            return Ok(pkgs);
+        }
+    }
+    Err(PkgErr::Undeclared)
+}
+
+/// `get_package_list_setting`: first file defining the field wins, even when empty.
+fn packages_requires(cascade: &[std::path::PathBuf], section: &str) -> Vec<String> {
+    for f in cascade {
+        let Some(doc) = packages_load(f) else { continue };
+        if let Some(v) = packages_section_table(&doc, section).and_then(|t| t.get("requires_sections").cloned()) {
+            return packages_str_array(&v);
+        }
+    }
+    Vec::new()
+}
+
+fn packages_enabled(cascade: &[std::path::PathBuf], section: &str) -> bool {
+    for f in cascade {
+        let Some(doc) = packages_load(f) else { continue };
+        if let Some(t) = packages_section_table(&doc, section) {
+            return t.get("enable").and_then(|e| e.as_bool()) != Some(false);
+        }
+    }
+    true
+}
+
+fn packages_closure(
+    cascade: &[std::path::PathBuf],
+    section: &str,
+    trail: &mut Vec<String>,
+    out: &mut Vec<String>,
+) -> Result<(), PkgErr> {
+    if trail.iter().any(|t| t == section) {
+        return Err(PkgErr::Other(format!(
+            "cyclic section dependency: {} {section}",
+            trail.join(" ")
+        )));
+    }
+    let pkgs = match packages_raw(cascade, section) {
+        Ok(p) => p,
+        Err(PkgErr::Undeclared) if !trail.is_empty() => {
+            return Err(PkgErr::Other(format!("[packages.{section}].pkgs is empty or undefined")))
+        }
+        Err(e) => return Err(e),
+    };
+    trail.push(section.to_string());
+    for dep in packages_requires(cascade, section) {
+        if !packages_enabled(cascade, &dep) {
+            return Err(PkgErr::Other(format!("[packages.{section}] requires disabled [packages.{dep}]")));
+        }
+        packages_closure(cascade, &dep, trail, out)?;
+    }
+    trail.pop();
+    for p in pkgs {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// Exit codes: 0 ok / enabled, 1 error or disabled, 12 catalog error, 13 root undeclared.
+fn run_packages(action: &str, section: &str) -> i32 {
+    let cascade = packages_cascade();
+    match action {
+        "enabled" => {
+            if packages_enabled(&cascade, section) {
+                println!("true");
+                0
+            } else {
+                println!("false");
+                1
+            }
+        }
+        "list" => {
+            let mut out = Vec::new();
+            match packages_closure(&cascade, section, &mut Vec::new(), &mut out) {
+                Ok(()) => {
+                    println!("{}", out.join(" "));
+                    0
+                }
+                Err(PkgErr::Undeclared) => 13,
+                Err(PkgErr::Catalog(m)) => {
+                    eprintln!("[miosd] packages: {m}");
+                    12
+                }
+                Err(PkgErr::Other(m)) => {
+                    eprintln!("[miosd] packages: {m}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("[miosd] packages: unknown action '{action}' (list|enabled)");
+            64
+        }
+    }
 }
 
 fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -2530,6 +2726,9 @@ async fn main() {
                 let config = mios_config::MiosConfig::load_default().unwrap_or_default();
                 println!("{:#?}", config);
             }
+        }
+        Commands::Packages { action, section } => {
+            std::process::exit(run_packages(action, section));
         }
         Commands::RenderPorts { toml, out } => {
             if let Err(e) = run_render_ports(toml, out) {
