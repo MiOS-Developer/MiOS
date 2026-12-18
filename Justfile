@@ -99,6 +99,10 @@ audit-provisioning:
 flight-status:
     @bash ./usr/libexec/mios/flight-control.sh || true   # canonical path (was ./tools/, missing -> broke build/iso); status display is non-fatal
 
+# Fresh checkout: render the per-CLI role shims (.claude/agents, .codex, .gemini, .opencode, .vibe) from the one source.
+dev-setup:
+    python3 tools/render-mios-workspace-agent.py
+
 init:
     sudo ./tools/mios-overlay.sh
 
