@@ -31909,3 +31909,23 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# ----------------------------------------------------------------------------
+# [windows.driver_pack] -- offline NIC/WLAN/storage driver pack for Windows media (task 2534).
+# Read by tools/windows/Export-MiOSDrivers.ps1: stages vendor INF packages into `dest`, then (with -Wim)
+# runs `DISM /Add-Driver /Recurse` against each `indices` image of install.wim and boot.wim so Windows
+# installs with working networking and no internet during OOBE. Only INF classes in `classes` and PCI
+# vendor ids in `vendor_ids` are admitted; everything else is skipped.
+# ----------------------------------------------------------------------------
+[windows.driver_pack]
+dest       = "M:\\drivers"
+classes    = ["Net", "SCSIAdapter", "HDC"]
+indices    = [1]
+recurse    = true
+force_unsigned = false
+unattend_fragment = "driver-paths.unattend.xml"
+
+[windows.driver_pack.vendor_ids]
+Intel    = "8086"
+Realtek  = "10EC"
+MediaTek = "14C3"
