@@ -2755,6 +2755,27 @@ check_agentpipe_mypy() {
     fi
 }
 
+# --- agent-pipe coverage floor (pytest-cov on mios_pipe; degrade-open without pytest) ---
+check_agentpipe_coverage() {
+    echo "[98-drift-checks] agent-pipe coverage floor (pytest --cov-fail-under)"
+    local runner="$ROOT/usr/lib/mios/agent-pipe/run_tests.py" floor="${MIOS_AGENTPIPE_COVERAGE_FLOOR:-1}"
+    [[ -f "$runner" ]] || { _violation "agent-pipe run_tests.py missing"; return; }
+    if ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import pytest, pytest_cov" >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "pytest/pytest-cov missing under MIOS_DRIFT_REQUIRE_TOOLS=1"
+        else
+            echo "[98-drift-checks]   WARNING: pytest/pytest-cov missing, skipping coverage gate" >&2
+        fi
+        return 0
+    fi
+    local out
+    if out="$(python3 "$runner" --cov-fail-under "$floor" 2>&1)"; then
+        echo "[98-drift-checks]   agent-pipe coverage floor ${floor}% met"
+    else
+        _violations_from "check_agentpipe_coverage: " "$(tail -n 20 <<<"$out")"
+    fi
+}
+
 check_test_hermeticity() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py test-hermeticity
@@ -4240,6 +4261,7 @@ main() {
     check_rechunk_budget
     check_python_lint
     check_agentpipe_mypy
+    check_agentpipe_coverage
     check_test_hermeticity
     check_negative_test_coverage
     check_soft_mode_not_committed
