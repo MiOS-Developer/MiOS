@@ -149,8 +149,14 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read_to_string(&ssot) else {
         return die(&format!("{} could not be read", ssot.display()));
     };
-    let Ok(parsed) = text.parse::<toml::Value>() else {
-        return die(&format!("{} did not parse", ssot.display()));
+    let parsed = match text.parse::<toml::Value>() {
+        Ok(p) => p,
+        Err(e) => {
+            // Point at the broken byte range in the SSOT, not just its path.
+            let diag = mios_diag::toml_error(&ssot, &text, &e);
+            eprintln!("{:?}", miette::Report::new(diag));
+            return ExitCode::from(2);
+        }
     };
     let Some(headroom) = int_field(&parsed, "legibility", HEADROOM_KEY) else {
         return die(&format!(
