@@ -29859,7 +29859,7 @@ RuntimeDirectory = 'mios-hermes-browser-worker'
 RuntimeDirectoryMode = '0700'
 "Environment#2" = ['XDG_RUNTIME_DIR=/run/mios-hermes-browser-worker', 'HERMES_BROWSER_HEADLESS=1']
 comment_1 = "# Dedicated CDP port + dedicated profile dir (isolated cookies/session from the\n# primary :9222 profile). kill_existing in the launcher is scoped to this\n# profile dir so it won't touch the primary browser."
-"Environment#3" = ['HERMES_BROWSER_CDP_PORT=9223', 'HERMES_BROWSER_PROFILE_DIR=/var/lib/mios/hermes-browser/profile-w2', 'HERMES_BROWSER_LOG=/var/lib/mios/hermes-browser/launch-w2.log']
+"Environment#3" = ['HERMES_BROWSER_CDP_PORT=${MIOS_PORTS_CHROME_CDP_WORKER:-9223}', 'HERMES_BROWSER_PROFILE_DIR=/var/lib/mios/hermes-browser/profile-w2', 'HERMES_BROWSER_LOG=/var/lib/mios/hermes-browser/launch-w2.log']
 StateDirectory = 'mios/hermes-browser/profile-w2'
 StateDirectoryMode = '0700'
 ExecStart = '/usr/libexec/mios/mios-hermes-browser start'
