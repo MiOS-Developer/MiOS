@@ -20,6 +20,7 @@ mod framerate;
 #[cfg(target_os = "linux")]
 mod head_feed;
 mod render_cdi;
+mod selinux;
 #[cfg(target_os = "linux")]
 mod headless;
 mod portal_spec;
@@ -561,6 +562,8 @@ enum Commands {
         #[command(subcommand)]
         action: resume::ResumeCommand,
     },
+    /// Render the build-time SELinux policy from [selinux]
+    RenderSelinux(selinux::RenderSelinuxArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
@@ -2359,6 +2362,12 @@ async fn main() {
         Commands::RenderCdi(args) => {
             if let Err(error) = render_cdi::run(args.clone()) {
                 eprintln!("[miosd] render-cdi: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderSelinux(args) => {
+            if let Err(error) = selinux::run(args.clone()) {
+                eprintln!("[miosd] render-selinux: {error}");
                 std::process::exit(1);
             }
         }
