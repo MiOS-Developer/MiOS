@@ -1,0 +1,9 @@
+<Benchmark><Rule id="a" severity="medium"/><Rule id="b" severity="low"/>
+<TestResult>
+<rule-result idref="a"><result>f&#97;il</result></rule-result>
+<rule-result idref="b"><result><![CDATA[fail]]></result></rule-result>
+<rule-result idref="c"><!-- c --><result>fail</result><result>pass</result></rule-result>
+<rule-result idref="d"><note><result>fail</result></note><result>pass</result></rule-result>
+<rule-result idref="e"><result/></rule-result>
+<rule-result idref="f"/>
+</TestResult></Benchmark>

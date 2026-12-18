@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<arf:asset-report-collection xmlns:arf="http://scap.nist.gov/schema/asset-reporting-format/1.1">
+ <arf:reports><arf:report><arf:content>
+ <x:TestResult xmlns:x="http://checklists.nist.gov/xccdf/1.2" id="tr">
+  <x:Benchmark/>
+  <x:rule-result idref="r_hi"><x:result>fail</x:result></x:rule-result>
+  <x:rule-result idref="r_med"><x:result> FAIL </x:result></x:rule-result>
+  <x:rule-result idref="r_low"><x:result>fail</x:result></x:rule-result>
+  <x:rule-result idref="r_none"><x:result>fail</x:result></x:rule-result>
+  <x:rule-result idref="r_own" severity="High"><x:result>fail</x:result></x:rule-result>
+  <x:rule-result idref="r_pass"><x:result>pass</x:result></x:rule-result>
+  <x:rule-result idref="r_hi2"><x:result>notapplicable</x:result></x:rule-result>
+ </x:TestResult>
+ <x:Rule xmlns:x="http://checklists.nist.gov/xccdf/1.2" id="r_hi" severity="high"/>
+ <x:Rule xmlns:x="http://checklists.nist.gov/xccdf/1.2" id="r_med" severity="medium"><x:title>m</x:title></x:Rule>
+ <x:Rule xmlns:x="http://checklists.nist.gov/xccdf/1.2" id="r_low" severity="low"/>
+ <x:Rule xmlns:x="http://checklists.nist.gov/xccdf/1.2" id="r_pass" severity="high"/>
+ <x:Rule xmlns:x="http://checklists.nist.gov/xccdf/1.2" id="r_hi2" severity="high"/>
+ </arf:content></arf:report></arf:reports>
+</arf:asset-report-collection>

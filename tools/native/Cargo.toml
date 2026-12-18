@@ -27,6 +27,7 @@ members = [
     "mios-launch",
     "mios-mcp-runner",
     "mios-mons",
+    "mios-oscap-gate",
     "mios-pc-control",
     "mios-pip-gravity",
     "mios-render-quadlets",
