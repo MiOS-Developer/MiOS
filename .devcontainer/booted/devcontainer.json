@@ -1,0 +1,25 @@
+{
+  "name": "MiOS Builder (booted, systemd PID 1)",
+  "build": {
+    "dockerfile": "../Containerfile",
+    "context": "..",
+    "args": {
+      "MIOS_IDENTITY_USERNAME": "user"
+    }
+  },
+  "privileged": true,
+  "overrideCommand": false,
+  "runArgs": [
+    "--entrypoint",
+    "/sbin/init"
+  ],
+  "containerEnv": {
+    "MIOS_AI_ENDPOINT": "http://localhost:8700/v1",
+    "MIOS_AI_ROLE": "builder",
+    "DEVLOOP_HARNESS": "embedded"
+  },
+  "postCreateCommand": "case \"$(systemctl is-system-running --wait)\" in running|degraded) ;; *) exit 1;; esac; [ ! -f MiOS/.devcontainer/boot-mios-systems.sh ] || bash MiOS/.devcontainer/boot-mios-systems.sh create",
+  "postStartCommand": "case \"$(systemctl is-system-running --wait)\" in running|degraded) ;; *) exit 1;; esac; [ ! -f MiOS/.devcontainer/boot-mios-systems.sh ] || bash MiOS/.devcontainer/boot-mios-systems.sh start",
+  "workspaceFolder": "/workspaces",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind"
+}

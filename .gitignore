@@ -132,6 +132,8 @@ $Recycle.Bin\**
 /.claude/*.lock
 !/.devcontainer/
 !/.devcontainer/devcontainer.json
+!/.devcontainer/booted/
+!/.devcontainer/booted/devcontainer.json
 !/.devcontainer/Dockerfile
 !/.devcontainer/Containerfile
 !/.devcontainer/fetch-installer.sh
