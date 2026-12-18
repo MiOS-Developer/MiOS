@@ -3840,6 +3840,45 @@ check_vendored_assets_non_stub() {
     fi
 }
 
+check_ps_env_parity() {
+    # globals.ps1 (Windows plane) vs env-baseline.txt on the SHARED keys; skips open without pwsh.
+    local ps="$ROOT/usr/libexec/mios/mios-env-snapshot.ps1"
+    local base="$ROOT/usr/share/mios/reference/env-baseline.txt"
+    local known="$ROOT/usr/share/mios/reference/ps-env-parity-known-drift.txt"
+    local globals="${MIOS_PS_ENV_PARITY_GLOBALS:-$ROOT/automation/lib/globals.ps1}"
+    if ! command -v pwsh >/dev/null 2>&1; then
+        [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]] && _violation "check_ps_env_parity: pwsh required (MIOS_DRIFT_REQUIRE_TOOLS=1)"
+        echo "[98-drift-checks]   check_ps_env_parity: pwsh absent, skipped"
+        return 0
+    fi
+    _need_python || return 0
+    if [[ ! -f "$ps" || ! -f "$base" || ! -f "$known" ]]; then
+        _violation "check_ps_env_parity: mios-env-snapshot.ps1, env-baseline.txt or ps-env-parity-known-drift.txt is missing"
+        return 0
+    fi
+    local tmp; tmp="$(mktemp)"
+    if ! env -i PATH=/usr/bin:/bin HOME="${TMPDIR:-/tmp}" pwsh -NoProfile -File "$ps" -Globals "$globals" > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"; _violation "check_ps_env_parity: mios-env-snapshot.ps1 failed"; return 0
+    fi
+    local out
+    out="$(python3 - "$base" "$tmp" "$known" <<'PY'
+import sys
+def load(p): return dict(l.rstrip("\n").split("=", 1) for l in open(p, encoding="utf-8") if "=" in l and not l.startswith("#"))
+b, p = load(sys.argv[1]), load(sys.argv[2])
+known = {l.strip() for l in open(sys.argv[3]) if l.strip() and not l.startswith("#")}
+bad = [k for k in sorted(set(b) & set(p)) if b[k] != p[k] and k not in known]
+for k in bad: print("%s: baseline=%r globals.ps1=%r" % (k, b[k][:60], p[k][:60]))
+PY
+)"
+    rm -f "$tmp"
+    if [[ -z "$out" ]]; then
+        echo "[98-drift-checks]   globals.ps1 matches env-baseline.txt on shared keys"
+    else
+        echo "$out" | head -n 20 >&2
+        _violation "globals.ps1 drifted from env-baseline.txt (check_ps_env_parity)"
+    fi
+}
+
 check_resolved_env_lossless() {
     local base_file="$ROOT/usr/share/mios/reference/env-baseline.txt"
     if [[ ! -f "$base_file" ]]; then
@@ -4525,6 +4564,7 @@ main() {
     check_userenv_parity
     check_globals_ports
     check_globals_image_parity
+    check_ps_env_parity
     check_tool_safe_floor
     check_dag_integrity
     check_names_registry
