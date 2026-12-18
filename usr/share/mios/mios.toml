@@ -4274,15 +4274,15 @@ container         = "mios-open-webui"
 listen_env        = "PORT"
 tailscale_service = "open-webui"
 
+# code-server's own Quadlet is retired: the IDE is the per-Blade [containers.mios-ide], which holds the
+# operator's checkout and login and cannot replicate, so this workload stays declared, not rendered.
 [k3s.workloads.code-server]
 class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 2048
-image_key         = "image.sidecars.code_server"
+image_key         = ""
 port_key          = "code_server"
-container         = "mios-code-server"
-listen_env        = "BIND_ADDR"
 tailscale_service = "code-server"
 
 [k3s.workloads.ttyd]
@@ -12284,8 +12284,11 @@ Documentation = "https://github.com/selkies-project/selkies"
 ConditionPathExists = "/dev/nvidia0"
 Wants = "network-online.target"
 
+# The upstream desktop image runs as its own account, UID 1000.
 [containers.mios-selkies.Container]
 ContainerName = "mios-selkies"
+User = "1000"
+Group = "1000"
 AddDevice = "nvidia.com/gpu=all"
 EnvironmentFile = "/etc/mios/install.env"
 Environment = ["SELKIES_ENCODER=nvh264enc", "SELKIES_ENABLE_BASIC_AUTH=false"]
@@ -12297,6 +12300,7 @@ Label = ["org.opencontainers.image.title=mios-selkies"]
 WantedBy = "multi-user.target"
 
 [containers.mios-selkies.Service]
+Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "300s"
@@ -16279,8 +16283,8 @@ doc     = "Cluster orchestration and storage control planes."
 base    = 8500
 stride  = 10
 members = ["llm_light", "cpu_node", "llm_heavy", "llm_distributed", "llm_igpu", "rpc_igpu"]
-pinned  = { igpu = 11436, win_llm_light = 11450 }
-doc     = "Model-serving lanes: local light and CPU, gated dGPU, proof-gated native distributed llama.cpp, then iGPU and the internal RPC worker."
+pinned  = { igpu = 11436, finetune_serve = 11438, win_llm_light = 11450 }
+doc     = "Model-serving lanes: local light and CPU, gated dGPU, proof-gated native distributed llama.cpp, then iGPU and the internal RPC worker. The opt-in fine-tune endpoint is pinned to [finetune].serve_port."
 
 [ports.categories.data]
 base    = 8600
@@ -21143,6 +21147,7 @@ mios-pxe-hub          = true
 mios-guacd            = true
 mios-adguard          = true
 mios-radosgw          = true
+mios-selkies          = false
 mios-agent-bridge     = true
 
 [env]
