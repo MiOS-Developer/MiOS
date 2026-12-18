@@ -9,6 +9,7 @@ use thiserror::Error;
 
 pub mod tmux_desktop;
 pub mod tmux_os;
+pub mod windows_quadlet;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]

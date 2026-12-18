@@ -31909,3 +31909,52 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# ============================================================================
+# [windows_quadlets.*] -- Windows/WSL quadlet variants (Law 15: mirrored in mios-bootstrap.git)
+# ============================================================================
+# usr/share/mios/windows/quadlets/<file> must agree with the Linux quadlet projected from
+# [containers.<name>] / [networks.<name>] on image, port and network, and may differ ONLY by
+# the keys declared here. Image and port stay `${VAR:-literal}` floats (channel-tag intent
+# kept; no hand-pinned digest). Gate: tests/test-task-1997-generate-windows-wsl-quadlet.py.
+[windows_quadlets.mios-llm-light]
+source              = "containers.mios-llm-light"
+file                = "usr/share/mios/windows/quadlets/mios-llm-light.container"
+image_engine        = "cuda"                        # Linux engine whose Image= the Windows unit must equal
+port_key            = "MIOS_PORTS_LLM_LIGHT"        # the float used in Exec=/Label= (literal fallback allowed)
+port_fallback       = "8500"                        # literal in ${MIOS_PORTS_LLM_LIGHT:-8500}; matches [ports].llm_light
+wsl_ld_library_path = "/usr/lib/wsl/lib:/usr/local/cuda/lib64"   # WSL GPU shim dirs; same as the Linux LD_LIBRARY_PATH
+platform_keys       = ["AddDevice", "Network", "Volume", "Environment", "Label", "Entrypoint", "Exec", "Pod", "Mount", "User", "Group", "Description", "After", "ConditionPathExists", "Requires", "Wants", "HealthCmd", "Restart", "RestartSec"]
+header              = "# AI-hint: Windows/WSL variant of mios-llm-light, projected by `mios-unit-gen windows-quadlets` from [containers.mios-llm-light] + [windows_quadlets.mios-llm-light.overlay.*]. DO NOT EDIT.\n# AI-related: usr/share/containers/systemd/mios-llm-light.container, usr/share/mios/mios.toml\n"
+inherit             = { Container = ["Image", "ContainerName", "Entrypoint", "Exec", "Label"], Install = [] }
+
+[windows_quadlets.mios-llm-light.overlay.Unit]
+Description         = "MiOS LLM Light Server (Windows AI Node, GPU/CPU lane)"
+After               = "network-online.target"
+Wants               = "network-online.target"
+ConditionPathExists = "/var/lib/mios/llamacpp/models/.ready"
+
+[windows_quadlets.mios-llm-light.overlay.Container]
+Network     = "host"
+AddDevice   = "nvidia.com/gpu=all"
+Volume      = ["/var/lib/mios/llamacpp/models:/models:ro,Z", "/var/lib/mios/llamacpp/mios-llm-light.yaml:/app/config.yaml:ro,Z", "/var/lib/mios/llamacpp/slots:/var/lib/mios/llamacpp/slots:Z"]
+Environment = ["HOME=/var/lib/mios/llamacpp"]
+Label       = ["org.opencontainers.image.url=http://localhost:${MIOS_PORTS_LLM_LIGHT}/", "io.podman_desktop.openInBrowser=http://localhost:${MIOS_PORTS_LLM_LIGHT}/"]
+
+[windows_quadlets.mios-llm-light.overlay.Service]
+Restart    = "on-failure"
+RestartSec = "10"
+Delegate   = "yes"
+
+[windows_quadlets.mios-llm-light.overlay.Install]
+WantedBy = "multi-user.target default.target"
+
+[windows_quadlets.mios-network]
+source        = "networks.mios"
+file          = "usr/share/mios/windows/quadlets/mios.network"
+platform_keys = ["Driver", "Gateway", "Subnet", "Label", "Description", "WantedBy"]
+header        = "# AI-hint: Windows/WSL variant of mios.network, projected by `mios-unit-gen windows-quadlets` from [networks.mios]. DO NOT EDIT.\n# AI-related: usr/share/containers/systemd/mios.network, usr/share/mios/mios.toml\n"
+inherit       = { Network = ["Gateway", "Label", "Subnet"] }
+
+[windows_quadlets.mios-network.overlay.Network]
+Driver = "bridge"
