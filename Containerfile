@@ -4,6 +4,8 @@
 # no literal default, so a caller that forgets it fails at FROM instead of
 # silently building a base the SSOT does not name.
 ARG BASE_IMAGE
+# Builder base from the SSOT ([image].rust_builder); the default only covers callers that pass no build-arg.
+ARG RUST_BUILDER_IMAGE=docker.io/library/rust:slim
 
 FROM scratch AS ctx
 COPY automation/           /ctx/automation/
@@ -30,7 +32,7 @@ COPY Containerfile         /ctx/Containerfile
 # The real file: COPY follows the .dockerignore symlink, and source-stage refuses the regular file it leaves.
 COPY .containerignore      /ctx/.containerignore
 
-FROM docker.io/library/rust:slim AS rust-builder
+FROM ${RUST_BUILDER_IMAGE} AS rust-builder
 WORKDIR /build
 ENV CARGO_TARGET_DIR=/build/tools/native/target
 COPY src/mios-rs /build/src/mios-rs
