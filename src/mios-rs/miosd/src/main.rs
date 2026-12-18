@@ -510,9 +510,13 @@ enum Commands {
     Dotfiles {
         #[arg(value_parser = ["render", "check", "capture", "apply", "diff"])]
         verb: String,
+        /// Surface names (capture also accepts `all`)
         names: Vec<String>,
         #[arg(long)]
         dry_run: bool,
+        /// Repo/system root for the native render|capture verbs (task 2014)
+        #[arg(long, default_value = ".")]
+        root: String,
     },
     /// Synchronize and maintain FHS Root Overlay and Windows/Linux host-guest topology parity at runtime
     FhsSync {
@@ -2134,13 +2138,32 @@ async fn main() {
             verb,
             names,
             dry_run,
-        } => match miosd::dotfiles::run(verb, names, *dry_run) {
-            Ok(code) => std::process::exit(code),
-            Err(error) => {
-                eprintln!("[miosd] dotfiles: {error}");
+            root,
+        } => {
+            // render|capture are ported natively (task 2014); the remaining
+            // verbs still go through the engine facade (task 2009).
+            if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
+                let root = std::path::Path::new(root);
+                let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+                let code = if verb == "render" {
+                    miosd::dotfiles::project::render(root, names, &mut out, &mut err)
+                } else {
+                    miosd::dotfiles::project::capture(root, names, &mut out, &mut err)
+                };
+                std::process::exit(code);
+            }
+            if root != "." {
+                eprintln!("[miosd] dotfiles: --root only applies to the render and capture verbs");
                 std::process::exit(2);
             }
-        },
+            match miosd::dotfiles::run(verb, names, *dry_run) {
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("[miosd] dotfiles: {error}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Commands::FhsSync {
             root,
             daemon,
