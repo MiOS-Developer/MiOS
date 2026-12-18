@@ -17,6 +17,7 @@ mod env;
 mod summary;
 mod drift;
 mod enable_wants;
+mod seal_composefs;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
@@ -506,11 +507,12 @@ mod topbar_runtime {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Compiled facade over the dotfiles engine (render|check|capture|apply|diff).
+    /// Dotfiles: engine facade (render|check|capture|apply) plus the HOME projection (status|diff|sync [--bridge-only], task 2034).
     Dotfiles {
-        #[arg(value_parser = ["render", "check", "capture", "apply", "diff"])]
+        #[arg(value_parser = ["render", "check", "capture", "apply", "diff", "status", "sync"])]
         verb: String,
-        /// Surface names (capture also accepts `all`)
+        /// Surface names (capture also accepts `all`); status|diff|sync also take their own flags (--bridge-only)
+        #[arg(allow_hyphen_values = true)]
         names: Vec<String>,
         #[arg(long)]
         dry_run: bool,
@@ -588,6 +590,8 @@ enum Commands {
     },
     /// One-screen system overview (`mios summary`)
     Summary,
+    /// Seal composefs/fs-verity (prepare-root.conf) or verify it with --check ([security].composefs_mode)
+    SealComposefs(seal_composefs::SealComposefsArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
@@ -2140,6 +2144,15 @@ async fn main() {
             dry_run,
             root,
         } => {
+            // status|diff|sync are the native HOME projection (task 2034).
+            if matches!(verb.as_str(), "status" | "diff" | "sync") {
+                let mut a = vec![verb.clone()];
+                a.extend(names.iter().cloned());
+                if *dry_run {
+                    a.push("--dry-run".to_string());
+                }
+                std::process::exit(miosd::dotfiles::cmd::run(&a));
+            }
             // render|capture are ported natively (task 2014); the remaining
             // verbs still go through the engine facade (task 2009).
             if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
@@ -2450,6 +2463,12 @@ async fn main() {
         }
         Commands::Summary => std::process::exit(summary::run()),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
+        Commands::SealComposefs(args) => {
+            if let Err(error) = seal_composefs::run(args) {
+                eprintln!("[miosd] seal-composefs: {error}");
+                std::process::exit(1);
+            }
+        }
         #[cfg(target_os = "linux")]
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
