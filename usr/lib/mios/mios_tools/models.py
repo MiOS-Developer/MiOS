@@ -51,6 +51,7 @@ class Ports(_Strict):
     categories: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     stale_fallbacks: List[Any] = Field(default_factory=list)
     unbound: List[str] = Field(default_factory=list)
+    internal_pairs: Dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _extras_are_ports(self) -> "Ports":
