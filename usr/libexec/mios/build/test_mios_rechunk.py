@@ -23,7 +23,7 @@ class TestRechunkDelta(unittest.TestCase):
         self.delta_tar = os.path.join(self.tmpdir.name, "delta.tar")
 
         self.rechunk_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mios-rechunk")
-        self.apply_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mios-oci-delta-apply")
+        self.apply_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mios-oci-delta-apply")
 
         os.makedirs(self.old_dir)
         os.makedirs(self.new_dir)

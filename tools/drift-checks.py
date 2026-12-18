@@ -3695,6 +3695,14 @@ def check_projection_registry() -> int:
         if chk and not re.search(rf"^{chk}\s*\(\)", drift_code, re.MULTILINE):
             violations.append(f"Projection check function '{chk}' missing from 98-drift-checks.sh")
 
+    # Consumer leg (task_3532): run each row's own validator on its output.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from projection_consumers import check as _consumer_check
+    _found, _notes = _consumer_check(root, data.get("laws", {}).get("projection_registry", {}))
+    violations.extend(_found)
+    for n in _notes:
+        sys.stderr.write(f"    note: {n}\n")
+
     if violations:
         for v in violations:
             sys.stderr.write(f"    {v}\n")
