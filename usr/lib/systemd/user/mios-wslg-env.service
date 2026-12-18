@@ -26,7 +26,7 @@ RemainAfterExit=yes
 Environment=DISPLAY=:0
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=PULSE_SERVER=unix:/mnt/wslg/PulseServer
-ExecStart=/usr/libexec/mios/mios-wslg-env-import
+ExecStart=/bin/sh -c '/usr/bin/miosd wsl wslg-env || exec /usr/libexec/mios/mios-wslg-env-import'
 
 [Install]
 WantedBy=default.target

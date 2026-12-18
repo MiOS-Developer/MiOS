@@ -12,7 +12,8 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/libexec/mios/wsl-early
+# Native first; the bash stays as a degrade-open fallback until byte-parity is proven.
+ExecStart=/bin/sh -c '/usr/bin/miosd wsl early || exec /usr/libexec/mios/wsl-early'
 # Intentionally no sandboxing: this unit is what makes sandboxing possible
 # for everything else. Setting any of {PrivateTmp, ProtectSystem,
 # ReadWritePaths, ...} here would deadlock on the very issue we're fixing.

@@ -42,6 +42,8 @@ mod shell_watchdog;
 #[cfg(target_os = "linux")]
 mod stream_pair;
 #[cfg(target_os = "linux")]
+mod wsl_boot;
+#[cfg(target_os = "linux")]
 mod wsl_login;
 use miosd::fhs_sync;
 use miosd::native_generator;
@@ -681,6 +683,12 @@ enum Commands {
         /// The command and its arguments, after --
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
+    },
+    /// WSL2 early-boot bootstrap family (early, init, wslg-env, theme-bridge)
+    #[cfg(target_os = "linux")]
+    Wsl {
+        #[command(subcommand)]
+        action: wsl_boot::WslAction,
     },
     /// Verify or explicitly repair the SSOT tmux namespace without restarting sessions
     TerminalRuntimeCheck {
@@ -2237,6 +2245,13 @@ async fn main() {
         Commands::WslLogin { user, command } => {
             if let Err(error) = wsl_login::run(user, command) {
                 eprintln!("[miosd] wsl-login: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Wsl { action } => {
+            if let Err(error) = wsl_boot::run(action) {
+                eprintln!("[miosd] wsl: {error}");
                 std::process::exit(1);
             }
         }
