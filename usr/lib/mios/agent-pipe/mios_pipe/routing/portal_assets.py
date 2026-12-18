@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 
@@ -53,6 +54,63 @@ def icon_svg(merged=None, purpose: str = "any") -> str:
 
 
 _PORTAL_ICON = icon_svg()
+
+# The same mark as icon_svg, drawn as a PNG (Pillow): the desktop launcher, the Gecko branding (mios-portal-tree
+# derive_icons), the Windows .ico and the Xbox home tile all take a PNG, so the PNG has to be the SVG's twin in the
+# same [colors] palette, never a hand-made file that a palette change leaves behind.
+_WAVE = ((48, 372), (116, 286), (184, 372), (252, 458), (320, 372), (388, 286), (464, 372))  # M q t t of icon_svg
+_SANS_BOLD = ("Inter-Bold.otf", "Inter-Bold.ttf", "Geist-Bold.otf", "Geist-Bold.ttf", "DejaVuSans-Bold.ttf",
+              "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Cantarell-Bold.otf")
+
+
+def _bold_font(size: int):
+    from PIL import ImageFont
+    try:
+        import subprocess
+        path = subprocess.run(["fc-match", "-f", "%{file}", "sans-serif:bold"], capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+        if path:
+            return ImageFont.truetype(path, size)
+    except Exception:  # noqa: BLE001 -- no fontconfig: try the usual files by name
+        pass
+    for name in _SANS_BOLD:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+def icon_png(merged=None, size: int = 512) -> bytes:
+    """The "any" icon (icon_svg) as a size x size PNG in the [colors] palette, drawn 4x and scaled down."""
+    c = _palette(merged)
+    bg, accent, fg = (c.get(k) if _HEX.fullmatch(str(c.get(k) or "")) else d for k, d in _ICON_ROLES)
+    return _icon_png(bg, accent, fg, int(size))
+
+
+@functools.lru_cache(maxsize=16)
+def _icon_png(bg: str, accent: str, fg: str, size: int) -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+    k = 4 * size / 512
+    im = Image.new("RGBA", (4 * size, 4 * size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, 4 * size - 1, 4 * size - 1), radius=round(104 * k), fill=bg)
+    pts = []
+    for i in range(0, 6, 2):
+        (x0, y0), (cx, cy), (x1, y1) = _WAVE[i], _WAVE[i + 1], _WAVE[i + 2]
+        for n in range(33):
+            t = n / 32
+            pts.append((((1 - t) ** 2 * x0 + 2 * (1 - t) * t * cx + t * t * x1) * k,
+                        ((1 - t) ** 2 * y0 + 2 * (1 - t) * t * cy + t * t * y1) * k))
+    w = round(26 * k)
+    d.line(pts, fill=accent, width=w, joint="curve")
+    for x, y in (pts[0], pts[-1]):
+        d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=accent)
+    d.text((256 * k, 250 * k), "Mi", font=_bold_font(round(208 * k)), fill=fg, anchor="ms")
+    out = io.BytesIO()
+    im.resize((size, size), Image.LANCZOS).save(out, "PNG", optimize=True)
+    return out.getvalue()
 
 
 def _read_portal_asset(name: str) -> bytes:
