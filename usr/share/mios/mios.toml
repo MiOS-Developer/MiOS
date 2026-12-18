@@ -12156,19 +12156,23 @@ native_rebuild = false
 enable         = false          # documents intent; the systemd unit is the real gate (disabled by default)
 served_name    = "mios-heavy"   # OpenAI served-model-name the lane advertises (= [nodes.local-heavy].model)
 gpu_util       = 0.85           # --gpu-memory-utilization: the ~16GB AWQ weights need >0.66; 0.85=~20.4GB leaves ~4GB KV. Heavy lane is gated OFF by default -> only claims the GPU when explicitly enabled (near-exclusive 4090 then).
-max_model_len  = 262144        # 256k native. On the shared 24GB 4090 vLLM's ~4GB fp8-KV budget admits well short of a full 256k sequence -> for the FULL 256k select the SGLang engine below (HiCache CPU KV-offload). vLLM PagedAttention admits up to this ceiling as KV allows.
+max_model_len  = 262144        # context ceiling. vLLM reaches it with native KV offload (kv_offload_gb below) spilling KV to host RAM; SGLang HiCache is the alternative engine, not the only route.
 kv_cache_dtype = "fp8"          # --kv-cache-dtype fp8 (e5m2 on Ada): ~2x KV capacity; REQUIRED to approach the ceiling on 24GB.
 load_format    = "auto"          # --load-format: read the real weights from /models. "dummy" initialises RANDOM weights (vLLM profiling only) -- never ship it.
 quantization   = ""              # quantization format (empty = vLLM auto-detects from model weights config.json)
 tool_call_parser = "hermes"     # Qwen3 emits Hermes-style <tool_call> blocks -> OpenAI tool_calls[]
 prefix_caching = true           # --enable-prefix-caching (APC): reuse the shared swarm prompt prefix across agents
+sleep_mode     = true           # --enable-sleep-mode + VLLM_SERVER_DEV_MODE=1: admission POSTs /sleep when another lane needs the GPU and /wake_up on return, instead of stopping the unit
+sleep_level    = 1              # /sleep?level=: 1 = weights to host RAM + KV dropped (fast wake); 2 = weights dropped too
+kv_offload_gb  = 16             # --kv-offloading-backend native --kv-offloading-size: host-RAM KV tier when the heavy lane needs more KV than VRAM holds; 0 = off
+device         = "nvidia.com/gpu=all"   # per-lane CDI device rendered into AddDevice=; set e.g. nvidia.com/gpu=1 on a multi-GPU Metal guest. Two exclusive lanes must not share one.
 v1_engine      = true            # V1 engine (default since vLLM 0.8, V0 removed in 0.11 -> MUST be true on current images). Chunked-prefill by default.
 
 # Engine options of the ONE heavy lane when [ai].heavy_engine = "sglang" (rendered into
 # [containers.mios-llm-heavy.engine.sglang]). mios.html keeps them under Advanced.
 [ai.sglang]
 enable             = false          # documents intent; the systemd unit is the real gate (disabled by default)
-bake_model         = "stelterlab/Qwen3-30B-A3B-Instruct-2507-AWQ"   # same model as [ai.vllm], served from /usr/share/mios/vllm/model. SGLang is the engine for the FULL 256k (HiCache CPU KV-offload makes it fit the partial 4090).
+bake_model         = "stelterlab/Qwen3-30B-A3B-Instruct-2507-AWQ"   # same model as [ai.vllm], served from /usr/share/mios/vllm/model. SGLang is the HiCache CPU KV-offload engine.
 served_name        = "mios-heavy"   # OpenAI served-model-name (= [nodes.local-heavy].model); the same lane name vLLM serves
 mem_fraction       = 0.85           # --mem-fraction-static: the ~16GB AWQ weights need >0.66; HiCache spills the rest of the 256k KV to CPU RAM.
 tool_parser        = "qwen25"       # --tool-call-parser: Qwen3-2507 emits Qwen <tool_call> blocks (qwen25 parser handles them); SGLang's qwen25 parser fits the Qwen3 family.
@@ -20619,9 +20623,11 @@ select = "ai.heavy_engine"
 
 # vLLM: PagedAttention + automatic prefix caching, multi-LoRA; options [ai.vllm].
 [containers.mios-llm-heavy.engine.vllm.Container]
+AddDevice = "${MIOS_VLLM_DEVICE:-nvidia.com/gpu=all}"
 Volume = "/var/lib/mios/vllm/model:/models:ro,Z"
 Environment = [
   "VLLM_NO_USAGE_STATS=1",
+  "VLLM_SERVER_DEV_MODE=${MIOS_VLLM_SLEEP_DEV_MODE:-1}",
   "VLLM_WSL2_ENABLE_PIN_MEMORY=1",
   "VLLM_USE_V2_MODEL_RUNNER=0",
   "VLLM_CACHE_DIR=/tmp/.cache",
@@ -20629,7 +20635,7 @@ Environment = [
   "TRITON_CACHE_DIR=/tmp/.cache",
   "VLLM_HOST_IP=127.0.0.1"
 ]
-Exec = "--model /models --served-model-name ${MIOS_VLLM_SERVED_NAME:-mios-heavy} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY:-8520} --gpu-memory-utilization ${MIOS_VLLM_GPU_UTIL:-0.80} --max-model-len ${MIOS_VLLM_MAX_MODEL_LEN:-8192} --kv-cache-dtype ${MIOS_VLLM_KV_CACHE_DTYPE:-fp8} --load-format ${MIOS_VLLM_LOAD_FORMAT:-auto} --enable-prefix-caching --enforce-eager --enable-auto-tool-choice --tool-call-parser ${MIOS_VLLM_TOOL_CALL_PARSER:-hermes}"
+Exec = "--model /models --served-model-name ${MIOS_VLLM_SERVED_NAME:-mios-heavy} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY:-8520} --gpu-memory-utilization ${MIOS_VLLM_GPU_UTIL:-0.80} --max-model-len ${MIOS_VLLM_MAX_MODEL_LEN:-8192} --kv-cache-dtype ${MIOS_VLLM_KV_CACHE_DTYPE:-fp8} --load-format ${MIOS_VLLM_LOAD_FORMAT:-auto} --enable-prefix-caching --enable-sleep-mode --kv-offloading-backend native --kv-offloading-size ${MIOS_VLLM_KV_OFFLOAD_GB:-16} --enforce-eager --enable-auto-tool-choice --tool-call-parser ${MIOS_VLLM_TOOL_CALL_PARSER:-hermes}"
 Image = "${MIOS_VLLM_IMAGE:-docker.io/vllm/vllm-openai:latest}"
 
 [containers.mios-llm-heavy.engine.vllm.Unit]
