@@ -3674,6 +3674,26 @@ check_resolved_env_lossless() {
     fi
 }
 
+check_install_env_parity() {
+    # install.env is a third serialization of the resolved namespace read by
+    # systemd, bash and podman: render it in a clean env, then require it to be
+    # parser-safe and a lossless projection (secret / non-bare evictions aside).
+    local sync="$ROOT/usr/libexec/mios/system-sync-env.sh" tmp out
+    [[ -f "$sync" ]] || { _violation "check_install_env_parity: $sync is missing"; return 0; }
+    tmp="$(mktemp)"
+    if ! env -i PATH="$PATH" HOME="${TMPDIR:-/tmp}" MIOS_ROOT="$ROOT" MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" \
+            bash "$sync" --dry-run > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"; _violation "check_install_env_parity: system-sync-env.sh --dry-run failed to render install.env"; return 0
+    fi
+    if out="$(env -i PATH="$PATH" HOME="${TMPDIR:-/tmp}" MIOS_ROOT="$ROOT" MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" bash "$sync" --verify "$tmp" 2>&1)"; then
+        echo "[98-drift-checks]   install.env is a safe, lossless projection of the resolved namespace"
+    else
+        printf '%s\n' "$out" | head -n 20 >&2
+        _violation "check_install_env_parity: install.env is not a parser-safe projection of the resolved namespace"
+    fi
+    rm -f "$tmp"
+}
+
 check_no_duplicate_value_key() {
     # One value, one name, ratcheted against reference/value-dup-baseline.tsv.
     # A missing resolver or ledger is the WORST state, not a reason to be green.
@@ -4354,6 +4374,7 @@ main() {
     check_adr_index
     check_vendored_assets_non_stub
     check_resolved_env_lossless
+    check_install_env_parity
     check_no_duplicate_value_key
     check_pipeline_numbering
     check_value_aliases
