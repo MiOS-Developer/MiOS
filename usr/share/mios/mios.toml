@@ -16277,6 +16277,19 @@ xattr_components    = { "/usr/lib/mios/agent-pipe" = "ai-sidecar", "/usr/share/m
 
 # Search canonical driver logs and the temporary fallback without moving them.
 # Image identity and engine come from [image].local_tag and [build.images].engine.
+# Host tools `mios build` needs to rebuild the image from / (the bake ends in `bootc container lint`).
+# mios-build-deps checks each on PATH before the bake and names the package and the key that carries it.
+[build.selfhost]
+package_key = "packages.self-build.pkgs"
+[build.selfhost.tools]
+podman = "podman"
+buildah = "buildah"
+git = "git"
+skopeo = "skopeo"
+bootc = "bootc"
+jq = "jq"
+rsync = "rsync"
+
 [build.monitor]
 log_directories = ["/var/log/mios", "/tmp"]
 user_log_directory = "mios/log"
