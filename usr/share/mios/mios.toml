@@ -31097,7 +31097,7 @@ comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=)
 [units."mios-wsl-early.service".Unit]
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 DefaultDependencies = 'no'
 After = 'systemd-tmpfiles-setup-dev.service systemd-remount-fs.service'
 Before = 'sysinit.target basic.target shutdown.target'
@@ -31356,7 +31356,7 @@ WantedBy = 'multi-user.target'
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker)"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'hermes-worker.service multi-user.target'
 ConditionPathExists = '/usr/libexec/mios/hermes-worker-firstboot'
@@ -32416,7 +32416,7 @@ WantedBy = 'multi-user.target'
 [units."mios-firstboot.target".Unit]
 comment = "# AI-hint: Defines the mios-firstboot.target unit to orchestrate initial provisioning services (CDI and libvirtd setup; GRD setup is obsolete, remote desktop is [remote.rdp]) during the first boot sequence of the MiOS system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot provisioning"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'multi-user.target'
 Wants = 'mios-cdi-detect.service mios-libvirtd-setup.service'
 
@@ -32902,7 +32902,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-firstboot.service".Unit]
 comment = "# AI-hint: Initializes the Hermes gateway by generating the api.env file and ensuring the config.yaml matches the current schema, acting as a self-healing pre-boot step to provide required credentials and configuration for...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Agent first-boot config + key generation"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# Runs before the DIRECT-install hermes-agent.service so the gateway\n# starts with a valid $HERMES_HOME/config.yaml + api.env already on\n# disk. The pre-2026-05-14 ordering targeted mios-hermes.service /\n# mios-hermes-workspace.service -- both deleted when the Hermes\n# container Quadlets were removed; hermes-agent.service is the runtime\n# now."
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'mios-agent-pipe.service multi-user.target'
@@ -32972,7 +32972,7 @@ WantedBy = 'graphical.target'
 [units."mios-k3s-cluster-config.service".Unit]
 comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target'
 Before = 'k3s-agent.service k3s.service mios-k3s.service'
 
@@ -34244,7 +34244,7 @@ WantedBy = "multi-user.target"
 [units."mios-wsl-firstboot.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/wsl-firstboot to perform one-time initialization tasks specifically for WSL2 instances if the first-boot flag is not yet set.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 First Boot Initialization"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 ConditionVirtualization = 'wsl'
 ConditionPathExists = '!/var/lib/mios/.wsl-firstboot-done'
 After = 'local-fs.target'
@@ -34285,7 +34285,7 @@ ExecStart = '/usr/libexec/mios/wsl-init'
 [units."mios-wsl-interop-priority.service".Unit]
 comment = "# AI-hint: Disables WINE binfmt_misc handlers for windows/windowsPE to ensure WSL's WSLInterop handles .exe files, preventing Windows binaries from being incorrectly launched via WINE instead of the host OS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe)"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers\n# `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by\n# magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`\n# (interpreter /init), running a real Windows exe (powershell.exe, cmd.exe,\n# msrdc, the OS-control executor) launches it under WINE instead of on the real\n# Windows host -- so MiOS-Agent OS-control (window-list, launch verify, the\n# Windows executor) goes BLIND (count:0, WINE fixme noise in JSON). The WSL\n# 2.8.x upgrade re-ordered binfmt so WINE won. Operator-hit 2026-06-06.\n#\n# Fix: after systemd-binfmt registers everything, DISABLE the WINE handlers so\n# WSLInterop handles .exe. WINE apps still run via explicit `wine app.exe` (and\n# their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via\n# binfmt is dropped, which is the right trade for a WSL distro whose primary job\n# is real-Windows interop."
 After = 'systemd-binfmt.service'
 Wants = 'systemd-binfmt.service mios-wsl-keepalive.service'
@@ -34300,7 +34300,7 @@ WantedBy = 'multi-user.target default.target'
 comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.\n# AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target"
 comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the login (uid 1000)\n# on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
 Description = "'MiOS' WSL2 user-runtime-dir fallback"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target systemd-sysusers.service'
 Before = 'multi-user.target'
 
@@ -34933,7 +34933,7 @@ WantedBy = 'default.target'
 [user_units."mios-wsl-theme-bridge.service".Unit]
 comment = "# AI-hint: Systemd user service that executes a script to sync Windows system registry light/dark modes with GNOME gsettings color-schemes specifically for WSL environments.\n# AI-related: /usr/libexec/mios/wsl-theme-bridge.sh, default.target"
 Description = "'MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme)"
-Documentation = 'https://github.com/mios-developer/MiOS'
+Documentation = 'https://github.com/mios-dev/MiOS'
 comment_1 = "# WSL-only. On bare metal / Hyper-V / QEMU MiOS hosts the Windows\n# registry isn't reachable and the Wayland compositor is GNOME's own,\n# so theme propagation happens through the regular xdg-desktop-portal\n# path -- no bridge needed (or possible)."
 ConditionVirtualization = 'wsl'
 ConditionPathIsDirectory = '/mnt/wslg'
