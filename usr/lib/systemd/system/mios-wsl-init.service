@@ -8,8 +8,8 @@ Before=mios-role.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/mios/wsl-init
 RemainAfterExit=yes
+ExecStart=/usr/libexec/mios/wsl-init
 
 [Install]
 WantedBy=multi-user.target
