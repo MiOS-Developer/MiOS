@@ -4,25 +4,29 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Set, Tuple
 
 log = logging.getLogger("mios-agent-pipe")
 
-_TAINT_VERBS: set = set()
+_TAINT_VERBS: Set[str] = set()
 PROVENANCE_TAINT_ENABLE = False
-_ALLOWLIST_HOSTS: set = set()
-_MCP_CLIENT_TOOLS: dict = {}
-_db_read = None
-_TEXT_VIEW_TAINT_PREFIXES: tuple = (
+_ALLOWLIST_HOSTS: Set[str] = set()
+_MCP_CLIENT_TOOLS: Dict[str, Any] = {}
+_db_read: Optional[Callable[..., Awaitable[Any]]] = None
+_TEXT_VIEW_TAINT_PREFIXES: Tuple[str, ...] = (
     "/etc/", "/usr/", "/boot/", "/sys/", "/proc/", "/dev/",
     "/mnt/c/Windows/", "/mnt/c/Program Files/",
     "/mnt/c/Program Files (x86)/",
 )
-_INTERNAL_TLD_SUFFIXES: tuple = (".local", ".lan", ".internal")
+_INTERNAL_TLD_SUFFIXES: Tuple[str, ...] = (".local", ".lan", ".internal")
 
-def configure(*, taint_verbs=None, provenance_taint_enable=None,
-              allowlist_hosts=None, mcp_client_tools=None, db_read=None,
-              text_view_taint_prefixes=None, internal_tld_suffixes=None) -> None:
+def configure(*, taint_verbs: Optional[Set[str]] = None,
+              provenance_taint_enable: Optional[bool] = None,
+              allowlist_hosts: Optional[Set[str]] = None,
+              mcp_client_tools: Optional[Dict[str, Any]] = None,
+              db_read: Optional[Callable[..., Awaitable[Any]]] = None,
+              text_view_taint_prefixes: Optional[Iterable[str]] = None,
+              internal_tld_suffixes: Optional[Iterable[str]] = None) -> None:
     global _TAINT_VERBS, PROVENANCE_TAINT_ENABLE, _ALLOWLIST_HOSTS
     global _MCP_CLIENT_TOOLS, _db_read
     global _TEXT_VIEW_TAINT_PREFIXES, _INTERNAL_TLD_SUFFIXES
@@ -37,7 +41,7 @@ def configure(*, taint_verbs=None, provenance_taint_enable=None,
         _INTERNAL_TLD_SUFFIXES = tuple(internal_tld_suffixes)
 
 def _is_external_url(url: str) -> bool:
-    if not url or not isinstance(url, str):
+    if not url or not isinstance(url, str):  # type: ignore[redundant-expr,unused-ignore]
         return False
     try:
         from urllib.parse import urlparse
@@ -54,7 +58,7 @@ def _is_external_url(url: str) -> bool:
     except Exception:
         return True  # fail-safe: ambiguous = treat as external
 
-def _classify_verb_taint(tool: str, args: dict) -> tuple[bool, str]:
+def _classify_verb_taint(tool: str, args: Optional[Dict[str, Any]]) -> tuple[bool, str]:
     """Decide whether a verb's OWN execution introduces taint.
     Returns (tainted, reason)."""
     if PROVENANCE_TAINT_ENABLE and tool in _TAINT_VERBS:   # WS-A14 SSOT-derived
@@ -87,6 +91,7 @@ async def _session_is_tainted(session_id: Optional[str]) -> tuple[bool, str]:
         f"WHERE session = {session_id} AND tainted = true "
         f"ORDER BY ts ASC LIMIT 5;"
     )
+    assert _db_read is not None, "firewall.configure(db_read=...) not called"
     r = await _db_read(sql, pg_sql=(
         "SELECT ts, tool, taint_reason FROM tool_call "
         "WHERE session_id = %(sid)s AND tainted = true "
