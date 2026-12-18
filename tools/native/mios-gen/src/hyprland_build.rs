@@ -216,6 +216,16 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
                 })
                 .any(|l| l.trim_end().trim_end_matches('/') == SDK_FILES[0])
     });
+    // A subpackage that pins the main package's exact release by spelling it out
+    // (`Requires: %{name}%{?_isa} = %{version}-%{hyprland_release}%{?dist}`) must pin the tagged
+    // release too, or it can never be installed beside the rebuilt compositor.
+    let main_release = lines[release]["Release:".len()..].trim().to_owned();
+    let tagged_release = main_release.replacen("%{?dist}", &format!(".{tag}%{{?dist}}"), 1);
+    let pins_main = |l: &str| {
+        l.starts_with("Requires:")
+            && l.contains(" = ")
+            && l.trim_end().ends_with(&format!("-{main_release}"))
+    };
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         if let Some(kept) = keep_sdk(l) {
@@ -226,6 +236,9 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
         }
         if i == release {
             out.push(l.replacen("%{?dist}", &format!(".{tag}%{{?dist}}"), 1));
+        } else if pins_main(l) {
+            let t = l.trim_end();
+            out.push(format!("{}{tagged_release}", &t[..t.len() - main_release.len()]));
         } else if i == setup && autosetup_applies {
             out.push(l.replacen("%autosetup", "%autosetup -N", 1));
         } else {
@@ -525,6 +538,28 @@ mod tests {
         let l: Vec<&str> = out.lines().collect();
         let setup = l.iter().position(|x| x.starts_with("%autosetup")).unwrap();
         assert_eq!(l[setup + 2], "%patch -P 1000 -p1");
+    }
+
+    /// A devel subpackage that pins the main release by spelling it out gets the tag too:
+    /// otherwise hyprland-devel (…mios3) requires the untagged hyprland and the pair cannot install.
+    #[test]
+    fn devel_pin_on_spelled_out_release_is_tagged() {
+        let spec = "Name: hyprland\nRelease:        %{hyprland_release}%{?dist}\nSource0: s\n%description\nx\n%package devel\nRequires:       %{name}%{?_isa} = %{hyprland_version}-%{hyprland_release}%{?dist}\nRequires:       pkgconfig(x) >= 1-%{hyprland_release}%{?dist}x\n%package -n hyprlock\nRequires:       hyprland%{?_isa} = %{hyprland_version}-%{hyprland_release}%{?dist}\n%package -n hyprwayland-scanner-devel\nRequires:       hyprwayland-scanner = %{hyprland_version}.%{hyprland_release}%{?dist}\n%prep\n%autosetup -n X\n";
+        let out = rewrite_spec(spec, &[], "mios3").unwrap();
+        assert!(
+            out.contains("Requires:       %{name}%{?_isa} = %{hyprland_version}-%{hyprland_release}.mios3%{?dist}"),
+            "{out}"
+        );
+        assert!(out.contains("Release:        %{hyprland_release}.mios3%{?dist}"), "{out}");
+        assert!(out.contains("pkgconfig(x) >= 1-%{hyprland_release}%{?dist}x"), "other requires untouched: {out}");
+        assert!(
+            out.contains("Requires:       hyprland%{?_isa} = %{hyprland_version}-%{hyprland_release}.mios3%{?dist}"),
+            "every subpackage pin on the compositor is tagged: {out}"
+        );
+        assert!(
+            out.contains("hyprwayland-scanner = %{hyprland_version}.%{hyprland_release}%{?dist}"),
+            "a pin on another package's version stays untagged: {out}"
+        );
     }
 
     /// The shape of the Fedora 45 (0.57.2) SRPM: no Patch tags and an %autosetup that would apply patches itself.
