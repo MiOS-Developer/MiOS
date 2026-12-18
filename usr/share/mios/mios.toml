@@ -22215,6 +22215,13 @@ ventoy_version     = "1.1.19"
 ventoy_url         = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256      = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
 
+# Paths the built Ventoy data partition must hold, space-separated, relative to its root.
+# `installation/field-image.sh verify DIR` (and `build`, before the drive is written) fails
+# naming any that is missing, and checks that ventoy.json names only files that exist.
+# The start entries and the memory test are checked as well.
+[field.image.verify]
+required_paths     = "ventoy/ventoy.json autorun/01-sysrescue-firstboot.sh autorun.inf"
+
 # One table per start entry: where the file goes, where it comes from, and its menu text.
 [field.image.files.systemrescue]
 path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
