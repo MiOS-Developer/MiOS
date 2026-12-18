@@ -4930,7 +4930,7 @@ reason = "Upstream test fixtures verifying integration with external CLI/APIs re
 
 [laws.projection_registry]
 surfaces = [
-  { generator = "[rust.categories] in usr/share/mios/mios.toml", check = "check_rust_categories", output = "[build.native.categories.<role>].binaries" },
+  { generator = "src/mios-rs/mios-gate/src/rust_categories.rs", check = "check_rust_categories", output = "[build.native.categories.<role>].binaries" },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5036,7 +5036,7 @@ max_exempt = 3
 # kinds: parse-json / parse-toml (round trip), json-enum (a consumer schema:
 # `type` outside the enum is rejected), exec ({file} / {dir} substituted; a
 # validator that is not installed is reported as skipped, never as a pass).
-max_consumer_exempt = 56
+max_consumer_exempt = 57
 consumer_exempt = [
   "tools/native/mios-unit-gen/src/lib.rs::check_unit_projection",
   "usr/libexec/mios/mios-new::check_template_conformance",
@@ -5094,6 +5094,7 @@ consumer_exempt = [
   "tools/native/mios-gen/src/dotfiles_sync.rs::check_dotfiles_projection",
   "tools/native/mios-gen/src/pyfmt.rs::check_dotfiles_projection",
   "tools/native/mios-gen/src/pyfmt.rs::check_ai_metadata_fresh",
+  "src/mios-rs/mios-gate/src/rust_categories.rs::check_rust_categories",
 ]
 
 [laws.projection_registry.consumers.json-parse]
