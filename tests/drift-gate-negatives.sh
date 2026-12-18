@@ -4082,17 +4082,33 @@ sys.exit(1)
 PY
 }
 
+# The tree as a case sees it: porcelain plus, for every path it lists, type,
+# mode and content hash. Porcelain alone reads "M x" before and after a case
+# that rewrote an already-dirty x, and "?? d/" for a dir emptied and recreated.
+_tree_fingerprint() {
+    git -C "$ROOT" status --porcelain -z -uall
+    local p
+    while IFS= read -r -d '' p; do
+        p="${p:3}"
+        if [[ -L "${ROOT}/${p}" ]]; then printf 'L %s %s\n' "$p" "$(readlink "${ROOT}/${p}")"
+        elif [[ -f "${ROOT}/${p}" ]]; then printf 'F %s %s %s\n' "$p" "$(stat -c %a "${ROOT}/${p}")" "$(sha256sum <"${ROOT}/${p}")"
+        elif [[ -e "${ROOT}/${p}" ]]; then printf 'O %s %s\n' "$p" "$(stat -c '%F %a' "${ROOT}/${p}")"
+        else printf 'A %s\n' "$p"; fi
+    done < <(git -C "$ROOT" status --porcelain -z -uall)
+}
+
+# Every case proves its own restore, pass or fail, so a case that leaks is the
+# case that is named red rather than the next one.
 _run_test() {
-    local pre_status post_status
-    pre_status="$(git -C "$ROOT" status --porcelain)"
-    if ( "$1" ); then
-        post_status="$(git -C "$ROOT" status --porcelain)"
-        if [[ "$post_status" != "$pre_status" ]]; then
-            echo -e " \033[1;31m[drift-gate-negatives]\033[0m Test $1 violated tree restore invariant:" >&2
-            git -C "$ROOT" status --porcelain >&2
-            _FAILED+=("$1 (unrestored git porcelain diff)")
-        fi
-    else
+    local pre post rc=0
+    pre="$(_tree_fingerprint | sha256sum)"
+    ( "$1" ) || rc=$?
+    post="$(_tree_fingerprint | sha256sum)"
+    if [[ "$post" != "$pre" ]]; then
+        echo -e " \033[1;31m[drift-gate-negatives]\033[0m Test $1 violated tree restore invariant:" >&2
+        git -C "$ROOT" status --porcelain >&2
+        _FAILED+=("$1 (unrestored git porcelain diff)")
+    elif (( rc )); then
         _FAILED+=("$1")
     fi
 }
