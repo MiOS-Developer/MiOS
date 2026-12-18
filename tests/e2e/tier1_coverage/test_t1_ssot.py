@@ -237,7 +237,7 @@ class TestTier1SSOT(E2ETestCase):
         non-whitelisted name in the same directory is still ignored, so the
         whitelist is one file wide.
         """
-        greeter_conf = "/usr/lib/tmpfiles.d/mios-greeter.conf"
+        greeter_conf = "/usr/lib/tmpfiles.d/50-mios.conf"
         self.assert_true(os.path.isfile(greeter_conf), f"Missing greeter tmpfiles: {greeter_conf}")
 
         def ignored(rel):
@@ -247,7 +247,7 @@ class TestTier1SSOT(E2ETestCase):
             return code == 0
 
         self.assert_two_sided(
-            lambda: not ignored("usr/lib/tmpfiles.d/mios-greeter.conf"),
+            lambda: not ignored("usr/lib/tmpfiles.d/50-mios.conf"),
             lambda: ignored("usr/lib/tmpfiles.d/zz-not-whitelisted.conf"),
             "greeter tmpfiles whitelist",
         )
