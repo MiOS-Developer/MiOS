@@ -34174,3 +34174,33 @@ tools = [
     "mios-unit-presets",
     "mios-version-lint",
 ]
+# AI-hint: SSOT registry of the DB -> build-context projectors (task 1743). One
+#   typed row per materialize-*.py: the DB tables it reads, the file it emits,
+#   the drift-gate check that asserts its seed-db-config.py round-trip, and the
+#   Rust category that owns its port. tests/test-task-1743-port-consolidate-materialize-py.py
+#   holds each row against the script on disk. materialize-build-catalog.py no
+#   longer exists (its tables are emitted by materialize-build-ctx.py); do not re-add it.
+# AI-related: usr/libexec/mios/seed-db-config.py, automation/98-drift-checks.sh, tools/drift-checks.py
+[materialize.projectors.config-toml]
+script = "usr/libexec/mios/materialize-config-toml.py"
+db_tables = ["config_kv", "package_set", "verb", "domain_verb"]
+emits = "mios.toml"
+drift_check = 31
+drift_command = "drift-projection"
+rust_category = "resolver"
+
+[materialize.projectors.build-ctx]
+script = "usr/libexec/mios/materialize-build-ctx.py"
+db_tables = ["package_set", "build_phase", "debloat_policy", "debloat_profile", "preset"]
+emits = "package_sets.json build_phases.json debloat_profiles.json"
+drift_check = 32
+drift_command = "drift-build-catalog"
+rust_category = "build"
+
+[materialize.projectors.user-config]
+script = "usr/libexec/mios/materialize-user-config.py"
+db_tables = ["account"]
+emits = "user mios.toml"
+drift_check = 0
+drift_command = ""
+rust_category = "resolver"
