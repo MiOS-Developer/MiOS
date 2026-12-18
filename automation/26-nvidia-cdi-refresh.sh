@@ -18,6 +18,20 @@ if ! _in_build_profile "gpu-nvidia-runtime" || ! _is_section_enabled "gpu-nvidia
     mios_skip "NVIDIA refresh is outside the selected runtime package profile"
     exit 0
 fi
+# MIOS_NATIVE toggle (default on): `miosd render-cdi --phase refresh` does the work; MIOS_NATIVE=0 keeps the legacy body.
+_miosd=""
+for _c in "${MIOS_MIOSD_BIN:-}" /usr/libexec/mios/miosd \
+          "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/mios-rs/target/release/miosd" \
+          "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/mios-rs/target/debug/miosd"; do
+    if [[ -n "$_c" && -x "$_c" ]]; then _miosd="$_c"; break; fi
+done
+_native=0
+[[ "${MIOS_NATIVE:-1}" != 0 && -n "$_miosd" ]] && _native=1
+if [[ $_native -eq 1 ]]; then
+    "$_miosd" render-cdi --root "${MIOS_ROOT:-/}" --phase refresh || die "render-cdi refresh phase failed"
+    mios_ok "CDI refresh pipeline configured"
+    exit 0
+fi
 for _unit in nvidia-cdi-refresh.path nvidia-cdi-refresh.service; do
     [[ -f "/usr/lib/systemd/system/$_unit" ]] ||
         die "Required official NVIDIA runtime unit is missing: $_unit"
