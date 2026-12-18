@@ -4474,6 +4474,10 @@ values  = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
 lines   = ["auth.existing_ssh_key"]
 toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tailscale.services.enabled", "tailscale.services.*.enabled", "network.vpn.killswitch"]
 
+[security.unit_port_float]
+# check_unit_port_float (task_1982): soft reports bare mapped ports in usr/lib/systemd/system units; hard fails on them. Ratchet to hard once the socket and AI-plane families are floated.
+mode = "soft"
+
 [security.nohc_allowlist]
 # SSOT Allowlist for legitimate exceptions to the ports/IPs hardcode check (task_126).
 exempt_files = [

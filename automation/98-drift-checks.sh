@@ -767,6 +767,56 @@ check_no_bare_port_literals() {
     echo "[98-drift-checks]   ${out}"
 }
 
+# --- systemd units carry no bare mapped port (ListenStream / Exec* / Environment) ---
+# A `:PORT` (or a bare numeric ListenStream) equal to a [ports] value must be
+# written ${MIOS_PORT_*}. [security.nohc_allowlist].exempt_patterns are tested
+# against the `[localhost|127.0.0.1]:PORT` token (a wildcard bind is never exempt
+# here: it is the case this guards). Mode: [security.unit_port_float].mode, soft
+# (report, pass) until the socket and AI-plane families land, then hard.
+check_unit_port_float() {
+    _need_python || return 0
+    local out rc=0
+    out="$(python3 - "$ROOT" <<'PYEOF' 2>&1
+import glob, os, re, sys, tomllib
+root = sys.argv[1]
+with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+    d = tomllib.load(fh)
+mode = os.environ.get("MIOS_UNIT_PORT_FLOAT_MODE") or d.get("security", {}).get("unit_port_float", {}).get("mode", "soft")
+ports = {str(v) for v in d.get("ports", {}).values() if isinstance(v, int) and v >= 1024}
+exempt = [re.compile(x) for x in d.get("security", {}).get("nohc_allowlist", {}).get("exempt_patterns", [])]
+key = re.compile(r"^(Listen(Stream|Datagram)|Exec\w+|Environment)\s*=(.*)$")
+tok = re.compile(r"((?:localhost|127\.0\.0\.1)?:)(\d{4,5})(?![\d])")
+hits = []
+for ext in ("service", "socket", "timer", "path"):
+    for f in sorted(glob.glob(os.path.join(root, "usr/lib/systemd/system", "*." + ext))):
+        rel = os.path.relpath(f, root)
+        for n, line in enumerate(open(f, encoding="utf-8", errors="replace"), 1):
+            m = key.match(line.strip())
+            if not m:
+                continue
+            val = m.group(3)
+            cands = [(val, t.group(2)) for t in tok.finditer(val)
+                     if not any(e.search(t.group(0)) for e in exempt)]
+            if m.group(1).startswith("Listen") and val.strip() in ports:
+                cands.append((val, val.strip()))
+            for _, port in cands:
+                if port in ports:
+                    hits.append(f"{rel}:{n}: bare port {port} -- write it ${{MIOS_PORT_*}}")
+                    break
+for h in hits:
+    print(h)
+print(f"unit-port-float mode={mode} bare={len(hits)}")
+sys.exit(1 if hits and mode == "hard" else 0)
+PYEOF
+)" || rc=$?
+    if (( rc != 0 )); then
+        _violations_from "" "$out"; return
+    fi
+    echo "[98-drift-checks]   ${out##*$'\n'}"
+    [[ "$out" == *$'\n'* ]] && printf '%s\n' "${out%$'\n'*}" | sed 's/^/[98-drift-checks]   WARNING: /' >&2
+    return 0
+}
+
 check_dotfiles_projection() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render"
@@ -4168,6 +4218,7 @@ main() {
     check_bootstrap_sync
     check_agent_pipe_budgets
     check_no_bare_port_literals
+    check_unit_port_float
     check_dotfiles_projection
     check_edge_generators
     check_edge_status
