@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: Regenerates the /etc/mios/theme/ bridge (theme.json + mios-theme.css)
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml, tools/native/mios-gen/src/global_bindings.rs (keymap-overlay: the Super+Escape rows)
+# AI-note: theme bridge only; surface projection belongs to miosd (ADR-0010), not this script.
+# AI-related: src/mios-rs/miosd, usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml, tools/native/mios-gen/src/global_bindings.rs (keymap-overlay: the Super+Escape rows)
 set -euo pipefail
 
 # Explicit layer overrides bypass the native resolver; defaults use it.

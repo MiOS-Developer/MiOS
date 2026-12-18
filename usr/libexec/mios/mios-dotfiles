@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: The operator-facing `mios dotfiles` verb backend (ADR-0010) -- projects
-# AI-related: usr/bin/mios, usr/libexec/mios/mios-theme-render, usr/share/mios/mios.toml
+# AI-note: orchestrates the INTERIM Python engine; the authoritative projector is miosd (ADR-0010; [migration] use_miosd_projector).
+# AI-related: src/mios-rs/miosd, usr/bin/mios, usr/libexec/mios/mios-theme-render, usr/share/mios/mios.toml
 # AI-related: ./mios-theme-render, ./mios-sync-theme, ../../share/mios/mios.toml, ../../../etc/profile.d/mios-verbs.sh, ../../share/doc/mios/adr/0010-ssot-as-system-dotfiles.md
 # AI-functions: _run_engine, _classify, _dest_of, _print_summary, cmd_status, cmd_diff, cmd_sync, main
 """mios dotfiles: project the mios.toml SSOT dotfiles to the operator's live HOME (ADR-0010).

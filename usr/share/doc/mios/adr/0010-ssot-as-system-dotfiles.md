@@ -1,5 +1,5 @@
-<!-- AI-hint: mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the generalized mios-theme-render/mios-dotfiles-render engine project EVERY declared dotfile to its real per-platform path (Linux/FHS, Windows+Registry, WSL), drift-gated both sides (Law 8), layered vendor<host<user (Law 1/13), one canonical name per surface (Law 9), no literals (Law 7). Generalizes the LANDED palette+btop projection (mios-theme-render + check 25) to the whole dotfile surface. Read before adding any dotfile, config file, or Install-MiOS* path. -->
-<!-- AI-related: usr/libexec/mios/mios-theme-render, usr/libexec/mios/mios-sync-theme, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, automation/98-drift-checks.sh (check 25), usr/share/mios/mios.toml ([colors] [theme] [appearance] [terminal] [identity] [btop]), usr/share/mios/theme/templates/, Get-MiOS.ps1, usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md, usr/share/doc/mios/adr/0009-unified-config-surface.md -->
+<!-- AI-hint: mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the miosd projector (surface registry in `mios.toml`) project EVERY declared dotfile to its real per-platform path (Linux/FHS, Windows+Registry, WSL), drift-gated both sides (Law 8), layered vendor<host<user (Law 1/13), one canonical name per surface (Law 9), no literals (Law 7). Generalizes the LANDED palette+btop projection (check 25; implemented today by the interim Python engine mios-theme-render, to be replaced by miosd) to the whole dotfile surface. Read before adding any dotfile, config file, or Install-MiOS* path. -->
+<!-- AI-related: src/mios-rs/miosd, usr/share/mios/mios.toml ([migration] [dotfiles.registry]), usr/libexec/mios/mios-theme-render (interim engine), usr/libexec/mios/mios-sync-theme, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, automation/98-drift-checks.sh (check 25), usr/share/mios/mios.toml ([colors] [theme] [appearance] [terminal] [identity] [btop]), usr/share/mios/theme/templates/, Get-MiOS.ps1, usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md, usr/share/doc/mios/adr/0009-unified-config-surface.md -->
 ---
 adr: 0010
 title: SSOT-as-system-dotfiles — one mios.toml projects every dotfile on every platform
@@ -34,6 +34,30 @@ kinds), the Windows runtime gate, and the new `[shell]`/`[editor]`/`[git]`/`[ssh
 content domains remain **PLANNED** (WS-DOTFILES / task_248). This ADR builds on ADR-0009
 (the Portal is the surface that edits `mios.toml`) and carries across every
 deployment via ADR-0005 (M: VHDX) and ADR-0008 (MiOS-Repo shadow-config).
+
+## Projector ownership and the `[migration]` contract
+
+**The projector is `miosd`.** The authoritative projector of every
+`[dotfiles.registry.<surface>]` entry is the compiled `miosd` projector, and the
+operator contract is the surface registry in `mios.toml` plus the `[migration]`
+toggle below. No script is authoritative: the registry is.
+
+**Status today (honest split).** The `miosd` projector subcommand has **not
+landed** (only `miosd sync-dotfiles`, the editor-settings surface, exists). Until
+it does, `usr/libexec/mios/mios-theme-render` and `mios-dotfiles-render` (Python)
+are the *interim implementation behind the same registry*. They are a stand-in
+for `miosd`, not a second authority: when the projector lands it replaces them
+and they are deleted, not kept as a fallback. A new surface is added to the
+registry, never to a script's private table; a migrated surface must not get a
+second projector re-added.
+
+**`[migration]` toggle.** `[migration]` in `usr/share/mios/mios.toml` selects, per
+surface, native Rust or the legacy implementation (`use_rust_resolver_*`,
+`use_compiled_*`). The projector joins it as `use_miosd_projector` (reserved name;
+added to the table by the task that lands the subcommand, default `false` until
+the Rust output is byte-identical to the Python engine under check 25, then
+`true`). Flipping it never changes which surfaces exist or where they land; only
+which implementation writes them.
 
 ## Context
 

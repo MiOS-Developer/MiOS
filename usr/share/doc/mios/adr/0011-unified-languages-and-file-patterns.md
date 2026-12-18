@@ -1,5 +1,5 @@
 <!-- AI-hint: Unify the codebase to language-per-domain (Rust/Go for resilient native tooling — build driver, drift-runner, the verb dispatcher that removes the eval surface; Bun/TS for the Portal/configurator; Python stays for the AI plane; TOML SSOT; YAML pipelines; Markdown docs) with bash demoted to thin glue; PLUS a global compiled-template system (one template per file type + `mios new <type>` scaffolder + a conformance drift-check) that formalizes/extends the AI-hint convention so an agent learns MiOS formatting from a few files. Proposes Law 14 ONE-TEMPLATE-PER-TYPE (registry row + enforcement PLANNED, operator-gated). Read before writing a new tool, choosing a language, or adding a file type. -->
-<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (8961 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-theme-render, C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
+<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (8961 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, src/mios-rs/miosd (projector), usr/libexec/mios/mios-theme-render (interim), C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
 ---
 adr: 0011
 title: Unified languages & compiled file-patterns — language-per-domain + one-template-per-type
@@ -220,8 +220,9 @@ Costs / honest status:
   `tools/compile-templates.py` golden tests; `check_template_conformance`
   (`automation/98-drift-checks.sh`, soft→hard ratchet); the candidate Law-14 `[laws]`
   row + enforcement, operator-gated (task_249).
-- Reference impls kept: `usr/libexec/mios/mios-theme-render` (the clean Law-8
-  projector the render/drift crates copy); `usr/libexec/mios/mios-ai-tag` (the
+- Reference impls kept: `miosd` is the designated Law-8 projector (ADR-0010,
+  `[migration]` toggle `use_miosd_projector`); until it lands the interim Python
+  `usr/libexec/mios/mios-theme-render` is what the render/drift crates copy; `usr/libexec/mios/mios-ai-tag` (the
   header machinery the templates reuse).
 
 ## References
