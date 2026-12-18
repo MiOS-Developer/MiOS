@@ -6911,6 +6911,19 @@ discover_cidr = ""  # e.g. "192.168.1.0/24" -> auto-sweep a LAN segment (bounded
 council = false
 self_id = "local-mios"
 route_on_card_skills = false
+# Progressive payload negotiation. true = declare the semantic-frame extension
+# on the AgentCard and exchange compact semantic-frame JSON with any peer whose
+# card declares it too; a peer without it (a legacy or third-party endpoint) is
+# always addressed in plain text. false = text only, in both directions.
+payload_semantic_frame = true
+# Reasoning profile published on the AgentCard so a delegating peer can shape a
+# request to this node: effort minimal|low|medium|high, style
+# concise|balanced|detailed, and the output / context token budgets (0 = not
+# published). A request frame's output budget is clamped to the max below.
+reasoning_effort = "medium"
+reasoning_style = "balanced"
+reasoning_max_output_tokens = 0
+reasoning_context_window = 0
 
 mdns_discovery     = false              # browse the LAN for A2A peers (default OFF = inert)
 mdns_service_type  = "_mios-a2a._tcp"   # DNS-SD service type shared by advertise + browse

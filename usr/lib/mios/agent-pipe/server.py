@@ -3429,6 +3429,7 @@ sys.modules["mios_a2a_client"].configure(
     a2a_self_id=A2A_SELF_ID,
     get_client=_get_client,
     route_on_card_skills=_ROUTE_ON_CARD_SKILLS,
+    payload_semantic_frame=sys.modules["mios_a2a"].A2A_PAYLOAD_SEMANTIC_FRAME,
     invalidate_worker_cache=lambda: globals().__setitem__(
         "_WORKER_TOOLS_FULL_CACHE", None),
 )
