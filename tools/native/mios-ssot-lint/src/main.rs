@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
+mod census;
 mod rpm_gpg;
 
 fn find_root() -> PathBuf {
@@ -166,6 +167,9 @@ fn main() {
         process::exit(rpm_gpg::run(&argv[1..]));
     }
     let root = find_root();
+    if argv.first().map(|s| s.as_str()) == Some("census") {
+        process::exit(census::census_main(&root, &argv[1..]));
+    }
     let userenv_path = root.join("tools/lib/userenv.sh");
     // The renderer has no allowlist since task_977; "renderable" now means the
     // resolver emits the name, so the twin reads the generated env baseline.
