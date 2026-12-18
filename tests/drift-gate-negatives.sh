@@ -7366,22 +7366,47 @@ test_drift_projection() (
     trap 'rm -rf "$s"' EXIT
     miosd="$(native_bin miosd)" || die "check_drift_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_MIOSD_BIN="$miosd"
-    local mat="usr/libexec/mios/materialize-config-toml.py"
+    local mat="usr/libexec/mios/materialize-config-toml.py" seed="usr/libexec/mios/seed-db-config.py"
     _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios tools/drift-checks.py tools/mios_tracked.py \
         || die "check_drift_projection: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_drift_projection \
         || die "check_drift_projection is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) The materializer drops every verb's cmd on the way back out of the DB.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)vcfg\["cmd"\] = cmd$/\1pass/'
+    _neg_scratch_sed "$s" "$mat" 's/^( *)row\["sig"\] = row\["sig"\] or ""$/\1row["sig"] = row["sig"] or ""; row["cmd"] = None/'
     _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping verb cmd"
     grep -qE "^Drift in verb '[^']+' field 'cmd':" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming the lost cmd field: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${mat}" "${s}/${mat}"
     # (2) The materializer drops routing-domain descriptions.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = desc$/\1pass/'
+    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = descs\[domain\]$/\1dom_dict.pop("desc", None)/'
     _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping domain descriptions"
     grep -qF "Drift in routing.domains:" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming routing.domains: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (3) The seeder stops writing each verb as written, so the fields the verb table has
+    #     no column for never reach the database: the artifact is no longer identical.
+    _neg_scratch_sed "$s" "$seed" 's/^def verb_kv_rows\(data: dict\) -> list:$/&\n    return []/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${seed} losing the verb fields that have no column"
+    grep -qE "^Drift in materialized artifact at verbs\.[^:]+: SSOT [a-z]+ -> artifact absent$" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming a lost verb field: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${seed}" "${s}/${seed}"
+    # (4) The artifact is overwritten in place instead of renamed into place.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)os\.replace\(tmp, path\)$/\1open(path, "wb").write(data)/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} writing the artifact in place"
+    grep -qF "Atomic replace left a temporary file beside the artifact" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the non-atomic replace: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (5) --check no longer goes red when the artifact and the database differ.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)if diffs:$/\1if False:/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} --check blind to drift"
+    grep -qF -- "--check passed an artifact that differs from the database at" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the blind --check: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (6) A table that cannot be read is skipped instead of aborting the replace.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)if strict:$/\1if False:/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} replacing the artifact around an unreadable table"
+    grep -qF -- "--output reported success with the database fail injected" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the tolerated database failure: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${mat}" "${s}/${mat}"
     _neg_scratch_gate "$s" check_drift_projection || die "check_drift_projection failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_drift_projection negative test passed"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Unit and regression test suite for seed_db_config functionality.
-# AI-functions: test_get_pg_config_defaults, TestSeedDbConfig
+# AI-functions: test_get_pg_config_defaults, TestSeedDbConfig, TestWrittenProjection
 
 import os
 import sys
@@ -20,6 +20,38 @@ class TestSeedDbConfig(unittest.TestCase):
         cfg = seed_db_config.get_pg_config()
         self.assertEqual(cfg["user"], os.environ.get("MIOS_PGVECTOR_USER", "mios"))
         self.assertIn("port", cfg)
+
+
+class TestWrittenProjection(unittest.TestCase):
+    """task_3236: config_kv carries every table as written, so the database alone can
+    reproduce mios.toml (the verb, domain_verb and package_set tables hold only columns)."""
+
+    DATA = {
+        "security": {"secret_keys": {"keys": ["MIOS_VERBS_LOGIN_TOKEN", "MIOS_PORTAL_PASSWORD"]}},
+        "portal": {"password": "hunter2", "port": 8640},
+        "routing": {"mode": "auto", "domains": {"files": {"desc": "Files", "verbs": ["b", "a"]}}},
+        "packages": {"sections": ["base"], "base": {"enable": True, "pkgs": ["audit"], "requires_sections": ["x"]}},
+        "verbs": {
+            "_defaults": {"tier": "common"},
+            "login": {"sig": "login", "desc": "Log in", "token": "abc", "sandbox_profile": "ro"},
+            "not_a_table": 3,
+        },
+    }
+
+    def test_packages_and_routing_domains_reach_config_kv_as_written(self):
+        rows = {(scope, key): json.loads(value) for scope, key, value in seed_db_config.config_kv_rows(self.DATA)}
+        self.assertEqual(rows[("packages", "base")], self.DATA["packages"]["base"])
+        self.assertEqual(rows[("packages", "sections")], ["base"])
+        self.assertEqual(rows[("routing", "domains")]["files"]["verbs"], ["b", "a"])
+        self.assertNotIn(("portal", "password"), rows)
+        self.assertEqual(rows[("portal", "port")], 8640)
+
+    def test_each_verb_reaches_config_kv_as_written_without_credentials(self):
+        rows = {key: json.loads(value) for scope, key, value in seed_db_config.verb_kv_rows(self.DATA)
+                if scope == "verbs"}
+        self.assertEqual(rows, {"login": {"sig": "login", "desc": "Log in", "sandbox_profile": "ro"}})
+        self.assertEqual(seed_db_config.verb_kv_rows({"verbs": []}), [])
+        self.assertEqual(seed_db_config.verb_kv_rows({}), [])
 
 
 class TestLogicalPhaseCatalog(unittest.TestCase):

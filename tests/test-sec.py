@@ -857,12 +857,15 @@ class ec1_TestAdversarialTOMLMaterializer(unittest.TestCase):
         self.assertEqual(parsed_empty["empty_dict"], {})
 
     def test_format_toml_value_null_observation(self):
-        # Document the behavior for None
-        res_none = ec1_mat.format_toml_value(None)
-        self.assertEqual(res_none, "None")
-        # In TOML, 'None' as an unquoted token is invalid syntax
-        with self.assertRaises(Exception):
-            tomllib.loads(f"key = {res_none}\n")
+        # TOML has no null. The formatter once printed the unquoted token None, which made
+        # the whole materialized file unparseable; it now refuses the value outright.
+        with self.assertRaises(TypeError):
+            ec1_mat.format_toml_value(None)
+        with self.assertRaises(TypeError):
+            ec1_mat.format_toml_value(["a", None])
+        # A null-valued key (a JSON null row in config_kv) is omitted, never written.
+        self.assertEqual(ec1_mat.format_toml_value({"a": None, "b": 1}), "{b = 1}")
+        self.assertEqual(tomllib.loads(ec1_mat.emit_toml({"t": {"a": None, "b": 1}}, [])), {"t": {"b": 1}})
 
 class ec1_TestAdversarialCephFSProvisioner(unittest.TestCase):
     """Stress tests on CephFS Provisioner UID resolution, user lookup, and argument handling."""
