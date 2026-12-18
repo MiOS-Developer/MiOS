@@ -4284,6 +4284,7 @@ main() {
     check_docs_ratchet
     check_header_integrity
     check_legibility_ratchet
+    check_grandfather_ceiling
     check_legacy_archive
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
@@ -5255,6 +5256,22 @@ check_legibility_ratchet() {
         echo "$out" >&2
     fi
     echo "[98-drift-checks]   legibility floors holding"
+}
+
+# --- the conformance grandfather list can only shrink (ceiling in [ai_tag].grandfather_ceiling) ---
+check_grandfather_ceiling() {
+    echo "[98-drift-checks] conformance grandfather list never grows past [ai_tag].grandfather_ceiling"
+    local list="$ROOT/usr/share/mios/templates/conformance-grandfathered.list"
+    local toml="$ROOT/usr/share/mios/mios.toml" cap n
+    cap="$(awk '/^\[ai_tag\]/{f=1;next} /^\[/{f=0} f&&/^grandfather_ceiling[[:space:]]*=/{gsub(/[^0-9]/,"",$0);print;exit}' "$toml")"
+    [[ "$cap" =~ ^[0-9]+$ ]] || { _violation "check_grandfather_ceiling: [ai_tag].grandfather_ceiling is not declared in mios.toml"; return; }
+    [[ -f "$list" ]] || { _violation "check_grandfather_ceiling: $list is missing"; return; }
+    n="$(grep -cvE '^[[:space:]]*(#|$)' "$list" || true)"
+    if (( n > cap )); then
+        _violation "check_grandfather_ceiling: grandfather list has $n entries, ceiling is $cap -- conform the new file instead of appending it to conformance-grandfathered.list"
+        return
+    fi
+    echo "[98-drift-checks]   grandfather list $n <= ceiling $cap"
 }
 
 # --- the legacy archive holds every dropped file at its last content and mode ---

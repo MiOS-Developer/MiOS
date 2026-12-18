@@ -2039,6 +2039,11 @@ unreachable = []
 # leaves one untagged file; the check fails above AND below this number.
 max_untagged = 1
 max_unconforming = 0
+# Shrink-only ceiling on the live entry count of
+# usr/share/mios/templates/conformance-grandfathered.list (check_grandfather_ceiling).
+# Appending an entry fails the gate; lower this number as each de-grandfathering
+# tranche lands.
+grandfather_ceiling = 426
 
 # Hint length cap. Was hardcoded 260 in mios-ai-tag, where it also silently
 # TRUNCATED hand-written hints on every re-tag. Raised so a re-tag is lossless;

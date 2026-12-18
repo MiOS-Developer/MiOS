@@ -749,6 +749,21 @@ test_ai_artifacts() {
     _neg_gate check_ai_artifacts || die "check_ai_artifacts failed after restoration: ${_NEG_GATE_OUT}"
 }
 
+test_grandfather_ceiling() {
+    log "Testing check_grandfather_ceiling"
+    local list="${ROOT}/usr/share/mios/templates/conformance-grandfathered.list"
+    local bak; bak="$(mktemp)"; cp "$list" "$bak"
+    _gf_fail() { cp "$bak" "$list"; rm -f "$bak"; unset -f _gf_fail; die "$1"; }
+    _neg_gate check_grandfather_ceiling || _gf_fail "check_grandfather_ceiling failed on the unmodified list: ${_NEG_GATE_OUT}"
+    echo "usr/share/mios/negative-test-appended-entry.txt" >> "$list"
+    _neg_gate check_grandfather_ceiling && _gf_fail "check_grandfather_ceiling passed with an appended grandfather entry"
+    cp "$bak" "$list"
+    sed -i '$d' "$list"
+    _neg_gate check_grandfather_ceiling || _gf_fail "check_grandfather_ceiling failed after an entry was removed: ${_NEG_GATE_OUT}"
+    cp "$bak" "$list"; rm -f "$bak"; unset -f _gf_fail
+    log "check_grandfather_ceiling negative test passed"
+}
+
 test_size_ceiling() {
     log "Testing check_size_ceiling"
     local toml="${ROOT}/usr/share/mios/mios.toml"
@@ -7298,6 +7313,7 @@ _run_test test_leaked_fixtures
     _run_test test_toml_projection
     _run_test test_ratchet_direction
     _run_test test_size_ceiling
+    _run_test test_grandfather_ceiling
     _run_test test_toolchain_pin
     _run_test test_ai_config_projection
     _run_test test_render_quadlets
