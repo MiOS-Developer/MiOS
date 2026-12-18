@@ -11960,6 +11960,8 @@ base_no_nvidia = "ghcr.io/ublue-os/ucore-hci:stable"
 # bootc-image-builder image (BIB). Used inside MiOS-DEV to convert the
 # OCI image into qcow2/raw/iso/vhdx etc. for Hyper-V, QEMU, USB sticks.
 bib            = "quay.io/centos-bootc/bootc-image-builder:latest"
+# Rust toolchain image for the Containerfile rust-builder stage (passed as --build-arg RUST_BUILDER_IMAGE).
+rust_builder   = "docker.io/library/rust:slim"
 # The publisher follows the repository owner. The pull ref above stays on
 # the released target until the new tag is published and operator-key verified.
 name           = "ghcr.io/mios-developer/mios"
