@@ -12,8 +12,8 @@ After=systemd-modules-load.service systemd-udev-trigger.service
 # while allowing co-existence with discrete NVIDIA or AMD hardware.
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=@base
+RemainAfterExit=@base
 ExecStartPre=-/usr/sbin/modprobe -a i915 xe amdgpu
 # /run/cdi declared in usr/lib/tmpfiles.d/mios-gpu.conf (LAW 2).
 ExecStart=/usr/bin/bash -c ' \

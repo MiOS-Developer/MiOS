@@ -25813,6 +25813,7 @@ list = [
   { ordinal = "30", name = "dns-config", script = "30-dns-config.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "31", name = "subuid-alloc", script = "31-subuid-alloc.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "33", name = "generate-quadlets", script = "33-generate-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
+  { ordinal = "33b", name = "generate-units", script = "33b-generate-units.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "34", name = "render-quadlets", script = "34-render-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "35", name = "render-ports", script = "35-render-ports.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "36", name = "ceph-k3s", script = "36-ceph-k3s.sh", fatal = false, apply_class = "universal" },
@@ -35599,6 +35600,23 @@ enable = true
 
 [units."mios-sigpolicy-firstboot.service"]
 enable = true
+
+[units."mios-sigpolicy-firstboot.service".Unit]
+comment = "# AI-hint: First-boot signature-policy enforcement unit (oneshot, sentinel-guarded, degrade-open). Runs mios-sigpolicy-firstboot once; the script no-ops unless [security.sigstore] requests on-disk enforcement.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = 'First-boot container signature-policy enforcement bootstrap'
+After = 'network-online.target'
+Wants = 'network-online.target'
+ConditionPathExists = '!/var/lib/mios/.sigpolicy-enforce-firstboot-done'
+
+[units."mios-sigpolicy-firstboot.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-sigpolicy-firstboot'
+RemainAfterExit = 'yes'
+TimeoutStartSec = '3900'
+SuccessExitStatus = '0 1'
+
+[units."mios-sigpolicy-firstboot.service".Install]
+WantedBy = 'multi-user.target'
 
 [units."mios-git-root-init.service"]
 enable = true

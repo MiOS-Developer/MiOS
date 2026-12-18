@@ -11,7 +11,7 @@
 # one browser would stomp each other's navigation/DOM/cookies. The launcher's
 # HERMES_BROWSER_CDP_PORT + HERMES_BROWSER_PROFILE_DIR overrides + profile-scoped
 # kill_existing make a second instance cleanly isolatable.
-Description='MiOS' Hermes-Browser-Worker (ChromeDev CDP :9223 for the worker)
+Description='MiOS' Hermes-Browser-Worker (ChromeDev CDP :${MIOS_PORTS_CHROME_CDP_WORKER} for the worker)
 Documentation=https://chromedevtools.github.io/devtools-protocol/
 After=hermes-worker.service
 Wants=hermes-worker.service
@@ -19,7 +19,6 @@ ConditionPathExists=|/var/lib/flatpak/app/com.google.ChromeDev
 ConditionPathExists=|%h/.local/share/flatpak/app/com.google.ChromeDev
 
 [Service]
-EnvironmentFile=-/etc/mios/userenv.sh
 Type=simple
 User=mios-ai
 Group=mios-ai

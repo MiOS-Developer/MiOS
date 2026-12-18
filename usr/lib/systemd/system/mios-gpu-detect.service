@@ -9,9 +9,9 @@ After=systemd-journald.socket
 ConditionPathExists=!/run/mios-gpu-detected
 
 [Service]
-Type=oneshot
+Type=@base
 ExecStart=/usr/libexec/mios/gpu-detect
-RemainAfterExit=yes
+RemainAfterExit=@base
 
 [Install]
 WantedBy=sysinit.target

@@ -5152,6 +5152,7 @@ main() {
     check_portal_home_bundle
     check_llms_txt
     check_native_workspace_gated
+    check_units_generated
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
@@ -5771,6 +5772,21 @@ for dp, dns, fns in os.walk(root):
         _violation "check_native_workspace_gated: CI workflows run cargo test --workspace $ci_steps time(s) for $n_ws workspaces -- every workspace needs its own step"
     else
         echo "[98-drift-checks]   $n_ws workspaces fully member-covered; CI runs cargo test --workspace ($ci_steps steps)"
+    fi
+}
+
+# --- generated systemd units match [units.*] (hand-edited unit fails) ---
+check_units_generated() {
+    local bin out
+    bin="$(_unit_gen_bin)" || {
+        _violation "check_units_generated: mios-unit-gen is not built -- build it in MiOS-DEV: cd tools/native && cargo build -p mios-unit-gen"
+        return 0
+    }
+    # env -i: exported MIOS_* values must not bake into the comparison (see check_pod_quadlets).
+    if out="$(env -i PATH=/usr/bin:/bin "$bin" --check --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   systemd units in sync with mios.toml [units.*] SSOT"
+    else
+        _violations_from "check_units_generated: " "$out"
     fi
 }
 

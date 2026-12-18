@@ -9,8 +9,8 @@ Before=nvidia-cdi-refresh.service
 After=local-fs.target systemd-tmpfiles-setup.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=@base
+RemainAfterExit=@base
 # The 2026-06-05 install failure was a set -euo pipefail trap in the script
 # (a bare `var=$(timeout ... powershell ...)` exits the shell when the pipeline
 # returns non-zero) -- fixed at the root in mios-cdi-detect itself, so the unit
