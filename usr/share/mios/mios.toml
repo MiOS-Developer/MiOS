@@ -14564,6 +14564,7 @@ adguard_dns        = 53       # AdGuard Home DNS resolver (ad/tracker/malware si
 adguard_ui         = 8050     # AdGuard Home web UI + REST API (3000 is forge_http; 3053 is mnemonic for :53)
 headscale          = 8085     # Headscale mesh VPN control plane coordinator (HTTP / gRPC)
 opencode_gateway   = 8780     # opencode -> OpenAI /v1 gateway shim (mios-opencode-gateway.service); makes [agents.opencode] a REAL /v1 council peer. LOOPBACK only (127.0.0.1).
+finetune_serve     = 11438   # mios-finetune-serve OpenAI /v1 endpoint (opt-in); mirrors [finetune].serve_port. LOOPBACK only.
 agent_share        = 8790     # mios-agent-share: the read-only inter-agent share (/srv/mios/share), a non-root static server; LOOPBACK only, tailnet via [tailscale.serve.routes.agent_share].
 tailnet_https      = 443      # the tailnet HTTPS front door `tailscale serve` listens on (front_door routes of [tailscale.serve.routes.*]); protocol-pinned.
 llm_heavy          = 8520    # Primary native llama.cpp dGPU lane (OpenAI /v1); validated CUDA/Vulkan backend. [nodes.local-heavy].
@@ -29409,7 +29410,7 @@ Type = 'simple'
 CacheDirectory = 'mios/finetune'
 User = "${MIOS_IDENTITY_USERNAME}"
 Group = "${MIOS_IDENTITY_USERNAME}"
-Environment = ['HF_HOME=%C/mios/finetune', 'MIOS_FINETUNE_SERVE_PORT=11438']
+Environment = ['HF_HOME=%C/mios/finetune', 'MIOS_FINETUNE_SERVE_PORT=${MIOS_PORTS_FINETUNE_SERVE:-11438}']
 ExecStart = '/var/lib/mios/finetune/venv/bin/python /usr/libexec/mios/mios-finetune-serve'
 Restart = 'on-failure'
 RestartSec = '5'
@@ -29859,7 +29860,7 @@ RuntimeDirectory = 'mios-hermes-browser-worker'
 RuntimeDirectoryMode = '0700'
 "Environment#2" = ['XDG_RUNTIME_DIR=/run/mios-hermes-browser-worker', 'HERMES_BROWSER_HEADLESS=1']
 comment_1 = "# Dedicated CDP port + dedicated profile dir (isolated cookies/session from the\n# primary :9222 profile). kill_existing in the launcher is scoped to this\n# profile dir so it won't touch the primary browser."
-"Environment#3" = ['HERMES_BROWSER_CDP_PORT=9223', 'HERMES_BROWSER_PROFILE_DIR=/var/lib/mios/hermes-browser/profile-w2', 'HERMES_BROWSER_LOG=/var/lib/mios/hermes-browser/launch-w2.log']
+"Environment#3" = ['HERMES_BROWSER_CDP_PORT=${MIOS_PORTS_CHROME_CDP_WORKER:-9223}', 'HERMES_BROWSER_PROFILE_DIR=/var/lib/mios/hermes-browser/profile-w2', 'HERMES_BROWSER_LOG=/var/lib/mios/hermes-browser/launch-w2.log']
 StateDirectory = 'mios/hermes-browser/profile-w2'
 StateDirectoryMode = '0700'
 ExecStart = '/usr/libexec/mios/mios-hermes-browser start'
@@ -30407,7 +30408,7 @@ comment_2 = "# Gateway run cwd + HOME (state, owned by mios-ai; created by the\n
 WorkingDirectory = '/var/lib/mios/opencode-gateway/work'
 Environment = 'HOME=/var/lib/mios/opencode-gateway/work'
 comment_3 = "# SSOT mirrors: [ports].opencode_gateway, [ai].opencode_bin/opencode_model/\n# opencode_provider/opencode_config, [ai].opencode_gateway_timeout_s."
-"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=8780', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
+"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=${MIOS_PORTS_OPENCODE_GATEWAY:-8780}', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
 comment_4 = "# Reuse the SHARED agent-plane venv interpreter (the shim is stdlib-only, but\n# this matches the agent-pipe pattern + keeps ONE interpreter). This venv is the\n# de-facto shared interpreter for hermes-agent, agent-pipe, and this gateway\n# (mios.toml [ai].agent_venv = /usr/lib/mios/agents/.venv)."
 ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agents/opencode-gateway/server.py'
 Restart = 'on-failure'
