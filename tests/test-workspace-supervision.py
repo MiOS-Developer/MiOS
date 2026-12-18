@@ -53,6 +53,8 @@ ROLE_SAMPLE = (
 
 class TestWorkspaceProfilesAndInventory(unittest.TestCase):
     def test_projected_assets_match_sources_and_antigravity_agents_discoverable(self):
+        # The per-CLI shims are untracked; a fresh checkout renders them (just dev-setup).
+        subprocess.run([sys.executable, str(RENDER_PATH), "--root", str(ROOT)], check=True, capture_output=True)
         proc = subprocess.run(
             [sys.executable, str(RENDER_PATH), "--root", str(ROOT), "--check"],
             capture_output=True,

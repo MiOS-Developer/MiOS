@@ -1143,6 +1143,7 @@ pub mod phases {
     pub enum NativeHandler {
         Chrony,
         Nut,
+        EnableWants,
     }
 
     pub fn native_handler(entry: &toml::Value) -> Result<Option<NativeHandler>, String> {
