@@ -264,13 +264,14 @@ ps5: build
     @echo "[OK] Built MiOS-PS5 over {{LOCAL}}"
 
 build-logged: artifact
-    @mkdir -p logs
-    @LOG_FILE="logs/build-$(date -u +%Y%m%dT%H%M%SZ).log"
-    @echo "" | tee -a "${LOG_FILE}"
-    @echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
-    @echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
-    @echo "" | tee -a "${LOG_FILE}"
-    @set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    #!/usr/bin/env bash
+    mkdir -p logs
+    LOG_FILE="logs/build-$(date -u +%Y%m%dT%H%M%SZ).log"
+    echo "" | tee -a "${LOG_FILE}"
+    echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
+    echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
+    echo "" | tee -a "${LOG_FILE}"
+    set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
@@ -288,10 +289,10 @@ build-logged: artifact
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
         -t {{LOCAL}} . 2>&1 | tee -a "${LOG_FILE}"; _rc=${PIPESTATUS[0]}; [ $_rc -eq 0 ] || exit $_rc
-    @echo "" | tee -a "${LOG_FILE}"
-    @echo "[OK] CHECKPOINT: 'MiOS' build complete" | tee -a "${LOG_FILE}"
-    @echo "Unified log available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
-    @echo ""
+    echo "" | tee -a "${LOG_FILE}"
+    echo "[OK] CHECKPOINT: 'MiOS' build complete" | tee -a "${LOG_FILE}"
+    echo "Unified log available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
+    echo ""
 
 build-verbose: artifact
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
@@ -314,23 +315,25 @@ build-verbose: artifact
         -t {{LOCAL}} .; _rc=$?; exit $_rc
 
 embed-log:
-    @echo "[START] Finding most recent build log"
-    @LOG_FILE=$$(ls -t logs/build-*.log 2>/dev/null | head -n 1)
-    @if [ -z "$${LOG_FILE}" ]; then \
-        echo "[FAIL] No build logs found in logs/. Run 'just build-logged' first"; \
-        exit 1; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "[START] Finding most recent build log"
+    LOG_FILE="$(ls -t logs/build-*.log 2>/dev/null | head -n 1 || true)"
+    if [ -z "${LOG_FILE}" ]; then
+        echo "[FAIL] No build logs found in logs/. Run 'just build-logged' first"
+        exit 1
     fi
-    @echo "  Found: $${LOG_FILE}"
-    @echo "[START] Creating temporary Containerfile to embed log"
-    @echo "FROM {{LOCAL}}" > /tmp/Containerfile.embed
-    @echo "COPY" >> /tmp/Containerfile.embed
-    @echo "[START] Building image with embedded log"
-    @set -o pipefail; podman build --no-cache -f /tmp/Containerfile.embed -t localhost/mios:latest-with-log .
-    @rm /tmp/Containerfile.embed
-    @echo ""
-    @echo "[OK] Success! New image created: localhost/mios:latest-with-log"
-    @echo "   Embedded log is at: /usr/share/mios/build-logs/latest-build.log"
-    @echo ""
+    echo "  Found: ${LOG_FILE}"
+    echo "[START] Creating temporary Containerfile to embed log"
+    cf="$(mktemp -t mios-embed-log-XXXXXX)"
+    trap 'rm -f "$cf"' EXIT
+    printf 'FROM %s\nCOPY %s /usr/share/mios/build-logs/latest-build.log\n' "{{LOCAL}}" "${LOG_FILE}" > "$cf"
+    echo "[START] Building image with embedded log"
+    podman build --no-cache -f "$cf" -t localhost/mios:latest-with-log .
+    echo ""
+    echo "[OK] Success! New image created: localhost/mios:latest-with-log"
+    echo "   Embedded log is at: /usr/share/mios/build-logs/latest-build.log"
+    echo ""
 
 artifact:
     ./automation/ai-bootstrap.sh
@@ -423,15 +426,15 @@ all: build oci-archive raw iso usb-installer qcow2 vhdx wsl2
 
 usb-installer: iso
     @mkdir -p build/usb-installer
-    @isos=$$(ls build/iso/*.iso build/iso/bootiso/*.iso build/*.iso build/bootiso/*.iso 2>/dev/null); \
-    if [ -n "$$isos" ]; then \
-        for src in $$isos; do \
-            [ -f "$$src" ] || continue; \
-            base=$$(basename "$$src" .iso); \
-            dst="build/usb-installer/$${base}-usb.iso"; \
-            [ -f "$$dst" ] || cp -p "$$src" "$$dst"; \
-            sz=$$(stat -c%s "$$dst" 2>/dev/null || stat -f%z "$$dst"); \
-            echo "[OK] USB installer: $$dst"; \
+    @isos=$(ls build/iso/*.iso build/iso/bootiso/*.iso build/*.iso build/bootiso/*.iso 2>/dev/null); \
+    if [ -n "$isos" ]; then \
+        for src in $isos; do \
+            [ -f "$src" ] || continue; \
+            base=$(basename "$src" .iso); \
+            dst="build/usb-installer/${base}-usb.iso"; \
+            [ -f "$dst" ] || cp -p "$src" "$dst"; \
+            sz=$(stat -c%s "$dst" 2>/dev/null || stat -f%z "$dst"); \
+            echo "[OK] USB installer: $dst"; \
         done; \
     else \
         echo "[FAIL] no .iso in build/ or build/bootiso/ — run 'just iso' first"; exit 1; \
