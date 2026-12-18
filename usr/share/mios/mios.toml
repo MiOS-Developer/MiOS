@@ -1422,7 +1422,7 @@ MemoryLow = "6G"
 [units."mios-ai-firstboot.service".Unit]
 comment = "# AI-hint: Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.\n# AI-related: 72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target\n# Completes the build-time AI setup on deployments that didn't bake it (the\n# overlay-provisioned dev VM, WSL imports, etc.). 72-hermes-agent.sh's header\n# explicitly anticipates this: \"a firstboot retry can complete it later\".\n# Needs network (pip + model pull); GGUF blobs come from Hugging Face."
 Description = "'MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs)"
-Documentation = "https://github.com/mios-dev/mios"
+Documentation = "https://github.com/mios-developer/mios"
 After = "network-online.target mios-pgvector.service"
 Wants = "network-online.target mios-pgvector.service"
 comment2 = "# The script writes the sentinel ONLY when both the venv and the GGUFs are\n# present, so a network-less first boot simply retries on the next one."
@@ -19806,7 +19806,7 @@ living_wallpaper_mode = "shader"
 # Windows OEM information (OEMInformation): vendor defaults of the keys the mios-bootstrap host layer carries (Law 15).
 oem_manufacturer    = "MiOS"
 oem_model           = "My Personal Operating System"
-oem_support_url     = "https://github.com/mios-dev"
+oem_support_url     = "https://github.com/mios-developer"
 oem_support_hours   = "Always on"
 oem_logo            = 'C:\Windows\Web\MiOS\mios-logo.bmp'   # OEMInformation/Logo: the bitmap's path on the installed system
 # How Windows itself looks; also vendor defaults of the mios-bootstrap host layer.
@@ -21225,26 +21225,26 @@ cadence   = "daily"
 [[artifacts.daily.repos]]
 name           = "MiOS"
 canonical      = true   # carries the root file; sub-instructions are verified against its tree
-git_url        = "https://github.com/mios-dev/MiOS.git"
-raw_base       = "https://raw.githubusercontent.com/mios-dev/MiOS"
-api_base       = "https://api.github.com/repos/mios-dev/MiOS"
-web_base       = "https://github.com/mios-dev/MiOS"
+git_url        = "https://github.com/mios-developer/MiOS.git"
+raw_base       = "https://raw.githubusercontent.com/mios-developer/MiOS"
+api_base       = "https://api.github.com/repos/mios-developer/MiOS"
+web_base       = "https://github.com/mios-developer/MiOS"
 default_branch = "main"
 
 [[artifacts.daily.repos]]
 name           = "mios-bootstrap"
-git_url        = "https://github.com/mios-dev/mios-bootstrap.git"
-raw_base       = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap"
-api_base       = "https://api.github.com/repos/mios-dev/mios-bootstrap"
-web_base       = "https://github.com/mios-dev/mios-bootstrap"
+git_url        = "https://github.com/mios-developer/mios-bootstrap.git"
+raw_base       = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap"
+api_base       = "https://api.github.com/repos/mios-developer/mios-bootstrap"
+web_base       = "https://github.com/mios-developer/mios-bootstrap"
 default_branch = "main"
 
 [[artifacts.daily.repos]]
 name           = "-dev-loop"
-git_url        = "https://github.com/mios-dev/-dev-loop.git"
-raw_base       = "https://raw.githubusercontent.com/mios-dev/-dev-loop"
-api_base       = "https://api.github.com/repos/mios-dev/-dev-loop"
-web_base       = "https://github.com/mios-dev/-dev-loop"
+git_url        = "https://github.com/mios-developer/-dev-loop.git"
+raw_base       = "https://raw.githubusercontent.com/mios-developer/-dev-loop"
+api_base       = "https://api.github.com/repos/mios-developer/-dev-loop"
+web_base       = "https://github.com/mios-developer/-dev-loop"
 default_branch = "main"
 
 # Sub-instructions: source material, fetched at the resolved HEAD.
@@ -31202,7 +31202,7 @@ comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=)
 [units."mios-wsl-early.service".Unit]
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 DefaultDependencies = 'no'
 After = 'systemd-tmpfiles-setup-dev.service systemd-remount-fs.service'
 Before = 'sysinit.target basic.target shutdown.target'
@@ -31461,7 +31461,7 @@ WantedBy = 'multi-user.target'
 [units."hermes-worker-firstboot.service".Unit]
 comment = "# AI-hint: Oneshot that seeds the non-thin Hermes WORKER config (/var/lib/mios/hermes-worker/config.yaml) from the vendor template before hermes-worker.service starts.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'hermes-worker.service multi-user.target'
 ConditionPathExists = '/usr/libexec/mios/hermes-worker-firstboot'
@@ -31826,7 +31826,7 @@ WantedBy = 'multi-user.target'
 [units."mios-agents.service".Unit]
 comment = "# AI-hint: Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)"
-Documentation = 'https://github.com/mios-dev/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md'
+Documentation = 'https://github.com/mios-developer/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md'
 After = 'network-online.target podman.socket'
 Wants = 'network-online.target'
 ConditionPathExists = '/usr/share/mios/agents/Containerfile'
@@ -31856,7 +31856,7 @@ WantedBy = 'multi-user.target default.target'
 [units."mios-ai-firstboot.timer".Unit]
 comment = "# AI-hint: Timer that re-triggers mios-ai-firstboot.service on a cadence until the .ai-firstboot-done sentinel exists, replacing the unit's former Restart=on-failure retry storm so a partial (network-less) AI provision degrades open instead...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' AI first-boot provisioning retry (until the sentinel is written)"
-Documentation = 'https://github.com/mios-dev/mios'
+Documentation = 'https://github.com/mios-developer/mios'
 comment_1 = "# Re-fire mios-ai-firstboot.service until the venv+GGUFs+vLLM weights are all in\n# place. The .service degrades open (exit 0) on a partial provision and carries\n# ConditionPathExists=!<sentinel>, so once /var/lib/mios/.ai-firstboot-done is\n# written the timer-fired run no-ops. The same condition here stops the timer\n# itself from firing needlessly once provisioning is complete."
 ConditionPathExists = '!/var/lib/mios/.ai-firstboot-done'
 
@@ -32521,7 +32521,7 @@ WantedBy = 'multi-user.target'
 [units."mios-firstboot.target".Unit]
 comment = "# AI-hint: Defines the mios-firstboot.target unit to orchestrate initial provisioning services (CDI and libvirtd setup; GRD setup is obsolete, remote desktop is [remote.rdp]) during the first boot sequence of the MiOS system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot provisioning"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'multi-user.target'
 Wants = 'mios-cdi-detect.service mios-libvirtd-setup.service'
 
@@ -32569,7 +32569,7 @@ WantedBy = 'multi-user.target'
 [units."mios-forge-firstboot.service".Unit]
 comment = "# AI-hint: Executes the forge-firstboot.sh script to bootstrap the Forgejo instance, creating the initial admin user and repository credentials required for the MiOS self-replication and CI runner integration.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Forge first-boot admin-bootstrap (Forgejo)"
-Documentation = 'https://github.com/mios-dev/MiOS/blob/main/etc/containers/systemd/mios-forge.container'
+Documentation = 'https://github.com/mios-developer/MiOS/blob/main/etc/containers/systemd/mios-forge.container'
 After = 'mios-forge.service network-online.target'
 Wants = 'mios-forge.service network-online.target'
 comment_1 = "# The admin identity and password come from the SSOT tier mios.html saves,\n# through mios-credential -- never install.env, a literal or a generated value.\n# Keep the unit gated only by the firstboot sentinel."
@@ -32659,7 +32659,7 @@ WorkingDirectory = '/'
 [units."mios-git-root-init.service".Unit]
 comment = "# AI-hint: Activate the verified local image Git seed and preserve root worktrees while wiring the configured local Forge remote.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "MiOS root source: activate verified image Git seed and local Forge remote"
-Documentation = 'https://github.com/mios-dev/mios'
+Documentation = 'https://github.com/mios-developer/mios'
 comment_1 = "# The image provides the exact release objects locally. Existing worktrees,\n# history and remotes are preserved; an idempotent check adds the configured\n# Forge remote after firstboot has provisioned its repository."
 After = 'mios-forge.service mios-forge-firstboot.service network-online.target'
 Wants = 'mios-forge.service network-online.target'
@@ -32692,7 +32692,7 @@ enable = true
 comment = "# AI-hint: Configures AMD GPU hardware acceleration by loading the amdgpu module, generating CDI specifications for containerized ROCm/KFD access, and enforcing 0660 permissions on /dev/kfd for the render group.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' AMD GPU container plumbing (ROCm/KFD + DRI)"
 ConditionVirtualization = '!container'
-Documentation = 'https://github.com/mios-dev/MiOS/blob/main/docs/gpu-passthrough.md'
+Documentation = 'https://github.com/mios-developer/MiOS/blob/main/docs/gpu-passthrough.md'
 ConditionPathExists = '/dev/kfd'
 After = 'systemd-modules-load.service systemd-udev-trigger.service'
 comment_1 = "# systemd-udev-settle is deprecated upstream (warns at boot). udev-trigger\n# fires the device coldplug; the [ -e /dev/... ] checks tolerate races."
@@ -32756,7 +32756,7 @@ enable = true
 comment = "# AI-hint: Systemd unit that initializes iGPU drivers (i915/xe/amdgpu) and configures permissions for /dev/dri/renderD128 to enable hardware acceleration and unified render node access for Intel/AMD hardware.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu)"
 ConditionVirtualization = '!container'
-Documentation = 'https://github.com/mios-dev/MiOS/blob/main/docs/gpu-passthrough.md'
+Documentation = 'https://github.com/mios-developer/MiOS/blob/main/docs/gpu-passthrough.md'
 ConditionPathExists = '/dev/dri/renderD128'
 After = 'systemd-modules-load.service systemd-udev-trigger.service'
 comment_1 = "# systemd-udev-settle is deprecated; using udev-trigger instead.\n# NOTE: Supports universal iGPU + dGPU hybrid configurations across all vendors.\n# Standardizes renderD128 access for Intel (QuickSync/NEO) and AMD (ROCm/VA-API)\n# while allowing co-existence with discrete NVIDIA or AMD hardware."
@@ -32781,7 +32781,7 @@ enable = true
 comment = "# AI-hint: Systemd unit that ensures NVIDIA GPU modules are loaded and CDI configurations are generated for container passthrough, acting as a fallback or prerequisite for nvidia-cdi-refresh.service.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' NVIDIA GPU container plumbing"
 ConditionVirtualization = ['!container', '!wsl']
-Documentation = 'https://github.com/mios-dev/MiOS/blob/main/docs/gpu-passthrough.md'
+Documentation = 'https://github.com/mios-developer/MiOS/blob/main/docs/gpu-passthrough.md'
 ConditionPathExists = '/dev/nvidia0'
 After = 'systemd-modules-load.service systemd-udev-trigger.service akmods.service'
 comment_1 = '# systemd-udev-settle is deprecated; using udev-trigger instead.'
@@ -32834,7 +32834,7 @@ enable = true
 comment = "# AI-hint: Systemd unit that detects GPU hardware (NVIDIA, AMD, Intel) and virtualization status, exporting the results to /run/mios/gpu-passthrough.status and enabling the container_use_devices SELinux boolean.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 ConditionVirtualization = '!container'
 Description = "'MiOS' GPU passthrough detection and status"
-Documentation = 'https://github.com/mios-dev/MiOS/blob/main/docs/gpu-passthrough.md'
+Documentation = 'https://github.com/mios-developer/MiOS/blob/main/docs/gpu-passthrough.md'
 DefaultDependencies = 'yes'
 After = 'systemd-udev-trigger.service systemd-modules-load.service local-fs.target'
 comment_1 = "# systemd-udev-settle is deprecated; using udev-trigger instead.\n# Before=podman.socket docker.socket removed: combining DefaultDependencies=yes\n# (which implies After=basic.target -> After=sockets.target -> After=podman.socket)\n# with Before=podman.socket creates an ordering cycle that systemd resolves by\n# skipping all three GPU services. The service still runs before containers are\n# used because WantedBy=multi-user.target fires after sockets.target anyway."
@@ -33007,7 +33007,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-firstboot.service".Unit]
 comment = "# AI-hint: Initializes the Hermes gateway by generating the api.env file and ensuring the config.yaml matches the current schema, acting as a self-healing pre-boot step to provide required credentials and configuration for...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Agent first-boot config + key generation"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 comment_1 = "# Runs before the DIRECT-install hermes-agent.service so the gateway\n# starts with a valid $HERMES_HOME/config.yaml + api.env already on\n# disk. The pre-2026-05-14 ordering targeted mios-hermes.service /\n# mios-hermes-workspace.service -- both deleted when the Hermes\n# container Quadlets were removed; hermes-agent.service is the runtime\n# now."
 After = 'local-fs.target systemd-tmpfiles-setup.service'
 Before = 'mios-agent-pipe.service multi-user.target'
@@ -33077,7 +33077,7 @@ WantedBy = 'graphical.target'
 [units."mios-k3s-cluster-config.service".Unit]
 comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target'
 Before = 'k3s-agent.service k3s.service mios-k3s.service'
 
@@ -33202,7 +33202,7 @@ ConditionPathExists = '/etc/mios/blade.d/gpu-serving'
 [units."mios-log-archiver.service".Unit]
 comment = "# AI-hint: Systemd service for structured parquet log archival and vector indexing from systemd journald.\n# AI-related: /usr/libexec/mios/telemetry/log_archiver.py, mios-log-archiver.timer, mios-pgvector.service, multi-user.target\n\n"
 Description = 'MiOS Structured Parquet Log Archiver and Vector Indexer'
-Documentation = 'man:journald.conf(5) https://github.com/mios-dev/mios'
+Documentation = 'man:journald.conf(5) https://github.com/mios-developer/mios'
 After = 'systemd-journald.service mios-pgvector.service'
 Wants = 'mios-pgvector.service'
 
@@ -33218,7 +33218,7 @@ WantedBy = 'multi-user.target'
 [units."mios-log-archiver.timer".Unit]
 comment = "# AI-hint: Systemd timer for scheduling periodic hourly compaction and archival of system logs.\n# AI-related: mios-log-archiver.service, timers.target\n\n"
 Description = 'Hourly MiOS Journal Log Parquet Compaction Timer'
-Documentation = 'https://github.com/mios-dev/mios'
+Documentation = 'https://github.com/mios-developer/mios'
 
 [units."mios-log-archiver.timer".Timer]
 OnCalendar = 'hourly'
@@ -33388,7 +33388,7 @@ WantedBy = 'multi-user.target'
 [units."mios-mok-enroll.service".Unit]
 comment = "# AI-hint: One-shot first-boot Machine Owner Key (MOK) enrollment so the baked signed-UKI (rendered by automation/76-uki-render.sh + tools/native/mios-unit-gen/src/lib.rs) verifies under ENFORCING Secure Boot on the INSTALLED disk; mirrors...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot MOK enrollment for Secure Boot UKI trust"
-Documentation = 'https://github.com/mios-dev/mios'
+Documentation = 'https://github.com/mios-developer/mios'
 comment_1 = "# Idempotency sentinel (ANDed): once we have queued/confirmed enrollment the\n# unit self-disables until the sentinel is removed."
 ConditionPathExists = '!/var/lib/mios/.mok-enrolled'
 comment_2 = "# Trigger group (ORed): run only when a MOK cert is actually baked into the\n# image -- the operator-generated key (generate-mok-key.sh) OR, on ucore-hci\n# variants, the pre-signed ublue akmods key. Same two paths enroll-mok.sh's\n# pick_key() resolves. No key baked -> unit is a clean no-op."
@@ -33776,7 +33776,7 @@ WantedBy = 'multi-user.target'
 [units."mios-registry.service".Unit]
 comment = "# AI-hint: Systemd service unit running the local OCI distribution registry on loopback for image staging (task_454).\n# AI-doc: usr/share/doc/mios/manual/ch43-local-registry-and-oci-distribution.md\n\n"
 Description = 'MiOS Local OCI Distribution Registry (task_454)'
-Documentation = 'https://github.com/mios-dev/mios'
+Documentation = 'https://github.com/mios-developer/mios'
 After = 'network-online.target podman.service'
 Wants = 'network-online.target'
 StartLimitIntervalSec = '300'
@@ -34243,7 +34243,7 @@ WantedBy = 'multi-user.target'
 [units."mios-vpn-killswitch.service".Unit]
 comment = "# AI-hint: Systemd service for enforcing declarative nftables VPN killswitch and split-tunnel boundaries.\n# AI-related: /usr/libexec/mios/net/vpn_killswitch.py, /usr/share/mios/mios.toml, network-pre.target, network.target, multi-user.target\n\n"
 Description = 'MiOS Declarative nftables VPN Kill-Switch and Split-Tunnel Guard'
-Documentation = 'man:nft(8) https://github.com/mios-dev/mios'
+Documentation = 'man:nft(8) https://github.com/mios-developer/mios'
 After = 'network-pre.target'
 Before = 'network.target'
 
@@ -34349,7 +34349,7 @@ WantedBy = "multi-user.target"
 [units."mios-wsl-firstboot.service".Unit]
 comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/wsl-firstboot to perform one-time initialization tasks specifically for WSL2 instances if the first-boot flag is not yet set.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 First Boot Initialization"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 ConditionVirtualization = 'wsl'
 ConditionPathExists = '!/var/lib/mios/.wsl-firstboot-done'
 After = 'local-fs.target'
@@ -34390,7 +34390,7 @@ ExecStart = '/usr/libexec/mios/wsl-init'
 [units."mios-wsl-interop-priority.service".Unit]
 comment = "# AI-hint: Disables WINE binfmt_misc handlers for windows/windowsPE to ensure WSL's WSLInterop handles .exe files, preventing Windows binaries from being incorrectly launched via WINE instead of the host OS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 comment_1 = "# WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers\n# `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by\n# magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`\n# (interpreter /init), running a real Windows exe (powershell.exe, cmd.exe,\n# msrdc, the OS-control executor) launches it under WINE instead of on the real\n# Windows host -- so MiOS-Agent OS-control (window-list, launch verify, the\n# Windows executor) goes BLIND (count:0, WINE fixme noise in JSON). The WSL\n# 2.8.x upgrade re-ordered binfmt so WINE won. Operator-hit 2026-06-06.\n#\n# Fix: after systemd-binfmt registers everything, DISABLE the WINE handlers so\n# WSLInterop handles .exe. WINE apps still run via explicit `wine app.exe` (and\n# their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via\n# binfmt is dropped, which is the right trade for a WSL distro whose primary job\n# is real-Windows interop."
 After = 'systemd-binfmt.service'
 Wants = 'systemd-binfmt.service mios-wsl-keepalive.service'
@@ -34405,7 +34405,7 @@ WantedBy = 'multi-user.target default.target'
 comment = "# AI-hint: Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.\n# AI-related: systemd-sysusers.service, user@.service, local-fs.target, multi-user.target"
 comment_1 = "# 'MiOS' WSL2 user-runtime-directory fallback.\n# pam_systemd creates /run/user/<uid> on a real PAM login session. WSL2's\n# default-user invocation does open a PAM session, but `wsl -u root` followed\n# by `su - mios` bypasses pam_systemd and leaves /run/user/1000 missing,\n# which then surfaces as \"Unsupported or missing session type ''\" in GTK\n# apps, dconf \"Permission denied\", and dbus user-session failures.\n#\n# This service unconditionally creates the directory for the login (uid 1000)\n# on WSL2 boots so the cascade can't happen. On a real logind session\n# the directory already exists -- install -d is idempotent and a no-op."
 Description = "'MiOS' WSL2 user-runtime-dir fallback"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 After = 'local-fs.target systemd-sysusers.service'
 Before = 'multi-user.target'
 
@@ -34418,7 +34418,7 @@ ExecStart = "/bin/bash -c '\\\n    UID_=1000; GID_=$(id -g 1000) || exit 0; \\\n
 [units."mios-wslg-permissions-fix.service".Unit]
 comment = "# AI-hint: A systemd oneshot service that enforces 0700 permissions on /mnt/wslg/runtime-dir to enable Wayland VAIL mode and replaces the /tmp/.X11-unix symlink with a physical directory to ensure Flatpak/bwrap compatibility.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS': chmod /mnt/wslg/runtime-dir to 0700 so weston accepts it as XDG_RUNTIME_DIR"
-Documentation = ['https://github.com/mios-dev/MiOS', 'https://github.com/microsoft/wslg/discussions/312']
+Documentation = ['https://github.com/mios-developer/MiOS', 'https://github.com/microsoft/wslg/discussions/312']
 comment_1 = "\n# WSL2 mounts /mnt/wslg/runtime-dir with mode 0777 (world-writable),\n# but weston's wayland-server treats anything looser than 0700 as a\n# protocol violation and refuses to advance past the RAIL fallback\n# into VAIL (shared-memory) mode. Operator-confirmed via weston.log:\n#   warning: XDG_RUNTIME_DIR \"/mnt/wslg/runtime-dir\" is not configured\n#   correctly.  Unix access mode must be 0700 (current mode is 777)\n#\n# This service runs ONCE at boot, BEFORE weston starts, chmoding the\n# directory to 0700. It's a precondition for VAIL; combined with WSL\n# 2.7.3+'s shared-memory handshake (provided wslservice on the\n# Windows host successfully exposes the Section object), this should\n# nudge weston past COPY MODE into native VAIL rendering.\n#\n# Note: this is a NECESSARY but not SUFFICIENT condition. Some\n# COPY MODE deployments persist due to host-side wslservice problems\n# that no Linux-side fix can address (per WSLg upstream issues #312,\n# #972, #982, #1278). When that's the case the warning disappears\n# but RAIL fallback stays -- diagnose via `WAYLAND_DEBUG=client\n# weston-info` on the host side.\n\n"
 ConditionPathIsDirectory = '/mnt/wslg/runtime-dir'
 DefaultDependencies = 'no'
@@ -34904,7 +34904,7 @@ WantedBy = 'graphical-session.target default.target'
 [user_units."mios-wsl-env-import.service".Unit]
 comment = "# AI-hint: A systemd user service that imports WSLg environment variables (DISPLAY, WAYLAND_DISPLAY, XDG_SESSION_CLASS) into the systemd user-bus and dbus to enable GUI portal functionality and Flatpak integration in WSL.\n# AI-doc: usr/share/doc/mios/manual/user.md"
 Description = "'MiOS': import WSLg env into systemd user-bus + dbus activation"
-Documentation = ['https://github.com/mios-dev/MiOS', 'https://wiki.archlinux.org/title/XDG_Desktop_Portal']
+Documentation = ['https://github.com/mios-developer/MiOS', 'https://wiki.archlinux.org/title/XDG_Desktop_Portal']
 comment_1 = "\n# WSLg-only. xdg-desktop-portal-gnome (and most graphical-session.target\n# children) require XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY / DISPLAY /\n# XDG_SESSION_TYPE to be present in the systemd user-bus environment.\n# WSLg sets them in the operator's login shell via /etc/profile.d/\n# wslg.sh + WSLENV, but they NEVER reach systemd-user automatically\n# (different env-passing path).\n#\n# Per Arch wiki XDG Desktop Portal + GNOME Discourse \"Start a systemd\n# user service with graphical session in GNOME 40\", the canonical\n# remediation is a oneshot that runs:\n#\n#   systemctl --user import-environment <vars...>\n#   dbus-update-activation-environment --systemd <vars...>\n#\n# at user-bus startup. After this, every dbus-activated service that\n# d-bus launches (including the portal frontends + backends) sees the\n# WSLg env."
 ConditionPathIsDirectory = '/mnt/wslg'
 DefaultDependencies = 'no'
@@ -35018,7 +35018,7 @@ WantedBy = 'timers.target'
 [user_units."mios-wsl-graphical-session.service".Unit]
 comment = "# AI-hint: Ensures graphical-session.target is activated on WSLg by providing a dummy oneshot unit to satisfy dependencies for xdg-desktop-portal and other GUI components when gnome-session.service is absent.\n# AI-doc: usr/share/doc/mios/manual/user.md"
 Description = "'MiOS': pull in graphical-session.target on WSLg"
-Documentation = ['https://github.com/mios-dev/MiOS', 'https://systemd.io/DESKTOP_ENVIRONMENTS/']
+Documentation = ['https://github.com/mios-developer/MiOS', 'https://systemd.io/DESKTOP_ENVIRONMENTS/']
 comment_1 = "\n# WSLg-only. On bare-metal MiOS the GNOME session manager\n# (gnome-session.service) is the canonical activator of\n# graphical-session.target -- we don't want to fight that here.\n# On WSLg there is NO gnome-session (WSLg's compositor is the\n# Wayland server, NOT a GNOME shell), so graphical-session.target\n# never activates and every BindsTo=graphical-session.target unit\n# fails -- including xdg-desktop-portal-gnome -> a \"Dependency\n# failed\" cascade to xdg-desktop-portal -> nautilus / epiphany /\n# gnome-software / every flatpak that touches a portal break.\n#\n# Canonical fix per upstream conventions (Sway/Hyprland model,\n# Arch waybar wiki, systemd.io/DESKTOP_ENVIRONMENTS): a oneshot\n# user unit with Wants=graphical-session.target and\n# WantedBy=default.target. Dependency-driven activation pulls in\n# graphical-session.target legitimately -- RefuseManualStart=yes\n# only blocks `systemctl start graphical-session.target`, not\n# Wants= dependency activation.\n#\n# Env-import precondition: xdg-desktop-portal-gnome refuses to\n# operate without XDG_CURRENT_DESKTOP / WAYLAND_DISPLAY /\n# DISPLAY / XDG_SESSION_TYPE in the systemd-user environment.\n# WSLg sets them in the login shell only, so we run\n# mios-wsl-env-import.service first to push them into systemd\n# user-bus + dbus activation environment."
 ConditionPathIsDirectory = '/mnt/wslg'
 DefaultDependencies = 'no'
@@ -35038,7 +35038,7 @@ WantedBy = 'default.target'
 [user_units."mios-wsl-theme-bridge.service".Unit]
 comment = "# AI-hint: Systemd user service that executes a script to sync Windows system registry light/dark modes with GNOME gsettings color-schemes specifically for WSL environments.\n# AI-related: /usr/libexec/mios/wsl-theme-bridge.sh, default.target"
 Description = "'MiOS' WSL theme bridge (Windows light/dark -> GNOME color-scheme)"
-Documentation = 'https://github.com/mios-dev/MiOS'
+Documentation = 'https://github.com/mios-developer/MiOS'
 comment_1 = "# WSL-only. On bare metal / Hyper-V / QEMU MiOS hosts the Windows\n# registry isn't reachable and the Wayland compositor is GNOME's own,\n# so theme propagation happens through the regular xdg-desktop-portal\n# path -- no bridge needed (or possible)."
 ConditionVirtualization = 'wsl'
 ConditionPathIsDirectory = '/mnt/wslg'
