@@ -19,6 +19,7 @@ members = [
     "mios-inputd",
     "mios-install",
     "mios-launch",
+    "mios-mcp-runner",
     "mios-mons",
     "mios-pip-gravity",
     "mios-render-quadlets",
