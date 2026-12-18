@@ -2112,6 +2112,37 @@ test_template_conformance() {
     log "test_template_conformance negative test passed"
 }
 
+test_template_conformance_generative() {
+    log "Testing check_template_conformance end-to-end over every scaffolded [templates.*] type"
+    command -v python3 >/dev/null 2>&1 || { log "SKIP: python3 unavailable"; return 0; }
+    local t scratch types bad=0 gate="${ROOT}/automation/98-drift-checks.sh"
+    types="$(sed -n 's/^\[templates\.\([A-Za-z0-9_-]*\)\]$/\1/p' "${ROOT}/usr/share/mios/mios.toml" | grep -v -x -e placeholders -e drift-check || true)"
+    [[ -n "$types" ]] || die "no [templates.*] types registered"
+    for t in $types; do
+        scratch="$(mktemp -d)"
+        [[ -n "$scratch" && "$scratch" != "/" && "$scratch" != "$ROOT" ]] || die "refusing unsafe scratch root: $scratch"
+        mkdir -p "$scratch/usr/libexec/mios" "$scratch/usr/lib/mios" "$scratch/usr/share/mios"
+        cp "${ROOT}/usr/libexec/mios/"{mios-ai-tag,check-template-conformance} "$scratch/usr/libexec/mios/"
+        cp "${ROOT}/usr/lib/mios/mios_toml.py" "$scratch/usr/lib/mios/"
+        cp "${ROOT}/usr/share/mios/mios.toml" "$scratch/usr/share/mios/"
+        ln -s "${ROOT}/usr/share/mios/templates" "$scratch/usr/share/mios/templates"
+        MIOS_TEMPLATES_DIR="${ROOT}/usr/share/mios/templates" MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$scratch" \
+            python3 "${ROOT}/usr/libexec/mios/mios-new" "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
+        CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
+            bash "$gate" check_template_conformance >/dev/null 2>&1 || { log "gate RED on clean scaffold: $t"; bad=1; }
+        if [[ "$t" = bash-tool && -f "$scratch/usr/libexec/mios/mios-gen-probe" ]]; then
+            sed -i '/AI-hint/d' "$scratch/usr/libexec/mios/mios-gen-probe"
+            if CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
+                bash "$gate" check_template_conformance >/dev/null 2>&1; then
+                log "gate stayed green on header-stripped scaffold"; bad=1
+            fi
+        fi
+        rm -rf "$scratch"
+    done
+    [[ "$bad" = 0 ]] || die "generative template conformance failed"
+    log "test_template_conformance_generative negative test passed"
+}
+
 test_impossible_eol() {
     log "Testing check_impossible_eol_regressions"
     local toml_file="${ROOT}/usr/share/mios/mios.toml"
@@ -4397,6 +4428,24 @@ test_negatives_registered() {
     _neg_gate check_negatives_registered \
         || die "check_negatives_registered failed after restoration"
     log "check_negatives_registered negative test passed"
+}
+
+test_registrations() {
+    log "Testing check_registrations"
+    local gate="${ROOT}/automation/98-drift-checks.sh"
+    local bak; bak="$(mktemp)"; cp "$gate" "$bak"
+
+    # A rewrite drops the dispatch line and leaves the function behind.
+    sed -i '/^    check_negatives_registered$/d' "$gate"
+    _neg_gate check_registrations && {
+        cp "$bak" "$gate"; rm -f "$bak"
+        die "check_registrations passed with a defined check missing from main()"
+    }
+
+    cp "$bak" "$gate"; rm -f "$bak"
+    _neg_gate check_registrations \
+        || die "check_registrations failed after restoration"
+    log "check_registrations negative test passed"
 }
 
 test_variant_registry() {
@@ -7497,6 +7546,7 @@ _run_test test_leaked_fixtures
     _run_test test_roadmap_index
     _run_test test_templates_compilation
     _run_test test_template_conformance
+    _run_test test_template_conformance_generative
     _run_test test_impossible_eol
     _run_test test_smoke_manifest
     _run_test test_negative_coverage
@@ -7539,6 +7589,7 @@ _run_test test_leaked_fixtures
     _run_test test_manpages
     _run_test test_temp_fixture_cleanup
     _run_test test_negatives_registered
+    _run_test test_registrations
 
     # A negative test nobody invokes looks like coverage in a file listing
     # and provides none; check_negatives_registered keeps this list whole.

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# AI-hint: Renders the people of the login database (account table) as systemd-userdb records in /etc/userdb/<name>.user, so getent passwd <name> and id <name> resolve them through nss-systemd without touching /etc/passwd. It only reports until [accounts].apply names "userdb" (and always with --check); it never renders the owner (UID 1000), a name /etc/passwd already has, a service, a program's row or a password, and it only removes records it wrote.
+# AI-related: usr/lib/mios/mios_people.py, usr/libexec/mios/mios-account-sync, mios-userdb-render.service, mios-userdb-render.timer, usr/share/mios/mios.toml [accounts], docs/design/doc-postgresos-accounts.md
+# AI-functions: wanted, record, plan, run, main
+"""Makes the Linux name service (nss-systemd) resolve the people of the login database.
+
+  mios-userdb-render            one pass: changes /etc/userdb only when [accounts].apply names "userdb"
+  mios-userdb-render --check    prints what a pass would change, and changes nothing
+
+Exit status: 0 done (or nothing to do), 4 the login database does not answer (nothing changes, records stay),
+6 mios.toml cannot be read."""
+import json
+import os
+import pwd
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_people  # noqa: E402
+import mios_toml  # noqa: E402
+
+USERDB = os.environ.get("MIOS_USERDB_DIR", "/etc/userdb")
+STATE = os.environ.get("MIOS_USERDB_STATE", "/var/lib/mios/accounts-userdb.json")
+BREAK_GLASS = {"root", "mios", "mios-sudo"}
+
+
+def _targets(value) -> set:
+    if isinstance(value, str):
+        value = value.replace("{", "").replace("}", "").split(",")
+    return {str(v).strip().strip('"').lower() for v in (value or []) if str(v).strip()}
+
+
+def wanted(rows: list[dict], cfg: dict, local: set, allowed_groups: set) -> dict:
+    """{name: record} for the rows that become a login on Linux."""
+    out = {}
+    for row in rows:
+        name, uid = row.get("name"), row.get("uid")
+        if (row.get("kind") != "user" or not isinstance(uid, int) or isinstance(uid, bool)
+                or not isinstance(name, str) or not mios_people.NAME.fullmatch(name)
+                or uid == mios_people.OWNER_UID or name == cfg.get("owner") or name in BREAK_GLASS
+                or name in local or not row.get("enabled")
+                or "linux" not in _targets(row.get("os_targets"))
+                or any(name.startswith(p) for p in cfg.get("reserved_prefixes", ()))):
+            continue
+        out[name] = record(row, allowed_groups)
+    return out
+
+
+def record(row: dict, allowed_groups: set) -> dict:
+    """A systemd JSON user record. No password, and no administrator's group unless [accounts].groups names it."""
+    name, uid = row["name"], row["uid"]
+    groups = sorted(g for g in (row.get("groups") or []) if g in allowed_groups)
+    rec = {"userName": name, "uid": uid, "gid": uid, "disposition": "regular",
+           "realName": row.get("display") or name, "homeDirectory": f"/var/home/{name}",
+           "shell": "/bin/bash", "locked": True}      # locked: no password is rendered; sign-in is by key or by sync
+    if groups:
+        rec["memberOf"] = groups
+    return rec
+
+
+def plan(want: dict, have: dict, managed: set) -> list[tuple]:
+    steps = []
+    for name, rec in sorted(want.items()):
+        if have.get(name) != rec:
+            steps.append(("write", name, rec))
+    steps += [("remove", name, None) for name in sorted(managed - set(want))]
+    return steps
+
+
+def _read_have(managed: set) -> dict:
+    have = {}
+    for name in managed:
+        try:
+            with open(os.path.join(USERDB, f"{name}.user"), encoding="utf-8") as f:
+                have[name] = json.load(f)
+        except (OSError, ValueError):
+            pass
+    return have
+
+
+def _load_state() -> set:
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return {n for n in json.load(f).get("managed", []) if mios_people.NAME.fullmatch(str(n))}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def _save_state(names: set) -> None:
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"managed": sorted(names)}, f)
+    os.replace(tmp, STATE)
+
+
+def _apply(steps: list[tuple], managed: set) -> set:
+    os.makedirs(USERDB, mode=0o755, exist_ok=True)
+    managed = set(managed)
+    for action, name, rec in steps:
+        path = os.path.join(USERDB, f"{name}.user")
+        if action == "write":
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rec, f, indent=2, sort_keys=True)
+                f.write("\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+            managed.add(name)
+        else:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            managed.discard(name)
+    return managed
+
+
+def run(data: dict, check: bool, read=None, local=None) -> tuple[list[str], int]:
+    try:
+        cfg = mios_people.settings(data)
+    except mios_people.Refused as refused:
+        return [str(refused) + ": nothing changes"], 6
+    rows = (read or mios_people.read_rows)()
+    if rows is None:
+        return ["The login database does not answer or does not know the owner yet: nothing changes"], 4
+    accounts = data.get("accounts", {})
+    applies = "userdb" in (accounts.get("apply") or [])
+    local = {p.pw_name for p in pwd.getpwall()} if local is None else local   # includes our own records
+    managed = _load_state()
+    want = wanted(rows, cfg, local - managed, set(accounts.get("groups") or []))
+    steps = plan(want, _read_have(managed), managed)
+    lines = [f"{'write' if s[0] == 'write' else 'remove'} {USERDB}/{s[1]}.user" for s in steps]
+    if check or not applies:
+        out = ["would " + line for line in lines] or ["Nothing to change"]
+        if not check and lines:
+            out.append('[accounts].apply does not name "userdb": only reporting')
+        return out, 0
+    if steps:
+        _save_state(_apply(steps, managed))
+    return lines or ["Nothing to change"], 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args not in ([], ["--check"]):
+        print(__doc__)
+        return 0 if args in (["-h"], ["--help"]) else 2
+    try:
+        data = mios_toml.base_view()
+    except mios_toml.LayerError as exc:
+        print(f"mios.toml cannot be read ({exc}): nothing changes")
+        return 6
+    lines, status = run(data, check=args == ["--check"])
+    print("\n".join(lines), flush=True)
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

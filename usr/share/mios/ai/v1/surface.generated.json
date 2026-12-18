@@ -515,6 +515,7 @@
     "_AGENT_CONTRACT_PATHS",
     "_AGENT_PIPE_TOML",
     "_AGENT_REGISTRY",
+    "_ALLOWLIST_HOSTS",
     "_ANCHOR_STOPWORDS",
     "_ANCHOR_TOKEN_RE",
     "_ANTH_REJECT_KEYS",
@@ -578,7 +579,6 @@
     "_DCI_INTEGRATOR_SYSTEM",
     "_DCI_PERSONAS",
     "_DEBUG_ENABLE",
-    "_DEFAULT_ALLOWLIST_HOSTS",
     "_DISCLAIM_MARKERS",
     "_DISPATCH_CFG",
     "_DISPATCH_TOML",
@@ -635,6 +635,7 @@
     "_LAUNCH_TRAIL_WORDS",
     "_LAUNCH_TRIGGERS",
     "_LAUNCH_VERBS",
+    "_LEGACY_ALLOWLIST_HOSTS",
     "_LIGHT_BASE",
     "_LIGHT_LANE",
     "_LLAMACPP_API",
@@ -1118,6 +1119,7 @@
     "_otel_tracer",
     "_over_blade_ceiling",
     "_over_global_ceiling",
+    "_parse_allowlist_hosts",
     "_parse_lane_caps",
     "_passport_canonical_json",
     "_passport_kid",
@@ -1514,6 +1516,6 @@
   ],
   "counts": {
     "routes": 135,
-    "provided": 1374
+    "provided": 1376
   }
 }

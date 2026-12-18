@@ -156,7 +156,7 @@ def tfc__refs(exprs):
     return out
 
 
-def tfc_uncleaned(source):
+def tfc_uncleaned(source, failsafe=False):
     """Line numbers of the mkdtemp() calls in `source` whose directory nothing
     removes (see the rules above). Raises SyntaxError for unparsable source."""
     tree = ast.parse(source)
@@ -219,7 +219,24 @@ def tfc_uncleaned(source):
         top = scope(site)
         if top is not tree and any(isinstance(g, ast.Global) and key in g.names for g in ast.walk(top)):
             top = tree
-        return any(key in refs and within(r, top) for r, refs in found)
+        return any(key in refs and within(r, top) and safe(r) for r, refs in found)
+
+    def safe(r):
+        """Failure-path check (failsafe=True): a removal only counts when it runs
+        after a raising test -- in a finally:, a registration (addCleanup,
+        atexit.register), or a tearDown/cleanup function."""
+        if not failsafe:
+            return True
+        n = r
+        while n is not None:
+            up = parent.get(n)
+            if isinstance(up, ast.Try) and n in up.finalbody:
+                return True
+            if isinstance(n, tfc__FUNCS) and re.search(r"tear_?down|cleanup", n.name, re.I):
+                return True
+            n = up
+        return isinstance(r, ast.Call) and tfc__name(r.func) in (
+            "addCleanup", "addClassCleanup", "register", "enterContext", "callback")
 
     wrapped = any(
         isinstance(n, ast.Assign) and isinstance(n.value, ast.Name)
@@ -272,7 +289,7 @@ def tfc_uncleaned(source):
     return sorted(n.lineno for n in calls
                   if tfc__name(n.func) == tfc_MAKER and not cleaned(n, frozenset()))
 
-def tfc_main() -> int:
+def tfc_main(failsafe=False) -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT") or os.getcwd()
     try:
         paths = tracked(root, "tools/test_*.py", "tests/*.py",
@@ -291,12 +308,12 @@ def tfc_main() -> int:
             continue
         if tfc_MAKER not in s or rel.endswith("check-testhygiene.py"):
             continue
-        if not any(m in s for m in tfc_MARKERS):
+        if not failsafe and not any(m in s for m in tfc_MARKERS):
             viol.append("%s makes a temporary directory and never removes it -- "
                         "one survives every run" % rel)
             continue
         try:
-            lines = tfc_uncleaned(s)
+            lines = tfc_uncleaned(s, failsafe)
         except SyntaxError as exc:
             viol.append("%s does not parse (%s), so its temporary directories cannot be "
                         "traced" % (rel, exc.msg))
@@ -305,11 +322,34 @@ def tfc_main() -> int:
                     "another directory elsewhere in the file does not count; bind it and "
                     "remove it (rmtree/addCleanup/atexit), or make it inside a removed "
                     "directory (dir=)" % (rel, n) for n in lines)
+    if failsafe:
+        return tfc_failsafe_verdict(root, viol)
     print("\n".join(viol))
     if viol:
         return 1
     print("[check-temp-fixture-cleanup] every temp-dir fixture is removed",
           file=sys.stderr)
+    return 0
+
+
+def tfc_failsafe_verdict(root, viol) -> int:
+    """Ratchet: temp dirs removed only on the passing path may not exceed
+    [tests].max_failure_path_leaks (shrink-only)."""
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            ceiling = (tomllib.load(fh).get("tests") or {}).get("max_failure_path_leaks")
+    except (OSError, tomllib.TOMLDecodeError):
+        ceiling = None
+    if not isinstance(ceiling, int):
+        print("mios.toml has no [tests].max_failure_path_leaks -- an absent ceiling is a"
+              " failure, not a pass", file=sys.stderr)
+        return 1
+    if len(viol) > ceiling:
+        print("\n".join(viol))
+        print(f"failure-path leaks {len(viol)} > ceiling {ceiling}")
+        return 1
+    print(f"[check-failure-path-cleanup] {len(viol)}/{ceiling} temp dir(s) removed only"
+          " on the passing path", file=sys.stderr)
     return 0
 
 
@@ -865,9 +905,60 @@ def ml_scan(root: str) -> tuple:
             f"[refactor].oversize names a file that no longer exists: {rel}")
     return bad, checked
 
+ml_TREE_ROOTS = ("usr/libexec/mios", "usr/lib/mios", "tools")
+
+def ml__is_python(path: str) -> bool:
+    if path.endswith(".py"):
+        return True
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(200)
+    except OSError:
+        return False
+    return first.startswith(b"#!") and b"python" in first
+
+def ml_tree_scan(root: str) -> tuple:
+    """Tree-wide ceiling (task 1724): every python file under ml_TREE_ROOTS, agent-pipe
+    excluded (governed by [refactor]). Return (violations, checked)."""
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        data = tomllib.load(fh)
+    max_lines = int((data.get("refactor") or {}).get("max_lines") or 800)
+    grand = ((data.get("debt") or {}).get("module_ceiling_grandfathered") or {})
+    seen, bad, checked = set(), [], 0
+    for top in ml_TREE_ROOTS:
+        for dirpath, dirs, files in os.walk(os.path.join(root, top)):
+            dirs[:] = [d for d in dirs if d not in ("agent-pipe", "vendored", "__pycache__", "target", "node_modules")]
+            for fn in files:
+                full = os.path.join(dirpath, fn)
+                if os.path.islink(full) or not os.path.isfile(full) or not ml__is_python(full):
+                    continue
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                checked += 1
+                n = ml__count(full)
+                if rel in grand:
+                    seen.add(rel)
+                    if n > int(grand[rel]):
+                        bad.append(f"{rel} grew to {n} lines, above its grandfathered {grand[rel]} "
+                                   f"-- [debt.module_ceiling_grandfathered] only ratchets DOWN")
+                    elif n <= max_lines:
+                        bad.append(f"{rel} is now {n} lines, within the {max_lines}-line ceiling "
+                                   f"-- delete its [debt.module_ceiling_grandfathered] entry")
+                    elif n < int(grand[rel]):
+                        bad.append(f"{rel} is now {n} lines (recorded {grand[rel]}) -- "
+                                   f"lower its [debt.module_ceiling_grandfathered] entry")
+                elif n > max_lines:
+                    bad.append(f"{rel} is {n} lines, above the {max_lines}-line ceiling -- "
+                               f"split it; do NOT add it to [debt.module_ceiling_grandfathered]")
+    for rel in sorted(set(grand) - seen):
+        bad.append(f"[debt.module_ceiling_grandfathered] names a file that no longer exists: {rel}")
+    return bad, checked
+
 def ml_main() -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or "."
     bad, checked = ml_scan(root)
+    tbad, tchecked = ml_tree_scan(root)
+    bad += tbad
+    checked += tchecked
     if bad:
         for line in bad:
             print(line)
@@ -877,7 +968,7 @@ def ml_main() -> int:
           f"(checked={checked} limit={max_lines} grandfathered={len(recorded)})")
     return 0
 
-_GATES = {"leaked-fixtures": lf_main, "temp-fixture-cleanup": tfc_main, "negatives-registered": nr_main, "rust-test-coverage": rtc_main, "schema-consumers": sc_main, "tracked-readable": tr_main, "module-length": ml_main}
+_GATES = {"leaked-fixtures": lf_main, "temp-fixture-cleanup": tfc_main, "failure-path-cleanup": lambda: tfc_main(True), "negatives-registered": nr_main, "rust-test-coverage": rtc_main, "schema-consumers": sc_main, "tracked-readable": tr_main, "module-length": ml_main}
 
 
 def main() -> int:

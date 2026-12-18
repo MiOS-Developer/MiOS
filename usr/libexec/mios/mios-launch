@@ -4,6 +4,12 @@
 # AI-functions: _alias_resolve, _launch_resolved_desktop, _try_resolved_desktop, _pf_flatpak, _broker_dispatch, _launcher_override
 set -euo pipefail
 
+# Shared Tmux-OS selector rendering (mios_tui_design.py); plain indent fallback when the helper is absent.
+_mios_tui_list() {
+    python3 -I "$(cd "$(dirname "$0")" && pwd)/../../lib/mios/mios_tui_design.py" --cols "${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}" --selector "$1" "$2" 2>/dev/null \
+        || { sed 's/^/  /'; [ -n "$2" ] && echo "$2"; }
+}
+
 if [ "$#" -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
     cat <<'USAGE'
 usage: mios-launch <name> [args...]
@@ -890,9 +896,7 @@ PYEOF
         esac
     elif [ "$_hit_count" -gt 1 ] 2>/dev/null; then
         printf 'mios-launch: ambiguous "%s" -- %d matches in games cache:\n' "$NAME" "$_hit_count" >&2
-        printf '%s\n' "$_matches" | sed 's/|.*$//' | sed 's/^/  /' >&2
-        echo >&2
-        echo "Re-run with the exact display name" >&2
+        printf '%s\n' "$_matches" | sed 's/|.*$//' | _mios_tui_list "Launcher: ambiguous" "Re-run with the exact display name" >&2
         exit 2
     fi
 fi
@@ -1092,7 +1096,7 @@ fi
 echo "Mios-launch: no resolution for '$NAME'" >&2
 echo "" >&2
 echo "Closest candidates from mios-apps:" >&2
-mios-apps --names 2>/dev/null | grep -iF "$NAME" | sed 's/^/  /' >&2 || true
+mios-apps --names 2>/dev/null | grep -iF "$NAME" | _mios_tui_list "Launcher: closest candidates" "" >&2 || true
 echo >&2
 echo "Full inventory: mios-apps" >&2
 exit 1

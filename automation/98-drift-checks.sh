@@ -512,7 +512,7 @@ check_surface_parity() {
     then
         echo "[98-drift-checks]   server.py public surface matches the committed golden"
     else
-        _violation "server.py PUBLIC SURFACE drifted from usr/share/mios/ai/v1/surface.generated.json -- a route/symbol was dropped or added during the refactor. If intended, regenerate: python3 usr/lib/mios/agent-pipe/mios_surface.py usr/lib/mios/agent-pipe/server.py --package > usr/share/mios/ai/v1/surface.generated.json (refactor WS R0)"
+        _violation "server.py PUBLIC SURFACE drifted from usr/share/mios/ai/v1/surface.generated.json -- a route/symbol was dropped or added during the refactor. If intended, regenerate: python3 usr/lib/mios/agent-pipe/mios_surface.py usr/lib/mios/agent-pipe/server.py --package --out usr/share/mios/ai/v1/surface.generated.json (refactor WS R0)"
     fi
 }
 
@@ -859,6 +859,35 @@ check_container_ports() {
     else
         printf '%s\n' "$out" >&2
         _violation "manual port literal found in container Quadlets"
+    fi
+}
+
+# --- ADR-0012 (floats from the SSOT): no [ports].*_internal equals its published sibling ---
+# The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
+check_internal_ports_distinct() {
+    _need_python || return 0
+    local out
+    if out="$(python3 - "$ROOT/usr/share/mios/mios.toml" <<'PY' 2>&1
+import sys, tomllib
+ports = tomllib.load(open(sys.argv[1], 'rb')).get('ports', {})
+pairs = ports.get('internal_pairs')
+bad = []
+if not isinstance(pairs, dict) or not pairs:
+    bad.append("[ports.internal_pairs] is missing or empty in mios.toml")
+else:
+    for internal, published in sorted(pairs.items()):
+        if published not in ports:
+            bad.append(f"[ports].{published} (published sibling of {internal}) is not defined")
+        elif internal in ports and ports[internal] == ports[published]:
+            bad.append(f"[ports].{internal} = {ports[internal]} equals its published sibling {published}")
+if bad:
+    print("\n".join(bad)); sys.exit(1)
+print(f"{len(pairs)} internal/published pairs distinct")
+PY
+    )"; then
+        echo "[98-drift-checks]   $out"
+    else
+        _violations_from "" "$out"
     fi
 }
 
@@ -4031,6 +4060,31 @@ check_remote_projections() {
     echo "[98-drift-checks]   streaming firewalld services current; the transport map and the Guacamole catalog resolve"
 }
 
+# [k3s.workloads.*] (Law 8): the committed usr/share/mios/k3s-workloads/*.yaml are what `mios-gen k3s` renders
+# from the SSOT alone; --check regenerates in memory and fails on a stale, missing or orphaned file.
+check_k3s_manifests() {
+    echo "[98-drift-checks] k3s manifests equal their SSOT rendering"
+    local bin out
+    bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    if ! out=$(cd "$ROOT" && "$bin" k3s --root "$ROOT" --check 2>&1); then
+        _violations_from "check_k3s_manifests: k3s manifests (usr/share/mios/k3s-workloads): " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   k3s manifests current"
+}
+
+# [generation.sync] wsl.reference (Law 8): usr/lib/wsl.conf is a byte copy of etc/wsl.conf.
+check_wsl_conf_reference() {
+    echo "[98-drift-checks] usr/lib/wsl.conf equals etc/wsl.conf"
+    local bin out
+    bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    if ! out=$(cd "$ROOT" && "$bin" sync --root "$ROOT" --check-copies 2>&1); then
+        _violations_from "check_wsl_conf_reference: wsl.conf: " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   wsl.conf reference copy current"
+}
+
 check_projection_registry() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py projection-registry
@@ -4317,6 +4371,14 @@ check_pipeline_numbering() {
     else
         echo "[98-drift-checks]   pipeline numbering: labels deleted, single progress count, dense SSOT check ordinals, stage index in sync"
     fi
+}
+
+# --- alias derivation: mios_toml.get_aliases and the registry's Rust projection agree (task_2071) ---
+check_alias_derivation_parity() {
+    echo "[98-drift-checks] mios_toml.get_aliases and names.generated.txt emit the same alias set for every SSOT path"
+    _need_python || return 0
+    local out; out="$(python3 "$ROOT/tools/check-alias-parity.py" "$ROOT" 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 check_value_aliases() {
@@ -4855,6 +4917,7 @@ main() {
     check_converge_ssot
     check_hummingbird
     check_container_ports
+    check_internal_ports_distinct
     check_bootstrap_sync
     check_templates_parity
     check_cross_repo_equivalence
@@ -5037,6 +5100,8 @@ main() {
     check_fastfetch
     check_guacamole_consistency
     check_remote_projections
+    check_k3s_manifests
+    check_wsl_conf_reference
     check_no_inert_ssot_tables
     check_profile_integrity
     check_doc_refs_resolve
@@ -5082,6 +5147,7 @@ main() {
     check_namespace_bijection
     check_pipeline_numbering
     check_value_aliases
+    check_alias_derivation_parity
 
     check_no_hardcoded_ssot_literal
     check_bash_phase_ratchet
@@ -5114,6 +5180,7 @@ main() {
     check_temp_fixture_cleanup
     check_negatives_registered
     check_rust_quality
+    check_registrations
     check_tracked_readable
     check_leaked_fixtures
     check_native_twinless
@@ -5827,6 +5894,14 @@ check_negatives_registered() {
     _need_python || return 0
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py negatives-registered 2>&1)" || { _violations_from "check_negatives_registered: " "$out"; return; }
     echo "[98-drift-checks]   no orphaned negative tests, and the untested-check count is within its ratchet"
+}
+
+# --- a concurrent rewrite must not silently drop a gate registration ---
+check_registrations() {
+    echo "[98-drift-checks] every tools/check-* is called and every check_ function is dispatched"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-registrations.py tree 2>&1)" || { _violations_from "check_registrations: " "$out"; return; }
+    echo "[98-drift-checks]   no orphaned check tool and no undispatched check"
 }
 
 # --- test suite cleans up all temporary fixtures and directories ---

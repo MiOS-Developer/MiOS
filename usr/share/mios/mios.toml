@@ -1392,6 +1392,11 @@ ExecStartPost = "/usr/libexec/mios/mios-gpu-passthrough --sunshine-only"
 comment = "# AI-hint: Memory floor for every user slice, so the kernel reclaims system services and agent work before the operator's session.\n# AI-related: usr/share/mios/mios.toml [system.memory_admission], session-.scope.d/10-mios-memory.conf, user@.service.d/10-mios-memory.conf"
 MemoryLow = "10G"
 
+[units."init.scope.d/10-oom-protect.conf".Scope]
+comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
+OOMScoreAdjust = "-1000"
+ManagedOOMPreference = "omit"
+
 [units."session-.scope.d/10-mios-memory.conf".Scope]
 comment = "# AI-hint: Memory floor for the login session scope that holds the primary compositor (Hyprland via greetd).\n# AI-related: usr/share/mios/mios.toml, user-.slice.d/10-mios-memory.conf"
 MemoryLow = "4G"
@@ -1726,8 +1731,10 @@ bio = ""
 [accounts]
 db_backed = true
 db_render_prefs = false
-# What PostgreSQL really changes: "logins" (the Linux logins of this machine) and "image" (an image built
-# here carries the list of people). Everything else is only reported: sudo /usr/libexec/mios/mios-account-sync
+# What PostgreSQL really changes: "logins" (the Linux logins of this machine), "userdb" (the people of the login database
+# resolve through the name service: getent passwd <name>, via /etc/userdb records of mios-userdb-render) and "image" (an
+# image built here carries the list of people). Everything else is only reported: sudo /usr/libexec/mios/mios-account-sync
+# or sudo /usr/libexec/mios/mios-userdb-render --check
 apply = []
 # The Linux groups PostgreSQL decides about. wheel, docker and libvirt give full control of the machine:
 # name them only once PostgreSQL asks every program for a password.
@@ -4906,6 +4913,7 @@ reason = "Upstream test fixtures verifying integration with external CLI/APIs re
 
 [laws.projection_registry]
 surfaces = [
+  { generator = "[rust.categories] in usr/share/mios/mios.toml", check = "check_rust_categories", output = "[build.native.categories.<role>].binaries" },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -4913,27 +4921,28 @@ surfaces = [
   { generator = "usr/libexec/mios/mios-manual", check = "check_manual_generated", output = "usr/share/doc/mios/ (MIOS-GEN marker interiors)" },
   { generator = "usr/libexec/mios/mios-manual", check = "check_comment_landing", output = "usr/share/doc/mios/ (harvested passages + mios-src anchors)" },
   { generator = "usr/libexec/mios/mios-manual", check = "check_docs_ratchet_monotone", output = "usr/share/mios/reference/doc-ratchet-floor.tsv" },
-  { generator = "tools/native/mios-gen/src/render.rs", check = "check_desktop_launchers", output = "usr/share/applications/*.desktop" },
+  { generator = "tools/native/mios-gen/src/render.rs", check = "check_desktop_launchers", output = "usr/share/applications/*.desktop", consumer = "desktop-file", consumer_paths = ["usr/share/applications/*.desktop"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_desktop_launchers", output = "etc/xdg/mimeapps.list (from [desktop.default_applications])" },
   { generator = "tools/native/mios-gen/src/ai.rs", check = "check_ai_manifests_fresh", output = "automation/manifest.json" },
-  { generator = "tools/native/mios-gen/src/ai_metadata.rs", check = "check_ai_metadata_fresh", output = "usr/share/mios/ai/v1/metadata.json" },
+  { generator = "tools/native/mios-gen/src/ai_metadata.rs", check = "check_ai_metadata_fresh", output = "usr/share/mios/ai/v1/metadata.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/ai/v1/metadata.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_dropins", output = "usr/share/mios/dropins/" },
-  { generator = "tools/native/mios-gen/src/pod_quadlets.rs", check = "check_pod_quadlets", output = "usr/share/containers/systemd/" },
+  { generator = "tools/native/mios-gen/src/pod_quadlets.rs", check = "check_pod_quadlets", output = "usr/share/containers/systemd/", consumer = "quadlet", consumer_paths = ["usr/share/containers/systemd"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_globals_generated", output = "automation/lib/globals.sh, automation/lib/globals.ps1" },
-  { generator = "tools/native/mios-gen/src/main.rs", check = "check_signature_policy", output = "usr/lib/containers/policy.json" },
+  { generator = "tools/native/mios-gen/src/main.rs", check = "check_signature_policy", output = "usr/lib/containers/policy.json", consumer = "containers-policy", consumer_paths = ["usr/lib/containers/policy.json"] },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_adr_index", output = "ADR.md" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_roadmap_index", output = "ROADMAP.md" },
   { generator = "tools/native/mios-bake-plan/src/main.rs", check = "check_bake_plan", output = "usr/lib/mios/bake/plan.d/NN-<group>.list, usr/lib/mios/bake/plan.d/firstboot.list, usr/share/mios/artifacts/sbom/bound-images.tsv" },
-  { generator = "tools/native/mios-gen/src/image.rs", check = "check_bib_configs_projection", output = "config/artifacts/bib.toml, config/artifacts/iso.toml" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_karg", output = "usr/lib/bootc/kargs.d/05-mios-blade.toml" },
+  { generator = "tools/native/mios-gen/src/image.rs", check = "check_bib_configs_projection", output = "config/artifacts/bib.toml, config/artifacts/iso.toml", consumer = "toml-parse", consumer_paths = ["config/artifacts/bib.toml", "config/artifacts/iso.toml"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_blade_karg", output = "usr/lib/bootc/kargs.d/05-mios-blade.toml", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/kargs.d/05-mios-blade.toml"] },
   { generator = "tools/native/mios-gen/src/image.rs", check = "check_cargo_manifest_generated", output = "tools/native/Cargo.toml, tools/native/.cargo/config.toml, src/mios-rs/.cargo/config.toml" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_cockpit_projection", output = "etc/cockpit/cockpit.conf and the managed HA backend section of usr/lib/systemd/system-preset/90-mios.preset" },
-  { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft" },
+  { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft", consumer = "nft", consumer_paths = ["usr/share/mios/security/egress.nft"] },
   { generator = "tools/native/mios-gen/src/flatpak_overrides.rs", check = "check_flatpak_overrides", output = "var/lib/flatpak/overrides/global" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
-  { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json" },
+  { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
@@ -4943,7 +4952,7 @@ surfaces = [
   { generator = "tools/native/mios-task/src/overrides.rs", check = "check_task_store", output = "TASKS.md (rendered from tasks.jsonl)" },
   { generator = "tools/native/mios-size-ceiling/src/main.rs", check = "check_size_ceiling", output = "usr/share/mios/mios.toml [legibility].max_tracked_mb" },
   { generator = "tools/native/mios-toolchain-pin/src/main.rs", check = "check_toolchain_pin", output = "rust-toolchain.toml" },
-  { generator = "tools/native/mios-ai-config/src/main.rs", check = "check_ai_config_projection", output = "etc/mios/ai/config.json, usr/share/mios/ai/v1/config.json" },
+  { generator = "tools/native/mios-ai-config/src/main.rs", check = "check_ai_config_projection", output = "etc/mios/ai/config.json, usr/share/mios/ai/v1/config.json", consumer = "json-parse", consumer_paths = ["etc/mios/ai/config.json", "usr/share/mios/ai/v1/config.json"] },
   { generator = "tools/native/xtask/src/main.rs", check = "check_artifact_prompt", output = "ARTIFACT-PROMPT.md" },
   { generator = "usr/lib/mios/ts/portal/bundle.ts", check = "check_portal_home_bundle", output = "usr/share/mios/portal/home.js, usr/share/mios/configurator/mios.html" },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_ports_category_schema", output = "usr/share/mios/mios.toml [ports] flat table, plus the port-fallback default literals across automation/ usr/ etc/ tools/" },
@@ -4972,6 +4981,8 @@ surfaces = [
   { generator = "usr/libexec/mios/mios-new", check = "check_template_conformance", output = "new files scaffolded from usr/share/mios/templates/ (mios new <type>, Law 16)" },
   { generator = "tools/native/mios-template-conform/src/main.rs", check = "check_template_conformance", output = "the [templates.<type>] conformance verdict over every tracked file of a templated type (Law 16)" },
   { generator = "tools/native/mios-template-compile/src/main.rs", check = "check_templates_compilation", output = "the round-trip compile of usr/share/mios/templates/ (every template parses and validates)" },
+  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)" },
+  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)" },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
@@ -5002,6 +5013,94 @@ exempt = [
   { generator = "tools/native/mios-gen/src/source_stage.rs", reason = "stages the root-overlay source and the exact-release Git seed into the image root during the Containerfile build; its outputs exist only in the built image, never in the tracked tree" },
 ]
 max_exempt = 3
+
+# Consumer leg. Every `surfaces` row names the validator its CONSUMER runs
+# (`consumer`, with `consumer_paths` globs of the rendered output); the gate
+# (tools/projection_consumers.py) executes it and fails naming the row on a
+# rejection. A row with no consumer is a finding unless it is listed below.
+# Shrink-only: drop an entry when its row gains a consumer, never add one.
+# kinds: parse-json / parse-toml (round trip), json-enum (a consumer schema:
+# `type` outside the enum is rejected), exec ({file} / {dir} substituted; a
+# validator that is not installed is reported as skipped, never as a pass).
+max_consumer_exempt = 52
+consumer_exempt = [
+  "usr/libexec/mios/mios-theme-render::check_dotfiles_projection",
+  "usr/libexec/mios/mios-sync-toml::check_toml_projection",
+  "automation/98-drift-checks.sh::check_drift_projection",
+  "usr/libexec/mios/mios-manual::check_manual_ledger",
+  "usr/libexec/mios/mios-manual::check_manual_generated",
+  "usr/libexec/mios/mios-manual::check_comment_landing",
+  "usr/libexec/mios/mios-manual::check_docs_ratchet_monotone",
+  "tools/native/mios-gen/src/render.rs::check_desktop_launchers",
+  "tools/native/mios-gen/src/ai.rs::check_ai_manifests_fresh",
+  "tools/native/mios-unit-gen/src/lib.rs::check_blade_dropins",
+  "tools/native/mios-gen/src/render.rs::check_globals_generated",
+  "tools/native/mios-gen/src/indexes.rs::check_adr_index",
+  "tools/native/mios-gen/src/indexes.rs::check_roadmap_index",
+  "tools/native/mios-bake-plan/src/main.rs::check_bake_plan",
+  "tools/native/mios-gen/src/image.rs::check_cargo_manifest_generated",
+  "tools/native/mios-unit-gen/src/lib.rs::check_cockpit_projection",
+  "tools/native/mios-gen/src/flatpak_overrides.rs::check_flatpak_overrides",
+  "tools/native/mios-gen/src/indexes.rs::check_gate_index",
+  "tools/native/mios-unit-gen/src/lib.rs::check_ipa_enroll_projection",
+  "tools/native/mios-gen/src/metal_vs_hosted.rs::check_metal_vs_hosted",
+  "tools/native/generate-names-registry/src/main.rs::check_names_registry",
+  "tools/native/mios-gen/src/indexes.rs::check_pipeline_numbering",
+  "tools/native/mios-unit-gen/src/lib.rs::check_uki_cmdline_projection",
+  "tools/native/mios-gen/src/render.rs::check_manpages",
+  "tools/native/mios-task/src/overrides.rs::check_task_store",
+  "tools/native/mios-size-ceiling/src/main.rs::check_size_ceiling",
+  "tools/native/mios-toolchain-pin/src/main.rs::check_toolchain_pin",
+  "tools/native/xtask/src/main.rs::check_artifact_prompt",
+  "usr/lib/mios/ts/portal/bundle.ts::check_portal_home_bundle",
+  "tools/native/mios-gen/src/render.rs::check_ports_category_schema",
+  "tools/native/mios-gen/src/render.rs::check_edge_generators",
+  "usr/libexec/mios/ux/wm_config_gen.py::check_edge_generators",
+  "usr/libexec/mios/desktop/gpu_terminal.py::check_edge_generators",
+  "usr/libexec/mios/win/wt_profile_inject.py::check_edge_generators",
+  "tools/native/mios-gen/src/terminal.rs::check_edge_generators",
+  "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py::check_edge_generators",
+  "usr/libexec/mios/win/xbox/render_spec.py::check_edge_generators",
+  "tools/native/mios-edge-status/src/main.rs::check_edge_status",
+  "tools/native/mios-gen/src/terminal.rs::check_tmux_theme",
+  "tools/native/mios-gen/src/btop_theme.rs::check_btop_theme",
+  "tools/native/mios-gen/src/terminal.rs::check_fastfetch",
+  "tools/native/mios-gen/src/lib.rs::check_names_registry",
+  "tools/native/mios-gen/src/docs.rs::check_standardize_docs",
+  "tools/native/mios-gen/src/docs.rs::check_sync_wiki",
+  "tools/native/mios-gen/src/bootstrap_sync.rs::check_bootstrap_sync",
+  "tools/native/mios-gen/src/env_snapshot.rs::check_resolved_env_lossless",
+  "tools/native/mios-gen/src/stream_hosts.rs::check_remote_projections",
+  "tools/native/mios-gen/src/remote_desktop.rs::check_remote_projections",
+  "tools/native/mios-gen/src/guacamole.rs::check_remote_projections",
+  "tools/native/mios-gen/src/dotfiles_sync.rs::check_dotfiles_projection",
+  "tools/native/mios-gen/src/pyfmt.rs::check_dotfiles_projection",
+  "tools/native/mios-gen/src/pyfmt.rs::check_ai_metadata_fresh",
+]
+
+[laws.projection_registry.consumers.json-parse]
+kind = "parse-json"
+
+[laws.projection_registry.consumers.toml-parse]
+kind = "parse-toml"
+
+[laws.projection_registry.consumers.containers-policy]
+kind = "json-enum"   # containers-policy.json(5): an unknown requirement type is how insecureAcceptEverything slips past a shape check
+enums = { type = ["insecureAcceptAnything", "reject", "signedBy", "sigstoreSigned"] }
+skip = ["signedIdentity"]   # its own `type` enum (matchRepository, ...) is a different schema
+
+[laws.projection_registry.consumers.nft]
+kind = "exec"
+argv = ["unshare", "-rn", "nft", "-c", "-f", "{file}"]   # -c parses and checks without loading; the private netns keeps it unprivileged
+
+[laws.projection_registry.consumers.quadlet]
+kind = "exec"
+argv = ["/usr/lib/systemd/system-generators/podman-system-generator", "-dryrun"]
+env = { QUADLET_UNIT_DIRS = "{dir}" }
+
+[laws.projection_registry.consumers.desktop-file]
+kind = "exec"
+argv = ["desktop-file-validate", "--no-hints", "{file}"]
 
 
 [security.sigstore]
@@ -5390,7 +5489,32 @@ exempt_files = [
     ".*firstboot$",
     ".*/automation/.*",
     ".*/windows/.*",
-    ".*/usr/libexec/.*",
+    "usr/libexec/mios/build/liveiso\\.py$",
+    "usr/libexec/mios/deploy/partition_dualboot\\.py$",
+    "usr/libexec/mios/deploy/usb_format\\.py$",
+    "usr/libexec/mios/kernel/crash_dedupe\\.py$",
+    "usr/libexec/mios/kernel/fuzz_harness\\.py$",
+    "usr/libexec/mios/telemetry/log_archiver\\.py$",
+    "usr/share/mios/blink/snips/mios\\-web\\.sh$",
+    "usr/share/mios/owui/pipes/mios_agent_pipe\\.py$",
+    "usr/libexec/mios/hw/inventory_monitor\\.py$",
+    "usr/libexec/mios/ux/editor_config_gen\\.py$",
+    "usr/libexec/mios/ux/gnome_extension\\.py$",
+    "usr/libexec/mios/ux/status_bar\\.py$",
+    "usr/libexec/mios/ux/wm_config_gen\\.py$",
+    "usr/libexec/mios/win/ps_policy_config\\.py$",
+    "usr/libexec/mios/node/capabilities\\.py$",
+    "usr/libexec/mios/sec/greenboot_gate\\.py$",
+    "usr/libexec/mios/sec/uki_enroll\\.py$",
+    "usr/libexec/mios/win/driver_slipstream\\.py$",
+    "usr/libexec/mios/win/unattend_gen\\.py$",
+    "usr/libexec/mios/win/xbox/answer\\.py$",
+    "usr/libexec/mios/a2a/attestation\\.py$",
+    "usr/libexec/mios/capability\\-audit\\.sh$",
+    "usr/libexec/mios/net/nat_traversal\\.py$",
+    "usr/libexec/mios/net/split_dns\\.py$",
+    "usr/libexec/mios/net/vpn_killswitch\\.py$",
+    "usr/libexec/mios/user/roaming_seat\\.py$",
     ".*/profile\\.d/.*",
     ".*/xrdp/.*",
     ".*/startwm\\.sh$",
@@ -5398,7 +5522,6 @@ exempt_files = [
     ".*/embeddings/.*",
     ".*/tools/.*",
     ".*/tests/.*",
-    ".*/usr/share/mios/.*",
     ".*build-mios\\.ps1$",
     ".*Get-MiOS\\.ps1$",
     ".*patch_pods\\.py$",
@@ -6016,6 +6139,56 @@ oversize = [
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
     { path = "mios_pipe/routing/web_research.py", lines =   908 },
 ]
+
+
+# ----------------------------------------------------------------------------
+# [debt.module_ceiling_grandfathered] -- task 1724. The <=[refactor].max_lines module ceiling
+# covers every Python file (.py or python shebang) under usr/libexec/mios, usr/lib/mios and
+# tools (agent-pipe is governed by [refactor]). A file over the ceiling must be listed here
+# with its current line count; the count only ratchets DOWN. A new oversized file is NOT
+# added here -- split it. An entry that falls to the ceiling or below, or whose file is gone,
+# fails the gate until it is deleted from this table.
+[debt.module_ceiling_grandfathered]
+"tools/check-runtime.py" = 1028
+"tools/check-ssot.py" = 1960
+"tools/check-testhygiene.py" = 930
+"tools/drift-checks.py" = 5498
+"tools/test_check-ssot.py" = 1790
+"tools/test_check-testhygiene.py" = 952
+"tools/test_ci-suites.py" = 1342
+"tools/test_drift-checks.py" = 1521
+"usr/lib/mios/mios_agent_tui.py" = 807
+"usr/lib/mios/mios_credentials.py" = 2360
+"usr/lib/mios/mios_mcp_federation.py" = 994
+"usr/lib/mios/mios_toml.py" = 1814
+"usr/lib/mios/mios_translate.py" = 1027
+"usr/lib/mios/mios_worker_launch.py" = 3035
+"usr/libexec/mios/audio/wakeword.py" = 862
+"usr/libexec/mios/mios-blade-enroll" = 821
+"usr/libexec/mios/mios-computer-use" = 1864
+"usr/libexec/mios/mios-daemon" = 2991
+"usr/libexec/mios/mios-dotfiles-render" = 1412
+"usr/libexec/mios/mios-gamepad-hypr3d" = 1743
+"usr/libexec/mios/mios-ipkvm-manager" = 923
+"usr/libexec/mios/mios-manual" = 1807
+"usr/libexec/mios/mios-mcp-server" = 4614
+"usr/libexec/mios/mios-mon.py" = 3050
+"usr/libexec/mios/mios-portal-probe" = 922
+"usr/libexec/mios/mios-portal-winpack" = 1203
+"usr/libexec/mios/mios-rdp-rfb-bridge" = 2173
+"usr/libexec/mios/mios-shadow-test" = 1062
+"usr/libexec/mios/mios-skills" = 916
+"usr/libexec/mios/mios-socket-swap" = 964
+"usr/libexec/mios/mios-tailscale-sync" = 2142
+"usr/libexec/mios/mios-user-cephfs" = 1040
+"usr/libexec/mios/mios-workspace-dispatch" = 1050
+"usr/libexec/mios/test_mios_tailscale_sync.py" = 2305
+"usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
+"usr/libexec/mios/win/unattend_validate.py" = 935
+"usr/libexec/mios/win/xbox/answer.py" = 1589
+"usr/libexec/mios/win/xbox/conform.py" = 1424
+"usr/libexec/mios/win/xbox/render_spec.py" = 1843
+"usr/libexec/mios/win/xbox/resolve_latest.py" = 1159
 
 
 # ----------------------------------------------------------------------------
@@ -6696,6 +6869,10 @@ desc_max_chars = 240
 max_bytes = 88363
 open_world_verbs = ["web_search", "web_scrape", "crawl", "web_extract", "fetch_page", "open_url"]
 open_world_sections = ["Messaging"]
+# Tools approved via MCP elicitation/create (2026-07-28 HITL primitive) before dispatch; empty = none.
+# Degrade-open: a client without the elicitation capability falls through to the agent-pipe arbiter gates.
+[mcp.elicitation]
+confirm_tools = []
 
 # https://<service>.<tailnet>/mcp: the MCP servers of the machine that answers for the name, behind the Portal's
 # sign-in (mios-mcp-gateway.service on [ports].mcp_gateway). `service` and `sign_in` are [tailscale.services.*]
@@ -9035,6 +9212,121 @@ cmd        = "mios-directory-lookup --json --limit {limit=20} {query}{root?--roo
   [verbs.directory_lookup.params.limit]
   type = "integer"
   default = 20
+
+[verbs.lsfs_mount]
+section    = "Memory / semantic filesystem"
+sig        = ""
+desc       = "Ensure the semantic filesystem root exists and return its path."
+examples   = []
+tier       = "rare"
+cmd        = "mios-lsfs mount"
+
+[verbs.lsfs_create]
+section    = "Memory / semantic filesystem"
+sig        = "path"
+desc       = "Create an empty versioned file in the semantic filesystem."
+examples   = []
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs create {path}"
+  [verbs.lsfs_create.params.path]
+  type = "string"
+
+[verbs.lsfs_write]
+section    = "Memory / semantic filesystem"
+sig        = "path, content"
+desc       = "Write content as a NEW version of a semantic-filesystem file; prior versions are kept and the text is embedded for meaning-based search."
+examples   = ["save these meeting notes to notes/standup.md"]
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs write {path} {content}"
+  [verbs.lsfs_write.params.path]
+  type = "string"
+  [verbs.lsfs_write.params.content]
+  type = "string"
+
+[verbs.lsfs_search]
+section    = "Memory / semantic filesystem"
+sig        = "query, top_k=5?"
+desc       = "Search semantic-filesystem files BY MEANING (pgvector + nomic-embed; lexical fallback). Returns {path, version, score, snippet}."
+examples   = ["find my notes about the nightly backup"]
+tier       = "rare"
+cmd        = "mios-lsfs search --top-k {top_k=5} {query}"
+  [verbs.lsfs_search.params.query]
+  type = "string"
+  [verbs.lsfs_search.params.top_k]
+  type = "integer"
+  default = 5
+
+[verbs.lsfs_rollback]
+section    = "Memory / semantic filesystem"
+sig        = "path, version?"
+desc       = "Restore a prior version of a semantic-filesystem file (default: the previous one) as a new version."
+examples   = []
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs rollback {path}{version?--version}"
+  [verbs.lsfs_rollback.params.path]
+  type = "string"
+  [verbs.lsfs_rollback.params.version]
+  type = "integer"
+
+[verbs.lsfs_share]
+section    = "Memory / semantic filesystem"
+sig        = "path"
+desc       = "Return a file:// URI for a semantic-filesystem file."
+examples   = []
+tier       = "rare"
+cmd        = "mios-lsfs share {path}"
+  [verbs.lsfs_share.params.path]
+  type = "string"
+
+[verbs.lsfs_tasks]
+section    = "Memory / semantic filesystem"
+sig        = "status?, agent?"
+desc       = "READ your durable cross-turn task state (backlog | in-progress | done). Call this at the start of a turn to recover your plan; it is never auto-injected into the prompt."
+examples   = ["list my in-progress tasks", "what is left in my backlog"]
+tier       = "rare"
+cmd        = "mios-lsfs tasks list{status?--status}{agent?--agent}"
+  [verbs.lsfs_tasks.params.status]
+  type = "string"
+  enum = ["backlog", "in-progress", "done"]
+  [verbs.lsfs_tasks.params.agent]
+  type = "string"
+
+[verbs.lsfs_task_add]
+section    = "Memory / semantic filesystem"
+sig        = "title, status?, notes?, agent?"
+desc       = "Record a new durable task (default status backlog) so it survives agent-pipe restarts."
+examples   = ["add a backlog task to rotate the logs"]
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs tasks add {title}{status?--status}{notes?--notes}{agent?--agent}"
+  [verbs.lsfs_task_add.params.title]
+  type = "string"
+  [verbs.lsfs_task_add.params.status]
+  type = "string"
+  enum = ["backlog", "in-progress", "done"]
+  [verbs.lsfs_task_add.params.notes]
+  type = "string"
+  [verbs.lsfs_task_add.params.agent]
+  type = "string"
+
+[verbs.lsfs_task_set]
+section    = "Memory / semantic filesystem"
+sig        = "id, status?, notes?"
+desc       = "Update a durable task's status and/or notes by id."
+examples   = ["mark task 3f2a... done"]
+tier       = "rare"
+permission = "write"
+cmd        = "mios-lsfs tasks set {id}{status?--status}{notes?--notes}"
+  [verbs.lsfs_task_set.params.id]
+  type = "string"
+  [verbs.lsfs_task_set.params.status]
+  type = "string"
+  enum = ["backlog", "in-progress", "done"]
+  [verbs.lsfs_task_set.params.notes]
+  type = "string"
 
 [verbs.web_search]
 permission = "read"
@@ -15877,6 +16169,19 @@ stale_fallbacks = []
 # with llm_heavy in the same unit) this register does not measure.
 unbound = ["field_live_chat"]
 
+# check_internal_ports_distinct (task_2103, ADR-0012 float-from-SSOT): each
+# <internal key> = "<published key>" below must hold DIFFERENT values in [ports];
+# an internal listener collapsed onto its published port breaks only at runtime.
+# A pair whose internal key is absent is skipped (searxng has no internal key by
+# design), so declaring it here guards a future one. Declare new pairs here only.
+[ports.internal_pairs]
+searxng_internal   = "searxng"
+firecrawl_internal = "firecrawl"
+crawl4ai_internal  = "crawl4ai"
+cockpit_internal   = "cockpit"
+registry_internal  = "registry"
+pgvector_internal  = "pgvector"
+
 [ports.categories.edge]
 base    = 8050
 stride  = 1
@@ -17600,6 +17905,18 @@ scripts = ["15-mios-root-git.sh", "20-hardware-degrade.sh", "30-nvidia-cdi.sh", 
 [greenboot.probe]
 agent_pipe = { kind = "http", path = "/v1/models" }
 hermes     = { unit = "hermes-worker.service" }
+
+[agent_pipe.planes]
+# task_1007: plane of every module under usr/lib/mios/agent-pipe/ (file stem or
+# package dir, tests excluded). One plane per module; tests/test-task-1007-fold-agent-pipe-modules.py
+# fails on a module with no plane or two. "runtime" holds cross-cutting
+# policy, audit, config and observability.
+routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_grammar", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
+dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "council", "mios_council_diversity", "mios_dag_exec", "mios_batch", "mios_sched", "mios_priority_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_drain_handler", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "reactive_loop", "mios_worker_tools", "mios_subagent_sandbox"]
+memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "context_compactor", "mios_ctxpack", "mios_kv_compact", "mios_kvfork", "mios_kvgc", "mios_shm_kv", "mios_cold_evict", "mios_evict", "mios_temporal_decay", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
+tools = ["mios_mcp", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
+transport = ["server", "sse_streamer", "mios_sse", "mios_httpx", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_delegation", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "multimodal_ws", "mios_surface", "mios_pipe"]
+runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "overlay_workspace", "pss_regulator", "run_tests"]
 
 [agent_pipe.quality]
 min_length  = 5
@@ -25873,6 +26190,15 @@ max_phase_scripts = 80   # exactly the NN-*.sh count: mios-gate phase-ratchet fa
 shim_max_lines = 15
 retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
+# [template_validation] -- golden compiler fail-closed allowlist (task 1916)
+# mios-template-compile validates every registered template type; a type with no
+# validator fails unless listed here with the reason it cannot be validated. A
+# stale entry (the type gained a validator) fails too. Kept outside [templates.*]
+# so the conformance walkers never see it as a template type.
+# ----------------------------------------------------------------------------
+[template_validation.unvalidated]
+pam = "PAM service stacks have no offline parser; the template is a fixed deny-all stack held byte-exact by template conformance"
+theme-surface = "Surface is a CSS/JSON hybrid with @MIOS:token@ placeholders; mios-dotfiles-render parses the real projection per target kind"
 
 # ----------------------------------------------------------------------------
 # [templates.placeholders] -- Unified SSOT token vocabulary for scaffolding
@@ -27237,6 +27563,14 @@ suite_timeout_s = 900
 # Shrink-only. A negative test that leaves its injected fixture behind ships the
 # mutation; three reached this file in one session and turned five suites red.
 max_leaked_fixtures = 0
+# Shrink-only. Temp dirs whose only removal runs on the passing path: a failing
+# test leaves them behind. Move each removal into finally/addCleanup, lower this.
+max_failure_path_leaks = 18
+# Shrink-only (task_1005). Top-level files in tests/ by kind. Folding a group of
+# files into one subject module lowers the number; adding a file never raises it.
+max_toplevel_py_tests = 435
+max_toplevel_sh_tests = 66
+max_toplevel_ps1_tests = 3
 # Shrink-only. check_negatives_registered has always CLAIMED that every
 # drift check has a negative test; it only detected orphans. This is the
 # measured gap it never enforced: write a test, lower the number.
@@ -27288,6 +27622,20 @@ hash_seed = "4242"
 tz = "Asia/Kolkata"
 lang = "POSIX"
 hash_seed = "random"
+[tests.registration]
+# tools/check-registrations.py (pre-commit via .githooks/, and check_registrations
+# in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
+# file behind with nothing calling it. These are the files it reads.
+gate = "automation/98-drift-checks.sh"
+harness = "tests/drift-gate-negatives.sh"
+tool_globs = ["tools/check-*.py", "tools/check-*.sh"]
+consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "tests/drift-gate-negatives.sh", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
+# Files that may exist without a caller, by basename; empty by design.
+exempt = []
+[tests.difftest]
+# Generated mios.toml documents per run of the resolver differential harness
+# (cargo test -p mios-resolver --features difftest); acceptance floor is 256.
+cases = 256
 
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
@@ -28579,6 +28927,9 @@ binaries = [
   "mios-controls",
 ]
 max_unowned = 5
+# Entries of [build.native.categories.<role>].binaries that no category claims
+# yet. Shrink-only: claim one under a category, then delete it here.
+native_outside = ["mios-open-terminal-shell", "mios-compositor-exec"]
 universe = [
   "tools/", "automation/", "usr/libexec/mios/", "usr/lib/mios/",
   "usr/share/mios/windows/", "installation/", "tests/", ".",
@@ -29428,6 +29779,10 @@ ExecStart = "/usr/libexec/mios/mios-sync-theme --bridge-only"
 [user_units."mios-shell.service.d/10-mios-memory.conf".Service]
 comment = "# AI-hint: Memory floor for the desktop shell so agent processes in app.slice cannot claim its share of the user manager's protection.\n# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/user@.service.d/10-mios-memory.conf"
 MemoryLow = "2G"
+
+[user_units."tmux-spawn-.scope.d/10-mios-oom.conf".Scope]
+comment = "# AI-hint: Keeps a tmux pane (and the tmux session around it) alive when one process inside it is OOM-killed: only that process dies, not the whole pane scope.\n# AI-related: usr/share/mios/mios.toml [terminal]\n# A runaway tool once grew to 34 GB inside an agent pane; the default OOMPolicy=stop then tore down\n# the whole tmux pane scope and the operator lost every session in it."
+OOMPolicy = "continue"
 
 [user_units."mios-appmenu.service".Unit]
 Description = "MiOS application menu exporter (GTK org.gtk.Menus + dbusmenu AppMenu registrar)"
@@ -37141,3 +37496,949 @@ order = [
   "mios-workspace-peer.service",
   "mios-portal-sessions.timer",
 ]
+# AI-hint: opt-in booted devcontainer profile (task 3579); the default devcontainer is unchanged.
+# Selected with `devcontainer up --config .devcontainer/booted/devcontainer.json`: runs
+# privileged with /sbin/init as PID 1 and gates lifecycle commands on systemd readiness.
+[devcontainer.booted]
+config           = ".devcontainer/booted/devcontainer.json"
+default_config   = ".devcontainer/devcontainer.json"
+privileged       = true
+init_command     = "/sbin/init"
+ready_command    = "systemctl is-system-running --wait"
+ready_states     = ["running", "degraded"]
+# BEGIN script-register (task 3529)
+# [scripts] -- shrink-only register of every shell/PowerShell/Python script on a
+# build, install, runtime or bootstrap product path. A tracked script under a
+# product root that is absent here is unregistered; register_ceiling may only
+# shrink and must equal the number of registered files. Port the script to a
+# Rust binary and delete its line; never add a line to make a gate pass.
+[scripts]
+product_roots = ["usr/bin", "usr/libexec", "etc", "automation", "usr/share/mios/agents", "usr/share/mios/windows", "usr/share/mios/profile.d", "usr/share/mios/postgres", "usr/share/mios/ventoy", "usr/share/mios/piper", "usr/lib/mios"]
+exclude_dirs = ["tests", "test", "fixtures", "__pycache__", "agent-pipe"]
+extensions = [".sh", ".ps1", ".psm1", ".py"]
+shebang_roots = ["usr/bin", "usr/libexec"]
+classes = ["thin-shim", "ai-plane-binding"]
+register_ceiling = 855
+
+[[scripts.register]]
+module = "automation"
+class = "ai-plane-binding"
+files = [
+  "automation/72-hermes-agent.sh",
+  "automation/cicd/02-distill-agent-weights.py",
+  "automation/cicd/05-run-agy-pipeline-agent.sh",
+  "automation/firstboot/mios-conv-inference-setup.sh",
+  "automation/support/audit-hermes-skills.py",
+  "automation/support/deploy-agent-pipe.sh",
+  "automation/support/hermes-background-review-tools-patch.py",
+  "automation/support/hermes-dashboard-shell-patch.py",
+  "automation/support/hermes-dashboard-strip-externals.py",
+  "automation/support/hermes-discord-reactions-patch.py",
+  "automation/support/probe-owui-knowledge-api2.sh",
+  "automation/support/smoke-mcp-server.sh",
+  "automation/support/wait-hermes-settle.sh",
+]
+
+[[scripts.register]]
+module = "automation"
+class = "thin-shim"
+files = [
+  "automation/01-system-files-overlay.sh",
+  "automation/02-materialize-build-ctx.sh",
+  "automation/04-local-rpm-mirror.sh",
+  "automation/05-repos.sh",
+  "automation/06-enable-external-repos.sh",
+  "automation/07-kernel.sh",
+  "automation/10-locale-theme.sh",
+  "automation/11-user.sh",
+  "automation/12-hostname.sh",
+  "automation/13-accounts-db.sh",
+  "automation/14-podman-machine-compat.sh",
+  "automation/15-freeipa-client.sh",
+  "automation/20-hardware.sh",
+  "automation/21-virt.sh",
+  "automation/22-akmod-guards.sh",
+  "automation/23-gpu-passthrough.sh",
+  "automation/24-cpu-affinity.sh",
+  "automation/25-gpu-cdi-toolkits.sh",
+  "automation/26-nvidia-cdi-refresh.sh",
+  "automation/27-vm-gating.sh",
+  "automation/28-kdump-config.sh",
+  "automation/30-dns-config.sh",
+  "automation/31-subuid-alloc.sh",
+  "automation/33-generate-quadlets.sh",
+  "automation/34-render-quadlets.sh",
+  "automation/35-render-ports.sh",
+  "automation/36-ceph-k3s.sh",
+  "automation/37-k3s-selinux.sh",
+  "automation/38-selinux.sh",
+  "automation/39-moby-engine.sh",
+  "automation/40-fapolicyd-trust.sh",
+  "automation/41-services.sh",
+  "automation/44-firewall-ports.sh",
+  "automation/45-firewall.sh",
+  "automation/46-sshd-port.sh",
+  "automation/47-init-service.sh",
+  "automation/48-mios-dropin-fanout.sh",
+  "automation/49-cosign-policy.sh",
+  "automation/50-uupd-installer.sh",
+  "automation/51-hardening.sh",
+  "automation/52-apply-boot-fixes.sh",
+  "automation/53-enable-log-copy-service.sh",
+  "automation/54-bake-coderun-sandbox.sh",
+  "automation/55-native-build.sh",
+  "automation/56-fonts.sh",
+  "automation/57-gnome.sh",
+  "automation/58-gnome-remote-desktop.sh",
+  "automation/59-tools.sh",
+  "automation/60-flatpak-env.sh",
+  "automation/61-flatpak-bake.sh",
+  "automation/62-oh-my-posh.sh",
+  "automation/64-bake-fan-control.sh",
+  "automation/65-bake-hyprland.sh",
+  "automation/66-bake-quickshell.sh",
+  "automation/67-bake-portal.sh",
+  "automation/68-bake-kvmfr.sh",
+  "automation/69-bake-lookingglass-client.sh",
+  "automation/70-bake-wayvnc-upstream.sh",
+  "automation/71-bake-rdp-server.sh",
+  "automation/73-model-prep.sh",
+  "automation/74-bake-remote-login.sh",
+  "automation/75-kargs-render.sh",
+  "automation/76-uki-render.sh",
+  "automation/77-composefs-verity.sh",
+  "automation/78-greenboot.sh",
+  "automation/79-boot-config.sh",
+  "automation/80-distribution.sh",
+  "automation/85-bake-plan.sh",
+  "automation/86-oscap-compliance.sh",
+  "automation/87-program-trust.sh",
+  "automation/88-finalize.sh",
+  "automation/90-generate-sbom.sh",
+  "automation/91-strip-build-toolchain.sh",
+  "automation/92-export-sbom.sh",
+  "automation/93-composefs-seal.sh",
+  "automation/94-cleanup.sh",
+  "automation/97-ssot-lint.sh",
+  "automation/98-drift-checks.sh",
+  "automation/99-postcheck.sh",
+  "automation/ai-bootstrap.sh",
+  "automation/bcvk-wrapper.sh",
+  "automation/bootstrap.sh",
+  "automation/build-mios.sh",
+  "automation/build-windows-binaries.sh",
+  "automation/build.sh",
+  "automation/build/rechunk.sh",
+  "automation/cicd/01-ingest-daily-telemetry.sh",
+  "automation/cicd/03-build-bootc-oci.sh",
+  "automation/cicd/04-deploy-atomic-switch.sh",
+  "automation/enroll-mok.sh",
+  "automation/firstboot/mios-cephfs-mount-setup.sh",
+  "automation/firstboot/mios-xdg-setup.sh",
+  "automation/generate-mok-key.sh",
+  "automation/install-bootstrap.sh",
+  "automation/install-fhs.sh",
+  "automation/install.sh",
+  "automation/lib/MiOS.Build/Branding.psm1",
+  "automation/lib/MiOS.Console.psm1",
+  "automation/lib/MiOS.Install/Dashboard.psm1",
+  "automation/lib/MiOS.Install/Theme.psm1",
+  "automation/lib/MiOS.Install/Verbs.psm1",
+  "automation/lib/MiOS.Install/WinTools.psm1",
+  "automation/lib/MiOS.Win.psm1",
+  "automation/lib/agreements-banner.ps1",
+  "automation/lib/agreements-banner.sh",
+  "automation/lib/common.sh",
+  "automation/lib/generate-packages.sh",
+  "automation/lib/globals.ps1",
+  "automation/lib/globals.sh",
+  "automation/lib/masking.sh",
+  "automation/lib/mios_var_closure.py",
+  "automation/lib/module-sign.sh",
+  "automation/lib/packages.sh",
+  "automation/lib/paths.sh",
+  "automation/lib/root-merge.sh",
+  "automation/lib/test_masking.sh",
+  "automation/lib/tmux-desktop.sh",
+  "automation/lib/upstream-latest.sh",
+  "automation/lib/ws7-uki-fapolicyd-build.sh",
+  "automation/lint-json.sh",
+  "automation/lint-powershell.sh",
+  "automation/lint-ps-analyzer.sh",
+  "automation/lint-python.sh",
+  "automation/lint-shell.sh",
+  "automation/mios-build-builder.ps1",
+  "automation/overlay-builder.sh",
+  "automation/support/bringup-pgvector.sh",
+  "automation/support/day0-extras.sh",
+  "automation/support/day0-restart.sh",
+  "automation/support/deploy-firstboot-fixes.sh",
+  "automation/support/deploy-tooling-live.sh",
+  "automation/support/detach-knowledge-from-model.sh",
+  "automation/support/force-revectorize.sh",
+  "automation/support/gtk-cleanup.sh",
+  "automation/support/heal-all-services.sh",
+  "automation/support/mios-vendor-openui.sh",
+  "automation/support/reattach-knowledge.sh",
+  "automation/support/reindex-knowledge.sh",
+  "automation/support/service-health.sh",
+  "automation/support/service-state-compact.sh",
+  "automation/support/verify-starter-chips.sh",
+  "automation/support/verify-ttyd-userdropin.sh",
+  "automation/test_generate-sbom.sh",
+  "automation/validate-kargs.py",
+  "automation/verify-ps-signatures.ps1",
+]
+
+[[scripts.register]]
+module = "etc"
+class = "thin-shim"
+files = [
+  "etc/greenboot/check/required.d/10-uki-promote.sh",
+  "etc/greenboot/check/required.d/50-mios-core.sh",
+  "etc/greenboot/check/wanted.d/55-mios-cephfs.sh",
+  "etc/greenboot/check/wanted.d/56-mios-desktop.sh",
+  "etc/profile.d/50-mios.sh",
+  "etc/profile.d/99-mios-aliases.sh",
+]
+
+[[scripts.register]]
+module = "usr/bin"
+class = "ai-plane-binding"
+files = [
+  "usr/bin/hermes",
+]
+
+[[scripts.register]]
+module = "usr/bin"
+class = "thin-shim"
+files = [
+  "usr/bin/@",
+  "usr/bin/mios",
+  "usr/bin/mios-backup",
+  "usr/bin/mios-bench-storage",
+  "usr/bin/mios-build",
+  "usr/bin/mios-camera-v4l2",
+  "usr/bin/mios-chrome",
+  "usr/bin/mios-deploy",
+  "usr/bin/mios-portal",
+  "usr/bin/mios-pull",
+  "usr/bin/mios-rebuild",
+  "usr/bin/mios-shaderglass",
+  "usr/bin/mios-update",
+  "usr/bin/mios-winapp",
+]
+
+[[scripts.register]]
+module = "usr/lib/mios"
+class = "ai-plane-binding"
+files = [
+  "usr/lib/mios/agents/opencode-gateway/server.py",
+  "usr/lib/mios/ai/streaming_llm.py",
+  "usr/lib/mios/gateway-agent/__init__.py",
+  "usr/lib/mios/gateway-agent/mcp_client.py",
+  "usr/lib/mios/gateway-agent/server.py",
+  "usr/lib/mios/gateway-agent/session.py",
+  "usr/lib/mios/gateway-agent/skill_catalog.py",
+  "usr/lib/mios/gateway-agent/tool_registry.py",
+  "usr/lib/mios/mios_agent_tui.py",
+  "usr/lib/mios/mios_mcp_federation.py",
+  "usr/lib/mios/mios_owui_accounts.py",
+  "usr/lib/mios/test_mios_owui_accounts.py",
+]
+
+[[scripts.register]]
+module = "usr/lib/mios"
+class = "thin-shim"
+files = [
+  "usr/lib/mios/ai/cuda_graphs.py",
+  "usr/lib/mios/ai/fp8_kv_quant.py",
+  "usr/lib/mios/ai/grammar_decode.py",
+  "usr/lib/mios/ai/intel_paged_attn.py",
+  "usr/lib/mios/ai/kquants_slicer.py",
+  "usr/lib/mios/ai/medusa_tree.py",
+  "usr/lib/mios/ai/mxfp4_kv_quant.py",
+  "usr/lib/mios/ai/pgvector_hnsw.py",
+  "usr/lib/mios/ai/rocm_paged_attn.py",
+  "usr/lib/mios/ai/speculative_prune.py",
+  "usr/lib/mios/ai/tensor_pipeline.py",
+  "usr/lib/mios/ai/train_elastic.py",
+  "usr/lib/mios/blade.sh",
+  "usr/lib/mios/cli/__init__.py",
+  "usr/lib/mios/cli/formatter.py",
+  "usr/lib/mios/cli/plugin_loader.py",
+  "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py",
+  "usr/lib/mios/heavy-lock.sh",
+  "usr/lib/mios/ipc/varlink_activator.py",
+  "usr/lib/mios/log.sh",
+  "usr/lib/mios/mios_access.py",
+  "usr/lib/mios/mios_build_activity.py",
+  "usr/lib/mios/mios_callers.py",
+  "usr/lib/mios/mios_comments.py",
+  "usr/lib/mios/mios_credentials.py",
+  "usr/lib/mios/mios_db_config.py",
+  "usr/lib/mios/mios_db_login.py",
+  "usr/lib/mios/mios_env.py",
+  "usr/lib/mios/mios_fleet_peers.py",
+  "usr/lib/mios/mios_oscontrol_client.py",
+  "usr/lib/mios/mios_people.py",
+  "usr/lib/mios/mios_toml.py",
+  "usr/lib/mios/mios_translate.py",
+  "usr/lib/mios/mios_worker_launch.py",
+  "usr/lib/mios/paths.sh",
+  "usr/lib/mios/selinux-rdp.sh",
+  "usr/lib/mios/test_mios_callers.py",
+  "usr/lib/mios/test_mios_comments.py",
+  "usr/lib/mios/test_mios_owner_password.py",
+  "usr/lib/mios/test_mios_people.py",
+  "usr/lib/mios/userenv.sh",
+]
+
+[[scripts.register]]
+module = "usr/libexec"
+class = "ai-plane-binding"
+files = [
+  "usr/libexec/mios/hermes-worker-firstboot",
+  "usr/libexec/mios/mcp-init.sh",
+  "usr/libexec/mios/mcp-server-runner",
+  "usr/libexec/mios/mcp/sandbox.py",
+  "usr/libexec/mios/mios-agents-firstboot.sh",
+  "usr/libexec/mios/mios-ai-capabilities-gen",
+  "usr/libexec/mios/mios-ai-clear",
+  "usr/libexec/mios/mios-ai-firstboot",
+  "usr/libexec/mios/mios-ai-hint-coverage",
+  "usr/libexec/mios/mios-ai-manifest-gen",
+  "usr/libexec/mios/mios-ai-metadata.py",
+  "usr/libexec/mios/mios-ai-reset",
+  "usr/libexec/mios/mios-ai-tag",
+  "usr/libexec/mios/mios-ai-terminal",
+  "usr/libexec/mios/mios-dev-agents",
+  "usr/libexec/mios/mios-hermes-browser",
+  "usr/libexec/mios/mios-hermes-dashboard-auth-stub",
+  "usr/libexec/mios/mios-hermes-discord-reactions-patch",
+  "usr/libexec/mios/mios-hermes-firstboot",
+  "usr/libexec/mios/mios-hermes-init-hook",
+  "usr/libexec/mios/mios-hermes-soul-sync",
+  "usr/libexec/mios/mios-hermes-tail",
+  "usr/libexec/mios/mios-ide-agents",
+  "usr/libexec/mios/mios-k3s-agent-guard",
+  "usr/libexec/mios/mios-mcp-enable-tier0.sh",
+  "usr/libexec/mios/mios-mcp-gateway",
+  "usr/libexec/mios/mios-mcp-server",
+  "usr/libexec/mios/mios-micro-llm",
+  "usr/libexec/mios/mios-owui-accounts",
+  "usr/libexec/mios/mios-owui-apply-knowledge",
+  "usr/libexec/mios/mios-owui-apply-suggestions",
+  "usr/libexec/mios/mios-owui-apply-system-prompt",
+  "usr/libexec/mios/mios-owui-apply-websearch",
+  "usr/libexec/mios/mios-owui-bootstrap-admin",
+  "usr/libexec/mios/mios-owui-install-computer-use",
+  "usr/libexec/mios/mios-owui-install-pipe",
+  "usr/libexec/mios/mios-owui-install-skills",
+  "usr/libexec/mios/mios-owui-install-tools",
+  "usr/libexec/mios/mios-owui-signin",
+  "usr/libexec/mios/mios-swarm-pack-firstboot",
+  "usr/libexec/mios/test_mios_mcp_gateway.py",
+  "usr/libexec/mios/test_mios_mcp_port.py",
+  "usr/libexec/mios/test_mios_owui_websearch.py",
+]
+
+[[scripts.register]]
+module = "usr/libexec"
+class = "thin-shim"
+files = [
+  "usr/libexec/mios-boot-diag",
+  "usr/libexec/mios-flatpak-install",
+  "usr/libexec/mios-grd-setup",
+  "usr/libexec/mios-hyperv-enhanced",
+  "usr/libexec/mios-verify",
+  "usr/libexec/mios/57-mios-sys-build.sh",
+  "usr/libexec/mios/Heal-MiOSLocalhostForwarding.ps1",
+  "usr/libexec/mios/MiOS.Export.psm1",
+  "usr/libexec/mios/MiOSShortcutUtils.psm1",
+  "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1",
+  "usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1",
+  "usr/libexec/mios/a2a/attestation.py",
+  "usr/libexec/mios/ai/accelerator_router.py",
+  "usr/libexec/mios/ai/audit_chain.py",
+  "usr/libexec/mios/ai/compute_devices.py",
+  "usr/libexec/mios/ai/gpu_sched.py",
+  "usr/libexec/mios/ai/heavy-resource-guard",
+  "usr/libexec/mios/ai/mios_asr.py",
+  "usr/libexec/mios/ai/model_matrix_alloc.py",
+  "usr/libexec/mios/ai/paged_attention.py",
+  "usr/libexec/mios/ai/paged_attn.py",
+  "usr/libexec/mios/ai/prompt_cache.py",
+  "usr/libexec/mios/ai/quant_dispatch.py",
+  "usr/libexec/mios/ai/self_heal.py",
+  "usr/libexec/mios/ai/skill-synthesizer.py",
+  "usr/libexec/mios/ai/speculative.py",
+  "usr/libexec/mios/ai/synthetic_qa.py",
+  "usr/libexec/mios/ai/tensor_kernels.py",
+  "usr/libexec/mios/ai/tts_stream.py",
+  "usr/libexec/mios/ai/visual-rag.py",
+  "usr/libexec/mios/ai/vram_swap.py",
+  "usr/libexec/mios/app/snapshot.py",
+  "usr/libexec/mios/audio/bitperfect_mgr.py",
+  "usr/libexec/mios/audio/wakeword.py",
+  "usr/libexec/mios/audio/wireplumber_manager.py",
+  "usr/libexec/mios/automation/35-xrdp-enhanced-session.sh",
+  "usr/libexec/mios/boot/fastboot_mgr.py",
+  "usr/libexec/mios/bootc-switch-from-build.sh",
+  "usr/libexec/mios/build/liveiso.py",
+  "usr/libexec/mios/capability-audit.sh",
+  "usr/libexec/mios/ceph-bootstrap.sh",
+  "usr/libexec/mios/cfg/drift_reconciler.py",
+  "usr/libexec/mios/check-template-conformance",
+  "usr/libexec/mios/config/nix_project.py",
+  "usr/libexec/mios/containers/native_storage.py",
+  "usr/libexec/mios/copy-build-log.sh",
+  "usr/libexec/mios/cpu-isolate",
+  "usr/libexec/mios/db/mios-backup-pgvector.py",
+  "usr/libexec/mios/db/mios-db-doctor.py",
+  "usr/libexec/mios/db/mios-db-migrate.py",
+  "usr/libexec/mios/db/mios-db-signin.py",
+  "usr/libexec/mios/db/mios-login-db.py",
+  "usr/libexec/mios/db/mios-people-merge.py",
+  "usr/libexec/mios/db/mios-pgvector-copy.py",
+  "usr/libexec/mios/db/mios-pgvector-optimize.py",
+  "usr/libexec/mios/db/pg_vacuum_tuner.py",
+  "usr/libexec/mios/deploy/baremetal_install.py",
+  "usr/libexec/mios/deploy/diff_accrual.py",
+  "usr/libexec/mios/deploy/diff_snapshot.py",
+  "usr/libexec/mios/deploy/image_bake.py",
+  "usr/libexec/mios/deploy/iso_generate.py",
+  "usr/libexec/mios/deploy/oci_extractor.py",
+  "usr/libexec/mios/deploy/partition_dualboot.py",
+  "usr/libexec/mios/deploy/quadlet_prewarm.py",
+  "usr/libexec/mios/deploy/self_replicate.py",
+  "usr/libexec/mios/deploy/storage_verify.py",
+  "usr/libexec/mios/deploy/usb_format.py",
+  "usr/libexec/mios/desktop/gpu_terminal.py",
+  "usr/libexec/mios/diag/coredump_sanitizer.py",
+  "usr/libexec/mios/diag/ebpf_trace.py",
+  "usr/libexec/mios/display/looking_glass.py",
+  "usr/libexec/mios/display/multimonitor_sync.py",
+  "usr/libexec/mios/enumerate-mios-desktops.sh",
+  "usr/libexec/mios/flatpak-launch",
+  "usr/libexec/mios/flatpaks-manage.sh",
+  "usr/libexec/mios/forge-firstboot.sh",
+  "usr/libexec/mios/git-root-init.sh",
+  "usr/libexec/mios/git/ast_merge.py",
+  "usr/libexec/mios/git/lfs_pull.py",
+  "usr/libexec/mios/git/merge_fuzzer.py",
+  "usr/libexec/mios/git/pre_commit.py",
+  "usr/libexec/mios/git/reconcile_dag.py",
+  "usr/libexec/mios/gpu-detect",
+  "usr/libexec/mios/gpu-pv-detect",
+  "usr/libexec/mios/gpu_arbiter.py",
+  "usr/libexec/mios/graph/traversal.py",
+  "usr/libexec/mios/hardware-iommu-groups.sh",
+  "usr/libexec/mios/hardware-iommu.sh",
+  "usr/libexec/mios/hw/battery_passthrough.py",
+  "usr/libexec/mios/hw/cpu_governor.py",
+  "usr/libexec/mios/hw/cpu_topology.py",
+  "usr/libexec/mios/hw/energyd.py",
+  "usr/libexec/mios/hw/fand.py",
+  "usr/libexec/mios/hw/gpu_heatd.py",
+  "usr/libexec/mios/hw/gpu_powerd.py",
+  "usr/libexec/mios/hw/gpu_slice.py",
+  "usr/libexec/mios/hw/inventory_monitor.py",
+  "usr/libexec/mios/hw/iommu_validator.py",
+  "usr/libexec/mios/hw/nccl_tune.py",
+  "usr/libexec/mios/hw/powerd.py",
+  "usr/libexec/mios/hw/thermald.py",
+  "usr/libexec/mios/hw/usb_hotplug.py",
+  "usr/libexec/mios/hw/usb_surge.py",
+  "usr/libexec/mios/install-ai-clis.sh",
+  "usr/libexec/mios/install-nvidia-wsl-userland.sh",
+  "usr/libexec/mios/ipc/shm_ring.py",
+  "usr/libexec/mios/kernel/crash_dedupe.py",
+  "usr/libexec/mios/kernel/crash_triage.py",
+  "usr/libexec/mios/kernel/dkms_engine.py",
+  "usr/libexec/mios/kernel/fuzz_harness.py",
+  "usr/libexec/mios/kernel/kpatch_mgr.py",
+  "usr/libexec/mios/kernel/oomd_psi.py",
+  "usr/libexec/mios/launch-sovereign-hypervisor.sh",
+  "usr/libexec/mios/libvirtd-firstboot",
+  "usr/libexec/mios/log/mios-log-streamer",
+  "usr/libexec/mios/materialize-build-ctx.py",
+  "usr/libexec/mios/materialize-config-toml.py",
+  "usr/libexec/mios/materialize-user-config.py",
+  "usr/libexec/mios/mem/mios-tmpfs-spill",
+  "usr/libexec/mios/mios-a2a-delegate",
+  "usr/libexec/mios/mios-a2a-discover",
+  "usr/libexec/mios/mios-a2a-mdns",
+  "usr/libexec/mios/mios-a2a-test",
+  "usr/libexec/mios/mios-account-sync",
+  "usr/libexec/mios/mios-adguard-firstboot",
+  "usr/libexec/mios/mios-app-default",
+  "usr/libexec/mios/mios-app-search",
+  "usr/libexec/mios/mios-app-type",
+  "usr/libexec/mios/mios-apps",
+  "usr/libexec/mios/mios-as-operator",
+  "usr/libexec/mios/mios-attest-server",
+  "usr/libexec/mios/mios-audio-aec",
+  "usr/libexec/mios/mios-autocenter",
+  "usr/libexec/mios/mios-bake-group",
+  "usr/libexec/mios/mios-bench",
+  "usr/libexec/mios/mios-blade",
+  "usr/libexec/mios/mios-blade-enroll",
+  "usr/libexec/mios/mios-boot-checks",
+  "usr/libexec/mios/mios-bound-images-firstboot",
+  "usr/libexec/mios/mios-build-driver",
+  "usr/libexec/mios/mios-build-journal",
+  "usr/libexec/mios/mios-cache-clear",
+  "usr/libexec/mios/mios-cdi-detect",
+  "usr/libexec/mios/mios-cdi-gen",
+  "usr/libexec/mios/mios-cdp-fetch",
+  "usr/libexec/mios/mios-ceph-configure",
+  "usr/libexec/mios/mios-ceph-snap",
+  "usr/libexec/mios/mios-cephfs-provision",
+  "usr/libexec/mios/mios-chain-verify",
+  "usr/libexec/mios/mios-chrony-ptp-dropin",
+  "usr/libexec/mios/mios-clevis-luks-gen",
+  "usr/libexec/mios/mios-codebase-index",
+  "usr/libexec/mios/mios-codemode-api.py",
+  "usr/libexec/mios/mios-coderun",
+  "usr/libexec/mios/mios-coderun-broker",
+  "usr/libexec/mios/mios-coderun-codemode",
+  "usr/libexec/mios/mios-coderun-session",
+  "usr/libexec/mios/mios-compact",
+  "usr/libexec/mios/mios-composefs-validator",
+  "usr/libexec/mios/mios-computer-use",
+  "usr/libexec/mios/mios-computer-use-server",
+  "usr/libexec/mios/mios-configurator-launch",
+  "usr/libexec/mios/mios-core-sched",
+  "usr/libexec/mios/mios-cosign-publish",
+  "usr/libexec/mios/mios-cpu-gemm",
+  "usr/libexec/mios/mios-crash-parse",
+  "usr/libexec/mios/mios-crawl",
+  "usr/libexec/mios/mios-credential",
+  "usr/libexec/mios/mios-cron-director",
+  "usr/libexec/mios/mios-cron-schedule",
+  "usr/libexec/mios/mios-cu-verify",
+  "usr/libexec/mios/mios-cursor-apply",
+  "usr/libexec/mios/mios-cursor-ensure",
+  "usr/libexec/mios/mios-daemon",
+  "usr/libexec/mios/mios-dashboard",
+  "usr/libexec/mios/mios-dashboard-render-issue.sh",
+  "usr/libexec/mios/mios-day0-reset",
+  "usr/libexec/mios/mios-db",
+  "usr/libexec/mios/mios-desktop-launch",
+  "usr/libexec/mios/mios-directory-lookup",
+  "usr/libexec/mios/mios-discord-send",
+  "usr/libexec/mios/mios-discord-status",
+  "usr/libexec/mios/mios-doc-distill",
+  "usr/libexec/mios/mios-docgen",
+  "usr/libexec/mios/mios-docs-index",
+  "usr/libexec/mios/mios-doctor",
+  "usr/libexec/mios/mios-dotfiles",
+  "usr/libexec/mios/mios-dotfiles-render",
+  "usr/libexec/mios/mios-egpu-hotplug",
+  "usr/libexec/mios/mios-enroll-secure-boot",
+  "usr/libexec/mios/mios-env-probe",
+  "usr/libexec/mios/mios-env-snapshot",
+  "usr/libexec/mios/mios-everything",
+  "usr/libexec/mios/mios-find",
+  "usr/libexec/mios/mios-finetune",
+  "usr/libexec/mios/mios-finetune-dataset",
+  "usr/libexec/mios/mios-finetune-serve",
+  "usr/libexec/mios/mios-firecrawl",
+  "usr/libexec/mios/mios-firewall-isolate",
+  "usr/libexec/mios/mios-first-password",
+  "usr/libexec/mios/mios-flatpak",
+  "usr/libexec/mios/mios-flatpak-beta-migrate",
+  "usr/libexec/mios/mios-flatpak-icon-sanitize",
+  "usr/libexec/mios/mios-flatpak-init",
+  "usr/libexec/mios/mios-flatpak-install",
+  "usr/libexec/mios/mios-flatpak-lockdown",
+  "usr/libexec/mios/mios-flatpak-overrides-apply",
+  "usr/libexec/mios/mios-flatpak-preflight",
+  "usr/libexec/mios/mios-flatpak-run",
+  "usr/libexec/mios/mios-forgejo-runner-firstboot.sh",
+  "usr/libexec/mios/mios-freeipa-enroll.sh",
+  "usr/libexec/mios/mios-gamepad-hypr3d",
+  "usr/libexec/mios/mios-gen-role-system",
+  "usr/libexec/mios/mios-generate-icons",
+  "usr/libexec/mios/mios-gpu-numa",
+  "usr/libexec/mios/mios-gpu-passthrough",
+  "usr/libexec/mios/mios-gpu-roles",
+  "usr/libexec/mios/mios-greeter-session",
+  "usr/libexec/mios/mios-gui",
+  "usr/libexec/mios/mios-gui-launch",
+  "usr/libexec/mios/mios-handoff",
+  "usr/libexec/mios/mios-hardware-fallback",
+  "usr/libexec/mios/mios-hardware-profile",
+  "usr/libexec/mios/mios-headscale-firstboot",
+  "usr/libexec/mios/mios-host-launch",
+  "usr/libexec/mios/mios-html",
+  "usr/libexec/mios/mios-ingest",
+  "usr/libexec/mios/mios-installer",
+  "usr/libexec/mios/mios-ipkvm-manager",
+  "usr/libexec/mios/mios-k3s-cluster-config",
+  "usr/libexec/mios/mios-k3s-tailscale-frontdoors",
+  "usr/libexec/mios/mios-kdump",
+  "usr/libexec/mios/mios-keyring-autounlock",
+  "usr/libexec/mios/mios-kg",
+  "usr/libexec/mios/mios-knowledge-add",
+  "usr/libexec/mios/mios-knowledge-search",
+  "usr/libexec/mios/mios-lan-status",
+  "usr/libexec/mios/mios-lane-view",
+  "usr/libexec/mios/mios-launch",
+  "usr/libexec/mios/mios-launcher-daemon",
+  "usr/libexec/mios/mios-livepatch",
+  "usr/libexec/mios/mios-living-wallpaper",
+  "usr/libexec/mios/mios-locate",
+  "usr/libexec/mios/mios-login-account",
+  "usr/libexec/mios/mios-lsfs",
+  "usr/libexec/mios/mios-luks-enroll",
+  "usr/libexec/mios/mios-manual",
+  "usr/libexec/mios/mios-map",
+  "usr/libexec/mios/mios-md",
+  "usr/libexec/mios/mios-mdev-define-gen",
+  "usr/libexec/mios/mios-mesh-lanes",
+  "usr/libexec/mios/mios-metal-mesh-gen",
+  "usr/libexec/mios/mios-metal-vfio-gen",
+  "usr/libexec/mios/mios-microvm",
+  "usr/libexec/mios/mios-model-router",
+  "usr/libexec/mios/mios-models",
+  "usr/libexec/mios/mios-models-firstboot",
+  "usr/libexec/mios/mios-mon.py",
+  "usr/libexec/mios/mios-nanokvm-render",
+  "usr/libexec/mios/mios-netflowd",
+  "usr/libexec/mios/mios-new",
+  "usr/libexec/mios/mios-numa-alloc",
+  "usr/libexec/mios/mios-oci-delta-apply",
+  "usr/libexec/mios/mios-oci-delta-service.sh",
+  "usr/libexec/mios/mios-open-url",
+  "usr/libexec/mios/mios-os-control",
+  "usr/libexec/mios/mios-os-recipe",
+  "usr/libexec/mios/mios-oscap-gate",
+  "usr/libexec/mios/mios-oscontrol-health",
+  "usr/libexec/mios/mios-owner-password",
+  "usr/libexec/mios/mios-passport",
+  "usr/libexec/mios/mios-pc-control",
+  "usr/libexec/mios/mios-pc-vision",
+  "usr/libexec/mios/mios-people",
+  "usr/libexec/mios/mios-pg-query",
+  "usr/libexec/mios/mios-pgvector-major-upgrade",
+  "usr/libexec/mios/mios-policy-arbiter",
+  "usr/libexec/mios/mios-portal-build",
+  "usr/libexec/mios/mios-portal-probe",
+  "usr/libexec/mios/mios-portal-tree",
+  "usr/libexec/mios/mios-portal-winpack",
+  "usr/libexec/mios/mios-power-sampler",
+  "usr/libexec/mios/mios-powershell",
+  "usr/libexec/mios/mios-ps",
+  "usr/libexec/mios/mios-pstore",
+  "usr/libexec/mios/mios-rag",
+  "usr/libexec/mios/mios-rdp",
+  "usr/libexec/mios/mios-rdp-rfb-bridge",
+  "usr/libexec/mios/mios-rechunk",
+  "usr/libexec/mios/mios-registry",
+  "usr/libexec/mios/mios-remember",
+  "usr/libexec/mios/mios-remote",
+  "usr/libexec/mios/mios-resolve-latest",
+  "usr/libexec/mios/mios-restart",
+  "usr/libexec/mios/mios-sandbox-exec",
+  "usr/libexec/mios/mios-scheduled-research",
+  "usr/libexec/mios/mios-screen-stream",
+  "usr/libexec/mios/mios-screenshot",
+  "usr/libexec/mios/mios-seccomp-filter",
+  "usr/libexec/mios/mios-settings-names",
+  "usr/libexec/mios/mios-shaderglass",
+  "usr/libexec/mios/mios-shadow-test",
+  "usr/libexec/mios/mios-share-picker",
+  "usr/libexec/mios/mios-shared-data",
+  "usr/libexec/mios/mios-shell-session",
+  "usr/libexec/mios/mios-show-image",
+  "usr/libexec/mios/mios-shutdown",
+  "usr/libexec/mios/mios-skill-clone",
+  "usr/libexec/mios/mios-skills",
+  "usr/libexec/mios/mios-smart-resize",
+  "usr/libexec/mios/mios-snapshot-restore",
+  "usr/libexec/mios/mios-snapshot-transport",
+  "usr/libexec/mios/mios-socket-swap",
+  "usr/libexec/mios/mios-sriov-init",
+  "usr/libexec/mios/mios-ssh-dev-cmd",
+  "usr/libexec/mios/mios-ssot-regen",
+  "usr/libexec/mios/mios-stage-oci-archive",
+  "usr/libexec/mios/mios-steam-notify-bridge",
+  "usr/libexec/mios/mios-steamcmd",
+  "usr/libexec/mios/mios-storage-segregate",
+  "usr/libexec/mios/mios-stresstest",
+  "usr/libexec/mios/mios-subuid-alloc",
+  "usr/libexec/mios/mios-suggestion-refresh",
+  "usr/libexec/mios/mios-summarize",
+  "usr/libexec/mios/mios-sync-theme",
+  "usr/libexec/mios/mios-sync-to-root",
+  "usr/libexec/mios/mios-sync-toml",
+  "usr/libexec/mios/mios-sys-env",
+  "usr/libexec/mios/mios-sys-sync",
+  "usr/libexec/mios/mios-sysmon-line",
+  "usr/libexec/mios/mios-system-status",
+  "usr/libexec/mios/mios-sysview",
+  "usr/libexec/mios/mios-tailscale-sync",
+  "usr/libexec/mios/mios-terminal",
+  "usr/libexec/mios/mios-text-edit",
+  "usr/libexec/mios/mios-theme-broadcast",
+  "usr/libexec/mios/mios-theme-render",
+  "usr/libexec/mios/mios-thermald",
+  "usr/libexec/mios/mios-thp-tune",
+  "usr/libexec/mios/mios-toml-get",
+  "usr/libexec/mios/mios-tool-clone",
+  "usr/libexec/mios/mios-tool-search",
+  "usr/libexec/mios/mios-tpm-seal",
+  "usr/libexec/mios/mios-ttyd-launch",
+  "usr/libexec/mios/mios-ukify-stage",
+  "usr/libexec/mios/mios-unit-presets",
+  "usr/libexec/mios/mios-usbguard",
+  "usr/libexec/mios/mios-user-cephfs",
+  "usr/libexec/mios/mios-v2v-import",
+  "usr/libexec/mios/mios-vendor-refresh",
+  "usr/libexec/mios/mios-verify-launch",
+  "usr/libexec/mios/mios-version-lint",
+  "usr/libexec/mios/mios-video-encoder-probe",
+  "usr/libexec/mios/mios-viking",
+  "usr/libexec/mios/mios-vscode-custom-css",
+  "usr/libexec/mios/mios-wallpaper",
+  "usr/libexec/mios/mios-web-extract",
+  "usr/libexec/mios/mios-web-search",
+  "usr/libexec/mios/mios-webtools-firstboot.sh",
+  "usr/libexec/mios/mios-win-scan",
+  "usr/libexec/mios/mios-window",
+  "usr/libexec/mios/mios-window-active",
+  "usr/libexec/mios/mios-windows",
+  "usr/libexec/mios/mios-winget",
+  "usr/libexec/mios/mios-wol-proxy",
+  "usr/libexec/mios/mios-workspace-dispatch",
+  "usr/libexec/mios/mios-workspace-guard",
+  "usr/libexec/mios/mios-workspace-peer",
+  "usr/libexec/mios/mios-wsl-flatpak-export-sync.sh",
+  "usr/libexec/mios/mios-wsl-flatpak-heal",
+  "usr/libexec/mios/mios-wslg-env-import",
+  "usr/libexec/mios/mios-xdp",
+  "usr/libexec/mios/mios_window_region.py",
+  "usr/libexec/mios/net/cilium_bgp.py",
+  "usr/libexec/mios/net/mdns_mesh.py",
+  "usr/libexec/mios/net/nat_traversal.py",
+  "usr/libexec/mios/net/netavark_isolate.py",
+  "usr/libexec/mios/net/nm_preseed.py",
+  "usr/libexec/mios/net/ptp_time_sync.py",
+  "usr/libexec/mios/net/service_mesh.py",
+  "usr/libexec/mios/net/split_dns.py",
+  "usr/libexec/mios/net/vpn_killswitch.py",
+  "usr/libexec/mios/net/wireguard_roam.py",
+  "usr/libexec/mios/node/ble.py",
+  "usr/libexec/mios/node/buffer_pool.py",
+  "usr/libexec/mios/node/capabilities.py",
+  "usr/libexec/mios/node/cgroups.py",
+  "usr/libexec/mios/node/crdt.py",
+  "usr/libexec/mios/node/crypto.py",
+  "usr/libexec/mios/node/discovery.py",
+  "usr/libexec/mios/node/hardware.py",
+  "usr/libexec/mios/node/mesh_logs.py",
+  "usr/libexec/mios/node/mios-node-wire.py",
+  "usr/libexec/mios/node/overlay.py",
+  "usr/libexec/mios/node/scheduler.py",
+  "usr/libexec/mios/node/topology_switch.py",
+  "usr/libexec/mios/node/wasm_sandbox.py",
+  "usr/libexec/mios/node/wire.py",
+  "usr/libexec/mios/plugins/plugin-demo.py",
+  "usr/libexec/mios/prompt/pruning.py",
+  "usr/libexec/mios/ps5/mios-ps5",
+  "usr/libexec/mios/rag/memory-compact.py",
+  "usr/libexec/mios/rasterize-mios-icons.sh",
+  "usr/libexec/mios/reconcile-blade.py",
+  "usr/libexec/mios/role-apply",
+  "usr/libexec/mios/sec/approval.py",
+  "usr/libexec/mios/sec/auditd_rules.py",
+  "usr/libexec/mios/sec/composefs_verify.py",
+  "usr/libexec/mios/sec/cosign_verify.py",
+  "usr/libexec/mios/sec/cve_scan.py",
+  "usr/libexec/mios/sec/entropy_seed.py",
+  "usr/libexec/mios/sec/fido2_enroll.py",
+  "usr/libexec/mios/sec/fido2_manager.py",
+  "usr/libexec/mios/sec/greenboot_gate.py",
+  "usr/libexec/mios/sec/grype_scan.py",
+  "usr/libexec/mios/sec/journal_fss.py",
+  "usr/libexec/mios/sec/kaslr_mgr.py",
+  "usr/libexec/mios/sec/livepatch_mgr.py",
+  "usr/libexec/mios/sec/lockdown_probe.py",
+  "usr/libexec/mios/sec/mios-luks-rotate",
+  "usr/libexec/mios/sec/net_segmentation.py",
+  "usr/libexec/mios/sec/panic_rollback.py",
+  "usr/libexec/mios/sec/remote_attestation.py",
+  "usr/libexec/mios/sec/rotate-quadlet-secrets.py",
+  "usr/libexec/mios/sec/sbom_gen.py",
+  "usr/libexec/mios/sec/secret_mem.py",
+  "usr/libexec/mios/sec/selinux_policy.py",
+  "usr/libexec/mios/sec/slsa_provenance.py",
+  "usr/libexec/mios/sec/smartcard_mux.py",
+  "usr/libexec/mios/sec/spiffe_identity.py",
+  "usr/libexec/mios/sec/systemd_harden.py",
+  "usr/libexec/mios/sec/systemd_homed.py",
+  "usr/libexec/mios/sec/uki_enroll.py",
+  "usr/libexec/mios/sec/usbguard.py",
+  "usr/libexec/mios/sec/verify-boot-chain.py",
+  "usr/libexec/mios/sec/vram_sanitize.py",
+  "usr/libexec/mios/seed-db-config.py",
+  "usr/libexec/mios/selinux-init",
+  "usr/libexec/mios/storage/bcachefs_tier.py",
+  "usr/libexec/mios/storage/ceph_heal.py",
+  "usr/libexec/mios/storage/ceph_mds.py",
+  "usr/libexec/mios/storage/cockpit_ceph.py",
+  "usr/libexec/mios/storage/container_gc.py",
+  "usr/libexec/mios/storage/disk_health.py",
+  "usr/libexec/mios/storage/mios-backup-remote",
+  "usr/libexec/mios/storage/mios-bench-storage",
+  "usr/libexec/mios/storage/mios-cephfs-quota",
+  "usr/libexec/mios/storage/mios-ledger-sync",
+  "usr/libexec/mios/storage/opal_luks_partition.py",
+  "usr/libexec/mios/storage/scrubd.py",
+  "usr/libexec/mios/storage/smart_health.py",
+  "usr/libexec/mios/system-env.sh",
+  "usr/libexec/mios/system-profile.sh",
+  "usr/libexec/mios/system-summary.sh",
+  "usr/libexec/mios/system-sync-env.sh",
+  "usr/libexec/mios/telemetry/log_archiver.py",
+  "usr/libexec/mios/test_gpu_arbiter.py",
+  "usr/libexec/mios/test_mios_ai_metadata.py",
+  "usr/libexec/mios/test_mios_buildctx.py",
+  "usr/libexec/mios/test_mios_cli_sqlsafety.py",
+  "usr/libexec/mios/test_mios_daemon_escalation.py",
+  "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
+  "usr/libexec/mios/test_mios_daemon_launchclaim.py",
+  "usr/libexec/mios/test_mios_daemon_postcheck.py",
+  "usr/libexec/mios/test_mios_daemon_refusal.py",
+  "usr/libexec/mios/test_mios_find_ranker.py",
+  "usr/libexec/mios/test_mios_firstboot_seeders.py",
+  "usr/libexec/mios/test_mios_k3s_cluster_config.py",
+  "usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py",
+  "usr/libexec/mios/test_mios_manual.py",
+  "usr/libexec/mios/test_mios_models.py",
+  "usr/libexec/mios/test_mios_new.py",
+  "usr/libexec/mios/test_mios_office_convert.py",
+  "usr/libexec/mios/test_mios_os_recipe_safety.py",
+  "usr/libexec/mios/test_mios_pgwire.py",
+  "usr/libexec/mios/test_mios_rechunk.py",
+  "usr/libexec/mios/test_mios_skills_passk.py",
+  "usr/libexec/mios/test_mios_speech_storage.py",
+  "usr/libexec/mios/test_mios_subprocess_safety.py",
+  "usr/libexec/mios/test_mios_tailscale_sync.py",
+  "usr/libexec/mios/test_mios_unit_hardening.py",
+  "usr/libexec/mios/test_mios_window_region.py",
+  "usr/libexec/mios/test_reconcile-blade.py",
+  "usr/libexec/mios/test_seed_db_config.py",
+  "usr/libexec/mios/tune-performance.sh",
+  "usr/libexec/mios/ui/libei_input.py",
+  "usr/libexec/mios/ui/webrtc_stream.py",
+  "usr/libexec/mios/usb-release.sh",
+  "usr/libexec/mios/user-setup.sh",
+  "usr/libexec/mios/user/roaming_seat.py",
+  "usr/libexec/mios/user/session_migrate.py",
+  "usr/libexec/mios/user/uid_enforce.py",
+  "usr/libexec/mios/ux/audio_feedback.py",
+  "usr/libexec/mios/ux/biometric_lock.py",
+  "usr/libexec/mios/ux/clipboard_sync.py",
+  "usr/libexec/mios/ux/diff_auditor.py",
+  "usr/libexec/mios/ux/editor_config_gen.py",
+  "usr/libexec/mios/ux/firstboot_wizard.py",
+  "usr/libexec/mios/ux/focus_audio.py",
+  "usr/libexec/mios/ux/font_scaler.py",
+  "usr/libexec/mios/ux/gnome_extension.py",
+  "usr/libexec/mios/ux/living_wallpaper.py",
+  "usr/libexec/mios/ux/notification_daemon.py",
+  "usr/libexec/mios/ux/status_bar.py",
+  "usr/libexec/mios/ux/theme_sync.py",
+  "usr/libexec/mios/ux/wallpaperd.py",
+  "usr/libexec/mios/ux/wm_config_gen.py",
+  "usr/libexec/mios/verify-root.sh",
+  "usr/libexec/mios/vfio-check.sh",
+  "usr/libexec/mios/vfio-config.sh",
+  "usr/libexec/mios/vfio-toggle.sh",
+  "usr/libexec/mios/vfio/setup-looking-glass.py",
+  "usr/libexec/mios/virt-apply.sh",
+  "usr/libexec/mios/virt/hugepages_mgr.py",
+  "usr/libexec/mios/virt/iommu_parser.py",
+  "usr/libexec/mios/virt/microvm_bridge.py",
+  "usr/libexec/mios/virt/microvm_migrate.py",
+  "usr/libexec/mios/virt/microvm_sandbox.py",
+  "usr/libexec/mios/virt/mios_microvm.py",
+  "usr/libexec/mios/virt/pipewire_bridge.py",
+  "usr/libexec/mios/virt/vfio_bind.py",
+  "usr/libexec/mios/virt/virtiofs_mount.py",
+  "usr/libexec/mios/virt/vtpm_provision.py",
+  "usr/libexec/mios/win/driver_slipstream.py",
+  "usr/libexec/mios/win/ps_policy_config.py",
+  "usr/libexec/mios/win/unattend_gen.py",
+  "usr/libexec/mios/win/unattend_validate.py",
+  "usr/libexec/mios/win/wt_profile_inject.py",
+  "usr/libexec/mios/win/xbox/answer.py",
+  "usr/libexec/mios/win/xbox/build.py",
+  "usr/libexec/mios/win/xbox/capture.py",
+  "usr/libexec/mios/win/xbox/conform.py",
+  "usr/libexec/mios/win/xbox/fetch.py",
+  "usr/libexec/mios/win/xbox/owner_password.py",
+  "usr/libexec/mios/win/xbox/owner_password_canary.py",
+  "usr/libexec/mios/win/xbox/probe.py",
+  "usr/libexec/mios/win/xbox/render_spec.py",
+  "usr/libexec/mios/win/xbox/resolve_latest.py",
+  "usr/libexec/mios/win/xbox/spec_coverage.py",
+  "usr/libexec/mios/win/xbox/spec_items.py",
+  "usr/libexec/mios/win/xbox/worker.py",
+  "usr/libexec/mios/wsl-early",
+  "usr/libexec/mios/wsl-firstboot",
+  "usr/libexec/mios/wsl-init",
+  "usr/libexec/mios/wsl-theme-bridge.sh",
+  "usr/libexec/mios/xbox-repair.sh",
+]
+
+[[scripts.register]]
+module = "usr/share/mios"
+class = "ai-plane-binding"
+files = [
+  "usr/share/mios/agents/mios-a2o-golive.sh",
+  "usr/share/mios/agents/mios-agents-dev.sh",
+  "usr/share/mios/agents/mios-forge-mirror.sh",
+  "usr/share/mios/windows/mios-agent-cli-setup.ps1",
+  "usr/share/mios/windows/mios-ai-node.ps1",
+  "usr/share/mios/windows/mios-ai.ps1",
+  "usr/share/mios/windows/mios-claude-mcp-setup.ps1",
+]
+
+[[scripts.register]]
+module = "usr/share/mios"
+class = "thin-shim"
+files = [
+  "usr/share/mios/piper/install-piper.py",
+  "usr/share/mios/postgres/login-db.sh",
+  "usr/share/mios/profile.d/mios-xdg-cephfs.sh",
+  "usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh",
+  "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
+  "usr/share/mios/windows/Set-MiOSWallpaper.ps1",
+  "usr/share/mios/windows/build/MiOS-Xbox-Capture.ps1",
+  "usr/share/mios/windows/build/MiOS-Xbox-Worker.ps1",
+  "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
+  "usr/share/mios/windows/build/New-MiOSXboxImage.ps1",
+  "usr/share/mios/windows/deploy-mios-hyperv-m.ps1",
+  "usr/share/mios/windows/mios-igpu-server.ps1",
+  "usr/share/mios/windows/mios-looking-glass-idd.ps1",
+  "usr/share/mios/windows/mios-native-client-setup.ps1",
+  "usr/share/mios/windows/mios-native-cmd.ps1",
+  "usr/share/mios/windows/mios-native-shell.ps1",
+  "usr/share/mios/windows/mios-oscontrol-server.ps1",
+  "usr/share/mios/windows/mios-pc-control.ps1",
+  "usr/share/mios/windows/mios-ssh-setup.ps1",
+  "usr/share/mios/windows/mios-tailscale-serve.ps1",
+  "usr/share/mios/windows/mios-uia-dump.ps1",
+  "usr/share/mios/windows/mios-window-foreground.ps1",
+  "usr/share/mios/windows/mios-wsl-keepalive.ps1",
+  "usr/share/mios/windows/mios-wsl-session-task.ps1",
+  "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
+  "usr/share/mios/windows/xbox/mios-gpu-driver.ps1",
+  "usr/share/mios/windows/xbox/mios-xbox-probe.ps1",
+]
+
+# END script-register (task 3529)
