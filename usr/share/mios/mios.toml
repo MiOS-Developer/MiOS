@@ -32134,3 +32134,20 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# AI-hint: Strict static typing frontier (mypy --strict drift-gate). `strict_files` is the include-set the
+#   gate must keep at zero errors; `next_files` is the shrink-plan queue of untyped modules, promoted one
+#   per change (move the path into strict_files AND pyproject.toml [tool.mypy].files, then annotate it).
+# AI-related: pyproject.toml, automation/98-drift-checks.sh:check_agentpipe_mypy, tests/test-task-1718-mypy-strict-drift-gate.py
+[typing.mypy]
+strict_files = [
+  "usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+]
+# Resolver first (public API: load_merged / section / colors), then the projectors under tools/lib.
+next_files = [
+  "usr/lib/mios/mios_toml.py",
+  "tools/lib/generate-sbom.py",
+  "tools/lib/generate-build-scripts.py",
+]
+shrink_plan = "Promote the head of next_files into strict_files once it is annotated and mypy --strict reports zero errors for it; never add a path to strict_files without annotating it, never remove one. Untyped long tail stays out of the include-set until promoted."
