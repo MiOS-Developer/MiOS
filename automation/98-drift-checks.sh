@@ -767,6 +767,19 @@ check_no_bare_port_literals() {
     echo "[98-drift-checks]   ${out}"
 }
 
+check_dotfiles_registry_schema() {
+    # task 2037: the [dotfiles.registry.*] invariants fail at build time, not first run.
+    local bin; bin="$(native_bin miosd "${MIOS_MIOSD_BIN:-}")" || {
+        _violation "miosd is not built, so the dotfiles registry schema gate could not run -- build it: cd src/mios-rs && cargo build -p miosd"
+        return; }
+    local out
+    if out="$("$bin" dotfiles-check-registry --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   ${out}"
+    else
+        _violations_from "" "$out"
+    fi
+}
+
 check_dotfiles_projection() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render"
@@ -4169,6 +4182,7 @@ main() {
     check_agent_pipe_budgets
     check_no_bare_port_literals
     check_dotfiles_projection
+    check_dotfiles_registry_schema
     check_edge_generators
     check_edge_status
     check_verb_backends

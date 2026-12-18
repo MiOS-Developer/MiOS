@@ -843,6 +843,11 @@ enum Commands {
         #[arg(long)]
         parity: bool,
     },
+    /// Build-time gate for [dotfiles.registry.*]: tracked paths, HOME-relative apply.target (task 2037)
+    DotfilesCheckRegistry {
+        #[arg(long, default_value = ".")]
+        root: std::path::PathBuf,
+    },
     /// Scaffold a new file from a template
     Scaffold {
         /// Type of the template
@@ -1866,6 +1871,9 @@ async fn main() {
         } => {
             let root_dir = root.as_deref().unwrap_or(".");
             drift::run_checks_cli(root_dir, *soft, *list, only.as_deref(), *parity);
+        }
+        Commands::DotfilesCheckRegistry { root } => {
+            std::process::exit(miosd::dotfiles::gate::run_cli(root));
         }
         Commands::Scaffold {
             template_type,
