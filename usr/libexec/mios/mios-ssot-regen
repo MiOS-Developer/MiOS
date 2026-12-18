@@ -1,24 +1,50 @@
 #!/usr/bin/env bash
-# AI-hint: One-command regeneration of every mios.toml-derived SSOT projection the drift-gate verifies
-set -euo pipefail
+# AI-hint: One-command regeneration of every mios.toml-derived SSOT projection the drift-gate verifies; runs every generator, names each failure and exits non-zero if any failed (no swallowed exit codes)
+set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${MIOS_ROOT:-$(cd "${script_dir}/../../.." && pwd)}"
 libexec="${root}/usr/libexec/mios"
 tools="${root}/tools"
 
+# Shim: the orchestration lives in `miosd ssot-regen` (src/mios-rs/miosd/src/ssot_regen.rs).
+# The bash below is the fallback for a tree where miosd is not built or installed yet.
+miosd_bin="${MIOS_MIOSD-$(command -v miosd 2>/dev/null || true)}"
+if [[ -n "$miosd_bin" && -x "$miosd_bin" ]] && "$miosd_bin" ssot-regen --help >/dev/null 2>&1; then
+    exec "$miosd_bin" ssot-regen --root "$root" "$@"
+fi
+
 export MIOS_TOML="$root/usr/share/mios/mios.toml"
 export MIOS_AGENT_PIPE_DIR="$root/usr/lib/mios/agent-pipe"
 export MIOS_VERB_MANIFEST="$root/usr/share/mios/ai/v1/tools.generated.json"
 export MIOS_CAPS_OUT="$root/usr/share/mios/ai/v1/capabilities.generated.json"
 
+failed=()
+
+# run_gen <label> <cmd...>: run one generator, record (never swallow) a failure.
+run_gen() {
+    local label="$1"; shift
+    "$@"
+    local status=$?
+    if (( status != 0 )); then
+        echo "[ssot-regen] ERROR: ${label} failed with exit status ${status}" >&2
+        failed+=("${label}")
+    fi
+}
+
+# py_gen <label> <script>: python generator that must exist.
+py_gen() {
+    if [[ -f "$2" ]]; then
+        run_gen "$1" python3 "$2"
+    else
+        echo "[ssot-regen] ERROR: ${1} missing: $2" >&2
+        failed+=("${1}")
+    fi
+}
+
 echo "[ssot-regen] project mios.toml [verbs.*]/[recipes.*] -> ai/v1 manifests"
-if [[ -f "$libexec/mios-ai-manifest-gen" ]]; then
-    python3 "$libexec/mios-ai-manifest-gen" || true
-fi
-if [[ -f "$libexec/mios-ai-capabilities-gen" ]]; then
-    python3 "$libexec/mios-ai-capabilities-gen" || true
-fi
+py_gen mios-ai-manifest-gen "$libexec/mios-ai-manifest-gen"
+py_gen mios-ai-capabilities-gen "$libexec/mios-ai-capabilities-gen"
 
 echo "[ssot-regen] regenerating roadmap index, gate index, and value duplication report"
 if command -v mios-gen >/dev/null 2>&1; then
@@ -26,25 +52,19 @@ if command -v mios-gen >/dev/null 2>&1; then
 elif [[ -x "$root/tools/native/target/debug/mios-gen" ]]; then
     mios_gen="$root/tools/native/target/debug/mios-gen"
 else
+    mios_gen=""
     echo "[ssot-regen] ERROR: mios-gen is unavailable; cannot regenerate roadmap-index or gate-index" >&2
-    exit 127
+    failed+=("mios-gen")
 fi
+if [[ -n "$mios_gen" ]]; then
+    for index in roadmap-index gate-index; do
+        run_gen "mios-gen ${index}" "$mios_gen" "$index" --root "$root"
+    done
+fi
+py_gen mios-dup-report "$tools/mios-dup-report"
 
-regen_failed=0
-for index in roadmap-index gate-index; do
-    if "$mios_gen" "$index" --root "$root"; then
-        :
-    else
-        status=$?
-        echo "[ssot-regen] ERROR: mios-gen $index failed with exit status $status" >&2
-        regen_failed=1
-    fi
-done
-if (( regen_failed != 0 )); then
+if (( ${#failed[@]} != 0 )); then
+    echo "[ssot-regen] FAILED generators: ${failed[*]}" >&2
     exit 1
 fi
-if [[ -f "$tools/mios-dup-report" ]]; then
-    python3 "$tools/mios-dup-report" || true
-fi
-
 echo "[ssot-regen] all derived surfaces regenerated and in sync with SSOT"
