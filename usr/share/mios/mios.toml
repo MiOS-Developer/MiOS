@@ -9983,6 +9983,27 @@ probe_timeout_s = 10
 min_machines = 2
 give_way_lanes = ["cpu"]
 
+# IGPU-02 (task_192): one rpc-server per lane, all pooled behind the single
+# logical [nodes.local-distributed] endpoint. Each worker maps to the [nodes.*]
+# lane that owns the device; tailnet lanes (phone, cluster) are admitted only by
+# fresh facts + the runtime proof above, never by listing them here.
+[llamacpp.distributed.rpc_workers]
+igpu    = { node = "local-igpu",  port_key = "rpc_igpu", backend = "vulkan" }
+dgpu    = { node = "local-heavy", port_key = "",         backend = "cuda" }
+cpu     = { node = "local-cpu",   port_key = "",         backend = "cpu" }
+phone   = { node = "",            port_key = "",         backend = "vulkan" }
+cluster = { node = "",            port_key = "",         backend = "cpu" }
+
+# coopmat2 verify on the Vulkan lane: the iGPU RPC worker keeps cooperative
+# matrix disabled under WSL2 Dozen interop until the bring-up probe reports
+# KHR_cooperative_matrix (and NV_cooperative_matrix2 where present) working.
+[llamacpp.distributed.vulkan]
+coopmat_mode     = "disabled"   # disabled | probe | enabled
+coopmat_env      = "GGML_VK_DISABLE_COOPMAT"
+probe_extensions = ["VK_KHR_cooperative_matrix", "VK_NV_cooperative_matrix2"]
+probe_command    = ["ggml-rpc-server", "--device", "?"]
+probe_match      = "matrix cores:"
+
 [llamacpp.sharing]
 # A provisioner pins stable machine/model/artifact/approved-plan identity and the
 # public SSH host key over trusted SSH. Fresh signed leases bind current processes.
