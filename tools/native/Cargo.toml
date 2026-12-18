@@ -43,6 +43,7 @@ members = [
     "mios-toml-get",
     "mios-toolchain-pin",
     "mios-unit-gen",
+    "mios-unit-sandbox-lint",
     "mios-version-check",
     "mios-wallpaperd",
     "mios-wl-fixtures",
