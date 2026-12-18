@@ -1987,7 +1987,7 @@ binaries = [
   "mios-browser", "mios-comment-lex", "mios-drift-runner", "mios-edge-status", "mios-hardcode-lint", "mios-render-quadlets",
   "mios-resolver", "mios-size-ceiling", "mios-ssot-lint", "mios-task", "mios-toml-get",
   "mios-template-compile", "mios-template-conform", "mios-toolchain-pin",
-  "mios-unit-gen", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
+  "mios-unit-gen", "mios-unit-sandbox-lint", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
   "mios-install", "mios-gen", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot",
 ]
 install_dir = "/usr/bin"
@@ -4376,6 +4376,75 @@ no_group_delegate = [
   "mios-coderun-sandbox@.container",        # rootless user unit -- Delegate n/a
   "mios-microvm-krun@.container",           # rootless user unit -- Delegate n/a
 ]
+
+# Systemd sandbox fitness function (task_2133): mios-unit-sandbox-lint statically
+# lints every long-running [Service] unit against this directive floor. Rules are
+# Key=value: `true` = boolean on, `bounded` = set and not ALL/~, otherwise the
+# value must appear as a token. The [security.privileged_quadlets].root roster is
+# exempt by unit stem; documented per-unit deviations live in `exempt` (name =
+# reason). `baseline` is the shrink-only grandfather list of units that predate
+# the floor: a unit absent from it that is below the floor fails the gate, and a
+# listed unit that now meets the floor must be removed.
+[security.unit_sandbox]
+dirs = ["usr/lib/systemd/system"]
+skip_types = ["oneshot"]
+floor = [
+  "NoNewPrivileges=true",
+  "ProtectSystem=strict",
+  "PrivateTmp=true",
+  "CapabilityBoundingSet=bounded",
+  "SystemCallFilter=@system-service",
+]
+max_baseline = 45
+baseline = [
+  "hermes-dashboard.service",
+  "k3s-agent.service",
+  "k3s.service",
+  "llama-rpc-server.service",
+  "mios-account-sync.service",
+  "mios-agent-pipe.service",
+  "mios-agent-share.service",
+  "mios-agents.service",
+  "mios-attest.service",
+  "mios-cockpit-link.service",
+  "mios-compositor.service",
+  "mios-cron-director.service",
+  "mios-daemon.service",
+  "mios-fhs-sync.service",
+  "mios-finetune-serve.service",
+  "mios-gdm-remote.service",
+  "mios-hermes-browser-worker.service",
+  "mios-hermes-browser.service",
+  "mios-hermes-tail.service",
+  "mios-llm-distributed.service",
+  "mios-log-streamer.service",
+  "mios-mcp-gateway.service",
+  "mios-mcp.service",
+  "mios-mdns-mesh.service",
+  "mios-model-router.service",
+  "mios-node.service",
+  "mios-open-terminal.service",
+  "mios-opencode-gateway.service",
+  "mios-owui-signin.service",
+  "mios-policy-arbiter.service",
+  "mios-portal-person@.service",
+  "mios-power-sampler.service",
+  "mios-powerd.service",
+  "mios-rdp-usb@.service",
+  "mios-registry.service",
+  "mios-self-heal.service",
+  "mios-shared-data@.service",
+  "mios-ssh-ca.service",
+  "mios-thermald.service",
+  "mios-ttyd-bash.service",
+  "mios-ttyd-person@.service",
+  "mios-ttyd-powershell.service",
+  "mios-wol-proxy.service",
+  "miosd.service",
+  "ventulusd.service",
+]
+[security.unit_sandbox.exempt]
+"hermes-worker.service" = "NoNewPrivileges=false is a documented sudo grant (unit lines 87-95)"
 
 # Law 10 BARE-SAFE-ENV: /etc/mios/install.env is bare KEY=value, readable by
 # all three parsers (systemd EnvironmentFile=, bash source, podman --env-file).
