@@ -171,7 +171,7 @@ def _refuse_if_degraded() -> int:
 def _row(b, v, old: dict) -> dict:
     """One ledger row; the landing columns are carried forward by hash, never recomputed."""
     return {
-        "path": b.path, "start_line": str(b.start_line), "end_line": str(b.end_line),
+        "path": b.path, "start_line": "", "end_line": "",
         "lines": str(b.lines), "words": str(b.words), "sha12": b.sha12,
         "class": v.cls, "reason": v.reason, "as": v.as_,
         "stale": "1" if v.stale else "0",
@@ -200,7 +200,7 @@ def cmd_ledger(args) -> int:
     tombstones = [r for sha, r in prior.items()
                   if sha not in seen and r.get("pruned") == "1"]
     rows.extend(tombstones)
-    rows.sort(key=lambda r: (r["path"], int(r["start_line"] or 0)))
+    rows.sort(key=lambda r: (r["path"], r["sha12"]))
 
     body = ["# " + "\t".join(COLUMNS)]
     body += ["\t".join(r[c] for c in COLUMNS) for r in rows]
@@ -226,6 +226,20 @@ def cmd_ledger(args) -> int:
         fh.write(text)
     print(f"wrote {LEDGER_REL}: {len(rows)} rows "
           f"({len(tombstones)} tombstones carried)")
+    return 0
+
+
+def cmd_locate(args) -> int:
+    """Position on read: where each block with this sha12 sits right now."""
+    policy = _policy(args.root)
+    hits = [(b.path, b.start_line, b.end_line)
+            for b, _v in _iter_blocks(args.root, policy)
+            if b.sha12.startswith(args.sha12)]
+    if not hits:
+        print(f"no block matches {args.sha12}", file=sys.stderr)
+        return 1
+    for path, a, z in sorted(hits):
+        print(f"{path}:{a}-{z}")
     return 0
 
 
@@ -261,7 +275,7 @@ def landed(row: dict, root: str, policy: mc.Policy) -> bool:
 
 def _write_ledger(root: str, rows: list[dict]) -> None:
     dest = os.path.join(root, LEDGER_REL.replace("/", os.sep))
-    rows = sorted(rows, key=lambda r: (r["path"], int(r["start_line"] or 0)))
+    rows = sorted(rows, key=lambda r: (r["path"], r["sha12"]))
     body = ["# " + "\t".join(COLUMNS)]
     body += ["\t".join(r[c] for c in COLUMNS) for r in rows]
     with open(dest, "w", encoding="utf-8", newline="\n") as fh:
@@ -553,8 +567,8 @@ def cmd_harvest(args) -> int:
                     if row is None:
                         row = {
                             "path": header_block.path,
-                            "start_line": str(header_block.start_line),
-                            "end_line": str(header_block.end_line),
+                            "start_line": "",
+                            "end_line": "",
                             "lines": str(header_block.end_line - header_block.start_line + 1),
                             "words": str(header_block.words),
                             "sha12": header_block.sha12,
@@ -658,8 +672,8 @@ def cmd_harvest(args) -> int:
                 if row is None:
                     row = {
                         "path": b.path,
-                        "start_line": str(b.start_line),
-                        "end_line": str(b.end_line),
+                        "start_line": "",
+                        "end_line": "",
                         "lines": str(b.end_line - b.start_line + 1),
                         "words": str(b.words),
                         "sha12": b.sha12,
@@ -1740,6 +1754,10 @@ def main(argv=None) -> int:
     p.add_argument("--write", action="store_true")
     p.add_argument("--check", action="store_true")
     p.set_defaults(fn=cmd_ledger)
+
+    p = sub.add_parser("locate", help="print the current file:start-end of a ledger sha12")
+    p.add_argument("sha12")
+    p.set_defaults(fn=cmd_locate)
 
     p = sub.add_parser("audit", help="census of the comment corpus")
     p.add_argument("--json", action="store_true")
