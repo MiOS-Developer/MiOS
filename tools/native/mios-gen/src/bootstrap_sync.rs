@@ -258,6 +258,7 @@ pub fn run(root: &Path, bootstrap: &Path, apply: bool) -> Result<String> {
         ));
     }
     let mut changes = Vec::new();
+    let mut drifted_keys: Vec<String> = Vec::new();
     for name in &manifest.mirror_files {
         let source = confined(&root, name, false)?;
         let path = confined(&boot, name, true)?;
@@ -295,6 +296,7 @@ pub fn run(root: &Path, bootstrap: &Path, apply: bool) -> Result<String> {
             .parse()
             .map_err(|e: toml_edit::TomlError| e.to_string())?;
         let mut drift = false;
+        let mut keys: Vec<String> = Vec::new();
         let mut scopes = BTreeSet::new();
         for name in &manifest.mirror_toml_tables {
             let path = parts(name)?;
@@ -317,6 +319,7 @@ pub fn run(root: &Path, bootstrap: &Path, apply: bool) -> Result<String> {
             let target = edit_table(doc.as_table_mut(), &path)?;
             for key in current_scalars.difference(&wanted_scalars) {
                 target.remove(key);
+                keys.push(format!("{name}.{key}"));
                 drift = true;
             }
             for key in wanted_scalars {
@@ -327,6 +330,7 @@ pub fn run(root: &Path, bootstrap: &Path, apply: bool) -> Result<String> {
                         ));
                     }
                     put(target, &key, source_item(&source_doc, &path, &key)?);
+                    keys.push(format!("{name}.{key}"));
                     drift = true;
                 }
             }
@@ -349,10 +353,12 @@ pub fn run(root: &Path, bootstrap: &Path, apply: bool) -> Result<String> {
                     return Err(format!("destination key conflicts with table: {name}"));
                 }
                 put(target, key, source_item(&source_doc, parent, key)?);
+                keys.push(name.clone());
                 drift = true;
             }
         }
         if drift {
+            drifted_keys.extend(keys.iter().map(|k| format!("mios.toml: {k}")));
             let bytes = doc.to_string().into_bytes();
             parse(&bytes)?;
             let permissions = fs::metadata(&path)
@@ -374,8 +380,12 @@ pub fn run(root: &Path, bootstrap: &Path, apply: bool) -> Result<String> {
                 .iter()
                 .map(|c| c.path.display().to_string())
                 .collect::<Vec<_>>()
-                .join(", ")
-        ));
+                .join(", "),
+        ) + &if drifted_keys.is_empty() {
+            String::new()
+        } else {
+            format!("; drifted keys: {}", drifted_keys.join(", "))
+        });
     }
     if apply {
         publish_with(&changes, |_, tmp, path| {
