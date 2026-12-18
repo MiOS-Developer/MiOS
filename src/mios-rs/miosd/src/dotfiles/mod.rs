@@ -3,6 +3,8 @@
 pub mod chrony_ptp;
 pub mod diagnostic;
 pub mod gate;
+pub mod merge;
+pub mod project;
 pub mod registry;
 pub mod template;
 

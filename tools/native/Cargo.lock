@@ -2270,6 +2270,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-diagnostics"
+version = "0.3.0"
+dependencies = [
+ "miette",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "mios-displays"
 version = "0.3.0"
 dependencies = [
@@ -2304,6 +2313,13 @@ dependencies = [
  "ratatui 0.29.0",
  "serde",
  "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "mios-flatpak"
+version = "0.3.0"
+dependencies = [
  "toml",
 ]
 
