@@ -1339,6 +1339,11 @@ check_template_conformance() {
     else
         echo "[98-drift-checks]   template conformance: all new files conform to templates"
     fi
+    # Golden CLI snapshots: output drift in the gate itself must turn red.
+    local golden="$ROOT/tests/test-task-1891-capture-golden-cli-snapshots.py"
+    if [[ -f "$golden" ]] && ! python3 "$golden" >/dev/null 2>&1; then
+        _violation "check-template-conformance CLI output drifted from its golden snapshots ($golden)"
+    fi
 }
 
 # --- kargs.d managed files match the mios.toml [kargs] projection ---
