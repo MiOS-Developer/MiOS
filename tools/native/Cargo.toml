@@ -13,6 +13,7 @@ members = [
     "mios-drift-runner",
     "mios-edge-status",
     "mios-fanctl",
+    "mios-flatpaks",
     "mios-gen",
     "mios-hardcode-lint",
     "mios-input-wire",

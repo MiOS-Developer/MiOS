@@ -1,0 +1,9 @@
+# AI-hint: Native `mios flatpaks` verb backend: explicit-argv flatpak manager (list/add/remove/update/search/bake-state).
+# AI-related: usr/libexec/mios/flatpaks-manage.sh, usr/bin/mios
+[package]
+name = "mios-flatpaks"
+version.workspace = true
+edition.workspace = true
+description = "Explicit-argv flatpak manager behind the mios flatpaks verb"
+
+[dependencies]
