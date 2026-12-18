@@ -22,7 +22,23 @@ def to_pascal_case(s):
 
 import argparse
 
-def render_template(content, name, type_name, description=None, ordinal=None, rel_path=None):
+TOKEN_RE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
+
+def declared_placeholders():
+    """The SSOT token vocabulary: [templates.placeholders] token -> default value."""
+    ph = mios_toml.load_merged().get("templates", {}).get("placeholders", {})
+    return {k: str(v) for k, v in ph.items()}
+
+def finish_tokens(content, declared, type_name):
+    """Fill every still-open declared token with its SSOT default; an undeclared
+    token is a template bug and fails loudly instead of shipping as residue."""
+    unknown = sorted({t for t in TOKEN_RE.findall(content) if t not in declared})
+    if unknown:
+        raise SystemExit("Error: template '%s' uses undeclared placeholder(s) %s; declare them in [templates.placeholders]"
+                         % (type_name, ", ".join("{{%s}}" % t for t in unknown)))
+    return TOKEN_RE.sub(lambda m: declared[m.group(1)], content)
+
+def render_template(content, name, type_name, description=None, ordinal=None, rel_path=None, declared=None):
     # MIOS_NEW_DATE pins {{date}} so scaffold output is byte-reproducible
     # (golden-master harness); unset means today.
     date_str = os.environ.get("MIOS_NEW_DATE") or datetime.now().strftime("%Y-%m-%d")
@@ -72,6 +88,8 @@ def render_template(content, name, type_name, description=None, ordinal=None, re
     if description:
         content = content.replace("{{description}}", description)
 
+    if declared is not None:
+        content = finish_tokens(content, declared, type_name)
     return content
 
 def next_ordinal(dest_dir, width):
@@ -100,7 +118,7 @@ def next_ordinal(dest_dir, width):
 def get_dest_path(name, type_name, repo_root):
     cfg = mios_toml.load_merged()
     tmpl_cfg = cfg.get("templates", {}).get(type_name, {})
-    if not tmpl_cfg:
+    if not tmpl_cfg or type_name == "placeholders":
         return None
 
     if tmpl_cfg.get("emit") == "stdout":
@@ -140,7 +158,7 @@ def get_dest_path(name, type_name, repo_root):
 
 def get_registered_types():
     cfg = mios_toml.load_merged()
-    return sorted(cfg.get("templates", {}).keys())
+    return sorted(k for k in cfg.get("templates", {}) if k != "placeholders")
 
 import subprocess
 
@@ -187,6 +205,10 @@ def main():
 
     type_name = args.type_name
     name = args.name
+    if type_name not in types:
+        print(f"Error: '{type_name}' is not a registered template type")
+        sys.exit(1)
+    declared = declared_placeholders()
 
     template_path = os.path.join(TEMPLATES_DIR, type_name)
     if not os.path.exists(template_path):
@@ -216,7 +238,7 @@ def main():
                     sys.exit(1)
                 with open(src_f, "r", encoding="utf-8") as f:
                     content = f.read()
-                rendered = render_template(content, name, type_name, description=args.description)
+                rendered = render_template(content, name, type_name, description=args.description, declared=declared)
                 with open(dst_f, "w", encoding="utf-8", newline="\n") as f:
                     f.write(rendered)
         # Auto-update workspace manifest if rust crate
@@ -247,7 +269,7 @@ def main():
         rel_path = absd if rel.startswith("../") else "/" + rel
     rendered = render_template(template_content, name, type_name,
                                description=args.description, ordinal=ordinal,
-                               rel_path=rel_path)
+                               rel_path=rel_path, declared=declared)
 
     if dest_path:
         dest_path = os.path.abspath(dest_path)
