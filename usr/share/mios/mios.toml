@@ -23410,6 +23410,53 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
+# Task 1732 ratchet: the layered mios.toml is parsed ONLY by the shared resolver
+# (usr/lib/mios/mios_toml.py); a local `import tomli` fallback anywhere else is drift.
+# `grandfathered` is the shrink-only backlog still to be routed through the resolver.
+[drift.tomli_fallback]
+shared = ["usr/lib/mios/mios_toml.py"]
+scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
+grandfathered = [
+  "tools/check-docs.py",
+  "tools/check-runtime.py",
+  "tools/check-ssot.py",
+  "tools/check-tasks.py",
+  "tools/check-testhygiene.py",
+  "tools/ci-suites.py",
+  "tools/drift-checks.py",
+  "tools/lib/generate-sbom.py",
+  "tools/provision-agent-mtls.py",
+  "tools/read-ssot-key.py",
+  "tools/test_check-runtime.py",
+  "tools/test_check-ssot.py",
+  "tools/verb-template-check.py",
+  "tools/verify-images.py",
+  "usr/bin/mios",
+  "usr/lib/mios/agent-pipe/mios_mcp.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/capreg.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+  "usr/lib/mios/agent-pipe/test_mios_config.py",
+  "usr/lib/mios/agent-pipe/test_mios_dispatch.py",
+  "usr/lib/mios/agent-pipe/test_mios_oscontrol.py",
+  "usr/lib/mios/agent-pipe/test_mios_pg.py",
+  "usr/lib/mios/gateway-agent/server.py",
+  "usr/libexec/mios/config/nix_project.py",
+  "usr/libexec/mios/materialize-user-config.py",
+  "usr/libexec/mios/mios-attest-server",
+  "usr/libexec/mios/mios-blade-enroll",
+  "usr/libexec/mios/mios-daemon",
+  "usr/libexec/mios/mios-gamepad-hypr3d",
+  "usr/libexec/mios/mios-mcp-server",
+  "usr/libexec/mios/mios-mdev-define-gen",
+  "usr/libexec/mios/mios-models",
+  "usr/libexec/mios/mios-registry",
+  "usr/libexec/mios/mios-seccomp-filter",
+  "usr/libexec/mios/mios-shell-session",
+  "usr/libexec/mios/mios-v2v-import",
+]
+
 [drift.lint]
 python = "python3"
 shellcheck = "shellcheck"

@@ -107,12 +107,8 @@ def main():
         return 1
 
     try:
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib
-        with open(toml_path, "rb") as fh:
-            data = tomllib.load(fh)
+        import mios_toml
+        data = mios_toml.load_strict([toml_path])
     except Exception as e:
         log.error("Failed to parse mios.toml: %s", e)
         return 1
