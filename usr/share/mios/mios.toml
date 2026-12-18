@@ -22127,6 +22127,22 @@ protected_units = [
 ]
 elevate = ["sudo", "--"]   # how `miosd headless` re-runs itself as root for on and off
 
+[cat]
+# MiOS-Cat (the one deploy front door) reads these through the shared mios_toml resolver, not a
+# seed copy. drivepath / medicatver / cache_path mirror [field] and the drift check
+# (check_cat_ssot) fails when they diverge or a key goes missing; models names [ai].bake_models.
+drivepath         = "D"
+medicatver        = "21.12"
+cache_path        = "M:\\MediCat.USB.v21.12.7z"
+models            = "ai.bake_models"
+
+[cat.repo_partition]
+label             = "MiOS-Repo"
+
+[cat.data_partition]
+label             = "MiOS-Data"
+min_disk_gb       = 512
+
 [field]
 monitor_enabled   = true
 show_live_monitor = true

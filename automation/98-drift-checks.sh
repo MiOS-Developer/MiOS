@@ -4285,6 +4285,7 @@ main() {
     check_header_integrity
     check_legibility_ratchet
     check_legacy_archive
+    check_cat_ssot
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -5259,6 +5260,41 @@ check_legibility_ratchet() {
 
 # --- the legacy archive holds every dropped file at its last content and mode ---
 check_legacy_archive() { _run_py_check check_legacy_archive "tools/drift-checks.py legacy-archive"; }
+
+# --- MiOS-Cat's [cat] and [colors] SSOT reads resolve and agree with [field] ---
+check_cat_ssot() {
+    echo "[98-drift-checks] [cat] keys and [colors] resolve in usr/share/mios/mios.toml"
+    _need_python || return 0
+    local out; out="$(python3 - "${MIOS_CAT_TOML:-$ROOT/usr/share/mios/mios.toml}" 2>&1 <<'PY'
+import sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb"))
+c, f = d.get("cat"), d.get("field", {})
+bad = []
+if not isinstance(c, dict):
+    bad.append("[cat] block missing")
+else:
+    for k in ("drivepath", "medicatver", "cache_path", "models"):
+        if not c.get(k):
+            bad.append("[cat].%s missing" % k)
+        elif k != "models" and c[k] != f.get(k):
+            bad.append("[cat].%s differs from [field].%s" % (k, k))
+    for t, ks in (("repo_partition", ("label",)), ("data_partition", ("label", "min_disk_gb"))):
+        for k in ks:
+            if not c.get(t, {}).get(k):
+                bad.append("[cat.%s].%s missing" % (t, k))
+    ref = c.get("models", "")
+    v = d
+    for part in ref.split("."):
+        v = v.get(part) if isinstance(v, dict) else None
+    if ref and not v:
+        bad.append("[cat].models -> %s does not resolve" % ref)
+if not d.get("colors", {}).get("canvas"):
+    bad.append("[colors] missing or has no canvas")
+print("; ".join(bad)); sys.exit(1 if bad else 0)
+PY
+)" || { _violation "check_cat_ssot: $out"; return; }
+    echo "[98-drift-checks]   [cat] and [colors] resolve"
+}
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"
