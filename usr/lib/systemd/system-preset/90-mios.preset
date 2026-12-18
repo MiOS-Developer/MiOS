@@ -102,6 +102,7 @@ enable mios-dashboard-issue.timer
 enable mios-bootc-switch.path
 enable gnome-remote-desktop.service
 enable mios-firstboot.target
+enable mios-sigpolicy-firstboot.service
 # /=git auto-init: turns / into a git working tree of the operator's
 # Forgejo mios.git repo on first boot, after mios-forge-firstboot has
 # created the admin user. Idempotent (sentinel = /.git presence).

@@ -4695,6 +4695,11 @@ allowed_identities = []
 # /usr/lib/containers/policy.json, and aborts on a digest mismatch. false (or an
 # image with no recorded digest) degrades open to the plain tag pull.
 firstboot_digest_pin = true
+# One-time firstboot bootstrap (mios-sigpolicy-firstboot): `bootc upgrade` has no
+# enforce flag, so the host runs `bootc switch --enforce-container-sigpolicy` once and
+# policy.json then gates every upgrade. Off until signatures are proven on both forges.
+# policy_mode = "sigstoreSigned" also requests it. Degrades open on any failure.
+enforce_on_disk = false
 # Per-scope requirements: transport, scope, type (insecureAcceptAnything | reject |
 # sigstoreSigned), key_paths, signed_identity (matchRepository by default).
 # Every image in the MiOS-owned namespace ([image].name's parent) must be
