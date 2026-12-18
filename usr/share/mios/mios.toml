@@ -12,6 +12,13 @@ use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
 
+# Strangler-fig control plane (ADR-0032): a phase runs natively when MIOS_NATIVE_<PHASE> (else
+# MIOS_NATIVE, else `default`) is 1; `mios_native_phase` in automation/lib/common.sh resolves it.
+# `order` is the cutover dependency order; a port may land only after every earlier stage.
+[migration.native]
+default = false
+order = ["error-model", "config-resolver", "shared-libs", "host-tool-sandbox", "renderers", "postcheck", "orchestrator"]
+
 # ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
 # ----------------------------------------------------------------------------

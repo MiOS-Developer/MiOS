@@ -39,6 +39,17 @@ elif [[ -f "/usr/lib/mios/log.sh" ]]; then
     source "/usr/lib/mios/log.sh"
 fi
 
+# mios_native_phase <phase> -- strangler-fig toggle (ADR-0032). Succeeds when the phase should run
+# its native miosd port: MIOS_NATIVE_<PHASE> wins, then MIOS_NATIVE, then 0 (the legacy bash body).
+# <phase> is an id such as 98-drift-checks or postcheck; non-alphanumerics map to "_".
+mios_native_phase() {
+    local _id _var _val
+    _id=$(printf '%s' "${1:?phase}" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')
+    _var="MIOS_NATIVE_${_id}"
+    _val="${!_var:-${MIOS_NATIVE:-0}}"
+    case "$_val" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
+}
+
 log_ts() { date '+%Y-%m-%d %H:%M:%S'; }
 log()  { printf '[%s] ==> %s\n' "$(log_ts)" "$*"; }
 warn() { printf '[%s] WARN: %s\n' "$(log_ts)" "$*" >&2; }
