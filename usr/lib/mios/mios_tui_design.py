@@ -1,6 +1,6 @@
 # AI-hint: Shared Tmux-OS design tokens for every MiOS TUI (monitor, agent views, launcher, selectors, dashboards): adaptive title bars, powerline separators, rounded borders, focus cues, review dots, spacing and ASCII fallbacks. Pure stdlib; colours come from mios_toml.colors().
 # AI-related: /usr/libexec/mios/mios-mon.py, /usr/lib/mios/mios_agent_tui.py, /usr/share/mios/tmux/mios-theme.tmux.conf, /usr/libexec/mios/mios-sysmon-line
-# AI-functions: mode, glyphs, title_bar, panel_kwargs, review_dot, focus_border, tokens, snapshot
+# AI-functions: mode, glyphs, title_bar, selector, panel_kwargs, review_dot, focus_border, tokens, snapshot
 #
 # Consumers: `import mios_tui_design as ds`. The workspace system-monitor strip (mios-sysmon-line, lane-3821)
 # should consume ds.glyphs(mode) for separators and ds.tokens() for colours; `python3 mios_tui_design.py --snapshot`
@@ -121,7 +121,33 @@ def snapshot(sizes=((120, 4), (80, 4), (48, 4)), modes=("nerd", "unicode", "asci
     return "\n".join(lines)
 
 
+def selector(title, items, cols=None, focus=0, footer="", m=None):
+    """Plain-text selector/list block (launcher candidates, pickers): title bar, focus-cued rows, footer hint."""
+    m = m or mode()
+    cols = cols or int(os.environ.get("COLUMNS") or 0) or 80
+    gl = glyphs(m)
+    out = [title_bar(title, cols, True, f"{len(items)}", None, m).rstrip()]
+    for i, it in enumerate(items):
+        out.append(("%s " % gl["focus"] if i == focus else "  ") + _clip(str(it), cols - 2, gl["ell"]))
+    if footer:
+        out.append(_clip("  " + footer, cols, gl["ell"]))
+    return "\n".join(out)
+
+
+def _cli(argv):
+    cols = None
+    if "--cols" in argv:
+        i = argv.index("--cols"); cols = int(argv[i + 1]); del argv[i:i + 2]
+    if argv and argv[0] == "--selector":  # --selector TITLE [FOOTER] < items on stdin
+        items = [l.rstrip("\n") for l in sys.stdin if l.strip()]
+        print(selector(argv[1], items, cols, 0, argv[2] if len(argv) > 2 else ""))
+        return 0
+    return None
+
+
 if __name__ == "__main__":
+    if "--selector" in sys.argv:
+        sys.exit(_cli(sys.argv[1:]))
     if "--snapshot" in sys.argv:
         print(snapshot())
     else:
