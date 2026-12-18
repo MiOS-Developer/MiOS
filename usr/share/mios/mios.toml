@@ -16244,6 +16244,23 @@ branch           = "main"
 install_packages = true   # run dnf install on PACKAGES.md after FHS overlay
 reboot_on_finish = true   # interactive y/N prompt at end of install
 
+# AI-hint: ONE front door. `irm <raw_base>/cat | iex` (PowerShell) and `curl -fsSL <raw_base>/cat.sh | sh`
+#   (POSIX) both land on `cat <verb>` with the SAME verb set read from here; the legacy scripts in
+#   `shims` are thin shims onto it, never peer implementations. Cross-shell handoff: a Windows door asked
+#   for a Linux/WSL target runs `wsl_handoff`; a POSIX door asked for a Windows-side action runs
+#   `windows_handoff` ({action} is one of windows_actions). {url} is raw_base + "/" + the door's path.
+[bootstrap.entry]
+raw_base         = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main"
+command          = "cat"
+default_verb     = "install"
+verbs            = ["install"]               # one list for both doors; add a verb here, not in a script
+windows_door     = "cat"                     # irm {raw_base}/cat | iex
+posix_door       = "cat.sh"                  # curl -fsSL {raw_base}/cat.sh | sh
+wsl_handoff      = ["wsl", "-e", "sh", "-c", "curl -fsSL {url} | sh -s -- {verb}"]
+windows_handoff  = ["pwsh", "-NoProfile", "-Command", "irm {url} | iex; cat {verb} {action}"]
+windows_actions  = ["hyperv-vm-create", "winpe"]
+shims            = ["Get-MiOS.ps1", "bootstrap.ps1", "install.ps1", "bootstrap.sh"]   # URLs stay stable; bodies only forward to `cat <default_verb>`
+
 [bootstrap.host_storage]
 drive_letter        = "C"
 volume_label        = "MIOS-DEV"
