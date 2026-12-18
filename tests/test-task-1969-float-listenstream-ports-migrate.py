@@ -7,7 +7,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SYSTEM = ROOT / "usr/lib/systemd/system"
 FAMILY = [SYSTEM / "mios-cockpit-link.socket", SYSTEM / "cockpit.socket.d/listen.conf"]
 TOML = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
-PH = re.compile(r"\$\{MIOS_PORTS_([A-Z_]+)\}")
+PH = re.compile(r"\$\{MIOS_PORTS_([A-Z_]+)(?::-[^}]*)?\}")
+BIND = re.compile(r"\$\{MIOS_NETWORK_BIND_ALL(?::-([^}]*))?\}")
 
 
 def listen(text):
@@ -15,6 +16,7 @@ def listen(text):
 
 
 def render(text, ports):
+    text = BIND.sub(lambda m: m.group(1) or "0.0.0.0", text)
     return PH.sub(lambda m: str(ports[m.group(1).lower()]), text)
 
 
@@ -47,9 +49,9 @@ class ListenStreamFloats(unittest.TestCase):
     def test_toml_matches_files(self):
         units = TOML["units"]
         self.assertEqual(units["cockpit.socket.d/listen.conf"]["Socket"]["ListenStream"],
-                         ["", "0.0.0.0:${MIOS_PORTS_COCKPIT_INTERNAL}"])
+                         ["", "${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}"])
         self.assertEqual(listen((SYSTEM / "cockpit.socket.d/listen.conf").read_text()),
-                         ["", "0.0.0.0:${MIOS_PORTS_COCKPIT_INTERNAL}"])
+                         ["", "${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}"])
 
     def test_negative_literal_detected(self):
         self.assertTrue(re.search(r":\d+$", listen("[Socket]\nListenStream=0.0.0.0:9090\n")[0]))
