@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# AI-hint: Gate for the Rust json-merge kind (dotfiles/merge.rs): compiled standalone, it matches the python reference and the committed fixtures, keeps foreign schemes, and refuses an unparseable base with exit 2.
-# AI-related: src/mios-rs/miosd/src/dotfiles/merge.rs, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/fixtures/windows-terminal-settings.base.json
+# AI-hint: Gate for the Rust json-merge kind (dotfiles/json_merge.rs): compiled standalone, it matches the python reference and the committed fixtures, keeps foreign schemes, and refuses an unparseable base with exit 2.
+# AI-related: src/mios-rs/miosd/src/dotfiles/json_merge.rs, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/fixtures/windows-terminal-settings.base.json
 # AI-functions: build, run_merge, python_reference, TestJsonMergeRust
 import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MERGE_RS = ROOT / "src/mios-rs/miosd/src/dotfiles/merge.rs"
+MERGE_RS = ROOT / "src/mios-rs/miosd/src/dotfiles/json_merge.rs"
 RENDER = ROOT / "usr/libexec/mios/mios-dotfiles-render"
 FIX = ROOT / "usr/share/mios/theme/fixtures"
 RUSTC = os.environ.get("MIOS_RUSTC") or shutil.which("rustc") or "rustc"
