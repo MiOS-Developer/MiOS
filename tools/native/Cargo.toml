@@ -5,6 +5,7 @@ members = [
     "mios-agent-relay",
     "mios-ai-config",
     "mios-aiplane-lint",
+    "mios-ascii-sweep",
     "mios-bake-plan",
     "mios-browser",
     "mios-comment-lex",

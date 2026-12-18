@@ -1,0 +1,8 @@
+# AI-hint: Cargo manifest for mios-ascii-sweep -- native port of tools/ascii-sweep.py (typographic and emoji normaliser).
+# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml
+[package]
+name = "mios-ascii-sweep"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
