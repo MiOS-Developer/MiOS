@@ -9745,6 +9745,28 @@ copies         = 2
 listen_loopback = true
 
 # ----------------------------------------------------------------------------
+# [pgvector.tuning] -- HNSW build and WAL sizing for the deployed lane (image tag [image.sidecars].pgvector, PostgreSQL 18).
+# Every value is empty = the image default, and stays empty until a measurement is recorded under `measured`. The upstream
+# report's PostgreSQL 16 / wal_level=minimal example is NOT adopted: wal_level must stay replica or higher because
+# mios-pgvector-copy dumps and the login-database Patroni replicas need WAL archiving/streaming.
+# To record a measurement: fill `measured` (date, server_version, pgvector_version, rows, build_peak_rss_mb, recall_at_10,
+# p95_ms, wal_bytes_per_build) and only then set values below; a value with an empty `measured` is a drift error.
+# Rollback: set every value back to "" (or delete the keys) and restart mios-pgvector; no data change is needed because these
+# are server settings, not on-disk format. An index built with other m/ef_construction values stays valid; REINDEX to change it.
+# Interrupted build: an index build killed mid-way leaves an invalid index (indisvalid = false) and WAL replay at restart;
+# the database starts normally from the same /var/lib/mios/pgvector volume. Drop it with DROP INDEX CONCURRENTLY and rebuild.
+# ----------------------------------------------------------------------------
+[pgvector.tuning]
+image_major            = 18
+wal_level_floor        = "replica"
+maintenance_work_mem   = ""
+max_parallel_maintenance_workers = ""
+max_wal_size           = ""
+hnsw_m                 = ""
+hnsw_ef_construction   = ""
+measured               = {}
+
+# ----------------------------------------------------------------------------
 # [pgvector.signin] -- who may use this machine's PostgreSQL, and for what. The kernel proves who is asking (`peer`), so
 # there are no passwords. mios-db-signin.py makes the server's files from this table at every start and reload of
 # mios-pgvector, the same way on an image, a package installation, Windows and an overlay.
