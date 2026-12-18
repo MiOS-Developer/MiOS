@@ -124,7 +124,14 @@ export DNF_OPTS_STR="${DNF_OPTS[*]}"
 export MIOS_VERSION_MANIFEST="${MIOS_VERSION_MANIFEST:-/tmp/mios-build-versions.tsv}"
 
 record_version() {
-    local component="$1" version="$2" resolved_to="${3:-}"
+    local component="$1" version="$2" resolved_to="${3:-}" _miosd="${MIOS_MIOSD:-}"
+    # Compiled path (task_1627): `miosd record-version` validates the row and writes TSV + JSON.
+    [[ -n "$_miosd" && -x "$_miosd" ]] || _miosd="$(command -v miosd 2>/dev/null || true)"
+    if [[ -n "$_miosd" ]] && "$_miosd" record-version --help >/dev/null 2>&1; then
+        "$_miosd" record-version "$component" "$version" "$resolved_to" >/dev/null || die "record-version rejected row: ${component}"
+        log "Version: ${component} = ${version}"
+        return 0
+    fi
     if [[ ! -f "$MIOS_VERSION_MANIFEST" ]]; then
         printf 'component\tversion\tresolved_to\trecorded_at\n' > "$MIOS_VERSION_MANIFEST"
     fi
