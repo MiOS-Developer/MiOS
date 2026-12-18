@@ -222,6 +222,17 @@ EOF
     # ONE heavy lane: either engine ([ai].heavy_engine) serves it on llm_heavy.
     [[ -n "${MIOS_PORTS_LLM_HEAVY:-}" ]] && emit MIOS_AI_HEAVY_ENDPOINT "http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1"
 
+    # Host-tier loopback address and the [paths] keys units read (task_3805): the
+    # native emitter walks the whole export map; this legacy writer must carry
+    # the same keys or a host override reaches the shell but not unit environments.
+    for _hk in MIOS_NETWORK_LOOPBACK MIOS_NETWORK_BIND_ALL \
+               MIOS_AI_DIR MIOS_AI_SCRATCH_DIR MIOS_AI_MEMORY_DIR MIOS_SHARE_DIR \
+               MIOS_SRV_AGENT_SHARE_DIR MIOS_RUN_OPERATOR_TOGGLES \
+               MIOS_RUN_CREDENTIAL_INBOX_DIR MIOS_VAR_CREDENTIAL_APPLY_DIR; do
+        _hv="${!_hk:-}"
+        if [[ -n "$_hv" ]]; then emit "${_hk}" "${_hv}"; fi
+    done
+
     # Every MIOS_PORT_* the resolver produced, enumerated rather than re-typed.
     # The hand-typed list here named 20 of 46; stage 35 writes all of them and
     # this script replaces that whole file at deploy, so 26 vanished -- one the
