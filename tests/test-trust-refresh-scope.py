@@ -119,5 +119,45 @@ class AppsRun(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
+class PeopleRunTheirOwnApps(unittest.TestCase):
+    """Each enabled person of [users.<name>] with a Linux login runs the [security.fapolicyd_apps] folders of their own
+    home only; nobody runs another's, and the vendor tier (no people) renders exactly the owner's rules."""
+
+    def render(self, users):
+        import copy
+        import importlib.machinery
+        import importlib.util
+        import uuid
+        loader = importlib.machinery.SourceFileLoader(f"render_{uuid.uuid4().hex}", str(ROOT / "usr/libexec/mios/mios-dotfiles-render"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        merged = copy.deepcopy(tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text()))
+        merged["users"] = users
+        return module._home_app_rules(merged).splitlines(), merged
+
+    def test_each_person_runs_only_their_own_apps(self):
+        import uuid
+        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+        first, last = vendor["accounts"]["people"]["uids"]
+        names = [f"p{uuid.uuid4().hex[:8]}" for _ in range(3)]
+        uids = [first, first + 1, last]
+        users = {names[0]: {"uid": uids[0], "os": ["linux"]},
+                 names[1]: {"uid": uids[1], "os": ["linux"], "enabled": False},
+                 names[2]: {"uid": uids[2], "os": []}}
+        rules, merged = self.render(users)
+        apps = merged["security"]["fapolicyd_apps"]
+        mine = [r for r in rules if r.startswith(f"allow perm=execute uid={uids[0]} : ")]
+        self.assertEqual(len(mine), len(apps["folders"]))
+        for rule in mine:
+            globs = rule.partition(" : path=")[2].split(",")
+            self.assertTrue(all(any(g.startswith(f"glob:{h}/{names[0]}/") for h in apps["homes"]) for g in globs), rule)
+        self.assertFalse([r for r in rules if f"uid={uids[1]} " in r or f"uid={uids[2]} " in r],
+                         "a switched-off person or one with no Linux login runs nothing")
+        owner, _ = self.render({})
+        self.assertEqual([r for r in rules if " uid=1000 " in r], owner)
+        self.assertTrue(all(" uid=1000 " in r for r in owner))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
