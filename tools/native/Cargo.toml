@@ -17,6 +17,7 @@ members = [
     "mios-edge-status",
     "mios-fakeroot",
     "mios-fanctl",
+    "mios-flatpak",
     "mios-flatpaks",
     "mios-gen",
     "mios-golden",

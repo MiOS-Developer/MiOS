@@ -2301,7 +2301,7 @@ binaries = [
   "mios-template-compile", "mios-template-conform", "mios-toolchain-pin",
   "mios-unit-gen", "mios-unit-sandbox-lint", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
   "mios-install", "mios-gen", "mios-mcp-runner", "mios-fanctl", "mios-controls", "mios-displays", "mios-shot",
-  "mios-install", "mios-gen", "mios-fanctl", "mios-flatpaks", "mios-controls", "mios-displays", "mios-shot",
+  "mios-install", "mios-gen", "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-controls", "mios-displays", "mios-shot",
   "mios-oscap-gate",
 ]
 install_dir = "/usr/bin"

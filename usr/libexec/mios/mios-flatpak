@@ -5,6 +5,10 @@
 set -euo pipefail
 set -u
 
+# Native JSON-envelope binary first (tools/native/mios-flatpak); this script is the fallback.
+_native="${MIOS_FLATPAK_NATIVE:-/usr/bin/mios-flatpak}"
+if [ -x "$_native" ] && [ "$_native" != "$0" ]; then exec "$_native" "$@"; fi
+
 if [ "$(id -u)" -eq 0 ]; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ "$(stat -c %u "$XDG_RUNTIME_DIR" 2>/dev/null)" != "0" ]; then
         unset XDG_RUNTIME_DIR
