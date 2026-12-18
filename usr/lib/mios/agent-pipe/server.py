@@ -3633,6 +3633,7 @@ sys.modules["mios_knowledge"].configure(   # noqa: E402
     pg_primary=_PG_PRIMARY,
     turn_volatile_var=_turn_volatile_var,
     client_env_var=_client_env_var,
+    turn_tenant=_turn_tenant,
     agent_memory_recall_enabled=AGENT_MEMORY_RECALL_ENABLED,
     agent_memory_table=AGENT_MEMORY_TABLE,
     agent_memory_recall_k=AGENT_MEMORY_RECALL_K,

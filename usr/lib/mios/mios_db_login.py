@@ -28,11 +28,17 @@ def _role():
     return next((mine[s] for s in services if s in mine), mine.get("*"))
 
 
+def _ssot_port():
+    """[ports].pgvector from the layered mios.toml: the fallback when the environment does not carry it."""
+    import mios_toml
+    return mios_toml.resolved_export("MIOS_PORTS_PGVECTOR")
+
+
 def login(env=None):
     e = os.environ if env is None else env
     found = {
         "host": e.get("MIOS_PGVECTOR_HOST") or "localhost",
-        "port": int(e.get("MIOS_PORTS_PGVECTOR") or 8600),
+        "port": int(e.get("MIOS_PORTS_PGVECTOR") or _ssot_port()),
         "user": e.get("MIOS_PGVECTOR_USER") or "mios",
         "password": e.get("MIOS_PGVECTOR_PASS") or "",
         "dbname": e.get("MIOS_PGVECTOR_DB") or "mios",

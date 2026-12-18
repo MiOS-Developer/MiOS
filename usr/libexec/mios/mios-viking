@@ -38,6 +38,10 @@ import json
 import os
 import subprocess
 import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_agent_helpers  # noqa: E402  -- the one shared helper module (task_3479)
+_pg_rows = mios_agent_helpers.pg_rows
+
 
 SKILLS_DIR = os.environ.get("MIOS_SKILLS_EPISODIC_DIR",
                             "/var/lib/mios/ai/skills/episodic")
@@ -45,23 +49,6 @@ MEMORY_DIR = os.environ.get("MIOS_AI_MEMORY_DIR", "/var/lib/mios/ai/memory")
 KNOWLEDGE_TABLE = os.environ.get("MIOS_KNOWLEDGE_TABLE", "knowledge")
 SUMMARIZE = os.environ.get("MIOS_SUMMARIZE_BIN", "mios-summarize")
 _MIOS_DB = os.environ.get("MIOS_DB_BIN", "/usr/libexec/mios/mios-db")
-
-
-def _pg_rows(inner_sql: str, params: "list | None" = None) -> list:
-    """WS-A3: read rows as list[dict] from the live pgvector store via
-    `mios-db --pg-json`, which binds values OUT-OF-BAND ($1..$n) -- the inner
-    SELECT uses placeholders, never f-string-spliced values. (The retired
-    legacy knowledge-ns transport _db_sql is gone.) Degrade-open -> []."""
-    try:
-        env = {"sql": (f"SELECT coalesce(json_agg(row_to_json(t)),'[]') "
-                       f"FROM ({inner_sql}) t;"),
-               "params": params or []}
-        out = subprocess.run(
-            [_MIOS_DB, "--pg-json"], input=json.dumps(env),
-            capture_output=True, text=True, timeout=15).stdout.strip()
-        return json.loads(out) if out else []
-    except Exception:  # noqa: BLE001
-        return []
 
 
 def _summarize(text: str, tiers: str) -> dict:

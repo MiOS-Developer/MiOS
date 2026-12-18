@@ -208,10 +208,8 @@ su_TOML = "usr/share/mios/mios.toml"
 # not count as the port's canonical address.
 su__PORT_VAR = re.compile(r"\$\{MIOS_PORTS_([A-Z0-9_]+)\}")
 
-def su_port_keys(data: dict) -> set:
-    """Numeric [ports] keys. stack_id is an offset, not a port."""
-    ports = (data.get("ports") or {})
-    return {k for k, v in ports.items() if isinstance(v, int) and k != "stack_id"}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mios_port_keys import port_keys as su_port_keys  # noqa: E402  -- one shared derivation (task_3479)
 
 def su_covered_ports(data: dict) -> set:
     """Port keys templated by at least one [urls] string."""

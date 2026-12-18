@@ -139,12 +139,9 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     safe_table = safe_ident(table, KNOWLEDGE_TABLES_ALLOWLIST)
     return [r[1] for r in conn.execute(f"PRAGMA table_info({safe_table})").fetchall()]
 
-
-def _admin_user_id(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute(
-        "SELECT id FROM user WHERE role = 'admin' ORDER BY created_at LIMIT 1"
-    ).fetchone()
-    return row[0] if row else None
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_agent_helpers  # noqa: E402  -- the one shared helper module (task_3479)
+_admin_user_id = mios_agent_helpers.admin_user_id
 
 
 def _vector_collection_dirs(file_id: str) -> Iterable[Path]:

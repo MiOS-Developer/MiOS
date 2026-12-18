@@ -68,10 +68,6 @@ def config_kv_rows(data: dict) -> list:
             if isinstance(data.get(sec), dict)
             for k, val in data[sec].items() if not (sec == "routing" and k == "domains")]
 
-def get_pg_config():
-    from mios_db_login import login
-    return login()
-
 def get_build_phases(toml_path):
     """Read the Rust phase registry; unavailable native policy fails before SQL."""
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -123,8 +119,8 @@ def main():
         log.error("Build phase catalog unavailable: %s", error)
         return 1
 
+    from mios_db_login import login as get_pg_config, url
     cfg = get_pg_config()
-    from mios_db_login import url
     conn_str = url(cfg)
 
     try:
