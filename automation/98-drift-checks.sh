@@ -557,6 +557,22 @@ check_fapolicyd_integrity() {
     done
 }
 
+# --- every native /usr/libexec/mios binary is in the fapolicyd trust manifest (task_1692) ---
+check_fapolicyd_native_trust() {
+    echo "[98-drift-checks] native libexec binaries are enrolled in the fapolicyd trust manifest"
+    local chk="$ROOT/usr/lib/fapolicyd/mios-native-trust-check.sh" out
+    if ! grep -q '"/usr/libexec"' "$ROOT/usr/share/mios/mios.toml"; then
+        _violation "check_fapolicyd_native_trust: [security.fapolicyd_trust].roots no longer covers /usr/libexec"
+        return
+    fi
+    # The manifest is generated at image build; a source tree has none to compare.
+    if [[ -r "${MIOS_FAPOLICYD_MANIFEST:-$ROOT/etc/fapolicyd/trust.d/mios-native}" ]]; then
+        out="$("$chk" "$ROOT" "${MIOS_FAPOLICYD_MANIFEST:-}" 2>&1)" || {
+            _violation "check_fapolicyd_native_trust: not in the trust manifest (fapolicyd denies at exec): ${out//$'\n'/ }"; return; }
+    fi
+    echo "[98-drift-checks]   libexec roots trusted; no unlisted native binary"
+}
+
 check_blade_dropins() {
     _run_deployment_projection blade-dropins
 }
@@ -4546,6 +4562,7 @@ main() {
     check_rpm_gpgcheck
     check_blade_dropins
     check_fapolicyd_integrity
+    check_fapolicyd_native_trust
     check_unwired_modules
     check_cephfs_ssot
     check_converge_ssot
@@ -4682,11 +4699,15 @@ main() {
     check_docs_ratchet
     check_header_integrity
     check_condition_fidelity
+    check_libexec_python_shebangs
+    check_db_ssot_export
+    check_pip_audit
     check_legibility_ratchet
     check_grandfather_ceiling
     check_legacy_archive
     check_cat_ssot
     check_no_blocking_in_async
+    check_codemode_no_dynamic_exec
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -5919,6 +5940,89 @@ PYEOF
 )" || { [[ -n "$tmp" ]] && rm -rf "$tmp"; _violations_from "check_condition_fidelity: " "$out"; return; }
     [[ -n "$tmp" ]] && rm -rf "$tmp"
     echo "[98-drift-checks]   $out"
+}
+
+# --- libexec Python tools use the one sanctioned shebang (task 1736) ---
+# Hardcoded venv or /usr/bin interpreters break console-script packaging; the
+# few grandfathered hardened-mode (-I/-B) entries are listed by name and may
+# only shrink.
+check_libexec_python_shebangs() {
+    echo "[98-drift-checks] every libexec Python tool uses '#!/usr/bin/env python3'"
+    local f l n bad=0 grand=" mios-k3s-agent-guard mios-workspace-peer mios-workspace-dispatch mios-build-journal mios-power-sampler "
+    for f in "$ROOT"/usr/libexec/mios/*; do
+        [[ -f "$f" ]] || continue
+        l="$(head -n1 "$f" 2>/dev/null | tr -d '\r')" || continue
+        [[ "$l" == '#!'*python* ]] || continue
+        [[ "$l" == '#!/usr/bin/env python3' ]] && continue
+        n="${f##*/}"
+        [[ "$grand" == *" $n "* ]] && continue
+        _violation "check_libexec_python_shebangs: usr/libexec/mios/$n has '$l'; use '#!/usr/bin/env python3'"
+        bad=1
+    done
+    (( bad )) || echo "[98-drift-checks]   libexec Python shebangs uniform"
+}
+
+# --- the generated mios.toml export matches the config_kv rows (DB-SSOT, task 225) ---
+# Enforces only when a row source is named: MIOS_DB_EXPORT_FIXTURE=<json rows file>
+# or MIOS_DB_EXPORT_PG=1 (live database). The file checked is MIOS_DB_EXPORT_FILE
+# (default usr/share/mios/mios.toml). With no source it SKIPS with a message; a
+# named-but-unreachable database is also a skip (exit 4 of the CLI).
+check_db_ssot_export() {
+    echo "[98-drift-checks] generated mios.toml export matches the config_kv rows"
+    _need_python || return 0
+    local cli="$ROOT/usr/libexec/mios/mios-db-export" src=() file="${MIOS_DB_EXPORT_FILE:-$ROOT/usr/share/mios/mios.toml}"
+    [[ -f "$cli" ]] || { _violation "check_db_ssot_export: $cli is missing"; return; }
+    if [[ -n "${MIOS_DB_EXPORT_FIXTURE:-}" ]]; then
+        src=(--fixture "$MIOS_DB_EXPORT_FIXTURE")
+    elif [[ "${MIOS_DB_EXPORT_PG:-0}" == "1" ]]; then
+        src=(--pg)
+    else
+        echo "[98-drift-checks]   SKIPPED: no row source (set MIOS_DB_EXPORT_FIXTURE=<rows.json> or MIOS_DB_EXPORT_PG=1); export drift not checked"
+        return 0
+    fi
+    local out rc=0
+    out="$(python3 "$cli" check --file "$file" "${src[@]}" 2>&1)" || rc=$?
+    case "$rc" in
+        0) echo "[98-drift-checks]   $out" ;;
+        4) echo "[98-drift-checks]   SKIPPED: row source unavailable ($out); export drift not checked" ;;
+        *) _violations_from "check_db_ssot_export: " "$out" ;;
+    esac
+}
+
+# --- code_mode never evals/execs model output in-process (AST lint, task 1772) ---
+check_codemode_no_dynamic_exec() {
+    echo "[98-drift-checks] code_mode sources contain no eval/exec/compile/__import__ calls"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 -I -c '
+import sys
+sys.path.insert(0, "usr/lib/mios/agent-pipe")
+from mios_pipe.routing import codemode as cm
+bad = []
+for f in ("usr/lib/mios/agent-pipe/mios_pipe/routing/codemode.py", "usr/libexec/mios/mios-coderun-codemode"):
+    bad += [f"{f}:{n} {k}()" for n, k in cm.find_dynamic_exec(open(f).read())]
+print("\n".join(bad)); sys.exit(1 if bad else 0)' 2>&1)" || {
+        _violations_from "check_codemode_no_dynamic_exec: " "$out"; return; }
+    echo "[98-drift-checks]   no dynamic exec in code_mode sources"
+}
+
+# --- the build-resolved Python constraints.lock (task_1712) carries no known-vuln advisory ---
+# Mirrors cargo audit: the lock is written by 90-generate-sbom.sh, so absent = not built yet.
+check_pip_audit() {
+    echo "[98-drift-checks] Python constraints.lock passes pip-audit"
+    local lock="${MIOS_PIP_AUDIT_LOCK:-$ROOT/usr/share/mios/artifacts/sbom/constraints.lock}"
+    local bin="${MIOS_PIP_AUDIT_BIN:-pip-audit}"
+    [[ -f "$lock" ]] || { echo "[98-drift-checks]   no constraints.lock (image not built); skipped"; return 0; }
+    if ! command -v "$bin" >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "check_pip_audit: pip-audit is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"
+        else
+            echo "[98-drift-checks]   WARNING: pip-audit missing" >&2
+        fi
+        return 0
+    fi
+    local out; out="$("$bin" -r "$lock" --no-deps --disable-pip --progress-spinner off 2>&1)" || {
+        _violations_from "check_pip_audit: " "$out"; return; }
+    echo "[98-drift-checks]   no known-vulnerable Python pins"
 }
 
 main "$@"

@@ -200,14 +200,18 @@ def _build_agent_card() -> dict:
 
 
 _canonical_json = _jcs_canonicalize  # one RFC-8785 canonicaliser
-
 def _build_agent_passport() -> dict:
     return _passport_doc.build_agent_passport(_canonical_json)
 
 def _build_agntcy_manifest() -> dict:
-    return _passport_doc.build_agntcy_manifest(
-        _build_agent_card(), protocol_version=A2A_PROTOCOL_VERSION,
-        verb_catalog=_VERB_CATALOG, agent_registry=_AGENT_REGISTRY)
+    """Render the MiOS agent in OASF shape via the AiManifest model (SSOT: mios.toml [agntcy])."""
+    card = _build_agent_card()
+    from mios_pipe.lifecycle.manifest import build_ai_manifest
+    return build_ai_manifest(
+        card, _VERB_CATALOG, len(_AGENT_REGISTRY or {}),
+        _toml_section("agntcy"),
+        base=f"http://localhost:{PORT}", mcp_port=MCP_SERVER_PORT,
+        a2a_version=A2A_PROTOCOL_VERSION).served()
 
 async def a2a_skill_directory_logic() -> JSONResponse:
     """Logic for GET /a2a/skills (server.py keeps the thin @app route)."""

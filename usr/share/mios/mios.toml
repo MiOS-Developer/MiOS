@@ -12,6 +12,7 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+codemode_require_sandbox = true # code_mode refuses to run (degrade closed) unless the podman sandbox runtime resolves; false only for a documented lab override
 use_rust_mcp_runner = false # flip after tools/native/mios-mcp-runner is installed on every node; golden in tests/test-task-1677
 use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
 use_rust_unit_gen = true # false: automation/33b-generate-units.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
@@ -6331,6 +6332,16 @@ debug_headings = "auto"
 interval_min = 0    # minutes between gossip rounds (0 = disabled)
 fanout       = 3    # peers contacted per round (seeded -> coverage rotates)
 min_trust    = 0.0  # reject peer rumors below this reputation score (0 = accept all)
+
+[agntcy]
+# AGNTCY OASF manifest identity served at /v1/agntcy/manifest and
+# /.well-known/agntcy-manifest.json. mios_pipe.lifecycle.manifest.AiManifest
+# projects these keys; absent keys degrade open to the same values.
+oasf_version = "0.7.0"
+agent_id     = "agent.mios.local-mios"   # env MIOS_AGNTCY_AGENT_ID overrides
+vendor       = "MiOS"
+license      = "MIT"                     # env MIOS_AGNTCY_LICENSE overrides
+mcp_protocol_version = "2025-06-18"
 
 [a2a]
 # A2A protocol version the published AgentCard + JSON-RPC surface conform to. SSOT
@@ -15342,6 +15353,16 @@ pkgs = [
     "sssd-tools",
     "libsss_nss_idmap",
 ]
+
+[sbom.python]
+# AI-hint: Python third-party surface as build-resolved SBOM data (task_1712): automation/90-generate-sbom.sh freezes the resolved agent venv into a pinned constraints.lock and a CycloneDX component list. Versions are resolved at build, never written here.
+# AI-related: automation/90-generate-sbom.sh, automation/72-hermes-agent.sh, usr/lib/mios/agent-pipe/requirements.txt, tests/test-task-1712-pin-audit-python-third.py
+venv = "/usr/lib/mios/agents/.venv"
+lock_name = "constraints.lock"
+components_name = "python-components.cyclonedx.json"
+# Third-party imports the shipped Python tools make; each must be declared in a manifest below.
+required_imports = ["fastapi", "uvicorn", "cryptography", "websockets", "huggingface_hub", "psycopg", "tomli"]
+manifests = ["usr/lib/mios/agent-pipe/requirements.txt"]
 
 [packages.ai]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
