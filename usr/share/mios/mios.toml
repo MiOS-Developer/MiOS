@@ -16993,6 +16993,40 @@ launch_mode         = "focus"            # frame-less / border-less / no-titleba
 #   tab offset = R + min(R, bar) / 2 + inset_px     where the controls tab's first button starts inside its window
 # tests/test-design-language.py fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
 # parameter instead of these tokens; tests/test-design-language-live.py measures the bar row in a nested session.
+# [theme.surface_gate] -- joining the theme projection is mandatory. `mios-theme-render --check-surfaces`
+# (task_2488) scans every tracked config-type file under `roots` for a colour literal (#rgb, #rrggbb, rgb()/rgba()).
+# A file passes only when it is a registered surface ([dotfiles.registry.*] template/target), lives under an
+# `exempt_prefixes` entry (the palette definition and the engine's own templates are the source), or is listed in
+# `legacy_unregistered`: the ratchet baseline of surfaces that predate the gate. Drain it by moving a file onto a
+# template; never add to it -- a new surface with hardcoded colours must be registered instead.
+[theme.surface_gate]
+roots             = ["etc", "usr/share/mios"]
+extensions        = [".conf", ".css", ".rasi", ".theme", ".ini", ".jsonc", ".qml", ".cfg", ".json", ".toml", ".yaml", ".yml"]
+exempt_prefixes   = ["usr/share/mios/theme/", "usr/share/mios/mios.toml"]
+legacy_unregistered = [
+  "etc/gtk-3.0/gtk.css",
+  "etc/gtk-4.0/gtk.css",
+  "etc/skel/.config/alacritty/alacritty.toml",
+  "etc/skel/.config/gtk-3.0/mios-colors.css",
+  "etc/skel/.config/gtk-4.0/mios-colors.css",
+  "usr/share/mios/agents/code-server-mobile-settings.json",
+  "usr/share/mios/branding/mios-oem-logo.bmp.json",
+  "usr/share/mios/displays/Theme.qml",
+  "usr/share/mios/extensions/be5invis.vscode-custom-css/package.json",
+  "usr/share/mios/extensions/mios-theme-mobile/themes/mios-mobile-theme.json",
+  "usr/share/mios/greeter/Theme.qml",
+  "usr/share/mios/hyprland/hyprland.conf",
+  "usr/share/mios/openui/openui-styles.css",
+  "usr/share/mios/portal/xterm.css",
+  "usr/share/mios/quickshell/GlassSurface.qml",
+  "usr/share/mios/quickshell/SecretPrompt.qml",
+  "usr/share/mios/quickshell/Shot.qml",
+  "usr/share/mios/tmux/mios-theme.tmux.conf",
+  "usr/share/mios/ventoy/autorun/glass/palette.json",
+  "usr/share/mios/ventoy/ventoy.json",
+  "usr/share/mios/wsl/terminal-profile.json",
+]
+
 [theme.palette.dark]
 canvas = "colors.bg" # deep ink canvas; MiOS blue stays the accent
 

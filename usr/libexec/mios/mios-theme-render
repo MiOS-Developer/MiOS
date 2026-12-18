@@ -578,6 +578,43 @@ def apply_ptys(colors: Dict[str, str], dry_run: bool = False) -> List[str]:
     return updated
 
 
+_COLOR_LITERAL = re.compile(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\b|#[0-9a-fA-F]{3}\b|\brgba?\(\s*\d")
+
+
+def check_surfaces(root: str, ssot: Optional[Dict[str, Any]] = None, files: Optional[List[str]] = None) -> List[str]:
+    """Return violations: files holding a colour literal that are neither registered, exempt nor in the legacy baseline."""
+    import subprocess
+    ssot = ssot if ssot is not None else mios_toml.load_merged()  # installed layers; the CLI passes the checkout's own SSOT
+    gate = (ssot.get("theme") or {}).get("surface_gate") or {}
+    roots = list(gate.get("roots") or ["etc", "usr/share/mios"])
+    exts = tuple(gate.get("extensions") or [])
+    exempt = tuple(gate.get("exempt_prefixes") or [])
+    legacy = set(gate.get("legacy_unregistered") or [])
+    registered = set()
+    for ent in ((ssot.get("dotfiles") or {}).get("registry") or {}).values():
+        if isinstance(ent, dict):
+            registered.update(ent[k] for k in ("template", "target") if isinstance(ent.get(k), str))
+    if files is None:
+        try:
+            files = subprocess.check_output(["git", "-C", root, "ls-files", "--"] + roots, text=True).splitlines()
+        except (OSError, subprocess.CalledProcessError):
+            files = [os.path.relpath(os.path.join(d, f), root) for r in roots
+                     for d, _, fs in os.walk(os.path.join(root, r)) for f in fs]
+    out = []
+    for rel in sorted(files):
+        if not rel.endswith(exts) or rel in registered or rel in legacy or rel.startswith(exempt):
+            continue
+        try:
+            with open(os.path.join(root, rel), errors="ignore") as fh:
+                m = _COLOR_LITERAL.search(fh.read())
+        except OSError:
+            continue
+        if m:
+            out.append(f"{rel}: colour literal {m.group(0)!r} in an unregistered theme surface "
+                       "(register it under [dotfiles.registry.*] and derive it from [colors])")
+    return out
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in ("render", "check", "capture", "apply", "diff"):
         engine = os.path.join(_HERE, "mios-dotfiles-render")
@@ -593,12 +630,23 @@ def main() -> int:
     parser.add_argument("--pty", action="store_true", help="Inject ANSI OSC escapes to active PTYs")
     parser.add_argument("--web", action="store_true", help="Project web/chrome CSS and prefs into Zen/Firefox profiles")
     parser.add_argument("--all", action="store_true", help="Apply theme to all surfaces (default)")
+    parser.add_argument("--check-surfaces", action="store_true", help="Fail when a colour literal sits in a surface outside the registry ([theme.surface_gate])")
+    parser.add_argument("--root", default=_ROOT, help="Repository root for --check-surfaces")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without modifying files or PTYs")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     parser.add_argument("--flatpak", help="Also project into this app's sandbox config directory; with --web, only into its profiles")
     parser.add_argument("--config-root", action="append", help="Project into these config roots (image build/skel)")
 
     args = parser.parse_args()
+
+    if args.check_surfaces:
+        import tomllib
+        with open(os.path.join(args.root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            bad = check_surfaces(args.root, tomllib.load(fh))
+        for v in bad:
+            print(f"VIOLATION: {v}")
+        print(f"[mios-theme-render] surface registry: {len(bad)} violation(s)")
+        return 1 if bad else 0
 
     do_all = args.all or not (args.gtk or args.qt or args.pty or args.web)
     colors = resolve_colors()
