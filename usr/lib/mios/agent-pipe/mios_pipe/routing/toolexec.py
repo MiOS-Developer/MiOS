@@ -356,6 +356,18 @@ def _tool_span(vname: str, session_id: str):
             yield None
     return _ctx()
 
+def _codemode_sandbox_gate() -> tuple:
+    """Degrade-closed gate before code_mode dispatch ([migration].codemode_require_sandbox).
+    Any failure to read config or find the sandbox runtime refuses the call."""
+    try:
+        import mios_codemode as _cm
+        import mios_toml
+        mig = mios_toml.section(mios_toml.load_merged(), "migration")
+        return _cm.sandbox_gate(mig)
+    except Exception as e:  # noqa: BLE001 -- closed on any error
+        return False, f"code_mode sandbox gate error ({type(e).__name__}); refusing to run"
+
+
 async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
     from mios_pipe.routing.chat import _record_active, _replay_active, _replay_tool_queue, _conv_key_var, _in_exec_tool_calls
 
@@ -502,6 +514,12 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
                 tmsg["content"] = (
                     "(skipped code_mode: heavy-lane-only -- a light worker may not author "
                     "code; the heavy orchestrator handles code_mode)")
+                tool_msgs.append(tmsg)
+                continue
+            _cm_ok, _cm_why = _codemode_sandbox_gate()
+            if not _cm_ok:
+                tmsg["content"] = json.dumps(
+                    {"ok": False, "error": _cm_why, "sandboxed": True})
                 tool_msgs.append(tmsg)
                 continue
             ran_read = True

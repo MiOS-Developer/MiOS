@@ -4689,6 +4689,7 @@ main() {
     check_legacy_archive
     check_cat_ssot
     check_no_blocking_in_async
+    check_codemode_no_dynamic_exec
     check_docs_ratchet_monotone
     check_comment_lex_equivalence
     check_no_generated_prose_in_resolvers
@@ -5968,6 +5969,22 @@ check_db_ssot_export() {
         4) echo "[98-drift-checks]   SKIPPED: row source unavailable ($out); export drift not checked" ;;
         *) _violations_from "check_db_ssot_export: " "$out" ;;
     esac
+}
+
+# --- code_mode never evals/execs model output in-process (AST lint, task 1772) ---
+check_codemode_no_dynamic_exec() {
+    echo "[98-drift-checks] code_mode sources contain no eval/exec/compile/__import__ calls"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 -I -c '
+import sys
+sys.path.insert(0, "usr/lib/mios/agent-pipe")
+from mios_pipe.routing import codemode as cm
+bad = []
+for f in ("usr/lib/mios/agent-pipe/mios_pipe/routing/codemode.py", "usr/libexec/mios/mios-coderun-codemode"):
+    bad += [f"{f}:{n} {k}()" for n, k in cm.find_dynamic_exec(open(f).read())]
+print("\n".join(bad)); sys.exit(1 if bad else 0)' 2>&1)" || {
+        _violations_from "check_codemode_no_dynamic_exec: " "$out"; return; }
+    echo "[98-drift-checks]   no dynamic exec in code_mode sources"
 }
 
 main "$@"

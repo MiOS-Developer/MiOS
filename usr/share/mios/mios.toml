@@ -12,6 +12,7 @@ use_rust_resolver_python = true
 use_rust_resolver_install_env = true
 use_compiled_oscontrol = false # enable only after the native executor preserves every control route
 use_compiled_ainode = true
+codemode_require_sandbox = true # code_mode refuses to run (degrade closed) unless the podman sandbox runtime resolves; false only for a documented lab override
 use_rust_mcp_runner = false # flip after tools/native/mios-mcp-runner is installed on every node; golden in tests/test-task-1677
 use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
 use_rust_unit_gen = true # false: automation/33b-generate-units.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
