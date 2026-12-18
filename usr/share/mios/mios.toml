@@ -26663,6 +26663,24 @@ workspaces = ["tools/native", "src/mios-rs"]
 # ([build.bake_cache]); the run then fails by name, not cancelled with no verdict.
 build_timeout_minutes = 330
 
+[ci.determinism]
+# Policy for the determinism job in both publishers (.github/workflows/mios-ci.yml,
+# .forgejo/workflows/build-mios.yml): bake the OCI image `bakes` times back to back
+# with the same SOURCE_DATE_EPOCH and compare the manifests. Strangler rollout:
+# mode "report" never blocks; flip to "required" only after `green_runs_to_promote`
+# consecutive identical-digest runs.
+mode = "report"                # "report" | "required"
+bakes = 2
+green_runs_to_promote = 5
+# Compared between bakes; any difference fails (required) or is reported (report).
+compare = ["manifest_digest", "config_digest", "layer_digests", "rootfs_diff_ids"]
+# Epoch pinned for every bake; "commit" = committer time of the built commit.
+source_date_epoch = "commit"
+# When digests differ the job emits a diffoscope report; it passes only if every
+# differing path matches one of these globs (nondeterminism SOURCE_DATE_EPOCH cannot control).
+allowlist_paths = ["var/log/*", "var/cache/*", "usr/share/mios/build-info*", "etc/machine-id"]
+diffoscope_report = "determinism-diffoscope.txt"
+
 [ci.job_timeout_minutes]
 # Job-level timeout-minutes for every job in .github/workflows/*.yml, keyed by
 # job name. Without one a hung job holds its runner for GitHub's 360-minute
