@@ -5703,6 +5703,16 @@ interval_min = 0    # minutes between gossip rounds (0 = disabled)
 fanout       = 3    # peers contacted per round (seeded -> coverage rotates)
 min_trust    = 0.0  # reject peer rumors below this reputation score (0 = accept all)
 
+[agntcy]
+# AGNTCY OASF manifest identity served at /v1/agntcy/manifest and
+# /.well-known/agntcy-manifest.json. mios_pipe.lifecycle.manifest.AiManifest
+# projects these keys; absent keys degrade open to the same values.
+oasf_version = "0.7.0"
+agent_id     = "agent.mios.local-mios"   # env MIOS_AGNTCY_AGENT_ID overrides
+vendor       = "MiOS"
+license      = "MIT"                     # env MIOS_AGNTCY_LICENSE overrides
+mcp_protocol_version = "2025-06-18"
+
 [a2a]
 # A2A protocol version the published AgentCard + JSON-RPC surface conform to. SSOT
 # for mios_a2a.A2A_PROTOCOL_VERSION (env MIOS_A2A_PROTOCOL_VERSION overrides). v1.0

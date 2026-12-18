@@ -374,97 +374,12 @@ def _build_agntcy_manifest() -> dict:
     tools come from _VERB_CATALOG, protocols from the live A2A/MCP surfaces.
  'true ACP/A2A/MCP + AGNTCY layer'."""
     card = _build_agent_card()
-    base = f"http://localhost:{PORT}"
-    features = []
-    for sk in (card.get("skills") or []):
-        tags = list(sk.get("tags") or [])
-        features.append({
-            "name": sk.get("id"),
-            "display_name": sk.get("name"),
-            "description": sk.get("description"),
-            "category": (tags[0] if tags else "general"),
-            "tags": tags,
-            "input_modes": sk.get("inputModes") or [],
-            "output_modes": sk.get("outputModes") or [],
-        })
-    resources = []
-    for vname, vcfg in (_VERB_CATALOG or {}).items():
-        if not isinstance(vcfg, dict):
-            continue
-        if str(vcfg.get("tier", "")).lower() == "rare":
-            continue
-        resources.append({
-            "name": vname,
-            "kind": "tool",
-            "section": vcfg.get("section"),
-            "description": vcfg.get("desc"),
-            "permission": vcfg.get("permission", "read"),
-        })
-    return {
-        "$schema": ("https://github.com/agntcy/oasf/blob/main/"
-                    f"schema/v{AGNTCY_OASF_SCHEMA_VERSION}/agent.json"),
-        "oasf_version": AGNTCY_OASF_SCHEMA_VERSION,
-        "id": os.environ.get("MIOS_AGNTCY_AGENT_ID",
-                             "agent.mios.local-mios"),
-        "name": card.get("name"),
-        "description": card.get("description"),
-        "version": card.get("version"),
-        "vendor": "MiOS",
-        "homepage": (card.get("provider") or {}).get("url"),
-        "license": os.environ.get("MIOS_AGNTCY_LICENSE", "MIT"),
-        "protocols": [
-            {
-                "name": "A2A",
-                "version": A2A_PROTOCOL_VERSION,
-                "endpoints": {
-                    "agent_card": f"{base}/.well-known/agent-card.json",
-                    "task_rpc":   f"{base}/a2a",
-                    "context":    f"{base}/a2a/contexts/{{contextId}}",
-                    "peers":      f"{base}/v1/a2a/peers",
-                    "skills":     f"{base}/v1/a2a/skills",
-                    "dispatch":   f"{base}/v1/a2a/dispatch",
-                },
-            },
-            {
-                "name": "MCP",
-                "version": "2025-06-18",
-                "transport": "streamable-http",
-                "endpoints": {
-                    "server":     f"http://127.0.0.1:{MCP_SERVER_PORT}/",
-                    "clients":    f"{base}/v1/mcp/clients",
-                    "tools":      f"{base}/v1/mcp/tools",
-                    "dispatch":   f"{base}/v1/mcp/dispatch",
-                },
-            },
-            {
-                "name": "OpenAI",
-                "version": "v1",
-                "endpoints": {
-                    "chat_completions":
-                        f"{base}/v1/chat/completions",
-                    "verbs":      f"{base}/v1/verbs",
-                    "tool_search": f"{base}/v1/tool-search",
-                },
-            },
-        ],
-        "capabilities": {
-            "streaming": (card.get("capabilities") or {}).get("streaming", False),
-            "tool_use": True,
-            "shared_context": (card.get("x-mios") or {})
-                              .get("contextSharing", False),
-            "federated_discovery": True,   # P1.1+P1.2 client halves are live
-            "agent_to_agent_delegation": True,  # P2.2 a2a_delegate verb
-            "push_notifications": (card.get("capabilities") or {})
-                                  .get("pushNotifications", False),
-        },
-        "features": features,
-        "resources": resources,
-        "x-mios": {
-            "source": "agent-pipe SSOT (mios.toml [agents.*] + [verbs.*])",
-            "verb_catalog_size": len(_VERB_CATALOG or {}),
-            "agents_in_registry": len(_AGENT_REGISTRY or {}),
-        },
-    }
+    from mios_pipe.lifecycle.manifest import build_ai_manifest
+    return build_ai_manifest(
+        card, _VERB_CATALOG, len(_AGENT_REGISTRY or {}),
+        _toml_section("agntcy"),
+        base=f"http://localhost:{PORT}", mcp_port=MCP_SERVER_PORT,
+        a2a_version=A2A_PROTOCOL_VERSION).served()
 
 async def a2a_skill_directory_logic() -> JSONResponse:
     """Logic for GET /a2a/skills (server.py keeps the thin @app route)."""
