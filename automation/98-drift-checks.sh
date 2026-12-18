@@ -3527,6 +3527,31 @@ check_remote_projections() {
     echo "[98-drift-checks]   streaming firewalld services current; the transport map and the Guacamole catalog resolve"
 }
 
+# [k3s.workloads.*] (Law 8): the committed usr/share/mios/k3s-workloads/*.yaml are what `mios-gen k3s` renders
+# from the SSOT alone; --check regenerates in memory and fails on a stale, missing or orphaned file.
+check_k3s_manifests() {
+    echo "[98-drift-checks] k3s manifests equal their SSOT rendering"
+    local bin out
+    bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    if ! out=$(cd "$ROOT" && "$bin" k3s --root "$ROOT" --check 2>&1); then
+        _violations_from "check_k3s_manifests: k3s manifests (usr/share/mios/k3s-workloads): " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   k3s manifests current"
+}
+
+# [generation.sync] wsl.reference (Law 8): usr/lib/wsl.conf is a byte copy of etc/wsl.conf.
+check_wsl_conf_reference() {
+    echo "[98-drift-checks] usr/lib/wsl.conf equals etc/wsl.conf"
+    local bin out
+    bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    if ! out=$(cd "$ROOT" && "$bin" sync --root "$ROOT" --check-copies 2>&1); then
+        _violations_from "check_wsl_conf_reference: wsl.conf: " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   wsl.conf reference copy current"
+}
+
 check_projection_registry() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py projection-registry
@@ -4317,6 +4342,8 @@ main() {
     check_fastfetch
     check_guacamole_consistency
     check_remote_projections
+    check_k3s_manifests
+    check_wsl_conf_reference
     check_no_inert_ssot_tables
     check_profile_integrity
     check_doc_refs_resolve

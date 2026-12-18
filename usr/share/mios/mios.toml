@@ -4287,6 +4287,8 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/dotfiles_sync.rs", check = "check_dotfiles_projection", output = ".dotfiles/{vscode,code-server}/settings.json byte copies, the client-portable settings of .devcontainer/devcontainer.json and *.code-workspace (mios-gen sync-dotfiles, which replaced tools/sync-dotfiles.py)" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_dotfiles_projection", output = "the Python-compatible JSON rendering (json.dumps indent=2, ensure_ascii) of the sync-dotfiles settings projections" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_ai_metadata_fresh", output = "the Python-compatible JSON rendering of usr/share/mios/ai/v1/metadata.json" },
+  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)" },
+  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)" },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
