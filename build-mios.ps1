@@ -8351,25 +8351,41 @@ $miosRepo = $MiosRepoDir
         }
     }
 
-    Set-Step "Configuring podman netavark for WSL2 (firewall_driver=none)..."
-    $netavarkConf = @'
-[network]
-firewall_driver = "none"
-'@
+    Set-Step "Configuring podman netavark for WSL2..."
+    # firewall_driver = "none" left every bridged container on MiOS-DEV without
+    # internet (podman never added its masquerade rule), so the Portal builder's
+    # package step hung. Current WSL2 kernels carry nf_tables (measured on
+    # 6.18.58.1-microsoft-standard-WSL2 with netavark 2.1.0: nftables gives
+    # bridged containers internet; netavark 2.x no longer offers iptables), so the
+    # drop-in picks nftables whenever `nft list tables` works and keeps "none"
+    # only on a kernel without it. With firewalld active, podman0 joins the
+    # trusted zone, as netavark does on stock Fedora, so firewalld's forward
+    # chain does not reject container traffic.
     $confDropIn = "/etc/containers/containers.conf.d/mios-wsl2.conf"
+    $netavarkScript = @"
+set -u
+if nft list tables >/dev/null 2>&1; then driver=nftables; else driver=none; fi
+mkdir -p /etc/containers/containers.conf.d
+printf '[network]\nfirewall_driver = "%s"\n' "`$driver" > $confDropIn
+if [ "`$driver" = nftables ] && systemctl is-active -q firewalld 2>/dev/null; then
+    firewall-cmd -q --permanent --zone=trusted --add-interface=podman0 || true
+    firewall-cmd -q --reload || true
+fi
+echo "firewall_driver=`$driver"
+"@
     & {
         $ErrorActionPreference = 'Continue'
         if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
             $PSNativeCommandUseErrorActionPreference = $false
         }
-        # Use a here-doc piped through wsl so we don't have to escape
-        # the [section] brackets through bash -c.
-        $netavarkConf | & wsl.exe -d $_wslDistroForTerm --user root -- bash -c "mkdir -p /etc/containers/containers.conf.d && cat > $confDropIn" 2>&1 |
-            ForEach-Object { Write-Log "netavark-conf: $_" }
+        # Piped to bash -s so the [section] brackets need no escaping through bash -c.
+        $script:_netavarkOut = ($netavarkScript -replace "`r", '') | & wsl.exe -d $_wslDistroForTerm --user root -- bash -s 2>&1
         $script:_netavarkRc = $LASTEXITCODE
+        $script:_netavarkOut | ForEach-Object { Write-Log "netavark-conf: $_" }
     }
     if ($script:_netavarkRc -eq 0) {
-        Log-Ok "netavark configured for WSL2 (firewall_driver=none in $confDropIn)"
+        $_driverLine = ($script:_netavarkOut | Where-Object { "$_" -match '^firewall_driver=' } | Select-Object -Last 1)
+        Log-Ok "netavark configured for WSL2 ($_driverLine in $confDropIn)"
     } else {
         Log-Warn "Failed to write netavark drop-in (exit $($script:_netavarkRc)) -- podman build may fail at first network step"
     }
