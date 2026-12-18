@@ -1632,6 +1632,10 @@ allowlist_hosts = [
     "mios-code-server",
 ]
 
+# agent-pipe refuses a request whose Host or Origin names a machine outside allowlist_hosts + these (DNS rebinding; IP literals and the unix socket pass).
+host_guard = true
+host_guard_extra_hosts = ["mios-agent-pipe", "mios-portal"]
+host_guard_suffixes = [".ts.net", ".localhost", ".local"]
 provenance_taint = true
 # Follow-up: promote rule_of_two_mode, quarantine_mode, principal_bind_mode from "audit" to "enforce" after one release.
 

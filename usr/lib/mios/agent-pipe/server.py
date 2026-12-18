@@ -4471,6 +4471,8 @@ app.middleware("http")(_inbound_auth_mw)
 # inbound_auth_mw, so it runs first and a unix-socket principal skips the bearer check;
 # only the transport's own scope marks a unix-socket request, never a header.
 app.middleware("http")(_peercred_auth_mw)
+from mios_pipe.host_guard import host_guard_mw as _host_guard_mw  # noqa: E402  task_3562: outermost, DNS-rebinding
+app.middleware("http")(_host_guard_mw)
 
 _PSI_THROTTLE_STATUS = PSIMonitor.throttle_status()
 
