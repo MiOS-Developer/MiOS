@@ -5265,6 +5265,16 @@ exempt_files = [
     ".*mios-fix-wslg\\.ps1$",
     ".*MiOS-Field-FileChecker\\.ps1$"
 ]
+# Every bare-port entry is anchored: a leading ":" and a trailing "(?![0-9])" so it
+# cannot match inside a longer numeric run (":8283" must not hide ":82830").
+# Do NOT merge or loosen these: internal != published false-friends that differ by a
+# digit or two and must stay distinct violations:
+#   firecrawl 3002 != 8302, searxng 8888 != 8899, crawl4ai 11235 != 8235,
+#   forgejo 3000 != 8300, postgres 5432 != 8432, SSH 2222 != 8222.
+# Intentionally exempt canonical ports (MIOS_AI_ENDPOINT :8640, :8642, :4317, :8644)
+# stay exempt through their own anchored entries when listed here, never as substrings.
+# Drop an entry once its port floats to a [ports] key (:11436 with [ports].igpu,
+# :8283 if letta is retired).
 exempt_patterns = [
     "0\\.0\\.0\\.0",
     "localhost:80(?![0-9])",
@@ -5274,17 +5284,17 @@ exempt_patterns = [
     "localhost/mios",
     "wsl\\.localhost",
     # BEGIN GENERATED nohc-ports (automation/35-render-ports.sh --nohc-write; gate: --nohc-check)
-    ":8700",
-    ":8720",
-    ":8575",
-    ":11436",
-    ":8740",
-    ":9222",
+    ":8700(?![0-9])",
+    ":8720(?![0-9])",
+    ":8575(?![0-9])",
+    ":11436(?![0-9])",
+    ":8740(?![0-9])",
+    ":9222(?![0-9])",
     # END GENERATED nohc-ports
     # Hand-kept ports with no [ports] key: :11435 is the retired local CPU lane, :8283 the optional
     # memory-server endpoint fallback in agent-pipe memory.py. Give them a [ports] key to drain this.
-    ":11435",
-    ":8283"
+    ":11435(?![0-9])",
+    ":8283(?![0-9])"
 ]
 # [ports] keys whose bare ":<port>" the generated block exempts (loopback/internal listeners).
 loopback_port_keys = ["agent_pipe", "hermes", "otelcol_otlp", "igpu", "daemon_agent", "chrome_cdp"]

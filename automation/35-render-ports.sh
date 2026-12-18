@@ -26,7 +26,7 @@ if missing:
 seen, lines = set(), []
 for k in keys:
     if ports[k] not in seen:
-        seen.add(ports[k]); lines.append('    ":%d",' % ports[k])
+        seen.add(ports[k]); lines.append('    ":%d(?![0-9])",' % ports[k])
 rx = re.compile(r"(    # BEGIN GENERATED nohc-ports[^\n]*\n)(.*?)(    # END GENERATED nohc-ports)", re.S)
 m = rx.search(text)
 if not m:
