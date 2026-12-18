@@ -4974,6 +4974,8 @@ surfaces = [
   { generator = "usr/libexec/mios/mios-new", check = "check_template_conformance", output = "new files scaffolded from usr/share/mios/templates/ (mios new <type>, Law 16)" },
   { generator = "tools/native/mios-template-conform/src/main.rs", check = "check_template_conformance", output = "the [templates.<type>] conformance verdict over every tracked file of a templated type (Law 16)" },
   { generator = "tools/native/mios-template-compile/src/main.rs", check = "check_templates_compilation", output = "the round-trip compile of usr/share/mios/templates/ (every template parses and validates)" },
+  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)" },
+  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)" },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
