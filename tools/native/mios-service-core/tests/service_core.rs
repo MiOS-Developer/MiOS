@@ -611,21 +611,21 @@ mod test_service_core {
     fn test_resolve_endpoint_prohibits_cloud() {
         let _tree = super::tree_lock();
         assert!(matches!(
-            mios_service_core::ssot::validate_no_cloud_endpoints("https://api.openai.com/v1"),
+            mios_service_core::config::validate_no_cloud_endpoints("https://api.openai.com/v1"),
             Err(ConfigError::ForbiddenCloudEndpoint(_))
         ));
         assert!(matches!(
-            mios_service_core::ssot::validate_no_cloud_endpoints(
+            mios_service_core::config::validate_no_cloud_endpoints(
                 "https://generativelanguage.googleapis.com/v1"
             ),
             Err(ConfigError::ForbiddenCloudEndpoint(_))
         ));
         assert!(matches!(
-            mios_service_core::ssot::validate_no_cloud_endpoints("https://api.anthropic.com/v1"),
+            mios_service_core::config::validate_no_cloud_endpoints("https://api.anthropic.com/v1"),
             Err(ConfigError::ForbiddenCloudEndpoint(_))
         ));
         assert!(
-            mios_service_core::ssot::validate_no_cloud_endpoints("http://127.0.0.1:8500/v1")
+            mios_service_core::config::validate_no_cloud_endpoints("http://127.0.0.1:8500/v1")
                 .is_ok()
         );
     }

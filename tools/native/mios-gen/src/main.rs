@@ -1832,7 +1832,7 @@ fn main() -> ExitCode {
                             .map(PathBuf::from)
                     })
                     .unwrap_or_else(|| PathBuf::from("/"));
-                let data = crate::terminal::tmux_theme::tmux_runtime::load_layered(&root)?;
+                let data = mios_resolver::tolerant::resolve_tolerant(&root)?;
                 let text = match &monitors {
                     Some(path) => std::fs::read_to_string(path)
                         .map_err(|e| format!("{}: {e}", path.display()))?,
@@ -2184,7 +2184,7 @@ fn main() -> ExitCode {
         }
         Commands::TmuxClientEnv { root } => {
             let root = resolve_root(root);
-            let result = terminal::tmux_theme::tmux_runtime::load_layered(&root)
+            let result = mios_resolver::tolerant::resolve_tolerant(&root)
                 .and_then(|merged| tmux_theme::TmuxThemeEngine::from_toml(&merged, None, None));
             return match result {
                 Ok(engine) => {
@@ -2562,7 +2562,7 @@ fn main() -> ExitCode {
         }
         Commands::TerminalColors { root, term } => {
             let r = resolve_root(root);
-            let result = terminal::tmux_theme::tmux_runtime::load_layered(&r)
+            let result = mios_resolver::tolerant::resolve_tolerant(&r)
                 .and_then(|data| terminal::console::escapes(&data, &term));
             (
                 "terminal-colors",

@@ -29,6 +29,7 @@ mod ratchet;
 mod rendercov;
 mod rust_categories;
 mod shell_lint;
+mod single_loader;
 mod sigpolicy;
 mod static_linkage;
 mod stubs;
@@ -107,7 +108,7 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
                              no-inert-ssot-tables, phase-ratchet, phase-registry, profile-integrity,\n\
                              powershell-parse, powershell-analyze, projection-coverage, protected-refs,\n\
                              ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shell-lint,\n\
-                             signature-policy, static-linkage, version-literals-ssot\n";
+                             signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -263,6 +264,7 @@ fn main() -> ExitCode {
         "root-fhs-overlay" | "fhs-root-overlay" => host_parity::check_fhs_overlay(&root),
         "rust-categories" => rust_categories::check(&root),
         "shell-lint" => shell_lint::check(&root),
+        "single-layered-loader" => single_loader::check(&root),
         "signature-policy" => sigpolicy::check(&root),
         "static-linkage" | "native-policy" => static_linkage::check(&static_linkage::Options {
             root: root.clone(),

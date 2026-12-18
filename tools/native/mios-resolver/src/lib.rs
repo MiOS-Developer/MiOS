@@ -127,6 +127,7 @@ pub mod framerate;
 pub mod palette;
 pub mod ports;
 pub mod sigstore;
+pub mod tolerant;
 pub mod terminal_tuis;
 pub mod walk;
 

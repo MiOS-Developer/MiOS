@@ -7299,7 +7299,7 @@ report("again")
 
     fn hardware_profile_data(root: &Path) -> Result<Value, String> {
         if root == Path::new("/") {
-            crate::terminal::tmux_theme::tmux_runtime::load_layered(root)
+            mios_resolver::tolerant::resolve_tolerant(root)
         } else {
             fs::read_to_string(root.join("usr/share/mios/mios.toml"))
                 .map_err(|e| e.to_string())?
@@ -7836,7 +7836,7 @@ report("again")
     pub fn run(root: &Path, check: bool, runtime: bool) -> Result<(String, i32), (String, i32)> {
         let result = (|| -> Result<String, String> {
             let data = if runtime {
-                crate::terminal::tmux_theme::tmux_runtime::load_layered(root)?
+                mios_resolver::tolerant::resolve_tolerant(root)?
             } else {
                 fs::read_to_string(root.join("usr/share/mios/mios.toml"))
                     .map_err(|e| e.to_string())?
@@ -10319,7 +10319,7 @@ pub mod hyprglass_build {
         {
             return Err("Invalid plugin name".into());
         }
-        let data = crate::terminal::tmux_theme::tmux_runtime::load_layered(root)?;
+        let data = mios_resolver::tolerant::resolve_tolerant(root)?;
         let h = &data["desktop"]["hyprland"]["hyprglass"];
         let p = data["desktop"]["hyprland"]
             .get(plugin)
