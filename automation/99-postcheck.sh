@@ -476,98 +476,26 @@ else
     mios_skip "python3 unavailable -- agent-recursion guard"
 fi
 
-mios_log "Validate UNPRIVILEGED-QUADLETS: every Quadlet declares User="
-if command -v python3 >/dev/null 2>&1; then
-    if ! _law6_out=$(python3 - <<'PYEOF'
-import os, re, sys
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        print("SKIP: no tomllib"); sys.exit(0)
-toml = "/usr/share/mios/mios.toml"
-if not os.path.exists(toml):
-    print("SKIP: %s not found" % toml); sys.exit(0)
-with open(toml, "rb") as f:
-    d = tomllib.load(f)
-root_allow = d.get("security", {}).get("privileged_quadlets", {}).get("root", [])
-root_set = set(root_allow)
-bad = []
-for d in ["/etc/containers/systemd", "/usr/share/containers/systemd"]:
-    if not os.path.exists(d): continue
-    for r, _, files in os.walk(d):
-        for f in files:
-            if not f.endswith(".container"): continue
-            path = os.path.join(r, f)
-            with open(path, "r") as cf:
-                content = cf.read()
-            m = re.search(r"^[ \t]*User=(.*)$", content, re.MULTILINE)
-            user = m.group(1).strip() if m else ""
-            if user == "" or user == "root" or user == "0":
-                if f not in root_set:
-                    bad.append("%s: undocumented User=root/0 or missing User= (Law 6)" % path)
-if bad:
-    sys.stderr.write("\n".join(bad) + "\n")
-    sys.stderr.write("UNPRIVILEGED-QUADLETS: Quadlet implicitly/explicitly root without allowlist in [security.privileged_quadlets].root\n")
-    sys.exit(1)
-PYEOF
-    ); then
-        printf '%s\n' "$_law6_out" >&2
-        die "UNPRIVILEGED-QUADLETS: Quadlet privilege check failed"
-    fi
-else
-    mios_log "  [!] python3 unavailable"
-fi
-mios_ok "Every Quadlet declares User="
-
-mios_log "Validate BOUND-IMAGES: Quadlet -> bound-images.d/ coverage"
-_bind_dir=/usr/lib/bootc/bound-images.d
-_law3_missing=""
-_law3_extra=""
-_p14_toml="${MIOS_TOML:-/usr/share/mios/mios.toml}"
-_p14_fb_tokens="$(grep -E '^[[:space:]]*firstboot_tokens[[:space:]]*=' "${_p14_toml}" 2>/dev/null | sed -E 's/^[^=]*=//; s/[][",]/ /g')"
-if [[ -d "$_bind_dir" ]]; then
-    declare -A _seen_quadlets=()
-    for d in /etc/containers/systemd /usr/share/containers/systemd; do
-        [[ -d "$d" ]] || continue
-        for f in "$d"/*.container "$d"/*/*.container; do
-            [[ -f "$f" ]] || continue
-            base=$(basename "$f")
-            _seen_quadlets["$base"]=1
-            if [[ ! -e "$_bind_dir/$base" ]]; then
-                if [[ -n "${_p14_fb_tokens// /}" ]]; then
-                    _p14_img="$(sed -nE 's/^Image=//p' "$f" | head -1)"
-                    _p14_fb=""
-                    for _p14_tok in ${_p14_fb_tokens}; do
-                        [[ -n "$_p14_tok" && "$_p14_img" == *"$_p14_tok"* ]] && { _p14_fb=1; break; }
-                    done
-                    if [[ -n "$_p14_fb" ]]; then
-                        mios_ok "$base intentionally unbound"
-                        continue
-                    fi
-                fi
-                _law3_missing+="$base: no symlink in $_bind_dir/"$'\n'
-            fi
-        done
+# Laws 3 and 6 have one definition: miosd's native check_bound_images /
+# check_quadlet_privilege, reached through the drift runner's [laws] dispatch
+# (the same path 98-drift-checks.sh takes). No bash copy lives here.
+_law_runner="${MIOS_DRIFT_RUNNER:-}"
+if [[ -z "$_law_runner" ]]; then
+    for _c in /usr/libexec/mios/mios-drift-runner "$(dirname "${BASH_SOURCE[0]}")/../tools/native/target/debug/mios-drift-runner"; do
+        [[ -x "$_c" ]] && { _law_runner="$_c"; break; }
     done
-    for b in "$_bind_dir"/*.container; do
-        [[ -e "$b" ]] || continue
-        base=$(basename "$b")
-        if [[ -z "${_seen_quadlets[$base]:-}" ]]; then
-            _law3_extra+="$base: stale binding in $_bind_dir/ (no source Quadlet)"$'\n'
-        fi
-    done
-    if [[ -n "$_law3_missing" || -n "$_law3_extra" ]]; then
-        [[ -n "$_law3_missing" ]] && printf '%s' "$_law3_missing" >&2
-        [[ -n "$_law3_extra" ]] && printf '%s' "$_law3_extra" >&2
-        die "BOUND-IMAGES: Quadlet/binder drift"
-    fi
-    mios_ok "Every Quadlet has a corresponding bound-images.d/ symlink"
-else
-    mios_skip "$_bind_dir not present -- binder loop did not run"
 fi
+for _law in "6:UNPRIVILEGED-QUADLETS:every Quadlet declares User=" "3:BOUND-IMAGES:Quadlet -> bound-images.d/ coverage"; do
+    IFS=: read -r _law_id _law_slug _law_what <<<"$_law"
+    mios_log "Validate ${_law_slug} (Law ${_law_id}, native check_$([[ $_law_id == 6 ]] && echo quadlet_privilege || echo bound_images)): ${_law_what}"
+    if [[ -n "$_law_runner" ]]; then
+        MIOS_ROOT="${MIOS_ROOT:-/}" "$_law_runner" --law "$_law_id" >&2 \
+            || die "${_law_slug}: native Law ${_law_id} check failed"
+        mios_ok "${_law_slug} holds"
+    else
+        mios_skip "mios-drift-runner not built -- Law ${_law_id} is enforced by 98-drift-checks.sh"
+    fi
+done
 
 mios_log "Run build-time capability benchmark"
 if command -v python3 >/dev/null 2>&1; then
