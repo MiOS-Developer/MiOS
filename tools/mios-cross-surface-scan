@@ -1,93 +1,244 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS configuration and runtime asset for mios-cross-surface-scan.
-# AI-related: mios-knowledge-graph
+# AI-hint: task_3273 cross-surface literal scanner: loads the resolved MIOS_* environment (reference/env-baseline.txt or --snapshot), keeps the values that identify one SSOT fact (image refs, version pins, palette colors; allocated ports only with --classes port), and reports every hand-written surface line that re-types one instead of projecting it. Token-boundary matching, TSV or text output, exit 0 clean / 1 findings / 2 no data.
+# AI-related: usr/share/mios/reference/env-baseline.txt, usr/share/mios/mios.toml, tools/mios-dup-report, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+# AI-functions: main, classify, load_literals, build_pattern, iter_files, scan_file, scan
+"""mios-cross-surface-scan -- flag SSOT literals re-typed in non-SSOT surfaces.
 
+Usage:
+  tools/mios-cross-surface-scan [options] [PATH ...]
 
+PATH is a file or directory relative to --root (default: docs). A value the
+SSOT already declares must reach a surface by projection, not by hand: a
+re-typed image ref or version pin goes stale the day the SSOT moves.
+
+Options:
+  --root DIR           Repo root (default: $MIOS_ROOT, else this tool's parent).
+  --snapshot FILE      KEY=VALUE environment to take literals from ('-' = stdin).
+                       Default: <root>/usr/share/mios/reference/env-baseline.txt
+  --classes LIST       Comma list of image,version,color,port (default:
+                       image,version,color). 'port' matches bare 4-5 digit
+                       numbers and is noisy by nature; opt in to measure it.
+  --include-generated  Also scan the surfaces that are generated FROM the SSOT
+                       (they carry its values by design and have their own
+                       byte-identity gates).
+  --tsv                Emit path<TAB>line<TAB>class<TAB>key<TAB>literal rows.
+  --max N              Cap findings listed in text mode; 0 = unlimited (default 40).
+  -h, --help           Show this help.
+
+A line carrying the marker 'ssot-literal-ok' is skipped: the escape for a
+literal that is quoted as history or as an upstream example, said where it is.
+
+Exit: 0 no finding, 1 findings, 2 no usable snapshot or bad usage. A scanner
+with nothing to compare against never reports clean.
+"""
+
+import argparse
 import os
-import sys
 import re
+import sys
 
-ROOT = os.environ.get("MIOS_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASELINE_REL = "usr/share/mios/reference/env-baseline.txt"
+DEFAULT_TARGETS = ["docs"]
+ALL_CLASSES = ("image", "version", "color", "port")
+DEFAULT_CLASSES = ("image", "version", "color")
+ALLOW_MARKER = "ssot-literal-ok"
 
-EXEMPT_PATHS = [
+# The SSOT itself, its resolvers and the ledgers measured from it: the places a
+# literal is DECLARED or recorded, never a second copy of it.
+EXEMPT_PATHS = (
     "usr/share/mios/mios.toml",
-    "usr/share/mios/reference/env-baseline.txt",
-    "usr/share/mios/reference/value-dup-report.tsv",
+    "usr/share/mios/reference/",
     "tools/lib/userenv.sh",
     "usr/lib/mios/userenv.sh",
     "usr/lib/mios/mios_toml.py",
     "tasks.jsonl",
+    "TASKS.md",
     "ROADMAP.md",
-]
+)
 
-def load_ssot_literals():
-    ssot_literals = set()
-    baseline = os.path.join(ROOT, "usr/share/mios/reference/env-baseline.txt")
-    if os.path.exists(baseline):
-        with open(baseline, "r", encoding="utf-8") as f:
-            for line in f:
-                if "=" in line:
-                    _, val = line.split("=", 1)
-                    val = val.strip()
-                    if (val.startswith("ghcr.io/") or val.startswith("docker.io/") or
-                        val.startswith("quay.io/") or val.startswith("#") or
-                        re.match(r"^v?\d+\.\d+\.\d+", val) or
-                        (val.isdigit() and 1000 <= int(val) <= 65535)):
-                        ssot_literals.add(val)
-    return ssot_literals
+# Generated in full from the SSOT; scanned only on request.
+GENERATED_PATHS = (
+    "usr/share/mios/configurator/mios.html",
+    "usr/share/mios/knowledge/mios-knowledge-graph.json",
+    "usr/share/mios/artifacts/sbom/bound-images.tsv",
+)
 
-def scan_files(ssot_literals):
-    findings = []
-    targets = [
-        "usr/share/mios/configurator/mios.html",
-        "usr/share/mios/knowledge/mios-knowledge-graph.json",
-        "usr/share/mios/artifacts/sbom/bound-images.tsv",
-        "docs",
-    ]
+_IMAGE = re.compile(r"(?:ghcr\.io|docker\.io|quay\.io|registry\.[\w.-]+)/[\w./:@-]+")
+_VERSION = re.compile(r"v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?")
+_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 
+
+def classify(value):
+    """The literal class of one resolved value, or None when it names no fact."""
+    if _IMAGE.fullmatch(value):
+        return "image"
+    if _COLOR.fullmatch(value):
+        return "color"
+    # Exactly three numeric parts: a dotted quad is an address, not a pin.
+    if _VERSION.fullmatch(value):
+        return "version"
+    if value.isdigit() and 1024 <= int(value) <= 65535:
+        return "port"
+    return None
+
+
+def load_literals(lines, classes):
+    """{literal: (class, [keys])} for every snapshot value in the wanted classes."""
+    literals = {}
+    for raw in lines:
+        raw = raw.rstrip("\r\n")
+        if not raw.startswith("MIOS_") or "=" not in raw:
+            continue
+        key, value = raw.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        cls = classify(value)
+        if cls in classes:
+            literals.setdefault(value, (cls, []))[1].append(key)
+    return literals
+
+
+def build_pattern(literals):
+    """One alternation over every literal, longest first, on token boundaries.
+
+    Without the boundaries '1.2.3' fires inside '11.2.30' and inside the
+    address '1.2.3.4', and an image name fires inside a longer tag.
+    """
+    if not literals:
+        return None
+    body = "|".join(re.escape(v) for v in sorted(literals, key=len, reverse=True))
+    return re.compile(r"(?<![\w.#/@:-])(?:%s)(?![\w/@:-]|\.\w)" % body)
+
+
+def _norm(path):
+    return path.replace(os.sep, "/")
+
+
+def _is_exempt(rel):
+    return any(rel == ex or (ex.endswith("/") and rel.startswith(ex)) for ex in EXEMPT_PATHS)
+
+
+def iter_files(root, targets, include_generated):
+    """Yield (abs, rel) for every scannable file under the targets, sorted."""
+    seen = set()
     for target in targets:
-        full_target = os.path.join(ROOT, target)
-        if os.path.isfile(full_target):
-            files_to_check = [full_target]
-        elif os.path.isdir(full_target):
-            files_to_check = []
-            for root_dir, _, filenames in os.walk(full_target):
-                for fn in filenames:
-                    files_to_check.append(os.path.join(root_dir, fn))
+        full = os.path.join(root, target)
+        if os.path.isfile(full):
+            found = [full]
+        elif os.path.isdir(full):
+            found = []
+            for cur, dirs, names in os.walk(full):
+                dirs[:] = sorted(d for d in dirs if d not in (".git", "target", "node_modules"))
+                found.extend(os.path.join(cur, n) for n in sorted(names))
         else:
             continue
-
-        for filepath in files_to_check:
-            rel_path = os.path.relpath(filepath, ROOT).replace("\\", "/")
-            if any(rel_path.endswith(ex) or rel_path == ex for ex in EXEMPT_PATHS):
+        for path in found:
+            rel = _norm(os.path.relpath(path, root))
+            if rel in seen or _is_exempt(rel):
                 continue
+            if rel in GENERATED_PATHS and not include_generated:
+                continue
+            seen.add(rel)
+            yield path, rel
 
-            try:
-                with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-                    for val in ssot_literals:
-                        if val in content:
-                            findings.append((rel_path, val))
-            except Exception:
-                pass
 
+def scan_file(path, rel, pattern, literals):
+    """Findings in one file as (rel, line, class, key, literal)."""
+    try:
+        with open(path, "rb") as fh:
+            blob = fh.read()
+    except OSError:
+        return []
+    if b"\0" in blob[:8192]:
+        return []
+    findings = []
+    for lineno, line in enumerate(blob.decode("utf-8", errors="replace").splitlines(), 1):
+        if ALLOW_MARKER in line:
+            continue
+        for match in pattern.finditer(line):
+            cls, keys = literals[match.group()]
+            findings.append((rel, lineno, cls, sorted(keys)[0], match.group()))
     return findings
 
-def main():
-    ssot_literals = load_ssot_literals()
-    findings = scan_files(ssot_literals)
 
-    print(f"[mios-cross-surface-scan] Scanned cross-surface files against {len(ssot_literals)} key SSOT literals.")
-    if findings:
-        print(f"[mios-cross-surface-scan] Found {len(findings)} hardcoded SSOT literal occurrences:")
-        for path, val in findings[:20]:
-            print(f"  - {path}: '{val}'")
-        if len(findings) > 20:
-            print(f"  ... and {len(findings) - 20} more.")
-        return 1
+def scan(root, targets, literals, include_generated=False):
+    pattern = build_pattern(literals)
+    findings = []
+    files = 0
+    if pattern is None:
+        return findings, files
+    for path, rel in iter_files(root, targets, include_generated):
+        files += 1
+        findings.extend(scan_file(path, rel, pattern, literals))
+    return findings, files
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="mios-cross-surface-scan", add_help=True,
+                                     description="Flag SSOT literals re-typed in non-SSOT surfaces.")
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--root", default=os.environ.get("MIOS_ROOT") or
+                        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    parser.add_argument("--snapshot")
+    parser.add_argument("--classes", default=",".join(DEFAULT_CLASSES))
+    parser.add_argument("--include-generated", action="store_true")
+    parser.add_argument("--tsv", action="store_true")
+    parser.add_argument("--max", type=int, default=40)
+    args = parser.parse_args(argv)
+
+    tag = "[mios-cross-surface-scan]"
+    classes = tuple(c.strip() for c in args.classes.split(",") if c.strip())
+    unknown = [c for c in classes if c not in ALL_CLASSES]
+    if unknown or not classes:
+        sys.stderr.write("%s ERROR: --classes takes any of %s (got %r)\n"
+                         % (tag, ",".join(ALL_CLASSES), args.classes))
+        return 2
+
+    root = os.path.abspath(args.root)
+    snapshot = args.snapshot or os.path.join(root, BASELINE_REL)
+    try:
+        if snapshot == "-":
+            literals = load_literals(sys.stdin, classes)
+        else:
+            with open(snapshot, encoding="utf-8", errors="replace") as fh:
+                literals = load_literals(fh, classes)
+    except OSError as exc:
+        sys.stderr.write("%s ERROR: snapshot unreadable: %s\n" % (tag, exc))
+        return 2
+    if not literals:
+        sys.stderr.write("%s ERROR: snapshot %s yields no %s literal -- nothing to compare against\n"
+                         % (tag, snapshot, "/".join(classes)))
+        return 2
+
+    targets = args.paths or (DEFAULT_TARGETS + (list(GENERATED_PATHS) if args.include_generated else []))
+    missing = [t for t in args.paths if not os.path.exists(os.path.join(root, t))]
+    if missing:
+        sys.stderr.write("%s ERROR: no such path under %s: %s\n" % (tag, root, ", ".join(missing)))
+        return 2
+
+    # An explicitly named generated file is scanned: naming it is the request.
+    include_generated = args.include_generated or any(_norm(t) in GENERATED_PATHS for t in args.paths)
+    findings, files = scan(root, targets, literals, include_generated)
+
+    if args.tsv:
+        sys.stdout.write("Path\tLine\tClass\tKey\tLiteral\n")
+        for row in findings:
+            sys.stdout.write("%s\t%d\t%s\t%s\t%s\n" % row)
     else:
-        print("[mios-cross-surface-scan] Clean — zero unexempt hardcoded SSOT literals found.")
-        return 0
+        print("%s scanned %d file(s) against %d SSOT literal(s) [%s]"
+              % (tag, files, len(literals), ",".join(classes)))
+        if findings:
+            print("%s %d hardcoded SSOT literal occurrence(s):" % (tag, len(findings)))
+            shown = findings if args.max <= 0 else findings[:args.max]
+            for rel, lineno, cls, key, literal in shown:
+                print("  %s:%d: %s '%s' re-types %s" % (rel, lineno, cls, literal, key))
+            if len(findings) > len(shown):
+                print("  ... and %d more (--max 0 or --tsv for all)" % (len(findings) - len(shown)))
+        else:
+            print("%s clean -- no hardcoded SSOT literal found" % tag)
+    return 1 if findings else 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

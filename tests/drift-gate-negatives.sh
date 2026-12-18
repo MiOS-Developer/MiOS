@@ -3786,9 +3786,29 @@ test_no_hardcoded_ssot_literal() {
     log "Testing check_no_hardcoded_ssot_literal"
     local inj_file="${ROOT}/automation/temp_inj_test_hardcode.sh"
     echo 'echo "hardcoded fedora-99"' > "$inj_file"
-    MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_no_hardcoded_ssot_literal >/dev/null 2>&1 && die "check_no_hardcoded_ssot_literal passed despite injected hardcoded fedora-99 literal"
+    MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_no_hardcoded_ssot_literal >/dev/null 2>&1 && { rm -f "$inj_file"; die "check_no_hardcoded_ssot_literal passed despite injected hardcoded fedora-99 literal"; }
     rm -f "$inj_file"
     _neg_gate check_no_hardcoded_ssot_literal || die "Check_no_hardcoded_ssot_literal failed after restoration"
+    # task_3273 -- the cross-surface scanner, on a planted tree so no tracked file is touched:
+    # a re-typed literal is flagged with its key, a near-miss and a marked line are not, no data is never clean.
+    local scan="${ROOT}/tools/mios-cross-surface-scan" plant out rc
+    [[ -f "$scan" ]] || die "tools/mios-cross-surface-scan is absent -- nothing measures literals re-typed outside the SSOT"
+    plant="$(mktemp -d)"; mkdir -p "$plant/docs"
+    printf 'MIOS_NEGTEST_IMAGE=ghcr.io/negtest/zzscan:edge\nMIOS_NEGTEST_VERSION=9.87.65\nMIOS_NEGTEST_BIND=127.0.0.1\n' > "$plant/snap.env"
+    printf 'near misses: 19.87.650, 9.87.65.1, ghcr.io/negtest/zzscan:edge-slim, 127.0.0.1\n' > "$plant/docs/clean.md"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" 2>&1)" || rc=$?
+    (( rc == 0 )) || { rm -rf "$plant"; die "mios-cross-surface-scan flagged a near-miss as an SSOT literal (rc=${rc}): ${out}"; }
+    printf 'pull ghcr.io/negtest/zzscan:edge then pin 9.87.65\n' > "$plant/docs/dirty.md"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" --tsv 2>&1)" || rc=$?
+    { (( rc == 1 )) && grep -q $'^docs/dirty.md\t1\timage\tMIOS_NEGTEST_IMAGE\t' <<<"$out" && grep -q $'\tversion\tMIOS_NEGTEST_VERSION\t9.87.65$' <<<"$out"; } \
+        || { rm -rf "$plant"; die "mios-cross-surface-scan missed a re-typed image ref / version pin (rc=${rc}): ${out}"; }
+    printf 'pull ghcr.io/negtest/zzscan:edge  <!-- ssot-literal-ok: upstream example -->\n' > "$plant/docs/dirty.md"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" 2>&1)" || rc=$?
+    (( rc == 0 )) || { rm -rf "$plant"; die "mios-cross-surface-scan ignored the ssot-literal-ok marker (rc=${rc}): ${out}"; }
+    : > "$plant/snap.env"
+    rc=0; out="$(python3 "$scan" --root "$plant" --snapshot "$plant/snap.env" 2>&1)" || rc=$?
+    rm -rf "$plant"
+    (( rc == 2 )) || die "mios-cross-surface-scan reported rc=${rc} with an empty snapshot -- a scanner with no literals must not report clean: ${out}"
     log "Test_no_hardcoded_ssot_literal passed"
 }
 
