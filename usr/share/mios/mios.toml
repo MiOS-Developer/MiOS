@@ -27341,6 +27341,21 @@ Service = 'mios-agent-pipe.service'
 WantedBy = 'sockets.target'
 
 # Playable local virtual-pet sample; social features and full device emulation remain separate tasks.
+# Installed-image acceptance for the native MiOS-Mons binary (task 3703). The
+# binary comes from [build.native.categories.apps]; a verifier rejects a missing
+# or dynamically linked executable, a non-TTY launch and a viewport below the
+# detailed sprite floor (min_width cells; min_height raster rows are two per cell).
+[mons_install]
+category = "apps"
+binary = "mios-mons"
+launch_args = ["--sample"]
+quit_key = "q"
+min_cols = 64
+min_rows = 24
+launch_cols = 100
+launch_rows = 40
+launch_timeout_s = 10
+
 [mons]
 renderer = "auto"       # auto, ascii, half-block, quadrant, braille; glyphs are independent of color
 color = "auto"          # auto, mono, ansi, indexed, rgb; NO_COLOR always disables color
