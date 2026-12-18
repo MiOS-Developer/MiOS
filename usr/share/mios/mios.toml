@@ -22372,6 +22372,39 @@ target   = "etc/btop/themes/mios.theme"
 linux   = "~/.config/btop/themes/mios.theme"
 windows = "%LOCALAPPDATA%/btop/themes/mios.theme"
 
+# prepare-root.conf: root-integrity policy, selected by [security].composefs_mode.
+# kind = "mode-select": `modes.<mode>` is the byte-exact body for that mode; a mode with no
+# entry (off) projects nothing. `template` is the committed artifact that gates the surface.
+# The remount mask and the .orig backup stay in automation/77-composefs-verity.sh.
+[dotfiles.registry.prepare-root]
+kind     = "mode-select"
+template = "usr/lib/ostree/prepare-root.conf"
+target   = "usr/lib/ostree/prepare-root.conf"
+mode_key = "security.composefs_mode"
+[dotfiles.registry.prepare-root.modes]
+verity = '''
+# AI-hint: ostree prepare-root (composefs mode, root/etc mount policy); generated from mios.toml [security].composefs_mode by automation/77-composefs-verity.sh.
+[composefs]
+enabled = verity
+
+[root]
+transient = false
+
+[etc]
+transient = false
+'''
+yes = '''
+# AI-hint: ostree prepare-root (composefs mode, root/etc mount policy); generated from mios.toml [security].composefs_mode by automation/77-composefs-verity.sh.
+[composefs]
+enabled = yes
+
+[root]
+transient = false
+
+[etc]
+transient = false
+'''
+
 [dotfiles.registry.oh-my-posh]
 template = "usr/share/mios/theme/templates/oh-my-posh.omp.json.tmpl"
 target   = "usr/share/mios/oh-my-posh/mios.omp.json"

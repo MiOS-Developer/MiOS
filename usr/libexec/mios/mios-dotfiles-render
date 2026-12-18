@@ -30,8 +30,8 @@ _HEX = re.compile(r"#[0-9A-Fa-f]{6}\b")
 _SENTINEL = re.compile(r"@MIOS:([a-z0-9_.-]+)@")
 
 _Fixture = collections.namedtuple("_Fixture", "base expected")
-_Surface = collections.namedtuple("_Surface", "name template target section kind fixture policy edge_props literals",
-                                  defaults=(None,))
+_Surface = collections.namedtuple("_Surface", "name template target section kind fixture policy edge_props literals mode_key modes",
+                                  defaults=(None, None, None))
 # [dotfiles.registry.<name>].literals: how a bool token is spelled. "conf" (default) is btop's
 # True/False; "js" is the JSON/JavaScript true/false a policies.json or a prefs file needs.
 _LITERAL_STYLES = ("conf", "js")
@@ -718,6 +718,26 @@ def _derive_json_merge(surface, merged):
     return _json_merge(owned, base_text)
 
 
+_MODE_OVERRIDE = None  # `render --mode M`: a caller that already validated/defaulted the SSOT mode
+
+
+def _derive_mode_select(surface, merged):
+    """mode-select: the body keyed by the SSOT value at `mode_key`; a mode with no
+    `modes` entry (e.g. `off`) projects NOTHING (None = skip, never an empty file)."""
+    mode = _MODE_OVERRIDE
+    if mode is None:
+        cur = merged
+        for part in surface.mode_key.split("."):
+            cur = cur.get(part) if isinstance(cur, dict) else None
+        mode = cur
+    return surface.modes.get(mode) if isinstance(mode, str) else None
+
+
+def _apply_live_mode_select(surface, merged, current):
+    """mode-select is a build-tree projection only (root-integrity policy); never a HOME apply."""
+    return current
+
+
 def _apply_live_template(surface, merged, current):
     """template apply: today's whole-file overwrite (ignores the live content)."""
     return _derive_template(surface, merged)
@@ -871,6 +891,7 @@ _KINDS = {
     "ini-merge":  (_derive_ini_merge, _apply_live_ini_merge),
     "registry":   (_derive_registry, _apply_live_registry),
     "ssh-merge":  (_derive_ssh_merge, _apply_live_ssh_merge),
+    "mode-select": (_derive_mode_select, _apply_live_mode_select),
 }
 
 
@@ -920,8 +941,17 @@ def _load_surfaces():
             sys.stderr.write(f"[mios-dotfiles-render] FATAL: [dotfiles.registry.{name}] literals="
                              f"{literals!r} -- supported: {', '.join(_LITERAL_STYLES)}\n")
             raise SystemExit(3)
+        mode_key = modes = None
+        if kind == "mode-select":
+            mode_key, modes = cfg.get("mode_key"), cfg.get("modes")
+            if (not isinstance(mode_key, str) or not mode_key or not isinstance(modes, dict)
+                    or not modes or not all(isinstance(v, str) for v in modes.values())):
+                sys.stderr.write(f"[mios-dotfiles-render] FATAL: [dotfiles.registry.{name}] kind=mode-select "
+                                 "MUST declare mode_key (dotted SSOT path) + a non-empty modes table of "
+                                 "mode -> body strings\n")
+                raise SystemExit(3)
         out[name] = _Surface(name, tmpl, art, section, kind, fixture, cfg.get("policy"),
-                             _edge_props(name, cfg), literals)
+                             _edge_props(name, cfg), literals, mode_key, modes)
     if not out:
         sys.stderr.write("[mios-dotfiles-render] FATAL: mios.toml [dotfiles.registry.*] is "
                          "empty/absent -- no surface can be projected. If you just added the "
@@ -1059,8 +1089,11 @@ def _write_atomic(path, text):
             os.unlink(tmp)
 
 
-def cmd_render(names):
+def cmd_render(names, out_path=None):
     merged = mios_toml.load_merged(mios_toml.layer_paths())
+    if out_path is not None and len(names) != 1:
+        sys.stderr.write("[mios-dotfiles-render] FATAL: --out needs exactly one surface name\n")
+        return 2
     n = 0
     for name in (names or SURFACES):
         surface = SURFACES[name]
@@ -1069,10 +1102,13 @@ def cmd_render(names):
             sys.stderr.write(f"[mios-dotfiles-render] skip {name}: no template ({surface.template}) -- run `capture {name}`\n")
             continue
         out = _KINDS[surface.kind][0](surface, merged)  # derive_fn -> committed bytes
+        if out is None:
+            print(f"[mios-dotfiles-render] skip {name}: SSOT mode projects nothing (kind={surface.kind})")
+            continue
         art_rel = _committed_path(surface)
-        art_abs = os.path.join(ROOT, art_rel)
+        art_abs = out_path or os.path.join(ROOT, art_rel)
         _write_atomic(art_abs, out)
-        print(f"[mios-dotfiles-render] rendered {name} -> {art_rel}")
+        print(f"[mios-dotfiles-render] rendered {name} -> {out_path or art_rel}")
         n += 1
     return 0
 
@@ -1161,6 +1197,8 @@ def cmd_check(names):
             drift.append(f"{name}: artifact missing ({art_rel})")
             continue
         want = _KINDS[surface.kind][0](surface, merged)  # derive_fn -> committed bytes
+        if want is None:
+            continue  # mode projects nothing (e.g. composefs_mode=off): no committed bytes to gate
         got = _read(art_abs)
         if want != got:
             wl, gl = want.splitlines(), got.splitlines()
@@ -1357,6 +1395,7 @@ def main(argv):
         sys.stderr.write(
             "usage: mios-dotfiles-render <render|check|capture|apply|diff> [surface...]\n"
             "  render [names]   write build-tree artifacts from templates (default: all registered)\n"
+            "                   [--out PATH] one surface to PATH; [--mode M] force a mode-select mode\n"
             "  check  [names]   diff committed artifact vs SSOT projection (drift-gate; exit 1 on drift)\n"
             "  capture <names|all>  templatize existing artifact(s), self-verifying the round-trip\n"
             "  apply  [names] [--dry-run]  write rendered surface(s) to LIVE HOME (backs up existing)\n"
@@ -1388,7 +1427,22 @@ def _expand_names(rest):
 
 def _dispatch(cmd, rest):
     if cmd == "render":
-        return cmd_render(_expand_names(rest))
+        global _MODE_OVERRIDE
+        out_path = None
+        args = list(rest)
+        for flag in ("--out", "--mode"):
+            if flag in args:
+                i = args.index(flag)
+                if i + 1 >= len(args):
+                    sys.stderr.write(f"[mios-dotfiles-render] FATAL: {flag} needs a value\n")
+                    return 2
+                val = args[i + 1]
+                del args[i:i + 2]
+                if flag == "--out":
+                    out_path = val
+                else:
+                    _MODE_OVERRIDE = val
+        return cmd_render(_expand_names(args), out_path)
     if cmd == "check":
         return cmd_check(_expand_names(rest))
     if cmd == "capture":

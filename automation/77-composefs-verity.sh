@@ -63,19 +63,13 @@ if [[ -f "$conf" ]]; then
 fi
 
 mios_log "Writing $conf with composefs mode=${MODE}"
-# The hint is part of the projection: the tracked copy is gated byte-for-byte
-# against this output (check_composefs_projection) and must carry a header.
-cat > "$conf" <<EOF
-# AI-hint: ostree prepare-root (composefs mode, root/etc mount policy); generated from mios.toml [security].composefs_mode by automation/77-composefs-verity.sh.
-[composefs]
-enabled = ${MODE}
-
-[root]
-transient = false
-
-[etc]
-transient = false
-EOF
+# Render half: the mode-select surface [dotfiles.registry.prepare-root] owns the bytes
+# (the tracked copy is gated against them by check_composefs_projection). The .orig
+# backup above and the remount mask below stay here: they mutate the live root.
+_render="${MIOS_DOTFILES_RENDER:-$(dirname "$SCRIPT_DIR")/usr/libexec/mios/mios-dotfiles-render}"
+[[ -x "$_render" ]] || _render=/usr/libexec/mios/mios-dotfiles-render
+install -d "$(dirname "$conf")"
+"$_render" render prepare-root --mode "$MODE" --out "$conf"
 
 if [[ -z "${COMPOSEFS_CONF:-}" && "$MODE" == "verity" && "$MASK_REMOUNT" =~ ^(true|TRUE|1|yes|YES)$ ]]; then
     etc_systemd="${SYSTEMD_ETC_DIR:-/etc/systemd/system}"
