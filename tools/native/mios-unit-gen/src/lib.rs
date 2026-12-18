@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod ordering;
 pub mod tmux_desktop;
 pub mod tmux_os;
 use tmux_os::render_tmux_keys;
@@ -19,6 +20,8 @@ pub enum UnitGenError {
     Toml(#[from] toml::de::Error),
     #[error("Golden master verification error: {0}")]
     GoldenMaster(String),
+    #[error("unit ordering error: {0}")]
+    Ordering(String),
 }
 
 /// First line of every drop-in this projection writes. A projection path that
@@ -1483,6 +1486,10 @@ fn render_units_mode(
     ssot_toml: &str,
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
+    let order = ordering::check_ordering(ssot_toml, None)?;
+    if order.failed() {
+        return Err(UnitGenError::Ordering(order.errors().join("; ")));
+    }
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
