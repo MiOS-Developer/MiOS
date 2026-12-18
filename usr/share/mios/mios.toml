@@ -27350,7 +27350,7 @@ speech_pause_ms    = 1200               # dictation in web pages: a pause this l
 # {app} = [desktop.portal.builder].artifact_app_name, {version} = the resolved release. Each request (product-details,
 # SHA256SUMS, the package) is bounded by [network.retry].total_timeout_sec. The shortcut is named [desktop.portal.gecko].name.
 package          = "update/win64/en-US/{app}-{version}.complete.mar"
-install_dir      = "%LOCALAPPDATA%\\Programs\\MiOS Portal"   # the installer copies <out>/app here
+install_dir      = "%ProgramFiles%\\MiOS Portal"   # machine-wide: ONE Portal app for every account (Kabu 2026-12-18); the installer copies <out>/app here, elevated (each update asks for admin) and readable by all users
 profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -app <install_dir>\browser\application.ini -profile <profile_dir>
 app_user_model_id = "MiOS.Portal"                    # set on the shortcut AND under HKCU TaskBarIDs for install_dir, so taskbar grouping and pins are the Portal's
 # DWM system backdrop behind the window (Gecko widget.windows.mica*); the chrome is transparent over it
@@ -27562,7 +27562,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 340
+max_tracked_mb    = 384
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.

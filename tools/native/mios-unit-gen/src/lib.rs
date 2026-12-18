@@ -2571,12 +2571,95 @@ fn project_scope(root: &Path, user: bool) -> Result<Projection, UnitGenError> {
             }
         }
     }
+    let doc: toml::Value = toml::from_str(&ssot)?;
     for name in shipped_units(&unit_dir) {
-        if !rendered.contains_key(&name) {
+        if !rendered.contains_key(&name) && !is_blade_fanout(root, &doc, user, &name) {
             p.undeclared.push(name);
         }
     }
     Ok(p)
+}
+
+/// A drop-in the bake itself fans out (automation/48-mios-dropin-fanout.sh), so `[blade.requires]` is its
+/// declaration: the SSOT asks for that capability on that service, the file sits in the service's own scope
+/// (`[quadlets.scope].user`), and it is the capability's template byte for byte. Anything else stays undeclared.
+fn is_blade_fanout(root: &Path, doc: &toml::Value, user: bool, name: &str) -> bool {
+    let Some((unit, capability)) = name
+        .strip_suffix(".conf")
+        .and_then(|n| n.split_once(".d/50-blade-"))
+    else {
+        return false;
+    };
+    let names = [unit, unit.strip_suffix(".service").unwrap_or(unit)];
+    let in_list = |v: Option<&toml::Value>, wanted: &str| match v {
+        Some(toml::Value::String(s)) => s.trim() == wanted,
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .any(|x| x.as_str().is_some_and(|s| s.trim() == wanted)),
+        _ => false,
+    };
+    let requires = doc.get("blade").and_then(|b| b.get("requires"));
+    let Some(service) = names
+        .iter()
+        .find(|n| in_list(requires.and_then(|r| r.get(**n)), capability))
+    else {
+        return false;
+    };
+    let user_scope = doc
+        .get("quadlets")
+        .and_then(|q| q.get("scope"))
+        .and_then(|s| s.get("user"));
+    if in_list(user_scope, service) != user {
+        return false;
+    }
+    let scope = if user { "user" } else { "system" };
+    let shipped = fs::read(root.join("usr/lib/systemd").join(scope).join(name));
+    let template = fs::read(root.join(DROPINS).join(format!("blade-{capability}.conf")));
+    matches!((shipped, template), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(test)]
+mod blade_fanout_tests {
+    use super::*;
+
+    const SSOT: &str = "[blade.requires]\nmios-ide = \"service-plane\"\nmios-sys = [\"service-plane\"]\n[quadlets.scope]\nuser = [\"mios-ide\"]\n";
+
+    fn tree(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("mios-fanout-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (path, body) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn only_the_declared_fan_out_of_a_template_counts_as_declared() {
+        const USER: &str = "usr/lib/systemd/user";
+        let template = ("usr/share/mios/dropins/blade-service-plane.conf", "[Unit]\n");
+        let ide = "mios-ide.service.d/50-blade-service-plane.conf";
+        let undeclared = |tag: &str, scope_user: bool, path: String, body: &str| {
+            let root = tree(
+                tag,
+                &[("usr/share/mios/mios.toml", SSOT), template, (&path, body)],
+            );
+            let found = project_scope(&root, scope_user).unwrap().undeclared;
+            fs::remove_dir_all(&root).unwrap();
+            found
+        };
+        assert!(undeclared("ok", true, format!("{USER}/{ide}"), "[Unit]\n").is_empty());
+        let system = "mios-sys.service.d/50-blade-service-plane.conf";
+        let path = format!("usr/lib/systemd/system/{system}");
+        assert!(undeclared("sys", false, path, "[Unit]\n").is_empty());
+        // Negative controls: edited, wrong scope, not required, and an ordinary undeclared unit.
+        assert_eq!(undeclared("edit", true, format!("{USER}/{ide}"), "[Unit]\nX=1\n"), [ide]);
+        assert_eq!(undeclared("scope", true, format!("{USER}/{system}"), "[Unit]\n"), [system]);
+        let other = "mios-other.service.d/50-blade-service-plane.conf";
+        assert_eq!(undeclared("req", true, format!("{USER}/{other}"), "[Unit]\n"), [other]);
+        assert_eq!(undeclared("unit", true, format!("{USER}/x.service"), "[Unit]\n"), ["x.service"]);
+    }
 }
 
 #[cfg(test)]
