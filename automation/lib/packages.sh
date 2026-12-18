@@ -21,6 +21,27 @@ _resolve_mios_toml() {
     return 1
 }
 
+# Native resolver (task_1625): `miosd packages list|enabled <section>` reads the same
+# MIOS_TOML > ~/.config > /etc > /ctx > /usr/share cascade through the typed TOML model.
+# MIOS_PACKAGES_NATIVE=0 forces the awk helpers below; an absent or failing binary
+# (rc outside 0/1/12/13, e.g. usage error) falls back to them as well. dnf stays shell.
+_miosd_packages_bin() {
+    [[ "${MIOS_PACKAGES_NATIVE:-1}" == "0" ]] && return 1
+    local b="${MIOSD_BIN:-}"
+    [[ -n "$b" && -x "$b" ]] && { printf '%s\n' "$b"; return 0; }
+    b="$(command -v miosd 2>/dev/null)" || return 1
+    printf '%s\n' "$b"
+}
+
+# Sets _PKG_NATIVE_OUT / _PKG_NATIVE_RC; returns 0 when the native answer is usable.
+_miosd_packages() {
+    local bin
+    bin="$(_miosd_packages_bin)" || return 1
+    _PKG_NATIVE_OUT="$("$bin" packages "$@" 2>/dev/null)"
+    _PKG_NATIVE_RC=$?
+    case "$_PKG_NATIVE_RC" in 0|1|12|13) return 0 ;; *) return 1 ;; esac
+}
+
 _get_package_list_from_toml() {
     local category="$1"
     local file="$2"
@@ -182,6 +203,13 @@ get_packages_from_toml() {
     # The explicit file is the highest priority layer for the whole closure,
     # including required children, rather than only the root's raw pkgs.
     local MIOS_TOML="${file:-${MIOS_TOML:-}}"
+    if _miosd_packages list "$category"; then
+        case "$_PKG_NATIVE_RC" in
+            0) printf '%s \n' "$_PKG_NATIVE_OUT"; return 0 ;;
+            12) return 2 ;;
+            *) echo "[packages.sh] ERROR: [packages.$category].pkgs is empty or undefined" >&2; return 1 ;;
+        esac
+    fi
     toml_pkgs="$(_get_package_closure "$category")" || return 1
     printf '%s\n' "$toml_pkgs" | awk '{ for (i = 1; i <= NF; i++) if (!seen[$i]++) printf "%s ", $i } END { print "" }'
 }
@@ -189,6 +217,14 @@ get_packages_from_toml() {
 get_packages() {
     local category="$1"
     local toml_pkgs
+    if _miosd_packages list "$category"; then
+        case "$_PKG_NATIVE_RC" in
+            0) printf '%s\n' "$_PKG_NATIVE_OUT"; return 0 ;;
+            13) return 0 ;;
+            12) return 2 ;;
+            *) return 1 ;;
+        esac
+    fi
     # Preserve the optional reader's empty result for an absent root section.
     # A declared root with a missing/disabled/cyclic dependency still fails.
     if _get_raw_packages "$category" >/dev/null; then
@@ -225,6 +261,10 @@ source "${_PKG_DIR}/common.sh"
 _is_section_enabled() {
     local section="$1"
     local cand result
+    if _miosd_packages enabled "$section"; then
+        [[ "$_PKG_NATIVE_RC" == "0" ]]
+        return
+    fi
     for cand in \
         "${MIOS_TOML:-}" \
         "${HOME:-/root}/.config/mios/mios.toml" \
