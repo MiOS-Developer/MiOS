@@ -1,0 +1,5 @@
+```console
+$ mios-dotfiles-render check gitconfig
+[mios-dotfiles-render] PASS: 43 theme surface(s) match the SSOT projection
+
+```

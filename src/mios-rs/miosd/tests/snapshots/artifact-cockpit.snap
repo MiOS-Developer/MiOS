@@ -1,0 +1,11 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+# AI-hint: Cockpit web console settings projected from mios.toml [cockpit]; regenerate with mios-unit-gen cockpit, never edit.
+# Cockpit configuration file
+[WebService]
+AllowUnencrypted = true
+LoginTo = false
+
+[Session]
+IdleTimeout = 0

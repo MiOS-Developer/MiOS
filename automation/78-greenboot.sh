@@ -23,6 +23,8 @@ do
     fi
 done
 
+# The check logic is `miosd healthcheck` (wanted.d/45-mios-healthcheck.sh, warn-only); this stage only
+# enables and chmods. Follow-on: greenboot-rs (F43) replaces the runner, not the checks.
 chmod +x /usr/lib/greenboot/check/required.d/*.sh 2>/dev/null || true
 chmod +x /etc/greenboot/check/required.d/*.sh 2>/dev/null || true
 chmod +x /etc/greenboot/check/wanted.d/*.sh   2>/dev/null || true

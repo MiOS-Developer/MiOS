@@ -1,0 +1,67 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* AI-hint: MiOS-Portal chrome CSS, baked into omni.ja: Surfer's theme include patch makes
+   browser-shared.css %include this file. The window's colours from [colors]/[theme.shell], a transparent page stack and
+   no toolbar or window controls. The page layout and the two side panels are styled by the startup file
+   (portal-autoconfig.cfg.tmpl) alone. Rendered by mios-dotfiles-render.
+   AI-related: usr/share/mios/mios.toml, usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl,
+   src/mios-portal/install/browser/defaults/preferences/mios-portal.js, src/mios-portal/src/browser/themes/shared/ */
+
+:root, #main-window {
+  color-scheme: dark !important;
+  --mios-chrome-fill: color-mix(in srgb, #363450 22%, transparent);
+  --mios-chrome-outline: color-mix(in srgb, #B7C9D7 14%, transparent);
+  --mios-chrome-radius: 28px;
+  --lwt-accent-color: transparent !important;
+  --lwt-text-color: #E7DFD3 !important;
+  --toolbox-bgcolor: transparent !important;
+  --toolbox-bgcolor-inactive: transparent !important;
+  --toolbar-bgcolor: var(--mios-chrome-fill) !important;
+  --toolbar-color: #E7DFD3 !important;
+  --toolbar-field-background-color: var(--mios-chrome-fill) !important;
+  --toolbar-field-color: #E7DFD3 !important;
+  --focus-outline-color: #D4A98F !important;
+  --tab-selected-bgcolor: color-mix(in srgb, #D4A98F 14%, transparent) !important;
+  --sidebar-background-color: transparent !important;
+  --sidebar-text-color: #E7DFD3 !important;
+  --sidebar-border-color: transparent !important;
+  --sidebar-divider-color: var(--mios-chrome-outline) !important;
+}
+
+/* Glass: the window and the page stack are transparent (browser.tabs.allow_transparent_browser),
+   so Hyprglass shows through; toolbars and sidebars take the shell glass fill. */
+#main-window, #browser, #tabbrowser-tabbox, #tabbrowser-tabpanels, .browserContainer, .browserStack, browser {
+  background-color: transparent !important;
+}
+#navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box, #sidebar-header {
+  background-color: transparent !important;
+  color: #E7DFD3 !important;
+}
+
+/* The toolbar is there only while it is typed in (the address field's key). */
+#navigator-toolbox:not(:focus-within) {
+  max-height: 0 !important;
+  min-height: 0 !important;
+  height: 0 !important;
+  overflow: hidden !important;
+  border: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+#TabsToolbar, #PersonalToolbar, #sidebar-header {
+  display: none !important;
+}
+
+/* No window controls: minimise/maximise/close belong to the shell. */
+@media -moz-pref("mios.portal.hide-window-controls") {
+  .titlebar-buttonbox-container, .titlebar-spacer {
+    display: none !important;
+  }
+}
