@@ -5607,6 +5607,17 @@ def check_portal_product() -> int:
     return 0
 
 
+def check_config_history() -> int:
+    """VECTOR-05: config_event time-travel plan restores prior state (two-sided)."""
+    import subprocess
+    root = os.environ.get("MIOS_DRIFT_ROOT") or os.getcwd()
+    t = os.path.join(root, "usr/libexec/mios/test_config_history.py")
+    if not os.path.isfile(t):
+        print("config-history: %s missing" % t, file=sys.stderr)
+        return 1
+    return subprocess.run([sys.executable, t]).returncode
+
+
 _SUBCOMMAND_NAMES = (
     "agent-schema",
     "firstboot-tier", "bound-image-store", "cephfs-ssot", "verb-stub-backends", "no-bare-port-literals",
@@ -5631,6 +5642,7 @@ _SUBCOMMAND_NAMES = (
     "unit-dependency-closure", "docs-ratchet", "generator-host-parity",
     "doc-port-scheme", "blade-reconcile-schema", "memory-poisoning-scan",
     "preset-roster-complete", "portal-product", "no-adhoc-httpx-client", "hex-literal-leak",
+    "config-history",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 
