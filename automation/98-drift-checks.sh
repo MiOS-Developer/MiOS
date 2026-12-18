@@ -1341,6 +1341,17 @@ check_template_conformance() {
     fi
 }
 
+check_template_registry() {
+    _need_python || return 0
+    local out
+    if out=$("$PYTHON" "$ROOT/usr/libexec/mios/check-template-registry" --root "$ROOT" 2>&1); then
+        echo "[98-drift-checks]   [templates.*] registry: schema valid, templates dir bijective"
+    else
+        printf '%s\n' "$out" >&2
+        _violation "[templates.*] registry is malformed or out of step with usr/share/mios/templates/"
+    fi
+}
+
 # --- kargs.d managed files match the mios.toml [kargs] projection ---
 check_kargs_projection() {
     _need_python || return 0
@@ -4193,6 +4204,7 @@ main() {
     check_resolver_twin_parity
     check_resolver_twin_equivalence
     check_template_conformance
+    check_template_registry
     check_kargs_projection
     check_greenboot_enablement
     check_greenboot

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# AI-hint: Meta-lint of the [templates.*] registry in mios.toml: field schema plus templates-dir <-> registry bijection.
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/templates/, usr/libexec/mios/check-template-conformance, automation/98-drift-checks.sh
+# AI-doc: usr/share/doc/mios/manual/tests.md
+"""Validate the [templates.*] table itself (task 1917).
+
+Per type: `match` compiles and is anchored ^...$; `comment` (when present) is in
+[template_registry].comment_styles; `required_markers`/`required_ordered` are
+string lists. Bijection: every registered type has an entry (file, or directory for emit = "directory") named for it under
+usr/share/mios/templates/ and every entry there has a registered type
+([template_registry].non_template_entries lists the non-type files allowed there).
+
+Usage: check-template-registry [--root DIR]   (exit 1 on any violation)
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+import tomllib
+
+# [templates.<name>] sub-tables that are not template types.
+NON_TYPES = {"placeholders"}
+
+
+def lint(root: str) -> list[str]:
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        ssot = tomllib.load(fh)
+    reg = ssot.get("templates", {})
+    cfg = ssot.get("template_registry", {})
+    styles = cfg.get("comment_styles")
+    if not isinstance(styles, list) or not styles:
+        return ["[template_registry].comment_styles missing or empty in mios.toml"]
+    ignore = set(cfg.get("non_template_entries", []))
+    errs: list[str] = []
+    types = {k: v for k, v in reg.items() if k not in NON_TYPES}
+    for name, t in sorted(types.items()):
+        if not isinstance(t, dict):
+            errs.append(f"[templates.{name}] is not a table")
+            continue
+        m = t.get("match")
+        if not isinstance(m, str):
+            errs.append(f"[templates.{name}] match missing or not a string")
+        else:
+            try:
+                re.compile(m)
+            except re.error as exc:
+                errs.append(f"[templates.{name}] match does not compile: {exc}")
+            if not all(alt.startswith("^") and alt.endswith("$")
+                       for alt in re.split(r"(?<!\\)\|(?=\^)", m)):
+                errs.append(f"[templates.{name}] match is not anchored ^...$: {m}")
+        if "comment" in t and t["comment"] not in styles:
+            errs.append(f"[templates.{name}] comment {t['comment']!r} not in {styles}")
+        for key in ("required_markers", "required_ordered"):
+            if key in t and not (isinstance(t[key], list) and all(isinstance(x, str) for x in t[key])):
+                errs.append(f"[templates.{name}] {key} must be a list of strings")
+    tdir = os.path.join(root, "usr/share/mios/templates")
+    present = set(os.listdir(tdir)) if os.path.isdir(tdir) else set()
+    files = {e for e in present if os.path.exists(os.path.join(tdir, e))}
+    for name in sorted(set(types) - files):
+        errs.append(f"[templates.{name}] has no usr/share/mios/templates/{name} entry")
+    for entry in sorted(present - set(types) - ignore):
+        errs.append(f"usr/share/mios/templates/{entry} has no [templates.{entry}] registry entry")
+    return errs
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../..")))
+    errs = lint(ap.parse_args().root)
+    for e in errs:
+        print(f"check-template-registry: {e}", file=sys.stderr)
+    return 1 if errs else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

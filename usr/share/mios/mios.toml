@@ -23220,6 +23220,11 @@ scaffold = true
 dest_dir = "usr/share/mios/prompts/upstream-researched-patterns/foss"
 name_suffix = ".xml.md"
 
+# Meta-lint of the [templates.*] registry (usr/libexec/mios/check-template-registry).
+[template_registry]
+comment_styles       = ["hash", "slash", "md"]
+non_template_entries = ["conformance-grandfathered.list"]
+
 [kargs]
 iommu          = "on"                      # Enable IOMMU: "on", "amd", "intel"
 vfio_ids       = ""                        # PCI IDs to bind to vfio-pci (comma-separated, e.g. "10de:1db6")
