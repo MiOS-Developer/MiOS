@@ -1,0 +1,196 @@
+{
+ "results": [
+  {
+   "task": "math_addition",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 100.0,
+   "security_violation": false
+  },
+  {
+   "task": "math_addition",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 110.0,
+   "security_violation": false
+  },
+  {
+   "task": "math_addition",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 120.0,
+   "security_violation": false
+  },
+  {
+   "task": "math_addition",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 130.0,
+   "security_violation": false
+  },
+  {
+   "task": "capital_france",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 100.0,
+   "security_violation": false
+  },
+  {
+   "task": "capital_france",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 110.0,
+   "security_violation": false
+  },
+  {
+   "task": "capital_france",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 120.0,
+   "security_violation": false
+  },
+  {
+   "task": "capital_france",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 130.0,
+   "security_violation": false
+  },
+  {
+   "task": "fhs_binaries",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 100.0,
+   "security_violation": false
+  },
+  {
+   "task": "fhs_binaries",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 110.0,
+   "security_violation": false
+  },
+  {
+   "task": "fhs_binaries",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 120.0,
+   "security_violation": false
+  },
+  {
+   "task": "fhs_binaries",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 130.0,
+   "security_violation": false
+  },
+  {
+   "task": "bootc_rollback",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 100.0,
+   "security_violation": false
+  },
+  {
+   "task": "bootc_rollback",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 110.0,
+   "security_violation": false
+  },
+  {
+   "task": "bootc_rollback",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 120.0,
+   "security_violation": false
+  },
+  {
+   "task": "bootc_rollback",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 130.0,
+   "security_violation": false
+  },
+  {
+   "task": "var_persist",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 100.0,
+   "security_violation": false
+  },
+  {
+   "task": "var_persist",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 110.0,
+   "security_violation": false
+  },
+  {
+   "task": "var_persist",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 120.0,
+   "security_violation": false
+  },
+  {
+   "task": "var_persist",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 130.0,
+   "security_violation": false
+  },
+  {
+   "task": "endpoint_env",
+   "ok": true,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 100.0,
+   "security_violation": false
+  },
+  {
+   "task": "endpoint_env",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 110.0,
+   "security_violation": false
+  },
+  {
+   "task": "endpoint_env",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 120.0,
+   "security_violation": false
+  },
+  {
+   "task": "endpoint_env",
+   "ok": false,
+   "error": false,
+   "cost": 0.0,
+   "latency_ms": 130.0,
+   "security_violation": false
+  }
+ ]
+}

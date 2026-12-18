@@ -298,3 +298,25 @@ def dgm_gate(baseline_records: Sequence[dict] | dict,
     """Full Darwin Gödel Machine (DGM) self-improvement gate."""
     return verify_positive_delta(baseline_records, candidate_records, k=k, min_delta=min_delta)
 
+
+# Metrics a frozen-suite gate compares; each is higher-is-better.
+GATE_METRICS = ("pass_at_1", "pass_at_k", "pass_hat_k", "pass_and_k_rate")
+
+def check_baseline(report: dict, baseline: dict, tolerance: float = 0.0) -> tuple[bool, list]:
+    """Regression gate: every GATE_METRICS value in `report` must be >= the
+    recorded baseline value minus `tolerance`. A missing metric, a differing k
+    or a non-numeric value is a regression, never a silent pass."""
+    base = (baseline or {}).get("metrics") or {}
+    regs = []
+    if int((baseline or {}).get("k", report.get("k", 0)) or 0) != int(report.get("k", 0) or 0):
+        regs.append(f"k mismatch: baseline k={baseline.get('k')} vs run k={report.get('k')}")
+    tol = max(0.0, float(tolerance or 0.0))
+    for m in GATE_METRICS:
+        try:
+            b, v = float(base[m]), float(report[m])
+        except (KeyError, TypeError, ValueError):
+            regs.append(f"{m}: missing or non-numeric in baseline/report")
+            continue
+        if v < b - tol - 1e-9:
+            regs.append(f"{m} regressed: {v:.4f} < baseline {b:.4f} (tolerance {tol:.4f})")
+    return (not regs), regs

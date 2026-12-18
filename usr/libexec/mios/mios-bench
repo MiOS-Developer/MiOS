@@ -13,6 +13,10 @@ benchmark runner (SWE-bench / OSWorld / tau-bench). This is that harness.
       (or {"results":[...]}) and prints the CLASSic rollup + mean pass@k / pass^k
       grouped by task. Pure -- no endpoint needed.
 
+  mios-bench score --suite <dir> [--results fresh.json] [--k 4] [--record-baseline]
+      Frozen-suite gate (usr/share/mios/eval): exit 1 if any of pass@1, pass@k,
+      pass^k, pass&k fall below baseline.json, or suite.json drifted.
+
   mios-bench run <suite.json> [--k 8] [--endpoint URL] [--out results.json]
       Drives the agent-pipe endpoint. suite = JSON list of
         [{"task","prompt","expect": "<substring>" | ["any","of"]}, ...].
@@ -75,7 +79,7 @@ def _report(records: list, k: int, total_duration: float = None) -> dict:
     classic = mb.classic_rollup(records, k=k)
     
     n = len(records)
-    avg_wait = sum(r.get("latency_ms", 0.0) for r in records) / max(1, n) / 1000.0
+    avg_wait = sum(float((r.get("latency_ms") if isinstance(r, dict) else 0) or 0.0) for r in records) / max(1, n) / 1000.0
     throughput = n / max(0.001, total_duration) if total_duration else 0.0
 
     return {
@@ -146,7 +150,72 @@ def _print_verification_table(rep: dict):
         print(l)
 
 
+def _sha256(path: str) -> str:
+    import hashlib
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def cmd_score_suite(args: argparse.Namespace) -> int:
+    """Score the frozen suite directory (suite.json, frozen-trials.json,
+    baseline.json) and fail on any regression below the recorded baseline.
+    --results substitutes fresh trials (e.g. `run --out`) for the frozen ones."""
+    d = args.suite
+    if not os.path.isdir(d):
+        sys.stderr.write(f"mios-bench: suite directory not found: {d}\n")
+        return 2
+    suite_p = os.path.join(d, "suite.json")
+    base_p = os.path.join(d, "baseline.json")
+    try:
+        suite = _load_json(suite_p)
+        records = _records_of(_load_json(args.results_opt or os.path.join(d, "frozen-trials.json")))
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"mios-bench: cannot load suite: {e}\n")
+        return 2
+    k = max(1, int(args.k))
+    names = {str(s.get("task")) for s in suite if isinstance(s, dict)}
+    counts: dict = {}
+    for r in records:
+        if isinstance(r, dict):
+            counts[str(r.get("task"))] = counts.get(str(r.get("task")), 0) + 1
+    problems = [f"suite task has no trials: {t}" for t in sorted(names - set(counts))]
+    problems += [f"trials for task not in suite: {t}" for t in sorted(set(counts) - names)]
+    problems += [f"task {t} has {n} trials, needs >= k={k}" for t, n in sorted(counts.items()) if t in names and n < k]
+    if problems:
+        for pr in problems:
+            sys.stderr.write(f"mios-bench: {pr}\n")
+        return 1
+    rep = _report(records, k)
+    _print_table(rep)
+    if args.record_baseline:
+        doc = {"k": k, "suite_sha256": _sha256(suite_p),
+               "metrics": {m: rep[m] for m in mb.GATE_METRICS}}
+        with open(base_p, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        print(f"baseline recorded: {base_p}")
+        return 0
+    try:
+        baseline = _load_json(base_p)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"mios-bench: no recorded baseline ({e}); run with --record-baseline\n")
+        return 2
+    ok, regs = mb.check_baseline(rep, baseline, args.tolerance)
+    if baseline.get("suite_sha256") != _sha256(suite_p):
+        ok = False
+        regs.append("suite.json changed since the baseline was recorded; re-record deliberately")
+    for r in regs:
+        print(f"  REGRESSION: {r}")
+    print("VERDICT: " + ("[PASS] at or above baseline" if ok else "[FAIL] below baseline"))
+    return 0 if ok else 1
+
+
 def cmd_score(args: argparse.Namespace) -> int:
+    if getattr(args, "suite", None):
+        return cmd_score_suite(args)
+    if not args.results:
+        sys.stderr.write("mios-bench score: results JSON or --suite DIR required\n")
+        return 2
     records = _records_of(_load_json(args.results))
     if not records:
         sys.stderr.write("mios-bench: no trial records found\n")
@@ -280,7 +349,11 @@ def main() -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     ps = sub.add_parser("score", help="score a results JSON (offline)")
-    ps.add_argument("results")
+    ps.add_argument("results", nargs="?", default="")
+    ps.add_argument("--suite", default="", help="frozen suite directory: score its trials and gate on its recorded baseline")
+    ps.add_argument("--results", dest="results_opt", default="", help="with --suite: score these trials instead of frozen-trials.json")
+    ps.add_argument("--record-baseline", action="store_true", help="with --suite: write baseline.json from this run")
+    ps.add_argument("--tolerance", type=float, default=0.0, help="with --suite: allowed drop per metric")
     ps.add_argument("--k", type=int, default=8)
     ps.add_argument("--baseline", default="", help="optional baseline results JSON for delta comparison")
     ps.add_argument("--json", action="store_true", help="output JSON format")
