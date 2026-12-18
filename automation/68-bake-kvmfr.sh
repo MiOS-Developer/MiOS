@@ -84,6 +84,35 @@ depmod -a -b /usr "$KVER" || mios_warn "Depmod failed"
 source "$(dirname "$0")/lib/module-sign.sh"
 mios_sign_modules "$KVER" "/usr/lib/modules/$KVER/extra/kvmfr"
 
+# mios_verify_module_signatures ROOT ENFORCE: every extra/*.ko[.xz|.zst] under ROOT must carry a module
+# signature (modinfo -F sig_id, else the appended-signature magic). ENFORCE=true fails the bake.
+mios_verify_module_signatures() {
+    local root="$1" enforce="$2" ko tmp n=0 bad=0 sid
+    while IFS= read -r -d '' ko; do
+        n=$((n+1)); sid=""
+        case "$ko" in
+            *.ko.xz)  tmp="$(mktemp)"; xz -dc -- "$ko" > "$tmp" 2>/dev/null || true ;;
+            *.ko.zst) tmp="$(mktemp)"; zstd -qdc -- "$ko" > "$tmp" 2>/dev/null || true ;;
+            *)        tmp="" ;;
+        esac
+        local f="${tmp:-$ko}"
+        sid="$(modinfo -F sig_id "$f" 2>/dev/null || true)"
+        if [[ -z "$sid" ]] && tail -c 28 "$f" 2>/dev/null | grep -aq '~Module signature appended~'; then sid=pkcs7; fi
+        [[ -n "$tmp" ]] && rm -f "$tmp"
+        if [[ -z "$sid" ]]; then bad=$((bad+1)); mios_warn "UNSIGNED out-of-tree module: $ko"; fi
+    done < <(find "$root" -type f \( -name '*.ko' -o -name '*.ko.xz' -o -name '*.ko.zst' \) -print0 2>/dev/null)
+    if (( bad )) && [[ "$enforce" == true ]]; then
+        mios_warn "enforce_module_signing: $bad of $n out-of-tree module(s) unsigned; failing the bake"
+        return 1
+    fi
+    mios_log "Module signature check: $((n-bad))/$n signed (enforce=$enforce)"
+    return 0
+}
+_ENFORCE="${MIOS_SECURITY_SECUREBOOT_ENFORCE_MODULE_SIGNING:-$(sed -n '/^\[security\.secureboot\]/,/^\[/{s/^enforce_module_signing[[:space:]]*=[[:space:]]*\(true\|false\).*/\1/p}' "$(dirname "$0")/../usr/share/mios/mios.toml" /usr/share/mios/mios.toml 2>/dev/null | head -1)}"
+if [[ "${MIOS_VERIFY_FUNCTIONS_ONLY:-}" != 1 ]]; then
+    mios_verify_module_signatures "/usr/lib/modules/$KVER/extra" "${_ENFORCE:-false}" || exit 1
+fi
+
 # fetch-verify (task_1645): this bake fetches no git source; the COPR build input is recorded by NEVRA.
 _FV_SBOM="${MIOS_BUILD_FETCH_VERIFY_SBOM:-/usr/share/mios/artifacts/sbom/fetch-refs.tsv}"
 if command -v miosd >/dev/null 2>&1 && miosd fetch-verify --help >/dev/null 2>&1; then
