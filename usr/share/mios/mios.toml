@@ -2430,7 +2430,7 @@ essentials = ["identity.username", "identity.hostname", "identity.fullname", "us
 groups = [
   { id = "setup", label = "MiOS setup", text = "Who you are, how MiOS looks and what your assistant is called.", applies = "after the next restart", tables = [] },
   { id = "people", label = "People and sign-in", text = "Accounts, passwords, keys, language and time.", applies = "after the next restart", tables = ["identity", "user", "accounts", "shared_login", "auth", "passport", "agent_passport", "ssh", "gitconfig", "portal", "locale"] },
-  { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "variants"] },
+  { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
   { id = "input-devices", label = "Keyboard, mouse and controller", text = "Shortcuts and what each button does.", applies = "after you sign in again", tables = ["keybindings"] },
   { id = "assistant", label = "MiOS AI", text = "Your assistant, its models, memory and web research.", applies = "after the next restart", tables = ["mios", "ai", "browser_ai", "nodes", "lanes", "llamacpp", "gpu", "hwcaps", "owui", "web_research", "search", "knowledge", "memory", "lsfs", "pgvector", "database", "finetune", "artifacts"] },
   { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
@@ -23711,6 +23711,28 @@ uid         = "1000"
 gid         = "1000"
 filename    = "mockname.py"
 path        = "usr/lib/mios/agent-pipe/mios_pipe/mockname.py"
+
+# ----------------------------------------------------------------------------
+# [template_gate] -- `just template-gate` (tools/template-gate.sh): the template
+# toolchain in strangler-fig order, plus the no-delete-before-parity guard.
+# ----------------------------------------------------------------------------
+[template_gate]
+# Run in this order as ONE gate; the first failing stage stops the run.
+stages = ["compile", "scaffold", "conform", "parity"]
+# Scaffold every [templates.<type>] with scaffold = true into a scratch root.
+scaffold_probe_name = "gate-probe"
+# Producers that must not be deleted before their Rust replacement passes its
+# golden byte-parity command. A producer that is present passes. A producer
+# that is gone passes only when its parity command exists and exits 0; an
+# empty parity command means no replacement is proven yet, so deletion fails.
+# {root} in a parity command is the repository root; its first word is the
+# replacement binary (MIOS_NATIVE_BIN_DIR, tools/native/target, then PATH).
+# Add a producer here BEFORE the port that would delete it lands.
+producers = [
+  { path = "tools/compile-templates.py", parity = "mios-template-compile --root {root} --check" },
+  { path = "usr/libexec/mios/mios-new", parity = "" },
+  { path = "usr/libexec/mios/check-template-conformance", parity = "" },
+]
 
 [resolver]
 # Keys the Python and Rust resolvers do not agree on. Shrink-only.

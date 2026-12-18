@@ -149,6 +149,11 @@ cicd:
     bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
+# Template toolchain in strangler-fig order (compile, scaffold, conformance, parity) with the
+# no-delete-before-parity guard; stages and producers live in [template_gate] of mios.toml.
+template-gate:
+    bash ./tools/template-gate.sh
+
 drift-gate:
     @echo "[drift-gate] 97-ssot-lint.sh"
     bash ./automation/97-ssot-lint.sh
