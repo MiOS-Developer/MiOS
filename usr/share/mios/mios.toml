@@ -14401,6 +14401,10 @@ enable = true   # default ON; toggle via /configurator.html (configurator.packag
 # It includes the public OpenAI SDK and the Rust-backed custom-tool CFG validator;
 # CI consumes the identical manifest through [ci.python].requirements.
 python_requirements = ["usr/lib/mios/agent-pipe/requirements.txt"]
+# Hash-locked wheel set for the shared agent venv (phase 72): pip runs with
+# --no-index --only-binary=:all: --require-hashes against vendored/wheels and the
+# resolved set is written to the SBOM (Law 12). Missing lock fails offline bakes.
+python_lock = "usr/share/mios/agents/requirements.lock"
 pkgs = [
     "python3-openai",
     "python3-httpx",    # mios_mcp imports it directly; never lean on python3-openai pulling it in
