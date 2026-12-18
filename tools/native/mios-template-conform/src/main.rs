@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+mod diag;
+use diag::ConformError;
+
 /// Template-governed source files are text; anything larger is reported, never read whole.
 const MAX_CHECKED_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -506,6 +509,7 @@ fn run_conformance(
     let grandfathered = load_grandfathered(root_path);
 
     let mut unconforming: Vec<(String, String)> = Vec::new();
+    let mut diagnostics: Vec<ConformError> = Vec::new();
     let mut checked_count = 0;
 
     let ignore_dirs: HashSet<&str> = [
@@ -548,13 +552,12 @@ fn run_conformance(
             continue;
         }
         if meta.len() > MAX_CHECKED_FILE_BYTES {
-            unconforming.push((
-                rel_path.clone(),
-                format!(
-                    "File too large to check ({} bytes > {MAX_CHECKED_FILE_BYTES})",
-                    meta.len()
-                ),
-            ));
+            let err = ConformError::TooLarge {
+                bytes: meta.len(),
+                limit: MAX_CHECKED_FILE_BYTES,
+            };
+            unconforming.push((rel_path.clone(), err.to_string()));
+            diagnostics.push(err);
             continue;
         }
         let content = match fs::read_to_string(p) {
@@ -574,33 +577,25 @@ fn run_conformance(
         for ct in &compiled_templates {
             if ct.pattern.is_match(&rel_path) {
                 if ct.required_header && !head.contains("AI-hint:") {
-                    unconforming.push((
-                        rel_path.clone(),
-                        format!("Missing AI-hint header (required by {})", ct.name),
-                    ));
+                    let err = diag::missing_header(&rel_path, &content, &ct.name);
+                    unconforming.push((rel_path.clone(), err.to_string()));
+                    diagnostics.push(err);
                     break;
                 }
                 let exempt_install = match ct.install_exemptions.get(&rel_path) {
                     None => false,
                     Some(ruling) => {
                         if content.contains(INSTALL_MARKER) {
-                            unconforming.push((
-                                rel_path.clone(),
-                                format!(
-                                    "Stale install exemption: the unit has {INSTALL_MARKER:?}; drop it from [templates.{}].install_exemptions",
-                                    ct.name
-                                ),
-                            ));
+                            let err =
+                                diag::stale_exemption(&rel_path, &content, &ct.name, INSTALL_MARKER);
+                            unconforming.push((rel_path.clone(), err.to_string()));
+                            diagnostics.push(err);
                             break;
                         }
                         if !content.contains(&format!("Ruling {ruling}")) {
-                            unconforming.push((
-                                rel_path.clone(),
-                                format!(
-                                    "Install exemption cites Ruling {ruling}, but the unit does not (required by {})",
-                                    ct.name
-                                ),
-                            ));
+                            let err = diag::exemption_ruling(&rel_path, &content, &ct.name, ruling);
+                            unconforming.push((rel_path.clone(), err.to_string()));
+                            diagnostics.push(err);
                             break;
                         }
                         true
@@ -610,13 +605,9 @@ fn run_conformance(
                 let mut marker_failed = false;
                 for marker in ct.required_markers.iter().filter(|m| !waived(m)) {
                     if !content.contains(marker) {
-                        unconforming.push((
-                            rel_path.clone(),
-                            format!(
-                                "Missing required body marker {:?} (required by {})",
-                                marker, ct.name
-                            ),
-                        ));
+                        let err = diag::missing_marker(&rel_path, &content, &ct.name, marker);
+                        unconforming.push((rel_path.clone(), err.to_string()));
+                        diagnostics.push(err);
                         marker_failed = true;
                         break;
                     }
@@ -629,13 +620,10 @@ fn run_conformance(
                     if let Some(pos) = content[last_pos..].find(marker) {
                         last_pos += pos + marker.len();
                     } else {
-                        unconforming.push((
-                            rel_path.clone(),
-                            format!(
-                                "Out-of-order or missing required ordered marker {:?} (required by {})",
-                                marker, ct.name
-                            ),
-                        ));
+                        let err =
+                            diag::ordered_marker(&rel_path, &content, &ct.name, marker, last_pos);
+                        unconforming.push((rel_path.clone(), err.to_string()));
+                        diagnostics.push(err);
                         break;
                     }
                 }
@@ -662,6 +650,10 @@ fn run_conformance(
         eprintln!("Non-conforming files:");
         for (p, err) in &unconforming {
             eprintln!("    {}: {}", p, err);
+        }
+        // Rich spanned report: stderr only; the stdout summary line above is unchanged.
+        for d in &diagnostics {
+            eprintln!("{}", diag::render(d));
         }
     }
 

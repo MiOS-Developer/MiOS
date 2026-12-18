@@ -2477,9 +2477,11 @@ dependencies = [
 name = "mios-template-conform"
 version = "0.3.0"
 dependencies = [
+ "miette",
  "regex",
  "serde",
  "serde_json",
+ "thiserror 1.0.69",
  "toml",
  "walkdir",
 ]
