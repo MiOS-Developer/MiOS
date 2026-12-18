@@ -16,29 +16,35 @@ impl Check for NamesRegistryCheck {
             return Verdict::Skip("Incomplete git work tree".to_string());
         }
 
-        // task_982. This used to test whether a DEBUG BUILD of the generator
-        // existed and, if so, return Pass("Names registry projection matches
-        // SSOT") -- without running it and without comparing anything. If the
-        // binary was absent it skipped instead, so on an ordinary tree the
-        // check was silent and on a developer's tree it lied. Both halves of
-        // Skip-as-Pass in one function.
-        //
-        // task_981/task_953 lineage: the generator was ported to the native
-        // tools/native/generate-names-registry binary and the Python script
-        // strangler-deleted (task_1713); this caller kept the stale .py path
-        // and the python3 interpreter assumption, so Windows-invoked image
-        // builds failed with "Generator not found: tools/generate-names-registry.py".
-        // The native generator writes BOTH projections (names.generated.txt
-        // and referenced_names.txt), so both are snapshotted and restored --
-        // comparing one while leaving the other rewritten was half a verdict.
-        super::regen::regen_and_compare_native(
-            ctx,
-            "generate-names-registry",
-            &[
-                "usr/share/mios/names.generated.txt",
-                "usr/share/mios/referenced_names.txt",
-            ],
-        )
+        // The gate is read-only: the generator's --check renders both
+        // projections in memory and compares, so a workspace test run (with or
+        // without MIOS_NATIVE_BIN_DIR) never rewrites a tracked file, not even
+        // transiently under a concurrent reader (task_3592).
+        let Some(bin) = super::regen::resolve_native_generator(ctx, "generate-names-registry")
+        else {
+            return Verdict::Fail(
+                "native generator not built: generate-names-registry -- build it: cd tools/native && cargo build -p generate-names-registry".into(),
+            );
+        };
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.arg("--check").env_clear().current_dir(&ctx.root);
+        for key in ["PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd.env("MIOS_ROOT", &ctx.root)
+            .env("MIOS_DRIFT_ROOT", &ctx.root);
+        match cmd.output() {
+            Err(e) => Verdict::Fail(format!("execute {}: {e}", bin.display())),
+            Ok(o) if o.status.success() => {
+                Verdict::Pass("names registry projections match (read-only --check)".into())
+            }
+            Ok(o) => Verdict::Fail(format!(
+                "names registry drifted: {}; run tools/sync-generated.sh",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+        }
     }
 }
 
