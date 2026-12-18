@@ -15,6 +15,7 @@ BASELINE = ROOT / "usr/share/mios/reference/env-baseline.txt"
 UNIT_DIRS = ["usr/lib/systemd/system", "usr/share/containers/systemd", "etc/systemd/system"]
 UNIT_EXT = {".service", ".socket", ".container", ".timer", ".path", ".pod", ".volume", ".network"}
 BACKING = re.compile(r"^EnvironmentFile=-?/etc/mios/(userenv\.sh|install\.env)\s*$")
+RENDERED = re.compile(r"^MIOS_(PORTS?_|NETWORK_)")
 FLOAT = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)[^}]*\}|\$(MIOS_[A-Z0-9_]+)")
 DIRECTIVE = re.compile(r"^(Exec\w*|Environment|Listen\w+|Label|PublishPort|Annotation)=")
 
@@ -29,12 +30,16 @@ def floated(text):
     return out
 
 
-def violations(text, produced):
+def violations(text, produced, rendered_ok=False):
     names = floated(text)
     if not names:
         return []
     errs = []
-    if not any(BACKING.match(l.strip()) for l in text.splitlines()):
+    # Port and network placeholders are bake-rendered (mios-unit-gen --render /
+    # automation/34-render-quadlets.sh), so a unit floating only those needs no
+    # runtime EnvironmentFile; every other floated name still does.
+    needs_env = {n for n in names if not (rendered_ok and RENDERED.match(n))}
+    if needs_env and not any(BACKING.match(l.strip()) for l in text.splitlines()):
         errs.append("no EnvironmentFile=-/etc/mios/{userenv.sh,install.env}")
     errs += ["not produced by resolver: " + n for n in sorted(names - produced)]
     return errs
@@ -104,7 +109,7 @@ class RealTreeTests(unittest.TestCase):
         for d in UNIT_DIRS:
             for p in sorted((ROOT / d).rglob("*")):
                 if p.suffix in UNIT_EXT and p.is_file():
-                    v = violations(p.read_text(errors="replace"), produced)
+                    v = violations(p.read_text(errors="replace"), produced, rendered_ok=True)
                     if v:
                         bad[str(p.relative_to(ROOT))] = v
         self.assertFalse(bad, "%d unit(s) float unbacked MIOS_*: %s" % (
