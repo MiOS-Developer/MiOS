@@ -23426,6 +23426,11 @@ python_exclude = ["usr/libexec/mios/mios-dashboard"]
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 
+[drift.name_order]
+# Roots whose Python modules must define every module-level name before the import-time code that uses it (task_2494).
+roots = ["usr/lib/mios/agent-pipe"]
+exclude_dirs = ["tests", "__pycache__"]
+
 [pipeline.console]
 width = 100
 bar_width = 24
