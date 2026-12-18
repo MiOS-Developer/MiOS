@@ -22842,6 +22842,16 @@ alias_st            = "status"
 # ----------------------------------------------------------------------------
 # [templates] -- global template schema configurations.
 # ----------------------------------------------------------------------------
+# [templates_parity] -- Law 15 cross-repo parity of the template surface. tools/templates-parity.py
+# requires the [templates.*] key set and every file under usr/share/mios/templates/ to be identical
+# in mios-bootstrap (sibling checkout, or MIOS_BOOTSTRAP_ROOT); a missing sibling is a SOFT skip.
+# Escape hatch for intentional divergence: list the key or file here AND give a non-empty reason.
+[templates_parity]
+mios_only_keys      = []
+bootstrap_only_keys = []
+diverged_files      = []
+reason              = ""
+
 [templates.adr]
 match = "^usr/share/doc/mios/adr/\\d{4}-.*\\.md$"
 comment = "md"

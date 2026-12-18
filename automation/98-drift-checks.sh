@@ -4166,6 +4166,7 @@ main() {
     check_hummingbird
     check_container_ports
     check_bootstrap_sync
+    check_templates_parity
     check_agent_pipe_budgets
     check_no_bare_port_literals
     check_dotfiles_projection
@@ -5233,6 +5234,13 @@ check_blade_reconcile_schema() {
 
 # Law 15 mirror: mios.toml [bootstrap.sync]. Authority is mios.git.
 # --- bootstrap repository sync: shared files in MiOS-bootstrap match main repository SSOT ---
+check_templates_parity() {
+    _need_python || return 0
+    local out; out="$(python3 "$ROOT/tools/templates-parity.py" --root "$ROOT" 2>&1)" || {
+        _violations_from "check_templates_parity: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+
 check_bootstrap_sync() {
     echo "[98-drift-checks] bootstrap repository sync: shared files in MiOS-bootstrap match main repository SSOT"
     local bin; bin="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
