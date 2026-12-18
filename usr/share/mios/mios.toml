@@ -27737,6 +27737,9 @@ targets = ["oci", "wsl2", "devcontainer", "cloud", "codespace"]
 # two of the seven formats the build system actually produces and nothing
 # noticed. A format is declared here or it is not supported.
 [deploy.formats]
+# Boot proof: "booted" only when a CI job boots the produced artifact and its
+# probes pass; "unexercised" otherwise, with boot_unexercised_reason saying why.
+# A build that produced a file is not a boot (task 2471).
 # The shared bootc-image-builder recipe the disk formats sit on. Not a format.
 shared_recipe = "config/artifacts/bib.toml"
 
@@ -27749,6 +27752,8 @@ medium  = "container registry"
 gui     = "the desktop the host provides"
 artifacts = []
 status  = "shipping"
+boot_proof = "unexercised"
+boot_unexercised_reason = "no job pulls the published image and runs bootc switch on a booted host; the smoke-test job inspects the image, it does not boot it"
 
 [deploy.formats.oci-archive]
 title   = "OCI archive"
@@ -27759,6 +27764,8 @@ medium  = "file"
 gui     = "the desktop the host provides"
 artifacts = ["oci-archive/*.tar"]
 status  = "shipping"
+boot_proof = "unexercised"
+boot_unexercised_reason = "nothing installs from the archive on a host with no network and boots the result"
 
 [deploy.formats.raw]
 title   = "raw disk image"
@@ -27769,6 +27776,8 @@ medium  = "disk"
 gui     = "full desktop session"
 artifacts = ["raw/image/*.raw", "raw/*.raw", "image/*.raw", "*.raw"]
 status  = "shipping"
+boot_proof = "unexercised"
+boot_unexercised_reason = "BIB writes the disk and verify-images checks its size and magic bytes; no job boots it, and artifact-boot has no raw entry"
 
 [deploy.formats.iso]
 title   = "installer ISO"
@@ -27779,6 +27788,8 @@ medium  = "optical or USB"
 gui     = "full desktop session"
 artifacts = ["iso/bootiso/*.iso", "iso/*.iso", "bootiso/*.iso", "*.iso"]
 status  = "shipping"
+boot_proof = "unexercised"
+boot_unexercised_reason = "the installer ISO is built and size-checked; no job boots it under QEMU and runs an install to completion"
 
 [deploy.formats.usb-installer]
 title   = "portable installer"
@@ -27789,6 +27800,8 @@ medium  = "removable USB or NVMe"
 gui     = "full desktop session"
 artifacts = ["usb-installer/*.iso"]
 status  = "partial"
+boot_proof = "unexercised"
+boot_unexercised_reason = "needs a Ventoy device and removable media, which a CI runner cannot present; status stays partial"
 
 # Rendered per build by `miosd artifact-build qcow2`, like vhdx below.
 [deploy.formats.qcow2]
@@ -27800,6 +27813,8 @@ medium  = "virtual machine"
 gui     = "full desktop session"
 artifacts = ["qcow2/qcow2/*.qcow2", "qcow2/*.qcow2"]
 status  = "shipping"
+boot_proof = "unexercised"
+boot_unexercised_reason = "the disk is built; artifact-boot can boot it under QEMU (miosd artifact-boot-test) but [ci.artifacts] does not enable qcow2, so no run has booted it"
 
 # The QEMU virtual machine the qcow2 is made for; `miosd artifact-boot-test
 # qcow2` boots this shape (firmware and probes: [testing.boot]). UEFI and GPT,
@@ -27828,6 +27843,8 @@ bib_type  = "vhd"
 subformat = "dynamic"
 artifacts = ["vhdx/*.vhdx"]
 status  = "shipping"
+boot_proof = "unexercised"
+boot_unexercised_reason = "artifact-boot builds, boots and probes it under QEMU, but [ci.artifacts].vhdx is false and the job has never run; the Hyper-V VM shape is untested on Hyper-V"
 
 # The Hyper-V virtual machine the disk is made for. New-VM and Set-VMFirmware
 # read it as written (usr/share/doc/mios/upstream/deploy-targets.md); the CI
@@ -27858,6 +27875,8 @@ medium  = "WSL2 on Windows"
 gui     = "WSLg, via the graphical bridge Windows provides"
 artifacts = ["wsl2/*.tar.gz", "wsl2/*.wsl2"]
 status  = "partial"
+boot_proof = "unexercised"
+boot_unexercised_reason = "the tarball is built; no Windows runner imports it with wsl --import and starts systemd, and WSLg (etc/profile.d/mios-wslg.sh) has never been exercised end to end"
 
 # What it takes for a built artifact to count as real. The verifier walked the
 # tree, matched nothing and reported success, so a build that produced no file
