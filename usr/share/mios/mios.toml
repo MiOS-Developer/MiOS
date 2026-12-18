@@ -16164,6 +16164,9 @@ pcrs    = "7"
 [greenboot]
 critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]
 blade_reachability_critical = false
+# Failed boots tolerated before the boot loader falls back to the previous image; must equal
+# GREENBOOT_MAX_BOOT_ATTEMPTS in usr/lib/greenboot/greenboot.conf (tests/test-task-2504-*.py).
+max_boot_attempts = 3
 
 # Probe overrides; unit/port default to mios-<n>.service and MIOS_PORT_<N>.
 [greenboot.probe]
