@@ -17175,6 +17175,14 @@ ventulusd = "latest"   # MIT fan daemon; newest upstream release tag at bake tim
 # build output (ADR-0003), never written back here. MIOS_BUILD_MODEL_SHA256 ("dest=sha,...") optionally enforces model checksums.
 [build.fetch_verify]
 sbom = "/usr/share/mios/artifacts/sbom/fetch-refs.tsv"
+# Bake-time network retry (automation/build.sh): git network subcommands go through
+# automation/lib/net-retry/git and curl reads a build-only .curlrc. A transient
+# connection failure (refused, timed out, reset, DNS, HTTP 5xx) is retried up to
+# retry_attempts times, waiting retry_delay_s x attempt between tries; curl's
+# connect attempt is bounded by connect_timeout_s. Verification is unchanged.
+retry_attempts    = 5
+retry_delay_s     = 15
+connect_timeout_s = 30
 
 # Compiled-output cache for the slow from-source bakes (mios-bake-plan cache). It changes
 # where a bake gets its compiled output, never what the image carries (Law 12): a hit

@@ -98,6 +98,14 @@ sys.exit(4)
         }
         in_section && $0 ~ "^[[:space:]]*" field "[[:space:]]*=" {
             sub(/^[^=]*=[[:space:]]*/, "", $0)
+            # A scalar (python_lock = "path") is one value: collecting it like
+            # an array ran on until the next "]" and swallowed the keys after it.
+            if ($0 !~ /^\[/) {
+                line = $0
+                sub(/#.*$/, "", line)
+                print line
+                next
+            }
             collecting = 1
         }
         collecting {
