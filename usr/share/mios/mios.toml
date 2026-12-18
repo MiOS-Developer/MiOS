@@ -2033,6 +2033,12 @@ dirs = [
 max_depth = 2
 # Accepted insta snapshots of the rendered Quadlet set (task_2169): a stripped @sha256 pin or drifted Exec line is a reviewable .snap diff.
 snapshot_dir = "tools/native/mios-render-quadlets/tests/snapshots"
+# Strangler-fig for the deploy-time pass (task 2000). A unit carrying this marker in
+# its first lines was authored by the generator, so stage 34 should rewrite 0 of them.
+# generated_mode: "off" = no check, "report" = log the count, "enforce" = fail when >0.
+generated_marker = "DO NOT EDIT -- regenerate via"
+generated_dirs = ["/etc/containers/systemd", "/usr/share/containers/systemd"]
+generated_mode = "report"
 # Directives whose BARE ${VAR} systemd resolves at runtime from the unit's own
 # Environment=/EnvironmentFile=. The `:-` form is never protected: systemd calls
 # replace_env_full with flags=0 and does no replacement, so it must be baked.
