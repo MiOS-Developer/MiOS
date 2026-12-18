@@ -12,7 +12,7 @@ import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-_MICROVM_BIN = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-microvm")
+_MICROVM_BIN = os.path.join(_ROOT, "usr", "libexec", "mios", "virt", "mios_microvm.py")
 
 
 class TestMicroVMSquashFSNBD(unittest.TestCase):

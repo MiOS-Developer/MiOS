@@ -1,4 +1,0 @@
-#!/bin/sh
-# AI-hint: Compatibility entry for the shared SSOT-colored Windows/Linux wallpaper host.
-# AI-related: tools/native/mios-wallpaperd, usr/share/mios/wallpaper/Host.qml
-exec /usr/bin/mios-wallpaperd host "$@"
