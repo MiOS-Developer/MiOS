@@ -17,6 +17,7 @@ mod desktop;
 mod env;
 mod summary;
 mod drift;
+mod healthcheck;
 mod enable_wants;
 mod seal_composefs;
 #[cfg(target_os = "linux")]
@@ -1221,6 +1222,8 @@ enum Commands {
     },
     /// Run native greenboot health check validation
     Greenboot,
+    /// Boot-health SLA for greenboot wanted.d (warn-only): core Quadlets active, Hermes answering on /v1
+    Healthcheck,
     /// Run native Tokio async supervisor daemon (telemetry, theme, backup, watchdog, state.json)
     Daemon {
         /// Directory for persistent daemon state (state.json)
@@ -3023,6 +3026,12 @@ async fn main() {
         Commands::Greenboot => {
             if let Err(e) = run_greenboot() {
                 eprintln!("[greenboot] Health check error: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Healthcheck => {
+            if let Err(e) = healthcheck::run() {
+                eprintln!("[healthcheck] {e}");
                 std::process::exit(1);
             }
         }

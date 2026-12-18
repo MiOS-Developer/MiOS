@@ -18035,12 +18035,21 @@ scripts = ["10-mios-composefs.sh", "10-mios-role.sh", "20-podman.sh", "30-networ
 forbidden_markers = ["mios-db-doctor", "MIOS_GREENBOOT_CRITICAL_SERVICES", "/v1/models", "pgvector", "agent-pipe"]
 
 [greenboot.wanted]
-scripts = ["15-mios-root-git.sh", "20-hardware-degrade.sh", "30-nvidia-cdi.sh", "31-kernel-lockdown.sh", "40-mios-ai-plane.sh", "40-role-target.sh", "50-mios-ha-cluster.sh", "55-mios-db-check.sh", "60-k3s.sh", "70-blade-reachability.sh"]
+scripts = ["15-mios-root-git.sh", "20-hardware-degrade.sh", "30-nvidia-cdi.sh", "31-kernel-lockdown.sh", "40-mios-ai-plane.sh", "40-role-target.sh", "45-mios-healthcheck.sh", "50-mios-ha-cluster.sh", "55-mios-db-check.sh", "60-k3s.sh", "70-blade-reachability.sh"]
 
 # Probe overrides; unit/port default to mios-<n>.service and MIOS_PORT_<N>.
 [greenboot.probe]
 agent_pipe = { kind = "http", path = "/v1/models" }
 hermes     = { unit = "hermes-worker.service" }
+
+# `miosd healthcheck` (wanted.d/45-mios-healthcheck.sh, warn-only: required.d must not depend on
+# the AI plane): a unit with no unit file is skipped (degrade open); an installed one that is not
+# active, or Hermes not answering on /v1 within wait_secs, makes the check warn. Port: MIOS_PORT_HERMES, else [ports].hermes, else 8642.
+[greenboot.healthcheck]
+core_units  = ["mios-llm-light.service", "mios-pgvector.service", "mios-agent-pipe.service"]
+hermes_unit = "hermes-worker.service"
+hermes_path = "/v1/models"
+wait_secs   = 60
 
 [agent_pipe.planes]
 # task_1007: plane of every module under usr/lib/mios/agent-pipe/ (file stem or
