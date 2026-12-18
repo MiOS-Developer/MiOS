@@ -23,6 +23,7 @@ os.environ.setdefault("MIOS_TOML_ROOT", ROOT)
 
 sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios"))
 import mios_toml  # noqa: E402
+import mios_theme_bridge  # noqa: E402
 
 _EXCLUDE = {"#FFFFFF", "#000000"}
 
@@ -179,6 +180,8 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
             return _panel_tokens(merged)[tok]
         if tok == "fapolicyd.home_apps" and merged is not None:
             return _home_app_rules(merged)
+        if tok.startswith("bridge.") and merged is not None:
+            return mios_theme_bridge.token(tok, merged)
         if tok.startswith("json.") and merged is not None:
             # A whole table as JSON, for a page that lists every value of it; "<" cannot end the page's script.
             # Vendor values only: a machine's own layers (names, logins, peers) never get into a shipped file.
@@ -1059,6 +1062,14 @@ def _write_atomic(path, text):
             os.unlink(tmp)
 
 
+def _out_path(art_rel):
+    """Where render writes: ROOT/<target>, except the /etc/mios/theme bridge, which MIOS_THEME_OUT_DIR retargets."""
+    out_dir = os.environ.get("MIOS_THEME_OUT_DIR")
+    if out_dir and art_rel.startswith("etc/mios/theme/"):
+        return os.path.join(out_dir, os.path.basename(art_rel))
+    return os.path.join(ROOT, art_rel)
+
+
 def cmd_render(names):
     merged = mios_toml.load_merged(mios_toml.layer_paths())
     n = 0
@@ -1070,7 +1081,7 @@ def cmd_render(names):
             continue
         out = _KINDS[surface.kind][0](surface, merged)  # derive_fn -> committed bytes
         art_rel = _committed_path(surface)
-        art_abs = os.path.join(ROOT, art_rel)
+        art_abs = _out_path(art_rel)
         _write_atomic(art_abs, out)
         print(f"[mios-dotfiles-render] rendered {name} -> {art_rel}")
         n += 1
