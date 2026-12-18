@@ -5490,9 +5490,46 @@ _SUBCOMMAND_NAMES = (
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 
+def _run_checked(name):
+    """Run one check; a failing check that printed nothing is itself a violation.
+
+    A non-zero exit with no diagnostic reads as a pass in a log. Output is
+    captured at the fd level (so child processes count too) and replayed;
+    only emptiness is judged, never the wording.
+    """
+    import tempfile
+    sys.stdout.flush(); sys.stderr.flush()
+    saved = (os.dup(1), os.dup(2))
+    outs = (tempfile.TemporaryFile(), tempfile.TemporaryFile())
+    os.dup2(outs[0].fileno(), 1); os.dup2(outs[1].fileno(), 2)
+    try:
+        try:
+            rc = SUBCOMMANDS[name]() or 0
+        except SystemExit as e:
+            rc = e.code if e.code is not None else 0
+            if isinstance(rc, str):
+                print(rc, file=sys.stderr); rc = 1
+        except BaseException:
+            import traceback; traceback.print_exc(); rc = 1
+        sys.stdout.flush(); sys.stderr.flush()
+    finally:
+        os.dup2(saved[0], 1); os.dup2(saved[1], 2)
+        os.close(saved[0]); os.close(saved[1])
+    data = []
+    for f, fd in zip(outs, (1, 2)):
+        f.seek(0); b = f.read(); f.close(); data.append(b)
+        while b:
+            b = b[os.write(fd, b):]
+    if rc != 0 and not any(b.strip() for b in data):
+        print("[%s] VIOLATION: check exited %s and printed no diagnostic -- a failing "
+              "check must say what is wrong" % (name, rc))
+        return rc if isinstance(rc, int) else 1
+    return rc if isinstance(rc, int) else 1
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in SUBCOMMANDS:
         print("usage: drift-checks.py {%s}" % "|".join(sorted(SUBCOMMANDS)),
               file=sys.stderr)
         raise SystemExit(2)
-    raise SystemExit(SUBCOMMANDS[sys.argv[1]]() or 0)
+    raise SystemExit(_run_checked(sys.argv[1]))
