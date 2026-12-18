@@ -510,6 +510,10 @@ def cmd_check(root: str, ci: dict) -> int:
     for path, reason in sorted(exempt.items()):
         if not str(reason).strip():
             viol.append(f"[ci.exempt] {path} carries no reason")
+        elif not re.search(r"\btask_\d+\b", str(reason)):
+            viol.append(f"[ci.exempt] {path} names no owning task_NNNN -- an"
+                        " exemption is temporary, so its reason must name the"
+                        " task that returns it to a tier or retires it")
         if path in reg:
             viol.append(f"{path} is both exempt and registered in {reg[path]}")
 
