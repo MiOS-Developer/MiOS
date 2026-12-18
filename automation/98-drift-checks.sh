@@ -4813,6 +4813,7 @@ main() {
     check_db_ssot_export
     check_pip_audit
     check_floated_env_backed
+    check_migration_toggles
     check_legibility_ratchet
     check_grandfather_ceiling
     check_legacy_archive
@@ -6167,6 +6168,23 @@ PYEOF
 )"
     [[ -z "$out" ]] || { _violations_from "check_floated_env_backed: " "$out"; return; }
     echo "[98-drift-checks]   all floated MIOS_* are produced and backed"
+}
+
+# --- [migration] exists and every inert Rust-cutover toggle still defaults to the bash/legacy path ---
+check_migration_toggles() {
+    echo "[98-drift-checks] [migration] table present; inert cutover toggles default to false"
+    _need_python || return 0
+    local out; out="$(python3 - "${MIOS_VENDOR_TOML:-$ROOT/usr/share/mios/mios.toml}" <<'PYEOF' 2>&1
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb")).get("migration")
+if not isinstance(t, dict):
+    sys.exit("check_migration_toggles: [migration] table is missing")
+bad = [k for k in ("use_rust_names_registry", "use_rust_version_check") if t.get(k) is not False]
+if bad:
+    sys.exit("check_migration_toggles: inert toggle(s) not false: " + ", ".join(bad))
+PYEOF
+    )" || { _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   [migration] inert toggles default false"
 }
 
 main "$@"

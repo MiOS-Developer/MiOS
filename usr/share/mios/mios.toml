@@ -16,6 +16,8 @@ codemode_require_sandbox = true # code_mode refuses to run (degrade closed) unle
 use_rust_mcp_runner = false # flip after tools/native/mios-mcp-runner is installed on every node; golden in tests/test-task-1677
 use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
 use_rust_unit_gen = true # false: automation/33b-generate-units.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
+use_rust_names_registry = false # inert: the Rust generate-names-registry port is not the default until flipped here
+use_rust_version_check = false # inert: the Rust mios-version-check port is not the default until flipped here
 
 # Per-family override of use_rust_unit_gen: false renders that family with the Python reference.
 # A family stays true until its drift-gate is green; a flip never touches the other families.
