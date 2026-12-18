@@ -26287,6 +26287,13 @@ tier = "unit"
 "usr/libexec/mios/test_seed_db_config.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/share/mios/tests/test-a2a-loopback.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/share/mios/tests/test-role-apply.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+# Why each structural exemption can never join a tier. Every [ci.exempt] entry is
+# either pending (its reason names a task_NNNN that removes it) or listed here;
+# [ci].max_exempt_suites equals the exemption count, and shrinks with it.
+[ci.structural]
+"tests/bake-smoke.sh" = "needs an image reference argument that only exists in the build and smoke jobs, after the image is produced; a tier has no image to hand it"
+"tests/drift-gate-readonly.sh" = "a wrapper that re-runs the gate tier; registering it would run that tier twice"
+"tests/drift-parity.sh" = "needs the miosd binary built, which no unit or gate tier builds; it runs in the job that builds miosd"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
