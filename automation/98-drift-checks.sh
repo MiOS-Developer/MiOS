@@ -573,6 +573,22 @@ PY
 )
 }
 
+check_k3s_workloads() {
+    # The k3s projection (usr/share/mios/k3s-workloads) renders image, port and listen args from the same
+    # mios.toml the pod Quadlets come from; a pod/port change without `mios-gen k3s` leaves it stale. SOFT-skip
+    # without a native mios-gen (off-Linux, or before the catalog is installed).
+    local nb; nb="$(native_bin mios-gen || true)"
+    if [[ -z "$nb" ]]; then
+        echo "[98-drift-checks]   k3s workload projection check skipped (no native mios-gen)"
+        return 0
+    fi
+    if "$nb" k3s --root "$ROOT" --check >/dev/null 2>&1; then
+        echo "[98-drift-checks]   k3s workload manifests in sync with mios.toml SSOT"
+    else
+        _violation "k3s workload manifests (usr/share/mios/k3s-workloads) STALE vs mios.toml ([pods.*]/[containers.*]/[ports]/[k3s.workloads.*]) -- regenerating Quadlets REQUIRES re-running: mios-gen k3s"
+    fi
+}
+
 check_egress_firewall() {
     local native
     native="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -4916,6 +4932,7 @@ main() {
     check_no_curl_pipe_sh
     check_pod_quadlets
     check_generated_templates
+    check_k3s_workloads
     check_egress_firewall
     check_rpm_gpgcheck
     check_blade_dropins
