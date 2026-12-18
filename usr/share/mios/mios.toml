@@ -23226,6 +23226,26 @@ flatpak_dir        = "flatpak"
 pip_enable         = true
 pip_dir            = "pip"
 
+# Offline model store on MiOS-Data (Law 12 BAKE-NOT-FETCH as offline provisioning): `cat stage`
+# fetches every model named by the SSOT keys below (never a list of its own) into <store_dir>,
+# and `cat provision` copies them into a deployed host with zero network. Checksums are RESOLVED
+# at stage time (the Hugging Face revision API's LFS sha256, the same pattern as the llama.cpp
+# prep), never hardcoded here. [field].models stays the operator's extra-model override.
+[field.model_store]
+enable             = true
+store_dir          = "models"                          # under the MiOS-Data partition
+gguf_source        = "llamacpp.bake_models"            # CSV of name=repo:file
+awq_source         = "ai.sglang.bake_model"            # Hugging Face repo of the heavy-lane AWQ weights
+gguf_target        = "/usr/share/mios/llamacpp/models" # = [llamacpp].models_dir
+awq_target         = "/var/lib/mios/vllm/model"        # writable on bootc; mios-llm-heavy ConditionPathExists dir
+gate_file          = "config.json"                     # present in awq_target = heavy lane may start
+checksum           = "resolved"                        # resolved | hardcoded (hardcoded is refused)
+checksum_source    = "hf-lfs-sha256"
+manifest           = "models.json"                     # per-file name, repo, revision, sha256, size
+# ADR-0008 open question: when redistribution is not allowed, stage a fetch-manifest plus checksums
+# instead of the weights. "weights" | "fetch-manifest".
+redistribution     = "weights"
+
 # The memory test: `installation/field-image.sh memtest` writes it as a small image of its
 # own, `field-image.sh build` adds it to the field drive. The EFI program is taken from
 # <url>/v<version>/mt86plus_<version>.binaries.zip; its checksum is compared with sha256 and
