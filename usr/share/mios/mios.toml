@@ -4539,8 +4539,9 @@ manifest_path = "/etc/fapolicyd/trust.d/mios-native"
 max_path_bytes = 400
 
 [security.fapolicyd_apps]
-# Folders of a home from which the owner's login (UID 1000) may start programs that fapolicyd does not know.
-# The rest of the home, /tmp and everybody else's login stay blocked.
+# Folders of a home from which the owner's login (UID 1000, any home) and each enabled person of [users.<name>] with a
+# Linux login (their own home only) may start programs that fapolicyd does not know (mios-dotfiles-render _home_app_rules).
+# The rest of the home, /tmp, another person's home and every other login stay blocked.
 folders = [
   ".local/share/Steam",           # Steam, its games and Proton
   ".local/share/lutris", "Games", # Lutris
