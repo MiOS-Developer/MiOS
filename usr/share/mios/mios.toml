@@ -15763,6 +15763,19 @@ ceph                     = "v21"     # quay.io has no "latest"; must be the rele
 # Quadlet sidecar. version + image (where present) are paired; consumers
 # read either via MIOS_<svc>_VERSION / MIOS_<svc>_IMAGE.
 # ----------------------------------------------------------------------------
+# [image.streams] -- update channels. CI takes its tag plan from this table
+# (tools/ci-suites.py --tag-plan); a host follows one channel with
+#   bootc switch --tag <stream>  (once)   then   bootc upgrade --apply --soft-reboot=auto
+# testing = every boot-tested main push; stable = a promoted digest (re-tag, never
+# rebuilt); dated = immutable YYYYMMDD tag per publish, never moved.
+[image.streams]
+testing         = { tag = "testing", source = "boot-tested main push", mutable = true }
+stable          = { tag = "stable", source = "promoted digest", mutable = true }
+dated           = { tag = "{date}", source = "every publish", mutable = false }
+dated_format    = "%Y%m%d"
+default_channel = "stable"
+update_command  = "bootc upgrade --apply --soft-reboot=auto"
+
 [image.sidecars]
 sys                = "localhost/mios-sys:latest"
 cuda               = "ghcr.io/mostlygeek/llama-swap:cuda"
