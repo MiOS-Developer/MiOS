@@ -3793,6 +3793,8 @@ test_check_no_silent_tool_skips() {
     chmod +x "$dummy"
 
     MIOS_DRIFT_REQUIRE_TOOLS=1 bash "$ROOT/automation/98-drift-checks.sh" check_no_silent_tool_skips >/dev/null 2>&1 && die "check_no_silent_tool_skips failed to detect unhandled silent tool skip"
+    printf '#!/bin/bash\nif ! command -v shellcheck >/dev/null 2>&1; then\n    echo skip\n    exit 0\nfi\n' > "$dummy"
+    MIOS_DRIFT_REQUIRE_TOOLS=1 bash "$ROOT/automation/98-drift-checks.sh" check_no_silent_tool_skips >/dev/null 2>&1 && { rm -f "$dummy"; die "check_no_silent_tool_skips missed a block-form silent tool skip"; }
     rm -f "$dummy"
     log "check_no_silent_tool_skips correctly caught unhandled silent tool skip"
 }

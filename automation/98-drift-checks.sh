@@ -3948,6 +3948,13 @@ check_no_silent_tool_skips() {
         [[ -f "$f" ]] || continue
         local hits
         hits=$(grep -nE 'command -v.*\|\|[[:space:]]*(return 0|exit 0)' "$f" | grep -v 'MIOS_DRIFT_REQUIRE_TOOLS' || true)
+        # Block form: `command -v X` whose next lines skip (return/exit 0|2)
+        # with no REQUIRE_TOOLS / _violation / _need_python / exit 1 / return 1.
+        # lint-json.sh is outside this lane's owned paths (reported to head).
+        case "$f" in */lint-json.sh) ;; *)
+            hits+=$'\n'$(awk '{L[NR]=$0} END{for(i=1;i<=NR;i++) if(L[i]~/! *command -v/ && L[i]!~/^[[:space:]]*#/){w="";for(j=i;j<=i+4&&j<=NR;j++){w=w"\n"L[j]; if(j>i&&L[j]~/^[[:space:]]*fi[[:space:]]*$/)break} if(w~/(return|exit) [02]/ && w!~/REQUIRE_TOOLS|_violation|_need_python|_strict|exit 1|return 1/) print i": "L[i]}}' "$f") ;;
+        esac
+        hits="$(sed '/^$/d' <<<"$hits")"
         if [[ -n "$hits" ]]; then
             bad_skips+=("$f:" "$hits")
         fi
@@ -4428,6 +4435,9 @@ check_template_self_conformance() {
 
 check_native_lint() {
     if ! command -v cargo >/dev/null 2>&1; then
+        if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+            _violation "cargo missing under MIOS_DRIFT_REQUIRE_TOOLS=1, so check_native_lint could not run"
+        fi
         return 0
     fi
     # mios-wallpaperd is Windows-only (windows-sys) and cannot build on Linux,
@@ -4799,10 +4809,7 @@ check_ps_encoding_and_bom() {
 # --- systemd unit security hardening options meet baseline policy ---
 check_unit_security() {
     echo "[98-drift-checks] systemd unit security hardening options meet baseline policy"
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-        echo "[98-drift-checks]   WARNING: python missing" >&2
-        return 0
-    fi
+    _need_python || return 0
     local out
     if ! out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-security 2>&1)"; then
         _violations_from "check_unit_security: " "$out"
@@ -4818,10 +4825,7 @@ check_unit_security() {
 # --- systemd preset roster declares explicit enable/disable policy for every MiOS unit ---
 check_preset_roster_complete() {
     echo "[98-drift-checks] systemd preset roster declares explicit enable/disable policy for every MiOS unit"
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-        echo "[98-drift-checks]   WARNING: python missing" >&2
-        return 0
-    fi
+    _need_python || return 0
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py preset-roster-complete 2>&1)" || {
         _violations_from "check_preset_roster_complete: " "$out"; return; }
     echo "[98-drift-checks]   systemd preset roster is complete (no orphans, all units declared)"
@@ -4830,10 +4834,7 @@ check_preset_roster_complete() {
 # --- systemd units form complete dependency closure without missing targets ---
 check_unit_dependency_closure() {
     echo "[98-drift-checks] systemd units form complete dependency closure without missing targets"
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-        echo "[98-drift-checks]   WARNING: python missing" >&2
-        return 0
-    fi
+    _need_python || return 0
     local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-dependency-closure)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   All systemd unit and Quadlet dependency references resolved cleanly"
