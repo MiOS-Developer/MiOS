@@ -1061,21 +1061,21 @@ async def cephfs_health():
         "df": df_data
     }
 
+from mios_pipe.schemas import (  # noqa: E402
+    AgentDirectoryEntry, AgentDirectoryResponse, LoraLoadRequest)
+
+
 @app.post("/v1/inference/lora/load")
-async def lora_load(request: Request):
+async def lora_load(body: LoraLoadRequest):
     heavy_mode = os.environ.get("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "dual")
     if heavy_mode != "single":
         return JSONResponse(
             status_code=400,
             content={"error": "LoRA loading is only supported when heavy_engine_mode is 'single'"}
         )
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse(status_code=400, content={"error": "invalid JSON body"})
-
-    lora_name = body.get("lora_name")
-    lora_path = body.get("lora_path")
+    # Malformed bodies are rejected with 422 (field locations) by FastAPI.
+    lora_name = body.lora_name
+    lora_path = body.lora_path
     if not lora_name or not lora_path:
         return JSONResponse(status_code=400, content={"error": "lora_name and lora_path are required"})
 
@@ -3215,7 +3215,7 @@ async def v1_agents_directory(request: Request) -> JSONResponse:
     base = str(request.base_url).rstrip("/")
     node_card = f"{base}/.well-known/agent-card.json"
     _remote_kinds = ("remote-http", "a2a", "edge", "node", "mobile")
-    roster: list[dict] = []
+    roster: list[AgentDirectoryEntry] = []
     for name, cfg in (_AGENT_REGISTRY or {}).items():
         cfg = cfg if isinstance(cfg, dict) else {}
         ep = str(cfg.get("endpoint", "")).rstrip("/")
@@ -3244,7 +3244,7 @@ async def v1_agents_directory(request: Request) -> JSONResponse:
         if not isinstance(caps, list):
             caps = [caps] if caps else []
 
-        roster.append({
+        roster.append(AgentDirectoryEntry(**{
             "author": author,
             "name": name,
             "version": node_version,
@@ -3253,15 +3253,14 @@ async def v1_agents_directory(request: Request) -> JSONResponse:
             "capabilities": [str(c) for c in caps],
             "card": card_url,
             "a2a": f"{ep}/a2a" if is_remote else f"{base}/a2a",
-        })
-    return JSONResponse({
-        "object": "list",
-        "provider": {"organization": author},
-        "version": node_version,
-        "count": len(roster),
-        "card": node_card,
-        "data": sorted(roster, key=lambda a: a["name"]),
-    })
+        }))
+    return JSONResponse(AgentDirectoryResponse(
+        provider={"organization": author},
+        version=str(node_version),
+        count=len(roster),
+        card=node_card,
+        data=sorted(roster, key=lambda a: a.name),
+    ).model_dump(mode="json"))
 
 KERNEL_ROUTE = (
     str(os.environ.get("MIOS_KERNEL_ROUTE")
