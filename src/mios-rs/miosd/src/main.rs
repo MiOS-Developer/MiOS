@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "linux")]
 mod appmenu;
+mod build_log_copy;
 #[cfg(target_os = "linux")]
 mod compositor;
 #[cfg(target_os = "linux")]
@@ -882,6 +883,13 @@ enum Commands {
     BuildTail {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Persist the newest build log to /var/log/mios/last-build.log (mios-copy-build-log.service)
+    BuildLogCopy {
+        #[arg(long)]
+        dest: Option<std::path::PathBuf>,
+        #[arg(long)]
+        log_dir: Option<std::path::PathBuf>,
     },
     /// Export every typed logical phase and dependency without Cargo or a profile filter
     BuildPhaseCatalog {
@@ -2427,6 +2435,9 @@ async fn main() {
                 eprintln!("[miosd] Build error: {}", e);
                 std::process::exit(1);
             }
+        }
+        Commands::BuildLogCopy { dest, log_dir } => {
+            std::process::exit(build_log_copy::main(dest.clone(), log_dir.clone()));
         }
         Commands::BuildStatus { args } | Commands::BuildTail { args } => {
             let kind = if matches!(cli.command, Commands::BuildStatus { .. }) {

@@ -29012,11 +29012,11 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Systemd unit file that triggers a one-shot script to copy build logs to a persistent location after the var mount is ready, ensuring build artifacts are preserved.\n# AI-related: /usr/libexec/mios/copy-build-log.sh, var.mount, multi-user.target"
 Description = "'MiOS' Build Log Copy Service"
 After = 'var.mount'
-ConditionPathExists = '/usr/libexec/mios/copy-build-log.sh'
+ConditionPathExists = '/usr/bin/miosd'
 
 [units."mios-copy-build-log.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/libexec/mios/copy-build-log.sh'
+ExecStart = '/usr/bin/miosd build-log-copy'
 RemainAfterExit = 'yes'
 
 [units."mios-copy-build-log.service".Install]
