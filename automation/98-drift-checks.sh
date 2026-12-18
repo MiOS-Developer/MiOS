@@ -1741,7 +1741,7 @@ check_version_ssot() {
 
     local osr="$ROOT/usr/lib/os-release" _f _v
     if [[ -f "$osr" ]]; then
-        for _f in VERSION VERSION_ID BUILD_ID IMAGE_VERSION OSTREE_VERSION; do
+        for _f in VERSION BUILD_ID IMAGE_VERSION OSTREE_VERSION; do
             _v="$(grep -m1 -E "^${_f}=" "$osr" | sed -E 's/^[^=]+=//; s/^"//; s/"[[:space:]]*$//')"
             [[ -n "$_v" && "$_v" != "$ssot" ]] && bad+="    os-release ${_f} = [$_v], expected [$ssot]"$'\n'
         done
@@ -1753,6 +1753,10 @@ check_version_ssot() {
         # reads it on a booted host), so it follows [versions].fedora.
         local fedora_ssot
         fedora_ssot="$(awk '/^\[/{s=($0=="[versions]")} s && /^[[:space:]]*fedora[[:space:]]*=/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$toml")"
+        # VERSION_ID is the base's upstream release (bootc-image-builder rejects
+        # MiOS's dotted release there); MiOS's own release lives in IMAGE_VERSION.
+        _v="$(grep -m1 -E '^VERSION_ID=' "$osr" | sed -E 's/^[^=]+=//; s/^"//; s/"[[:space:]]*$//')"
+        [[ "$_v" != "$fedora_ssot" ]] && bad+="    os-release VERSION_ID = [$_v], expected [${fedora_ssot}] ([versions].fedora; too many dots if MiOS's release)"$'\n'
         _v="$(grep -m1 -E '^PLATFORM_ID=' "$osr" | sed -E 's/^[^=]+=//; s/^"//; s/"[[:space:]]*$//')"
         if [[ -z "$fedora_ssot" ]]; then
             bad+="    mios.toml [versions].fedora is empty/unparseable"$'\n'

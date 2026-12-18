@@ -4702,8 +4702,8 @@ fn run_finalize_osrelease(
     for line in content.lines() {
         if line.starts_with("VERSION=") {
             new_lines.push(format!("VERSION=\"{}\"", ver));
-        } else if line.starts_with("VERSION_ID=") {
-            new_lines.push(format!("VERSION_ID=\"{}\"", ver));
+        // VERSION_ID is the base's upstream release ([versions].fedora, gated by
+        // the drift check); MiOS's own release lives in IMAGE_VERSION (task 3543).
         } else if line.starts_with("BUILD_ID=") {
             new_lines.push(format!("BUILD_ID=\"{}\"", ver));
         } else if line.starts_with("IMAGE_VERSION=") {

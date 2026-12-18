@@ -287,7 +287,8 @@ pub fn check_winecap(data: &[u8]) -> Result<(), String> {
 }
 
 /// The Fedora release this host is built on, for the builder's base image: PLATFORM_ID=platform:f<N>
-/// (MiOS rebrands NAME/ID/VERSION_ID, so VERSION_ID is MiOS' own version), else VERSION_ID on Fedora itself.
+/// (MiOS rebrands NAME/ID but VERSION_ID carries the base's upstream release; MiOS' own release is
+/// IMAGE_VERSION), else VERSION_ID on Fedora itself.
 pub fn fedora_release(os_release: &str) -> Result<String, String> {
     let field = |k: &str| {
         os_release
@@ -1408,7 +1409,7 @@ mod tests {
 
     #[test]
     fn the_builder_follows_the_hosts_fedora_release_not_the_mios_version() {
-        let mios = "NAME=\"MiOS\"\nVERSION=\"0.3.0\"\nID=mios\nID_LIKE=\"fedora coreos\"\nVERSION_ID=\"0.3.0\"\nPLATFORM_ID=\"platform:f44\"\n";
+        let mios = "NAME=\"MiOS\"\nVERSION=\"0.3.0\"\nID=mios\nID_LIKE=\"fedora coreos\"\nVERSION_ID=\"44\"\nIMAGE_VERSION=\"0.3.0\"\nPLATFORM_ID=\"platform:f44\"\n";
         assert_eq!(fedora_release(mios).unwrap(), "44");
         assert_eq!(fedora_release("ID=fedora\nVERSION_ID=45\n").unwrap(), "45");
         assert_eq!(

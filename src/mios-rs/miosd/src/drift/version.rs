@@ -59,7 +59,20 @@ impl Check for VersionSSOTCheck {
                     .lines()
                     .filter_map(|s| s.split_once('='))
                 {
-                    if matches!(key, "VERSION_ID" | "BUILD_ID" | "IMAGE_VERSION") {
+                    if key == "VERSION_ID" {
+                        // The base's upstream release, not MiOS's: bootc-image-builder
+                        // parses it as a Fedora version and rejects "0.3.0" (too many dots).
+                        count += 1;
+                        let fedora = super::audit::at(&policy, "versions.fedora")?
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or("empty versions.fedora")?;
+                        if value.trim_matches('"') != fedora {
+                            errors.push(format!(
+                                "{path}: VERSION_ID differs from versions.fedora (too many dots if MiOS's release)"
+                            ));
+                        }
+                    } else if matches!(key, "BUILD_ID" | "IMAGE_VERSION") {
                         count += 1;
                         if value.trim_matches('"') != expected {
                             errors.push(format!("{path}: {key} differs from meta.mios_version"));

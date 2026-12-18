@@ -93,6 +93,25 @@ test_version_ssot() {
     log "Check_version_ssot negative test passed"
 }
 
+test_version_id_ssot() {
+    log "Testing check_version_ssot (os-release VERSION_ID)"
+    local osr="${ROOT}/usr/lib/os-release"
+    local bak="${osr}.veridbak"
+    cp "$osr" "$bak"
+    sed -i -E 's/^VERSION_ID=.*/VERSION_ID="0.3.0"/' "$osr"
+    if _neg_gate check_version_ssot; then
+        mv -f "$bak" "$osr"
+        die "check_version_ssot passed with VERSION_ID = MiOS release"
+    fi
+    if ! grep -q 'os-release VERSION_ID = \[0.3.0\]' <<<"$_NEG_GATE_OUT"; then
+        mv -f "$bak" "$osr"
+        die "check_version_ssot failed without naming VERSION_ID"
+    fi
+    mv -f "$bak" "$osr"
+    _neg_gate check_version_ssot || die "check_version_ssot failed after restoring os-release"
+    log "VERSION_ID negative test passed"
+}
+
 test_platform_id_ssot() {
     log "Testing check_version_ssot (os-release PLATFORM_ID)"
     local osr="${ROOT}/usr/lib/os-release"
@@ -7280,6 +7299,7 @@ _run_test test_leaked_fixtures
     _run_test test_fleet_safety
     _run_test test_ai_manifests_fresh
     _run_test test_version_ssot
+    _run_test test_version_id_ssot
     _run_test test_platform_id_ssot
     _run_test test_template_conformance_fail_closed
     _run_test test_check_no_silent_tool_skips
