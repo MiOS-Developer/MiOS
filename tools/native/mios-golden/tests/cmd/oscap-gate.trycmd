@@ -1,0 +1,16 @@
+```console
+$ golden oscap-gate sample-arf.xml high
+? 1
+[mios-oscap-gate] 1 failed rule(s) at/above 'high' (of 2 total fail(s)) in sample-arf.xml
+1
+
+$ golden oscap-gate sample-arf.xml any
+? 1
+[mios-oscap-gate] 2 failed rule(s) at/above 'any' (of 2 total fail(s)) in sample-arf.xml
+2
+
+$ golden oscap-gate nope.xml
+? 2
+[mios-oscap-gate] ERROR: cannot parse nope.xml: [Errno 2] No such file or directory: 'nope.xml'
+
+```

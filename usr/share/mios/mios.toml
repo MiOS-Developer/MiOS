@@ -26191,7 +26191,8 @@ scope = ["automation/**/*.sh"]
 description = "Test suites port only with the surface they guard; tools/test_*.py are the python gates' own unit tests"
 replaces = []
 # mios-wl-fixtures: test-only Wayland clients for the live window tests (never installed).
-crates = ["mios-wl-fixtures"]
+# mios-golden: trycmd + insta golden masters, the parity oracle for every script-to-Rust port (never installed).
+crates = ["mios-wl-fixtures", "mios-golden"]
 scope = ["tests/**", "tools/test_*.py", "usr/lib/mios/test_*.py", "usr/libexec/mios/test_*.py"]
 
 # The SSOT walk every MIOS_* export projection applies: mios-resolver (and so

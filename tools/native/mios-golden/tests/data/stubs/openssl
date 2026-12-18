@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# AI-hint: Logging stub for openssl: answers from tests/data/mok-* fixtures chosen by MIOS_GOLDEN_CASE; refuses to run outside a golden scratch dir.
+[ -n "${MIOS_GOLDEN_SCRATCH:-}" ] && [ "$MIOS_GOLDEN_SCRATCH" != "/" ] && [ -d "$MIOS_GOLDEN_SCRATCH" ] || { echo "stub openssl: refusing: no golden scratch" >&2; exit 97; }
+echo "openssl $*" >> "$MIOS_GOLDEN_SCRATCH/stub.log"
+case="${MIOS_GOLDEN_CASE:-disabled}"
+d="$MIOS_GOLDEN_DATA/mok-$case"
+case "$*" in
+  *-fingerprint*) cat "$d/fingerprint" ;;
+  *-subject*) cat "$d/subject" ;;
+  *) echo "stub openssl: unsupported $*" >&2; exit 96 ;;
+esac

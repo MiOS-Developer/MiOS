@@ -1,0 +1,4 @@
+[security.luks]
+enabled = true
+pin = "tang"
+pcrs = [0, 7]
