@@ -2,3 +2,5 @@
 
 pub mod registry;
 pub mod template;
+
+pub mod cmd;

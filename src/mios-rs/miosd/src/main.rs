@@ -1086,6 +1086,12 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Project the SSOT dotfiles to the live HOME: status | diff | sync [--bridge-only]
+    #[command(disable_help_flag = true)]
+    Dotfiles {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Binary CLI dispatcher forwarding verbs or falling back to OpenAI chat stream
     #[command(disable_help_flag = true)]
     Cli {
@@ -2763,6 +2769,9 @@ async fn main() {
             if !report.is_valid {
                 std::process::exit(1);
             }
+        }
+        Commands::Dotfiles { args } => {
+            std::process::exit(miosd::dotfiles::cmd::run(args));
         }
         Commands::Cli { args } => {
             let mut full_args = vec!["mios".to_string()];
