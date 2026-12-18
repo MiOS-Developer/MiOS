@@ -96,8 +96,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    if args.get(1).is_some_and(|arg| arg == "windows-quadlets") {
+        let write = args.iter().any(|arg| arg == "--write");
+        let changed = mios_unit_gen::windows_quadlet::project_windows_quadlets(&root, write)?;
+        for f in &changed {
+            eprintln!("  {} {f}", if write { "wrote" } else { "DRIFTED" });
+        }
+        println!("[mios-unit-gen] windows-quadlets: {} file(s) {}", changed.len(), if write { "written" } else { "differ" });
+        if !write && !changed.is_empty() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--list-projections") {
-        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings");
+        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets");
         return Ok(());
     }
     let deployment = match args.get(1).map(String::as_str) {
