@@ -1,5 +1,6 @@
 // AI-hint: mios-gen library: the names-registry generator (check 30) and the bootstrap mirror, shared with generate-names-registry and the mios-gen CLI.
 pub mod bootstrap_sync;
+pub mod naming_doc;
 pub mod source_stage;
 
 // Names registry: referenced_names.txt and names.generated.txt from the SSOT and the tracked consumers.
@@ -442,6 +443,7 @@ pub mod names_registry {
     /// Compare both projections in memory without writing or repairing either file.
     pub fn check(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let (names, references) = project(root)?;
+        let names_text = names.clone();
         let mut stale = Vec::new();
         for (relative, expected) in [
             ("usr/share/mios/names.generated.txt", names),
@@ -451,6 +453,16 @@ pub mod names_registry {
                 .map_err(|error| format!("cannot read {relative}: {error}"))?;
             if actual != expected.as_bytes() {
                 stale.push(relative);
+            }
+        }
+        // The doc is optional so a bare fixture tree still checks; an existing
+        // doc with a missing or outdated generated block is stale.
+        let doc = root.join(crate::naming_doc::DOC);
+        if doc.exists() {
+            let text = fs::read_to_string(&doc)
+                .map_err(|error| format!("cannot read {}: {error}", crate::naming_doc::DOC))?;
+            if !crate::naming_doc::is_fresh(&text, &names_text) {
+                stale.push(crate::naming_doc::DOC);
             }
         }
         if !stale.is_empty() {
@@ -474,6 +486,15 @@ pub mod names_registry {
             &root.join("usr/share/mios/referenced_names.txt"),
             &referenced_content,
         )?;
+        let doc = root.join(crate::naming_doc::DOC);
+        if doc.exists() {
+            let text = fs::read_to_string(&doc)?;
+            let spliced = crate::naming_doc::splice(&text, &names_content)
+                .ok_or_else(|| format!("{} has no generated block markers", crate::naming_doc::DOC))?;
+            if spliced != text {
+                write_atomic(&doc, spliced.as_bytes())?;
+            }
+        }
         print!("{names_content}");
         Ok(())
     }
