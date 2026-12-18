@@ -3,7 +3,7 @@ AI-related: MANIFEST.json, mios-global-skills.tar.gz, mios-global-skills.tar.gz.
 # Global MiOS Skills
 
 This directory publishes one portable archive of the global MiOS skills:
-**16 instruction skills and 12 typed procedure definitions**, including every
+**12 instruction skills and 12 typed procedure definitions**, including every
 tracked supporting file within each instruction skill. The original sources
 remain authoritative; the repository keeps no second copy of them.
 

@@ -1102,6 +1102,7 @@ function homeSheet(phone        , style                   , glass        )      
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:where(:root){--mh-g-edge:0 0 transparent}
 :root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
@@ -1667,9 +1668,10 @@ function renderSection(title        , body        , doc = "")         {
 }
 
 const HOME = '<div class="mh-home"><h1 tabindex="-1">Search the web or ask MiOS AI</h1>' +
-  '<form class="mh-ask" data-act="ask" role="search"><div class="mh-seg" role="radiogroup" aria-label="Search the web or ask MiOS AI">' +
-  '<label><input type="radio" name="mode" value="web" checked><span>Web search</span></label><label><input type="radio" name="mode" value="ai"><span>MiOS AI</span></label></div>' +
-  '<div class="mh-ask-row"><input name="q" type="text" enterkeyhint="search" autocomplete="off" aria-label="Search the web"><button class="mh-btn primary" type="submit">Search</button></div></form>' +
+  '<form class="mh-ask" data-act="ask" data-mode="web" role="search"><div class="mh-ask-row">' +
+  '<input name="q" type="text" enterkeyhint="go" autocomplete="off" aria-label="Search the web or ask MiOS AI">' +
+  '<button class="mh-btn primary" type="submit" name="mode" value="web">Search</button>' +
+  '<button class="mh-btn" type="submit" name="mode" value="ai">Chat</button></div></form>' +
   '<div data-home-note role="status"></div><div data-home-out hidden></div><div class="mh-frame" data-home-chat hidden></div><div data-home-more></div></div>';
 
 function renderChatOff(view      )         {
@@ -2158,7 +2160,7 @@ function renderBand(t        , samples          , limits        , compact = fals
     stat("Desktops", String(t.desktops), "to watch") + "</section>";
 }
 
-function renderMachineCard(h         , live                      , stream        , limits        )         {
+function renderMachineCard(h         , live                      , _stream        , limits        )         {
   const st            = !h.online ? "off" : h.kind !== "mios" ? "none" : live ? live.state : "loading";
   const s = live && (st === "ok" || st === "self") ? live.stats : null;
   const tone       = !h.online ? "muted" : st === "signin" || st === "error" ? "warn" : (s && s.failed) ? "bad" : "ok";
@@ -2174,17 +2176,20 @@ function renderMachineCard(h         , live                      , stream       
       '<div class="mh-meta"><span>Load ' + esc(s.load && s.load.length ? s.load.join(" ") : "-") + "</span><span>Up " + esc(fmtUptime(s.uptime_s)) + "</span>" +
       (s.failed ? meshBadge(s.failed + (s.failed === 1 ? " failed service" : " failed services"), "bad") : meshBadge("services ok", "ok")) + "</div>";
   } else if (st === "off") body = '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>';
-  else if (st === "signin") body = '<p class="mh-off"><b>Not signed in there.</b> ' + meshLink(h.portal, "Sign in on " + h.label, "") + " to see its figures here.</p>";
+  else if (st === "signin") body = '<p class="mh-off">Metrics unavailable for this sign-in.</p>';
   else if (st === "error") body = '<p class="mh-off"><b>No figures.</b> Its Portal does not answer.</p>';
   else if (st === "blocked") body = '<p class="mh-note">Its figures are on its own Portal: it has no secure address.</p>';
   else if (st === "loading") body = '<p class="mh-empty" data-state="loading">Asking ' + esc(h.label) + "...</p>";
   else body = '<p class="mh-note">' + esc(h.kind === "windows" ? "A Windows machine: its desktops are on Remote desktops." : h.kind === "device" ? "A NanoKVM: its screen is on its viewer." : "Its figures are on its own Portal.") + "</p>";
-  const desk = stream ? meshLink(stream, "Desktop") : h.kind === "device" ? meshLink(h.portal, "Viewer") : meshLink(routeHref(h.name, "desktops"), "Desktop");
-  return '<article class="mh-card mh-mcard' + (h.online ? "" : " off") + '" data-host="' + esc(h.name) + '" data-live-state="' + st + '"><h3>' + dot(tone) +
-    '<span class="mh-t">' + esc(h.label) + "</span>" + meshBadge(h.self ? "this machine" : kind, h.self ? "ok" : "") + "</h3>" +
+  const desk = h.kind === "device" ? meshLink(h.portal, "Viewer") : "";
+  const sessions = h.online && h.kind !== "device"
+    ? '<div data-desktop-slot="' + esc(h.name) + '" aria-label="Desktop sessions"></div>' : "";
+  return '<details class="mh-card mh-mcard' + (h.online ? "" : " off") + '" data-host="' + esc(h.name) +
+    '" data-destination="' + esc(h.name) + '" data-live-state="' + st + '"><summary>' + dot(tone) +
+    '<span class="mh-t">' + esc(h.label) + "</span>" + meshBadge(h.self ? "this machine" : kind, h.self ? "ok" : "") + "</summary>" +
     '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span>" + (s && s.os ? "<span>" + esc(s.os) + "</span>" : "") + "</div>" + body +
     '<div class="mh-actions">' + meshLink(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online && h.kind === "mios" ? meshLink(h.terminal, "Terminal") + meshLink(h.ssh, "SSH") : "") + (h.online ? desk : "") + "</div></article>";
+    (h.online && h.kind === "mios" ? meshLink(h.terminal, "Terminal") + meshLink(h.ssh, "SSH") : "") + (h.online ? desk : "") + "</div>" + sessions + "</details>";
 }
 
 function renderLiveDesktops(hosts           , streams                        , on         , size        , bounds                  , pending         )         {
@@ -2248,7 +2253,8 @@ function meshCss(style                   )         {
 .mh-spark .a{fill:color-mix(in srgb,var(--c-link) var(--mh-area-mix),transparent);stroke:none}
 .mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
 .mh-mcard{display:grid;gap:var(--mh-sp-5);align-content:start}
-.mh-mcard h3{margin:0}
+.mh-mcard summary{margin:0;cursor:pointer}
+.mh-mcard summary:focus-visible{outline:var(--mh-focus) solid var(--c-link);outline-offset:var(--mh-sp-3)}
 .mh-figs{display:grid;gap:var(--mh-sp-6);grid-template-columns:repeat(3,minmax(0,1fr))}
 .mh-mfig{display:grid;gap:var(--mh-sp-2);font-size:var(--mh-fs-md);font-variant-numeric:tabular-nums;min-width:0}
 .mh-mcard .mh-actions{margin-top:auto}
@@ -3521,14 +3527,24 @@ function renderPage(s           )       {
   if (id === "chat" && !q('[data-frame="chat"] iframe')) openFrame("chat", s.view.chat, "Loading MiOS AI...", renderChatOff(s.view));
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
-  const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
+  const open = new Set(Array.from(slot.querySelectorAll("details[open]"), (d) => d.getAttribute("data-desktop-host") ?? d.getAttribute("data-destination")));
+  const focusedDestination = document.activeElement?.closest             ("summary")?.parentElement?.dataset.destination;
   paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
-  if (id === "overview") { fillConfig(s); paintLive(s, all); }
+  if (id === "overview") {
+    fillConfig(s);
+    slot.querySelectorAll                    ("details[data-destination]").forEach((d) => {
+      if (open.has(d.dataset.destination ?? "")) {
+        d.open = true;
+        if (d.dataset.destination) paintDesktops(s, d.dataset.destination);
+      }
+      if (focusedDestination && focusedDestination === d.dataset.destination) d.querySelector("summary")?.focus();
+    });
+  }
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
     slot.querySelectorAll("details[data-desktop-host]").forEach((d) => {
-      if (open.includes(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
+      if (open.has(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
     });
     loadOpenDesktops(s);
   }
@@ -3541,64 +3557,6 @@ function streamsOf(s           )                         {
 function overviewHtml(s           , all         )         {
   if (all) return renderMeshOverview(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits);
   return (embedded ? "" : renderMeshStrip(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits)) + renderOverview(s.view, s.samples);
-}
-
-function styleNum(s           , key        )                     {
-  const v = s.boot.style && s.boot.style[key];
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
-}
-
-function liveOn(s           )          {
-  if (s.live !== null) return s.live;
-  const v = store("live");
-  return v ? v === "on" : Boolean(s.facts && s.facts.ssot.home.live_desktops);
-}
-
-function tileBounds(s           )                   {
-  const size = styleNum(s, "desk_tile_px") || 0;
-  return [styleNum(s, "desk_tile_min_px") || size, styleNum(s, "desk_tile_max_px") || size];
-}
-
-function liveHtml(s           )         {
-  const pending = s.view.hosts.some((h) => h.online && h.kind !== "device" && (s.pending[h.name] || !s.desktops[h.name]));
-  return renderLiveDesktops(s.view.hosts, streamsOf(s), liveOn(s), s.tile, tileBounds(s), pending);
-}
-
-function paintLive(s           , all         )       {
-  const slot = q('[data-slot="overview"]');
-  if (!slot) return;
-  let box = q('[data-keep="live"]');
-  if (!box) {
-    box = document.createElement("div");
-    box.setAttribute("data-keep", "live");
-    slot.after(box);
-  }
-  box.hidden = !all || embedded || !s.view.ready;
-  if (!box.hidden) paint(box, liveHtml(s));
-  box.querySelector             (".mh-desks")?.style.setProperty("--mh-desk-tile", s.tile + "px");
-  watchDesks(s);
-}
-
-let deskWatch                              = null;
-const deskSeen = new WeakMap                  ();
-
-function deskFrame(s           , f                   )       {
-  const want = liveOn(s) && !document.hidden && deskSeen.get(f) !== false && !f.closest("[hidden]");
-  const src = f.getAttribute("data-src") || "";
-  const now = f.getAttribute("src") || "";
-  if (want && src && now !== src) f.setAttribute("src", src);
-  else if (!want && now && now !== "about:blank") f.setAttribute("src", "about:blank");
-}
-
-function watchDesks(s           )       {
-  const frames = Array.from(document.querySelectorAll                   ('[data-keep="live"] iframe[data-src]'));
-  if (!deskWatch && "IntersectionObserver" in window) {
-    deskWatch = new IntersectionObserver((entries) => entries.forEach((e) => { deskSeen.set(e.target, e.isIntersecting); deskFrame(s, e.target                     ); }));
-  }
-  frames.forEach((f) => {
-    if (deskWatch && !deskSeen.has(f)) { deskSeen.set(f, false); deskWatch.observe(f); }
-    deskFrame(s, f);
-  });
 }
 
 async function fetchMesh(s           )                {
@@ -3695,7 +3653,6 @@ function go(s           , place       , moveFocus = true)       {
   document.querySelectorAll(".mh-page").forEach((p) => { (p               ).hidden = p.getAttribute("data-page") !== open; });
   renderChrome(s);
   renderPage(s);
-  watchDesks(s);
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
@@ -3752,12 +3709,12 @@ function openFrame(name        , src        , empty        , off = "")       {
 function askForm()                                                   {
   const form = q("form[data-act=ask]")                          ;
   const input = form ? (form.querySelector("input[name=q]")                    ) : null;
-  return form && input ? { mode: (form.querySelector("input[name=mode]:checked")                    ).value, input } : null;
+  return form && input ? { mode: form.dataset.mode === "ai" ? "ai" : "web", input } : null;
 }
 
 function setAskMode(s           , mode        , keep = true)       {
-  const radio = q('form[data-act=ask] input[name=mode][value="' + mode + '"]')                           ;
-  if (radio) radio.checked = true;
+  const form = q("form[data-act=ask]")                          ;
+  if (form) form.dataset.mode = mode === "ai" ? "ai" : "web";
   if (keep) store("ask", mode);
   paintHome(s);
 }
@@ -3769,13 +3726,7 @@ function paintHome(s           )       {
   paint(q("[data-home-note]"), note);
   paint(q("[data-home-more]"), renderHomeMore(s.view, s.recent));
   const ai = f.mode === "ai";
-  f.input.setAttribute("aria-label", ai ? "Ask MiOS AI" : "Search the web");
   f.input.placeholder = ai ? "Ask MiOS AI" : "Search the web";
-  const button = q("form[data-act=ask] button[type=submit]");
-  if (button) {
-    button.textContent = ai ? "Ask" : "Search";
-    button.hidden = Boolean(note);
-  }
 }
 
 function saveRecent(s           , add         )       {
@@ -4125,35 +4076,29 @@ function wire(s           )       {
     const input = form.querySelector("input[name=q]")                           ;
     if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
-    if (act === "ask") submitAsk(s);
+    if (act === "ask") {
+      const mode = (e               ).submitter?.getAttribute("value");
+      if (mode === "web" || mode === "ai") setAskMode(s, mode);
+      submitAsk(s);
+    }
     else if (input && input.value.trim()) void appSearch(input.value.trim());
   });
   document.addEventListener("input", (e) => {
     const t = e.target                    ;
     if (t.getAttribute("data-act") === "nav-filter") paintNav(s);
-    if (t.getAttribute("data-act") === "live-size") {
-      const [low, high] = tileBounds(s);
-      s.tile = Math.min(high, Math.max(low, Number(t.value) || low));
-      store("desk", String(s.tile));
-      q('[data-keep="live"] .mh-desks')?.style.setProperty("--mh-desk-tile", s.tile + "px");
-      const box = q('[data-keep="live"]');
-      if (box) (box                                  ).mhHtml = liveHtml(s);
-    }
+
   });
   document.addEventListener("change", (e) => {
     const t = e.target                    ;
-    if (t.getAttribute("name") === "mode") setAskMode(s, t.value);
-    if (t.getAttribute("data-act") === "live-toggle") {
-      s.live = t.checked;
-      store("live", t.checked ? "on" : "off");
-      renderPage(s);
-    }
     if (t.getAttribute("data-act") === "log-pick") window.location.hash = routeHref(s.place.host, "logs", t.value);
   });
   document.addEventListener("toggle", (e) => {
     const d = e.target               ;
-    const host = d.getAttribute && d.getAttribute("data-desktop-host");
-    if (host && (d                      ).open) void loadDesktops(s, host);
+    if (!(d instanceof HTMLDetailsElement) || !d.open) return;
+    const host = d.dataset.desktopHost ?? d.dataset.destination;
+    if (!host || !d.querySelector("[data-desktop-slot]")) return;
+    if (s.desktops[host]) paintDesktops(s, host);
+    else void loadDesktops(s, host);
   }, true);
   document.addEventListener("pointermove", (e) => {
     const chart = (e.target           ).closest ? (e.target           ).closest(".mh-chart[data-values]") : null;
@@ -4186,7 +4131,14 @@ function wire(s           )       {
     else if (d.mios === "page" && d.page !== s.place.page && s.view.nav.some((n) => n.id === d.page)) window.location.hash = routeHref(s.place.host, String(d.page));
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !closeMenus() && isPhone(s) && navShown(s)) setDrawer(s, false);
+    if (e.key === "Escape" && !closeMenus()) {
+      const destination = (e.target           ).closest                    ("details[data-destination][open]");
+      if (destination) {
+        e.preventDefault();
+        destination.open = false;
+        destination.querySelector("summary")?.focus();
+      } else if (isPhone(s) && navShown(s)) setDrawer(s, false);
+    }
     const typing = (e.target           ).matches("input,select,textarea");
     if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -4253,10 +4205,8 @@ function bootPortalHome()       {
   const s            = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored        ("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0, feedGenerations: new Map(),
+    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(),
   };
-  const size = styleNum(s, "desk_tile_px") || 0, [low, high] = tileBounds(s);
-  s.tile = Math.min(high, Math.max(low, Number(store("desk")) || size));
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
@@ -4273,7 +4223,6 @@ function bootPortalHome()       {
   status.onload = mountStatus;
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => {
-    watchDesks(s);
     if (!document.hidden) {
       void tick(s);
       if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);

@@ -303,23 +303,35 @@ def worktree_identity(directory):
     return git("rev-parse", "--verify", "HEAD"), git("rev-parse", "--path-format=absolute", "--git-common-dir")
 
 
+def _worktree_settings(data, home_dir):
+    """[mcp.tmux.workspace.worktrees] with "~" resolved against home_dir: the root
+    new head and worker worktrees go under, the repos to branch them from, and
+    the self-made base repo used when none of those exists."""
+    try:
+        cfg = data["mcp"]["tmux"]["workspace"]["worktrees"]
+        root, bases, fallback = cfg["root"], cfg["base_repos"], cfg["base_fallback"]
+    except (KeyError, TypeError) as exc:
+        raise Blocked("missing [mcp.tmux.workspace.worktrees]") from exc
+    if not (isinstance(root, str) and root and isinstance(fallback, str) and fallback
+            and isinstance(bases, list) and all(isinstance(b, str) and b for b in bases)):
+        raise Blocked("invalid [mcp.tmux.workspace.worktrees]")
+
+    def path(value):
+        return home_dir / value[2:] if value.startswith("~/") else Path(value)
+
+    return path(root), [path(b) for b in bases], path(fallback)
+
+
 def _find_owned_base_repo(data=None, home=None):
     """Find an owned Git repository to branch fresh workspace worktrees from."""
     home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
+    _, bases, base = _worktree_settings(data, home_dir)
     candidates = []
     if isinstance(data, dict):
         ws = data.get("workspace")
         if isinstance(ws, dict) and isinstance(ws.get("root"), str) and isinstance(ws.get("primary"), str):
             candidates.append(Path(ws["root"]) / ws["primary"])
-    for rel in (
-        "Projects/MiOS",
-        "Projects/mios-integrate",
-        "src/MiOS",
-        "src/mios-b550-fixes",
-        "wt/mios-reconcile-main",
-        "MiOS",
-    ):
-        candidates.append(home_dir / rel)
+    candidates.extend(bases)
     for cand in candidates:
         try:
             resolved = cand.resolve(strict=True)
@@ -328,7 +340,6 @@ def _find_owned_base_repo(data=None, home=None):
         except (OSError, Blocked):
             continue
     # Self-contained user-owned base repo fallback so worktree creation works on any clean host.
-    base = home_dir / ".local" / "state" / "mios" / "head-workspace-base"
     base.mkdir(parents=True, mode=0o700, exist_ok=True)
     try:
         worktree_identity(str(base.resolve()))
@@ -349,7 +360,7 @@ def ensure_head_worktree(agent_name, *, data=None, cwd=None, home=None):
 
     If cwd is already an owned Git repository root, keep it unchanged.
     Otherwise (e.g., spawned from / or non-git $HOME via the selector),
-    create a fresh detached Git worktree under ~/wt/mios-workspaces/.
+    create a fresh detached Git worktree under [mcp.tmux.workspace.worktrees].root.
     """
     current = str(Path(cwd if cwd is not None else os.getcwd()).resolve())
     try:
@@ -359,7 +370,7 @@ def ensure_head_worktree(agent_name, *, data=None, cwd=None, home=None):
         pass
     home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
     base = _find_owned_base_repo(data=data, home=home_dir)
-    wt_root = home_dir / "wt" / "mios-workspaces"
+    wt_root, _, _ = _worktree_settings(data, home_dir)
     wt_root.mkdir(parents=True, mode=0o700, exist_ok=True)
     safe_agent = re.sub(r"[^a-z0-9-]+", "-", str(agent_name or "head").lower()).strip("-") or "head"
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
@@ -373,13 +384,13 @@ def ensure_head_worktree(agent_name, *, data=None, cwd=None, home=None):
     return resolved, rev, True
 
 
-def ensure_worker_worktree(head_worktree, worker_id, revision, *, home=None):
+def ensure_worker_worktree(head_worktree, worker_id, revision, *, data, home=None):
     """Create a fresh isolated sibling Git worktree for a spawned worker."""
     head_rev, _ = worktree_identity(head_worktree)
     if revision != head_rev:
         raise Blocked("worktree_revision_or_ownership_mismatch")
     home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
-    wt_root = home_dir / "wt" / "mios-workspaces"
+    wt_root, _, _ = _worktree_settings(data, home_dir)
     wt_root.mkdir(parents=True, mode=0o700, exist_ok=True)
     safe_worker = re.sub(r"[^a-z0-9-]+", "-", str(worker_id or "worker").lower()).strip("-") or "worker"
     target = wt_root / f"worker-{safe_worker}-{secrets.token_hex(3)}"
@@ -617,11 +628,11 @@ def tool_rows():
             "required": list(properties), "additionalProperties": False}}
         if name == START:
             result["inputSchema"]["properties"]["target"] = {"type": "integer", "minimum": 1, "maximum": 64,
-                "description": "Concurrent workers this operator asked this head to supervise, within native capacity."}
+                "description": "Concurrent workers the operator asked this head to supervise, within native capacity."}
         if name == LAUNCH:
             result["inputSchema"]["properties"]["execution"] = {
                 "type":"string","enum":["interactive","headless"],
-                "description":"For Codex omit this field or choose headless. Use interactive only if the operator explicitly requests it. Headless streams a native goal in the visible worker pane."}
+                "description":"Codex: omit or headless. interactive only on explicit operator request. headless streams a native goal in the visible worker pane."}
         if name == STOP_WORKER:
             result["outputSchema"] = {"type": "object", "properties": {
                 "state": {"type": "string", "enum": ["blocked", "stop_outcome_unknown",
@@ -2647,7 +2658,7 @@ def call(api, name, args):
         if launch_args.get("worktree") == "auto":
             launch_args["worktree"] = ensure_worker_worktree(
                 ctx["head_worktree"], launch_args["worker_id"], launch_args["revision"],
-                home=pwd.getpwuid(os.getuid()).pw_dir,
+                data=cfg, home=pwd.getpwuid(os.getuid()).pw_dir,
             )
         payload = validate_request(launch_args, ctx, catalog, templates, cfg["mcp"]["agents"]["max_message_bytes"],
                                    pwd.getpwuid(os.getuid()).pw_dir, auth_check=_provider_preflight)
@@ -3173,20 +3184,39 @@ class PaneServer:
             elif any(prior.get(k) != v for k, v in identity.items()):
                 raise Blocked("worker_goal_dispatch_changed")
 
-        if first:
-            self.ensure_goal(task, brief, replace=True)
-        actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
-        status = actual.get("status")
-        if (actual.get("threadId") != self.thread or actual.get("objective") != objective
-                or status not in ("active", "complete")):
-            raise Blocked("worker_goal_reconciliation_required")
-
-        with ledger.locked():
+        def current_binding():
             row = ledger._read(launch)
             if (not matches(row) or row.get("handoff_message_id") != mid
                     or any((row.get("goal_dispatch") or {}).get(k) != v
                            for k, v in identity.items())):
                 raise Blocked("worker_goal_binding_changed")
+            return row
+
+        protected = ("paused", "blocked", "usageLimited", "budgetLimited")
+        deferred = prior.get("reason") if prior.get("state") == "deferred_no_write" else None
+        if first:
+            preserved = self.ensure_goal(task, brief, replace=True)
+            if preserved in protected:
+                # ensure_goal returns these statuses before issuing any write.
+                # Exceptions or failures after dispatch must stay unconfirmed.
+                with ledger.locked():
+                    row = current_binding()
+                    if row["goal_dispatch"].get("state") != "unconfirmed":
+                        raise Blocked("worker_goal_binding_changed")
+                    row.update(goal_dispatch=dict(identity, state="deferred_no_write", reason=preserved),
+                               native_goal="goal_dispatch_deferred_" + preserved, updated=time.time_ns())
+                    ledger._write(row)
+                raise Blocked("goal_dispatch_deferred_" + preserved)
+        actual = self.rpc("thread/goal/get", threadId=self.thread).get("goal") or {}
+        status = actual.get("status")
+        if (actual.get("threadId") != self.thread or actual.get("objective") != objective
+                or status not in ("active", "complete")):
+            if deferred in protected:
+                raise Blocked("goal_dispatch_deferred_" + deferred)
+            raise Blocked("worker_goal_reconciliation_required")
+
+        with ledger.locked():
+            row = current_binding()
             row.update(goal_dispatch=dict(identity, state="verified"), native_goal=status,
                        goal_message_id=mid, goal_task_id=task, updated=time.time_ns())
             ledger._write(row)

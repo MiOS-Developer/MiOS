@@ -294,6 +294,59 @@ class TestStatements(unittest.TestCase):
             self.assertIn("(", right, "column rights only: " + right)
 
 
+class TestSharedLoginDatabase(unittest.TestCase):
+    """With [shared_login], the Portal reads account from the shared login database, so mios-people writes there (through
+    this machine's server, as its superuser), and leaves it to the machine in charge when this one holds a copy."""
+
+    def setUp(self):
+        import tempfile
+        import uuid
+        self.d = tempfile.mkdtemp(prefix="mios-people-shared-")
+        self.log = os.path.join(self.d, "calls")
+        self.bin = os.path.join(self.d, "query")
+        self.answer = os.path.join(self.d, "answer")
+        with open(self.bin, "w") as f:
+            f.write("#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"$MIOS_PGVECTOR_HOST\" \"$MIOS_PG_PORT\" \"$MIOS_PGVECTOR_USER\""
+                    " \"$MIOS_PGVECTOR_DB\" \"$1\" >> \"$CALLS\"\ncat \"$ANSWER\"\n")
+        os.chmod(self.bin, 0o755)
+        os.environ["CALLS"], os.environ["ANSWER"] = self.log, self.answer
+        self.machine = f"m{uuid.uuid4().hex[:6]}"
+        self.data = {**VENDOR, "shared_login": {**VENDOR["shared_login"], "machine": self.machine,
+                                                "machines": {self.machine: "127.0.0.1"}}}
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def answer_with(self, text):
+        with open(self.answer, "w") as f:
+            f.write(text)
+
+    def calls(self):
+        with open(self.log) as f:
+            return [line.rstrip("\n").split("|") for line in f]
+
+    def test_no_shared_database_keeps_the_own_one(self):
+        self.assertEqual(mios_people.login_env(VENDOR), {})
+        self.assertFalse(mios_people.holds_a_copy({}, self.bin))
+
+    def test_reads_and_writes_go_to_the_shared_database(self):
+        env = mios_people.login_env(self.data, self.d)
+        port = str(mios_toml.derive_ports(self.data)["ports"]["login_db"])
+        want = [f"{self.d}/server", port, "postgres", "login"]
+        self.answer_with(json.dumps(rows()))
+        self.assertEqual(mios_people.read_rows(self.bin, env), rows())
+        self.assertEqual(mios_people.write([{"sql": "SELECT 1", "params": []}], self.bin, env), (True, ""))
+        self.assertEqual([c[:4] for c in self.calls()], [want, want])
+
+    def test_a_copy_leaves_the_people_to_the_machine_in_charge(self):
+        env = mios_people.login_env(self.data, self.d)
+        self.answer_with("t\n")
+        self.assertTrue(mios_people.holds_a_copy(env, self.bin))
+        self.answer_with("f\n")
+        self.assertFalse(mios_people.holds_a_copy(env, self.bin))
+
+
 class TestPass(unittest.TestCase):
     def setUp(self):
         self.written = []

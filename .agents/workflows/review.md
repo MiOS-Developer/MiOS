@@ -12,6 +12,6 @@ Usage:
 Alias: `/rv [git_ref]`
 
 ## Protocol
-1. Run staged audit: `python3 reference/review.py $ARGUMENTS`.
+1. Run staged audit: `python3 .agents/skills/dev-loop/reference/review.py $ARGUMENTS`.
 2. Inspect for credential leaks, unsafe shell commands, and contract drift.
 3. Block merge on critical findings; generate `REVIEW.md`.

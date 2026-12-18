@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
+import tomllib
+VENDOR = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
 # Sibling modules (mios_toml) always come from this checkout. MIOS_LAUNCHER_DIR
 # selects only which mios_worker_launch.py is under test, e.g. a pre-change copy.
 sys.path.insert(0, str(ROOT / "usr" / "lib" / "mios"))
@@ -111,6 +113,48 @@ class NativeGoalTests(unittest.TestCase):
             goal["status"] = status
             self.assertEqual(client.ensure_goal("later","next",replace=True),status)
             self.assertNotIn("later",goal["objective"])
+
+    def test_exact_goal_distinguishes_no_write_from_uncertain_write(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        for initial in ("paused", "blocked", "usageLimited", "budgetLimited", "complete"):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as tmp:
+                ledger = launcher.Ledger(Path(tmp)/"receipts", 2)
+                row = dict(launch_id="a"*64, generation="g", state="cli_started",
+                           cli_pid=11, resume_chat="t", head_id="h", worker_id="w",
+                           task_id="old", current_task_id="new", handoff_at=10,
+                           handoff_message_id="exact")
+                ledger._write(row)
+                client = launcher.PaneServer.__new__(launcher.PaneServer)
+                client.thread, client.row, client.child = "t", row, SimpleNamespace(pid=11)
+                client.tool = Mock(return_value={"status":"received","message_id":"exact"})
+                native = dict(threadId="t", status=initial, objective="incumbent")
+                writes = []
+                def rpc(method, **kwargs):
+                    if method == "thread/goal/set":
+                        writes.append(kwargs)
+                        raise launcher.Blocked("headless_server_timeout")
+                    return {"goal": dict(native)}
+                client.rpc = rpc
+                mail = [dict(message_id="exact", message="/goal new implement", created=11,
+                             status="queued", **{"from":"h","to":"w"})]
+                known = initial != "complete"
+                code = "goal_dispatch_deferred_" + initial if known else "headless_server_timeout"
+                with self.assertRaisesRegex(launcher.Blocked, code):
+                    client.apply_bound_goal(ledger, mail)
+                self.assertEqual(ledger._read(row["launch_id"])["goal_dispatch"]["state"],
+                                 "deferred_no_write" if known else "unconfirmed")
+                client.tool.assert_not_called()
+                native["status"] = "complete"
+                retry = code if known else "worker_goal_reconciliation_required"
+                with self.assertRaisesRegex(launcher.Blocked, retry):
+                    client.apply_bound_goal(ledger, mail)
+                self.assertEqual(len(writes), 0 if known else 1)
+                client.tool.assert_not_called()
+                native.update(status="active", objective=client.goal_objective("new","implement"))
+                client.apply_bound_goal(ledger, mail)
+                client.tool.assert_called_once_with("mios_agent_ack", message_id="exact")
+                self.assertEqual(len(writes), 0 if known else 1)
 
     def test_native_goal_and_paused_resume(self):
         client = launcher.PaneServer.__new__(launcher.PaneServer)
@@ -1092,20 +1136,30 @@ class WorktreeWitnessTests(unittest.TestCase):
     def test_ensure_head_worktree_from_root_generates_owned_git_worktree(self):
         fake_home = Path(self.temp.name) / "home"
         fake_home.mkdir()
-        wt, rev, created = launcher.ensure_head_worktree(
-            "agy", data={"workspace": {"root": str(self.temp.name), "primary": "owned"}},
-            cwd="/", home=str(fake_home),
-        )
+        data = {"workspace": {"root": str(self.temp.name), "primary": "owned"},
+                "mcp": VENDOR["mcp"]}
+        wt_root, _, _ = launcher._worktree_settings(data, fake_home)
+        wt, rev, created = launcher.ensure_head_worktree("agy", data=data, cwd="/", home=str(fake_home))
         self.assertTrue(created)
         self.assertNotEqual(wt, str(self.root))
-        self.assertTrue(wt.startswith(str(fake_home / "wt" / "mios-workspaces")))
+        self.assertTrue(wt.startswith(str(wt_root)))
         wt_rev, wt_common = launcher.worktree_identity(wt)
         root_rev, root_common = launcher.worktree_identity(str(self.root))
         self.assertEqual(wt_rev, rev)
         self.assertEqual(wt_rev, root_rev)
         self.assertEqual(wt_common, root_common)
         # Spawning a worker worktree from the generated head worktree shares common dir & revision
-        worker_wt = launcher.ensure_worker_worktree(wt, "worker-1", rev, home=str(fake_home))
+        worker_wt = launcher.ensure_worker_worktree(wt, "worker-1", rev, data=data, home=str(fake_home))
+        self.assertTrue(worker_wt.startswith(str(wt_root)))
+        # A host override of the root moves new worktrees, nothing else changes.
+        moved = Path(self.temp.name) / "agents-volume"
+        override = {**data, "mcp": {**data["mcp"], "tmux": {**data["mcp"]["tmux"], "workspace": {
+            **data["mcp"]["tmux"]["workspace"],
+            "worktrees": {**data["mcp"]["tmux"]["workspace"]["worktrees"], "root": str(moved)}}}}}
+        self.assertTrue(launcher.ensure_worker_worktree(wt, "worker-2", rev, data=override,
+                                                        home=str(fake_home)).startswith(str(moved)))
+        with self.assertRaises(launcher.Blocked):
+            launcher.ensure_worker_worktree(wt, "worker-3", rev, data={}, home=str(fake_home))
         self.assertNotEqual(worker_wt, wt)
         w_rev, w_common = launcher.worktree_identity(worker_wt)
         self.assertEqual(w_rev, rev)
