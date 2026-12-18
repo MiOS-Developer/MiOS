@@ -17799,6 +17799,18 @@ scripts = ["15-mios-root-git.sh", "20-hardware-degrade.sh", "30-nvidia-cdi.sh", 
 agent_pipe = { kind = "http", path = "/v1/models" }
 hermes     = { unit = "hermes-worker.service" }
 
+[agent_pipe.planes]
+# task_1007: plane of every module under usr/lib/mios/agent-pipe/ (file stem or
+# package dir, tests excluded). One plane per module; tests/test-task-1007-fold-agent-pipe-modules.py
+# fails on a module with no plane or two. "runtime" holds cross-cutting
+# policy, audit, config and observability.
+routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
+dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "council", "mios_council_diversity", "mios_dag_exec", "mios_batch", "mios_sched", "mios_priority_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_drain_handler", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "reactive_loop", "mios_worker_tools", "mios_subagent_sandbox"]
+memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "context_compactor", "mios_ctxpack", "mios_kv_compact", "mios_kvfork", "mios_kvgc", "mios_shm_kv", "mios_cold_evict", "mios_evict", "mios_temporal_decay", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
+tools = ["mios_mcp", "mios_mcp_manifest", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
+transport = ["server", "sse_streamer", "mios_sse", "mios_httpx", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_delegation", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "multimodal_ws", "mios_surface", "mios_pipe"]
+runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "overlay_workspace", "pss_regulator", "run_tests"]
+
 [agent_pipe.quality]
 min_length  = 5
 check_json  = true
