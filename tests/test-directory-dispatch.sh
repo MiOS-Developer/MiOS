@@ -1,30 +1,60 @@
 #!/bin/bash
-# AI-hint: Validates the end-to-end integration between the agent-pipe gateway and the directory_lookup tool by testing both direct CLI execution and remote A...
+# AI-hint: Validates the directory_lookup shim against a fixture index (fails naming the index when it returns no hits) and, when agent-pipe is listening, the verb dispatch.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SHIM="$ROOT/usr/libexec/mios/mios-directory-lookup"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Fixture: a stand-in for `mios-db --pg-json` returning the directory_entry rows
+# the real index would hold. MIOS_DISPATCH_TEST_ROWS overrides them (negative test).
+DEFAULT_ROWS='[{"path":"/usr/share/mios/mios.toml","parent":"/usr/share/mios","basename":"mios.toml","kind":"file","size":1,"ext":".toml","summary":"[identity]","root_label":"mios-vendor"}]'
+ROWS="${MIOS_DISPATCH_TEST_ROWS-$DEFAULT_ROWS}"
+printf '%s\n' "$ROWS" > "$WORK/rows.json"
+cat > "$WORK/mios-db" <<EOS
+#!/bin/bash
+cat >/dev/null
+cat "$WORK/rows.json"
+EOS
+chmod +x "$WORK/mios-db"
+
 echo "── direct shim ──"
-/usr/libexec/mios/mios-directory-lookup 'mios.toml' --limit 2 --json \
-    | python3 -c "import json,sys; d=json.load(sys.stdin); print(f'  hits={len(d[\"hits\"])} root={d[\"hits\"][0].get(\"root_label\",\"\") if d[\"hits\"] else \"\"}')"
+OUT="$(MIOS_DIRECTORY_LOOKUP_DB="$WORK/mios-db" python3 "$SHIM" 'mios.toml' --limit 2 --json)" \
+    || fail "mios-directory-lookup exited non-zero"
+N="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("hits") or []))')" \
+    || fail "mios-directory-lookup did not print a JSON envelope"
+echo "  hits=$N"
+[ "$N" -ge 1 ] || fail "directory_lookup returned 0 hits for 'mios.toml': the directory index (pgvector table directory_entry, filled by mios-daemon index_loop) is missing or unpopulated; populate it first"
+ROOTLABEL="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hits"][0].get("root_label") or "")')"
+[ -n "$ROOTLABEL" ] || fail "first hit carries no root_label"
+echo "  root=$ROOTLABEL"
 
 echo
 echo "── agent-pipe verb dispatch ──"
 PORT="${MIOS_PORTS_AGENT_PIPE:-8700}"
-KEY=$(grep -oE 'API_SERVER_KEY=[a-f0-9]+' /etc/mios/hermes/api.env 2>/dev/null | head -1 | cut -d= -f2)
+if ! (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+    echo "  SKIP: agent-pipe is not listening on 127.0.0.1:$PORT (service-dependent half)"
+    exit 0
+fi
+KEY=$(grep -oE 'API_SERVER_KEY=[a-f0-9]+' /etc/mios/hermes/api.env 2>/dev/null | head -1 | cut -d= -f2 || true)
 [ -z "$KEY" ] && KEY="dummy"
-curl -s -X POST "http://127.0.0.1:$PORT/v1/chat/completions" \
+RESP="$(curl -s -X POST "http://127.0.0.1:$PORT/v1/chat/completions" \
     -H "Authorization: Bearer $KEY" \
     -H "Content-Type: application/json" \
     --max-time 120 \
-    -d '{"model":"mios-agent","stream":false,"messages":[{"role":"user","content":"directory_lookup query mios.toml"}]}' \
-    | python3 -c "
+    -d '{"model":"mios-agent","stream":false,"messages":[{"role":"user","content":"directory_lookup query mios.toml"}]}')" \
+    || fail "agent-pipe on port $PORT is listening but the request failed"
+printf '%s' "$RESP" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
 choices = d.get('choices') or []
 if not choices:
-    print(f'  no choices: {json.dumps(d)[:200]}')
-else:
-    content = (choices[0].get('message') or {}).get('content','')
-    print(f'  content len: {len(content)} chars')
-    print(f'  preview: {content[:300]}')
+    sys.exit('FAIL: agent-pipe returned no choices: ' + json.dumps(d)[:200])
+content = (choices[0].get('message') or {}).get('content','')
+print(f'  content len: {len(content)} chars')
+print(f'  preview: {content[:300]}')
 "

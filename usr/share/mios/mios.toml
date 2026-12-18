@@ -24856,7 +24856,7 @@ source = "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen
 [ci]
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
-max_exempt_suites = 7
+max_exempt_suites = 6
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -24986,6 +24986,7 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-directory-dispatch.sh",
     "tests/test-local-producer-sbom.py",
     "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
@@ -25502,7 +25503,6 @@ tier = "unit"
 "tests/bake-smoke.sh" = "takes an image reference as its argument; the build and smoke jobs invoke it against the image they just produced"
 "tests/drift-gate-readonly.sh" = "a developer convenience wrapper over the gate tier; running it would duplicate that tier"
 "tests/drift-parity.sh" = "compares the bash gate against miosd drift-check --parity and needs the miosd binary built"
-"tests/test-directory-dispatch.sh" = "dispatch returns no hits without a populated directory index, and the suite indexes hits[0] unguarded -- task_2329"
 "tests/test-expand-from.py" = "the open-url-fallback-chain skill resolves to not_found, so the suite sees 0 steps where it expects 3 -- task_2330"
 "tests/test-reflection.py" = "needs a reachable refine backend; every connection attempt fails and reflection returns None -- task_2331"
 "tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier"
