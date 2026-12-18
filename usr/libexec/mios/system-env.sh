@@ -3,6 +3,14 @@
 # AI-doc: usr/share/doc/mios/manual/mios.md
 set -euo pipefail
 
+# Shim (task 1683): `miosd env` is the implementation; the bash below is the
+# fallback while the installed miosd predates the `env` subcommand.
+_miosd=/usr/libexec/mios/miosd
+if [[ -x "$_miosd" && -z "${MIOS_ENV_FORCE_LEGACY:-}" ]] \
+    && "$_miosd" env --help >/dev/null 2>&1; then
+    exec "$_miosd" env "$@"
+fi
+
 LAYERS=(
     "${HOME}/.env.mios"
 )

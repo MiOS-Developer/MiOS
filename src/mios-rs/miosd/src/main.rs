@@ -12,6 +12,8 @@ mod compositor;
 mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod env;
+mod summary;
 mod drift;
 #[cfg(target_os = "linux")]
 mod framerate;
@@ -532,6 +534,14 @@ enum Commands {
         #[command(subcommand)]
         action: resume::ResumeCommand,
     },
+    /// Inspect the layered MIOS_* environment (`mios env`)
+    Env {
+        /// --json | --explain | --unset | MIOS_VAR | --help
+        #[arg(allow_hyphen_values = true)]
+        arg: Option<String>,
+    },
+    /// One-screen system overview (`mios summary`)
+    Summary,
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
@@ -2071,6 +2081,8 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::Summary => std::process::exit(summary::run()),
+        Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
         #[cfg(target_os = "linux")]
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
