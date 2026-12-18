@@ -18606,6 +18606,28 @@ size                = 24   # x11/Xwayland renders cursors at literal px; 16 read
 # [build.pins.bibata] pins the release the build proves offline.
 source_repo         = "ful1e5/Bibata_Cursor"
 
+# WBRAND-02: one palette on both desktops. matugen derives the Linux GTK/Qt/base16 outputs from the SAME SSOT accent
+# the Windows DWM/Explorer accent reads (never a second colour literal): source_color_ref / source_image_ref are
+# dotted SSOT keys, resolved at render time. An empty [branding].wallpaper falls back to the accent colour source.
+# Flatpak apps take the palette through the system theme (gtk_theme_flatpak) and the overrides in
+# [flatpak.overrides.global]; the theme drift-check compares every output's accent to [colors].accent.
+[theme.matugen]
+enable             = true
+source_color_ref   = "colors.accent"
+source_image_ref   = "branding.wallpaper"
+scheme_type        = "scheme-tonal-spot"
+mode_ref           = "appearance.adw_color_scheme"
+regenerate_on      = ["colors.accent", "branding.wallpaper"]   # an edit of either key re-renders every output once
+config_path        = "~/.config/matugen/config.toml"
+template_dir       = "/usr/share/mios/matugen/templates"
+outputs            = { gtk3 = "~/.config/gtk-3.0/colors.css", gtk4 = "~/.config/gtk-4.0/colors.css", qt = "~/.config/qt6ct/colors/mios.conf", base16 = "~/.config/mios/base16.json" }
+gtk_theme_flatpak  = "org.gtk.Gtk3theme.adw-gtk3-dark"   # the Flatpak runtime theme extension matching [appearance].gtk_theme
+flatpak_overrides  = ["--filesystem=xdg-config/gtk-3.0:ro", "--filesystem=xdg-config/gtk-4.0:ro", "--filesystem=xdg-config/qt6ct:ro"]
+fonts_system       = ["Geist", "GeistMono Nerd Font Mono"]   # installed system-wide on Linux (see [theme.font])
+cursor_system      = "Bibata-Modern-Classic"                 # installed system-wide on Linux (see [theme.cursor_linux])
+openrgb_profile    = "~/.config/OpenRGB/mios.orp"
+openrgb_color_ref  = "colors.accent"                         # the OpenRGB profile colour is the same accent, no literal
+
 [theme.font]
 family              = "GeistMono Nerd Font Mono"
 size                = 12
