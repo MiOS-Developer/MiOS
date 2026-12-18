@@ -451,9 +451,17 @@ impl HeaderSettings {
                         glyph
                     ),
                 );
-                state = format!(
-                    "#{{?#{{==:#{{@mios-agent-state}},{key}}},#{{E:@mios-{option}}},{state}}}"
-                );
+                // Normalize presentation only; the supervisor's raw lifecycle state is preserved.
+                let aliases: &[&str] = match key.as_str() {
+                    "waiting" => &["waiting-auth", "waiting sign-in", "waiting-sign-in", "waiting-signin"],
+                    "blocked" => &["waiting-resume"],
+                    _ => &[],
+                };
+                for value in std::iter::once(key.as_str()).chain(aliases.iter().copied()) {
+                    state = format!(
+                        "#{{?#{{==:#{{@mios-agent-state}},{value}}},#{{E:@mios-{option}}},{state}}}"
+                    );
+                }
                 let tile_option = format!("tiled-state-{tier}-{key}");
                 // The status fits inside the shared rail; no inner cap creates a gap.
                 let badge = if tier == "nerd" && !ascii_mode && key != "unknown" {
@@ -462,9 +470,11 @@ impl HeaderSettings {
                     format!("#[fg={ink},bg={rail}]{glyph}")
                 };
                 set(&tile_option, &badge);
-                tile_state = format!(
-                    "#{{?#{{==:#{{@mios-agent-state}},{key}}},#{{E:@mios-{tile_option}}},{tile_state}}}"
-                );
+                for value in std::iter::once(key.as_str()).chain(aliases.iter().copied()) {
+                    tile_state = format!(
+                        "#{{?#{{==:#{{@mios-agent-state}},{value}}},#{{E:@mios-{tile_option}}},{tile_state}}}"
+                    );
+                }
 
             }
             set(&format!("header-state-{tier}"), &state);
@@ -583,7 +593,7 @@ impl HeaderSettings {
         set("title-right-nerd", &format!("#[fg={},bg={}]{rcap}#[default]", color[&self.title_fill], cap_bg));
         set("title-left-console", &format!("#[fg={},bg={}][", console["fg"], console["accent"]));
         set("title-right-console", &format!("]#[fg={},bg={}]#[default]", console["fg"], console["bg"]));
-        set("title-state", "#{?#{m/r:^(running|queued|waiting|blocked|parked|error|done|unknown)$,#{@mios-agent-state}},#{@mios-agent-state},unknown}");
+        set("title-state", "#{?#{m/r:^(running|queued|waiting|blocked|parked|error|done|unknown)$,#{@mios-agent-state}},#{@mios-agent-state},#{?#{m/r:^(waiting-auth|waiting sign-in|waiting-sign-in|waiting-signin)$,#{@mios-agent-state}},waiting,#{?#{==:#{@mios-agent-state},waiting-resume},blocked,unknown}}}");
         set("title-frame-left", "#{?#{E:@mios-console-client},#{E:@mios-title-left-console},#{E:@mios-title-left-nerd}}");
         set("title-frame-right", "#{?#{E:@mios-console-client},#{E:@mios-title-right-console},#{E:@mios-title-right-nerd}}");
         set("pane-header-role", "#[align=left]#{E:@mios-title-frame-left} #{?#{==:#{pane_id},#{@mios-workspace-head}},MiOS head,#{?#{==:#{pane_id},#{@mios-workspace-resource}},System,#{?#{==:#{pane_id},#{@mios-workspace-observer}},Agent monitor,#{pane_title}}}} #{E:@mios-title-frame-right}");
@@ -1836,6 +1846,72 @@ mod remote_status_tests {
         }
     }
 
+    /// Evaluates the real header, tiled and title state formats on a private tmux server.
+    /// Fails (never skips) when tmux is absent.
+    #[test]
+    fn waiting_state_aliases_map_in_header_tiled_and_title_formats() {
+        use std::process::Command;
+        struct Server(std::path::PathBuf);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = Command::new("tmux").arg("-S").arg(&self.0).arg("kill-server").output();
+            }
+        }
+        let dir = tempfile::Builder::new().prefix("mios-waiting-alias-").tempdir().unwrap();
+        let server = Server(dir.path().join("tmux"));
+        let tmux = |args: &[&str]| -> String {
+            let out = Command::new("tmux")
+                .arg("-S")
+                .arg(&server.0)
+                .args(args)
+                .output()
+                .expect("tmux must be installed to run this test");
+            assert!(out.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+        };
+        tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "alias", "-n", "shell"]);
+        let config = render(&ssot(), "rounded", true);
+        let selected = config
+            .lines()
+            .filter(|l| {
+                l.starts_with("set -g @mios-header-state-")
+                    || l.starts_with("set -g @mios-tiled-state-")
+                    || l.starts_with("set -g @mios-title-state ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let path = dir.path().join("states.conf");
+        std::fs::write(&path, selected).unwrap();
+        tmux(&["source-file", path.to_str().unwrap()]);
+        let eval = |state: &str, option: &str| -> String {
+            tmux(&["set-option", "-p", "@mios-agent-state", state]);
+            tmux(&["display-message", "-p", &format!("#{{E:@mios-{option}}}")])
+        };
+        for (raw, canonical) in [
+            ("waiting-auth", "waiting"),
+            ("waiting sign-in", "waiting"),
+            ("waiting-sign-in", "waiting"),
+            ("waiting-signin", "waiting"),
+            ("waiting-resume", "blocked"),
+            ("stopped", "unknown"),
+        ] {
+            for tier in ["nerd", "ascii", "vt"] {
+                for family in ["header-state", "tiled-state"] {
+                    assert_eq!(
+                        eval(raw, &format!("{family}-{tier}")),
+                        eval(canonical, &format!("{family}-{tier}-{canonical}")),
+                        "{raw} {family} {tier}"
+                    );
+                }
+            }
+            assert_eq!(eval(raw, "title-state"), canonical, "{raw} title-state");
+            assert_eq!(tmux(&["show-options", "-pv", "@mios-agent-state"]), raw);
+        }
+        // The aliases must map to distinct presentations; unknown must not collapse into them.
+        assert_ne!(eval("waiting-auth", "header-state-ascii"), eval("stopped", "header-state-ascii"));
+        assert_ne!(eval("waiting-resume", "title-state"), eval("stopped", "title-state"));
+    }
+
     #[test]
     fn header_rejects_unsafe_text_and_nonpalette_colors() {
         for (table, key, bad) in [
@@ -1984,6 +2060,27 @@ mod remote_status_tests {
         doc["theme"]["tmux"]["remote_glyph_mode"] = "nerd".into();
         doc["theme"]["tmux"]["narrow_cols"] = 0.into();
         apply(&doc);
+        for (raw, canonical) in [
+            ("waiting-auth", "waiting"),
+            ("waiting sign-in", "waiting"),
+            ("waiting-sign-in", "waiting"),
+            ("waiting-signin", "waiting"),
+            ("waiting-resume", "blocked"),
+            ("stopped", "unknown"),
+            ("exited", "unknown"),
+        ] {
+            tmux(&["set-option", "-p", "@mios-agent-state", raw]);
+            for tier in ["nerd", "ascii", "vt"] {
+                for family in ["header-state", "tiled-state"] {
+                    assert_eq!(
+                        tmux(&["display-message", "-p", &format!("#{{E:@mios-{family}-{tier}}}")]),
+                        tmux(&["display-message", "-p", &format!("#{{E:@mios-{family}-{tier}-{canonical}}}")]),
+                        "{raw} {family} {tier}"
+                    );
+                }
+            }
+            assert_eq!(tmux(&["show-options", "-pv", "@mios-agent-state"]), raw);
+        }
         tmux(&["set-option", "-p", "@mios-agent-state", "running"]);
         tmux(&["select-pane", "-T", "lane-12"]);
         tmux(&["set-option", "-g", "@mios-agent-hud-wide", "unread:0"]);
