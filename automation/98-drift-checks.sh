@@ -1301,6 +1301,26 @@ check_resolver_twin_equivalence() {
     fi
 }
 
+# --- proptest differential: mios-resolver == mios_toml.py == userenv.sh on random valid documents ---
+check_resolver_differential_proptest() {
+    local cargo="" t
+    for t in /usr/lib/mios/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo "$(command -v cargo 2>/dev/null)"; do
+        [[ -n "$t" && -x "$t" ]] && { cargo="$t"; break; }
+    done
+    if [[ -z "$cargo" || ! -f "$ROOT/tools/native/Cargo.toml" ]]; then
+        _template_conformance_is_strict && _violation "check_resolver_differential_proptest needs cargo in CI/strict mode"
+        echo "[98-drift-checks]   SKIP: resolver differential proptest needs cargo (interactive run)" >&2
+        return 0
+    fi
+    local out
+    if ! out=$(cd "$ROOT/tools/native" && "$cargo" test -q -p mios-resolver --test differential 2>&1); then
+        printf '%s\n' "$out" | tail -40 >&2
+        _violation "resolver differential proptest failed -- mios-resolver, mios_toml.py and userenv.sh disagree on a generated mios.toml"
+    else
+        echo "[98-drift-checks]   resolver differential proptest: the three resolvers agree"
+    fi
+}
+
 _template_conformance_is_strict() {
     local value
     for value in "${CI:-}" "${MIOS_STRICT:-}"; do
@@ -4192,6 +4212,7 @@ main() {
     check_vendor_urls
     check_resolver_twin_parity
     check_resolver_twin_equivalence
+    check_resolver_differential_proptest
     check_template_conformance
     check_kargs_projection
     check_greenboot_enablement
