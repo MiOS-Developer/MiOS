@@ -35410,6 +35410,13 @@ akmods_certs = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs
 strict_files = [
   "usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py",
   "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/kvgc.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/models.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/promptfmt.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/promptver.py",
+  "usr/lib/mios/agent-pipe/mios_pipe/context/tokenize.py",
 ]
 # Resolver first (public API: load_merged / section / colors), then the projectors under tools/lib.
 next_files = [
