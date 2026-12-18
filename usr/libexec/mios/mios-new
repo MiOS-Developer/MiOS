@@ -23,7 +23,9 @@ def to_pascal_case(s):
 import argparse
 
 def render_template(content, name, type_name, description=None, ordinal=None):
-    date_str = datetime.now().strftime("%Y-%m-%d")
+    # MIOS_NEW_DATE pins {{date}} so scaffold output is byte-reproducible
+    # (golden-master harness); unset means today.
+    date_str = os.environ.get("MIOS_NEW_DATE") or datetime.now().strftime("%Y-%m-%d")
     pascal_name = to_pascal_case(name)
     
     content = content.replace("{{name}}", name)
