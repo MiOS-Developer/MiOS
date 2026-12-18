@@ -18118,6 +18118,13 @@ devcontainer.booted.privileged  MIOS_DEVCONTAINER_BOOTED_PRIVILEGED
 devcontainer.booted.init_command  MIOS_DEVCONTAINER_BOOTED_INIT_COMMAND
 devcontainer.booted.ready_command  MIOS_DEVCONTAINER_BOOTED_READY_COMMAND
 devcontainer.booted.ready_states  MIOS_DEVCONTAINER_BOOTED_READY_STATES
+scripts.product_roots  MIOS_SCRIPTS_PRODUCT_ROOTS
+scripts.exclude_dirs  MIOS_SCRIPTS_EXCLUDE_DIRS
+scripts.extensions  MIOS_SCRIPTS_EXTENSIONS
+scripts.shebang_roots  MIOS_SCRIPTS_SHEBANG_ROOTS
+scripts.classes  MIOS_SCRIPTS_CLASSES
+scripts.register_ceiling  MIOS_SCRIPTS_REGISTER_CEILING
+scripts.register  MIOS_SCRIPTS_REGISTER
 user_units.org.gnome.Shell@.service.d/20-mios-remote-login.conf.Service.comment  MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_COMMENT
 user_units.org.gnome.Shell@.service.d/20-mios-remote-login.conf.Service.EnvironmentFile  MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_ENVIRONMENTFILE
 user_units.org.gnome.Shell@.service.d/20-mios-remote-login.conf.Service.ExecStart  MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_EXECSTART
