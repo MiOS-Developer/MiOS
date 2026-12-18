@@ -82,7 +82,7 @@ _subject_present() {
 _need_python() {
     # Folded from 56 copies; fails, not skips, under MIOS_DRIFT_REQUIRE_TOOLS=1.
     command -v python3 >/dev/null 2>&1 && return 0
-    if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+    if _template_conformance_is_strict; then
         _violation "python3 is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"
     else
         echo "[98-drift-checks]   WARNING: python3 missing" >&2
@@ -236,7 +236,7 @@ _require_python3() {
     if command -v python3 >/dev/null 2>&1; then
         return 0
     fi
-    if [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]; then
+    if _template_conformance_is_strict; then
         _violation "python3 is required by critical security/law checks but absent (MIOS_DRIFT_REQUIRE_TOOLS=1; )"
     fi
     return 1
