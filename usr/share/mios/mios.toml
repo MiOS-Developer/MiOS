@@ -14884,6 +14884,12 @@ packages = [
   "python3", "python3-pip", "python3-devel"
 ]
 
+# Identity source (task_2004): this table is the ONLY place a service account's
+# user/uid/gid is declared; it also drives usr/lib/sysusers.d. A generated unit
+# binds to it with `service_account = "<key>"` inside [units.<unit>.Service]
+# (User=/Group= by name) or [containers.<n>.Container] (numeric ids); mios-unit-gen
+# fails the render on a unit that also declares User=/Group=, repeats a service
+# uid, or carries a ${MIOS_SERVICES_<KEY>_UID:-N} default that disagrees here.
 [services.forge]
 user = "mios-forge"
 uid  = 816

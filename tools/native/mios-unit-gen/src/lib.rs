@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod service_account;
 pub mod tmux_desktop;
 pub mod tmux_os;
 use tmux_os::render_tmux_keys;
@@ -1483,6 +1484,8 @@ fn render_units_mode(
     ssot_toml: &str,
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
+    let bound = service_account::bind(ssot_toml)?;
+    let ssot_toml = bound.as_str();
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
