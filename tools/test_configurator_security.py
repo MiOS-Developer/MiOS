@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STATUS_SOURCE = re.search(r'_PORTAL_STATUS_JS = r"""(.*?)"""', (ROOT / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py").read_text(encoding="utf-8"), re.S).group(1)
+STATUS_SOURCE = (ROOT / "usr/share/mios/portal/status.js").read_text(encoding="utf-8")
 # As portal_status.status_js serves it: the first-poll retry cap is [portal.status].refresh_s.
 STATUS_REFRESH_S = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["portal"]["status"]["refresh_s"]
 STATUS_JS = STATUS_SOURCE.replace("var RETRY_MAX_S=0;", f"var RETRY_MAX_S={STATUS_REFRESH_S};", 1)
