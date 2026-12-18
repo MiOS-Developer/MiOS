@@ -20404,6 +20404,11 @@ task_consumer       = "an out-of-loop web agent"        # the kind of agent that
 task_scheduler      = "the agent's own daily schedule"  # where the task text is pasted
 task_scheduler_item = "scheduled task"                  # one entry there, for the paste heading
 task_skill          = "dev-loop-web"                    # optional skill the task text names; "" = the spec alone
+# Law 5 review (task_1022): task_consumer / task_scheduler / task_scheduler_item
+# are generic role words (no vendor, product or cloud URL), so they stay.
+# ingest_validator is the only program allowed to print ACCEPTED (xtask refuses
+# the word in any [artifacts.daily].verdicts).
+ingest_validator    = "tools/mios-artifact-ingest.py"   # <bundle-dir> -> "VERDICT: ACCEPTED|REJECTED"
 verdict_prefix      = "VERDICT:"                        # the reply's last line is "<prefix> <word>"
 # Format strings the generator fills per repo. {sha} renders as a per-repo
 # placeholder that the agent replaces with the HEAD it resolved on that run.
