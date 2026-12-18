@@ -338,6 +338,14 @@ pub fn reconcile(
             continue;
         }
 
+        let started_ts = state["jobs"]
+            .get(job_id)
+            .and_then(|j| j["started_ts"].as_u64())
+            .unwrap_or(now);
+        let lane_id = sanitize_line(
+            obs["lane_id"].as_str().filter(|l| !l.is_empty()).unwrap_or(job_id),
+            64,
+        );
         let seq = state["next_seq"].as_u64().unwrap_or(1);
         state["next_seq"] = json!(seq + 1);
         let receipt_id = format!("rcpt-{seq:06}-{}", &dedup_key[..8]);
@@ -375,6 +383,8 @@ pub fn reconcile(
                     "last_dedup_key": dedup_key,
                     "last_receipt_id": receipt_id,
                     "updated_ts": now,
+                    "started_ts": started_ts,
+                    "lane_id": lane_id,
                     "retry_suppressed": retry_suppressed,
                 }),
             );
@@ -700,8 +710,136 @@ pub fn handle_request(state: &mut Value, request: &Value, now: u64) -> Result<Va
                 "receipt_count": state["receipts"].as_array().map(Vec::len).unwrap_or(0),
             }))
         }
+        "release_lane" => {
+            let lane = request["lane_id"].as_str().ok_or("missing lane_id")?;
+            let jobs = state["jobs"].as_object_mut().ok_or("missing jobs table")?;
+            let before = jobs.len();
+            jobs.retain(|_, j| j["lane_id"].as_str() != Some(lane));
+            Ok(json!({"ok": true, "lane_id": lane, "released": before - jobs.len()}))
+        }
         other => Err(format!("unsupported supervision action: {other}")),
     }
+}
+
+// ---- per-lane HUD file ------------------------------------------------------
+// Fields mirror the pane header (status_segment.rs render): compact is
+// "<lane> <state> unread:<n>". `hud_state` mirrors status_segment.rs `state()`
+// (private there); keep the two in step.
+
+/// Header alias mapping, applied to the raw lane state the header would show.
+pub fn hud_state(value: &str) -> &str {
+    match value {
+        "running" | "queued" | "waiting" | "blocked" | "parked" | "error" | "done" => value,
+        "waiting sign-in" | "waiting-sign-in" | "waiting-signin" | "waiting-auth" => {
+            "waiting sign-in"
+        }
+        "waiting-resume" => "blocked",
+        _ => "unknown",
+    }
+}
+
+/// Supervisor worker state -> raw header state (before `hud_state` aliasing).
+fn raw_header_state(worker: &str) -> &'static str {
+    match worker {
+        "running" => "running",
+        "idle" => "queued",
+        "auth_needed" => "waiting-auth",
+        "blocked_backend" => "waiting-resume",
+        "failed" => "error",
+        "exited" => "parked",
+        "done" => "done",
+        _ => "unknown",
+    }
+}
+
+fn hud_file_name(lane: &str) -> Option<String> {
+    let clean: String = lane
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    (!clean.is_empty() && !clean.starts_with('.')).then(|| format!("{clean}.hud"))
+}
+
+/// Queued messages addressed to `lane` in the relay's sibling state.json.
+fn unread_count(dir: &Path, lane: &str) -> u64 {
+    let Ok(f) = fs::File::open(dir.join("state.json")) else {
+        return 0;
+    };
+    let mut raw = String::new();
+    if f.take(8 * 1024 * 1024).read_to_string(&mut raw).is_err() {
+        return 0;
+    }
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| {
+            v["messages"].as_array().map(|m| {
+                m.iter()
+                    .filter(|m| m["to"] == lane && m["status"] == "queued")
+                    .count() as u64
+            })
+        })
+        .unwrap_or(0)
+}
+
+pub fn render_hud(job: &Value, unread: u64, now: u64) -> Option<(String, Value)> {
+    let lane = job["lane_id"].as_str().or(job["job_id"].as_str())?;
+    let name = hud_file_name(lane)?;
+    let harness = job["harness"].as_str().unwrap_or("");
+    let state = hud_state(raw_header_state(job["state"].as_str().unwrap_or("")));
+    let elapsed = job["started_ts"]
+        .as_u64()
+        .filter(|t| *t <= now)
+        .map(|t| format!("{}s", now - t))
+        .unwrap_or_else(|| "?".into());
+    Some((
+        name,
+        json!({
+            "lane": lane, "harness": harness, "state": state,
+            "unread": unread, "elapsed": elapsed,
+            "compact": format!("{lane} {state} unread:{unread}"),
+            "wide": format!("{lane} {harness} {state} elapsed:{elapsed} unread:{unread}"),
+        }),
+    ))
+}
+
+/// Temp file (0600) + rename. `crash_before_rename` simulates a crash between
+/// the two steps: the destination is never partially written.
+fn write_hud_atomic(path: &Path, hud: &Value, crash_before_rename: bool) -> Result<(), String> {
+    let tmp = path.with_extension(format!("hud.tmp.{}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(&serde_json::to_vec(hud).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    drop(f);
+    if crash_before_rename {
+        return Err("simulated crash before rename".into());
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Rewrite the HUD file of every supervised lane; remove files of `released` lanes.
+pub fn sync_hud_files(dir: &Path, state: &Value, released: &[String], now: u64) -> Result<(), String> {
+    for lane in released {
+        if let Some(name) = hud_file_name(lane) {
+            match fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+    for job in state["jobs"].as_object().into_iter().flat_map(|m| m.values()) {
+        let lane = job["lane_id"].as_str().or(job["job_id"].as_str()).unwrap_or("");
+        if let Some((name, hud)) = render_hud(job, unread_count(dir, lane), now) {
+            write_hud_atomic(&dir.join(name), &hud, false)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn cli_main(args: &[String]) {
@@ -719,8 +857,20 @@ pub fn cli_main(args: &[String]) {
         let request: Value =
             serde_json::from_str(&raw).map_err(|e| format!("invalid JSON request: {e}"))?;
         let mut state = load_state(state_path)?;
-        let out = handle_request(&mut state, &request, now_secs())?;
+        let now = now_secs();
+        let out = handle_request(&mut state, &request, now)?;
         save_state_atomic(state_path, &state)?;
+        let released: Vec<String> = if request["action"] == "release_lane" {
+            request["lane_id"].as_str().map(str::to_owned).into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(dir) = state_path.parent() {
+            // HUD is advisory: a write failure must not fail supervision.
+            if let Err(e) = sync_hud_files(dir, &state, &released, now) {
+                eprintln!("lane hud: {e}");
+            }
+        }
         Ok(out)
     })();
     match res {
@@ -929,5 +1079,56 @@ mod tests {
             reconcile_checkpoint(&stale).unwrap()["notice"]["reason"],
             "source_unavailable"
         );
+    }
+
+    fn hud_job(lane: &str, worker: &str) -> Value {
+        json!({"job_id":"j1","lane_id":lane,"harness":"claude","state":worker,"started_ts":50})
+    }
+
+    #[test]
+    fn hud_file_fields_match_header_for_waiting_states() {
+        // Expected strings are the header's own output (status_segment.rs tests).
+        for (worker, want) in [("auth_needed", "waiting sign-in"), ("blocked_backend", "blocked")] {
+            let (name, hud) = render_hud(&hud_job("lane-12", worker), 0, 100).unwrap();
+            assert_eq!(name, "lane-12.hud");
+            assert_eq!(hud["state"], want);
+            assert_eq!(hud["compact"], format!("lane-12 {want} unread:0"));
+            assert_eq!(hud["elapsed"], "50s");
+            assert_eq!(hud["harness"], "claude");
+        }
+        assert!(render_hud(&hud_job("../x", "running"), 2, 100).unwrap().0 == "x.hud");
+        assert!(render_hud(&hud_job("..", "running"), 0, 100).is_none());
+    }
+
+    #[test]
+    fn hud_crash_between_temp_and_rename_leaves_no_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lane-12.hud");
+        assert!(write_hud_atomic(&path, &json!({"state":"new"}), true).is_err());
+        assert!(!path.exists());
+        write_hud_atomic(&path, &json!({"state":"old"}), false).unwrap();
+        assert!(write_hud_atomic(&path, &json!({"state":"new"}), true).is_err());
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept["state"], "old");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn hud_release_removes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = empty_state();
+        state["jobs"]["j1"] = hud_job("lane-12", "running");
+        sync_hud_files(dir.path(), &state, &[], 100).unwrap();
+        assert!(dir.path().join("lane-12.hud").exists());
+        let out = handle_request(&mut state, &json!({"action":"release_lane","lane_id":"lane-12"}), 101).unwrap();
+        assert_eq!(out["released"], 1);
+        sync_hud_files(dir.path(), &state, &["lane-12".into()], 101).unwrap();
+        assert!(!dir.path().join("lane-12.hud").exists());
+        // Releasing an absent lane is not an error.
+        sync_hud_files(dir.path(), &state, &["lane-12".into()], 102).unwrap();
     }
 }

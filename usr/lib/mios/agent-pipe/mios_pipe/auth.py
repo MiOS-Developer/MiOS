@@ -25,6 +25,8 @@ from starlette.requests import HTTPConnection
 
 from mios_pipe import shared_login
 from mios_pipe.access import authn
+from mios_pipe.routing import portal_person
+from mios_pipe.routing.portal_person import person_home  # noqa: F401 -- auth.person_home, its old home
 
 _loads_lenient = None
 _usage_estimate = None
@@ -124,7 +126,7 @@ async def peercred_auth_mw(request, call_next):
     if scope.get("is_unix_socket") is not True:
         return await call_next(request)
     peercred = scope.get("peercred")
-    if peercred and len(peercred) >= 2 and peercred[1] in ALLOWED_LOCAL_UIDS:
+    if peercred and len(peercred) >= 2 and (peercred[1] in ALLOWED_LOCAL_UIDS or portal_person.person_mode()):     # guard_protocol
         try:
             request.state.is_unix_socket = True
             request.state.peercred = peercred
@@ -384,6 +386,8 @@ class TailnetSignIn:
             if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):     # the Portal passes headers on
                 scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"authorization"]}
             return await self._while_signed_in(conn, scope, receive, send)
+        if session and own and (person := portal_person.forward_for(conn, scope, session, _signed_in)):     # not an administrator:
+            return await self._while_signed_in(conn, scope, receive, send, *person)       # their own Portal, as their account
         principal, still = await self._proof(conn, scope, own)
         if principal is not None:
             return await self._admit(conn, scope, receive, send, principal, still)
@@ -393,8 +397,7 @@ class TailnetSignIn:
         if session is None:
             response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
         elif session:
-            response = _page("<p>Only an administrator may use the Portal. Its pages run with the owner's rights.</p>", 403
-                             ) if browser else _refuse("administrators only", 403)
+            response = person_home(session, conn.headers.get("host", ""), 403) if browser else _refuse("administrators only", 403)
         elif browser and own:       # another page must not sign the person out either
             response = RedirectResponse("/login", status_code=303)
             _forget(response, conn)
@@ -405,14 +408,14 @@ class TailnetSignIn:
             response.headers.update(portal_home.cors_headers(conn.headers.get("origin", "")))
         await response(scope, receive, send)
 
-    async def _while_signed_in(self, conn, scope, receive, send, still=None):
+    async def _while_signed_in(self, conn, scope, receive, send, still=None, app=None):
         """Serve the request, and end it within 5 seconds when its session (or other proof) ends: a terminal can stay
         open for days."""
         async def session_still():
             session = await _signed_in(conn)
             return None if session is None else _operates(session)    # None: the database gave no answer
         still = still or session_still
-        app = asyncio.ensure_future(self.app(scope, receive, send))
+        app = asyncio.ensure_future((app or self.app)(scope, receive, send))
         unanswered_since = None
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:

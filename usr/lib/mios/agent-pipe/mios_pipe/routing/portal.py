@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 import mios_credentials
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
-from mios_pipe.routing import portal_proxy, portal_term
+from mios_pipe.routing import portal_person, portal_proxy, portal_term
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -237,7 +237,7 @@ def _discover_portal_services() -> list[dict]:
     svcs.sort(key=lambda s: (s.get("kind") != "terminal", s["name"].lower()))
     return svcs
 
-_PORTAL_SERVICES = _discover_portal_services()
+_PORTAL_SERVICES = portal_person.visible(_discover_portal_services())
 
 def _host_stats() -> dict:
     """Cheap host telemetry from /proc (no psutil dependency)."""
@@ -458,7 +458,7 @@ def _terminal_socket(port: int) -> str:
     """The private socket of the web terminal behind this port ([ttyd].socket). Only its owner and this process may open it."""
     for variant in ("bash", "powershell"):
         if port == _portal_port(f"MIOS_PORTS_TTYD_{variant.upper()}", f"ttyd_{variant}", 0):
-            return str(_pcfg("ttyd", "socket", "") or "").replace("{variant}", variant)
+            return portal_person.terminal_socket(variant) or str(_pcfg("ttyd", "socket", "") or "").replace("{variant}", variant)
     return ""
 
 async def portal_term_ws_logic(ws: WebSocket, port: int):

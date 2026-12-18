@@ -97,9 +97,17 @@ class GenerativeConformance(unittest.TestCase):
             try:
                 self.assertEqual(scaffold(d, t).returncode, 0)
                 self.assertEqual(run_gate(d).returncode, 0, "clean %s scaffold must be green" % t)
-                path = self.scaffolded_files(d)[0]
-                with open(path, encoding="utf-8") as f:
-                    lines = f.readlines()
+                path, lines = None, []
+                for cand in self.scaffolded_files(d):
+                    try:
+                        with open(cand, encoding="utf-8") as f:
+                            got = f.readlines()
+                    except UnicodeDecodeError:
+                        continue
+                    if any("AI-hint" in l for l in got):
+                        path, lines = cand, got
+                        break
+                self.assertIsNotNone(path, "no text scaffold file with an AI-hint header")
                 kept = [l for l in lines if "AI-hint" not in l]
                 self.assertLess(len(kept), len(lines), "no AI-hint header found to remove")
                 with open(path, "w", encoding="utf-8") as f:
