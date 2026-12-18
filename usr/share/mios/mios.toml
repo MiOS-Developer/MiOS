@@ -32385,7 +32385,7 @@ WantedBy = 'multi-user.target'
 [units."mios-hermes-browser-worker.service".Unit]
 comment = "# AI-hint: Systemd unit for a SECOND headless ChromeDev flatpak providing a dedicated CDP endpoint at 127.0.0.1:9223 (own profile dir profile-w2) for the Hermes WORKER (:8643), so the worker's browser_* tool loop never stomps the primary...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 comment_1 = "# /usr/lib/systemd/system/mios-hermes-browser-worker.service\n#\n# A SECOND headless ChromeDev (com.google.ChromeDev flatpak) with CDP on\n# 127.0.0.1:9223 -- the dedicated browser for the Hermes WORKER (:8643).\n# Distinct from the primary :9222 browser (mios-hermes-browser.service): the CDP\n# supervisor attaches to the FIRST page target (Target.getTargets ->\n# next(type=='page')) over a shared browser-level socket, so two workers sharing\n# one browser would stomp each other's navigation/DOM/cookies. The launcher's\n# HERMES_BROWSER_CDP_PORT + HERMES_BROWSER_PROFILE_DIR overrides + profile-scoped\n# kill_existing make a second instance cleanly isolatable."
-Description = "'MiOS' Hermes-Browser-Worker (ChromeDev CDP :9223 for the worker)"
+Description = "'MiOS' Hermes-Browser-Worker (ChromeDev CDP :${MIOS_PORTS_CHROME_CDP_WORKER} for the worker)"
 Documentation = 'https://chromedevtools.github.io/devtools-protocol/'
 After = 'hermes-worker.service'
 Wants = 'hermes-worker.service'
@@ -32948,7 +32948,7 @@ comment_2 = "# Gateway run cwd + HOME (state, owned by mios-ai; created by the\n
 WorkingDirectory = '/var/lib/mios/opencode-gateway/work'
 Environment = 'HOME=/var/lib/mios/opencode-gateway/work'
 comment_3 = "# SSOT mirrors: [ports].opencode_gateway, [ai].opencode_bin/opencode_model/\n# opencode_provider/opencode_config, [ai].opencode_gateway_timeout_s."
-"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=8780', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
+"Environment#2" = ['MIOS_PORTS_OPENCODE_GATEWAY=${MIOS_PORTS_OPENCODE_GATEWAY}', 'MIOS_OPENCODE_HOST=127.0.0.1', 'MIOS_OPENCODE_BIN=/usr/lib/mios/agents/opencode/bin/opencode', 'MIOS_OPENCODE_MODEL=mios-opencode:latest', 'MIOS_OPENCODE_PROVIDER=local', 'MIOS_OPENCODE_CONFIG=/etc/mios/opencode/opencode.json', 'MIOS_OPENCODE_TIMEOUT_S=90']
 comment_4 = "# Reuse the SHARED agent-plane venv interpreter (the shim is stdlib-only, but\n# this matches the agent-pipe pattern + keeps ONE interpreter). This venv is the\n# de-facto shared interpreter for hermes-agent, agent-pipe, and this gateway\n# (mios.toml [ai].agent_venv = /usr/lib/mios/agents/.venv)."
 ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agents/opencode-gateway/server.py'
 Restart = 'on-failure'
