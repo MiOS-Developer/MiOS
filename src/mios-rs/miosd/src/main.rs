@@ -507,6 +507,11 @@ enum Commands {
         #[arg(long)]
         status: bool,
     },
+    /// Phase-runtime primitives for the bash shims: log, mask, root-merge.
+    PhaseRt {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Update the single build-stage ledger and render its cumulative status.
     BuildProgress {
         #[arg(long, default_value = ".")]
@@ -2477,6 +2482,7 @@ async fn main() {
                 std::process::exit(code);
             }
         }
+        Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(&args)),
         Commands::BuildProgress {
             root,
             state,

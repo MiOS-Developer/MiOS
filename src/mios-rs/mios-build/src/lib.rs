@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod artifacts;
+pub mod masking;
+pub mod phase_cli;
+pub mod phase_log;
+pub mod root_merge;
 pub mod monitor;
 pub mod images {
     use serde::Serialize;
