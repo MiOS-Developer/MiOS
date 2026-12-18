@@ -118,6 +118,8 @@ $Recycle.Bin\**
 /.devcontainer/**
 
 !/.gitignore
+!/.githooks/
+!/.githooks/**
 !/usr/share/mios/keybindings/
 !/usr/share/mios/keybindings/**
 !/etc/tmux.conf
