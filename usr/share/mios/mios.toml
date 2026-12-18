@@ -24905,6 +24905,19 @@ artifact-plan = 15     # median 0.3 min, longest observed 10.5 min
 artifact-boot = 330    # the value it already carried; never yet run
 check-urls = 15        # longest observed 0.4 min
 
+[ci.rust_audit]
+# Fast RustSec advisory gate (task_2163), distinct from the slower cargo-deny
+# licence/ban scan. tools/mios-rust-audit.sh reads this table and runs
+# `cargo audit <args> --file <lockfile>` for every lockfile; any advisory or
+# warning fails. The rust-gate CI step calls that script: it installs the pinned
+# tool with `cargo install --locked cargo-audit@<tool_version>` and restores
+# `db_cache_dir` between runs (cache key: the lockfiles' hash).
+tool_version = "0.22.0"
+args = ["--deny", "warnings"]
+lockfiles = ["src/mios-rs/Cargo.lock", "tools/native/Cargo.lock"]
+# Advisory-DB clone, relative to $HOME; the cache step saves and restores it.
+db_cache_dir = ".cargo/advisory-db"
+
 [ci.artifacts]
 # Disk formats the artifact-boot job (.github/workflows/mios-ci.yml) builds and
 # boots on every run: a second image build, a BIB run and a QEMU boot, about an
