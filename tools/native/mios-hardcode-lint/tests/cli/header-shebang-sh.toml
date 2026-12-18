@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["."]
+status.code = 1
+stdout = ""
+stderr = "    ./s.sh:0: HEADER: shebang not on line 1 (a header/comment is above it)\n[mios-hardcode-lint] FAIL: 1 NO-HARDCODE violation(s) (strip dates/ports/IPs -> timeless comment/string / env vars; move a header below the shebang/BOM).\n"

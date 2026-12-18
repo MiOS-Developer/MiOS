@@ -1,0 +1,3 @@
+#!/bin/sh
+# verified on 2026-07-20
+echo hi
