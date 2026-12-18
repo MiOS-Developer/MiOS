@@ -375,13 +375,7 @@ rechunk: build
     @echo "[OK] Rechunked: {{IMAGE_NAME}}:{{VERSION}}"
 
 raw: build
-    mkdir -p build/raw
-    sudo podman run --rm -it --privileged \
-        --security-opt label=type:unconfined_t \
-        -v ./build/raw:/output \
-        -v /var/lib/containers/storage:/var/lib/containers/storage \
-        -v ./config/artifacts/bib.toml:/config.toml:ro \
-        {{BIB}} build --type raw --rootfs ext4 {{LOCAL}}
+    sudo -E {{MIOSD}} artifact-build raw --root . --image {{LOCAL}}
     @echo "[OK] RAW image in build/raw"
 
 # iso, qcow2, vhdx: `miosd artifact-build <format>` renders the builder config

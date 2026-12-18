@@ -15557,9 +15557,8 @@ cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
 
-[deploy.artifacts.raw]
-size = "80 GiB"
-
+# The raw disk has no size key of its own: its root floor is [bootc_install].root_min_gb,
+# rendered with the [identity] account by `miosd artifact-build raw` like vhdx and qcow2.
 [deploy.artifacts.iso]
 minsize = "150 GiB"
 
