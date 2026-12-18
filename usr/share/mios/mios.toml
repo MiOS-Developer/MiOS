@@ -28189,9 +28189,13 @@ ConditionVirtualization = '!wsl'
 TimeoutStartSec = '10'
 
 [units."NetworkManager.service.d/10-mios-container-gate.conf".Unit]
-comment = '# AI-hint: Configures NetworkManager to skip execution within OCI containers via ConditionVirtualization=!container to prevent port conflicts and service overlap in containerized environments.'
+comment = '# AI-hint: Configures NetworkManager to skip execution within OCI containers via ConditionVirtualization=!container, and under WSL2 mirrored networking writes a runtime rule that leaves the WSL-owned eth*/loopback0 unmanaged.'
 comment_1 = "# 'MiOS': Redundant in OCI nested containers (handled by Podman/Docker), but active in WSL host VM"
 ConditionVirtualization = ['', '|!container', '|wsl']
+
+[units."NetworkManager.service.d/10-mios-container-gate.conf".Service]
+comment_1 = "# WSL2 mirrored networking: WSL owns eth*/loopback0 (addresses mirrored from\n# Windows). NetworkManager managing them runs DHCP + rand_mac.conf's cloned MAC\n# and wipes the mirrored addresses (MiOS-DEV lost all non-loopback networking,\n# Dec 17). loopback0 exists only in mirrored mode, so this writes a runtime (tmpfs)\n# unmanaged rule there and nowhere else (Blades and VMs are untouched). Named\n# 90- so it sorts after usr/lib conf.d/00-mios-wsl-unmanaged.conf and wins."
+ExecStartPre = "-/bin/sh -c 'if [ \"$$(systemd-detect-virt 2>/dev/null)\" = wsl ] && [ -e /sys/class/net/loopback0 ]; then mkdir -p /run/NetworkManager/conf.d && printf \"[keyfile]\\\\nunmanaged-devices=interface-name:loopback0;interface-name:eth*\\\\n\" > /run/NetworkManager/conf.d/90-mios-wsl-mirrored.conf; fi'"
 
 [units."cloud-final.service.d/10-mios-wsl2.conf".Unit]
 comment = '# AI-hint: Suppresses the cloud-init final stage error in WSL2 environments by masking the cloud-final.service when the system is not running in a standard cloud/hypervisor environment.'
@@ -32034,6 +32038,19 @@ After = 'xdg-desktop-portal-hyprland.service'
 comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, tests/test-shell-appmenu-live.py"
 Restart = 'on-failure'
 RestartSec = '1'
+
+[user_units."mios-head-feed.service".Unit]
+comment = '# AI-hint: Runs `miosd head-feed serve`, which nudges the MiOS AI workspace head when it idles at an empty prompt ([mcp.tmux.workspace.feed]).'
+Description = 'MiOS AI workspace head feeder (wake an idle head with goal, agents and next tasks)'
+
+[user_units."mios-head-feed.service".Service]
+Type = 'exec'
+ExecStart = '/usr/bin/miosd head-feed serve'
+Restart = 'on-failure'
+RestartSec = '10'
+
+[user_units."mios-head-feed.service".Install]
+WantedBy = 'default.target'
 
 [units."mios-operator-identity.service".Unit]
 comment = "# AI-hint: Systemd oneshot that projects the protected host identity onto the operator services before they start, so one image runs as each host's real login account instead of the vendor default.\n# AI-related: usr/share/mios/mios.toml [identity], tools/native/mios-unit-gen (operator-identity), usr/share/doc/mios/guides/deploy.md"
