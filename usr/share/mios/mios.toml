@@ -26991,6 +26991,16 @@ label_min_font_px = 9             # ...and shrink down to this size before anyth
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
+# Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
+[desktop.dock.model_provision]
+label_progress = "Models {pct}%"  # {pct} = completed share of the first-boot model set
+label_complete = "Models ready"
+label_failed = "Models: retrying"
+icon_progress = "\U000F01DA"
+icon_complete = "\U000F012C"
+icon_failed = "\U000F0026"
+linger_ms = 8000                  # "ready" stays this long after a watched run finishes, then the tile hides (0 = hide at once)
+
 [desktop.dock.capture.border_glow]
 enabled = true
 color = "#F35C15"                  # palette cursor orange; only the captured local output
