@@ -20,7 +20,6 @@ MOVED = {
     "mios-rechunk": "build",
     "mios-enroll-secure-boot": "sec",
     "mios-flatpak-beta-migrate": "app",
-    "mios-living-wallpaper": "desktop",
     "mios-mcp-enable-tier0.sh": "mcp",
 }
 # Generated projections are regenerated from the tree, never hand-edited.
@@ -77,7 +76,7 @@ class FoldTest(unittest.TestCase):
         with open(os.path.join(ROOT, "usr/share/mios/templates/conformance-grandfathered.list"), encoding="utf-8") as f:
             paths = [l.strip() for l in f if l.strip().startswith(LIBEXEC)]
         ours = [p for p in paths if os.path.basename(p) in MOVED]
-        self.assertEqual(len(ours), 4)  # the four moved verbs that were grandfathered
+        self.assertEqual(len(ours), 3)  # the moved verbs that were grandfathered (mios-living-wallpaper was then folded away, task_2268)
         missing = [p for p in ours if not os.path.exists(os.path.join(ROOT, p))]
         self.assertEqual(missing, [])
 

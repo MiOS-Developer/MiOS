@@ -38191,7 +38191,6 @@ files = [
   "usr/libexec/mios/mios-launch",
   "usr/libexec/mios/mios-launcher-daemon",
   "usr/libexec/mios/mios-livepatch",
-  "usr/libexec/mios/desktop/mios-living-wallpaper",
   "usr/libexec/mios/mios-locate",
   "usr/libexec/mios/mios-login-account",
   "usr/libexec/mios/storage/mios-lsfs",
