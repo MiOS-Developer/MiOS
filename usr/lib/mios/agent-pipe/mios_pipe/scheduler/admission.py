@@ -43,6 +43,25 @@ def _parse_lane_caps(spec: str) -> dict:
 @contextlib.asynccontextmanager
 async def _priority_gate(priority: float):
     """Reordering, degrade-open replacement for _GLOBAL_DISPATCH_SEM."""
+    _var, _tok = None, None
+    try:   # propagate the gate priority to the engine (X-MiOS-Priority header + inverted body priority)
+        from mios_pipe.access.authn import _dispatch_prio_var as _var
+        _tok = _var.set(float(priority))
+    except Exception:
+        pass
+    try:
+        async with _priority_gate_inner(priority):
+            yield
+    finally:
+        if _var is not None and _tok is not None:
+            try:
+                _var.reset(_tok)
+            except ValueError:
+                _var.set(None)
+
+
+@contextlib.asynccontextmanager
+async def _priority_gate_inner(priority: float):
     use_gate = PRIORITY_QUEUE_ENABLE and (_GLOBAL_PRIORITY_GATE is not None)
     _tenant = _turn_tenant() if (TENANT_QUOTA_ENABLE and _turn_tenant) else None
     if use_gate:

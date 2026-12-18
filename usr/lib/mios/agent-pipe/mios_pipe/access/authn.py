@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ipaddress
 import json
 import os
@@ -55,9 +56,22 @@ def _load_backend_key() -> str:
         pass
     return ""
 
+PRIORITY_HEADER = "X-MiOS-Priority"
+_dispatch_prio_var: contextvars.ContextVar = contextvars.ContextVar("mios_dispatch_prio", default=None)
+
+def apply_priority_body(payload: dict) -> dict:
+    """Set the engine request-body "priority" (vLLM/SGLang: lower = more urgent) from the gate priority (higher = more urgent)."""
+    _prio = _dispatch_prio_var.get()
+    if _prio is not None and isinstance(payload, dict):
+        payload["priority"] = -float(_prio)
+    return payload
+
 def _apply_outbound_auth(hdrs: dict, ep: str) -> None:
     """Attach the correct OUTBOUND credential for a dispatch to `ep`."""
     _hp = ep.split("://")[-1].split("/")[0] if ep else ""
+    _prio = _dispatch_prio_var.get()
+    if _prio is not None:
+        hdrs[PRIORITY_HEADER] = f"{_prio:g}"   # engine-level priority (vLLM/SGLang); gate scale, higher = more urgent
     if _BACKEND_KEY and _hp in _AUTH_HOSTPORTS:
         for _k in [k for k in hdrs if k.lower() == "authorization"]:
             hdrs.pop(_k)

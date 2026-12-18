@@ -96,6 +96,13 @@ _admit = None
 _agent_binding = None
 _agent_offload_engine = None
 _apply_outbound_auth = None
+
+def _apply_priority_body(payload):
+    try:
+        from mios_pipe.access.authn import apply_priority_body
+        apply_priority_body(payload)
+    except Exception:   # degrade-open
+        pass
 _conv_key_var = None
 _current_trace_id = None
 _dispatch_agent_var = None
@@ -568,6 +575,7 @@ async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
         nb.pop("options", None)
         nb.pop("think", None)
         nb.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        _apply_priority_body(nb)
         if _mdl:
             nb["model"] = _mdl
         _hdrs = dict(headers or {})
@@ -738,6 +746,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                 raise ChatStreamError("tool_stream_failed")
         outgoing = dict(headers or {})
         _apply_outbound_auth(outgoing, ep)
+        _apply_priority_body(payload)
         turn = _src_turn_key()
         if turn:
             outgoing[_SRC_TURN_HEADER] = turn
