@@ -37,6 +37,7 @@ mod ide;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
+mod render_small;
 #[cfg(target_os = "linux")]
 mod vfio;
 #[cfg(target_os = "linux")]
@@ -1091,6 +1092,35 @@ enum Commands {
         /// Target /etc/ups configuration directory
         #[arg(long, default_value = "/etc/ups")]
         out_dir: String,
+    },
+    /// Write the default hostname file (`<hostname>\n`)
+    RenderHostname {
+        #[arg(long)]
+        hostname: String,
+        #[arg(long)]
+        out: String,
+        /// mios.toml consulted for [build.native_render].enable
+        #[arg(long)]
+        toml: Option<String>,
+    },
+    /// Fan [blade.requires] capability drop-ins out under a root
+    RenderDropins {
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// Render sshd drop-ins from [ports], [ssh], [ssh.ca], [ssh.host_ca]
+    RenderSshd {
+        #[arg(long, default_value = "/usr/share/mios/mios.toml")]
+        toml: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// Print (or --apply) the flatpak overrides from [flatpak.overrides.global]
+    RenderLocale {
+        #[arg(long, default_value = "/usr/share/mios/mios.toml")]
+        toml: String,
+        #[arg(long)]
+        apply: bool,
     },
     /// Configure firewalld offline rules for MiOS services
     FirewallPorts,
@@ -3049,6 +3079,30 @@ async fn main() {
         Commands::RenderNut { toml, out_dir } => {
             if let Err(e) = run_render_nut(toml, out_dir) {
                 eprintln!("[miosd] Render nut error: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderHostname { hostname, out, toml } => {
+            if let Err(e) = render_small::render_hostname(hostname, out, toml.as_deref()) {
+                eprintln!("[miosd] {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderDropins { root } => {
+            if let Err(e) = render_small::render_dropins(root) {
+                eprintln!("[miosd] ERROR: {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderSshd { toml, root } => {
+            if let Err(e) = render_small::render_sshd(toml, root) {
+                eprintln!("[miosd] {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderLocale { toml, apply } => {
+            if let Err(e) = render_small::render_locale(toml, *apply) {
+                eprintln!("[miosd] {}", e);
                 std::process::exit(1);
             }
         }

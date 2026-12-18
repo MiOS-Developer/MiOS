@@ -16997,6 +16997,9 @@ skopeo = "skopeo"
 bootc = "bootc"
 jq = "jq"
 rsync = "rsync"
+# Native render toggle: false makes miosd render-{sshd,dropins,hostname,locale} (phases 46, 48, 12, 10) log and skip.
+[build.native_render]
+enable = true
 
 [build.monitor]
 log_directories = ["/var/log/mios", "/tmp"]
