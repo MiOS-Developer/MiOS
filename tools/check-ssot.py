@@ -509,8 +509,12 @@ def pf_scan_paths(root: str):
                     continue
                 yield p, r
 
-def pf_findings(data: dict, root: str) -> dict:
-    """{'path:KEY': 'literal N, SSOT M'} for every disagreeing literal."""
+def pf_findings(data: dict, root: str, unrendered: dict = None) -> dict:
+    """{'path:KEY': 'literal N, SSOT M'} for every disagreeing literal.
+
+    A literal whose KEY is not in [ports] is never rendered into globals, so the
+    literal is the only value anyone ever sees; those go to `unrendered` when given.
+    """
     ports, out = pf_ports_map(data), {}
     for path, rel in pf_scan_paths(root):
         try:
@@ -529,7 +533,10 @@ def pf_findings(data: dict, root: str) -> dict:
                 for m in pat.finditer(line):
                     key, lit = m.group(1), int(m.group(2))
                     want = ports.get(key)
-                    if want is not None and lit != want:
+                    if want is None:
+                        if unrendered is not None:
+                            unrendered["%s:%s" % (rel, key)] = lit
+                    elif lit != want:
                         out["%s:%s" % (rel, key)] = "%d, SSOT says %d" % (lit, want)
     return out
 
@@ -539,8 +546,14 @@ def pf_register(data: dict) -> list:
     return [str(x).strip() for x in reg if str(x).strip()]
 
 def pf_classify(data: dict, root: str = ".") -> list:
-    found, reg = pf_findings(data, root), pf_register(data)
+    unrendered = {}
+    found, reg = pf_findings(data, root, unrendered), pf_register(data)
     reg_set, viol = set(reg), []
+    for entry in sorted(unrendered):
+        viol.append("%s pairs MIOS_PORT_%s with literal %d, but [ports] has no '%s' key, "
+                    "so nothing is rendered and the literal masks the missing key"
+                    % (entry.rsplit(":", 1)[0], entry.rsplit(":", 1)[1],
+                       unrendered[entry], entry.rsplit(":", 1)[1].lower()))
     if len(reg) != len(reg_set):
         dupes = sorted({k for k in reg if reg.count(k) > 1})
         viol.append("[ports].stale_fallbacks lists an entry twice: %s" % ", ".join(dupes))
