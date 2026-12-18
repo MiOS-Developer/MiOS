@@ -56,6 +56,8 @@ mod stream_pair;
 #[cfg(target_os = "linux")]
 mod wsl_boot;
 #[cfg(target_os = "linux")]
+mod tune;
+#[cfg(target_os = "linux")]
 mod wsl_login;
 use miosd::fhs_sync;
 use miosd::native_generator;
@@ -716,6 +718,22 @@ enum Commands {
         root: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
+    #[cfg(target_os = "linux")]
+    Tune {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        isolated: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, value_parser = ["isolcpus", "affinity", "both"])]
+        method: Option<String>,
+        #[arg(long, default_value = "/")]
+        root: String,
     },
     /// The boot default role-apply holds: the role's own target, or the headless-Blade toggle's while it is on
     #[cfg(target_os = "linux")]
@@ -2551,6 +2569,34 @@ async fn main() {
         #[cfg(target_os = "linux")]
         Commands::Vfio { sub, root, args } => {
             std::process::exit(vfio::run(std::path::Path::new(root), sub, args));
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Tune {
+            dry_run,
+            apply,
+            isolated,
+            host,
+            method,
+            root,
+        } => {
+            if *dry_run == *apply {
+                eprintln!("[miosd] tune: pass exactly one of --dry-run or --apply");
+                std::process::exit(2);
+            }
+            match tune::run(
+                std::path::Path::new(root),
+                isolated.as_deref(),
+                host.as_deref(),
+                method.as_deref(),
+                *dry_run,
+            ) {
+                Ok(0) => {}
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("[miosd] tune: {error}");
+                    std::process::exit(1);
+                }
+            }
         }
         #[cfg(target_os = "linux")]
         Commands::BootTarget { role_target, root } => {
