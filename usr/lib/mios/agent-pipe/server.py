@@ -114,6 +114,7 @@ import mios_reputation   # noqa: E402  -- #54 zero-trust peer reputation
 import mios_quota   # noqa: E402  -- WS-6 per-user quota / rate-limit (inert until configured)
 import mios_capreg   # noqa: E402  -- WS-2 unified RBAC-filtered capability manifest
 import mios_gateway_queue
+from mios_pipe.routing.gateway_context import GatewayContext
 from mios_psi import get_psi_monitor, PSIMonitor  # noqa: E402  -- task_429 Linux PSI telemetry & load shedding
 _PSI_MONITOR: Optional[PSIMonitor] = None
 _PSI_MONITOR_TASK: Optional[asyncio.Task] = None
@@ -912,12 +913,12 @@ async def lifespan(app):
         q_maxsize = int(os.environ.get("MIOS_CONVERGE_GATEWAY_QUEUE_MAXSIZE", "64"))
         w_concurrency = int(os.environ.get("MIOS_CONVERGE_GATEWAY_WORKER_CONCURRENCY", "4"))
 
-        mios_gateway_queue.configure(
+        mios_gateway_queue.configure(GatewayContext(
             verb_catalog=_VERB_CATALOG,
             recipes=_toml_section("recipes") or {},
             skills=_cap_skills(),
-            trace_span=_trace_span
-        )
+            trace_span=_trace_span,
+        ))
 
         # Law 5: the legacy hermes port is RETIRED. [ai].endpoint is
         # "http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1" -- mirror that resolution.
