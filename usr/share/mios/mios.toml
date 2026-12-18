@@ -5761,6 +5761,7 @@ settings = "/run/mios-tailscale-sync/mcp-gateway.json"
 mcp      = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
 computer = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_COMPUTER_USE_SERVER_PORT}/mcp"
 agents   = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp/agents"
+bridge   = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_AGENT_BRIDGE}/mcp"
 
 # One mandatory management catalog for Windows hosts and every Linux image.
 # Versions float under Law 7; installed versions are recorded in the image SBOM.
@@ -14574,6 +14575,7 @@ rpc_igpu           = 8550    # mios-rpc-igpu: cross-lane llama.cpp RPC server on
 arbiter            = 8760    # mios-policy-arbiter: risk-tier arbiter (verb/risk allow-list enforcer). LOOPBACK only. (Mirrors agent.arbiter_port; SSOT migrated here for port-table completeness.)
 daemon_agent       = 8740    # mios-daemon-agent: background inference worker lane (low-priority; CPU-affined). LOOPBACK only.
 model_router       = 8750    # mios-model-router: internal model-selection micro-router (routes by modality/task). LOOPBACK only.
+agent_bridge       =  8960   # mios-agent-bridge: the agent-harness translation bridge (an MCP server). LOOPBACK only; the mesh reaches it through the MCP gateway backend `bridge` (sign-in required), never directly.
 oscontrol          =  8950   # mios-oscontrol-server: Windows-side UI Automation / PowerShell executor (HTTP gate; mios-computer-use-server mirrors protocol). LOOPBACK only.
 mcp_gateway        = 8710    # mios-mcp-gateway: the MCP servers behind the Portal's sign-in, tailnet via [tailscale.serve.routes.mcp_gateway]
 mcp                = 8770    # MCP host server (/mcp + A2A /.well-known; served by hermes-agent). LOOPBACK only. (Matches [agent].server_port when that key is absent.)
@@ -14703,7 +14705,7 @@ doc     = "Supporting daemons that bind a real port but are not user-facing serv
 [ports.categories.bridge]
 base    = 8950
 stride  = 10
-members = ["oscontrol"]
+members = ["oscontrol", "agent_bridge"]
 doc     = "Cross-OS bridges (Windows-side UI Automation executor). LOOPBACK-only."
 
 [ports.categories.node]
@@ -15063,6 +15065,11 @@ user = "mios-whisper"
 uid  = 832
 gid  = 832
 # No model_dir: whisper loads the model baked into its bound image (Law 12).
+
+[services.agent_bridge]
+user = "mios-agent-bridge"
+uid  = 834
+gid  = 834
 
 [services.headscale]
 user = "mios-headscale"
@@ -15517,6 +15524,7 @@ core = [
   "localhost/mios-sys",
   "localhost/mios-cuda",
   "localhost/mios-piper:latest",
+  "localhost/mios-agent-bridge:latest",
   "localhost/mios-crawl4ai-slim:latest",
   "localhost/mios-firecrawl:v1.0.0",
   "localhost/mios-ide:latest",
@@ -19191,6 +19199,7 @@ mios-pxe-hub          = true
 mios-guacd            = true
 mios-adguard          = true
 mios-radosgw          = true
+mios-agent-bridge     = true
 
 [env]
 # Build-time inputs read verbatim by automation/lib/upstream-latest.sh and the bake steps.
@@ -21479,6 +21488,35 @@ Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "300s"
 
+# The agent-harness translation bridge: an MCP server (static binary in a localhost/ image) that translates between
+# agent harnesses. Loopback only; the mesh reaches it through [mcp.gateway.backends].bridge, which asks the Portal about
+# every request. Harness credentials are bind-mounted read-only from the host, never baked into the image.
+[containers.mios-agent-bridge.Unit]
+After = "network-online.target mios-webtools-firstboot.service"
+ConditionPathIsDirectory = "/etc/mios/agent-bridge/credentials"
+Description = "'MiOS' agent-harness translation bridge (MCP server)"
+Wants = "network-online.target"
+
+[containers.mios-agent-bridge.Container]
+ContainerName = "mios-agent-bridge"
+EnvironmentFile = "/etc/mios/install.env"
+Exec = "--listen ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_AGENT_BRIDGE:-8960} --credentials /credentials"
+Group = "${MIOS_SERVICES_AGENT_BRIDGE_GID:-834}"
+Image = "localhost/mios-agent-bridge:latest"
+Label = "org.opencontainers.image.title=mios-agent-bridge"
+Network = "host"
+User = "${MIOS_SERVICES_AGENT_BRIDGE_UID:-834}"
+Volume = "/etc/mios/agent-bridge/credentials:/credentials:ro,Z"
+
+[containers.mios-agent-bridge.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-agent-bridge.Service]
+Delegate = "yes"
+Restart = "on-failure"
+RestartSec = "10s"
+TimeoutStartSec = "300s"
+
 [containers.mios-whisper.Unit]
 After = "network-online.target mios-cdi-detect.service"
 Description = "'MiOS' Whisper Streaming STT Engine (whisper.cpp)"
@@ -21915,6 +21953,7 @@ mios-login-db                  = ["service-plane"]   # only once the machine has
 mios-login-vote                = ["service-plane"]   # the login database's vote; its ExecCondition runs it on the three voters only
 mios-pgvector                  = ["service-plane"]
 mios-piper                     = ["service-plane"]
+mios-agent-bridge              = ["service-plane"]
 mios-powerd                    = ["service-plane"]   # pauses the LLM lane on battery
 mios-pxe-hub       = ["controller", "service-plane"]
 mios-radosgw                   = ["service-plane"]
