@@ -1,0 +1,11 @@
+bin.name = "mios-ssot-lint"
+env.add.MIOS_SSOT_LINT_ROOT = "."
+status.code = 0
+stdout = """
+[97-ssot-lint] SSOT-render conformance lint
+[97-ssot-lint]   quadlets: ./usr/share/containers/systemd
+[97-ssot-lint]   userenv:  ./tools/lib/userenv.sh
+[97-ssot-lint]   render:   ./usr/share/mios/reference/env-baseline.txt
+[97-ssot-lint] No ${MIOS_*} placeholders in any Exec=/Environment= line (PASS).
+"""
+stderr = ""
