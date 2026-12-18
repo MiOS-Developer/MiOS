@@ -115,6 +115,8 @@ fn one_of(v: Option<&Value>, allowed: &[&str]) -> Result<(), String> {
 
 /// Validate [security.sigstore] and [pods.*]; the first bad value is returned
 /// with its span. `src` is the merged mios.toml text, `name` its display path.
+// The error carries the source text for its diagnostic; it is built once, right before exit.
+#[allow(clippy::result_large_err)]
 pub fn check(src: &str, name: &str) -> Result<(), SsotError> {
     let doc: Table = src.parse().map_err(|e: toml::de::Error| SsotError::Parse(e.to_string()))?;
     if let Some(sig) = doc.get("security").and_then(|s| s.get("sigstore")).and_then(Value::as_table) {
@@ -143,7 +145,7 @@ pub fn check(src: &str, name: &str) -> Result<(), SsotError> {
             let h = format!("pods.{pod}");
             for key in ["members", "after", "wants", "wanted_by"] {
                 if let Some(v) = body.get(key) {
-                    let ok = v.as_array().map_or(false, |a| a.iter().all(Value::is_str));
+                    let ok = v.as_array().is_some_and(|a| a.iter().all(Value::is_str));
                     if !ok {
                         return Err(invalid(src, name, &h, key, 0, "expected an array of strings".into(),
                             format!("write {key} = [\"unit-name\", ...]")));

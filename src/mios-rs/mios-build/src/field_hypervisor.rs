@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 pub const NAME: &str = "field-hypervisor";
 
-fn table<'a>(config: &'a toml::Value) -> Result<&'a toml::Value, String> {
+fn table(config: &toml::Value) -> Result<&toml::Value, String> {
     config
         .get("field")
         .and_then(|f| f.get("hypervisor"))

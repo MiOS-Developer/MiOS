@@ -52,7 +52,7 @@ impl Check for BoundImagesCheck {
             for d in ["etc/containers/systemd", "usr/share/containers/systemd"] {
                 for f in quadlets(&ctx.root.join(d)) {
                     count += 1;
-                    let base = f.file_name().unwrap().to_string_lossy().into_owned();
+                    let base = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     seen.insert(base.clone());
                     if bind.join(&base).symlink_metadata().is_ok() {
                         continue;

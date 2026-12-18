@@ -230,8 +230,8 @@ fn replace_value(rec: &mut Rec, value: &str) {
 /// Insert after the last non-blank line of the block `[start, end)`.
 fn seed_into_block(model: &mut Vec<Rec>, start: usize, end: usize, rec: Rec) {
     let mut at = start + 1;
-    for j in start + 1..end {
-        if !is_blank(&model[j].raw) {
+    for (j, r) in model.iter().enumerate().take(end).skip(start + 1) {
+        if !is_blank(&r.raw) {
             at = j + 1;
         }
     }
@@ -524,9 +524,8 @@ fn parse_ssh(text: &str) -> (Vec<Rec>, Vec<(GKey, usize)>) {
 fn ssh_value(rec: &Rec) -> String {
     let content = rec.raw.trim_end_matches(['\r', '\n']).trim();
     content
-        .splitn(2, char::is_whitespace)
-        .nth(1)
-        .map(|v| v.trim().to_string())
+        .split_once(char::is_whitespace)
+        .map(|(_, v)| v.trim().to_string())
         .unwrap_or_default()
 }
 

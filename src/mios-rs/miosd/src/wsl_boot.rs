@@ -323,8 +323,8 @@ pub fn parse_light_theme(output: &str) -> String {
         .replace('\r', "")
         .lines()
         .filter(|l| l.contains("AppsUseLightTheme"))
-        .filter_map(|l| l.split_whitespace().last())
-        .last()
+        .filter_map(|l| l.split_whitespace().next_back())
+        .next_back()
         .unwrap_or("")
         .to_string()
 }

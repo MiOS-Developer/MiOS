@@ -203,7 +203,7 @@ fn word_chars(asked: &str) -> Vec<String> {
             }
         }
     }
-    parts.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    parts.sort_by_key(|p| std::cmp::Reverse(p.chars().count()));
     parts
 }
 

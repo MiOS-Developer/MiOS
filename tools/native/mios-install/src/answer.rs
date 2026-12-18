@@ -290,7 +290,7 @@ pub fn read_interactive() -> Result<Option<String>, String> {
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Ok(None);
     }
-    let mut ask = |prompt: &str| -> Result<String, String> {
+    let ask = |prompt: &str| -> Result<String, String> {
         eprint!("{prompt}");
         let _ = std::io::stderr().flush();
         let _ = Command::new("stty").arg("-echo").status();
@@ -382,8 +382,11 @@ pub fn plan_encrypt(var_systemd: &Path, out: &Path, name: &str) -> Vec<String> {
     ]
 }
 
+/// Runs one command with the given standard input.
+type Runner = dyn Fn(&[String], &[u8]) -> Result<(), String>;
+
 fn encrypt_one(
-    runner: &dyn Fn(&[String], &[u8]) -> Result<(), String>,
+    runner: &Runner,
     var_systemd: &Path,
     dir: &Path,
     name: &str,
@@ -433,7 +436,7 @@ pub fn run_with_stdin(cmd: &[String], input: &[u8]) -> Result<(), String> {
 pub fn write_credentials(
     root: &Path,
     a: &Answer,
-    runner: &dyn Fn(&[String], &[u8]) -> Result<(), String>,
+    runner: &Runner,
 ) -> Result<Vec<String>, String> {
     use std::os::unix::fs::PermissionsExt;
     let (deploy, var) = find_deployment(root)?;

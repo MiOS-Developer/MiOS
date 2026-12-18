@@ -2493,7 +2493,7 @@ async fn main() {
             }
         }
         Commands::FetchVerify { action } => {
-            if let Err(error) = fetch_verify::run(&action) {
+            if let Err(error) = fetch_verify::run(action) {
                 eprintln!("[miosd] fetch-verify: {error}");
                 std::process::exit(1);
             }
@@ -2972,7 +2972,7 @@ async fn main() {
                 std::process::exit(code);
             }
         }
-        Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(&args)),
+        Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(args)),
         Commands::BuildProgress {
             root,
             state,

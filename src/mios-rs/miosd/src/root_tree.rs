@@ -660,7 +660,7 @@ fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json:
     *staging = Some(st.clone());
     for rel in &expected {
         let t = st.join(rel);
-        fs::create_dir_all(t.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::create_dir_all(t.parent().unwrap_or(&st)).map_err(|e| e.to_string())?;
         fs::copy(seed.join(rel), &t).map_err(|e| e.to_string())?;
         fs::set_permissions(&t, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
     }
@@ -669,7 +669,8 @@ fn activate_seed(root: &Path, store: &Path, source: &Path, receipt: &serde_json:
     }
     git_req(root, Some(&st), &["read-tree", "HEAD"])?; // index only; never checkout/reset
     fs::set_permissions(&st, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    let (a, b) = (std::ffi::CString::new(st.as_os_str().as_bytes()).unwrap(), std::ffi::CString::new(store.as_os_str().as_bytes()).unwrap());
+    let c_path = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (a, b) = (c_path(&st)?, c_path(store)?);
     // renameat2(RENAME_NOREPLACE): atomic, never replaces an existing store.
     let rc = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), 1u32) };
     if rc != 0 {

@@ -109,7 +109,7 @@ pub fn plan(root: &Path, p: &Params) -> Vec<Step> {
                 .map(|d| d.flatten().map(|x| x.path()).collect())
                 .unwrap_or_default();
             e.retain(|f| {
-                let n = f.file_name().unwrap().to_string_lossy().into_owned();
+                let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 n.ends_with(".conf") && !n.contains("backup")
             });
             e.sort();
@@ -257,12 +257,12 @@ pub fn apply(root: &Path, p: &Params, steps: &[Step], suffix: &str) -> Vec<Strin
             Step::SystemConf { file, cpus } => edit_system_conf(file, cpus, suffix),
             Step::Hook { file } => write_exec(file, &hook_body(&iso, &host)),
             Step::Helper { file } => {
-                let n = file.file_name().unwrap().to_string_lossy().into_owned();
+                let n = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 write_exec(file, &helper_body(&n, &iso, &host))
             }
             Step::Exec(c) => {
                 let mut w = c.split(' ');
-                match Command::new(w.next().unwrap()).args(w).status() {
+                match Command::new(w.next().unwrap_or_default()).args(w).status() {
                     Ok(st) if st.success() => Ok(()),
                     Ok(st) => Err(format!("{c}: {st}")),
                     Err(e) => Err(format!("{c}: {e}")),

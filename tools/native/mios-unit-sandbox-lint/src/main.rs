@@ -58,7 +58,7 @@ fn missing(d: &BTreeMap<String, Vec<String>>, rules: &[String]) -> Vec<String> {
         let ok = match (want, got) {
             (_, None) => false,
             ("true", Some(g)) => truthy(g),
-            ("bounded", Some(g)) => g != "~" && g.to_ascii_lowercase() != "all",
+            ("bounded", Some(g)) => g != "~" && !g.eq_ignore_ascii_case("all"),
             (w, Some(g)) => g.split_whitespace().any(|t| t == w),
         };
         if !ok {
