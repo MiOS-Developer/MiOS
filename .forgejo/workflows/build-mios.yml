@@ -87,6 +87,12 @@ jobs:
           sudo bash ./automation/55-native-build.sh
           python3.13 ./usr/libexec/mios/mios-mcp-server --install-native --source-root .
 
+      - name: Base images are the newest stable release
+        # Every MiOS image shares [image].machine_os_repo; a newer stable tag fails here.
+        run: |
+          bash ./tools/fetch-image-facts.sh .
+          mios-gate image-freshness --root .
+
       - name: Generated artifacts match the SSOT
         run: |
           mios-gen sync --root .
@@ -118,6 +124,18 @@ jobs:
 
       - name: Behavioural suite tier
         run: bash ./tests/run-suites.sh unit
+
+      - name: Rust format, lint and tests
+        run: |
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          cd ./src/mios-rs
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cd ../../tools/native
+          cargo fmt --all --check
+          cargo clippy --workspace --exclude mios-wallpaperd --all-targets -- -D warnings
+          cargo test --workspace --exclude mios-wallpaperd
 
       - name: Drift-gate tier
         run: bash ./tests/run-suites.sh gate
