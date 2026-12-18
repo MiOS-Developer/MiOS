@@ -27632,6 +27632,10 @@ tool_globs = ["tools/check-*.py", "tools/check-*.sh"]
 consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "tests/drift-gate-negatives.sh", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
 # Files that may exist without a caller, by basename; empty by design.
 exempt = []
+[tests.difftest]
+# Generated mios.toml documents per run of the resolver differential harness
+# (cargo test -p mios-resolver --features difftest); acceptance floor is 256.
+cases = 256
 
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
