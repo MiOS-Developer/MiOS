@@ -23,6 +23,20 @@ _CANONICAL_SECTIONS = {
     'monitor', 'shared_login', 'k3s', 'ps5', 'ide'
 }
 
+def _typed_config():
+    """mios_tools.config, the typed accessor over the SSOT (pydantic v2 models)."""
+    try:
+        from mios_tools import config
+    except ImportError:  # older /usr/lib/mios without mios_tools: raw-dict fallback
+        class config:  # noqa: N801
+            @staticmethod
+            def secret_key_names(data):
+                sk = (data.get("security") or {}).get("secret_keys") if isinstance(data.get("security"), dict) else None
+                keys = sk.get("keys") if isinstance(sk, dict) else None
+                return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+    return config
+
+
 def get_seeded_sections(data: dict) -> list:
     """Returns top-level SSOT section keys that seed-db-config seeds into config_kv."""
     return [k for k in data.keys() if k in _CANONICAL_SECTIONS]
@@ -32,9 +46,7 @@ def secret_paths(data: dict) -> set:
     [security.secret_keys].keys of `data` -- the SSOT's own list, no second copy. Lexical
     only: the DB round-trip gate withholds mios_toml from this script, so its alias table
     is out of reach; test_mios_firstboot_seeders holds this equal to mios_toml.secret_projection."""
-    sk = (data.get("security") or {}).get("secret_keys") if isinstance(data.get("security"), dict) else None
-    keys = sk.get("keys") if isinstance(sk, dict) else None
-    keys = {k for k in keys if isinstance(k, str)} if isinstance(keys, list) else set()
+    keys = set(_typed_config().secret_key_names(data))
     found, stack = set(), [("", data)]
     while stack:
         prefix, table = stack.pop()
