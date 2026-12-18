@@ -13,6 +13,16 @@ use_compiled_oscontrol = false # enable only after the native executor preserves
 use_compiled_ainode = true
 
 # ----------------------------------------------------------------------------
+# [langx] -- Strangler-fig ledger read by check_langx_shim_retirement (98-drift-checks.sh).
+# A [langx.ported.<name>] verb whose [migration] `toggle` is true must have a golden-parity
+# `fixture` and a `bash` path that is deleted or a pure-exec shim of <= shim_max_lines code lines.
+# `retired` lists deleted bash tools; append-only, and a listed path may only return as a shim.
+# ----------------------------------------------------------------------------
+[langx]
+shim_max_lines = 15
+retired = []
+
+# ----------------------------------------------------------------------------
 # [security.privileged_units] -- Roster of systemd units requiring privileged access.
 # ----------------------------------------------------------------------------
 [security.privileged_units]

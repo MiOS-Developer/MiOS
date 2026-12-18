@@ -1314,6 +1314,69 @@ _template_conformance_is_strict() {
     [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" == "1" ]]
 }
 
+check_langx_shim_retirement() {
+    echo "[98-drift-checks] Checking langx shim retirement ([langx] vs [migration])"
+    _need_python || return 0
+    local out
+    out="$(ROOT="$ROOT" python3 - <<'PYEOF'
+import os, re, subprocess, sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)
+root = os.environ["ROOT"]
+with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+    cfg = tomllib.load(fh)
+lx, mig = cfg.get("langx", {}), cfg.get("migration", {})
+limit = int(lx.get("shim_max_lines", 15))
+bad = []
+LOGIC_OK = re.compile(r'^(#.*|set\s+-[a-z]+.*|exec\s+\S.*|)$')
+def shim_ok(rel):
+    f = os.path.join(root, rel)
+    if not os.path.exists(f):
+        return True, ""
+    lines = open(f, errors="replace").read().splitlines()
+    body = [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
+    if len(body) > limit:
+        return False, "has %d code lines (shim limit %d)" % (len(body), limit)
+    for l in body:
+        if not LOGIC_OK.match(l):
+            return False, "carries logic behind its shim: %s" % l[:60]
+    return True, ""
+for name, ent in (lx.get("ported") or {}).items():
+    if mig.get(ent.get("toggle")) is not True:
+        continue
+    fx = ent.get("fixture", "")
+    if not fx or not os.path.isfile(os.path.join(root, fx)):
+        bad.append("%s: rust-defaulted but golden-parity fixture missing (%s)" % (name, fx))
+    ok, why = shim_ok(ent.get("bash", ""))
+    if not ok:
+        bad.append("%s: rust-defaulted but %s %s" % (name, ent.get("bash"), why))
+for rel in lx.get("retired", []):
+    ok, why = shim_ok(rel)
+    if not ok:
+        bad.append("retired tool reappeared: %s %s" % (rel, why))
+try:
+    old = subprocess.run(["git", "-C", root, "show", "HEAD:usr/share/mios/mios.toml"],
+                         capture_output=True, timeout=30)
+    if old.returncode == 0:
+        prev = tomllib.loads(old.stdout.decode()).get("langx", {}).get("retired", [])
+        for r in prev:
+            if r not in lx.get("retired", []):
+                bad.append("[langx].retired is append-only; dropped: %s" % r)
+except (OSError, subprocess.SubprocessError, ValueError):
+    pass
+print("\n".join(bad))
+PYEOF
+)"
+    if [[ -n "$out" ]]; then
+        local line
+        while IFS= read -r line; do _violation "langx shim retirement: $line"; done <<<"$out"
+    else
+        echo "[98-drift-checks]   no rust-defaulted verb keeps a fat bash body"
+    fi
+}
+
 check_template_conformance() {
     if ! command -v python3 >/dev/null 2>&1; then
         if _template_conformance_is_strict; then
@@ -4192,6 +4255,7 @@ main() {
     check_vendor_urls
     check_resolver_twin_parity
     check_resolver_twin_equivalence
+    check_langx_shim_retirement
     check_template_conformance
     check_kargs_projection
     check_greenboot_enablement
