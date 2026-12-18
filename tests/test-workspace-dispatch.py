@@ -533,6 +533,14 @@ class Dispatch(unittest.TestCase):
             self.assertFalse(mod["idle"](text+" "+ask))
         self.assertFalse(mod["idle"]("› a draft"))
 
+    def test_empty_line_editor_prompt_is_idle(self):
+        box = "╭────╮\n│ >  │\n╰────╯\n  ? for shortcuts"
+        self.assertTrue(mod["idle"](box))
+        self.assertTrue(mod["idle"]("done.\n❯ \n"))
+        self.assertFalse(mod["idle"]("╭────╮\n│ > commit this │\n╰────╯"))
+        self.assertFalse(mod["idle"]("✶ Working… (esc to interrupt)\n│ >  │"))
+        self.assertFalse(mod["idle"]("Do you want to proceed?\n❯ 1. Yes"))
+
     def test_geometry_and_zoom(self):
         self.assertTrue(mod["distorted"]([(14,8),(69,9)]))
         self.assertFalse(mod["distorted"]([(41,8),(42,9)]))
