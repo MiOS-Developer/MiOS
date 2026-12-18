@@ -156,6 +156,38 @@ pub fn resolve(
     Err("no install answer: not on the answer partition, no answer URL, and no TTY to ask; credentials were not provisioned".into())
 }
 
+/// What `--dry-run` reports instead of resolving: the ordered sources it would
+/// try. No source is read, mounted, fetched or prompted.
+pub fn planned_sources(label: &str, file: &str, url: &str) -> Vec<String> {
+    let mut v = vec![format!("partition LABEL={label} file {file}")];
+    if !url.is_empty() {
+        v.push("answer URL ([install.answer].url)".to_string());
+    }
+    v.push("terminal prompt (only when a TTY is attached)".to_string());
+    v
+}
+
+/// The outcome of resolving the answer: the answer itself, or (dry run) the plan.
+pub enum Resolved {
+    Found(Answer, Via),
+    Planned(Vec<String>),
+}
+
+/// Like `resolve`, but a dry run never touches a source and never prompts: it
+/// returns the planned action instead.
+pub fn resolve_or_plan(
+    dry_run: bool,
+    planned: impl FnOnce() -> Vec<String>,
+    partition: impl FnOnce() -> Result<Option<String>, String>,
+    url: impl FnOnce() -> Result<Option<String>, String>,
+    interactive: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Resolved, String> {
+    if dry_run {
+        return Ok(Resolved::Planned(planned()));
+    }
+    resolve(partition, url, interactive).map(|(a, v)| Resolved::Found(a, v))
+}
+
 /// Read `file` from the filesystem labelled `label`: its current mount, else a
 /// private read-only mount. None when no such partition exists.
 pub fn read_from_partition(label: &str, file: &str) -> Result<Option<String>, String> {
@@ -424,19 +456,42 @@ pub fn write_credentials(
 }
 
 /// The tailnet control server is not a secret: it goes into the host tier
-/// as `[tailscale].login_server`. An existing host file is never rewritten.
+/// as `[tailscale].login_server`. An existing host file is never rewritten:
+/// one that already carries the same value is accepted, a conflicting one is
+/// refused, and one without a `[tailscale]` table gets that table appended.
 fn write_login_server(path: &Path, server: &str) -> Result<(), String> {
+    let section = format!("[tailscale]\nlogin_server = \"{server}\"\n");
     if path.exists() {
-        return Err(format!(
-            "{} already exists; not overwriting it with the answer's login_server",
-            path.display()
-        ));
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc: toml::Table = text
+            .parse()
+            .map_err(|_| format!("{} is not valid TOML; not touching it", path.display()))?;
+        return match doc.get("tailscale").and_then(|t| t.as_table()) {
+            Some(t) => match t.get("login_server").and_then(|v| v.as_str()) {
+                Some(have) if have == server => Ok(()),
+                Some(_) => Err(format!(
+                    "{} already sets [tailscale].login_server to a different value; not overwriting it with the answer's",
+                    path.display()
+                )),
+                None => Err(format!(
+                    "{} has a [tailscale] table without login_server; not editing it",
+                    path.display()
+                )),
+            },
+            None if doc.contains_key("tailscale") => Err(format!(
+                "{}: tailscale is not a table; not editing it",
+                path.display()
+            )),
+            None => {
+                let sep = if text.ends_with('\n') || text.is_empty() { "" } else { "\n" };
+                fs::write(path, format!("{text}{sep}\n{section}")).map_err(|e| e.to_string())
+            }
+        };
     }
     if let Some(p) = path.parent() {
         fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    fs::write(path, format!("[tailscale]\nlogin_server = \"{server}\"\n"))
-        .map_err(|e| e.to_string())
+    fs::write(path, section).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -571,5 +626,41 @@ mod tests {
         std::os::unix::fs::symlink("/etc/passwd", t.path().join("a.toml"))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(read_answer_file(t.path(), "a.toml").is_err());
+    }
+
+    #[test]
+    fn dry_run_never_prompts_or_reads_a_source() {
+        let r = resolve_or_plan(
+            true,
+            || planned_sources("MiOS-Repo", "mios-answer.toml", ""),
+            || panic!("partition read in a dry run"),
+            || panic!("url fetched in a dry run"),
+            || panic!("prompted in a dry run"),
+        );
+        match r {
+            Ok(Resolved::Planned(v)) => assert!(v.iter().any(|s| s.contains("prompt")), "{v:?}"),
+            _ => panic!("dry run did not return the plan"),
+        }
+        // a real run still reaches the prompt
+        let r = resolve_or_plan(false, Vec::new, || Ok(None), || Ok(None), || Ok(Some(GOOD.into())));
+        assert!(matches!(r, Ok(Resolved::Found(_, Via::Interactive))));
+    }
+
+    #[test]
+    fn login_server_accepts_a_preseeded_same_value_and_refuses_a_conflict() {
+        let t = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let p = t.path().join("mios.toml");
+        let same = "[tailscale]\nlogin_server = \"https://hs.example\"\n";
+        fs::write(&p, same).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(write_login_server(&p, "https://hs.example"), Ok(()));
+        assert_eq!(fs::read_to_string(&p).unwrap_or_default(), same);
+        let e = write_login_server(&p, "https://other.example").err().unwrap_or_default();
+        assert!(e.contains("different value"), "{e}");
+        assert_eq!(fs::read_to_string(&p).unwrap_or_default(), same);
+        // an unrelated host file is kept and gains the table
+        fs::write(&p, "[x]\na = 1\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(write_login_server(&p, "https://hs.example"), Ok(()));
+        let got = fs::read_to_string(&p).unwrap_or_default();
+        assert!(got.starts_with("[x]\na = 1\n") && got.contains("https://hs.example"), "{got}");
     }
 }
