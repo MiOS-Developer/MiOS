@@ -34104,3 +34104,7 @@ rndis_product_ids   = ["18d1:4ee3", "18d1:4ee4"]     # RNDIS-only, RNDIS+ADB: re
 host_addr           = "10.42.0.1"                    # address given to the host end
 node_addr           = "10.42.0.2"                    # handset end
 prefix_len          = 30
+[security_enroll]
+comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
+audit_log = "/var/log/mios/security-audit.jsonl"
+akmods_certs = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
