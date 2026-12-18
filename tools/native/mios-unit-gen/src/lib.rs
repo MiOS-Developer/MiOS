@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub mod tmux_desktop;
+pub mod role_units;
 pub mod tmux_os;
 use tmux_os::render_tmux_keys;
 
@@ -412,6 +413,7 @@ pub enum DeploymentKind {
     IpaEnroll,
     BootcInstall,
     Keybindings,
+    RoleUnits,
 }
 
 /// Project only the management daemon policy. Cluster membership daemons keep
@@ -1084,6 +1086,12 @@ pub fn project_deployment(
         DeploymentKind::Keybindings => render_keybindings(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
+        DeploymentKind::RoleUnits => BTreeMap::from([(
+            role_units::ROLE_UNITS_JSON.to_owned(),
+            role_units::render_role_units(&fs::read_to_string(
+                toml_override.unwrap_or(&root.join(SSOT)),
+            )?)?,
+        )]),
         DeploymentKind::BladeDropins => render_blade_dropins(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
@@ -1483,6 +1491,7 @@ fn render_units_mode(
     ssot_toml: &str,
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
+    let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);

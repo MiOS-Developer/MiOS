@@ -28254,6 +28254,14 @@ PrivateTmp = 'yes'
 [units."hermes-worker.service".Install]
 WantedBy = 'multi-user.target'
 
+# roles: the blade archetypes a unit belongs to. mios-unit-gen derives each mios-<role>.target
+# Wants= and usr/share/mios/role-units.json (what role-apply reads) from this one field.
+[units."mios-k3s.service"]
+roles = ["k3s-master"]
+
+[units."k3s-agent.service"]
+roles = ["hybrid", "k3s-worker"]
+
 [units."k3s-agent.service".Unit]
 comment = "# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = 'Lightweight Kubernetes agent (K3s)'

@@ -3201,6 +3201,7 @@ check_composefs_projection() {
 check_cockpit_projection() {
     _run_deployment_projection cockpit
     _run_deployment_projection ha-backend-preset
+    _run_deployment_projection role-units
 }
 
 check_chrony_ptp_dropin() {
