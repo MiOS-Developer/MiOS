@@ -6,9 +6,25 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from typing import NamedTuple
 
+from mios_pipe.errors import MiosConfigError, locate_key
+
 log = logging.getLogger("mios-agent-pipe")
+
+_HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
+
+def _validate_colors(table: dict, source: str = "", path: str = "", prefix: str = "") -> None:
+    """Raise a spanned MiosConfigError for the first [colors] value that is not #RRGGBB."""
+    for k, v in table.items():
+        if isinstance(v, dict):
+            _validate_colors(v, source, path, prefix + k + ".")
+        elif not (isinstance(v, str) and _HEX_COLOR.fullmatch(v)):
+            raise MiosConfigError(
+                f"malformed color value {v!r}", section="colors", key=prefix + k,
+                span=locate_key(source, "colors", k) if source else None,
+                source=source, path=path, help="use a #RRGGBB hex string, e.g. \"#425780\"")
 
 def _toml_section(section: str) -> dict:
     """Layered <section> table from mios.toml (vendor <- /etc <- ~/.config)
@@ -22,9 +38,14 @@ def _toml_section(section: str) -> dict:
             sys.path.insert(0, lib_path)
         import mios_db_config
         out = mios_db_config.section(None, section) or {}
+    except MiosConfigError:
+        raise
     except Exception as e:
         log.warning("Failed to load overlay config section %s: %s", section, e)
         out = {}
+
+    if section == "colors" and out:
+        _validate_colors(out)
 
     def _xpand(v):
         if isinstance(v, str):
@@ -52,7 +73,7 @@ def is_agent_alias(requested, section=None) -> bool:
         _model_slug((section("ai") or {}).get("agent_model")),
         _model_slug((section("owui") or {}).get("model_id"))}
 
-def _cfg_num(table: dict, env: str, key: str, default, cast=int):
+def _cfg_num(table: dict, env: str, key: str, default, cast=int, section: str = ""):
     """Resolve a numeric tunable: env override -> table[key] -> literal default.
     Preserves a legit 0 (unlike a bare `or` chain)."""
     v = os.environ.get(env)
@@ -66,7 +87,11 @@ def _cfg_num(table: dict, env: str, key: str, default, cast=int):
         try:
             return cast(v)
         except (ValueError, TypeError):
-            pass
+            if section:
+                raise MiosConfigError(
+                    f"{key} = {v!r} is not a valid {getattr(cast, '__name__', 'number')}",
+                    section=section, key=key,
+                    help=f"set [{section}].{key} to a {getattr(cast, '__name__', 'number')} or remove it")
     return default
 
 def _dispatch_toml() -> dict:
@@ -93,7 +118,7 @@ def _dispatch_num(env: str, key: str, default, cast=int):
 
 PORT = int(os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700"))
 # MIOS_PORTS_MCP to the same value) then the [ports].mcp SSOT table. NO literal
-MCP_SERVER_PORT = _cfg_num(_toml_section("ports"), "MIOS_PORTS_MCP", "mcp", None)
+MCP_SERVER_PORT = _cfg_num(_toml_section("ports"), "MIOS_PORTS_MCP", "mcp", None, section="ports")
 _LIGHT_BASE = "http://localhost:" + (os.environ.get("MIOS_PORTS_LLM_LIGHT") or "8500")
 BACKEND = (os.environ.get("MIOS_AGENT_PIPE_BACKEND")
            or (_LIGHT_BASE + "/v1"
