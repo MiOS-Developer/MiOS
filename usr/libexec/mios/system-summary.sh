@@ -4,6 +4,14 @@
 
 set -euo pipefail
 
+# Shim (task 1683): `miosd summary` is the implementation; the bash below is the
+# fallback while the installed miosd predates the `summary` subcommand.
+_miosd=/usr/libexec/mios/miosd
+if [[ -x "$_miosd" && -z "${MIOS_SUMMARY_FORCE_LEGACY:-}" ]] \
+    && "$_miosd" summary --help >/dev/null 2>&1; then
+    exec "$_miosd" summary "$@"
+fi
+
 readonly RED='\033[0;31m'
 readonly GREEN='\033[0;32m'
 readonly YELLOW='\033[1;33m'
