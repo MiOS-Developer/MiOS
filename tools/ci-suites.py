@@ -262,6 +262,31 @@ def _tracked(root: str) -> list:
     """
     return sorted(set(tracked(root, *TRACKED)))
 
+# Any tracked file that is, by name, a test suite -- whatever directory it sits in.
+# TRACKED above is what the runner can be expected to execute; this is what a
+# person calls a test, so a file in a directory no glob reaches cannot hide.
+_TEST_NAME = re.compile(
+    r"(?:^|/)(?:test[-_][^/]*\.(?:py|sh|ps1|ts|js|cjs|mjs)"
+    r"|[^/]*\.test\.(?:ts|js|cjs|mjs|py))$")
+
+def _outside_scan(root: str, scanned: list) -> list:
+    """Tracked test-named files that TRACKED does not cover (fixtures excluded)."""
+    seen = set(scanned)
+    return sorted(p for p in tracked(root)
+                  if _TEST_NAME.search(p) and p not in seen
+                  and not p.startswith("tests/fixtures/"))
+
+def _claims(root: str, ci: dict) -> dict:
+    """path -> every tier-or-glob that claims it; exactly one is the contract."""
+    claims = {}
+    for tier, paths in (ci.get("tiers") or {}).items():
+        for p in dict.fromkeys(paths):
+            claims.setdefault(p, []).append(f"[ci.tiers].{tier}")
+    for name, spec in (ci.get("globs") or {}).items():
+        for p in _glob_members(root, spec):
+            claims.setdefault(p, []).append(f"[ci.globs.{name}]")
+    return claims
+
 def _glob_members(root: str, spec: dict) -> list:
     d = spec.get("dir", "")
     pat = spec.get("glob", "*")
@@ -424,6 +449,34 @@ def cmd_check(root: str, ci: dict) -> int:
         if path in reg or path in exempt or path in runners or path in helpers:
             continue
         viol.append(f"{path} is tracked but runs in no tier and is not exempt")
+
+    for path, who in sorted(_claims(root, ci).items()):
+        if len(who) > 1:
+            viol.append(f"{path} is claimed by {len(who)} tiers/globs"
+                        f" ({', '.join(who)}) -- it must be claimed exactly once")
+    unclaimed = ci.get("unclaimed") or {}
+    try:
+        outside = _outside_scan(root, suites)
+    except GitUnavailable as exc:
+        outside = []
+        viol.append(f"cannot enumerate test files: {exc}")
+    for path in outside:
+        if path in reg or path in exempt or path in runners or path in helpers:
+            if path in unclaimed:
+                viol.append(f"[ci.unclaimed] {path} is now claimed; remove the entry")
+        elif path not in unclaimed:
+            viol.append(f"{path} is a tracked test file that no tier or glob claims"
+                        " and is not in [ci.exempt] or [ci.unclaimed]")
+    for path, reason in sorted(unclaimed.items()):
+        if path not in outside:
+            viol.append(f"[ci.unclaimed] {path} is not a tracked test file outside the scan; stale entry")
+        if not str(reason).strip():
+            viol.append(f"[ci.unclaimed] {path} carries no reason")
+    cap = ci.get("max_unclaimed_suites")
+    if cap is None:
+        viol.append("[ci] has no max_unclaimed_suites -- an absent ceiling is a broken ratchet")
+    elif len(unclaimed) > int(cap):
+        viol.append(f"unclaimed test files {len(unclaimed)} > ceiling {cap}")
 
     for path, reason in sorted(exempt.items()):
         if not str(reason).strip():

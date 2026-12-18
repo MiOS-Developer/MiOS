@@ -24777,6 +24777,8 @@ source = "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
 max_exempt_suites = 7
+# Shrink-only. Test-named files outside the scanned patterns that no tier runs ([ci.unclaimed]).
+max_unclaimed_suites = 49
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -25228,7 +25230,6 @@ unit = [
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
     "tests/test-portal-terminal-init.py",
-    "tools/test_configurator_security.py",
     "tests/test-credential-ssot.py",
     "tests/test-build-github-secret.py",
     "tests/test-windows-credential-pure-render.py",
@@ -25426,6 +25427,59 @@ tier = "unit"
 "tests/test-expand-from.py" = "the open-url-fallback-chain skill resolves to not_found, so the suite sees 0 steps where it expects 3 -- task_2330"
 "tests/test-reflection.py" = "needs a reachable refine backend; every connection attempt fails and reflection returns None -- task_2331"
 "tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier"
+
+[ci.unclaimed]
+# Shrink-only baseline of test-named files no tier runs, found when the claim
+# check landed. A new one fails; claim or exempt one and delete its line.
+".devcontainer/cloud-shell/inplace-debian/test_bundle.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"automation/lib/test_masking.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"automation/test_generate-sbom.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"automation/tests/test-44-firewall-ports.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"automation/tests/test-97-ssot-lint.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/e2e/tier1_coverage/test_t1_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier1_coverage/test_t1_display.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier1_coverage/test_t1_gates.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier1_coverage/test_t1_ssot.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier1_coverage/test_t1_xbox.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier2_boundary/test_t2_boundary_credentials.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier2_boundary/test_t2_boundary_display.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier2_boundary/test_t2_boundary_gates.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier2_boundary/test_t2_boundary_ssot.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier2_boundary/test_t2_boundary_xbox.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier3_combinations/test_t3_cross_features.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/e2e/tier4_scenarios/test_t4_scenarios.py" = "e2e suite under tests/e2e: no tier or glob invokes it"
+"tests/portal-home/home.test.ts" = "node/TypeScript suite: no tier has a node runner"
+"tests/portal-home/qr.test.ts" = "node/TypeScript suite: no tier has a node runner"
+"tests/portal-home/settings.test.ts" = "node/TypeScript suite: no tier has a node runner"
+"tests/portal-home/viewport.test.ts" = "node/TypeScript suite: no tier has a node runner"
+"tests/test-mios-gpu-driver.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
+"tests/test_adversarial_gateway_stress.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_adversarial_m1_tmux_workspace.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_adversarial_m2_monitor_tui.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_adversarial_m3_challenger.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_adversarial_r6_2_workers_isolation.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_gateway_wallpaper_rust_e2e.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_getmios_failure_diagnostics.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
+"tests/test_getmios_web_entry.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
+"tests/test_hardcode_lint_parity.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_mios_portal.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_open_terminal_image.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tests/test_var_persistence_contract.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"tools/patches/portal/test-visible-dock.cjs" = "node/TypeScript suite: no tier has a node runner"
+"usr/lib/mios/agent-pipe/test_lora_endpoints.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/agent-pipe/test_server_import.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/agent-pipe/tests/test_mios_health.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/agent-pipe/tests/test_mios_mcp_dispatch.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/test_mios_comments.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/test_mios_owner_password.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/test_mios_owui_accounts.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/lib/mios/test_mios_people.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/libexec/mios/test_gpu_arbiter.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/libexec/mios/test_seed_db_config.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/share/mios/tests/test-a2a-loopback.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
+"usr/share/mios/tests/test-role-apply.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
