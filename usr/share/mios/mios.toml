@@ -4246,6 +4246,17 @@ channels = [
 [metal.gpu]
 removed = ["assignments", "arbitration"]
 removed_reason = "no binder read either key; whole-device vfio-pci per Blade is the only supported shape"
+# Rule: Each GPU (PCI/IOMMU address) must be assigned to exactly one owner/guest.
+# Forbid assigning the same PCI address to multiple active guests to prevent hardware conflicts.
+# Assignments name a GPU CLASS from [metal.gpu.classes], never a PCI address: mios-metal-vfio-gen
+# resolves the class against the live PCI bus at boot and writes /etc/driverctl.d (a PCI address
+# literal anywhere in [metal.gpu] makes the generator exit non-zero naming it).
+assignments = { mios-guest = ["discrete"] }
+arbitration = "static"   # GPU arbitration model: "static" (pre-bind at boot), "dynamic" (libvirt hotplug/detach)
+
+[metal.gpu.classes]
+# pci_class = sysfs class prefix (0x03 = display controller); boot_vga = false skips the firmware console GPU.
+discrete = { pci_class = "0x03", boot_vga = false }
 
 [meta]
 schema_version = "1.1.0"
@@ -22383,7 +22394,7 @@ autounattend.xbox.enable     = "false"
 colors.accent                = "#1A407F"
 branding.living_wallpaper    = "false"
 metal.gpu.arbitration        = "static"
-metal.gpu.assignments        = { mios-guest = ["0000:01:00.0"] }
+metal.gpu.assignments        = { mios-guest = ["discrete"] }
 
 [editions.mios-xbox]
 autounattend.uup_channel     = "dev"
@@ -22394,7 +22405,7 @@ autounattend.xbox.enable     = "true"
 colors.accent                = "#282262"
 branding.living_wallpaper    = "true"
 metal.gpu.arbitration        = "static"
-metal.gpu.assignments        = { mios-guest = ["0000:01:00.0"] }
+metal.gpu.assignments        = { mios-guest = ["discrete"] }
 
 [editions.mios-xbox-arm]
 autounattend.uup_channel     = "dev"
@@ -22405,7 +22416,7 @@ autounattend.xbox.enable     = "true"
 colors.accent                = "#4B105C"
 branding.living_wallpaper    = "true"
 metal.gpu.arbitration        = "static"
-metal.gpu.assignments        = { mios-guest = ["0000:01:00.0"] }
+metal.gpu.assignments        = { mios-guest = ["discrete"] }
 
 [blade]
 type = "hybrid"
