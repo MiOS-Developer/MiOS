@@ -4167,6 +4167,56 @@ image_key         = ""
 port_key          = "ttyd_bash"
 tailscale_service = "ttyd"
 
+# [k3s.venv_images] -- K3S-02 (task 3811, ADR-0031): the host venv services as OCI images, one
+# image per service, all from the one venv base. Each [k3s.venv_images.services.<name>] names the
+# host unit it replaces (the image must give the same /v1 behaviour), the [ports] key it serves,
+# the Exec the image runs, and the image reference a [k3s.workloads.*] image_key can point at.
+# An empty unit, port_key or exec = no such host unit, [ports] key or entrypoint exists on main today
+# (prefilter and daemon-agent have no unit; declared so the image check names them, not built).
+# Nothing here builds an image; the per-service check is `mios-venv-images check` (planned).
+[k3s.venv_images]
+base       = "image.sidecars.sys"
+user       = "mios-ai"
+registry   = "localhost"
+tag        = "latest"
+check_path = "/v1/models"
+
+[k3s.venv_images.services.agent-pipe]
+unit     = "mios-agent-pipe.service"
+port_key = "agent_pipe"
+image    = "localhost/mios-agent-pipe:latest"
+exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agent-pipe/server.py"]
+
+[k3s.venv_images.services.prefilter]
+unit     = ""
+port_key = ""
+image    = "localhost/mios-prefilter:latest"
+exec     = []
+
+[k3s.venv_images.services.arbiter]
+unit     = "mios-policy-arbiter.service"
+port_key = "arbiter"
+image    = "localhost/mios-arbiter:latest"
+exec     = ["/usr/bin/python3", "/usr/libexec/mios/mios-policy-arbiter"]
+
+[k3s.venv_images.services.mcp]
+unit     = "mios-mcp.service"
+port_key = "mcp"
+image    = "localhost/mios-mcp:latest"
+exec     = ["/usr/libexec/mios/mcp-server-runner"]
+
+[k3s.venv_images.services.opencode-gateway]
+unit     = "mios-opencode-gateway.service"
+port_key = "opencode_gateway"
+image    = "localhost/mios-opencode-gateway:latest"
+exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agents/opencode-gateway/server.py"]
+
+[k3s.venv_images.services.daemon-agent]
+unit     = ""
+port_key = "daemon_agent"
+image    = "localhost/mios-daemon-agent:latest"
+exec     = []
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is
