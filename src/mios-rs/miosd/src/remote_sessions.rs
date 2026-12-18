@@ -370,7 +370,13 @@ fn route_of(doc: &Value, key: &str) -> Result<Route, String> {
     let route = at(doc, &format!("tailscale.serve.routes.{key}"))
         .and_then(Value::as_table)
         .ok_or_else(|| format!("[tailscale.serve.routes.{key}] does not exist"))?;
-    if route.get("proto").and_then(Value::as_str) != Some("https") {
+    // A route that names no proto takes [tailscale.serve.defaults].proto, as mios-tailscale-sync
+    // and the Portal read it (the mirrored routes of PR 701 dropped their explicit "https").
+    let proto = route
+        .get("proto")
+        .or_else(|| at(doc, "tailscale.serve.defaults.proto"))
+        .and_then(Value::as_str);
+    if proto != Some("https") {
         return Err(format!(
             "[tailscale.serve.routes.{key}] must be an https route for a browser target"
         ));
