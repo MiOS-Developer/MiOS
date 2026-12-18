@@ -3632,6 +3632,18 @@ check_cockpit_projection() {
         _violations_from "cockpit: " "$out"
     fi
     _run_deployment_projection ha-backend-preset
+    _run_preset_roster_check
+}
+
+# task_1992: the system and user 90-mios.preset are generated from [units.*].enable.
+_run_preset_roster_check() {
+    local bin output
+    bin="$(_unit_gen_bin)" || return
+    if output="$("$bin" --emit-preset --root "$ROOT" --check 2>&1)"; then
+        printf '[98-drift-checks]   %s\n' "$output"
+    else
+        _violations_from "preset-roster: " "$output"
+    fi
 }
 
 check_chrony_ptp_dropin() {

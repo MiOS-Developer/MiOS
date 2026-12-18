@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod preset;
 pub mod tmux_desktop;
 pub mod privilege;
 pub mod tmux_os;
@@ -127,6 +128,16 @@ pub struct UnitDef {
     pub mount: Option<DirectiveSection>,
     pub slice: Option<DirectiveSection>,
     pub scope: Option<DirectiveSection>,
+    /// Preset roster keys (task_1992), read by `preset.rs`: the enablement
+    /// decision, its scope and comment block; `external` names an upstream unit.
+    #[serde(rename = "enable")]
+    pub enable: Option<bool>,
+    #[serde(rename = "external")]
+    pub external: Option<bool>,
+    #[serde(rename = "scope")]
+    pub preset_scope: Option<String>,
+    #[serde(rename = "preset_comment")]
+    pub preset_comment: Option<String>,
     /// Only prose may sit beside the sections; a stray table fails to parse here.
     #[serde(flatten)]
     pub comments: BTreeMap<String, String>,
@@ -1840,6 +1851,10 @@ fn render_units_mode(
     if let Some(units) = root.units {
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
+                // Roster-only tables (external=true, preset keys) author no unit body.
+                if !sections.values().any(toml::Value::is_table) {
+                    continue;
+                }
                 privilege::check_root_service(&filename, sections, &privilege_roster)?;
                 let mut out = String::new();
                 if let Some(comment_val) = sections.get("comment").and_then(|v| v.as_str()) {
