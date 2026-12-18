@@ -4600,10 +4600,12 @@ def main() -> int:
                 port_arg = argv[idx + 1]
             elif tok.startswith("--port="):
                 port_arg = tok.split("=", 1)[1]
-        port = int(port_arg
-                   or os.environ.get("MIOS_PORTS_MCP")
-                   or (mios_toml.load_merged().get("ports") or {}).get("mcp")
-                   or 8770)
+        port_val = (port_arg
+                    or os.environ.get("MIOS_PORTS_MCP")
+                    or (mios_toml.load_merged().get("ports") or {}).get("mcp"))
+        if not port_val:
+            raise RuntimeError("[ports].mcp is missing or invalid")
+        port = int(port_val)
         _serve_http(server, port, host=host)
     else:
         asyncio.run(_serve_stdio(server))
