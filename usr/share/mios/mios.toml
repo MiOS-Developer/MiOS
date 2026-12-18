@@ -31989,3 +31989,12 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# AI-hint: Android USB tether link. Consumed by usr/libexec/mios/mios-tether-android and usr/lib/udev/rules.d/99-mios-ncm.rules (4ee3 is RNDIS, never listed under ncm_product_ids).
+[edge.android_tether]
+interface           = "mios-tether0"   # host-side netdev name the udev rule assigns and setup_host configures
+vendor_id           = "18d1"           # USB vendor of the handset gadget
+ncm_product_ids     = ["4eeb", "4eec"] # CDC-NCM, CDC-NCM+ADB
+rndis_product_ids   = ["4ee3"]         # RNDIS: reported degraded, never silently accepted
+protocol_preference = ["ncm"]          # add "rndis" to accept RNDIS (still reported degraded)
+host_address        = "192.168.42.10/24"

@@ -1,0 +1,4 @@
+# AI-hint: Name the CDC-NCM netdev of an Android handset after [edge.android_tether].interface. NCM only: 18d1:4ee3 is RNDIS and is deliberately absent.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-tether-android, tests/test-task-920-usb-cdc-ncm-gadget.py
+# Product ids mirror [edge.android_tether].ncm_product_ids (the test pins the match).
+ACTION=="add", SUBSYSTEM=="net", SUBSYSTEMS=="usb", ATTRS{idVendor}=="18d1", ATTRS{idProduct}=="4eeb|4eec", NAME="mios-tether0", ENV{MIOS_TETHER}="1"

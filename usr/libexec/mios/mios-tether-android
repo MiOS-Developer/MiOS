@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# AI-hint: Android USB tether host link. Verbs: status, setup_host. Every interface name, address and USB id comes from [edge.android_tether] in mios.toml.
+# AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-ncm.rules, tests/test-task-920-usb-cdc-ncm-gadget.py
+# Exit: 0 ok (NCM), 3 degraded (RNDIS), 4 absent/unusable, 2 usage/config.
+# Gadget-side switching (stock instance rndis.gs4; Android init unbinds by writing "none" to UDC) is optional and never done here.
+# Test overrides: MIOS_TOML (SSOT file), MIOS_SYSFS_ROOT (default /sys). `ip` is resolved from PATH.
+import json, os, subprocess, sys, tomllib
+
+def load():
+    if os.environ.get("MIOS_TOML"):
+        files = [os.environ["MIOS_TOML"]]
+    else:
+        files = ["/usr/share/mios/mios.toml", "/etc/mios/mios.toml",
+                 os.path.expanduser("~/.config/mios/mios.toml")]
+    cfg = {}
+    for f in files:  # lowest first; field-level overlay, empty strings never override
+        try:
+            with open(f, "rb") as fh:
+                t = tomllib.load(fh).get("edge", {}).get("android_tether", {})
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        cfg.update({k: v for k, v in t.items() if v not in ("", [])})
+    need = ("interface", "vendor_id", "ncm_product_ids", "rndis_product_ids",
+            "protocol_preference", "host_address")
+    miss = [k for k in need if k not in cfg]
+    if miss:
+        sys.exit("mios-tether-android: [edge.android_tether] missing: " + ", ".join(miss))
+    return cfg
+
+def rd(p):
+    try:
+        return open(p).read().strip().lower()
+    except OSError:
+        return ""
+
+def detect(cfg):
+    root = os.environ.get("MIOS_SYSFS_ROOT", "/sys")
+    d = os.path.join(root, "bus/usb/devices")
+    found = None
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if rd(f"{d}/{n}/idVendor") != cfg["vendor_id"].lower():
+            continue
+        pid = rd(f"{d}/{n}/idProduct")
+        if pid in map(str.lower, cfg["ncm_product_ids"]):
+            return "ncm", pid, root   # NCM wins over any RNDIS function
+        if pid in map(str.lower, cfg["rndis_product_ids"]):
+            found = ("rndis", pid, root)
+    return found or ("none", "", root)
+
+def report(cfg):
+    fn, pid, root = detect(cfg)
+    iface = cfg["interface"]
+    present = os.path.isdir(f"{root}/class/net/{iface}")
+    pref = [p.lower() for p in cfg["protocol_preference"]]
+    if fn == "ncm":
+        state = "ok" if present else "absent"
+    elif fn == "rndis":
+        state = "degraded" if "rndis" in pref else "absent"
+    else:
+        state = "absent"
+    return {"state": state, "function": fn, "product_id": pid, "interface": iface,
+            "interface_present": present, "address": cfg["host_address"],
+            "reason": "RNDIS-only handset: no NCM function negotiated" if fn == "rndis" else ""}
+
+CODES = {"ok": 0, "degraded": 3, "absent": 4}
+
+def main(argv):
+    if len(argv) != 2 or argv[1] not in ("status", "setup_host"):
+        sys.exit("usage: mios-tether-android status|setup_host")
+    cfg = load()
+    r = report(cfg)
+    if argv[1] == "setup_host" and r["interface_present"] and r["function"] != "none" \
+            and (r["state"] == "ok" or r["state"] == "degraded"):
+        for cmd in (["ip", "addr", "replace", cfg["host_address"], "dev", cfg["interface"]],
+                    ["ip", "link", "set", cfg["interface"], "up"]):
+            if subprocess.call(cmd) != 0:
+                r["state"] = "absent"; r["reason"] = "ip failed: " + " ".join(cmd[:3])
+                break
+    print(json.dumps(r, sort_keys=True))
+    return CODES[r["state"]]
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
