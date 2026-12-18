@@ -26231,7 +26231,7 @@ globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 
 [legibility.file_budget.domains.tests]  # one suite per domain; fixtures as data bundles
 # drain goal: 281 (cap before the step-16 re-baseline)
-max_files = 630
+max_files = 629
 target_files = 40
 globs = ["tests/*"]
 
@@ -26671,12 +26671,11 @@ unit = [
     "tests/test-uki-promote.py",
     "tests/test-sbom-export.py",
     "tests/test-cosign-publish.py",
-    "tests/test-ebpf-netflow.py",
+    "tests/test-ebpf.py",
     "tests/test-net-anomaly.py",
     "tests/test-cli-engine.py",
     "tests/test-plugin-loader.py",
     "tests/test-kdump-crash.py",
-    "tests/test-ebpf-flightrec.py",
     "tests/test-webhook-receiver.py",
     "tests/test-events-websocket.py",
     "tests/test-gpu-numa.py",
@@ -26807,7 +26806,6 @@ unit = [
     "tests/test-bitperfect-audio.py",
     "tests/test-native-storage.py",
     "tests/test-lfs-cache.py",
-    "tests/test-ebpf-trace.py",
     "tests/test-macaroon-auth.py",
     "tests/test-gpu-terminal.py",
     "tests/test-kvfork.py",
