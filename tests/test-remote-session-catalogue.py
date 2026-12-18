@@ -158,8 +158,8 @@ check('[terminal.remote_login].web_entry opens the remote logon from the web ter
 launch = (ROOT / 'usr/libexec/mios/mios-ttyd-launch').read_text()
 check('ttyd bash launcher runs `remote-login web` by default', 'remote-login web --root /' in launch
       and 'MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY' in launch)
-check('the remote logon session command is the global session selector',
-      at('terminal.remote_login.session_command')[1:2] == ['sessions'])
+check('the authenticated remote logon resolves the selected user default app',
+      at('terminal.remote_login.session_command') == ['/usr/libexec/mios/mios-terminal', '--default'])
 
 # The selector's other server references are the serving areas' own keys as well.
 check('rdp transport dials the live MiOS desktop ([remote.transports.rdp-live])',
