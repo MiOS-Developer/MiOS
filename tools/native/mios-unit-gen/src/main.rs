@@ -115,6 +115,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
+    if args.iter().any(|arg| arg == "--ordering") {
+        let report = mios_unit_gen::ordering::check_ordering(
+            &read_ssot(&root),
+            Some(&root.join("usr/share/containers/systemd")),
+        )?;
+        for (u, d) in &report.races {
+            eprintln!("  RACE  {u}: Requires={d} without After={d}");
+        }
+        if report.failed() {
+            for e in report.errors() {
+                eprintln!("  ORDER {e}");
+            }
+            std::process::exit(1);
+        }
+        let body = report.order.join("\n") + "\n";
+        match args.iter().position(|a| a == "--emit") {
+            Some(i) => fs::write(args.get(i + 1).ok_or("--emit requires a file")?, body)?,
+            None => print!("{body}"),
+        }
+        eprintln!(
+            "[mios-unit-gen] ordering: {} units acyclic, {} requires-without-after",
+            report.order.len(),
+            report.races.len()
+        );
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--list-projections") {
         println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nuser-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units");
         return Ok(());

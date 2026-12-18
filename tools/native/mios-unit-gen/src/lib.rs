@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod ordering;
 pub mod preset;
 pub mod tmux_desktop;
 pub mod privilege;
@@ -30,6 +31,8 @@ pub enum UnitGenError {
     /// offending line with a caret) without adding a dependency to this crate.
     #[error("{0}")]
     Schema(SchemaError),
+    #[error("unit ordering error: {0}")]
+    Ordering(String),
 }
 
 /// Where and why a `[units.<name>.<Section>]` entry broke the typed schema.
@@ -1910,6 +1913,10 @@ fn render_units_mode(
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
     validate_units_schema(ssot_toml)?;
     let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
+    let order = ordering::check_ordering(ssot_toml, None)?;
+    if order.failed() {
+        return Err(UnitGenError::Ordering(order.errors().join("; ")));
+    }
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
