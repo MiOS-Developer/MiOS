@@ -4386,6 +4386,7 @@ main() {
     check_verify_images
     check_temp_fixture_cleanup
     check_negatives_registered
+    check_rust_quality
     check_tracked_readable
     check_leaked_fixtures
     check_native_twinless
@@ -4424,6 +4425,62 @@ check_template_self_conformance() {
     else
         _violation "Template self-conformance failure"
     fi
+}
+
+# --- one Rust drift-gate: rustfmt --check, clippy -D warnings (+ curated restriction lints), cargo test ---
+check_rust_quality() {
+    echo "[98-drift-checks] Rust quality: cargo fmt --check, clippy -D warnings, cargo test (both workspaces)"
+    # Degrade open: a host without cargo cannot grade Rust, check_native_lint says the same.
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "[98-drift-checks]   WARNING: cargo absent, Rust quality gate skipped" >&2
+        return 0
+    fi
+    local cfg ws excl deny out l lints
+    local ws_list excl_list deny_list deny_ws_list
+    cfg="$("$PYTHON" - "$ROOT/usr/share/mios/mios.toml" <<'PY' 2>&1
+import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb")).get("drift", {}).get("rust_quality", {})
+for k in ("workspaces", "exclude_crates", "deny_lints", "deny_lint_workspaces"):
+    print(k + "=" + " ".join(c.get(k, [])))
+PY
+)" || { _violation "check_rust_quality: [drift.rust_quality] unreadable in mios.toml: $cfg"; return; }
+    ws_list="$(sed -n 's/^workspaces=//p' <<<"$cfg")"
+    excl_list="$(sed -n 's/^exclude_crates=//p' <<<"$cfg")"
+    deny_list="$(sed -n 's/^deny_lints=//p' <<<"$cfg")"
+    deny_ws_list="$(sed -n 's/^deny_lint_workspaces=//p' <<<"$cfg")"
+    if [[ -z "$ws_list" ]]; then
+        _violation "check_rust_quality: [drift.rust_quality].workspaces is empty in mios.toml"
+        return
+    fi
+    for ws in $ws_list; do
+        if [[ ! -f "$ROOT/$ws/Cargo.toml" ]]; then
+            _violation "check_rust_quality: $ws/Cargo.toml is missing"
+            continue
+        fi
+        excl=()
+        for l in $excl_list; do
+            # --exclude for a non-member is a cargo error, so follow the manifest.
+            if grep -q "$l" "$ROOT/$ws/Cargo.toml"; then excl+=(--exclude "$l"); fi
+        done
+        lints=()
+        for l in $deny_ws_list; do
+            if [[ "$l" == "$ws" ]]; then for deny in $deny_list; do lints+=(-D "$deny"); done; fi
+        done
+        if ! out=$(cd "$ROOT/$ws" && cargo fmt --all -- --check 2>&1); then
+            printf '%s\n' "$out" | head -n 10 >&2
+            _violation "check_rust_quality: $ws is not rustfmt-clean -- run: cd $ws && cargo fmt --all"
+        fi
+        if ! out=$(cd "$ROOT/$ws" && cargo clippy --workspace "${excl[@]}" -- -D warnings "${lints[@]}" 2>&1); then
+            printf '%s\n' "$out" | grep -E '^(error|warning)' | head -n 10 >&2
+            _violation "check_rust_quality: $ws clippy -D warnings failed"
+        fi
+        if ! out=$(cd "$ROOT/$ws" && cargo test --workspace "${excl[@]}" 2>&1); then
+            printf '%s\n' "$out" | grep -E '^(error|test result: FAILED|failures:)' | head -n 10 >&2
+            _violation "check_rust_quality: $ws cargo test failed"
+        fi
+    done
+    if [[ "$VIOLATIONS" -eq 0 ]]; then echo "[98-drift-checks]   Rust quality gate green: $ws_list"; fi
+    return 0
 }
 
 check_native_lint() {

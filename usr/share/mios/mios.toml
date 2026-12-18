@@ -23423,6 +23423,14 @@ ratchet_bases = ["origin/main", "HEAD~1"]
 # The shipped monitor is a ZIP executable, not a Python source module.
 python_exclude = ["usr/libexec/mios/mios-dashboard"]
 
+[drift.rust_quality]
+# check_rust_quality: rustfmt --check, clippy -D warnings and cargo test per workspace.
+# deny_lints are denied only in deny_lint_workspaces (the system crates, production targets).
+workspaces = ["tools/native", "src/mios-rs"]
+exclude_crates = ["mios-wallpaperd"]
+deny_lints = ["clippy::unwrap_used", "clippy::panic", "clippy::todo"]
+deny_lint_workspaces = ["src/mios-rs"]
+
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 
