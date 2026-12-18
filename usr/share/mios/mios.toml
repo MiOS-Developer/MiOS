@@ -22252,6 +22252,15 @@ wipe_passphrase   = "mios"        # generic default passphrase gating the "Wipe 
 
 [dotfiles]
 
+# Law 15 cross-repo equivalence gate (tools/check-cross-repo-equivalence.py, `just verify-both-repos`,
+# check_cross_repo_equivalence): the registry table and these trees must be byte-identical in the sibling mios-bootstrap.
+[dotfiles.cross_repo]
+registry_table     = "dotfiles.registry"
+trees              = ["usr/share/mios/theme/templates", "usr/share/mios/theme/fixtures"]
+toml_candidates    = ["usr/share/mios/mios.toml", "mios.toml"]
+env                = "MIOS_BOOTSTRAP_ROOT"
+sibling_candidates = ["../mios-bootstrap", "/opt/mios-bootstrap", "/mnt/c/mios-bootstrap", "/c/mios-bootstrap"]
+
 # VS Code settings partition (ADR-0024): API-applied surfaces get client-portable
 # keys only; settings FILES keep the full profile. Read by mios-gen sync-dotfiles, mios-dotfiles-render.
 [dotfiles.vscode]

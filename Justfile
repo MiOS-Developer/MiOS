@@ -119,6 +119,10 @@ drift-parity:
     @echo "[drift-parity] Running differential parity harness"
     bash ./tests/drift-parity.sh
 
+# Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
+verify-both-repos:
+    python3 tools/check-cross-repo-equivalence.py
+
 ps-gate:
     @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer, Pester, and Signature gates"
     bash ./automation/lint-powershell.sh
