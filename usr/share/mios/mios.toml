@@ -4225,6 +4225,7 @@ reason = "Upstream test fixtures verifying integration with external CLI/APIs re
 
 [laws.projection_registry]
 surfaces = [
+  { generator = "[rust.categories] in usr/share/mios/mios.toml", check = "check_rust_categories", output = "[build.native.categories.<role>].binaries" },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -25960,6 +25961,9 @@ binaries = [
   "mios-controls",
 ]
 max_unowned = 5
+# Entries of [build.native.categories.<role>].binaries that no category claims
+# yet. Shrink-only: claim one under a category, then delete it here.
+native_outside = ["mios-open-terminal-shell", "mios-compositor-exec"]
 universe = [
   "tools/", "automation/", "usr/libexec/mios/", "usr/lib/mios/",
   "usr/share/mios/windows/", "installation/", "tests/", ".",

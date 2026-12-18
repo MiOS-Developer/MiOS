@@ -12,8 +12,9 @@ const SSOT: &str = "usr/share/mios/mios.toml";
 const EXEMPT: &str = "exempt";
 /// [rust.categories] keys that configure the gate itself; every other key is
 /// a category table.
-const META_KEYS: [&str; 6] = [
+const META_KEYS: [&str; 7] = [
     "doc",
+    "native_outside",
     "binaries",
     "max_unowned",
     "universe",
@@ -76,6 +77,14 @@ fn glob_to_regex(pattern: &str) -> Option<Regex> {
     }
     out.push('$');
     Regex::new(&out).ok()
+}
+
+/// A crate builds a binary when it has a `src/main.rs` or `src/bin/`.
+fn builds_binary(root: &Path, name: &str) -> bool {
+    ["tools/native", "src/mios-rs"].iter().any(|ws| {
+        let src = root.join(ws).join(name).join("src");
+        src.join("main.rs").is_file() || src.join("bin").is_dir()
+    })
 }
 
 fn is_script(rel: &str) -> bool {
@@ -241,6 +250,9 @@ pub fn check(root: &Path) -> Report {
         .and_then(|n| n.get("categories"));
     let mut cats: BTreeMap<String, Category> = BTreeMap::new();
     let mut replaces_claims: usize = 0;
+    // (role, binary) pairs the registry projects into [build.native.categories].
+    let mut projected: Vec<(String, String, String)> = Vec::new();
+    let mut claimed_names: BTreeSet<String> = BTreeSet::new();
     for (cat_name, cat_val) in categories {
         if META_KEYS.contains(&cat_name.as_str()) {
             continue;
@@ -344,6 +356,12 @@ pub fn check(root: &Path) -> Report {
         };
         let mut owned_crates = 0usize;
         if !is_exempt && !binary.trim().is_empty() && crate_exists(binary) {
+            claimed_names.insert(binary.to_string());
+            if let Some(role) = role {
+                if builds_binary(root, binary) {
+                    projected.push((cat_name.clone(), role.to_string(), binary.to_string()));
+                }
+            }
             cataloged_crates.insert(binary.to_string());
             owned_crates += 1;
         }
@@ -364,6 +382,7 @@ pub fn check(root: &Path) -> Report {
                     "category '{cat_name}' lists its own destination crate '{crate_name}' -- binary already says so"
                 ));
             }
+            claimed_names.insert(crate_name.to_string());
             cataloged_crates.insert(crate_name.to_string());
             owned_crates += 1;
             if !crate_exists(crate_name) {
@@ -412,6 +431,50 @@ pub fn check(root: &Path) -> Report {
                 globs,
             },
         );
+    }
+
+    // --- projection: [build.native.categories.<role>].binaries -------------
+    // The install tables are a projection of this registry: every destination
+    // binary that has a binary target must be listed under its role's table, and
+    // every entry of a role table must be claimed by a category (as binary or
+    // crate) or named in the shrink-only `native_outside` list.
+    let outside: BTreeSet<String> = categories
+        .get("native_outside")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let listed = |role: &str| -> BTreeSet<String> {
+        native_roles
+            .and_then(|r| r.get(role))
+            .and_then(|t| t.get("binaries"))
+            .and_then(|b| b.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    for (cat, role, bin) in &projected {
+        if !listed(role).contains(bin) {
+            findings.push(format!(
+                "binary '{bin}' of category '{cat}' is not in [build.native.categories.{role}].binaries -- that table is projected from [rust.categories]"
+            ));
+        }
+    }
+    if let Some(tables) = native_roles.and_then(|n| n.as_table()) {
+        for role in tables.keys() {
+            for bin in listed(role) {
+                if !claimed_names.contains(&bin) && !outside.contains(&bin) {
+                    findings.push(format!(
+                        "[build.native.categories.{role}] lists '{bin}', which no [rust.categories] category claims -- claim it as binary/crates or list it in native_outside"
+                    ));
+                }
+            }
+        }
+    }
+    for bin in &outside {
+        if claimed_names.contains(bin) {
+            findings.push(format!(
+                "[rust.categories].native_outside lists '{bin}', which a category now claims -- remove it (the list only shrinks)"
+            ));
+        }
     }
 
     if cats.is_empty() {
