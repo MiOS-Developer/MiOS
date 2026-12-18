@@ -2144,6 +2144,22 @@ async fn main() {
             dry_run,
             root,
         } => {
+            // `names` takes hyphen values (task 2034 flags), so it also swallows `--root <dir>`; take it back out.
+            let mut root = root.clone();
+            let mut kept: Vec<String> = Vec::new();
+            let mut it = names.iter();
+            while let Some(n) = it.next() {
+                if n == "--root" {
+                    if let Some(v) = it.next() {
+                        root = v.clone();
+                    }
+                } else if let Some(v) = n.strip_prefix("--root=") {
+                    root = v.to_string();
+                } else {
+                    kept.push(n.clone());
+                }
+            }
+            let (names, root) = (&kept, &root);
             // status|diff|sync are the native HOME projection (task 2034).
             if matches!(verb.as_str(), "status" | "diff" | "sync") {
                 let mut a = vec![verb.clone()];
