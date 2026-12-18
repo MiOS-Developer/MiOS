@@ -22427,6 +22427,13 @@ linux = "~/.local/share/epiphany/user-stylesheet.css"
 template = "usr/share/mios/theme/templates/gecko-userChrome.css.tmpl"
 target   = "usr/share/mios/theme/gecko-userChrome.css"
 
+# Cockpit web console settings ([cockpit]); replaces the standalone cockpit projector's file.
+[dotfiles.registry.cockpit]
+template = "usr/share/mios/theme/templates/cockpit.conf.tmpl"
+target   = "etc/cockpit/cockpit.conf"
+section  = "cockpit"
+literals = "js"
+
 # MiOS-Portal product tree (src/mios-portal/, from [desktop.portal.gecko] and [desktop.portal.builder]).
 # Rendered here and committed; the off-image build copy (usr/libexec/mios/mios-portal-tree stage) only
 # fills the @BUILD:<key>@ sentinels with the versions resolved that day. Layout follows Surfer's own

@@ -3199,7 +3199,13 @@ check_composefs_projection() {
 }
 
 check_cockpit_projection() {
-    _run_deployment_projection cockpit
+    # cockpit.conf is [dotfiles.registry.cockpit]: the dotfiles engine is its only projector.
+    local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render" out
+    if out="$(MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml python3 "$tool" check cockpit 2>&1)"; then
+        echo "[98-drift-checks]   etc/cockpit/cockpit.conf projects from [dotfiles.registry.cockpit]"
+    else
+        _violations_from "cockpit: " "$out"
+    fi
     _run_deployment_projection ha-backend-preset
 }
 
