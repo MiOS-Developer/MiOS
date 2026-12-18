@@ -32869,3 +32869,9 @@ inherit       = { Network = ["Gateway", "Label", "Subnet"] }
 
 [windows_quadlets.mios-network.overlay.Network]
 Driver = "bridge"
+# AI-hint: Canonical env preamble for the shared golden-output normalizer; tools/testlib/normalize.sh --env prints it.
+# AI-related: tools/testlib/normalize.sh, tests/test-task-2190-shared-golden-output-normalizer.py
+[testlib.normalize]
+lc_all = "C"
+tz = "UTC"
+source_date_epoch = "1700000000"
