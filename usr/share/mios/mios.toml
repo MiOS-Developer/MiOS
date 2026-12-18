@@ -4323,6 +4323,11 @@ max_exempt = 3
 cosign_major = 2   # compatibility CHANNEL, not a version: 49-cosign-policy.sh takes the newest v2.x.y release
                    # (checksum-verified; resolved tag + sha256 go to the version manifest and SBOM). Delete to float majors.
 cosign_release_url = "https://github.com/sigstore/cosign/releases/download"
+# CI signing pin (task_2120): the cosign CLI the publish workflows install via
+# sigstore/cosign-installer `cosign-release:`. Must be a v<cosign_major>.x.y tag so pushed digests
+# carry the legacy `.sig` sigstore attachment containers-image/rpm-ostree policy discovers (cosign v3
+# emits a referrers bundle it cannot read). tests/test-task-2120-pin-ci-cosign-v2.py enforces the major.
+ci_cosign_release = "v2.6.4"
 # containers-policy.json(5), projected by `mios-gen cosign-policy` into
 # usr/lib/containers/policy.json. 49-cosign-policy.sh validates it with
 # containers/image and, in an image build only, makes it the image default
