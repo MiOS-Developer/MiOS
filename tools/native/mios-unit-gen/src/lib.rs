@@ -7,8 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod preset;
 pub mod tmux_desktop;
 pub mod privilege;
+pub mod role_units;
 pub mod tmux_os;
 pub mod windows_quadlet;
 use tmux_os::render_tmux_keys;
@@ -127,6 +129,19 @@ pub struct UnitDef {
     pub mount: Option<DirectiveSection>,
     pub slice: Option<DirectiveSection>,
     pub scope: Option<DirectiveSection>,
+    /// Preset roster keys (task_1992), read by `preset.rs`: the enablement
+    /// decision, its scope and comment block; `external` names an upstream unit.
+    #[serde(rename = "enable")]
+    pub enable: Option<bool>,
+    #[serde(rename = "external")]
+    pub external: Option<bool>,
+    #[serde(rename = "scope")]
+    pub preset_scope: Option<String>,
+    #[serde(rename = "preset_comment")]
+    pub preset_comment: Option<String>,
+    /// Blade archetypes the unit belongs to (task_1994), read by `role_units.rs`.
+    #[serde(rename = "roles")]
+    pub roles: Option<Vec<String>>,
     /// Only prose may sit beside the sections; a stray table fails to parse here.
     #[serde(flatten)]
     pub comments: BTreeMap<String, String>,
@@ -633,6 +648,7 @@ pub enum DeploymentKind {
     IpaEnroll,
     BootcInstall,
     Keybindings,
+    RoleUnits,
 }
 
 /// Project only the management daemon policy. Cluster membership daemons keep
@@ -1410,6 +1426,12 @@ pub fn project_deployment(
         DeploymentKind::Keybindings => render_keybindings(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
+        DeploymentKind::RoleUnits => BTreeMap::from([(
+            role_units::ROLE_UNITS_JSON.to_owned(),
+            role_units::render_role_units(&fs::read_to_string(
+                toml_override.unwrap_or(&root.join(SSOT)),
+            )?)?,
+        )]),
         DeploymentKind::BladeDropins => render_blade_dropins(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
@@ -1813,6 +1835,7 @@ fn render_units_mode(
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
     validate_units_schema(ssot_toml)?;
+    let ssot_toml = &role_units::with_derived_wants(ssot_toml)?;
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
@@ -1840,6 +1863,10 @@ fn render_units_mode(
     if let Some(units) = root.units {
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
+                // Roster-only tables (external=true, preset keys) author no unit body.
+                if !sections.values().any(toml::Value::is_table) {
+                    continue;
+                }
                 privilege::check_root_service(&filename, sections, &privilege_roster)?;
                 let mut out = String::new();
                 if let Some(comment_val) = sections.get("comment").and_then(|v| v.as_str()) {

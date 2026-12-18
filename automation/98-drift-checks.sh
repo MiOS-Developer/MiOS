@@ -3226,6 +3226,22 @@ check_ssot_lint_equivalence() {
     echo "[98-drift-checks]   97-ssot-lint passes the tree and names a planted orphan placeholder"
 }
 
+check_namespace_census() {
+    # referenced-MINUS-resolved: a consumer reading a MIOS_* name the resolver never
+    # emits is a silent empty/fallback bug. Fails on any NEW orphan consumer; the
+    # committed census is the baseline, [namespace_census].allow_orphans the allowlist.
+    local lint
+    lint="$(native_bin mios-ssot-lint "${MIOS_SSOT_LINT_BIN:-}")" || {
+        _violation "check_namespace_census: native mios-ssot-lint is required"
+        return
+    }
+    if MIOS_SSOT_LINT_ROOT="$ROOT" "$lint" census --check "$ROOT/usr/share/mios/reference/namespace-census.tsv"; then
+        echo "[98-drift-checks]   namespace census: no new orphan-consumer MIOS_* names"
+        return 0
+    fi
+    _violation "namespace census found a new orphan-consumer MIOS_* name -- emit it from mios.toml, add it to [namespace_census].allow_orphans, or regenerate with mios-ssot-lint census --write usr/share/mios/reference/namespace-census.tsv"
+}
+
 check_gate_index() {
     local gen
     gen="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || {
@@ -3632,6 +3648,19 @@ check_cockpit_projection() {
         _violations_from "cockpit: " "$out"
     fi
     _run_deployment_projection ha-backend-preset
+    _run_deployment_projection role-units
+    _run_preset_roster_check
+}
+
+# task_1992: the system and user 90-mios.preset are generated from [units.*].enable.
+_run_preset_roster_check() {
+    local bin output
+    bin="$(_unit_gen_bin)" || return
+    if output="$("$bin" --emit-preset --root "$ROOT" --check 2>&1)"; then
+        printf '[98-drift-checks]   %s\n' "$output"
+    else
+        _violations_from "preset-roster: " "$output"
+    fi
 }
 
 check_chrony_ptp_dropin() {
@@ -3644,8 +3673,12 @@ check_chrony_ptp_dropin() {
         return
     fi
 
-    if ! bash -n "$dropin_script" >/dev/null 2>&1; then
-        _violation "usr/libexec/mios/mios-chrony-ptp-dropin syntax error"
+    # Compare the render (not the bash syntax) with the bytes the SSOT [network.ntp.ptp] table dictates.
+    local got_render want_render
+    got_render="$(MIOS_TOML="$ROOT/usr/share/mios/mios.toml" bash "$dropin_script" --render /dev/ptp0 2>/dev/null)" || got_render=""
+    want_render="$(python3 -c 'import sys,tomllib;t=tomllib.load(open(sys.argv[1],"rb"))["network"]["ntp"]["ptp"];print(t["owner_mark"]);print("refclock PHC /dev/ptp0 "+t["refclock_options"]);print(t["step_comment"]);print("makestep "+t["makestep"])' "$ROOT/usr/share/mios/mios.toml" 2>/dev/null)" || want_render=""
+    if [[ -z "$want_render" || "$got_render" != "$want_render" ]]; then
+        _violation "mios-chrony-ptp-dropin --render differs from the [network.ntp.ptp] projection"
         return
     fi
 
@@ -4908,6 +4941,7 @@ main() {
     check_firstboot_tier
     check_bound_image_store
     check_rechunk_budget
+    check_namespace_census
     check_python_lint
     check_agentpipe_mypy
     check_agentpipe_coverage

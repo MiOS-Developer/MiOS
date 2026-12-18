@@ -178,6 +178,14 @@ if [[ -n "${SSOT_ARCHETYPES:-}" && " $SSOT_ARCHETYPES " != *" $ROLE "* ]]; then
 fi
 log "Resolved blade archetype role: $ROLE (from $ROLE_SOURCE)"
 
+# The units this role holds come from the generated role map (usr/share/mios/role-units.json,
+# derived from [units.*].roles -- the same field the .target Wants= derive from). Report only:
+# enablement stays with the targets and the presets, so no second authority is introduced.
+_ROLE_UNITS_JSON="${MIOS_ROLE_UNITS_JSON:-/usr/share/mios/role-units.json}"
+if [[ -n "$ROLE" && -r "$_ROLE_UNITS_JSON" ]]; then
+    log "Role units (from role-units.json): $(python3 -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1])).get(sys.argv[2],[])))' "$_ROLE_UNITS_JSON" "$ROLE" 2>/dev/null)"
+fi
+
 rm -f "$BLADE_D"/* 2>/dev/null || true
 
 for cap in $CAPS; do
