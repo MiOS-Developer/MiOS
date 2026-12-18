@@ -6,6 +6,45 @@ set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
+# nohc mode (task_2116): the bare-port block of [security.nohc_allowlist].exempt_patterns is
+# generated from the [ports] keys named in loopback_port_keys.
+#   --nohc-print [toml]   print the generated block   --nohc-check [toml]   exit 1 on drift
+#   --nohc-write [toml]   rewrite the block in place (source tree only; never run at bake time)
+case "${1:-}" in
+    --nohc-print|--nohc-check|--nohc-write)
+        _mode="${1#--nohc-}"; _t="${2:-$(dirname "${BASH_SOURCE[0]}")/../usr/share/mios/mios.toml}"
+        exec python3 - "$_mode" "$_t" <<'PY'
+import re, sys, tomllib
+mode, path = sys.argv[1:3]
+text = open(path, encoding="utf-8").read()
+data = tomllib.loads(text)
+keys = data["security"]["nohc_allowlist"]["loopback_port_keys"]
+ports = data["ports"]
+missing = [k for k in keys if not isinstance(ports.get(k), int)]
+if missing:
+    sys.exit("nohc: loopback_port_keys not in [ports]: " + ", ".join(missing))
+seen, lines = set(), []
+for k in keys:
+    if ports[k] not in seen:
+        seen.add(ports[k]); lines.append('    ":%d",' % ports[k])
+rx = re.compile(r"(    # BEGIN GENERATED nohc-ports[^\n]*\n)(.*?)(    # END GENERATED nohc-ports)", re.S)
+m = rx.search(text)
+if not m:
+    sys.exit("nohc: BEGIN/END GENERATED nohc-ports markers missing in " + path)
+gen = "\n".join(lines) + "\n"
+if mode == "print":
+    sys.stdout.write(gen)
+elif mode == "check":
+    if m.group(2) != gen:
+        sys.stderr.write("nohc: exempt_patterns drift; run 35-render-ports.sh --nohc-write\n")
+        sys.exit(1)
+    print("nohc: exempt_patterns match [ports]")
+else:
+    open(path, "w", encoding="utf-8").write(text[:m.start(2)] + gen + text[m.end(2):])
+PY
+        ;;
+esac
+
 TOML_FILE="/usr/share/mios/mios.toml"
 ENV_FILE="/etc/mios/install.env"
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
