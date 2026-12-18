@@ -24742,6 +24742,14 @@ import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 # Roots whose Python modules must define every module-level name before the import-time code that uses it (task_2494).
 roots = ["usr/lib/mios/agent-pipe"]
 exclude_dirs = ["tests", "__pycache__"]
+# The gate's own runner: every function matching check_name_pattern defined in script must be
+# invoked from the body of entry_function (task_2399). tests/test-task-2399-gate-own-runner-has.py
+# reads this table, so the contract lives here and not in the test.
+[drift.runner]
+script = "automation/98-drift-checks.sh"
+entry_function = "main"
+check_name_pattern = "^check_[A-Za-z0-9_]+$"
+min_checks = 20
 
 [pipeline.console]
 width = 100
