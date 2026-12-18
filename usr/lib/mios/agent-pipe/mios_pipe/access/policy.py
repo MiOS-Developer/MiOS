@@ -7,35 +7,50 @@ import asyncio
 import contextvars  # noqa: F401 -- referenced in injected ContextVar type hints
 import logging
 import time
-from typing import Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
-import mios_pdp as _pdp   # WS-A9 policy decision point (capability gate)
-import mios_pg as _mios_pg   # WS-9 pg client -- the durable quota ledger
-import mios_quota         # WS-6 per-user quota / rate-limit (inert until configured)
-import mios_hitl          # the shared HITL verdict resolver (mios_hitl.decide) both gates route through
-from mios_config import _toml_section   # layered mios.toml SSOT reader
+import mios_pdp as _pdp_shim   # WS-A9 policy decision point (capability gate)
+import mios_pg as _mios_pg_shim   # WS-9 pg client -- the durable quota ledger
+import mios_quota as _quota_shim  # WS-6 per-user quota / rate-limit (inert until configured)
+import mios_hitl as _hitl_shim    # the shared HITL verdict resolver (mios_hitl.decide) both gates route through
+import mios_config as _config_shim   # layered mios.toml SSOT reader
+
+# These are runtime re-export shims (sys.modules swap) that a static checker cannot see
+# through; the names stay exactly as before and keep resolving to the same module objects.
+_pdp: Any = _pdp_shim
+_mios_pg: Any = _mios_pg_shim
+mios_quota: Any = _quota_shim
+mios_hitl: Any = _hitl_shim
+_mios_config: Any = _config_shim
+_toml_section: Callable[[str], Any] = _mios_config._toml_section
 
 log = logging.getLogger("mios-agent-pipe")
 
-_VERB_CATALOG: dict = {}
-_RECIPE_CATALOG: dict = {}
-_AGENT_REGISTRY: dict = {}
+_VERB_CATALOG: Dict[str, Any] = {}
+_RECIPE_CATALOG: Dict[str, Any] = {}
+_AGENT_REGISTRY: Dict[str, Any] = {}
 
-_hitl_approved_var = None
-_hitl_blocked_var = None
-_client_env_var = None
-_dispatch_agent_var = None
+_hitl_approved_var: Any = None
+_hitl_blocked_var: Any = None
+_client_env_var: Any = None
+_dispatch_agent_var: Any = None
 
-_pending_hash = None
-_get_client = None
-_db_fire = None
-_db_post = None
-_db_create = None
+_pending_hash: Optional[Callable[..., Any]] = None
+_get_client: Optional[Callable[..., Awaitable[Any]]] = None
+_db_fire: Optional[Callable[..., Any]] = None
+_db_post: Optional[Callable[..., Any]] = None
+_db_create: Optional[Callable[..., Any]] = None
 
-def configure(*, verb_catalog=None, recipe_catalog=None, agent_registry=None,
-              hitl_approved_var=None, hitl_blocked_var=None, client_env_var=None,
-              dispatch_agent_var=None, pending_hash=None, get_client=None,
-              db_fire=None, db_post=None, db_create=None) -> None:
+def configure(*, verb_catalog: Optional[Dict[str, Any]] = None,
+              recipe_catalog: Optional[Dict[str, Any]] = None,
+              agent_registry: Optional[Dict[str, Any]] = None,
+              hitl_approved_var: Any = None, hitl_blocked_var: Any = None,
+              client_env_var: Any = None, dispatch_agent_var: Any = None,
+              pending_hash: Optional[Callable[..., Any]] = None,
+              get_client: Optional[Callable[..., Awaitable[Any]]] = None,
+              db_fire: Optional[Callable[..., Any]] = None,
+              db_post: Optional[Callable[..., Any]] = None,
+              db_create: Optional[Callable[..., Any]] = None) -> None:
     """Inject server.py's catalogs, registry, ContextVars and runtime helpers the
     RBAC/PDP/quota/HITL policy helpers call back into. Idempotent; every arg is
     optional so a membership reload can re-inject just ``agent_registry``."""
@@ -68,7 +83,7 @@ def configure(*, verb_catalog=None, recipe_catalog=None, agent_registry=None,
     if db_create is not None:
         globals()["_db_create"] = db_create
 
-_PERMISSION_TIERS = [
+_PERMISSION_TIERS: List[str] = [
     str(t).strip().lower()
     for t in ((_toml_section("ai") or {}).get("permission_tiers")
               or ["read", "write", "interactive"])
@@ -89,7 +104,7 @@ _HITL_MODE = str((_toml_section("ai") or {}).get("hitl_mode") or "off").strip().
 _HITL_THRESHOLD = str((_toml_section("ai") or {}).get("hitl_threshold")
                       or "interactive").strip().lower()
 
-def _effective_perm(tool: str, args: "Optional[dict]" = None) -> str:
+def _effective_perm(tool: str, args: Optional[Dict[str, Any]] = None) -> str:
     vperm = str((_VERB_CATALOG.get(tool) or {}).get("permission", "read")).lower()
     try:
         if tool == "os_recipe" and args:
@@ -101,17 +116,17 @@ def _effective_perm(tool: str, args: "Optional[dict]" = None) -> str:
         pass
     return vperm
 
-def needs_approval(tool: str, args: "Optional[dict]" = None) -> bool:
+def needs_approval(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
     """Would the approval gate hold this call? Read-only: records no refusal and no proposal."""
     in_tier = _perm_rank(_effective_perm(tool, args)) >= _perm_rank(_HITL_THRESHOLD)
-    return mios_hitl.decide(in_tier_scope=in_tier, ai_mode=_HITL_MODE) == mios_hitl.BLOCK
+    return bool(mios_hitl.decide(in_tier_scope=in_tier, ai_mode=_HITL_MODE) == mios_hitl.BLOCK)
 
-def _hitl_block_reason(tool: str, args: "Optional[dict]" = None) -> "Optional[str]":
+def _hitl_block_reason(tool: str, args: Optional[Dict[str, Any]] = None) -> "Optional[str]":
     if _HITL_MODE not in ("audit", "block"):
         return None
     try:
         _appr = _hitl_approved_var.get()
-        if _appr and _appr == _pending_hash(tool, args or {}):
+        if _appr and _pending_hash is not None and _appr == _pending_hash(tool, args or {}):
             return None
         vperm = _effective_perm(tool, args)
         in_tier = _perm_rank(vperm) >= _perm_rank(_HITL_THRESHOLD)
@@ -144,7 +159,7 @@ _HITL_ARBITER_URL = _raw_arbiter_url if _raw_arbiter_url else f"http://127.0.0.1
 _HITL_ARBITER_FAIL = str((_toml_section("ai") or {}).get("hitl_arbiter_fail")
                          or "closed").strip().lower()
 
-def _emit_arbiter_audit_event(kind: str, summary: str, payload: dict) -> None:
+def _emit_arbiter_audit_event(kind: str, summary: str, payload: Dict[str, Any]) -> None:
     try:
         if _db_fire and _db_post and _db_create:
             _db_fire(_db_post(_db_create("event", {
@@ -157,7 +172,7 @@ def _emit_arbiter_audit_event(kind: str, summary: str, payload: dict) -> None:
     except Exception:
         pass
 
-async def _hitl_arbiter_verdict(tool: str, args: dict) -> "Optional[str]":
+async def _hitl_arbiter_verdict(tool: str, args: Dict[str, Any]) -> Optional[str]:
     """Consult the external policy arbiter for a high-risk action; return a refusal
     reason on DENY, else None (allow/not-applicable). Wire fallback to
     http://127.0.0.1:{ports.arbiter}. Fail-closed per _HITL_ARBITER_FAIL."""
@@ -169,6 +184,7 @@ async def _hitl_arbiter_verdict(tool: str, args: dict) -> "Optional[str]":
         vperm = _effective_perm(tool, args)
         if _perm_rank(vperm) < _perm_rank(_HITL_THRESHOLD):
             return None  # below the threshold -> arbiter not consulted
+        assert _get_client is not None
         client = await _get_client()
         r = await client.post(
             arbiter_url,
@@ -209,7 +225,7 @@ async def _hitl_arbiter_verdict(tool: str, args: dict) -> "Optional[str]":
             return reason
         return None
 
-def _agent_rbac_filter(aname: str, tools: list) -> list:
+def _agent_rbac_filter(aname: str, tools: List[Any]) -> List[Any]:
     if not aname or not tools:
         return tools
     cfg = _AGENT_REGISTRY.get(aname) or {}
@@ -233,7 +249,7 @@ def _agent_rbac_filter(aname: str, tools: list) -> list:
                  max_perm or "-")
     return out
 
-def _account_of(uname: str, uemail: str) -> tuple:
+def _account_of(uname: str, uemail: str) -> Tuple[str, bool]:
     """(the MiOS account a principal is, whether that is the owner). Open WebUI's accounts are the MiOS accounts,
     each as <name>@[owui.accounts].email_domain (mios-owui-accounts), and nobody makes one there but MiOS, so the
     address names the account. [identity].email is the owner's address from before MiOS kept those accounts.
@@ -256,7 +272,7 @@ _RULE_KEYS = ("allowed_verbs", "denied_verbs", "max_permission", "catalog_only")
 _LIMIT_KEYS = ("rpm_limit", "daily_budget")      # the person's quota, whichever rules apply
 
 
-def _match_user_cfg() -> tuple:
+def _match_user_cfg() -> Tuple[str, Optional[Dict[str, Any]]]:
     """WS-6/WS-A9: resolve the [users.<name>] policy for the CURRENT request's
     principal (the surface-claimed user_name/user_email in _client_env_var).
     Returns (label, cfg) or ("", None) when no entry matches. Shared by the
@@ -298,7 +314,7 @@ def _match_user_cfg() -> tuple:
         return person, {**rules, **own}
     return "", None
 
-def _user_rbac_filter(tools: list) -> list:
+def _user_rbac_filter(tools: List[Any]) -> List[Any]:
     if not tools:
         return tools
     label, cfg = _match_user_cfg()
@@ -327,9 +343,9 @@ def _user_rbac_filter(tools: list) -> list:
 _PDP_AUDIT_ALLOW = str((_toml_section("ai") or {}).get("pdp_audit_allow")
                        or "").strip().lower() in ("1", "true", "yes", "on")
 
-_QUOTA_TRACKERS: dict = {}
-_QUOTA_HYDRATED: set = set()
-_QUOTA_LEDGER: dict = {}   # principal -> {"window_start": float, "spent": float}
+_QUOTA_TRACKERS: Dict[str, Any] = {}
+_QUOTA_HYDRATED: Set[str] = set()
+_QUOTA_LEDGER: Dict[str, Dict[str, float]] = {}   # principal -> {"window_start": float, "spent": float}
 _QUOTA_PERSIST = False     # set by quota_preload() once the store is reachable
 
 async def quota_preload() -> int:
@@ -355,7 +371,7 @@ async def quota_preload() -> int:
         }
     return len(_QUOTA_LEDGER)
 
-def _quota_load(principal: str):
+def _quota_load(principal: str) -> Optional[Dict[str, float]]:
     return _QUOTA_LEDGER.get(str(principal or ""))
 
 def _quota_save(principal: str, window_start: float, spent: float) -> None:
@@ -375,7 +391,7 @@ def _quota_save(principal: str, window_start: float, spent: float) -> None:
         "spent = EXCLUDED.spent, updated_at = now()",
         {"p": name, "w": float(window_start), "s": float(spent)}))
 
-def _quota_hydrate(ulabel: str, tracker, now: float) -> None:
+def _quota_hydrate(ulabel: str, tracker: Any, now: float) -> None:
     """Seat a persisted budget window on first use. Degrades open."""
     if ulabel in _QUOTA_HYDRATED:
         return
@@ -388,7 +404,7 @@ def _quota_hydrate(ulabel: str, tracker, now: float) -> None:
     except Exception:  # noqa: BLE001 -- degrade-open
         pass
 
-def _quota_persist(ulabel: str, tracker) -> None:
+def _quota_persist(ulabel: str, tracker: Any) -> None:
     """Write the principal's budget window back. Degrades open."""
     try:
         snap = tracker.snapshot(ulabel)
@@ -396,7 +412,7 @@ def _quota_persist(ulabel: str, tracker) -> None:
     except Exception:  # noqa: BLE001 -- degrade-open
         pass
 
-def _quota_for(ulabel: str, ucfg: dict):
+def _quota_for(ulabel: str, ucfg: Optional[Dict[str, Any]]) -> Any:
     """Return the QuotaTracker for a user, or None when that user has no limits
     configured (rpm_limit/daily_budget both <= 0 -> unlimited -> skip)."""
     rpm = int((ucfg or {}).get("rpm_limit", 0) or 0)
@@ -409,7 +425,7 @@ def _quota_for(ulabel: str, ucfg: dict):
         _QUOTA_TRACKERS[ulabel] = tr
     return tr
 
-def _dispatch_quota_reason(verb: str) -> "Optional[str]":
+def _dispatch_quota_reason(verb: str) -> Optional[str]:
     """WS-6 per-user rate/budget gate at the dispatch chokepoint. Counts one
     request per verb dispatch for the matched [users.*] principal; DENY when over
     the user's rpm_limit / daily_budget. Returns a refusal reason on deny, else
@@ -433,7 +449,7 @@ def _dispatch_quota_reason(verb: str) -> "Optional[str]":
     except Exception:  # noqa: BLE001 -- degrade-open: a quota bug never blocks work
         return None
 
-def _dispatch_pdp_reason(verb: str) -> "Optional[str]":
+def _dispatch_pdp_reason(verb: str) -> Optional[str]:
     try:
         in_cat = verb in _VERB_CATALOG
         vperm = str((_VERB_CATALOG.get(verb) or {}).get("permission", "read")).lower()
@@ -456,6 +472,7 @@ def _dispatch_pdp_reason(verb: str) -> "Optional[str]":
                 return (f"'{verb}' is not permitted for {who} ({d.rule}): "
                         f"{d.reason}. It was NOT executed.")
             if _PDP_AUDIT_ALLOW:
+                assert _db_fire is not None and _db_post is not None and _db_create is not None
                 _db_fire(_db_post(_db_create("event", {
                     "source": "agent-pipe", "kind": "pdp_allow", "severity": "info",
                     "summary": f"PDP allow {verb} for {who}",

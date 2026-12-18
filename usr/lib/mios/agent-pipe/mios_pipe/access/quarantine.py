@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
-import mios_ruleof2
+from typing import Any, Dict, Optional
+
+import mios_ruleof2 as _ruleof2_shim
+
+# mios_ruleof2 is a runtime re-export shim (sys.modules swap) mypy cannot see through.
+mios_ruleof2: Any = _ruleof2_shim
 
 MODE_OFF = mios_ruleof2.MODE_OFF
 MODE_AUDIT = mios_ruleof2.MODE_AUDIT
@@ -16,12 +21,12 @@ PROP_STATECHANGE = mios_ruleof2.PROP_STATECHANGE   # C -- mutates state / side e
 ACT_PROCEED, ACT_AUDIT, ACT_GATE = "proceed", "audit", "gate"
 _BITE_ACTION = {MODE_OFF: ACT_PROCEED, MODE_AUDIT: ACT_AUDIT, MODE_ENFORCE: ACT_GATE}
 
-def normalize_mode(mode) -> str:
+def normalize_mode(mode: object) -> str:
     """Resolve the SSOT ``[security].quarantine_mode`` value to a known enum; an
     empty/unknown token -> off (degrade-open: an unrecognised mode never silently
     enforces or audits). Delegates to the SHARED task_33 normaliser so the two
     architectural-gate modes can never drift in their parsing."""
-    return mios_ruleof2.normalize_mode(mode)
+    return str(mios_ruleof2.normalize_mode(mode))
 
 class QuarantineVerdict:
     """The deterministic verdict for one ``(session_tainted, verb)`` quarantine
@@ -33,7 +38,8 @@ class QuarantineVerdict:
     __slots__ = ("untrusted", "sensitive", "state_change", "privileged",
                  "bites", "mode", "action")
 
-    def __init__(self, *, untrusted, sensitive, state_change, mode) -> None:
+    def __init__(self, *, untrusted: object, sensitive: object,
+                 state_change: object, mode: object) -> None:
         self.untrusted = bool(untrusted)
         self.sensitive = bool(sensitive)
         self.state_change = bool(state_change)
@@ -42,7 +48,7 @@ class QuarantineVerdict:
         self.mode = normalize_mode(mode)
         self.action = _BITE_ACTION[self.mode] if self.bites else ACT_PROCEED
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> Dict[str, Any]:
         return {
             "properties": {
                 PROP_UNTRUSTED: self.untrusted,
@@ -55,13 +61,14 @@ class QuarantineVerdict:
             "action": self.action,
         }
 
-def evaluate(*, session_tainted, permission_tier, sensitive,
-             mode: str = MODE_OFF) -> QuarantineVerdict:
+def evaluate(*, session_tainted: object, permission_tier: object,
+             sensitive: object, mode: object = MODE_OFF) -> QuarantineVerdict:
     return QuarantineVerdict(
         untrusted=session_tainted,
         sensitive=sensitive,
         state_change=mios_ruleof2.is_state_change(permission_tier),
         mode=mode)
 
-def quarantined_extract(untrusted_content, *, schema=None):
+def quarantined_extract(untrusted_content: object, *,
+                        schema: Optional[Dict[str, Any]] = None) -> None:
     return None
