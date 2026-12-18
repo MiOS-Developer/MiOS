@@ -1,0 +1,7 @@
+```
+$ miosd drift-check --root . --only check_backfill_coverage
+[miosd:drift] Running native drift checks at root: .
+[miosd:drift] [1/1 PASS +[..]s] check_backfill_coverage: all 1 emb vector table(s) covered
+[miosd:drift] Summary: 1/1 | PASS 1 FAIL 0 MISSING 0 SKIP 0 | elapsed [..]s | COMPLETE
+
+```

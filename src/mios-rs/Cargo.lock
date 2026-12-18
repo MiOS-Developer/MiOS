@@ -1372,6 +1372,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit 0.22.27",
+ "trycmd",
  "x11rb",
  "zbus",
 ]
