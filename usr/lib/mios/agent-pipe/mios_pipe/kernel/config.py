@@ -467,6 +467,77 @@ def validate_config(toml_text: str, live_config: dict = None):
 
     return (len(errors) == 0, errors)
 
+def _scalar_kind(v):
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, int):
+        return "integer"
+    if isinstance(v, float):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    return None
+
+def _key_lines(toml_text: str) -> dict:
+    """Map 'section.key' -> 1-based line of its assignment, so an error can name where the bad value is."""
+    import re
+    lines, section = {}, ""
+    for n, raw in enumerate(toml_text.splitlines(), 1):
+        t = raw.strip()
+        m = re.match(r"^\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$", t)
+        if m:
+            section = m.group(1).replace('"', "").replace(" ", "")
+            lines.setdefault(section, n)
+            continue
+        m = re.match(r"^([A-Za-z0-9_.\-\"]+)\s*=", t)
+        if m:
+            key = m.group(1).replace('"', "")
+            lines.setdefault(f"{section}.{key}" if section else key, n)
+    return lines
+
+def config_field_errors(toml_text: str, live_config: dict = None) -> list:
+    """Schema-check a Portal config write; every error is {field, line, message}.
+
+    Typed rules: [identity].mios_user a non-empty string, [ports].* integers 1-65535.
+    Every other scalar keeps the type of the live value it replaces (a string never
+    lands where the live config holds an integer or boolean)."""
+    try:
+        import tomllib as _toml
+    except ImportError:
+        import tomli as _toml  # type: ignore
+    try:
+        parsed = _toml.loads(toml_text)
+    except Exception:
+        return []  # syntax is validate_config's refusal, not a field error
+    lines = _key_lines(toml_text)
+    live = live_config if isinstance(live_config, dict) else {}
+    out: list = []
+
+    def add(path, msg):
+        out.append({"field": path, "line": lines.get(path) or lines.get(path.rsplit(".", 1)[0]), "message": msg})
+
+    def walk(node, ref, prefix):
+        for k, v in node.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            r = ref.get(k) if isinstance(ref, dict) else None
+            if isinstance(v, dict):
+                walk(v, r if isinstance(r, dict) else {}, path)
+                continue
+            kind, want = _scalar_kind(v), _scalar_kind(r)
+            if prefix == "ports" and path != "ports.stack_id" and not isinstance(v, list):
+                if kind != "integer":
+                    add(path, "must be an integer 1-65535")
+                elif not 1 <= v <= 65535:
+                    add(path, "is out of the valid 1-65535 range")
+            elif path == "identity.mios_user":
+                if kind != "string" or not v.strip():
+                    add(path, "must be a non-empty string")
+            elif kind and want and kind != want and not (kind == "integer" and want == "number"):
+                add(path, f"must be a {want}, not a {kind}")
+
+    walk(parsed, live, "")
+    return out
+
 # What miosd's GET /portal/config serves in place of every secret value.
 REDACTED = "<redacted>"
 
