@@ -431,46 +431,8 @@ pub mod tmux_theme {
         use std::path::{Path, PathBuf};
         use std::process::Command;
 
-        const KEYS_PATH: &str = "usr/share/mios/tmux/mios-keys.tmux.conf";
-
         fn env_nonempty(key: &str) -> Option<String> {
             env::var(key).ok().filter(|v| !v.trim().is_empty())
-        }
-
-        fn exe_name(base: &str) -> String {
-            if cfg!(windows) {
-                format!("{base}.exe")
-            } else {
-                base.to_string()
-            }
-        }
-
-        fn find_unit_gen(root: &Path) -> Option<PathBuf> {
-            let name = exe_name("mios-unit-gen");
-            let mut cands: Vec<PathBuf> = Vec::new();
-            if let Some(p) = env_nonempty("MIOS_UNIT_GEN") {
-                cands.push(PathBuf::from(p));
-            }
-            if let Ok(me) = env::current_exe() {
-                if let Some(dir) = me.parent() {
-                    cands.push(dir.join(&name));
-                }
-            }
-            for profile in ["release", "debug"] {
-                cands.push(root.join("tools/native/target").join(profile).join(&name));
-            }
-            cands.push(PathBuf::from("/usr/libexec/mios").join(&name));
-            cands.into_iter().find(|p| p.is_file())
-        }
-
-        fn find_theme_sync(root: &Path) -> Option<PathBuf> {
-            let mut cands: Vec<PathBuf> = Vec::new();
-            if let Some(p) = env_nonempty("MIOS_THEME_SYNC") {
-                cands.push(PathBuf::from(p));
-            }
-            cands.push(root.join("usr/libexec/mios/ux/theme_sync.py"));
-            cands.push(PathBuf::from("/usr/libexec/mios/ux/theme_sync.py"));
-            cands.into_iter().find(|p| p.is_file())
         }
 
         /// Create the projection directory 0700, refuse symlinks and (on Linux) directories
@@ -519,14 +481,10 @@ pub mod tmux_theme {
             })
         }
 
-        fn render_keys(root: &Path, dir: &Path, merged: &toml::Value) -> Result<String, String> {
+        fn render_keys(merged: &toml::Value) -> Result<String, String> {
             let kb = merged
                 .get("keybindings")
                 .ok_or_else(|| "Missing [keybindings] section in layered SSOT".to_string())?;
-            let unit_gen = find_unit_gen(root).ok_or_else(|| {
-                "mios-unit-gen not found (set MIOS_UNIT_GEN or build it)".to_string()
-            })?;
-            let src = dir.join(".keybindings.in.json");
             // Forward only the console/header palette and popup switch. Dimensions resolve
             // at launch time; unrelated layered values never enter this temporary file.
             let console = merged
@@ -553,59 +511,7 @@ pub mod tmux_theme {
                 payload["theme"]["tmux"]["header"] =
                     serde_json::to_value(header).map_err(|e| e.to_string())?;
             }
-            fs::write(&src, payload.to_string()).map_err(|e| format!("{}: {e}", src.display()))?;
-            let out = Command::new(&unit_gen)
-                .args(["keybindings", "--from-json"])
-                .arg(&src)
-                .arg("--emit-json")
-                .output();
-            let _ = fs::remove_file(&src);
-            let out = out.map_err(|e| format!("{}: {e}", unit_gen.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "mios-unit-gen keybindings failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-            let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)
-                .map_err(|e| format!("mios-unit-gen keybindings emitted invalid JSON: {e}"))?;
-            parsed
-                .get(KEYS_PATH)
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .ok_or_else(|| format!("mios-unit-gen keybindings output lacks {KEYS_PATH}"))
-        }
-
-        fn render_prompt(root: &Path) -> Result<String, String> {
-            let script = find_theme_sync(root)
-                .ok_or_else(|| "theme_sync.py not found (set MIOS_THEME_SYNC)".to_string())?;
-            let interpreters: &[&str] = if cfg!(windows) {
-                &["python", "python3"]
-            } else {
-                &["python3", "python"]
-            };
-            let mut last_err = String::from("no python interpreter found");
-            for py in interpreters {
-                let mut cmd = Command::new(py);
-                cmd.arg(&script).arg("--render-prompt");
-                if is_remote_terminal() {
-                    cmd.arg("--remote");
-                }
-                match cmd.output() {
-                    Ok(o) if o.status.success() => {
-                        return String::from_utf8(o.stdout)
-                            .map_err(|e| format!("prompt renderer emitted non-UTF-8: {e}"))
-                    }
-                    Ok(o) => {
-                        return Err(format!(
-                            "prompt renderer failed: {}",
-                            String::from_utf8_lossy(&o.stderr).trim()
-                        ))
-                    }
-                    Err(e) => last_err = format!("{py}: {e}"),
-                }
-            }
-            Err(last_err)
+            crate::runtime_render::render_keys(&payload)
         }
 
         /// Project `tmux.conf` (theme + keybindings) and `mios.omp.json` from all SSOT tiers
@@ -615,8 +521,8 @@ pub mod tmux_theme {
             let merged = mios_resolver::tolerant::resolve_tolerant(root)?;
             let theme = TmuxThemeEngine::from_toml(&merged, None, None)?.generate_config()?;
             prepare_dir(dir)?;
-            let keys = render_keys(root, dir, &merged)?;
-            let omp = render_prompt(root)?;
+            let keys = render_keys(&merged)?;
+            let omp = crate::runtime_render::render_prompt(root, &merged, is_remote_terminal())?;
             let body = format!("{theme}\n{keys}");
             // A pane shell re-sources the human server only when this digest differs from the server's.
             let digest = {
