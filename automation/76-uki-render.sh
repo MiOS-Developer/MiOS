@@ -8,6 +8,43 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 
 mios_log "Render kernel cmdline from bootc kargs.d/*.toml for the UKI"
 
+
+# task_2136: assert the SSOT-required security kargs are in the rendered
+# cmdline. Entry "key=" matches any value of key; any other entry is an exact
+# token. Set [security.kargs].required in mios.toml; fallback below.
+mios_uki_assert_required_kargs() {
+    local cmdline_file="$1" ssot="$2" req
+    req="$(python3 -I - "$ssot" <<'PY' 2>/dev/null || true
+import sys, tomllib
+try:
+    d = tomllib.load(open(sys.argv[1], "rb"))
+    print(" ".join(d["security"]["kargs"]["required"]))
+except Exception:
+    pass
+PY
+)"
+    req="${req:-${MIOS_SECURITY_KARGS_REQUIRED:-enforcing=1 lockdown=integrity}}"
+    local tok miss="" line
+    line=" $(tr '\n' ' ' < "$cmdline_file") "
+    for tok in $req; do
+        if [[ "$tok" == *= ]]; then
+            [[ "$line" == *" ${tok}"* ]] || miss+=" $tok"
+        else
+            [[ "$line" == *" ${tok} "* ]] || miss+=" $tok"
+        fi
+    done
+    if [[ -n "$miss" ]]; then
+        mios_err "required security kargs missing from ${cmdline_file}:${miss}"
+        return 1
+    fi
+    mios_ok "required security kargs present: $req"
+}
+
+if [[ -n "${MIOS_UKI_VERIFY_ONLY:-}" ]]; then
+    mios_uki_assert_required_kargs "$MIOS_UKI_VERIFY_ONLY" "$(dirname "${BASH_SOURCE[0]}")/../usr/share/mios/mios.toml"
+    exit $?
+fi
+
 source "$(dirname "$0")/lib/packages.sh"
 source "$(dirname "$0")/lib/common.sh"
 
@@ -59,6 +96,8 @@ fi
 if [[ "${ROOT}/usr/lib/kernel/cmdline" != "${KERNEL_CMDLINE_DST}" ]]; then
     install -D -m 0644 "${ROOT}/usr/lib/kernel/cmdline" "${KERNEL_CMDLINE_DST}"
 fi
+
+mios_uki_assert_required_kargs "${KERNEL_CMDLINE_DST}" "${ROOT}/usr/share/mios/mios.toml" || exit 1
 
 CMDLINE=$(cat "${KERNEL_CMDLINE_DST}" | xargs)
 if [ -z "$CMDLINE" ]; then

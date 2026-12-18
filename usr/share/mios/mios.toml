@@ -1758,6 +1758,11 @@ enforce = true
 gpgcheck_allow = []
 # Repo ids permitted repo_gpgcheck=0 (unsigned metalink metadata only; packages stay verified).
 repo_gpgcheck_allow = ["fedora", "fedora-", "fedora-updates", "updates", "updates-released"]
+[security.kargs]
+# Tokens that MUST appear in the rendered signed-UKI cmdline
+# (usr/lib/kernel/cmdline); automation/76-uki-render.sh fails the build when
+# one is missing. "key=" matches any value; otherwise exact token.
+required = ["enforcing=1", "lockdown=", "module.sig_enforce=1"]
 
 [security]
 # TLS verification on agent-plane reachability probes. false = self-signed mesh only.
