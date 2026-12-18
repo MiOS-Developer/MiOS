@@ -1203,11 +1203,26 @@ ConditionPathExists = "!/var/lib/mios/.models-firstboot-done"
 
 [units."mios-models-firstboot.service".Service]
 Type = "oneshot"
+RemainAfterExit = "no"
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = "/usr/libexec/mios/mios-models-firstboot"
 TimeoutStartSec = "10800"
 
 [units."mios-models-firstboot.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-bound-images-firstboot.timer".Unit]
+comment = "# AI-hint: Retry incomplete bound-image provisioning without blocking boot; mirrors mios-ai-firstboot.timer.\n# AI-related: mios-bound-images-firstboot.service, /var/lib/mios/.bound-images-firstboot-done"
+Description = "Retry first-boot bound-image provisioning"
+ConditionPathExists = "!/var/lib/mios/.bound-images-firstboot-done"
+
+[units."mios-bound-images-firstboot.timer".Timer]
+OnBootSec = "2min"
+OnUnitInactiveSec = "10min"
+Unit = "mios-bound-images-firstboot.service"
+
+[units."mios-bound-images-firstboot.timer".Install]
+WantedBy = "timers.target"
 
 [units."mios-models-firstboot.timer".Unit]
 comment = "# AI-hint: Retry incomplete verified Day-0 model provisioning without blocking boot.\n# AI-related: mios-models-firstboot.service, /var/lib/mios/.models-firstboot-done"
@@ -1242,6 +1257,7 @@ comment2 = "# Don't even try before the agent stack's prerequisites; the script 
 [units."mios-swarm-pack-firstboot.service".Service]
 Type = "oneshot"
 RemainAfterExit = "yes"
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = "/usr/libexec/mios/mios-swarm-pack-firstboot"
 comment = "# Each worker has its own bounded readiness deadline; allow multiple nodes to finish sequentially."
 TimeoutStartSec = "infinity"
@@ -28182,6 +28198,7 @@ ConditionPathExists = '/usr/libexec/mios/hermes-worker-firstboot'
 [units."hermes-worker-firstboot.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = '/usr/libexec/mios/hermes-worker-firstboot'
 
 [units."hermes-worker-firstboot.service".Install]
@@ -28544,6 +28561,7 @@ ConditionPathExists = '/usr/libexec/mios/mios-adguard-firstboot'
 [units."mios-adguard-firstboot.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = '/usr/libexec/mios/mios-adguard-firstboot'
 
 [units."mios-adguard-firstboot.service".Install]
@@ -28754,8 +28772,9 @@ ConditionPathExists = '!/var/lib/mios/.bound-images-firstboot-done'
 
 [units."mios-bound-images-firstboot.service".Service]
 Type = 'oneshot'
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = '/usr/libexec/mios/mios-bound-images-firstboot'
-RemainAfterExit = 'yes'
+RemainAfterExit = 'no'
 TimeoutStartSec = '10800'
 SuccessExitStatus = '0 1 2 3'
 
@@ -29334,6 +29353,7 @@ StartLimitBurst = '6'
 [units."mios-forgejo-runner-firstboot.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = '/usr/libexec/mios/mios-forgejo-runner-firstboot.sh'
 TimeoutStartSec = '180s'
 Restart = 'on-failure'
@@ -30995,6 +31015,7 @@ StartLimitBurst = '6'
 
 [units."mios-webtools-firstboot.service".Service]
 Type = 'oneshot'
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = '/usr/libexec/mios/mios-webtools-firstboot.sh'
 RemainAfterExit = 'yes'
 comment_1 = "# Retry the build if an image is still missing (a transient network/CDN blip\n# during first install must not leave webtools permanently down)."
@@ -31058,6 +31079,7 @@ Before = 'systemd-user-sessions.service multi-user.target'
 [units."mios-wsl-firstboot.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStart = '/usr/libexec/mios/wsl-firstboot'
 
 [units."mios-wsl-firstboot.service".Install]
