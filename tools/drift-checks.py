@@ -4595,6 +4595,26 @@ def check_unit_security() -> int:
             data = _toml.load(fh)
             sec = data.get('security', {}).get('privileged_units', {})
             unconfined_roster = set(sec.get('unconfined', []))
+            root_roster = set(sec.get('root', []))
+            legacy_roster = set(sec.get('legacy_root', []))
+            just = sec.get('justification', {})
+            # task_1980: every `root` entry is justified; no root .service ships off the roster.
+            roster_viols = [f"[security.privileged_units] root entry {n} has no justification"
+                            for n in sorted(root_roster) if not str(just.get(n, '')).strip()]
+            for _f in (sorted(os.listdir(systemd_dir)) if os.path.isdir(systemd_dir) else []):
+                _fp = os.path.join(systemd_dir, _f)
+                if not _f.endswith('.service') or not os.path.isfile(_fp):
+                    continue
+                with open(_fp, encoding='utf-8', errors='replace') as _fh:
+                    _m = re.search(r'^\[Service\](.*?)(?=^\[|\Z)', _fh.read(), re.M | re.S)
+                if not _m:
+                    continue
+                _u = re.search(r'^\s*User\s*=\s*(\S*)', _m.group(1), re.M)
+                if (not _u or _u.group(1) in ('root', '0', '')) and _f not in (root_roster | unconfined_roster | legacy_roster):
+                    roster_viols.append(f"usr/lib/systemd/system/{_f}: root service absent from [security.privileged_units] (root/unconfined/legacy_root)")
+            if root_roster and roster_viols:
+                print('\n'.join(roster_viols), file=sys.stderr)
+                return 1
             if 'max_exposure_score' in sec:
                 try:
                     max_exposure_score = float(sec['max_exposure_score'])
