@@ -23423,6 +23423,15 @@ ratchet_bases = ["origin/main", "HEAD~1"]
 # The shipped monitor is a ZIP executable, not a Python source module.
 python_exclude = ["usr/libexec/mios/mios-dashboard"]
 
+[drift.var_closure]
+# Scope of the "referenced but NOT emitted" scan (automation/lib/mios_var_closure.py).
+# A name is a real orphan only when a Linux consumer reads it with no default and no
+# SSOT read; the rest is optional override, a test sentinel or a Windows-only var.
+test_dirs = ["tests", "test", "fixtures"]
+test_file_globs = ["test_*.py", "*_test.py", "test-*.sh", "*-negatives.sh", "38-ssot-lint.sh"]
+skip_file_globs = ["*.ps1", "*.psm1"]
+# Only a bash/unit `$X` or python `environ["X"]` read with no default counts as a reference.
+
 [drift.modules]
 import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 
