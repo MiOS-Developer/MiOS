@@ -96,6 +96,18 @@ pub fn get_mock_vals(root_path: &Path) -> HashMap<String, String> {
     map
 }
 
+/// True for names the templates walk ignores: dotfiles, the grandfather list,
+/// bytecode caches and editor/build leftovers (`x~`, `.swp`, `.swo`, `.bak`,
+/// `.orig`, `.pyc`, `#x#`). Real templates never carry these shapes.
+fn is_walk_leftover(name: &str) -> bool {
+    const LEFTOVER_SUFFIXES: [&str; 6] = ["~", ".swp", ".swo", ".bak", ".orig", ".pyc"];
+    name.starts_with('.')
+        || name == "conformance-grandfathered.list"
+        || name == "__pycache__"
+        || (name.len() > 1 && name.starts_with('#') && name.ends_with('#'))
+        || LEFTOVER_SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
 pub fn get_registered_templates(root_path: &Path) -> Option<HashSet<String>> {
     let config_path = root_path.join("usr/share/mios/mios.toml");
     if let Ok(content) = fs::read_to_string(&config_path) {
@@ -236,11 +248,7 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
     let mut names: Vec<String> = Vec::new();
     for entry in entries.flatten() {
         let fn_str = entry.file_name().to_string_lossy().to_string();
-        if entry.path().is_dir()
-            || fn_str.starts_with('.')
-            || fn_str == "conformance-grandfathered.list"
-            || fn_str == "__pycache__"
-        {
+        if entry.path().is_dir() || is_walk_leftover(&fn_str) {
             continue;
         }
         names.push(fn_str);

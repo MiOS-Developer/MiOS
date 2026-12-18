@@ -22,6 +22,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -155,7 +156,8 @@ class AudioFeedbackEngine:
         temp_created = False
         if not os.path.exists(wav_path):
             # Synthesize on the fly
-            wav_path = os.path.join("/tmp", f"mios_cue_{event_name}.wav")
+            fd, wav_path = tempfile.mkstemp(prefix=f"mios_cue_{event_name}_", suffix=".wav")
+            os.close(fd)
             synthesize_event_pcm(event_name, wav_path, volume=self.volume_norm)
             temp_created = True
 

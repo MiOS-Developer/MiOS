@@ -1,0 +1,25 @@
+[
+  {
+    "args": [
+      "window-center",
+      "65872"
+    ],
+    "code": 0,
+    "host": [
+      "move 65872 560,220 801x600",
+      "fg 65872"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-center hwnd=65872 to (560,220) 801x600\n"
+  },
+  {
+    "args": [
+      "window-center",
+      "nope"
+    ],
+    "code": 1,
+    "host": [],
+    "stderr": "mios-pc-control: window-center: could not resolve 'nope' to a window handle\n",
+    "stdout": ""
+  }
+]

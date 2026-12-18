@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["."]
+status.code = 1
+stdout = ""
+stderr = "    ./usr/share/mios/ventoy/autorun/boot.sh:2: PLAINTEXT-CHPASSWD: echo 'mios:secret1' | chpasswd\n[mios-hardcode-lint] FAIL: 1 NO-HARDCODE violation(s) (strip dates/ports/IPs -> timeless comment/string / env vars; move a header below the shebang/BOM).\n"

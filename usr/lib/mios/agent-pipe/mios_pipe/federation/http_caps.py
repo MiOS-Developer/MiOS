@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 from typing import Optional
 
@@ -410,7 +411,7 @@ async def list_models_logic(request: Request) -> JSONResponse:
     # The same ID lets Open WebUI enrich the provider entry in place rather
     # than creating another visible workspace wrapper for the same agent.
     _agent_id = str((_toml_section("owui") or {}).get("model_id") or _display)
-    _ctx = int(os.environ.get("MIOS_AGENT_PIPE_CTX", "65536"))
+    _ctx = int(env_str("MIOS_AGENT_PIPE_CTX", "65536"))
 
     model_ids = [_agent_id]
 

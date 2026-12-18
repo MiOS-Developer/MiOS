@@ -19,6 +19,8 @@ The groups of [accounts.people].admin_groups (wheel and the like) are never give
 While PostgreSQL lets every program of this machine in without proof ([pgvector.signin].closed
 is false), someone who is not an administrator gets no new login: it could make itself one
 there ([accounts.people].logins_before_database_closed lets the owner allow it anyway)."""
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import glob
 import grp
 import os

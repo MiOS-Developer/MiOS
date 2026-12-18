@@ -2,6 +2,7 @@
 # AI-hint: Resolves the [ci] suite registry for the runners and fails when a tracked suite is neither registered in a tier nor exempted.
 # AI-related: usr/share/mios/mios.toml, tests/run-suites.sh, automation/98-drift-checks.sh
 import fnmatch
+import json
 from fractions import Fraction
 import os
 import re
@@ -262,6 +263,31 @@ def _tracked(root: str) -> list:
     """
     return sorted(set(tracked(root, *TRACKED)))
 
+# Any tracked file that is, by name, a test suite -- whatever directory it sits in.
+# TRACKED above is what the runner can be expected to execute; this is what a
+# person calls a test, so a file in a directory no glob reaches cannot hide.
+_TEST_NAME = re.compile(
+    r"(?:^|/)(?:test[-_][^/]*\.(?:py|sh|ps1|ts|js|cjs|mjs)"
+    r"|[^/]*\.test\.(?:ts|js|cjs|mjs|py))$")
+
+def _outside_scan(root: str, scanned: list) -> list:
+    """Tracked test-named files that TRACKED does not cover (fixtures excluded)."""
+    seen = set(scanned)
+    return sorted(p for p in tracked(root)
+                  if _TEST_NAME.search(p) and p not in seen
+                  and not p.startswith("tests/fixtures/"))
+
+def _claims(root: str, ci: dict) -> dict:
+    """path -> every tier-or-glob that claims it; exactly one is the contract."""
+    claims = {}
+    for tier, paths in (ci.get("tiers") or {}).items():
+        for p in dict.fromkeys(paths):
+            claims.setdefault(p, []).append(f"[ci.tiers].{tier}")
+    for name, spec in (ci.get("globs") or {}).items():
+        for p in _glob_members(root, spec):
+            claims.setdefault(p, []).append(f"[ci.globs.{name}]")
+    return claims
+
 def _glob_members(root: str, spec: dict) -> list:
     d = spec.get("dir", "")
     pat = spec.get("glob", "*")
@@ -353,8 +379,36 @@ def cmd_list(root: str, ci: dict, tier: str) -> int:
         print(f"{runner}\t{path}")
     return 0
 
+def matrix_violations(ci: dict) -> list:
+    """Problems with [ci.tier_matrix] against [ci.tiers]."""
+    tm = ci.get("tier_matrix") or {}
+    order = tm.get("order")
+    tmo = tm.get("timeout_minutes")
+    tiers = set(ci.get("tiers") or {})
+    if not isinstance(order, list) or not order:
+        return ["[ci.tier_matrix].order is absent: no tier matrix"]
+    out = []
+    if len(set(order)) != len(order) or set(order) != tiers:
+        out.append(f"[ci.tier_matrix].order {order} must name each [ci.tiers] tier {sorted(tiers)} once")
+    tmo = tmo if isinstance(tmo, dict) else {}
+    for t in order:
+        v = tmo.get(t)
+        if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+            out.append(f"[ci.tier_matrix].timeout_minutes.{t} is not a positive integer: ci suite timeout")
+    return out
+
+def cmd_matrix(ci: dict) -> int:
+    bad = matrix_violations(ci)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        return 1
+    tm = ci["tier_matrix"]
+    inc = [{"tier": t, "timeout_minutes": tm["timeout_minutes"][t]} for t in tm["order"]]
+    print(json.dumps({"include": inc}, separators=(",", ":")))
+    return 0
+
 def cmd_check(root: str, ci: dict) -> int:
-    viol = []
+    viol = list(matrix_violations(ci))
     reg = _registered(root, ci)
     exempt = ci.get("exempt") or {}
 
@@ -424,6 +478,34 @@ def cmd_check(root: str, ci: dict) -> int:
         if path in reg or path in exempt or path in runners or path in helpers:
             continue
         viol.append(f"{path} is tracked but runs in no tier and is not exempt")
+
+    for path, who in sorted(_claims(root, ci).items()):
+        if len(who) > 1:
+            viol.append(f"{path} is claimed by {len(who)} tiers/globs"
+                        f" ({', '.join(who)}) -- it must be claimed exactly once")
+    unclaimed = ci.get("unclaimed") or {}
+    try:
+        outside = _outside_scan(root, suites)
+    except GitUnavailable as exc:
+        outside = []
+        viol.append(f"cannot enumerate test files: {exc}")
+    for path in outside:
+        if path in reg or path in exempt or path in runners or path in helpers:
+            if path in unclaimed:
+                viol.append(f"[ci.unclaimed] {path} is now claimed; remove the entry")
+        elif path not in unclaimed:
+            viol.append(f"{path} is a tracked test file that no tier or glob claims"
+                        " and is not in [ci.exempt] or [ci.unclaimed]")
+    for path, reason in sorted(unclaimed.items()):
+        if path not in outside:
+            viol.append(f"[ci.unclaimed] {path} is not a tracked test file outside the scan; stale entry")
+        if not str(reason).strip():
+            viol.append(f"[ci.unclaimed] {path} carries no reason")
+    cap = ci.get("max_unclaimed_suites")
+    if cap is None:
+        viol.append("[ci] has no max_unclaimed_suites -- an absent ceiling is a broken ratchet")
+    elif len(unclaimed) > int(cap):
+        viol.append(f"unclaimed test files {len(unclaimed)} > ceiling {cap}")
 
     for path, reason in sorted(exempt.items()):
         if not str(reason).strip():
@@ -666,6 +748,20 @@ def suite_timeout(ci: dict):
     v = ci.get("suite_timeout_s")
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
 
+def cmd_tag_plan(root: str, date: str = "") -> int:
+    """Print the image tags CI publishes, from [image.streams]; fail if a stream is missing."""
+    import datetime
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        st = ((tomllib.load(fh).get("image") or {}).get("streams")) or {}
+    missing = [k for k in ("testing", "stable", "dated") if not isinstance(st.get(k), dict) or not st[k].get("tag")]
+    if missing:
+        print(f"[image.streams] lacks {', '.join(missing)}: the tag plan needs testing, stable and dated streams", file=sys.stderr)
+        return 1
+    day = date or datetime.datetime.now(datetime.timezone.utc).strftime(st.get("dated_format") or "%Y%m%d")
+    for k in ("testing", "stable", "dated"):
+        print(st[k]["tag"].replace("{date}", day))
+    return 0
+
 def main(argv: list) -> int:
     root = _root()
     if "--require-host-cpus" in argv:
@@ -687,6 +783,11 @@ def main(argv: list) -> int:
         print("mios.toml has no [ci] table -- the suite registry is the only"
               " thing that keeps the publishers running the same set")
         return 1
+    if "--matrix" in argv:
+        return cmd_matrix(ci)
+    if "--tag-plan" in argv:
+        rest = [a for a in argv if a != "--tag-plan"]
+        return cmd_tag_plan(root, rest[0] if rest else "")
     if "--check" in argv:
         return cmd_check(root, ci)
     if "--python-packages" in argv:
@@ -721,7 +822,7 @@ def main(argv: list) -> int:
             return cmd_list(root, ci, argv[i + 1])
         if a.startswith("--tier="):
             return cmd_list(root, ci, a.split("=", 1)[1])
-    print("usage: ci-suites.py --tier <name> | --check | --python-packages | --dnf-repos | --dnf-options | --dnf-packages | --fedora-image | --tool-skips | --suite-timeout | --require-cpus <allocation> | --require-host-cpus",
+    print("usage: ci-suites.py --tier <name> | --matrix | --check | --python-packages | --dnf-repos | --dnf-options | --dnf-packages | --fedora-image | --tag-plan [YYYYMMDD] | --tool-skips | --suite-timeout | --require-cpus <allocation> | --require-host-cpus",
           file=sys.stderr)
     return 2
 

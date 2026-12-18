@@ -157,6 +157,16 @@ def check_resolver_differential_parity() -> int:
 # A sibling unit test, by either naming convention in the tree.
 _TEST_BASENAME = re.compile(r"^test[-_]")
 
+def _tree_dirs(rels):
+    """Every directory that holds a tracked file, ancestors included."""
+    out = set()
+    for r in rels:
+        parts = r.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            out.add("/".join(parts[:i]))
+    return out
+
+
 def check_legibility_ratchet() -> int:
     import os, subprocess, sys
     import tomllib
@@ -263,6 +273,10 @@ def check_legibility_ratchet() -> int:
         # against check_module_test_coverage: adding the test that gate demands
         # tripped this one, so the cheapest way to stay green was to not write
         # the test. Floor re-baselined down by the 16 already present.
+        # Tree shape (task_3531, M6 T1): the shallow-tree goal measured, so no axis regresses.
+        "max_top_level_entries": len({r.split("/", 1)[0] for r in rels}),
+        "max_directories": len(_tree_dirs(rels)),
+        "max_tree_depth": max([d.count("/") + 1 for d in _tree_dirs(rels)] or [0]),
         "max_libexec_verbs": len([r for r in rels if r.startswith("usr/libexec/mios/")
                                   and r.count("/") == 3
                                   and not _TEST_BASENAME.match(r.rsplit("/", 1)[-1])]),
@@ -374,7 +388,9 @@ def check_legibility_ratchet() -> int:
         allow = _allow(k, cap) if type(cap) is int else 0
         if got > cap + allow:
             viol.append("%s = %d, %s. This ratchet only comes DOWN: "
-                        "fold or delete, do not raise it." % (k.replace("max_", ""), got, _over(cap, allow)))
+                        "fold or delete, do not raise it."
+                        % ({"max_top_level_entries": "top-level entries"}.get(k, k.replace("max_", "")),
+                           got, _over(cap, allow)))
     print("[legibility] " + "  ".join("%s=%d/%s" % (k.replace("max_", ""), v, lim.get(k, "-"))
                                       for k, v in sorted(measured.items())), file=sys.stderr)
     print("[legibility] headroom files=+%d lines=+%d%%" % (hr_files, hr_pct), file=sys.stderr)
@@ -1750,83 +1766,35 @@ def check_negative_test_coverage() -> int:
     with open(harness_path, "r", encoding="utf-8", errors="ignore") as f:
         harness_content = f.read()
 
-    required_checks = [
-        "check_version_ssot",
-        "check_resolver_twin_equivalence",
-        "check_cli_eval_safety",
-        "check_shellcheck",
-        "check_names_registry",
-        "check_root_toml_subset",
-        "check_toml_projection",
-        "check_curl_retry",
-        "check_nested_podman_caps",
-        "check_bake_budget",
-        "check_module_test_coverage",
-        "check_router_parity",
-        "check_council_gate_ssot",
-        "check_agent_pipe_budgets",
-        "check_bake_plan",
-        "check_containerfile_pinned_clones",
-        "check_firstboot_tier",
-        "check_bound_image_store",
-        "check_rechunk_budget",
-        "check_gate_registry",
-        "check_test_hermeticity",
-        "check_no_mkdir_in_var",
-        "check_quadlet_privilege",
-        "check_firstboot_degrade_open",
-        "check_firstboot_provisioners",
-        "check_schema_consumers",
-        "check_tasks_status_parity",
-        "check_agy_tasks",
-        "check_task_ids",
-        "check_mios_toml_integrity",
-        "check_privileged_quadlets_minimal",
-        "check_container_names",
-        "check_service_urls",
-        "check_ports_bound",
-        "check_blade_coverage",
-        "check_blade_karg",
-        "check_role_ssot",
-        "check_port_fallbacks",
-        "check_node_pool",
-        "check_metal_vs_hosted",
-        "check_unit_projection",
-        "check_ssot_consumer_keys",
-        "check_fleet_safety",
-        "check_adr_index",
-        "check_ssot_lint_equivalence",
-        "check_oci_archive_path",
-        "check_replaceme_mount_substitution",
-        "check_kickstart_shell_syntax",
-        "check_offline_install_invariant",
-        "check_installer_family_roles",
-        "check_bib_configs_projection",
-        "check_repo_partition_label_ssot",
-        "check_bib_single_config_invariant",
-        "check_artifact_recipes",
-        "check_build_artifacts_output_dir",
-        "check_win11_vm_template_xml",
-        "check_ipa_enroll_projection",
-        "check_bootc_install_projection",
-        "check_uki_cmdline_projection",
-        "check_composefs_projection",
-        "check_cockpit_projection",
-        "check_chrony_ptp_dropin",
-        "check_chrony_projection",
-        "check_nut_projection",
-        "check_renderer_gate_coverage",
-    ]
-
-    test_fns = re.findall(r'^\s*(test_[a-z0-9_]+)\(\)\s*\{', harness_content, re.MULTILINE)
+    # Required set is derived: every check_*() defined in 98-drift-checks.sh
+    # (the check_gate_registry definition regex) must be named in the negatives
+    # harness unless listed in the shrink-only [testing.negative_coverage_exempt].
+    import tomllib
+    checks_path = os.path.join(root, "automation/98-drift-checks.sh")
+    toml_path = os.path.join(root, "usr/share/mios/mios.toml")
+    for _p in (checks_path, toml_path):
+        _rc = _absent(root, _p)
+        if _rc is not None:
+            sys.exit(_rc)
+    with open(checks_path, "r", encoding="utf-8", errors="ignore") as f:
+        defined = set(re.findall(r'^(check_[a-z0-9_]+)\(\)\s*\{', f.read(), re.MULTILINE))
+    with open(toml_path, "rb") as f:
+        section = tomllib.load(f).get("testing", {}).get("negative_coverage_exempt", {})
+    exempt = set(section.get("exempt", []))
+    ceiling = section.get("max_exempt")
 
     bad = []
-    if len(test_fns) < len(required_checks):
-        bad.append(f"Negative test suite count ({len(test_fns)}) is less than required law gates count ({len(required_checks)})")
-
-    for chk in required_checks:
-        if chk not in harness_content:
-            bad.append(f"Required law/security check '{chk}' has no negative test in tests/drift-gate-negatives.sh")
+    if not defined:
+        bad.append("no check_*() definitions found in automation/98-drift-checks.sh; an empty required set proves nothing")
+    if not isinstance(ceiling, int):
+        bad.append("[testing.negative_coverage_exempt].max_exempt is missing; the exemption roster needs a shrink-only ceiling")
+    elif len(exempt) > ceiling:
+        bad.append(f"exemption roster holds {len(exempt)} checks, above its shrink-only ceiling max_exempt={ceiling}")
+    for chk in sorted(exempt - defined):
+        bad.append(f"exempt entry '{chk}' is not a defined check; remove it from the roster")
+    covered = set(re.findall(r'check_[a-z0-9_]+\b', harness_content))
+    for chk in sorted(defined - exempt - covered):
+        bad.append(f"Required check '{chk}' has no negative test in tests/drift-gate-negatives.sh and is not exempt")
 
     if bad:
         for b in bad:
@@ -1834,15 +1802,6 @@ def check_negative_test_coverage() -> int:
         sys.exit(1)
 
     sys.exit(0)
-
-def check_bake_plan_integrity() -> int:
-    """Compatibility entry; native Rust owns the bake-plan integrity policy."""
-    import subprocess
-    root = os.environ["MIOS_DRIFT_ROOT"]
-    return subprocess.run(
-        ["bash", os.path.join(root, "automation/98-drift-checks.sh"), "check_bake_plan_integrity"],
-        env=dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root), check=False,
-    ).returncode
 
 def check_globals_image_parity() -> int:
     """Lifted from a shell heredoc so it can be imported, linted and tested.
@@ -1934,7 +1893,18 @@ def check_no_bare_port_literals() -> int:
     import os, sys, re, ast
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
-    banned_ports = ["11450", "11441", "11440", "11451", "11434", "11435"]
+    import tomllib
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            _ssot = tomllib.load(fh)
+        _ports = _ssot["ports"]
+        _docs = _ssot["docs"]
+        banned_ports = sorted({str(_ports[k]) for k in _docs["bare_port_lane_keys"]}
+                              | {str(p) for p in _docs["bare_port_extra_banned"]})
+    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as e:
+        sys.stderr.write("    mios.toml [ports]/[docs].bare_port_* unreadable (%s: %s), so the banned "
+                         "port list cannot be derived\n" % (type(e).__name__, e))
+        return 1
     scan_dirs = [
         os.path.join(root, "usr/lib/mios/agent-pipe"),
         os.path.join(root, "usr/libexec/mios"),
@@ -2451,17 +2421,6 @@ def check_bound_image_store() -> int:
         print(f"bound-image-store: {item}", file=sys.stderr)
     return 1 if bad else 0
 
-def check_gate_registry() -> int:
-    """Compatibility entrypoint; native Rust owns bounded registration checks."""
-    import os
-    import subprocess
-    from pathlib import Path
-
-    wrapper = Path(__file__).resolve().parents[1] / "automation/98-drift-checks.sh"
-    env = os.environ.copy()
-    env["MIOS_DRIFT_CHECK_ROOT"] = env.get("MIOS_DRIFT_ROOT", ".")
-    return subprocess.call(["bash", str(wrapper), "check_gate_registry"], env=env)
-
 def check_agent_schema() -> int:
     """Lifted from a shell heredoc so it can be imported, linted and tested.
 
@@ -2737,17 +2696,6 @@ def check_container_ports() -> int:
     for v in viol:
         print(v)
     return 1 if viol else 0
-
-def check_agent_pipe_budgets() -> int:
-    """Compatibility entrypoint for the complete native SSOT budget census."""
-    import os
-    import subprocess
-    from pathlib import Path
-
-    wrapper = Path(__file__).resolve().parents[1] / "automation/98-drift-checks.sh"
-    env = os.environ.copy()
-    env["MIOS_DRIFT_CHECK_ROOT"] = env.get("MIOS_DRIFT_ROOT", ".")
-    return subprocess.run(["bash", str(wrapper), "check_agent_pipe_budgets"], env=env).returncode
 
 def check_verb_backends() -> int:
     import os, sys, re
@@ -3130,11 +3078,23 @@ def check_greenboot() -> int:
         return 1
 
     bodies, probed, ssot_driven = {}, set(), False
+    # App-plane probes live in wanted.d (task 3556) and still count as coverage.
+    wanted_dir = os.path.join(os.path.dirname(gb_dir), "wanted.d")
+    split_viol = []
+    req = gb.get("required") or {}
+    markers = [str(m) for m in (req.get("forbidden_markers") or [])]
+    req_ok = set(req.get("scripts") or [])
     if os.path.isdir(gb_dir):
         for name in sorted(os.listdir(gb_dir)):
+            if name.endswith(".sh") and req_ok and name not in req_ok:
+                split_viol.append("(54) greenboot required.d script %s is not listed in [greenboot.required].scripts" % name)
+    scan = [(gb_dir, True), (wanted_dir, False)]
+    for d, is_req in scan:
+      if os.path.isdir(d):
+        for name in sorted(os.listdir(d)):
             if not name.endswith(".sh"):
                 continue
-            fp = os.path.join(gb_dir, name)
+            fp = os.path.join(d, name)
             if not os.path.isfile(fp):
                 continue
             try:
@@ -3143,6 +3103,10 @@ def check_greenboot() -> int:
                 continue
             code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
             bodies[name] = code
+            if is_req:
+                for m in markers:
+                    if m and m in code:
+                        split_viol.append("(54) greenboot required.d script %s holds an app-plane probe (%s); move it to wanted.d" % (name, m))
             if "MIOS_GREENBOOT_CRITICAL_SERVICES" in code:
                 ssot_driven = True
             for m in re.finditer(r"\b(?:mios-)?([a-z0-9][a-z0-9_-]*)\.service\b", code):
@@ -3170,6 +3134,7 @@ def check_greenboot() -> int:
         if key not in probed:
             viol.append("(54) greenboot missing health-check script for critical service: %s (no required.d script references %s.service outside comments)" % (svc, svc))
 
+    viol += split_viol
     if viol:
         for v in viol:
             print(v)
@@ -4049,6 +4014,12 @@ def check_value_aliases() -> int:
         sys.stderr.write("    [value-alias-drift] " + msg + "\n")
     return 1 if bad else 0
 
+_NEG_GATE_CALL = __import__('re').compile(r'98-drift-checks\.sh|97-ssot-lint|\b_neg_gate\b|\bcheck_[a-zA-Z0-9_]+|\b_[a-zA-Z0-9_]+_(?:run|cmd|fail)\b|tools/|usr/libexec/')
+
+def _neg_sites(text: str) -> int:
+    """Gate call sites: lines naming a gate, so `_neg_gate check_x` is one call, not two."""
+    return sum(1 for ln in text.splitlines() if _NEG_GATE_CALL.search(ln))
+
 def check_negatives_are_effective() -> int:
     import sys, re, os
 
@@ -4064,6 +4035,21 @@ def check_negatives_are_effective() -> int:
 
     fn_matches = list(re.finditer(r'^(test_[a-zA-Z0-9_]+)\(\)\s*\{', content, re.MULTILINE))
     ineffective = []
+
+    # Tests granted a single-phase exemption in the SSOT (shrink-only).
+    single_phase = set()
+    try:
+        import tomllib
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as _fh:
+            single_phase = set(tomllib.load(_fh).get("drift", {}).get("negatives_effective", {}).get("single_phase", []))
+    except (OSError, ValueError):
+        pass
+    # Non-test helper functions in the harness that are themselves two-phase.
+    helpers = []
+    for hm in re.finditer(r'^(?!test_)([a-zA-Z_][a-zA-Z0-9_]*)\(\)\s*[{(][ \t]*\n(.*?)^[})]', content, re.MULTILINE | re.DOTALL):
+        hbody = re.sub(r'#.*$', '', hm.group(2), flags=re.MULTILINE)
+        if _neg_sites(hbody) >= 2 and re.search(r'\b(die|return\s+[1-9]|FAIL)\b', hbody):
+            helpers.append(hm.group(1))
 
     for i, m in enumerate(fn_matches):
         fn_name = m.group(1)
@@ -4091,12 +4077,25 @@ def check_negatives_are_effective() -> int:
             body_no_logs_body
         ))
 
-        if not (has_die and has_gate_invoc):
-            ineffective.append(fn_name)
+        # A call to a two-phase helper (plant -> assert red -> restore -> assert
+        # green) carries the failure assertion and both gate runs for its caller.
+        calls_helper = bool(helpers) and bool(re.search(
+            r'\b(?:' + '|'.join(map(re.escape, helpers)) + r')\b', body_no_logs_body))
+
+        if not ((has_die and has_gate_invoc) or calls_helper):
+            ineffective.append((fn_name, "lacks failure assertion or gate invocation"))
+            continue
+
+        # Red -> green: a mutation test calls its target at least twice (once
+        # expecting failure, once after restore). One call proves one direction.
+        if fn_name in single_phase or calls_helper:
+            continue
+        if _neg_sites(body_no_logs_body) < 2:
+            ineffective.append((fn_name, "invokes its gate once -- no red/green pair around a mutation"))
 
     if ineffective:
-        for fn in ineffective:
-            sys.stderr.write(f"    [ineffective-negative] {fn} lacks failure assertion or gate invocation\n")
+        for fn, why in ineffective:
+            sys.stderr.write(f"    [ineffective-negative] {fn} {why}\n")
         return 1
 
     return 0
@@ -4405,6 +4404,38 @@ def check_adhoc_toml_parsers() -> int:
         return 1
     return 0
 
+def check_no_adhoc_httpx_client() -> int:
+    """task_1759: every outbound call rides the pooled client; ad-hoc
+    httpx.AsyncClient( sites are capped per file by a ratchet in mios.toml."""
+    import os, re, tomllib
+    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        cfg = tomllib.load(fh).get("drift", {}).get("adhoc_httpx_clients", {})
+    factories = set(cfg.get("factories", []))
+    ceilings = cfg.get("ceilings", {})
+    pat = re.compile(r"\bhttpx\.AsyncClient\(")
+    base = os.path.join(root, "usr/lib/mios/agent-pipe")
+    viol = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for fn in sorted(filenames):
+            if not fn.endswith(".py") or fn.startswith("test_"):
+                continue
+            p = os.path.join(dirpath, fn)
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            if rel in factories:
+                continue
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                n = sum(1 for ln in fh if pat.search(ln) and not ln.lstrip().startswith("#"))
+            if n > int(ceilings.get(rel, 0)):
+                viol.append("%s opens %d ad-hoc httpx.AsyncClient( (ceiling %d); route it through "
+                            "mios_pipe.kernel.outbound.post_json / _get_client()"
+                            % (rel, n, int(ceilings.get(rel, 0))))
+    if viol:
+        print("\n".join(viol))
+        return 1
+    return 0
+
 def check_install_uninstall_symmetry() -> int:
     import os, re, sys
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
@@ -4579,6 +4610,33 @@ def check_ps_encoding_and_bom() -> int:
         return 1
     return 0
 
+def _unit_has_effective_hardening(content: str) -> bool:
+    """True when [Service] sets at least one hardening directive to an effective value.
+
+    Comments, other sections and disabling values (NoNewPrivileges=no, ProtectSystem=no)
+    do not count."""
+    sec = None
+    svc = {}
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            sec = line
+            continue
+        if sec == "[Service]" and "=" in line:
+            k, v = line.split("=", 1)
+            svc[k.strip()] = v.strip()
+    on = ("yes", "true", "1", "on")
+    return bool(
+        svc.get("NoNewPrivileges", "").lower() in on
+        or svc.get("ProtectSystem", "") in ("strict", "full")
+        or svc.get("PrivateTmp", "").lower() in on
+        or svc.get("ProtectHome", "").lower() in on + ("read-only", "tmpfs")
+        or svc.get("SystemCallFilter", "")
+        or svc.get("CapabilityBoundingSet", "")
+    )
+
 def check_unit_security() -> int:
     import os, sys, glob, re, subprocess, shutil
     import tomllib as _toml
@@ -4595,6 +4653,26 @@ def check_unit_security() -> int:
             data = _toml.load(fh)
             sec = data.get('security', {}).get('privileged_units', {})
             unconfined_roster = set(sec.get('unconfined', []))
+            root_roster = set(sec.get('root', []))
+            legacy_roster = set(sec.get('legacy_root', []))
+            just = sec.get('justification', {})
+            # task_1980: every `root` entry is justified; no root .service ships off the roster.
+            roster_viols = [f"[security.privileged_units] root entry {n} has no justification"
+                            for n in sorted(root_roster) if not str(just.get(n, '')).strip()]
+            for _f in (sorted(os.listdir(systemd_dir)) if os.path.isdir(systemd_dir) else []):
+                _fp = os.path.join(systemd_dir, _f)
+                if not _f.endswith('.service') or not os.path.isfile(_fp):
+                    continue
+                with open(_fp, encoding='utf-8', errors='replace') as _fh:
+                    _m = re.search(r'^\[Service\](.*?)(?=^\[|\Z)', _fh.read(), re.M | re.S)
+                if not _m:
+                    continue
+                _u = re.search(r'^\s*User\s*=\s*(\S*)', _m.group(1), re.M)
+                if (not _u or _u.group(1) in ('root', '0', '')) and _f not in (root_roster | unconfined_roster | legacy_roster):
+                    roster_viols.append(f"usr/lib/systemd/system/{_f}: root service absent from [security.privileged_units] (root/unconfined/legacy_root)")
+            if root_roster and roster_viols:
+                print('\n'.join(roster_viols), file=sys.stderr)
+                return 1
             if 'max_exposure_score' in sec:
                 try:
                     max_exposure_score = float(sec['max_exposure_score'])
@@ -4646,7 +4724,7 @@ def check_unit_security() -> int:
                         continue
                     long_running_units.append(f)
                     if f not in unconfined_roster:
-                        has_directive = any(d in content for d in hardening_directives)
+                        has_directive = _unit_has_effective_hardening(content)
                         if not has_directive:
                             rel = os.path.relpath(fp, root).replace(os.sep, '/')
                             static_viols.append(f"{rel}: long-running service lacks basic sandboxing directives ({', '.join(hardening_directives[:4])})")
@@ -5018,6 +5096,17 @@ def check_doc_port_scheme() -> int:
             return 1
 
     viol = []
+    # Replacement for each retired number is SSOT data ([docs].retired_port_successors).
+    succ = docs.get("retired_port_successors")
+    succ = succ if isinstance(succ, dict) else {}
+    live_keys = data.get("ports") if isinstance(data.get("ports"), dict) else {}
+    for p in retired:
+        if succ.get(str(p)) not in live_keys:
+            viol.append(f"[docs].retired_port_successors has no live [ports] key for retired port {p}")
+
+    def _repl(p):
+        return f"{p} is retired; use [ports].{succ.get(str(p), '?')}"
+
     pat = re.compile(rf"(^|[^0-9])({'|'.join(str(p) for p in retired)})([^0-9]|$)")
     # Only this renderer-owned comment is provenance. Remove the comment, not
     # its entire line: a port reference following it must still fail.
@@ -5076,7 +5165,7 @@ def check_doc_port_scheme() -> int:
             elif line.strip().startswith("<!-- /MIOS-GEN:ports:"):
                 category = None
             if pat.search(line) and line.strip() not in pinned_rows.get(category, set()):
-                viol.append(f"retired port literal in {f}:{idx}: {raw_line.strip()}")
+                viol.append(f"retired port literal in {f}:{idx} ({_repl(pat.search(line).group(2))}): {raw_line.strip()}")
 
     # Code surface scanning (task_946 / LAW5-01).
     code_exemptions, scanned_exempt_hits = set(exemptions), set()
@@ -5111,7 +5200,7 @@ def check_doc_port_scheme() -> int:
                         if rel_path in code_exemptions:
                             scanned_exempt_hits.add(rel_path)
                         else:
-                            viol.append(f"retired port {m.group(2)} in code file {rel_path}:{idx}: {line.strip()}")
+                            viol.append(f"retired port {m.group(2)} in code file {rel_path}:{idx} ({_repl(m.group(2))}): {line.strip()}")
     for sf in sorted(code_exemptions - scanned_exempt_hits):
         viol.append(f"[docs].retired_code_exemptions contains clean file {sf} -- remove it to shrink the register")
     if viol:
@@ -5223,6 +5312,53 @@ def check_memory_poisoning_scan() -> int:
 
     print(f"[drift-checks] memory-poisoning scan enabled (mode={mode}, judge={judge_mode}) matching SSOT")
     return 0
+
+def check_hex_literal_leak() -> int:
+    """A [colors] palette value written as #RRGGBB in a tracked file is a hardcode (task_2036).
+
+    Exempt: usr/share/mios/theme/templates/*.tmpl, usr/share/mios/theme/fixtures/*, and the
+    [security.hex_literal_allowlist].exempt_files regexes. Everything else fails.
+    """
+    import re, tomllib
+    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
+    try:
+        with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+            ssot = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"hex-literal-leak: cannot read the SSOT: {exc}", file=sys.stderr)
+        return 1
+    palette = {v.lower() for v in (ssot.get("colors") or {}).values()
+               if isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v)}
+    if not palette:
+        print("hex-literal-leak: [colors] declares no #RRGGBB palette", file=sys.stderr)
+        return 1
+    allow = [re.compile(p) for p in ((ssot.get("security") or {}).get("hex_literal_allowlist") or {}).get("exempt_files", [])]
+    files, status = _tracked(root)
+    if files is None:
+        return status
+    rx = re.compile(r"#[0-9A-Fa-f]{6}\b")
+    viol = []
+    for rel in files:
+        if rel.startswith(("usr/share/mios/theme/templates/", "usr/share/mios/theme/fixtures/")) \
+                or any(a.search(rel) for a in allow):
+            continue
+        try:
+            with open(os.path.join(root, rel), "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        if b"\0" in raw[:4096]:
+            continue
+        for n, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
+            for m in rx.finditer(line):
+                if m.group(0).lower() in palette:
+                    viol.append(f"{rel}:{n}: hardcoded palette colour {m.group(0)} -- render it from [colors] "
+                                "via a theme template, or list the file in [security.hex_literal_allowlist]")
+    for v in viol:
+        print("Violation: " + v, file=sys.stderr)
+    if not viol:
+        print(f"[drift-checks] hex-literal-leak: no palette hex outside templates, fixtures and the allowlist ({len(files)} tracked files)")
+    return 1 if viol else 0
 
 def check_portal_product() -> int:
     """MiOS-Portal (MP-1 / MP-4): one SSOT spec, a product tree that only renders from it, and an
@@ -5464,14 +5600,14 @@ def check_portal_product() -> int:
 
 
 _SUBCOMMAND_NAMES = (
-    "agent-schema", "gate-registry",
+    "agent-schema",
     "firstboot-tier", "bound-image-store", "cephfs-ssot", "verb-stub-backends", "no-bare-port-literals",
-    "globals-image-parity", "bake-plan-integrity", "negative-test-coverage",
+    "globals-image-parity", "negative-test-coverage",
     "structured", "drift-build-catalog", "drift-projection", "unwired-modules",
     "no-duplicate-value-key", "resolver-differential-parity", "legibility-ratchet",
     "legacy-archive",
     "header-integrity", "rbac-tiers", "ai-manifest", "capability-manifest",
-    "surface-parity", "container-ports", "agent-pipe-budgets", "verb-backends",
+    "surface-parity", "container-ports", "verb-backends",
     "dag-integrity",
     "ai-endpoint-local", "bake-refs-parity", "cli-eval-safety",
     "resolver-ssot-refs", "bake-budget", "greenboot", "router-intent-coverage",
@@ -5486,13 +5622,50 @@ _SUBCOMMAND_NAMES = (
     "ps-port-fallback-ssot", "ps-encoding-and-bom", "unit-security",
     "unit-dependency-closure", "docs-ratchet", "generator-host-parity",
     "doc-port-scheme", "blade-reconcile-schema", "memory-poisoning-scan",
-    "preset-roster-complete", "portal-product",
+    "preset-roster-complete", "portal-product", "no-adhoc-httpx-client", "hex-literal-leak",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
+
+def _run_checked(name):
+    """Run one check; a failing check that printed nothing is itself a violation.
+
+    A non-zero exit with no diagnostic reads as a pass in a log. Output is
+    captured at the fd level (so child processes count too) and replayed;
+    only emptiness is judged, never the wording.
+    """
+    import tempfile
+    sys.stdout.flush(); sys.stderr.flush()
+    saved = (os.dup(1), os.dup(2))
+    outs = (tempfile.TemporaryFile(), tempfile.TemporaryFile())
+    os.dup2(outs[0].fileno(), 1); os.dup2(outs[1].fileno(), 2)
+    try:
+        try:
+            rc = SUBCOMMANDS[name]() or 0
+        except SystemExit as e:
+            rc = e.code if e.code is not None else 0
+            if isinstance(rc, str):
+                print(rc, file=sys.stderr); rc = 1
+        except BaseException:
+            import traceback; traceback.print_exc(); rc = 1
+        sys.stdout.flush(); sys.stderr.flush()
+    finally:
+        os.dup2(saved[0], 1); os.dup2(saved[1], 2)
+        os.close(saved[0]); os.close(saved[1])
+    data = []
+    for f, fd in zip(outs, (1, 2)):
+        f.seek(0); b = f.read(); f.close(); data.append(b)
+        while b:
+            b = b[os.write(fd, b):]
+    if rc != 0 and not any(b.strip() for b in data):
+        print("[%s] VIOLATION: check exited %s and printed no diagnostic -- a failing "
+              "check must say what is wrong" % (name, rc))
+        return rc if isinstance(rc, int) else 1
+    return rc if isinstance(rc, int) else 1
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in SUBCOMMANDS:
         print("usage: drift-checks.py {%s}" % "|".join(sorted(SUBCOMMANDS)),
               file=sys.stderr)
         raise SystemExit(2)
-    raise SystemExit(SUBCOMMANDS[sys.argv[1]]() or 0)
+    raise SystemExit(_run_checked(sys.argv[1]))

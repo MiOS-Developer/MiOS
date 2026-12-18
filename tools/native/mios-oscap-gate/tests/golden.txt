@@ -1,0 +1,28 @@
+arf-mixed.xml high 2 1
+arf-mixed.xml medium 3 1
+arf-mixed.xml low 4 1
+arf-mixed.xml any 5 1
+dup-rule.xml high 1 1
+dup-rule.xml medium 1 1
+dup-rule.xml low 1 1
+dup-rule.xml any 1 1
+empty.xml high  2
+empty.xml medium  2
+empty.xml low  2
+empty.xml any  2
+malformed.xml high  2
+malformed.xml medium  2
+malformed.xml low  2
+malformed.xml any  2
+mismatch.xml high  2
+mismatch.xml medium  2
+mismatch.xml low  2
+mismatch.xml any  2
+xccdf-clean.xml high 0 0
+xccdf-clean.xml medium 0 0
+xccdf-clean.xml low 0 0
+xccdf-clean.xml any 0 0
+xccdf-entity-cdata.xml high 0 0
+xccdf-entity-cdata.xml medium 1 1
+xccdf-entity-cdata.xml low 2 1
+xccdf-entity-cdata.xml any 3 1

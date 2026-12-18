@@ -1,0 +1,7 @@
+# AI-hint: Golden fixture -- vendor mios.d fragment for the tier-major merge scenario.
+[ports]
+hermes = 8090
+ssh = 2200
+
+[identity]
+role = "fragment"

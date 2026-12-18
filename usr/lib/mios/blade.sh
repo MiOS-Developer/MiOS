@@ -122,6 +122,8 @@ print("SSOT_WSL_GPU_LIB_DIR=%s" % shlex.quote(str(wsl.get("lib_dir") or "")))
 print("SSOT_WSL_GPU_LIBCUDA=%s" % shlex.quote(str(wsl.get("libcuda") or "")))
 print("SSOT_ARCHETYPES=%s" % shlex.quote(" ".join(sorted(arche))))
 print("SSOT_CAPS_LEGAL=%s" % shlex.quote(" ".join(legal)))
+optin = sorted({str(c).strip() for c in flat(blade.get("opt_in_caps")) if str(c).strip()})
+print("SSOT_CAPS_OPTIN=%s" % shlex.quote(" ".join(optin)))
 print("SSOT_ALIASES=%s" % shlex.quote(
     " ".join("%s=%s" % (k, v) for k, v in sorted(alias.items()))))
 for name, caps in sorted(arche.items()):
@@ -253,7 +255,7 @@ _role_caps() { # role source
 
 _is_legal_cap() {
     local cap="$1" known
-    for known in ${SSOT_CAPS_LEGAL:-}; do
+    for known in ${SSOT_CAPS_LEGAL:-} ${SSOT_CAPS_OPTIN:-}; do
         [[ "$cap" == "$known" ]] && return 0
     done
     return 1

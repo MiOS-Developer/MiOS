@@ -9,36 +9,11 @@ SCRIPT_DIR="${AUTOMATION_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 source "${SCRIPT_DIR}/lib/common.sh"
 source "${SCRIPT_DIR}/lib/packages.sh"
 
-_read_mios_scalar() {
-    local table="$1" key="$2" toml_path
-    toml_path="$(_resolve_mios_toml 2>/dev/null || true)"
-    [[ -n "$toml_path" && -f "$toml_path" ]] || return 0
-    awk -v table="$table" -v key="$key" '
-        /^\[/ {
-            in_section = 0
-            line = $0
-            sub(/^\[/, "", line); sub(/\][[:space:]]*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line == table) in_section = 1
-            next
-        }
-        in_section {
-            if (match($0, "^[[:space:]]*" key "[[:space:]]*=")) {
-                value = $0
-                sub(/^[^=]*=[[:space:]]*/, "", value)
-                sub(/[[:space:]]*#.*$/, "", value)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                gsub(/^"|"$/, "", value)
-                print value
-                exit 0
-            }
-        }
-    ' "$toml_path"
-}
+source "${SCRIPT_DIR}/lib/mios-toml-scalar.sh"
 
-MODE="$(_read_mios_scalar security composefs_mode)"
+MODE="$(mios_toml_scalar security composefs_mode)"
 MODE="${MODE:-verity}"
-MASK_REMOUNT="$(_read_mios_scalar security mask_systemd_remount_fs)"
+MASK_REMOUNT="$(mios_toml_scalar security mask_systemd_remount_fs)"
 MASK_REMOUNT="${MASK_REMOUNT:-true}"
 
 case "$MODE" in
@@ -63,19 +38,13 @@ if [[ -f "$conf" ]]; then
 fi
 
 mios_log "Writing $conf with composefs mode=${MODE}"
-# The hint is part of the projection: the tracked copy is gated byte-for-byte
-# against this output (check_composefs_projection) and must carry a header.
-cat > "$conf" <<EOF
-# AI-hint: ostree prepare-root (composefs mode, root/etc mount policy); generated from mios.toml [security].composefs_mode by automation/77-composefs-verity.sh.
-[composefs]
-enabled = ${MODE}
-
-[root]
-transient = false
-
-[etc]
-transient = false
-EOF
+# Render half: the mode-select surface [dotfiles.registry.prepare-root] owns the bytes
+# (the tracked copy is gated against them by check_composefs_projection). The .orig
+# backup above and the remount mask below stay here: they mutate the live root.
+_render="${MIOS_DOTFILES_RENDER:-$(dirname "$SCRIPT_DIR")/usr/libexec/mios/mios-dotfiles-render}"
+[[ -x "$_render" ]] || _render=/usr/libexec/mios/mios-dotfiles-render
+install -d "$(dirname "$conf")"
+"$_render" render prepare-root --mode "$MODE" --out "$conf"
 
 if [[ -z "${COMPOSEFS_CONF:-}" && "$MODE" == "verity" && "$MASK_REMOUNT" =~ ^(true|TRUE|1|yes|YES)$ ]]; then
     etc_systemd="${SYSTEMD_ETC_DIR:-/etc/systemd/system}"

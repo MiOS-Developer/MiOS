@@ -18,8 +18,12 @@ _read_security_array() {
 
 DRY_RUN=0
 SHOW_SOURCE=0
+VERIFY_FILE=""
+_want_verify=0
 for arg in "$@"; do
+    if [[ "$_want_verify" -eq 1 ]]; then VERIFY_FILE="$arg"; _want_verify=0; continue; fi
     case "$arg" in
+        --verify)      _want_verify=1 ;;
         --dry-run)     DRY_RUN=1 ;;
         --show-source) SHOW_SOURCE=1 ;;
         --secret-keys) _read_security_array "secret_keys"; exit 0 ;;
@@ -30,6 +34,10 @@ for arg in "$@"; do
         *) printf 'mios-sync-env: unknown arg %q (try --help)\n' "$arg" >&2; exit 2 ;;
     esac
 done
+
+if [[ "$_want_verify" -eq 1 || ( -n "$VERIFY_FILE" && ! -r "$VERIFY_FILE" ) ]]; then
+    echo "mios-sync-env: --verify needs a readable install.env path" >&2; exit 2
+fi
 
 OUT=/etc/mios/install.env
 
@@ -58,7 +66,17 @@ if [[ "$USE_RUST_INSTALL_ENV" -eq 1 && ( -z "$NATIVE_RESOLVER" || ! -x "$NATIVE_
 fi
 
 _ENV_UNSAFE='[[:space:]"'"'"'$`#]'
-_NATIVE_BARE_VALUE='[][[:alnum:]_./,:+=%@-]*'
+_NATIVE_BARE_VALUE='[][[:alnum:]_./,:+=%@~-]*'
+
+# One bare-value rule for all three parsers (systemd EnvironmentFile=, bash
+# source, podman --env-file). `~` is bare only where bash source cannot
+# tilde-expand it: never first in the value and never right after `:` or `=`.
+_is_bare() {
+    local _v="$1"
+    [[ "$_v" =~ ^${_NATIVE_BARE_VALUE}$ ]] || return 1
+    [[ "$_v" == "~"* || "$_v" == *":~"* || "$_v" == *"=~"* ]] && return 1
+    return 0
+}
 
 # Law 10 declares install.env bare KEY=value. Keys that legitimately cannot be bare
 # are declared in SSOT [security.non_bare_env]; anything else is fatal (task_997).
@@ -111,7 +129,7 @@ generate_rust_env() {
             return 1
         fi
         for _required_key in "${_required_keys[@]}"; do
-            if [[ "$_key" == "$_required_key" && ( -z "$_value" || ! "$_value" =~ ^${_NATIVE_BARE_VALUE}$ ) ]]; then
+            if [[ "$_key" == "$_required_key" ]] && { [[ -z "$_value" ]] || ! _is_bare "$_value"; }; then
                 printf 'Mios-sync-env: ERROR required bridge key %s needs a nonempty bare value\n' "$_key" >&2
                 return 1
             fi
@@ -122,7 +140,7 @@ generate_rust_env() {
                 return 1
             fi
         done < <(_read_security_array "secret_keys")
-        if [[ ! "$_value" =~ ^${_NATIVE_BARE_VALUE}$ ]]; then
+        if ! _is_bare "$_value"; then
             if [[ "$_NON_BARE_OK" == *",${_key},"* ]]; then
                 printf 'mios-sync-env: skip %s (declared in [security.non_bare_env])\n' "$_key" >&2
                 continue
@@ -222,6 +240,17 @@ EOF
     # ONE heavy lane: either engine ([ai].heavy_engine) serves it on llm_heavy.
     [[ -n "${MIOS_PORTS_LLM_HEAVY:-}" ]] && emit MIOS_AI_HEAVY_ENDPOINT "http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1"
 
+    # Host-tier loopback address and the [paths] keys units read (task_3805): the
+    # native emitter walks the whole export map; this legacy writer must carry
+    # the same keys or a host override reaches the shell but not unit environments.
+    for _hk in MIOS_NETWORK_LOOPBACK MIOS_NETWORK_BIND_ALL \
+               MIOS_AI_DIR MIOS_AI_SCRATCH_DIR MIOS_AI_MEMORY_DIR MIOS_SHARE_DIR \
+               MIOS_SRV_AGENT_SHARE_DIR MIOS_RUN_OPERATOR_TOGGLES \
+               MIOS_RUN_CREDENTIAL_INBOX_DIR MIOS_VAR_CREDENTIAL_APPLY_DIR; do
+        _hv="${!_hk:-}"
+        if [[ -n "$_hv" ]]; then emit "${_hk}" "${_hv}"; fi
+    done
+
     # Every MIOS_PORT_* the resolver produced, enumerated rather than re-typed.
     # The hand-typed list here named 20 of 46; stage 35 writes all of them and
     # this script replaces that whole file at deploy, so 26 vanished -- one the
@@ -252,6 +281,68 @@ EOF
     # MIOS_FORGE_ADMIN_PASSWORD and MIOS_GITHUB_TOKEN live only in
     return 0
 }
+
+# Quoting-safety invariant: every non-comment line is MIOS_KEY=<bare value>, so
+# none of the three parsers can split, expand or unquote it. Names the key and
+# line only; never prints a value.
+_install_env_safe() {
+    local _f="$1" _n=0 _bad=0 _l _k _v
+    while IFS= read -r _l || [[ -n "$_l" ]]; do
+        _n=$((_n + 1))
+        [[ -z "$_l" || "$_l" == \#* ]] && continue
+        _k="${_l%%=*}"; _v="${_l#*=}"
+        if [[ "$_l" != *=* || ! "$_k" =~ ^MIOS_[A-Z0-9_]+$ ]] || ! _is_bare "$_v"; then
+            printf 'install.env line %s (%s): value is not a bare parser-safe token\n' "$_n" "${_k:0:64}"
+            _bad=1
+        fi
+    done < "$_f"
+    return "$_bad"
+}
+
+# Parity: FILE must equal the resolver's install-env projection minus the
+# documented evictions (secret keys; keys declared in [security.non_bare_env]
+# whose value is not bare). Prints key names only.
+verify_install_env() {
+    local _f="$1" _rc=0 _l _k _v _s _evict
+    local -A _want=() _have=()
+    local _raw
+    _install_env_safe "$_f" || _rc=1
+    if [[ -n "$_CALLER_ROOT" ]]; then
+        _raw="$("$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT")" || return 1
+    else
+        _raw="$("$NATIVE_RESOLVER" --emit=install-env)" || return 1
+    fi
+    local _secrets=",$(_read_security_array "secret_keys" | tr '\n' ',')"
+    while IFS= read -r _l; do
+        [[ -z "$_l" || "$_l" == \#* || "$_l" != *=* ]] && continue
+        _k="${_l%%=*}"; _v="${_l#*=}"
+        [[ "$_secrets" == *",${_k},"* ]] && continue
+        if ! _is_bare "$_v" && [[ "$_NON_BARE_OK" == *",${_k},"* ]]; then continue; fi
+        _want["$_k"]="$_v"
+    done <<< "$_raw"
+    while IFS= read -r _l || [[ -n "$_l" ]]; do
+        [[ -z "$_l" || "$_l" == \#* || "$_l" != *=* ]] && continue
+        _have["${_l%%=*}"]="${_l#*=}"
+    done < "$_f"
+    for _k in "${!_have[@]}"; do
+        if [[ "$_secrets" == *",${_k},"* ]]; then printf 'install.env carries secret key %s\n' "$_k"; _rc=1
+        elif [[ -z "${_want[$_k]+x}" ]]; then printf 'install.env key %s is not in the resolved namespace\n' "$_k"; _rc=1
+        elif [[ "${_have[$_k]}" != "${_want[$_k]}" ]]; then printf 'install.env key %s differs from the resolved value\n' "$_k"; _rc=1
+        fi
+    done
+    for _k in "${!_want[@]}"; do
+        [[ -z "${_have[$_k]+x}" ]] && { printf 'resolved key %s is missing from install.env\n' "$_k"; _rc=1; }
+    done
+    return "$_rc"
+}
+
+if [[ -n "$VERIFY_FILE" ]]; then
+    if verify_install_env "$VERIFY_FILE"; then
+        echo "mios-sync-env: $VERIFY_FILE is a safe, lossless projection of the resolved namespace"
+        exit 0
+    fi
+    exit 1
+fi
 
 if [[ "$SHOW_SOURCE" -eq 1 ]]; then
     echo "# ===== layered TOML source ====="
@@ -297,7 +388,7 @@ if [[ "$_sk_re" != "^()=" ]] && grep -qE "$_sk_re" "$TMP"; then
     exit 1
 fi
 if [[ "$USE_RUST_INSTALL_ENV" -eq 1 ]]; then
-    if grep -qEv "^MIOS_[A-Z0-9_]+=${_NATIVE_BARE_VALUE}$" "$TMP"; then
+    if ! _install_env_safe "$TMP" >&2; then
         echo "Mios-sync-env: SELFTEST native output violates the data-only MIOS_ key/value contract" >&2; _st=1
     fi
 elif ! bash -u -c ". '$TMP'" >/dev/null 2>&1; then

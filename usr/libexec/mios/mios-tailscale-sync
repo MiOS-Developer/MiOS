@@ -119,6 +119,8 @@ on cooldown and the next preference is tried. --dry-run prints the command
 without running it or probing.
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import json
 import math
 import os
@@ -193,6 +195,14 @@ def hardware_name(dmi: str = "/sys/class/dmi/id", device_tree: str = "/proc/devi
     return f"mios-{slug}" if slug else ""
 
 
+def _headscale_url(data: dict) -> str:
+    """[headscale].server_url, else derived from [metal.mesh].headscale_domain + [ports].headscale."""
+    hs = data.get("headscale", {})
+    domain = data.get("metal", {}).get("mesh", {}).get("headscale_domain", "mesh.mios.local")
+    port = data.get("ports", {}).get("headscale", 8085)
+    return str(hs.get("server_url") or f"http://control.{domain}:{port}")
+
+
 def _load_config(data: dict | None = None) -> dict:
     data = _load_data() if data is None else data
     ts = data.get("tailscale", {})
@@ -201,7 +211,7 @@ def _load_config(data: dict | None = None) -> dict:
     return {
         "enabled": bool(ts.get("enabled", True)),
         "mode": str(ts.get("mode", "kernel")),
-        "login_server": str(ts.get("login_server", "") or (hs.get("server_url", "") if hs.get("enabled") else "")),
+        "login_server": str(ts.get("login_server", "") or (_headscale_url(data) if hs.get("enabled") else "")),
         "accept_routes": bool(ts.get("accept_routes", True)),
         "accept_dns": bool(ts.get("accept_dns", True)),
         "advertise_routes": str(ts.get("advertise_routes", "")),
@@ -671,6 +681,14 @@ def _tailnet_https(data: dict) -> int:
         return 0
 
 
+def _serve_routes(serve: dict) -> dict:
+    """[tailscale.serve.routes.*] with [tailscale.serve.defaults] (proto, path) filled in
+    under each route that does not state its own: a default is declared once, a route says
+    only what differs. Validation of the filled-in values stays in _render_endpoint."""
+    dflt = {k: v for k, v in ((serve.get("defaults") or {}).items()) if k in ("proto", "path")}
+    return {n: ({**dflt, **r} if isinstance(r, dict) else r) for n, r in (serve.get("routes") or {}).items()}
+
+
 def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None, str]:
     """One [tailscale.serve.routes.<name>] definition as a loopback proxy (its tailnet
     listener is the caller's), else (None, why). The definition is the ONE place a
@@ -735,7 +753,7 @@ def render_routes(data: dict) -> tuple[list[dict], list[str]]:
         return [], ["*: [network].loopback is not a loopback address -- no route is rendered"]
     front = _tailnet_https(data)
     out, errors = [], []
-    for name, r in sorted((serve.get("routes") or {}).items()):
+    for name, r in sorted(_serve_routes(serve).items()):
         if not isinstance(r, dict) or not r.get("enabled"):
             continue
         ep, why = _render_endpoint(name, r, ports, loop)
@@ -748,6 +766,9 @@ def render_routes(data: dict) -> tuple[list[dict], list[str]]:
                 errors.append(f"{name}: a front_door route is https on [ports].tailnet_https")
                 continue
             ep["port"] = front
+            # Operator decision [tailscale.serve].reclaim_root: the Portal owns "/" on the front door,
+            # so a hand-made handler there (a one-off directory listing) is replaced, not left standing.
+            ep["reclaim"] = bool(serve.get("reclaim_root")) and ep["path"] == "/"
         out.append(ep)
     errors += _collisions(out)
     bad = {e.split(":", 1)[0] for e in errors}
@@ -811,7 +832,7 @@ def plan_serve(desired: list[dict], live: dict, owned: dict) -> list[tuple[str, 
         elif live[k] == r["target"]:
             plan.append(("keep" if k in owned else "adopt", r))
         else:
-            plan.append(("replace" if owned.get(k) == live[k] else "conflict", r))
+            plan.append(("replace" if owned.get(k) == live[k] or r.get("reclaim") else "conflict", r))
     for k, target in sorted(owned.items()):
         if k in want or not _is_rkey(k):
             continue
@@ -1109,7 +1130,7 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     front = _tailnet_https(data)
     if not loop or not front:
         return [], ["*: [network].loopback / [ports].tailnet_https do not resolve -- no service is rendered"], None
-    routes = ((ts.get("serve") or {}).get("routes")) or {}
+    routes = _serve_routes(ts.get("serve") or {})
     out = []
     for label, s in sorted(svcs.items()):
         if not isinstance(s, dict) or not s.get("enabled"):

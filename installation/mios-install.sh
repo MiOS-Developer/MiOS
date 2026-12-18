@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Thin Linux bash dispatcher for the mios-install unified provisioning
-# AI-related: mios-common.sh, build-mios.sh, field/MiOS-Field.sh, field/MiOS-Field.bat
+# AI-related: mios-common.sh, field/MiOS-Field.sh, field/MiOS-Field.bat
 # AI-functions: usage, resolve_flash_or_live, resolve_live, resolve_flash
 
 set -euo pipefail
@@ -141,7 +141,7 @@ resolve_bootc() {
     case "$TYPE" in
         switch)
             resolve_build_mios_sh bootc
-            STAGE_NOTES+=("'bootc switch' only actually engages bootc mode if THIS host is already bootc-booted (build-mios.sh's detect_host_kind checks 'bootc status'); on a plain Fedora (non-bootc) host it silently falls back to the fhs path regardless of INSTALL_MODE.")
+            STAGE_NOTES+=("'bootc switch' only actually engages bootc mode if THIS host is already bootc-booted (this installer's host-kind detection checks 'bootc status'); on a plain Fedora (non-bootc) host it silently falls back to the fhs path regardless of INSTALL_MODE.")
             STAGE_NOTES+=("the target image is NOT settable via an IMAGE_TAG env var (source-verified: gather_user_choices() unconditionally re-prompts via prompt_default, ignoring any pre-set IMAGE_TAG) -- pin it in mios.toml [image].ref before an --unattended run, or omit --unattended and answer the prompt.")
             ;;
         upgrade)
@@ -1297,7 +1297,7 @@ apply_user_profile() {
     fi
 
     cat > "${PROFILE_FILE}" <<EOF
-# 'MiOS' install profile -- written by mios-bootstrap install.sh
+# 'MiOS' install profile -- written by the mios-bootstrap installer
 # Non-secret installation metadata. Passwords/tokens are NOT stored here.
 MIOS_LINUX_USER="${LINUX_USER}"
 MIOS_IDENTITY_HOSTNAME="${HOSTNAME_VAL}"
@@ -1319,7 +1319,7 @@ EOF
     log_ok "Profile env written: ${PROFILE_FILE}"
 
     # Disable bare-metal/cluster services for FHS overlay installs (folded from the
-    # former C:\MiOS build-mios.sh, where it was dead behind the task_1139 redirect).
+    # former per-OS build-mios entry).
     if [[ -f "${PROFILE_CARD}" && "${INSTALL_MODE}" == "fhs" ]]; then
         log_info "Configuring FHS profile: disabling bare-metal/cluster services in $(basename "${PROFILE_CARD}")"
         local svc
@@ -1482,7 +1482,7 @@ stage_user_profile_artifacts() {
 
 # ============================================================================
 # Phase-1 + Phase-2: clone mios.git into /, apply bootstrap overlays, install
-# packages from PACKAGES.md SSOT, run mios.git/install.sh for system init.
+# packages from PACKAGES.md SSOT, run the in-repo system init.
 # Phase-2 (build) is implicit: on FHS hosts the package install + system-side
 # init is the equivalent of "build the running system from the merged tree";
 # on bootc hosts Phase-2 is `bootc switch` to a pre-built image.

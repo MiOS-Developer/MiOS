@@ -83,7 +83,7 @@ GlassSurface {
             Text {
                 text: servicesView.portal && servicesView.portal.authed
                     ? (servicesView.serviceRows.length + " native")
-                    : "sign in via PortalData"
+                    : "Sign in"
                 textFormat: Text.PlainText
                 color: servicesView.portal && servicesView.portal.lastError
                     ? servicesView.theme.error
@@ -92,6 +92,12 @@ GlassSurface {
                 font.pixelSize: servicesView.theme.smallFontSize
                 height: parent.height
                 verticalAlignment: Text.AlignVCenter
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !(servicesView.portal && servicesView.portal.authed)
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: PortalLogin.request()
+                }
             }
         }
 

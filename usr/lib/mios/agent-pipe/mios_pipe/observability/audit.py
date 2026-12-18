@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Any, Iterable, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -18,20 +18,36 @@ except Exception:  # noqa: BLE001 -- web stack absent (CLI / unit-test reuse): m
         """Inert stand-in: ``.get()`` returns a passthrough decorator so the route
         definitions below load (but bind nothing) when fastapi is unavailable."""
 
-        def get(self, *_a, **_k):
-            def _decorator(fn):
+        def get(self, *_a: Any, **_k: Any) -> Callable[[Any], Any]:
+            def _decorator(fn: Any) -> Any:
                 return fn
             return _decorator
 
-    def APIRouter(*_a, **_k):  # noqa: N802 -- match the fastapi constructor name
+    def APIRouter(*_a: Any, **_k: Any) -> Any:  # noqa: N802 -- match the fastapi constructor name
         return _RouterShim()
 
-    def JSONResponse(content=None, status_code=200):  # noqa: N802
+    def JSONResponse(content: Any = None, status_code: int = 200) -> Any:  # noqa: N802
         return content
 
 CHAIN_ENABLE = True
 
-_pg_execute = None
+try:
+    from .events import ChainStamp
+except Exception:  # noqa: BLE001 -- degrade open: no pydantic -> unvalidated stamp
+    ChainStamp = None  # type: ignore[assignment,misc]
+
+def _chain_cols(seq: int, prev: str, chash: str) -> Dict[str, Any]:
+    """The chain columns, schema-validated; raw on validation failure."""
+    cols = {"chain_seq": seq, "prev_hash": prev, "chain_hash": chash}
+    if ChainStamp is None:
+        return cols
+    try:
+        return ChainStamp.model_validate(cols).model_dump()
+    except Exception:  # noqa: BLE001
+        return cols
+
+PgExec = Callable[..., Awaitable[Any]]
+_pg_execute: Optional[PgExec] = None
 
 GENESIS = hashlib.sha256(b"").hexdigest()
 
@@ -42,7 +58,7 @@ _VERIFY_COLS = ("chain_seq", "prev_hash", "chain_hash") + CORE_FIELDS
 SESSION_CORE_FIELDS = ("id", "kind", "owui_chat_id", "meta")
 _SESSION_VERIFY_COLS = ("chain_seq", "prev_hash", "chain_hash") + SESSION_CORE_FIELDS
 
-def canonical_core(row: dict) -> str:
+def canonical_core(row: Dict[str, Any]) -> str:
     core = {k: row[k] for k in CORE_FIELDS
             if isinstance(row, dict) and row.get(k) is not None}
     pl = core.get("payload")
@@ -54,7 +70,7 @@ def canonical_core(row: dict) -> str:
     return json.dumps(core, sort_keys=True, ensure_ascii=False,
                       separators=(",", ":"), default=str)
 
-def canonical_core_session(row: dict) -> str:
+def canonical_core_session(row: Dict[str, Any]) -> str:
     core = {k: row[k] for k in SESSION_CORE_FIELDS
             if isinstance(row, dict) and row.get(k) is not None}
     meta = core.get("meta")
@@ -85,7 +101,7 @@ class EventChainer:
     def seeded(self) -> bool:
         return self._seeded
 
-    def seed(self, seq, prev) -> None:
+    def seed(self, seq: Any, prev: Optional[str]) -> None:
         """Warm the head from the persisted max(chain_seq). Marks the chainer ACTIVE;
         ``stamp`` only links once seeded so a startup DB miss never restarts the chain
         at seq=1 and collides with existing rows."""
@@ -96,7 +112,7 @@ class EventChainer:
         self._prev = prev or GENESIS
         self._seeded = True
 
-    def stamp(self, fields: dict) -> dict:
+    def stamp(self, fields: Dict[str, Any]) -> Dict[str, Any]:
         """Return a COPY of ``fields`` with ``chain_seq``/``prev_hash``/``chain_hash``
         added, advancing the in-memory head. Degrade-open: disabled, already-stamped
         (idempotent -- the ``_emit_session_event`` pre-stamp), not-yet-seeded, or any
@@ -112,9 +128,7 @@ class EventChainer:
             chash = link_hash(prev, canonical_core(fields))
             seq = self._seq + 1
             out = dict(fields)
-            out["chain_seq"] = seq
-            out["prev_hash"] = prev
-            out["chain_hash"] = chash
+            out.update(_chain_cols(seq, prev, chash))
             self._prev = chash
             self._seq = seq
             return out
@@ -125,11 +139,11 @@ class EventChainer:
 
 _CHAINER = EventChainer()
 
-def stamp(fields: dict) -> dict:
+def stamp(fields: Dict[str, Any]) -> Dict[str, Any]:
     """Stamp an event row at the persist chokepoint (server._db_create / _emit_session_event)."""
     return _CHAINER.stamp(fields)
 
-def verify_chain(rows: Iterable[dict]) -> dict:
+def verify_chain(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     """Walk events in chain_seq order, recomputing each link from its predecessor."""
     prev = GENESIS
     checked = 0
@@ -162,7 +176,7 @@ class SessionChainer:
     def seeded(self) -> bool:
         return self._seeded
 
-    def seed(self, seq, prev) -> None:
+    def seed(self, seq: Any, prev: Optional[str]) -> None:
         try:
             self._seq = int(seq or 0)
         except (TypeError, ValueError):
@@ -170,7 +184,7 @@ class SessionChainer:
         self._prev = prev or GENESIS
         self._seeded = True
 
-    def stamp(self, fields: dict) -> dict:
+    def stamp(self, fields: Dict[str, Any]) -> Dict[str, Any]:
         if not CHAIN_ENABLE or not isinstance(fields, dict):
             return fields
         if "chain_hash" in fields:
@@ -182,9 +196,7 @@ class SessionChainer:
             chash = link_hash(prev, canonical_core_session(fields))
             seq = self._seq + 1
             out = dict(fields)
-            out["chain_seq"] = seq
-            out["prev_hash"] = prev
-            out["chain_hash"] = chash
+            out.update(_chain_cols(seq, prev, chash))
             self._prev = chash
             self._seq = seq
             return out
@@ -194,10 +206,10 @@ class SessionChainer:
 
 _SESSION_CHAINER = SessionChainer()
 
-def stamp_session(fields: dict) -> dict:
+def stamp_session(fields: Dict[str, Any]) -> Dict[str, Any]:
     return _SESSION_CHAINER.stamp(fields)
 
-def verify_session_chain(rows: Iterable[dict]) -> dict:
+def verify_session_chain(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     """Walk session rows in chain_seq order, recomputing each link from its predecessor."""
     prev = GENESIS
     checked = 0
@@ -218,7 +230,7 @@ def verify_session_chain(rows: Iterable[dict]) -> dict:
         checked += 1
     return {"ok": True, "checked": checked, "first_broken_seq": None}
 
-async def seed_from_db(pg_execute=None) -> None:
+async def seed_from_db(pg_execute: Optional[PgExec] = None) -> None:
     if not CHAIN_ENABLE:
         return
     ex = pg_execute or _pg_execute
@@ -241,7 +253,7 @@ async def seed_from_db(pg_execute=None) -> None:
     else:
         _CHAINER.seed(0, GENESIS)
 
-async def seed_session_from_db(pg_execute=None) -> None:
+async def seed_session_from_db(pg_execute: Optional[PgExec] = None) -> None:
     if not CHAIN_ENABLE:
         return
     ex = pg_execute or _pg_execute
@@ -264,31 +276,31 @@ async def seed_session_from_db(pg_execute=None) -> None:
     else:
         _SESSION_CHAINER.seed(0, GENESIS)
 
-async def _read_chain_rows(pg_execute=None) -> Optional[list]:
+async def _read_chain_rows(pg_execute: Optional[PgExec] = None) -> Optional[List[Any]]:
     ex = pg_execute or _pg_execute
     if ex is None:
         return None
     try:
-        return await ex(
+        return await ex(  # type: ignore[no-any-return]
             "SELECT " + ", ".join(_VERIFY_COLS) + " FROM event "
             "WHERE chain_hash IS NOT NULL ORDER BY chain_seq",
             fetch=True)
     except Exception:  # noqa: BLE001
         return None
 
-async def _read_session_chain_rows(pg_execute=None) -> Optional[list]:
+async def _read_session_chain_rows(pg_execute: Optional[PgExec] = None) -> Optional[List[Any]]:
     ex = pg_execute or _pg_execute
     if ex is None:
         return None
     try:
-        return await ex(
+        return await ex(  # type: ignore[no-any-return]
             "SELECT " + ", ".join(_SESSION_VERIFY_COLS) + " FROM session "
             "WHERE chain_hash IS NOT NULL ORDER BY chain_seq",
             fetch=True)
     except Exception:  # noqa: BLE001
         return None
 
-async def chain_verify_logic(table: str = "event", pg_execute=None):
+async def chain_verify_logic(table: str = "event", pg_execute: Optional[PgExec] = None) -> Any:
     if table == "session":
         rows = await _read_session_chain_rows(pg_execute)
         res = verify_session_chain(rows or [])
@@ -298,7 +310,7 @@ async def chain_verify_logic(table: str = "event", pg_execute=None):
     return JSONResponse({"object": f"mios.audit.{table}.chain", "enabled": bool(CHAIN_ENABLE),
                          **res})
 
-def configure(*, chain_enable=None, pg_execute=None) -> None:
+def configure(*, chain_enable: Optional[bool] = None, pg_execute: Optional[PgExec] = None) -> None:
     global CHAIN_ENABLE, _pg_execute
     if chain_enable is not None:
         CHAIN_ENABLE = chain_enable
@@ -307,6 +319,6 @@ def configure(*, chain_enable=None, pg_execute=None) -> None:
 
 audit_router = APIRouter()
 
-@audit_router.get("/v1/audit/chain/verify")
-async def chain_verify(table: str = "event"):
+@audit_router.get("/v1/audit/chain/verify")  # type: ignore[misc,unused-ignore]
+async def chain_verify(table: str = "event") -> Any:
     return await chain_verify_logic(table=table)

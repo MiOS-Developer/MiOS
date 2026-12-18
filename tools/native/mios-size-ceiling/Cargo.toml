@@ -8,3 +8,5 @@ description = "Generate the tracked-size ceiling from the index measurement plus
 
 [dependencies]
 toml.workspace = true
+mios-diag = { path = "../mios-diag" }
+miette.workspace = true

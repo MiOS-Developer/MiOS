@@ -56,6 +56,7 @@ def get_memory_provider(name: str, backend) -> MemoryProvider:
     return cls(backend)
 
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import json
 import httpx
 import logging
@@ -179,11 +180,11 @@ def configure_letta(*, toml_section_func, conv_key_var, db_create, db_post, db_f
 
     letta_cfg = (toml_section_func("agents") or {}).get("letta", {})
     LETTA_MEMORY_BACKEND = str(
-        os.environ.get("MIOS_LETTA_MEMORY_BACKEND")
+        env_str("MIOS_LETTA_MEMORY_BACKEND")
         or letta_cfg.get("memory_backend", "false")
     ).strip().lower() in {"1", "true", "yes"}
     letta_endpoint = str(
-        os.environ.get("MIOS_LETTA_ENDPOINT")
+        env_str("MIOS_LETTA_ENDPOINT")
         or letta_cfg.get("endpoint", "http://localhost:8283")
     )
     if LETTA_MEMORY_BACKEND:

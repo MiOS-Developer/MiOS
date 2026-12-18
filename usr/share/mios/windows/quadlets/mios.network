@@ -1,6 +1,7 @@
-# AI-hint: Defines the primary `mios.network` bridge configuration for Podman Quadlets, providing the shared network namespace and `io.mios.network` label for all MiOS services on the host.
+# AI-hint: Windows/WSL variant of mios.network, projected by `mios-unit-gen windows-quadlets` from [networks.mios]. DO NOT EDIT.
+# AI-related: usr/share/containers/systemd/mios.network, usr/share/mios/mios.toml
 [Network]
-# mios.network -- the core bridge shared by all MiOS Quadlets on this node.
-# Mirrors the main MiOS mios.network bridge.
+Gateway=${MIOS_NETWORK_QUADLET_CORE_GATEWAY:-10.89.0.1}
+Label=io.mios.network=core
+Subnet=${MIOS_NETWORK_QUADLET_CORE_SUBNET:-10.89.0.0/24}
 Driver=bridge
-Label=io.mios.network=true

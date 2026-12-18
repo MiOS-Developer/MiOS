@@ -15,7 +15,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-LOG_DIR=/var/log/mios
+LOG_DIR="${MIOS_MOK_LOG_DIR:-/var/log/mios}"
 LOG_FILE="${LOG_DIR}/mok-enroll-$(date -u +%Y%m%dT%H%M%SZ).log"
 install -d -m 0750 "$LOG_DIR"
 

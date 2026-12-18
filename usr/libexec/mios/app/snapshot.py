@@ -16,6 +16,7 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -34,8 +35,8 @@ class AppSnapshot:
 class FlatpakSnapshotManager:
     """Manages per-application state snapshots and atomic rollback trees."""
 
-    def __init__(self, root_dir: str = "/tmp/mios-app-test", dry_run: bool = False) -> None:
-        self.root_dir = root_dir
+    def __init__(self, root_dir: Optional[str] = None, dry_run: bool = False) -> None:
+        self.root_dir = root_dir or tempfile.mkdtemp(prefix="mios-app-test-")
         self.dry_run = dry_run
         self.snapshots: Dict[str, List[AppSnapshot]] = {}
         os.makedirs(self.root_dir, exist_ok=True)

@@ -7,6 +7,7 @@ import asyncio
 import json
 import inspect
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 from typing import Optional, Callable, Any
@@ -608,9 +609,9 @@ async def _refine_intent(user_text: str,
         _cpu_refine = bool(_is_cpu_ep(endpoint))
     except Exception:
         _cpu_refine = False
-    _refine_structured = os.environ.get(
+    _refine_structured = env_str(
         "MIOS_REFINE_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
-    _refine_stream_structured = os.environ.get(
+    _refine_stream_structured = env_str(
         "MIOS_REFINE_STREAM_STRUCTURED", "true").strip().lower() not in {"0", "false", "no", "off"}
     if (on_token or on_event) and not _refine_stream_structured:
         _refine_structured = False

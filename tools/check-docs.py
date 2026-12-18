@@ -55,6 +55,21 @@ def drm_main() -> int:
                     f"ceiling for '{key}' in mios.toml ({curr}) exceeds recorded monotone floor in doc-ratchet-floor.tsv ({recorded})"
                 )
 
+    hv = docs.get("harvest", {}) or {}
+    hdir = os.path.join(drm_ROOT, *str(hv.get("dir", "usr/share/doc/mios/manual/_harvest")).split("/"))
+    if not hv or "max_files" not in hv or "max_words" not in hv:
+        violations.append("[docs.harvest] max_files/max_words are absent: the _harvest area has no ceiling")
+    else:
+        hfiles = [f for f in sorted(os.listdir(hdir)) if f.endswith(".md")] if os.path.isdir(hdir) else []
+        hwords = 0
+        for f in hfiles:
+            with open(os.path.join(hdir, f), encoding="utf-8", errors="replace") as fh:
+                hwords += len(fh.read().split())
+        if len(hfiles) > int(hv["max_files"]):
+            violations.append(f"_harvest holds {len(hfiles)} files, ceiling [docs.harvest].max_files is {hv['max_files']}: distill into a chapter, do not raise it")
+        if hwords > int(hv["max_words"]):
+            violations.append(f"_harvest holds {hwords} words, ceiling [docs.harvest].max_words is {hv['max_words']}: distill into a chapter, do not raise it")
+
     if violations:
         for v in violations:
             print(f"check_doc_ratchet_monotone: {v}", file=sys.stderr)

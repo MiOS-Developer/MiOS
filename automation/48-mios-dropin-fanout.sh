@@ -34,6 +34,7 @@ with open(toml_path, "rb") as f:
 
 blade = d.get("blade") or {}
 requires = blade.get("requires") or {}
+any_of = blade.get("any_of") or {}
 # [quadlets.scope].user Quadlets run under each login user's systemd: their
 # drop-ins belong in the user unit directory, where a system-directory copy is
 # never read (mios-sunshine ran ungated on every host that way).
@@ -89,4 +90,21 @@ for service, caps in requires.items():
         dst = os.path.join(dst_dir, f"50-blade-{cap}.conf")
         shutil.copy2(src, dst)
         print(f"[dropin-fanout] Mapped {src} -> {dst}")
+
+# [blade.any_of]: ONE generated per-unit drop-in (OR of `|` conditions).
+for service, caps in any_of.items():
+    if not is_service_enabled(d, service):
+        print(f"[dropin-fanout] Skipping disabled service {service}")
+        continue
+    svc_name = service if service.endswith((".service", ".socket", ".timer", ".path", ".target")) else f"{service}.service"
+    unit_dir = user_dir if service in user_scope else systemd_dir
+    src = os.path.join(dropins_dir, f"blade-any-{service}.conf")
+    if not os.path.isfile(src):
+        print(f"ERROR: any-of drop-in not found at {src} for service {svc_name}")
+        sys.exit(1)
+    dst_dir = os.path.join(unit_dir, f"{svc_name}.d")
+    os.makedirs(dst_dir, exist_ok=True)
+    dst = os.path.join(dst_dir, "50-blade-any.conf")
+    shutil.copy2(src, dst)
+    print(f"[dropin-fanout] Mapped {src} -> {dst}")
 EOF

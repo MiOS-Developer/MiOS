@@ -12,7 +12,7 @@ os.environ["MIOS_NO_TOOL_CHOICE_HINTS"] = "11436"
 os.environ["MIOS_PARALLEL_TOOLS_HINTS"] = "11441"
 os.environ["MIOS_KV_PAGING_HINTS"] = "11436"
 
-import mios_endpoints as e  # noqa: E402
+import mios_pipe.routing.endpoints as e  # noqa: E402  (reload needs the real module, not the shim)
 
 _fails = 0
 

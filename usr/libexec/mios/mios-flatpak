@@ -1,9 +1,13 @@
 #!/bin/bash
 # AI-hint: Agent-facing JSON-wrapped CLI for managing flatpak packages (search, install, upgrade, run) providing structured output for automated lifecycle management and non-interactive installation.
 # AI-related: /usr/libexec/mios/mios-flatpak, /etc/mios/mios.toml, /usr/share/mios/mios.toml, mios-flatpaks, mios-launch, mios-fp-out-XXXXXX, mios-fp-err-XXXXXX
-# AI-functions: usage, _run_flatpak, _emit_envelope, _emit_json_error, _resolve_scope
+# AI-functions: usage, _run_flatpak, _emit_json_error, _resolve_scope
 set -euo pipefail
 set -u
+
+# Native JSON-envelope binary first (tools/native/mios-flatpak); this script is the fallback.
+_native="${MIOS_FLATPAK_NATIVE:-/usr/bin/mios-flatpak}"
+if [ -x "$_native" ] && [ "$_native" != "$0" ]; then exec "$_native" "$@"; fi
 
 if [ "$(id -u)" -eq 0 ]; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ "$(stat -c %u "$XDG_RUNTIME_DIR" 2>/dev/null)" != "0" ]; then
@@ -62,21 +66,8 @@ _run_flatpak() {
     return 0
 }
 
-_emit_envelope() {
-    local verb="$1" id="${2:-}"
-    python3 - "$verb" "$id" "$_FP_RC" <<'PYEOF'
-import json, os, sys
-verb, ident, rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
-print(json.dumps({
-    "ok": rc == 0,
-    "verb": verb,
-    "id": ident or None,
-    "exit_code": rc,
-    "stdout": os.environ.get("_FP_OUT", ""),
-    "stderr": os.environ.get("_FP_ERR", ""),
-}))
-PYEOF
-}
+# The one envelope emitter (task_3479).
+for _env in "$(dirname "${BASH_SOURCE[0]}")/../../lib/mios/envelope.sh" /usr/lib/mios/envelope.sh; do [ -r "$_env" ] && . "$_env" && break; done
 
 _emit_json_error() {
     python3 -c "
@@ -181,13 +172,13 @@ PYEOF
             scope="$1"; shift
         fi
         _run_flatpak list $scope --columns=application,version,branch,origin,installation
-        _emit_envelope "list"
+        mios_emit_envelope _FP "list"
         ;;
     show|info)
         id="${1:-}"
         [[ -z "$id" ]] && { _emit_json_error "show" "id required"; exit 2; }
         _run_flatpak info "$id"
-        _emit_envelope "show" "$id"
+        mios_emit_envelope _FP "show" "$id"
         ;;
     install)
         id="${1:-}"
@@ -225,7 +216,7 @@ PYEOF
 )
         _remote="${_remote:-flathub}"
         _run_flatpak install $scope --noninteractive --assumeyes "$_remote" "$id"
-        _emit_envelope "install" "$id"
+        mios_emit_envelope _FP "install" "$id"
         ;;
     upgrade|update)
         id="${1:-}"
@@ -234,7 +225,7 @@ PYEOF
                 exec sudo -E "$0" upgrade --all
             fi
             _run_flatpak update --noninteractive --assumeyes
-            _emit_envelope "upgrade" "ALL"
+            mios_emit_envelope _FP "upgrade" "ALL"
         else
             shift
             scope="$(_resolve_scope "${1:-}")"
@@ -242,7 +233,7 @@ PYEOF
                 exec sudo -E "$0" upgrade "$id" "$scope"
             fi
             _run_flatpak update $scope --noninteractive --assumeyes "$id"
-            _emit_envelope "upgrade" "$id"
+            mios_emit_envelope _FP "upgrade" "$id"
         fi
         ;;
     uninstall|remove|rm)
@@ -254,18 +245,18 @@ PYEOF
             exec sudo -E "$0" uninstall "$id" "$scope"
         fi
         _run_flatpak uninstall $scope --noninteractive --assumeyes "$id"
-        _emit_envelope "uninstall" "$id"
+        mios_emit_envelope _FP "uninstall" "$id"
         ;;
     remotes|remote)
         _run_flatpak remotes --columns=name,url,filter
-        _emit_envelope "remotes"
+        mios_emit_envelope _FP "remotes"
         ;;
     run|launch)
         id="${1:-}"
         [[ -z "$id" ]] && { _emit_json_error "run" "id required"; exit 2; }
         shift
         _run_flatpak run "$id" "$@"
-        _emit_envelope "run" "$id"
+        mios_emit_envelope _FP "run" "$id"
         ;;
     *)
         _emit_json_error "$sub" "unknown subcommand"

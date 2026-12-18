@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 from typing import Optional
 
@@ -174,7 +175,7 @@ def _lane_tool_cap(lane: str) -> int:
     return DEFAULT_TOOL_CAP
 
 def _resolve_autonomous_priority() -> float:
-    raw = os.environ.get("MIOS_AUTONOMOUS_PRIORITY")
+    raw = env_str("MIOS_AUTONOMOUS_PRIORITY")
     if raw in (None, ""):
         raw = _DISPATCH_TOML.get("autonomous_priority", "low")
     try:
@@ -250,7 +251,7 @@ def _sched_priority_core(refined: Optional[dict], cfg: dict) -> dict:
             return None
         return int(f) if f.is_integer() else f
 
-    model_mode = (str(os.environ.get("MIOS_SCHED_PRIORITY_MODE")
+    model_mode = (str(env_str("MIOS_SCHED_PRIORITY_MODE")
                       or cfg.get("priority_mode") or F["priority_mode"]
                       ).strip().casefold() == "model")
     steps = r.get("tasks") if isinstance(r.get("tasks"), list) else []

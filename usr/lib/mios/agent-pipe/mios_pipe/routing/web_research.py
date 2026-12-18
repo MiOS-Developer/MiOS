@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 from typing import Optional
 from urllib.parse import urlsplit
@@ -177,7 +178,7 @@ def _load_anchor_stopwords() -> frozenset:
     """Resolve the anchor stopword screen from SSOT: MIOS_SEARCH_ANCHOR_STOPWORDS, the
     CSV the resolver emits for [search].anchor_stopwords (Law 9: one canonical name, so
     the override is reachable) -> that table -> empty (degrade-open). Lowercased."""
-    _csv = os.environ.get("MIOS_SEARCH_ANCHOR_STOPWORDS")
+    _csv = env_str("MIOS_SEARCH_ANCHOR_STOPWORDS")
     if _csv not in (None, ""):
         return frozenset(t.strip().lower() for t in _csv.split(",") if t.strip())
     _v = _toml_section("search").get("anchor_stopwords")
@@ -186,23 +187,44 @@ def _load_anchor_stopwords() -> frozenset:
     return frozenset()
 
 _ANCHOR_STOPWORDS = _load_anchor_stopwords()
+
+def _locale_lang() -> str:
+    """Primary language subtag of [locale].language ('en_US.UTF-8' -> 'en'); 'en' when unset."""
+    _l = str(_toml_section("locale").get("language") or "en")
+    return (re.split(r"[_.\-@]", _l.strip().lower(), maxsplit=1)[0] or "en")
+
+def _anchor_stopwords_for(lang: Optional[str] = None) -> frozenset:
+    """Per-language anchor stopword screen. English (the default locale) is the
+    [search].anchor_stopwords table above; any other language reads
+    [search.anchor_stopwords_i18n].<lang>. An absent table means NO screen
+    (degrade-open, same contract as English) -- never the English list, which would
+    drop content words of other languages ('die', 'sie', 'van', 'con')."""
+    lang = (lang or _locale_lang()).strip().lower()
+    if lang == "en":
+        return _ANCHOR_STOPWORDS
+    _t = _toml_section("search").get("anchor_stopwords_i18n")
+    _v = _t.get(lang) if isinstance(_t, dict) else None
+    if isinstance(_v, list):
+        return frozenset(str(x).strip().lower() for x in _v if str(x).strip())
+    return frozenset()
 _CJK = ("぀-ヿ㄀-ㄯ㐀-䶿一-鿿"
         "豈-﫿가-힯")
 _ANCHOR_TOKEN_RE = re.compile(rf"[{_CJK}]|[^\W_{_CJK}]+")
 
-def _anchor_tokens(text: str) -> set:
+def _anchor_tokens(text: str, lang: Optional[str] = None) -> set:
     """Content tokens of `text` for topical-overlap anchoring: unicode-aware word tokens
     (CJK per-ideograph, other scripts whole), lowercased, bare numbers + the SSOT stopword
     screen removed, sub-3 ASCII fragments dropped (never length-gate non-Latin), Latin
-    trailing-s plural fold."""
+    trailing-s plural fold. `lang` (default [locale].language) selects the stopword screen."""
     out: set = set()
+    stop = _anchor_stopwords_for(lang)
     for t in _ANCHOR_TOKEN_RE.findall(text or ""):
         t = t.lower()
         if t.isdigit():
             continue                            # a bare number / year is too weak an anchor
         if t.isascii() and len(t) < 3:
             continue                            # ASCII noise floor; never gate non-Latin
-        if t in _ANCHOR_STOPWORDS:
+        if t in stop:
             continue
         if len(t) >= 5 and t.endswith("s"):     # Latin plural fold (trailing -s)
             t = t[:-1]
@@ -326,13 +348,13 @@ def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
 def _resolve_webtool_hostport(url_env: str, port_env: str, toml_key: str) -> tuple[str, int]:
     """Resolve a local webtool's (host, port) from SSOT env or mios.toml [ports]."""
     from urllib.parse import urlsplit
-    raw_url = os.environ.get(url_env, "").strip()
+    raw_url = env_str(url_env, "").strip()
     if raw_url:
         parsed = urlsplit(raw_url)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         return host, port
-    raw_port = os.environ.get(port_env, "").strip()
+    raw_port = env_str(port_env, "").strip()
     if raw_port.isdigit():
         return "127.0.0.1", int(raw_port)
     try:

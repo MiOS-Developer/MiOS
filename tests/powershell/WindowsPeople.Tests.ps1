@@ -6,7 +6,7 @@ BeforeAll {
     $script:VendorText = [IO.File]::ReadAllText((Join-Path $script:RepoRoot 'usr\share\mios\mios.toml'))
     $tokens = $null; $errs = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot 'Get-MiOS.ps1'), [ref]$tokens, [ref]$errs)
-    $want = @('Get-MiosTomlValue', 'Get-MiosTomlStringArray', 'ConvertFrom-MiosPeopleValue', 'Get-MiosTomlPeople',
+    $want = @('Get-MiosTomlStringArray', 'ConvertFrom-MiosPeopleValue', 'Get-MiosTomlPeople',
               'Get-MiosHostOrVendorValue', 'Get-MiosWindowsPeoplePlan', 'Set-MiosWindowsPeople', 'Open-MiosPersonFirstSignIn')
     foreach ($name in $want) {
         $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $false)
@@ -14,7 +14,10 @@ BeforeAll {
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     function Resolve-MiosVendorTomlText { return $script:VendorText }
-    function Resolve-MiosTomlText { return '' }
+    function Resolve-MiosOperatorTomlText { return '' }
+    Import-Module (Join-Path $script:RepoRoot 'automation\lib\MiOS.Toml.psm1') -Force -DisableNameChecking
+    function Get-MiosTomlLayerSet { @([pscustomobject]@{ Path = '(user)'; Tier = 'host'; Text = (Resolve-MiosOperatorTomlText) }, [pscustomobject]@{ Path = '(vendor)'; Tier = 'vendor'; Text = (Resolve-MiosVendorTomlText) }) }
+    Set-MiosTomlLayerProvider { Get-MiosTomlLayerSet }
     function Get-MiosHostTomlTexts { return , [string[]]$script:HostTexts }
     function Get-MiosTailnetSelfName { return $script:SelfName }
 

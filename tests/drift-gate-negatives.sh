@@ -93,6 +93,25 @@ test_version_ssot() {
     log "Check_version_ssot negative test passed"
 }
 
+test_version_id_ssot() {
+    log "Testing check_version_ssot (os-release VERSION_ID)"
+    local osr="${ROOT}/usr/lib/os-release"
+    local bak="${osr}.veridbak"
+    cp "$osr" "$bak"
+    sed -i -E 's/^VERSION_ID=.*/VERSION_ID="0.3.0"/' "$osr"
+    if _neg_gate check_version_ssot; then
+        mv -f "$bak" "$osr"
+        die "check_version_ssot passed with VERSION_ID = MiOS release"
+    fi
+    if ! grep -q 'os-release VERSION_ID = \[0.3.0\]' <<<"$_NEG_GATE_OUT"; then
+        mv -f "$bak" "$osr"
+        die "check_version_ssot failed without naming VERSION_ID"
+    fi
+    mv -f "$bak" "$osr"
+    _neg_gate check_version_ssot || die "check_version_ssot failed after restoring os-release"
+    log "VERSION_ID negative test passed"
+}
+
 test_platform_id_ssot() {
     log "Testing check_version_ssot (os-release PLATFORM_ID)"
     local osr="${ROOT}/usr/lib/os-release"
@@ -747,6 +766,21 @@ test_ai_artifacts() {
     _neg_gate check_ai_artifacts; local rc=$?; cp "$bak" "$sft"; rm -f "$bak"
     (( rc )) && [[ "$_NEG_GATE_OUT" == *sft.jsonl* ]] || die "check_ai_artifacts did not reject a DPO record in sft.jsonl: ${_NEG_GATE_OUT}"
     _neg_gate check_ai_artifacts || die "check_ai_artifacts failed after restoration: ${_NEG_GATE_OUT}"
+}
+
+test_grandfather_ceiling() {
+    log "Testing check_grandfather_ceiling"
+    local list="${ROOT}/usr/share/mios/templates/conformance-grandfathered.list"
+    local bak; bak="$(mktemp)"; cp "$list" "$bak"
+    _gf_fail() { cp "$bak" "$list"; rm -f "$bak"; unset -f _gf_fail; die "$1"; }
+    _neg_gate check_grandfather_ceiling || _gf_fail "check_grandfather_ceiling failed on the unmodified list: ${_NEG_GATE_OUT}"
+    echo "usr/share/mios/negative-test-appended-entry.txt" >> "$list"
+    _neg_gate check_grandfather_ceiling && _gf_fail "check_grandfather_ceiling passed with an appended grandfather entry"
+    cp "$bak" "$list"
+    sed -i '$d' "$list"
+    _neg_gate check_grandfather_ceiling || _gf_fail "check_grandfather_ceiling failed after an entry was removed: ${_NEG_GATE_OUT}"
+    cp "$bak" "$list"; rm -f "$bak"; unset -f _gf_fail
+    log "check_grandfather_ceiling negative test passed"
 }
 
 test_size_ceiling() {
@@ -3327,7 +3361,7 @@ io.open(p,"w",encoding="utf-8",newline="\n").write(
 test_greenboot() {
     log "Testing check_greenboot"
     local toml="${ROOT}/usr/share/mios/mios.toml" backup="${ROOT}/usr/share/mios/mios.toml.negbak"
-    local script="${ROOT}/usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh" script_bak="${ROOT}/usr/lib/greenboot/check/40-mios-ai-plane.sh.negbak"
+    local script="${ROOT}/usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh" script_bak="${ROOT}/usr/lib/greenboot/check/40-mios-ai-plane.sh.negbak"
     local gb_sh="${ROOT}/automation/78-greenboot.sh" gb_bak="${ROOT}/automation/78-greenboot.sh.negbak"
     local old='critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]' neg_rc=0
     _mut() { python3 -c "import io,sys; s=io.open(sys.argv[1],encoding='utf-8').read(); io.open(sys.argv[1],'w',encoding='utf-8',newline='\n').write(s.replace(sys.argv[2],sys.argv[3]))" "$@"; }
@@ -3793,6 +3827,8 @@ test_check_no_silent_tool_skips() {
     chmod +x "$dummy"
 
     MIOS_DRIFT_REQUIRE_TOOLS=1 bash "$ROOT/automation/98-drift-checks.sh" check_no_silent_tool_skips >/dev/null 2>&1 && die "check_no_silent_tool_skips failed to detect unhandled silent tool skip"
+    printf '#!/bin/bash\nif ! command -v shellcheck >/dev/null 2>&1; then\n    echo skip\n    exit 0\nfi\n' > "$dummy"
+    MIOS_DRIFT_REQUIRE_TOOLS=1 bash "$ROOT/automation/98-drift-checks.sh" check_no_silent_tool_skips >/dev/null 2>&1 && { rm -f "$dummy"; die "check_no_silent_tool_skips missed a block-form silent tool skip"; }
     rm -f "$dummy"
     log "check_no_silent_tool_skips correctly caught unhandled silent tool skip"
 }
@@ -4082,17 +4118,33 @@ sys.exit(1)
 PY
 }
 
+# The tree as a case sees it: porcelain plus, for every path it lists, type,
+# mode and content hash. Porcelain alone reads "M x" before and after a case
+# that rewrote an already-dirty x, and "?? d/" for a dir emptied and recreated.
+_tree_fingerprint() {
+    git -C "$ROOT" status --porcelain -z -uall
+    local p
+    while IFS= read -r -d '' p; do
+        p="${p:3}"
+        if [[ -L "${ROOT}/${p}" ]]; then printf 'L %s %s\n' "$p" "$(readlink "${ROOT}/${p}")"
+        elif [[ -f "${ROOT}/${p}" ]]; then printf 'F %s %s %s\n' "$p" "$(stat -c %a "${ROOT}/${p}")" "$(sha256sum <"${ROOT}/${p}")"
+        elif [[ -e "${ROOT}/${p}" ]]; then printf 'O %s %s\n' "$p" "$(stat -c '%F %a' "${ROOT}/${p}")"
+        else printf 'A %s\n' "$p"; fi
+    done < <(git -C "$ROOT" status --porcelain -z -uall)
+}
+
+# Every case proves its own restore, pass or fail, so a case that leaks is the
+# case that is named red rather than the next one.
 _run_test() {
-    local pre_status post_status
-    pre_status="$(git -C "$ROOT" status --porcelain)"
-    if ( "$1" ); then
-        post_status="$(git -C "$ROOT" status --porcelain)"
-        if [[ "$post_status" != "$pre_status" ]]; then
-            echo -e " \033[1;31m[drift-gate-negatives]\033[0m Test $1 violated tree restore invariant:" >&2
-            git -C "$ROOT" status --porcelain >&2
-            _FAILED+=("$1 (unrestored git porcelain diff)")
-        fi
-    else
+    local pre post rc=0
+    pre="$(_tree_fingerprint | sha256sum)"
+    ( "$1" ) || rc=$?
+    post="$(_tree_fingerprint | sha256sum)"
+    if [[ "$post" != "$pre" ]]; then
+        echo -e " \033[1;31m[drift-gate-negatives]\033[0m Test $1 violated tree restore invariant:" >&2
+        git -C "$ROOT" status --porcelain >&2
+        _FAILED+=("$1 (unrestored git porcelain diff)")
+    elif (( rc )); then
         _FAILED+=("$1")
     fi
 }
@@ -4250,7 +4302,7 @@ test_tracked_readable() {
     # The defect: a file in the index but gone from the worktree leaves every
     # corpus-scanning gate reporting output byte-identical to a clean run,
     # because each one drops it with `except OSError: continue`.
-    local vf="${ROOT}/tools/ascii-sweep.py"
+    local vf="${ROOT}/tools/README.md"
     local bak; bak="$(mktemp)"; cp "$vf" "$bak"
 
     rm -f "$vf"
@@ -5754,6 +5806,19 @@ test_bootstrap_sync() {
     log "check_bootstrap_sync negative test passed"
 }
 
+test_no_pending_snapshots() {
+    log "Testing check_no_pending_snapshots"
+    local probe="${ROOT}/tools/native/mios-negtest-pending/tests/snapshots/x.snap.new"
+    _neg_gate check_no_pending_snapshots || die "check_no_pending_snapshots failed on a clean tree: $_NEG_GATE_OUT"
+    mkdir -p "$(dirname "$probe")"; : > "$probe"
+    if _neg_gate check_no_pending_snapshots; then
+        rm -rf "${ROOT}/tools/native/mios-negtest-pending"; die "check_no_pending_snapshots passed despite a planted *.snap.new"
+    fi
+    rm -rf "${ROOT}/tools/native/mios-negtest-pending"
+    grep -q 'x.snap.new' <<<"$_NEG_GATE_OUT" || die "check_no_pending_snapshots did not name the planted file: $_NEG_GATE_OUT"
+    _neg_gate check_no_pending_snapshots || die "check_no_pending_snapshots still failing after the probe was removed: $_NEG_GATE_OUT"
+}
+
 test_legibility_ratchet() {
     log "Testing check_legibility_ratchet"
     local probe="${ROOT}/automation/mios-negtest-bulk.sh"
@@ -6313,6 +6378,28 @@ test_edge_status() {
     _neg_gate check_edge_status || die "check_edge_status failed after restoration: ${_NEG_GATE_OUT}"
     log "check_edge_status negative test passed"
 }
+test_projector_coverage() {  # (a) a de-registered surface and (b) a revived standalone producer must each fail.
+    log "Testing check_projector_coverage"
+    _neg_gate check_projector_coverage || die "check_projector_coverage failed on the unmutated tree: $_NEG_GATE_OUT"
+    local toml="${ROOT}/usr/share/mios/mios.toml" bak; bak="$(mktemp)"; cp "$toml" "$bak"
+    python3 - "$toml" <<'PY'
+import sys; p=sys.argv[1]; s=open(p).read()
+open(p,"w").write(s.replace('"etc/btop", "etc/cockpit"','"etc/btop-neg-probe", "etc/cockpit"',1))
+PY
+    _neg_gate check_projector_coverage && { cp "$bak" "$toml"; die "check_projector_coverage passed with an unclaimed artifact"; }
+    [[ "$_NEG_GATE_OUT" == *"etc/btop-neg-probe"* ]] || { cp "$bak" "$toml"; die "check_projector_coverage did not name the unclaimed artifact: $_NEG_GATE_OUT"; }
+    cp "$bak" "$toml"
+    local prod="${ROOT}/automation/77-composefs-verity.sh"
+    python3 - "$toml" <<'PY'
+import sys; p=sys.argv[1]; s=open(p).read()
+open(p,"w").write(s.replace('"automation/77-composefs-verity.sh" = "task_2025"\n','',1))
+PY
+    _neg_gate check_projector_coverage && { cp "$bak" "$toml"; die "check_projector_coverage passed with a standalone producer"; }
+    [[ "$_NEG_GATE_OUT" == *"77-composefs-verity.sh"* ]] || { cp "$bak" "$toml"; die "check_projector_coverage did not name the standalone producer: $_NEG_GATE_OUT"; }
+    cp "$bak" "$toml"; rm -f "$bak"
+    _neg_gate check_projector_coverage || die "check_projector_coverage failed after restoration: $_NEG_GATE_OUT"
+}
+
 test_legacy_archive() {  # A stray file in the store must fail; tools/test_drift-checks.py TestLegacyArchive plants the rest.
     local p="${ROOT}/.archive/hooks/neg-probe"; mkdir -p "${p%/*}"; : > "$p"; _neg_gate check_legacy_archive && { rm -f "$p"; die "check_legacy_archive passed with a stray file in .archive"; }; rm -f "$p"; rmdir "${p%/*}" 2>/dev/null || :; _neg_gate check_legacy_archive || die "check_legacy_archive failed after restoration: $_NEG_GATE_OUT"; }
 
@@ -7280,6 +7367,7 @@ _run_test test_leaked_fixtures
     _run_test test_fleet_safety
     _run_test test_ai_manifests_fresh
     _run_test test_version_ssot
+    _run_test test_version_id_ssot
     _run_test test_platform_id_ssot
     _run_test test_template_conformance_fail_closed
     _run_test test_check_no_silent_tool_skips
@@ -7298,6 +7386,7 @@ _run_test test_leaked_fixtures
     _run_test test_toml_projection
     _run_test test_ratchet_direction
     _run_test test_size_ceiling
+    _run_test test_grandfather_ceiling
     _run_test test_toolchain_pin
     _run_test test_ai_config_projection
     _run_test test_render_quadlets
@@ -7337,6 +7426,7 @@ _run_test test_leaked_fixtures
     _run_test test_generator_host_parity
     _run_test test_generator_host_parity_unreadable_corpus
     _run_test test_legibility_ratchet
+    _run_test test_no_pending_snapshots
     _run_test test_bootstrap_sync
     _run_test test_no_inert_ssot_tables
     _run_test test_profile_integrity
@@ -7498,7 +7588,9 @@ _run_test test_leaked_fixtures
     _run_test test_ai_artifacts
     _run_test test_rust_categories
     _run_test test_agentpipe_mypy
+    _run_test test_ci_workflow_parity
     _run_test test_legacy_archive
+    _run_test test_projector_coverage
     _run_test test_keybind_collisions
     _run_test test_memory_poisoning_scan
     _run_test test_portal_product
@@ -7599,6 +7691,21 @@ test_systemd_unit_bare_port() {
     rm -f "$probe"
     _neg_gate check_no_hardcode || die "check_no_hardcode failed after restoration: $_NEG_GATE_OUT"
     log "systemd unit bare port scanning negative test passed"
+}
+
+test_ci_workflow_parity() {
+    log "Testing check_ci_workflow_parity"
+    _neg_gate check_ci_workflow_parity || die "check_ci_workflow_parity is red before the probe: $_NEG_GATE_OUT"
+    local wf="${ROOT}/.forgejo/workflows/build-mios.yml" backup
+    backup="$(mktemp)"; cp -p "$wf" "$backup"
+    sed -i 's/^      - name: Rust format, lint and tests$/      - name: Rust gate renamed/' "$wf"
+    if _neg_gate check_ci_workflow_parity; then
+        cp -p "$backup" "$wf" && rm -f "$backup"
+        die "check_ci_workflow_parity passed with a gate step removed from the Forgejo workflow"
+    fi
+    cp -p "$backup" "$wf" && rm -f "$backup"
+    _neg_gate check_ci_workflow_parity || die "check_ci_workflow_parity failed after restoration: $_NEG_GATE_OUT"
+    log "check_ci_workflow_parity negative test passed"
 }
 
 test_agentpipe_mypy() {

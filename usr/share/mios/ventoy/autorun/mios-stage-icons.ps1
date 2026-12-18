@@ -1,3 +1,5 @@
+# AI-hint: Stages MiOS Field artwork onto the mounted Field volumes you select.
+# AI-related: usr/share/mios/ventoy/autorun/, usr/share/mios/mios.toml
 # MiOS Field artwork. Supply only the mounted Field volumes you intend to style.
 [CmdletBinding(SupportsShouldProcess)]
 param(

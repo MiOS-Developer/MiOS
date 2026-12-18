@@ -1,0 +1,9 @@
+# AI-hint: Native MCP server launcher; spawns every server from an explicit argv (no shell string).
+# AI-related: usr/libexec/mios/mcp-server-runner, usr/share/mios/mios.toml [migration].use_rust_mcp_runner
+[package]
+name = "mios-mcp-runner"
+version.workspace = true
+edition.workspace = true
+description = "MCP server launcher: gatekeeper, sandbox argv and entrypoint selection"
+
+[dependencies]

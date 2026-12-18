@@ -284,7 +284,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "object",
  "rustc-demangle",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -585,6 +585,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "console"
+version = "0.16.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
+dependencies = [
+ "encode_unicode",
+ "libc",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -929,6 +940,12 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "encode_unicode"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "endi"
@@ -1764,6 +1781,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8fae54786f62fb2918dcfae3d568594e50eb9b5c25bf04371af6fe7516452fb"
 
 [[package]]
+name = "insta"
+version = "1.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
+dependencies = [
+ "console",
+ "once_cell",
+ "similar",
+ "tempfile",
+]
+
+[[package]]
 name = "instability"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2179,6 +2208,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-ascii-sweep"
+version = "0.3.0"
+
+[[package]]
 name = "mios-bake-plan"
 version = "0.3.0"
 dependencies = [
@@ -2228,6 +2261,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-diag"
+version = "0.3.0"
+dependencies = [
+ "miette",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
+name = "mios-diagnostics"
+version = "0.3.0"
+dependencies = [
+ "miette",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "mios-displays"
 version = "0.3.0"
 dependencies = [
@@ -2251,6 +2302,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-fakeroot"
+version = "0.3.0"
+
+[[package]]
 name = "mios-fanctl"
 version = "0.3.0"
 dependencies = [
@@ -2262,11 +2317,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-flatpak"
+version = "0.3.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
+name = "mios-flatpaks"
+version = "0.3.0"
+
+[[package]]
 name = "mios-gen"
 version = "0.3.0"
 dependencies = [
  "clap",
  "flate2",
+ "miette",
  "mios-inputd",
  "mios-resolver",
  "mios-service-core",
@@ -2278,6 +2345,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tempfile",
+ "thiserror 1.0.69",
  "toml",
  "toml_edit 0.20.2",
  "walkdir",
@@ -2287,7 +2355,9 @@ dependencies = [
 name = "mios-hardcode-lint"
 version = "0.3.0"
 dependencies = [
+ "proptest",
  "regex",
+ "tempfile",
  "toml",
  "walkdir",
 ]
@@ -2334,6 +2404,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-mcp-runner"
+version = "0.3.0"
+
+[[package]]
 name = "mios-mons"
 version = "0.3.0"
 dependencies = [
@@ -2351,6 +2425,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-oscap-gate"
+version = "0.3.0"
+dependencies = [
+ "quick-xml",
+]
+
+[[package]]
+name = "mios-pc-control"
+version = "0.3.0"
+dependencies = [
+ "flate2",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mios-pip-gravity"
 version = "0.3.0"
 dependencies = [
@@ -2364,6 +2454,7 @@ dependencies = [
 name = "mios-render-quadlets"
 version = "0.3.0"
 dependencies = [
+ "insta",
  "mios-resolver",
  "tempfile",
  "toml",
@@ -2426,6 +2517,8 @@ dependencies = [
 name = "mios-size-ceiling"
 version = "0.3.0"
 dependencies = [
+ "miette",
+ "mios-diag",
  "toml",
 ]
 
@@ -2448,6 +2541,7 @@ version = "0.3.0"
 name = "mios-ssot-walk"
 version = "0.3.0"
 dependencies = [
+ "proptest",
  "toml",
 ]
 
@@ -2506,11 +2600,20 @@ dependencies = [
 name = "mios-unit-gen"
 version = "0.3.0"
 dependencies = [
+ "miette",
  "mios-resolver",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
+name = "mios-unit-sandbox-lint"
+version = "0.3.0"
+dependencies = [
  "toml",
 ]
 
@@ -2787,7 +2890,7 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3666,6 +3769,12 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "siphasher"
@@ -4661,6 +4770,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-result"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4714,7 +4829,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4754,7 +4869,7 @@ version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4060a1da109b9d0326b7262c8e12c84df67cc0dbc9e33cf49e01ccc2eb63631"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

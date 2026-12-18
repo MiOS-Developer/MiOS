@@ -7,8 +7,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod ordering;
+pub mod preset;
+pub mod service_account;
+pub mod unit_bases;
 pub mod tmux_desktop;
+pub mod privilege;
+pub mod role_units;
 pub mod tmux_os;
+pub mod windows_quadlet;
+pub mod user_preset;
+pub mod unit_base;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]
@@ -19,6 +28,243 @@ pub enum UnitGenError {
     Toml(#[from] toml::de::Error),
     #[error("Golden master verification error: {0}")]
     GoldenMaster(String),
+    /// A `[units.*]` entry whose shape is not the typed schema. Rendered as a
+    /// source-span report (miette's layout: message, `--> line:col`, the
+    /// offending line with a caret) without adding a dependency to this crate.
+    #[error("{0}")]
+    Schema(SchemaError),
+    #[error("unit ordering error: {0}")]
+    Ordering(String),
+}
+
+/// Where and why a `[units.<name>.<Section>]` entry broke the typed schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaError {
+    pub unit: String,
+    pub message: String,
+    /// 1-based line of the offending header or key in the validated text.
+    pub line: usize,
+    pub column: usize,
+    pub source_line: String,
+}
+
+impl std::fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pad = self.line.to_string().len();
+        write!(
+            f,
+            "x [units.{unit}] {msg}\n{sp:pad$}--> mios.toml:{line}:{col}\n{sp:pad$} |\n{line} | {src}\n{sp:pad$} | {caret:w$}^",
+            unit = self.unit,
+            msg = self.message,
+            sp = "",
+            pad = pad,
+            line = self.line,
+            col = self.column,
+            src = self.source_line,
+            caret = "",
+            w = self.column.saturating_sub(1),
+        )
+    }
+}
+
+/// One systemd directive value: what `render_units_mode` knows how to emit.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum Directive {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+    List(Vec<String>),
+}
+
+type Extra = BTreeMap<String, Directive>;
+
+/// `[units.<name>.Unit]`; unlisted directives land in `extra`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct UnitSection {
+    pub description: Option<Directive>,
+    pub after: Option<Directive>,
+    pub before: Option<Directive>,
+    pub wants: Option<Directive>,
+    pub requires: Option<Directive>,
+    #[serde(rename = "ConditionVirtualization")]
+    pub condition_virtualization: Option<Directive>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `[units.<name>.Service]`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct ServiceSection {
+    #[serde(rename = "Type")]
+    pub kind: Option<Directive>,
+    pub exec_start: Option<Directive>,
+    pub environment: Option<Directive>,
+    pub protect_system: Option<Directive>,
+    /// `[units.<name>.Service.sandbox]`: per-unit relaxations of
+    /// `[security.sandbox_baseline]` (task 1965), read by `push_sandbox_baseline`.
+    #[serde(rename = "sandbox")]
+    pub sandbox: Option<Extra>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `[units.<name>.Install]`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct InstallSection {
+    pub wanted_by: Option<Directive>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `[units.<name>.Timer|Path|Socket|Mount|Slice|Scope]`: directives only.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct DirectiveSection {
+    #[serde(flatten)]
+    pub directives: Extra,
+}
+
+/// One `[units.<name>]` table: sections plus `comment` / `comment_<n>` prose.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "PascalCase")]
+pub struct UnitDef {
+    pub unit: Option<UnitSection>,
+    pub service: Option<ServiceSection>,
+    pub install: Option<InstallSection>,
+    pub timer: Option<DirectiveSection>,
+    pub path: Option<DirectiveSection>,
+    pub socket: Option<DirectiveSection>,
+    pub mount: Option<DirectiveSection>,
+    pub slice: Option<DirectiveSection>,
+    pub scope: Option<DirectiveSection>,
+    /// Preset roster keys (task_1992), read by `preset.rs`: the enablement
+    /// decision, its scope and comment block; `external` names an upstream unit.
+    #[serde(rename = "enable")]
+    pub enable: Option<bool>,
+    #[serde(rename = "external")]
+    pub external: Option<bool>,
+    #[serde(rename = "scope")]
+    pub preset_scope: Option<String>,
+    #[serde(rename = "preset_comment")]
+    pub preset_comment: Option<String>,
+    /// Blade archetypes the unit belongs to (task_1994), read by `role_units.rs`.
+    #[serde(rename = "roles")]
+    pub roles: Option<Vec<String>>,
+    /// Only prose may sit beside the sections; a stray table fails to parse here.
+    #[serde(flatten)]
+    pub comments: BTreeMap<String, String>,
+}
+
+/// The unit type a `[units.*]` key names: the extension, looking through a
+/// drop-in path (`x.service.d/10.conf` is a service).
+fn unit_type(name: &str) -> &str {
+    let base = name.split('/').next().unwrap_or(name);
+    let base = base.strip_suffix(".d").unwrap_or(base);
+    base.rsplit('.').next().unwrap_or("")
+}
+
+/// Locate `needle` (a header or key) at/after line `from`; (line, column, text).
+fn find_span(lines: &[&str], from: usize, needle: &str) -> Option<(usize, usize, String)> {
+    for (i, l) in lines.iter().enumerate().skip(from) {
+        if let Some(c) = l.find(needle) {
+            return Some((i + 1, c + 1, l.to_string()));
+        }
+    }
+    None
+}
+
+/// Deserialize every `[units.*]` table into the typed schema. Returns how many
+/// units were checked. The first bad shape is reported with its source span.
+pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
+    let doc: toml::Value = toml::from_str(ssot_toml)?;
+    let Some(units) = doc.get("units").and_then(|u| u.as_table()) else {
+        return Ok(0);
+    };
+    let lines: Vec<&str> = ssot_toml.lines().collect();
+    let mut checked = 0;
+    for (name, val) in units {
+        // A bare string is a name alias (`forge = "mios-forge.service"`).
+        let Some(table) = val.as_table() else { continue };
+        let at = |from_header: &str, key: Option<&str>, message: String| {
+            let q = format!("[units.\"{name}\"");
+            let u = format!("[units.{name}");
+            let h0 = find_span(&lines, 0, &q).or_else(|| find_span(&lines, 0, &u));
+            let h = h0.clone().and_then(|(l, _, _)| {
+                find_span(&lines, l - 1, &format!(".{from_header}]")).filter(|_| !from_header.is_empty())
+            });
+            let (hl, hc, ht) = h.or(h0).unwrap_or((1, 1, lines.first().unwrap_or(&"").to_string()));
+            let (line, column, source_line) = key
+                .and_then(|k| {
+                    let (_, _, _) = (hl, hc, &ht);
+                    let mut i = hl;
+                    while i < lines.len() && !(i > hl && lines[i].starts_with('[')) {
+                        let t = lines[i].trim_start();
+                        if t.starts_with(k) || t.starts_with(&format!("\"{k}\"")) {
+                            return Some((i + 1, lines[i].len() - t.len() + 1, lines[i].to_string()));
+                        }
+                        i += 1;
+                    }
+                    None
+                })
+                .unwrap_or((hl, hc, ht));
+            UnitGenError::Schema(SchemaError {
+                unit: name.clone(),
+                message,
+                line,
+                column,
+                source_line,
+            })
+        };
+        let def: UnitDef = val.clone().try_into().map_err(|e: toml::de::Error| {
+            let msg = e.message().to_string();
+            let sec = ["Unit", "Service", "Install", "Timer", "Path", "Socket", "Mount", "Slice", "Scope"]
+                .into_iter()
+                .find(|s| table.get(*s).and_then(|v| v.as_table()).is_some_and(|t| {
+                    t.values().any(|v| !matches!(v, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Array(_)))
+                }))
+                .unwrap_or("");
+            let key = table.get(sec).and_then(|v| v.as_table()).and_then(|t| {
+                t.iter()
+                    .find(|(_, v)| !matches!(v, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Array(_)))
+                    .map(|(k, _)| k.clone())
+            });
+            let top = table.iter().find(|(k, v)| v.is_table() && !k.chars().next().is_some_and(|c| c.is_uppercase())).map(|(k, _)| k.clone());
+            let key = key.or(top);
+            at(sec, key.as_deref(), format!("is not a unit definition: {msg}"))
+        })?;
+        // Each section belongs to exactly one unit type.
+        let ty = unit_type(name);
+        for (sec, present, owner) in [
+            ("Service", def.service.is_some(), "service"),
+            ("Timer", def.timer.is_some(), "timer"),
+            ("Path", def.path.is_some(), "path"),
+            ("Socket", def.socket.is_some(), "socket"),
+            ("Mount", def.mount.is_some(), "mount"),
+            ("Slice", def.slice.is_some(), "slice"),
+            ("Scope", def.scope.is_some(), "scope"),
+        ] {
+            if present && ty != owner && !ty.is_empty() {
+                return Err(at(sec, None, format!("section [{sec}] is only valid in a .{owner} unit, not .{ty}")));
+            }
+        }
+        // `${MIOS_PORT_*}` placeholders stay text here: they are baked at deploy.
+        for (sec, tbl) in table {
+            if let Some(t) = tbl.as_table() {
+                for (k, v) in t {
+                    if let toml::Value::Array(a) = v {
+                        if a.iter().any(|i| !i.is_str()) {
+                            return Err(at(sec, Some(k), format!("[{sec}] {k} must be an array of strings")));
+                        }
+                    }
+                }
+            }
+        }
+        checked += 1;
+    }
+    Ok(checked)
 }
 
 /// First line of every drop-in this projection writes. A projection path that
@@ -399,6 +645,7 @@ const HA_PRESET_END: &str = "# MIOS-GEN: HA-BACKEND-PRESET END";
 pub const IPA_ENROLL_ENV: &str = "etc/mios/ipa-enroll.env";
 pub const BOOTC_INSTALL_CONF: &str = "usr/lib/bootc/install/00-mios.toml";
 pub const REPART_ROOT_CONF: &str = "usr/lib/repart.d/50-root.conf";
+pub const BIB_DISK_YAML: &str = "usr/lib/image-builder/bootc/disk.yaml";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DROPINS: &str = "usr/share/mios/dropins";
 
@@ -409,9 +656,11 @@ pub enum DeploymentKind {
     UkiCmdline,
     Cockpit,
     HaBackendPreset,
+    UserPreset,
     IpaEnroll,
     BootcInstall,
     Keybindings,
+    RoleUnits,
 }
 
 /// Project only the management daemon policy. Cluster membership daemons keep
@@ -442,8 +691,13 @@ pub fn render_ha_backend_preset(ssot: &str, roster: &str) -> Result<String, Unit
     ) {
         (0, 0) => roster.to_owned(),
         (1, 1) => {
-            let begin = roster.find(HA_PRESET_BEGIN).unwrap();
-            let end = roster.find(HA_PRESET_END).unwrap();
+            let (Some(begin), Some(end)) =
+                (roster.find(HA_PRESET_BEGIN), roster.find(HA_PRESET_END))
+            else {
+                return Err(UnitGenError::GoldenMaster(
+                    "HA backend preset markers are missing".into(),
+                ));
+            };
             if end < begin {
                 return Err(UnitGenError::GoldenMaster(
                     "HA backend preset markers are out of order".into(),
@@ -644,10 +898,9 @@ pub fn render_keybindings_for(
         canonical.sort_all_objects();
         serde_json::to_string_pretty(&canonical).expect("JSON value serializes") + "\n"
     };
-    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
-        "workspace-extension.json"
-    ))
-    .expect("valid bundled workspace extension manifest");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(include_str!("workspace-extension.json"))
+            .expect("valid bundled workspace extension manifest");
     let mut shortcuts = Vec::new();
     let mut seen = BTreeSet::new();
     let mut assigned = BTreeSet::new();
@@ -662,15 +915,15 @@ pub fn render_keybindings_for(
                 || !assigned.insert(command.clone())
                 || !manifest["contributes"]["commands"]
                     .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row["command"] == command)
+                    .is_some_and(|rows| rows.iter().any(|row| row["command"] == command))
             {
                 return Err(UnitGenError::GoldenMaster(format!(
                     "invalid or duplicate workspace shortcut: {key} {command}"
                 )));
             }
-            shortcuts.push(serde_json::json!({"command":command,"key":key,"when":"mios.workspaceReady"}));
+            shortcuts.push(
+                serde_json::json!({"command":command,"key":key,"when":"mios.workspaceReady"}),
+            );
         }
     }
     manifest["contributes"]["keybindings"] = serde_json::Value::Array(shortcuts);
@@ -767,6 +1020,39 @@ pub fn render_repart_root(ssot: &str) -> Result<String, UnitGenError> {
     Ok(format!("# AI-hint: Root partition for systemd-repart projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.\n[Partition]\nType=root\n# Grows to fill the disk: no SizeMaxBytes.\nSizeMinBytes={min}G\nPaddingMinBytes={pad}G\nFormat={fs}\n"))
 }
 
+/// The partition table bootc-image-builder reads from the image
+/// (usr/lib/image-builder/bootc/disk.yaml): the CoreOS layout and labels, with the
+/// root filesystem and its verity feature taken from [bootc_install]. No
+/// `mkfs_options` map is emitted (the builder cannot parse one), so --rootfs and
+/// this table cannot disagree.
+pub fn render_disk_yaml(ssot: &str) -> Result<String, UnitGenError> {
+    let doc: toml::Value = toml::from_str(ssot)?;
+    let install = config_value(&doc, "root", "bootc_install")?;
+    let fs = install_fs(install)?;
+    let label = config_value(install, "bootc_install", "root_label")?
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            UnitGenError::GoldenMaster("[bootc_install].root_label must be a non-empty string".into())
+        })?;
+    let verity = config_value(install, "bootc_install", "root_verity")?
+        .as_bool()
+        .ok_or_else(|| {
+            UnitGenError::GoldenMaster("[bootc_install].root_verity must be a boolean".into())
+        })?;
+    if verity && fs != "ext4" {
+        return Err(UnitGenError::GoldenMaster(format!(
+            "[bootc_install].root_verity needs root_fs_type = \"ext4\", not {fs:?}"
+        )));
+    }
+    let features = if verity {
+        "\n        features: [verity]"
+    } else {
+        ""
+    };
+    Ok(format!("# AI-hint: bootc-image-builder partition table projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.\nmount_configuration: systemd\npartition_table:\n  type: gpt\n  uuid: \"00000000-0000-4000-a000-000000000000\"\n  partitions:\n    - size: 1 MiB\n      bootable: true\n      type: 21686148-6449-6E6F-744E-656564454649\n      uuid: FAC7F1FB-3E8D-4137-A512-961DE09A5549\n    - size: 501 MiB\n      type: C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n      uuid: 68B2905B-DF3E-4FB3-80FA-49D1E773AA33\n      payload_type: filesystem\n      payload:\n        type: vfat\n        mountpoint: /boot/efi\n        label: EFI-SYSTEM\n        fstab_options: umask=0077,shortname=winnt\n        fstab_freq: 0\n        fstab_passno: 2\n    - size: 1 GiB\n      type: 0FC63DAF-8483-4772-8E79-3D69D8477DE4\n      uuid: CB07C243-BC44-4717-853E-28852021225B\n      payload_type: filesystem\n      payload:\n        type: ext4\n        mountpoint: /boot\n        label: boot\n        fstab_options: defaults\n        fstab_freq: 1\n        fstab_passno: 2\n    - type: 0FC63DAF-8483-4772-8E79-3D69D8477DE4\n      uuid: 6264D520-3FB9-423F-8AB8-7A0A8E3D3562\n      payload_type: filesystem\n      payload:\n        type: {fs}\n        mountpoint: /\n        label: {label}{features}\n        fstab_options: defaults\n        fstab_freq: 0\n        fstab_passno: 0\n"))
+}
+
 /// The enrollment consumer sources this file in Bash. Escape double-quote
 /// syntax rather than letting a TOML value become a shell expansion.
 pub fn render_ipa_enroll(ssot: &str) -> Result<String, UnitGenError> {
@@ -831,52 +1117,91 @@ pub fn render_ipa_enroll(ssot: &str) -> Result<String, UnitGenError> {
     Ok(out)
 }
 
+/// A capability name is a drop-in file stem and a path component: nothing else.
+fn blade_cap_check(table: &str, key: &str, cap: &str) -> Result<(), UnitGenError> {
+    if cap.is_empty()
+        || !cap
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(UnitGenError::GoldenMaster(format!(
+            "blade.{table}.{key}: unsafe capability {cap:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// `[blade.<table>]`: unit -> string | string array, trimmed, blanks dropped.
+fn blade_cap_table(
+    doc: &toml::Value,
+    table: &str,
+) -> Result<BTreeMap<String, Vec<String>>, UnitGenError> {
+    let mut out = BTreeMap::new();
+    let Some(t) = doc.get("blade").and_then(|b| b.get(table)) else {
+        return Ok(out);
+    };
+    let t = t
+        .as_table()
+        .ok_or_else(|| UnitGenError::GoldenMaster(format!("[blade.{table}] must be a table")))?;
+    for (service, value) in t {
+        let values = match value {
+            toml::Value::String(s) => vec![s.clone()],
+            toml::Value::Array(values) => values
+                .iter()
+                .map(|v| {
+                    v.as_str().map(str::to_owned).ok_or_else(|| {
+                        UnitGenError::GoldenMaster(format!(
+                            "blade.{table}.{service}: capabilities must be strings"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => {
+                return Err(UnitGenError::GoldenMaster(format!(
+                    "blade.{table}.{service}: expected a string or string array"
+                )))
+            }
+        };
+        let caps: Vec<String> = values
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for cap in &caps {
+            blade_cap_check(table, service, cap)?;
+        }
+        out.insert(service.clone(), caps);
+    }
+    Ok(out)
+}
+
+/// `[blade].<key>`: a plain string array of capabilities.
+fn blade_cap_list(doc: &toml::Value, key: &str) -> Result<Vec<String>, UnitGenError> {
+    let Some(v) = doc.get("blade").and_then(|b| b.get(key)) else {
+        return Ok(Vec::new());
+    };
+    let arr = v.as_array().ok_or_else(|| {
+        UnitGenError::GoldenMaster(format!("[blade].{key} must be a string array"))
+    })?;
+    let mut out = Vec::new();
+    for item in arr {
+        let cap = item
+            .as_str()
+            .ok_or_else(|| UnitGenError::GoldenMaster(format!("[blade].{key}: entries must be strings")))?
+            .trim();
+        blade_cap_check(key, "-", cap)?;
+        out.push(cap.to_owned());
+    }
+    Ok(out)
+}
+
 /// Render only the capability files this projection owns; service drop-ins
 /// maintained elsewhere under the same directory remain untouched.
 pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, UnitGenError> {
     let doc: toml::Value = toml::from_str(ssot)?;
-    let mut requires = BTreeMap::<String, Vec<String>>::new();
-    if let Some(table) = doc.get("blade").and_then(|b| b.get("requires")) {
-        let table = table
-            .as_table()
-            .ok_or_else(|| UnitGenError::GoldenMaster("[blade.requires] must be a table".into()))?;
-        for (service, value) in table {
-            let values = match value {
-                toml::Value::String(s) => vec![s.clone()],
-                toml::Value::Array(values) => values
-                    .iter()
-                    .map(|v| {
-                        v.as_str().map(str::to_owned).ok_or_else(|| {
-                            UnitGenError::GoldenMaster(format!(
-                                "blade.requires.{service}: capabilities must be strings"
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                _ => {
-                    return Err(UnitGenError::GoldenMaster(format!(
-                        "blade.requires.{service}: expected a string or string array"
-                    )))
-                }
-            };
-            let caps: Vec<String> = values
-                .into_iter()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect();
-            for cap in &caps {
-                if !cap
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-                {
-                    return Err(UnitGenError::GoldenMaster(format!(
-                        "blade.requires.{service}: unsafe capability {cap:?}"
-                    )));
-                }
-            }
-            requires.insert(service.clone(), caps);
-        }
-    }
+    let requires = blade_cap_table(&doc, "requires")?;
+    let any_of = blade_cap_table(&doc, "any_of")?;
+    let opt_in: BTreeSet<String> = blade_cap_list(&doc, "opt_in_caps")?.into_iter().collect();
     let unique: BTreeSet<&String> = requires.values().flatten().collect();
     let mut out = BTreeMap::new();
     for cap in unique {
@@ -884,13 +1209,42 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
             "# AI-hint: GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\nConditionPathExists=/etc/mios/blade.d/{cap}\n"
         ));
     }
+    // An OR cannot be one file per capability: systemd ANDs unprefixed
+    // conditions, so each any_of unit gets its own drop-in whose `|`-prefixed
+    // lines are ORed (and ANDed with any unprefixed capability on the unit).
+    for (service, caps) in &any_of {
+        if caps.is_empty() {
+            return Err(UnitGenError::GoldenMaster(format!(
+                "blade.any_of.{service}: lists no capability"
+            )));
+        }
+        if requires.contains_key(service) {
+            return Err(UnitGenError::GoldenMaster(format!(
+                "{service} is in both [blade.requires] and [blade.any_of]"
+            )));
+        }
+        let mut body = format!(
+            "# AI-hint: GENERATED systemd any-of capability drop-in for {service} (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\n"
+        );
+        for cap in caps {
+            body.push_str(&format!("ConditionPathExists=|/etc/mios/blade.d/{cap}\n"));
+        }
+        out.insert(format!("{DROPINS}/blade-any-{service}.conf"), body);
+    }
+    // k3s/Pacemaker placement is an AND of node labels; it cannot express the
+    // opt-in alternative, so an any_of unit places by its archetype-granted caps.
+    let mut placement = requires.clone();
+    for (service, caps) in &any_of {
+        let granted: Vec<String> = caps.iter().filter(|c| !opt_in.contains(*c)).cloned().collect();
+        placement.insert(service.clone(), granted);
+    }
     let mut selectors = String::from(
         "# AI-hint: GENERATED k3s nodeSelectors/tolerations from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.\n# Rendered by mios-unit-gen blade-dropins.\nservices:\n"
     );
     let mut pcs = String::from(
         "# AI-hint: GENERATED Pacemaker location constraint rules from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.\n# Rendered by mios-unit-gen blade-dropins.\n"
     );
-    for (service, caps) in &requires {
+    for (service, caps) in &placement {
         selectors.push_str(&format!("  {service}:\n    nodeSelector:\n"));
         for cap in caps {
             selectors.push_str(&format!("      mios.capability/{cap}: \"true\"\n"));
@@ -1084,6 +1438,12 @@ pub fn project_deployment(
         DeploymentKind::Keybindings => render_keybindings(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
+        DeploymentKind::RoleUnits => BTreeMap::from([(
+            role_units::ROLE_UNITS_JSON.to_owned(),
+            role_units::render_role_units(&fs::read_to_string(
+                toml_override.unwrap_or(&root.join(SSOT)),
+            )?)?,
+        )]),
         DeploymentKind::BladeDropins => render_blade_dropins(&fs::read_to_string(
             toml_override.unwrap_or(&root.join(SSOT)),
         )?)?,
@@ -1110,6 +1470,17 @@ pub fn project_deployment(
                 &fs::read_to_string(root.join(HA_BACKEND_PRESET))?,
             )?,
         )]),
+        DeploymentKind::UserPreset => {
+            let ssot = fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?;
+            let bad = user_preset::user_scope_violations(&ssot, Some(root))?;
+            if !bad.is_empty() {
+                return Err(UnitGenError::GoldenMaster(bad.join("\n")));
+            }
+            BTreeMap::from([(
+                user_preset::USER_PRESET.to_owned(),
+                user_preset::render_user_preset(&ssot)?,
+            )])
+        }
         DeploymentKind::IpaEnroll => BTreeMap::from([(
             IPA_ENROLL_ENV.to_owned(),
             render_ipa_enroll(&fs::read_to_string(
@@ -1121,6 +1492,7 @@ pub fn project_deployment(
             BTreeMap::from([
                 (BOOTC_INSTALL_CONF.to_owned(), render_bootc_install(&ssot)?),
                 (REPART_ROOT_CONF.to_owned(), render_repart_root(&ssot)?),
+                (BIB_DISK_YAML.to_owned(), render_disk_yaml(&ssot)?),
             ])
         }
     };
@@ -1191,11 +1563,69 @@ pub struct SsotRoot {
 #[derive(Deserialize, Debug, Clone)]
 pub struct SecurityTable {
     pub privileged_units: Option<PrivilegedUnitsRoster>,
+    pub sandbox_baseline: Option<SandboxBaseline>,
+}
+
+/// `[security.sandbox_baseline]`: deny-by-default directives baked into every
+/// long-running `.service` the generator renders. `enabled = false` (the
+/// vendor default until the shipped units are regenerated) keeps the renderer
+/// a pure projection; the unconfined roster and `[units.<n>.Service.sandbox]`
+/// are the two exits.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct SandboxBaseline {
+    pub enabled: Option<bool>,
+    /// `Key=Value` lines, emitted in this order; an empty value is legal
+    /// (`CapabilityBoundingSet=` drops every capability).
+    pub directives: Option<Vec<String>>,
+}
+
+/// Append the baseline to a `[Service]` body: skip keys the unit already
+/// declares, apply `sandbox` overrides (string = replace, `""`/false = omit,
+/// array = repeated lines), then emit overrides naming keys outside the
+/// baseline (e.g. `ReadWritePaths`) after it.
+fn push_sandbox_baseline(
+    out: &mut String,
+    baseline: &SandboxBaseline,
+    declared: &BTreeMap<&str, &toml::Value>,
+    sandbox: Option<&toml::value::Table>,
+) {
+    let empty = toml::value::Table::new();
+    let sandbox = sandbox.unwrap_or(&empty);
+    let mut seen: Vec<&str> = Vec::new();
+    let emit = |out: &mut String, k: &str, v: &toml::Value| match v {
+        toml::Value::String(s) if !s.is_empty() => out.push_str(&format!("{k}={s}\n")),
+        toml::Value::Array(a) => {
+            for i in a.iter().filter_map(|i| i.as_str()) {
+                out.push_str(&format!("{k}={i}\n"));
+            }
+        }
+        toml::Value::Boolean(true) => out.push_str(&format!("{k}=yes\n")),
+        _ => {}
+    };
+    for line in baseline.directives.iter().flatten() {
+        let (k, default) = line.split_once('=').unwrap_or((line.as_str(), ""));
+        seen.push(k);
+        if declared.contains_key(k) {
+            continue;
+        }
+        match sandbox.get(k) {
+            Some(v) => emit(out, k, v),
+            None if default.is_empty() => out.push_str(&format!("{k}=\n")),
+            None => out.push_str(&format!("{k}={default}\n")),
+        }
+    }
+    for (k, v) in sandbox {
+        if !seen.contains(&k.as_str()) && !declared.contains_key(k.as_str()) {
+            emit(out, k, v);
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct PrivilegedUnitsRoster {
     pub unconfined: Option<Vec<String>>,
+    pub root: Option<Vec<String>>,
+    pub legacy_root: Option<Vec<String>>,
 }
 
 /// systemd expands `${VAR}` only in Exec*= command lines, and `${VAR:-default}`
@@ -1483,12 +1913,24 @@ fn render_units_mode(
     ssot_toml: &str,
     keep_bake: bool,
 ) -> Result<BTreeMap<String, String>, UnitGenError> {
+    validate_units_schema(ssot_toml)?;
+    // `base = "<name>"` (task 1979) expands first so the derivations and the
+    // ordering check see every directive; `extends` (task 1973) resolves below.
+    let expanded = unit_bases::expand(ssot_toml)?;
+    let ssot_toml = &role_units::with_derived_wants(expanded.as_str())?;
+    let bound = service_account::bind(ssot_toml)?;
+    let ssot_toml = bound.as_str();
+    let order = ordering::check_ordering(ssot_toml, None)?;
+    if order.failed() {
+        return Err(UnitGenError::Ordering(order.errors().join("; ")));
+    }
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
     let exports = Exports::new();
     let mut rendered = BTreeMap::new();
 
+    let roster = root.security.as_ref().and_then(|s| s.privileged_units.as_ref());
     let unconfined_units: Vec<String> = root
         .security
         .as_ref()
@@ -1496,9 +1938,30 @@ fn render_units_mode(
         .and_then(|p| p.unconfined.clone())
         .unwrap_or_default();
 
-    if let Some(units) = root.units {
+    let privilege_roster = privilege::PrivilegeRoster {
+        root: roster.and_then(|p| p.root.clone()),
+        unconfined: None,
+        legacy_root: roster.and_then(|p| p.legacy_root.clone()),
+    };
+    let privilege_roster = privilege::PrivilegeRoster {
+        unconfined: Some(unconfined_units.clone()),
+        ..privilege_roster
+    };
+    let baseline: Option<SandboxBaseline> = root
+        .security
+        .as_ref()
+        .and_then(|s| s.sandbox_baseline.clone())
+        .filter(|b| b.enabled.unwrap_or(false));
+
+    if let Some(mut units) = root.units {
+        unit_base::apply(&mut units, doc.get("unit_bases")).map_err(UnitGenError::GoldenMaster)?;
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
+                // Roster-only tables (external=true, preset keys) author no unit body.
+                if !sections.values().any(toml::Value::is_table) {
+                    continue;
+                }
+                privilege::check_root_service(&filename, sections, &privilege_roster)?;
                 let mut out = String::new();
                 if let Some(comment_val) = sections.get("comment").and_then(|v| v.as_str()) {
                     out.push_str(comment_val);
@@ -1565,9 +2028,8 @@ fn render_units_mode(
                             existing_keys.insert(k, v);
                             match v {
                                 toml::Value::String(s) => {
-                                    let s = resolve_port_placeholders(
-                                        k, s, ports, keep_bake, &exports,
-                                    );
+                                    let s =
+                                        resolve_port_placeholders(k, s, ports, keep_bake, &exports);
                                     out.push_str(&format!("{}={}\n", k, s));
                                 }
                                 toml::Value::Array(arr) => {
@@ -1596,10 +2058,23 @@ fn render_units_mode(
                             }
                         }
 
-                        // No hardening baseline is injected: a generator that
-                        // adds undeclared directives is not a projection.
-                        // See tasks.jsonl task_267.
-                        let _ = (is_service, is_unconfined, &existing_keys);
+                        // Baseline only when [security.sandbox_baseline] is
+                        // enabled (task_267: off = pure projection; task 1965).
+                        if let (true, false, true, Some(b)) = (
+                            is_service,
+                            is_unconfined,
+                            filename.ends_with(".service")
+                                && existing_keys.get("Type").and_then(|v| v.as_str())
+                                    != Some("oneshot"),
+                            baseline.as_ref(),
+                        ) {
+                            push_sandbox_baseline(
+                                &mut out,
+                                b,
+                                &existing_keys,
+                                table.get("sandbox").and_then(|v| v.as_table()),
+                            );
+                        }
                     }
                 }
                 if !out.is_empty() {
@@ -2120,7 +2595,7 @@ mod tests {
     fn mobile_keybindings_project_all_surfaces() {
         let ssot = include_str!("../../../../usr/share/mios/mios.toml");
         let profiles = super::render_keybindings(ssot).unwrap();
-        assert_eq!(profiles.len(), 11);
+        assert_eq!(profiles.len(), 12);
         assert!(
             profiles["usr/share/mios/tmux/mios-keys.tmux.conf"].contains(" Tab send-keys BTab\n")
         );
@@ -2239,7 +2714,7 @@ mod tests {
         assert_eq!(
             super::project_deployment(root.path(), super::DeploymentKind::Keybindings, false, None)
                 .unwrap(),
-            11
+            12
         );
         super::project_deployment(root.path(), super::DeploymentKind::Keybindings, true, None)
             .unwrap();
@@ -2628,5 +3103,42 @@ worker_memory_mib = 3072
             ),
             "25s"
         );
+    }
+}
+
+#[cfg(test)]
+mod units_schema_tests {
+    use super::*;
+
+    const GOOD: &str = r#"[units."a.service".Unit]
+Description = "A"
+[units."a.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/bin/a --port ${MIOS_PORT_X}"
+[units."a.service".Install]
+WantedBy = "multi-user.target"
+"#;
+
+    #[test]
+    fn typed_schema_accepts_good_and_keeps_port_placeholders() {
+        assert_eq!(validate_units_schema(GOOD).unwrap(), 1);
+        assert!(render_units(GOOD).unwrap()["a.service"].contains("${MIOS_PORT_X}"));
+    }
+
+    #[test]
+    fn typed_schema_reports_a_span_for_bad_shapes() {
+        let bad_type = GOOD.replace("\"oneshot\"", "{ a = 1 }");
+        let e = validate_units_schema(&bad_type).unwrap_err().to_string();
+        assert!(e.contains("--> mios.toml:4:1") && e.contains("Type"), "{e}");
+        let wrong_section = GOOD.replace("a.service", "a.timer");
+        let e = validate_units_schema(&wrong_section).unwrap_err().to_string();
+        assert!(e.contains("only valid in a .service unit"), "{e}");
+        assert!(render_units(&wrong_section).is_err());
+    }
+
+    #[test]
+    fn shipped_ssot_validates() {
+        let ssot = include_str!("../../../../usr/share/mios/mios.toml");
+        assert!(validate_units_schema(ssot).unwrap() > 60);
     }
 }

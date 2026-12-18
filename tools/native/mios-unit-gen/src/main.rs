@@ -34,7 +34,11 @@ fn read_ssot(root: &Path) -> String {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> miette::Result<()> {
+    run().map_err(|e| miette::miette!("{e}"))
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     if args.get(1).is_some_and(|arg| arg == "keybindings")
         && args.iter().any(|arg| arg == "--emit-json")
@@ -61,6 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find(|pair| pair[0] == "--root")
         .map(|pair| PathBuf::from(&pair[1]))
         .unwrap_or_else(repo_root);
+    if args.iter().any(|arg| arg == "--emit-preset") {
+        std::process::exit(mios_unit_gen::preset::run(&args, &root));
+    }
     if args.get(1).is_some_and(|arg| arg == "operator-identity") {
         let mut i = 2;
         while i < args.len() {
@@ -96,8 +103,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    if args.get(1).is_some_and(|arg| arg == "windows-quadlets") {
+        let write = args.iter().any(|arg| arg == "--write");
+        let changed = mios_unit_gen::windows_quadlet::project_windows_quadlets(&root, write)?;
+        for f in &changed {
+            eprintln!("  {} {f}", if write { "wrote" } else { "DRIFTED" });
+        }
+        println!("[mios-unit-gen] windows-quadlets: {} file(s) {}", changed.len(), if write { "written" } else { "differ" });
+        if !write && !changed.is_empty() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--ordering") {
+        let report = mios_unit_gen::ordering::check_ordering(
+            &read_ssot(&root),
+            Some(&root.join("usr/share/containers/systemd")),
+        )?;
+        for (u, d) in &report.races {
+            eprintln!("  RACE  {u}: Requires={d} without After={d}");
+        }
+        if report.failed() {
+            for e in report.errors() {
+                eprintln!("  ORDER {e}");
+            }
+            std::process::exit(1);
+        }
+        let body = report.order.join("\n") + "\n";
+        match args.iter().position(|a| a == "--emit") {
+            Some(i) => fs::write(args.get(i + 1).ok_or("--emit requires a file")?, body)?,
+            None => print!("{body}"),
+        }
+        eprintln!(
+            "[mios-unit-gen] ordering: {} units acyclic, {} requires-without-after",
+            report.order.len(),
+            report.races.len()
+        );
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--list-projections") {
-        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings");
+        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nuser-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units");
         return Ok(());
     }
     let deployment = match args.get(1).map(String::as_str) {
@@ -106,9 +151,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("uki-cmdline") => Some(DeploymentKind::UkiCmdline),
         Some("cockpit") => Some(DeploymentKind::Cockpit),
         Some("ha-backend-preset") => Some(DeploymentKind::HaBackendPreset),
+        Some("user-preset") => Some(DeploymentKind::UserPreset),
         Some("ipa-enroll") => Some(DeploymentKind::IpaEnroll),
         Some("bootc-install") => Some(DeploymentKind::BootcInstall),
         Some("keybindings") => Some(DeploymentKind::Keybindings),
+        Some("role-units") => Some(DeploymentKind::RoleUnits),
         _ => None,
     };
     if let Some(kind) = deployment {
@@ -366,6 +413,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ha-backend-preset | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
+    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ha-backend-preset | user-preset | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
     Ok(())
 }

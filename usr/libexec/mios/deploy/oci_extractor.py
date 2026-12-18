@@ -21,6 +21,7 @@ import os
 import shutil
 import stat
 import sys
+import tempfile
 import tarfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -115,14 +116,14 @@ class OciExtractorEngine:
         self,
         image_archive: Optional[str] = None,
         oci_layout_dir: Optional[str] = None,
-        dest_rootfs: str = "/tmp/mios-rootfs",
+        dest_rootfs: Optional[str] = None,
         stream: bool = True,
         dry_run: bool = False,
         mock: bool = False,
     ):
         self.image_archive = image_archive
         self.oci_layout_dir = oci_layout_dir
-        self.dest_rootfs = os.path.abspath(dest_rootfs)
+        self.dest_rootfs = os.path.abspath(dest_rootfs or tempfile.mkdtemp(prefix="mios-rootfs-"))
         self.stream = stream
         self.dry_run = dry_run
         self.mock = mock
@@ -243,7 +244,7 @@ class OciExtractorEngine:
             tinfo.mode = 0o755
             tar.addfile(tinfo, io.BytesIO(content))
 
-            # /tmp/obsolete.txt (to be whited out in Layer 2)
+            # tmp/obsolete.txt (to be whited out in Layer 2)
             content = b"old file\n"
             tinfo = tarfile.TarInfo(name="tmp/obsolete.txt")
             tinfo.size = len(content)
@@ -388,7 +389,7 @@ def main() -> int:
     )
     parser.add_argument("--image-archive", help="Path to OCI image .tar archive")
     parser.add_argument("--oci-layout", help="Path to OCI directory layout")
-    parser.add_argument("--dest-rootfs", default="/tmp/mios-rootfs", help="Destination rootfs directory")
+    parser.add_argument("--dest-rootfs", default=None, help="Destination rootfs directory (default: a fresh private temp dir)")
     parser.add_argument("--stream", action="store_true", default=True, help="Stream extraction without intermediate buffer")
     parser.add_argument("--dry-run", action="store_true", help="Simulate layer extraction without writing files")
     parser.add_argument("--mock", action="store_true", help="Run deterministic mock extraction for CI testing")

@@ -1,0 +1,8 @@
+#!/bin/bash
+# AI-hint: [oobe] command of mios.wsl: runs once as root at first `wsl --install --from-file mios.wsl` launch; ensures the uid 1000 mios user exists and has an expired password so the first login sets it.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-wsl-export
+set -euo pipefail
+id -u mios >/dev/null 2>&1 || useradd -m -u 1000 -G wheel -s /bin/bash mios
+passwd -d mios >/dev/null 2>&1 || true
+chage -d 0 mios 2>/dev/null || true
+echo "[wsl-setup] user mios ready"

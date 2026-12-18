@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 
@@ -105,7 +106,7 @@ def _pick_agent(role: str) -> tuple[str, dict]:
     if cfg.get("health_gate"):
         _c = _NODE_LIVE.get(name)
         if not (_c and _c[1]):  # not confirmed reachable -> fall back to BACKEND
-            _fb_model = (os.environ.get("MIOS_AI_MODEL") or "").strip()
+            _fb_model = (env_str("MIOS_AI_MODEL") or "").strip()
             cfg = {**cfg, "endpoint": "", **({"model": _fb_model} if _fb_model else {})}
     return name, cfg
 

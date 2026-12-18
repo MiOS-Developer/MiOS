@@ -6,8 +6,9 @@ append = "rd.driver.blacklist=nouveau modprobe.blacklist=nouveau iommu=pt"
 mountpoint = "/"
 minsize = "150 GiB"
 
-[customizations.installer.modules]
-disable = ["org.fedoraproject.Anaconda.Modules.Users"]
+# The Anaconda Users module parses the kickstart `user` and `sshkey` lines
+# that `miosd artifact-build iso` appends; it must stay enabled, or those
+# lines are dropped and the installed system has no [identity] account.
 
 [customizations.installer.kickstart]
 contents = """

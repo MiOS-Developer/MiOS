@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = "internal-private-path-and-credential-marker"
 PIPE = "usr/lib/mios/agent-pipe/server.py"
 PORTAL = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py"
+PORTAL_CONFIG = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py"
 GATEWAY = "usr/lib/mios/gateway-agent/server.py"
 CRAWL = "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py"
 CONFIG = "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py"
@@ -101,7 +102,7 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await scope["ast_review_endpoint"](request)).content["review_id"], "existing")
 
     async def test_portal_configuration_failures_and_success(self):
-        config = SimpleNamespace(to_toml=Mock(side_effect=RuntimeError(MARKER)), write_user_config=Mock(), validate_config=Mock(return_value=(True, [])),
+        config = SimpleNamespace(to_toml=Mock(side_effect=RuntimeError(MARKER)), write_user_config=Mock(), validate_config=Mock(return_value=(True, [])), config_field_errors=Mock(return_value=[]),
                                  TiersUnresolved=type("TiersUnresolved", (RuntimeError,), {}),
                                  AmbiguousRedactedArray=type("AmbiguousRedactedArray", (ValueError,), {}),
                                  REDACTED_ARRAY_REFUSAL=constant(CONFIG, "REDACTED_ARRAY_REFUSAL"),
@@ -112,8 +113,8 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
         toml = SimpleNamespace(load_merged=Mock(return_value={}))
         read = handlers(SETTINGS, ["in_use"], config=config, hashlib=hashlib, fresh=lambda: None)["in_use"]
         settings = SimpleNamespace(in_use=read, CHANGED_MEANWHILE=constant(SETTINGS, "CHANGED_MEANWHILE"))
-        scope = handlers(PORTAL, ["get_portal_config", "post_portal_config"], asyncio=asyncio, _portal_authed=lambda request: True, run_db_reseed_bg=lambda: None,
-                         PORTAL_REQUIRE_LOGIN=True, PORTAL_PASSWORD="fixture-portal-login")
+        portal = SimpleNamespace(_portal_authed=lambda request: True, PORTAL_REQUIRE_LOGIN=True, PORTAL_PASSWORD="fixture-portal-login")  # portal_config reads these from portal.py
+        scope = handlers(PORTAL_CONFIG, ["get_portal_config", "post_portal_config"], asyncio=asyncio, _p=lambda: portal, run_db_reseed_bg=lambda: None)
         request = SimpleNamespace(body=AsyncMock(return_value=b"[identity]\nusername='mios'\n"), headers={})
         background = SimpleNamespace(add_task=Mock())
         with patch.dict(sys.modules, {"mios_toml": toml, "mios_pipe.kernel.config": config, "mios_pipe.routing": SimpleNamespace(portal_settings=settings)}):
@@ -149,7 +150,7 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
             # The save proves the Portal's login to the root helper (an operator-tier key is
             # queued only with it); a Portal without a login hands over no proof at all.
             self.assertEqual(config.write_user_config.call_args.kwargs["proof"], "fixture-portal-login")
-            scope["PORTAL_REQUIRE_LOGIN"] = False
+            portal.PORTAL_REQUIRE_LOGIN = False
             self.assertEqual((await scope["post_portal_config"](request, background)).content, {"status": "ok"})
             self.assertFalse(config.write_user_config.call_args.kwargs["proof"])
 

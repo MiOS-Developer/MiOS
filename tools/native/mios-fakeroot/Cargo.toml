@@ -1,0 +1,12 @@
+# AI-hint: Cargo manifest for mios-fakeroot -- test-support crate: tempdir fake root + PATH-shimmed podman/systemctl/bootc/flatpak/mokutil that record argv, so a firstboot port is proven to issue bash's external-command sequence and filesystem effects. Test-only; never installed.
+# AI-related: tools/native/Cargo.toml, tools/native/mios-fakeroot/src/lib.rs, tests/test-task-1702-build-hermetic-fake-root.py, usr/libexec/mios/mios-ai-firstboot
+
+[package]
+name = "mios-fakeroot"
+version.workspace = true
+edition.workspace = true
+description = "Hermetic fake-root and recorded-invocation harness for firstboot port characterization tests"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

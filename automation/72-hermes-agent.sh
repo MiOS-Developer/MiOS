@@ -160,7 +160,55 @@ for _req in ${_REQ_FILES}; do
     [[ -f "$_req" ]] || { mios_err "Missing agent runtime requirements: $_req"; exit 1; }
     _REQ_ARGS+=(-r "$_req")
 done
+# --- hash-locked offline install (Law 12 BAKE-NOT-FETCH) -----------------------
+# [packages.ai].python_lock names a pinned requirements.lock (name==ver with
+# --hash=sha256:). When present, the venv is built ONLY from vendored wheels:
+# --no-index --only-binary=:all: --require-hashes, no retry, no network. The
+# resolved package set is then verified against the lock and written to the SBOM
+# so two builds provably carry the same set.
+# LOCKED-INSTALL-BEGIN
+_PY_LOCK_REL="$(get_package_list_setting ai python_lock 2>/dev/null | tr -d '[:space:]' || true)"
+_PY_LOCK="${MIOS_HERMES_LOCK:-${_PY_LOCK_REL:+/${_PY_LOCK_REL#/}}}"
+SBOM_DIR="${MIOS_AGENT_SBOM_DIR:-/usr/share/mios/sbom}"
+_locked_install() {
+    local wheels="${MIOS_VENDORED_WHEELS:-/usr/share/mios/vendored/wheels/}" pip="${VENV_DIR}/bin/pip"
+    grep -q -- '--hash=sha256:' "$_PY_LOCK" \
+        || { mios_err "Lock ${_PY_LOCK} carries no --hash=sha256 entries"; return 1; }
+    "$pip" install --no-input --disable-pip-version-check --no-index --find-links="$wheels" \
+        --only-binary=:all: --require-hashes --no-deps -r "$_PY_LOCK" || return 1
+    "$pip" install --no-input --disable-pip-version-check --no-index --no-build-isolation \
+        --no-deps "${INSTALL_TARGET[@]}" || return 1
+    install -d -m 0755 "$SBOM_DIR"
+    "${VENV_DIR}/bin/python3" - "$_PY_LOCK" "${SBOM_DIR}/agent-venv-packages.txt" <<'PY' || return 1
+import platform, re, sys, hashlib
+from importlib import metadata
+norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+want = {}
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*([A-Za-z0-9._-]+)==([^\s;\\]+)(?:\s*;\s*platform_machine==\"(\w+)\")?", line)
+    if m and m[3] in (None, platform.machine()):
+        want[norm(m[1])] = m[2]
+have = {norm(d.metadata["Name"]): d.version for d in metadata.distributions()}
+missing = sorted(k for k, v in want.items() if have.get(k) != v)
+if missing:
+    sys.exit("venv differs from lock: " + ", ".join(missing))
+body = "".join(f"{k}=={have[k]}\n" for k in sorted(have))
+open(sys.argv[2], "w").write(body + "# sha256 " + hashlib.sha256(body.encode()).hexdigest() + "\n")
+PY
+}
+# LOCKED-INSTALL-END
 _venv_pip_ok=""
+if [[ -n "$_PY_LOCK" ]]; then
+    if [[ -f "$_PY_LOCK" ]]; then
+        _locked_install || { mios_err "Hash-locked offline agent-venv install failed"; exit 1; }
+        _venv_pip_ok=1
+    elif [[ "${MIOS_ONLINE_BUILD:-0}" != "1" ]]; then
+        mios_err "Python lock ${_PY_LOCK} missing; offline bakes require the hash-locked wheel set"
+        exit 1
+    else
+        mios_warn "Python lock ${_PY_LOCK} missing; online build falls back to unlocked resolve"
+    fi
+fi
 # Retries may fall back to the package index only on an explicitly online
 # build; an offline bake keeps --no-index on every attempt so it never
 # silently reaches the network.
@@ -169,6 +217,7 @@ if [[ "${MIOS_ONLINE_BUILD:-0}" == "1" ]]; then
     _PIP_ARGS_RETRY="${PIP_OFFLINE_ARGS//--no-index/}"
 fi
 for _venv_attempt in 1 2 3; do
+    [ -n "${_venv_pip_ok}" ] && break
     _pa="${PIP_OFFLINE_ARGS}"
     [ "${_venv_attempt}" -ge 2 ] && _pa="${_PIP_ARGS_RETRY}"
     if "${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check --no-build-isolation ${_pa} ${PIP_CONSTRAINTS_ARG} \

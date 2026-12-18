@@ -1,4 +1,12 @@
-# AI-hint: Configures kernel arguments to enable nested virtualization (KVM/EPT/Shadow VMCS) for x86_64 architectures, allowing nested VMs or Podman machines to...
+# AI-hint: Folded kargs.d drop-in (task_3660, ADR-0030): nested virtualisation and VFIO ignore_msrs arguments; order and duplicates of the 2 source files preserved.
 # AI-doc: usr/share/doc/mios/manual/kargs.d.md
+# Folded from: 16-nested-virt.toml 20-vfio.toml
 match-architectures = ["x86_64"]
-kargs = ["kvm_intel.nested=1", "kvm_intel.ept=1", "kvm_intel.enable_shadow_vmcs=1", "kvm_amd.nested=1"]
+kargs = [
+    "kvm_intel.nested=1",
+    "kvm_intel.ept=1",
+    "kvm_intel.enable_shadow_vmcs=1",
+    "kvm_amd.nested=1",
+    "kvm.ignore_msrs=1",
+    "vfio_pci.ids=",
+]

@@ -11,6 +11,7 @@ mios-resolver = { path = "../../../tools/native/mios-resolver" }
 clap = { workspace = true, features = ["cargo"] }
 toml.workspace = true
 toml_edit.workspace = true
+thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
@@ -23,6 +24,7 @@ flate2 = "1"
 tar = "0.4"
 mios-build = { path = "../mios-build" }
 mios-config = { path = "../mios-config" }
+miette.workspace = true
 mios-unit-gen = { path = "../../../tools/native/mios-unit-gen" }
 # The headless-Blade toggle core, shared with mios-launch (`miosd headless`).
 mios-service-core = { path = "../../../tools/native/mios-service-core" }
@@ -35,3 +37,4 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 
 [dev-dependencies]
 tempfile.workspace = true
+trycmd = "0.14"

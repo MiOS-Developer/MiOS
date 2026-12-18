@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import pwd
 import re
 import time
@@ -140,7 +141,9 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     cats = {name: {"members": _strs(c.get("members")), "doc": _text(c.get("doc"), 600)}
             for name, c in _table(ports_raw, "categories").items() if isinstance(c, dict)}
     serve = _table(merged, "tailscale", "serve")
-    routes = {rid: {"enabled": r.get("enabled") is True, "proto": _text(r.get("proto"), 16), "path": _text(r.get("path"), 200),
+    dflt = _table(serve, "defaults")
+    routes = {rid: {"enabled": r.get("enabled") is True, "proto": _text(r.get("proto", dflt.get("proto")), 16),
+                    "path": _text(r.get("path", dflt.get("path")), 200),
                     "front_door": r.get("front_door") is True, "upstream": _text(r.get("upstream"), 64),
                     "require_auth": r.get("require_auth") is True}
               for rid, r in _table(serve, "routes").items() if isinstance(r, dict)}
@@ -160,7 +163,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins",
                                           "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
-            "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
+            "public_host": env_str("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
             "services": {"enabled": svc.get("enabled") is True, "items": items},

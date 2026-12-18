@@ -114,6 +114,33 @@ except ImportError:
 
 pq_MIOS_TOML_RELATIVE = "usr/share/mios/mios.toml"
 
+def pq_derived_roster_problems(root, toml_path, declared_root):
+    """Derive the privileged roster from the unit files; report any unit not declared."""
+    if tomllib is None:
+        return []
+    with open(toml_path, "rb") as f:
+        sec = tomllib.load(f).get("security", {}).get("privileged_quadlets", {})
+    declared = set(declared_root) | set(sec.get("elevated", []))
+    directives = sec.get("elevation_directives", [])
+    out = []
+    for rel in ("usr/share/containers/systemd", "etc/containers/systemd"):
+        d = os.path.join(root, rel)
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".container"):
+                continue
+            with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+                lines = [l.strip() for l in f if not l.lstrip().startswith("#")]
+            user = next((l.split("=", 1)[1].strip() for l in lines if l.startswith("User=")), "")
+            hits = [x for x in directives if any((l.replace(" ", "").startswith(x.replace(" ", "")) and not (x.endswith("=") and l.strip() == x)) or
+                    (x.startswith("--") and x in l) for l in lines)]
+            if (user in ("", "root", "0") or hits) and name not in declared:
+                why = f"carries {hits[0]}" if hits else f"runs as root (User={user})"
+                out.append(f"VIOLATION: Quadlet '{name}' {why} but is in neither [security.privileged_quadlets].root nor .elevated")
+    return out
+
+
 def pq_main() -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT", os.environ.get("MIOS_TOML_ROOT", "."))
     path = os.path.join(root, pq_MIOS_TOML_RELATIVE)
@@ -165,6 +192,7 @@ def pq_main() -> int:
                         root_entries.append((unit_name, comment))
 
     problems = []
+    problems.extend(pq_derived_roster_problems(root, path, {u for u, _ in root_entries}))
 
     if max_privileged_root is None:
         problems.append("VIOLATION: [security.privileged_quadlets].max_privileged_root is not declared")
@@ -208,10 +236,8 @@ su_TOML = "usr/share/mios/mios.toml"
 # not count as the port's canonical address.
 su__PORT_VAR = re.compile(r"\$\{MIOS_PORTS_([A-Z0-9_]+)\}")
 
-def su_port_keys(data: dict) -> set:
-    """Numeric [ports] keys. stack_id is an offset, not a port."""
-    ports = (data.get("ports") or {})
-    return {k for k, v in ports.items() if isinstance(v, int) and k != "stack_id"}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mios_port_keys import port_keys as su_port_keys  # noqa: E402  -- one shared derivation (task_3479)
 
 def su_covered_ports(data: dict) -> set:
     """Port keys templated by at least one [urls] string."""
@@ -832,6 +858,36 @@ import json
 import subprocess
 import shlex
 
+def rt_direct_binary(root, built=None):
+    """The mios-resolver the third leg runs: the in-tree build, else the
+    configured or installed one; None when this host has none."""
+    cands = [built] if built else []
+    d = os.environ.get("MIOS_NATIVE_BIN_DIR")
+    if d:
+        cands.append(os.path.join(d, "mios-resolver"))
+    cands += ["/usr/libexec/mios/mios-resolver", "/usr/bin/mios-resolver"]
+    return next((c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)), None)
+
+
+def rt_crate_json_exports(binary, root, env):
+    """The crate's `--emit json` `exports` map, run under the pinned layer env."""
+    out = subprocess.check_output([binary, "--emit", "json", "--root", root], env=env,
+                                  stderr=subprocess.DEVNULL, timeout=120).decode("utf-8")
+    return {k: str(v) for k, v in json.loads(out)["exports"].items()}
+
+
+def rt_diff_exports(want, got, ignore, label):
+    """Mismatch lines between two export maps; empty and absent are equal."""
+    out = []
+    for k in sorted(set(want) | set(got)):
+        if k in ignore:
+            continue
+        a, b = want.get(k) or "", got.get(k) or ""
+        if a != b:
+            out.append(f"[{label}] Var {k}: pure Python {a!r}, crate {b!r}")
+    return out
+
+
 def rt_main():
     root = os.environ.get("MIOS_DRIFT_ROOT")
     if not root:
@@ -1005,6 +1061,19 @@ def rt_main():
             if k not in ignore_vars and pure_exports.get(k) != on_native.get(k):
                 mismatches.append(f"[mios_toml.py on mios-resolver's tree] Var {k}: pure Python {pure_exports.get(k)!r}, on the native tree {on_native.get(k)!r}")
 
+    # Third leg: the crate's own `--emit json` against pure Python, with no
+    # userenv.sh between them. Absent binary => the two-way python==bash result
+    # above stands. crate==python and python==bash together give crate==bash.
+    direct = rt_direct_binary(root, native)
+    if direct:
+        try:
+            crate_exp = rt_crate_json_exports(direct, root, env)
+        except Exception as e:
+            mismatches.append(f"[mios-resolver --emit json] cannot run {direct}: {e}")
+        else:
+            tiers.append(("mios-resolver --emit json", None, direct))
+            mismatches.extend(rt_diff_exports(pure_exports, crate_exp, ignore_vars, "mios-resolver --emit json"))
+
     if mismatches:
         for m in mismatches:
             print(f"  [resolver-twin] {m}", file=sys.stderr)
@@ -1013,7 +1082,58 @@ def rt_main():
     print(f"SUCCESS: resolvers are equivalent ({', '.join(t[0] for t in tiers)})!")
     sys.exit(0)
 
-_GATES = {"container-names": cn_main, "privileged-quadlets": pq_main, "service-urls": su_main, "daemon-governor": dg_main, "firstboot-degrade-open": fdo_main, "firstboot-provisioners": fp_main, "verify-images": vi_main, "resolver-twin": rt_main}
+def es_unit_files(root: str) -> list:
+    base = os.path.join(root, "usr/lib/systemd/system")
+    out = []
+    for dirpath, _dirs, names in os.walk(base):
+        out += [os.path.join(dirpath, n) for n in names if n.endswith((".service", ".path", ".conf"))]
+    return sorted(out)
+
+
+def es_check(root: str, built: set) -> tuple:
+    """(count, findings): every ExecStart-family libexec target must exist and be executable."""
+    pat = re.compile(r"^\s*(Exec\w+)=\s*([-+@!:]*)(/usr/libexec/mios/\S+)")
+    count, bad = 0, []
+    for path in es_unit_files(root):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for num, line in enumerate(fh, 1):
+                m = pat.match(line)
+                if not m:
+                    continue
+                count += 1
+                target = m.group(3)
+                sub = target[len("/usr/libexec/mios/"):]
+                full = os.path.join(root, target.lstrip("/"))
+                if sub in built:
+                    continue
+                if not os.path.exists(full):
+                    bad.append("%s:%d %s=%s dangling (no %s and not in [unit_projection].built_libexec)" % (rel, num, m.group(1), target, target.lstrip("/")))
+                elif not (os.path.isfile(full) and os.access(full, os.X_OK)):
+                    bad.append("%s:%d %s=%s is not an executable file" % (rel, num, m.group(1), target))
+    return count, bad
+
+
+def es_main() -> int:
+    root = os.environ.get("MIOS_DRIFT_ROOT") or os.getcwd()
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        up = tomllib.load(fh).get("unit_projection", {})
+    built = up.get("built_libexec")
+    if not isinstance(built, list):
+        print("[unit_projection].built_libexec is missing from mios.toml -- the gate has no declared build set")
+        return 1
+    count, bad = es_check(root, set(built))
+    if count == 0:
+        print("no /usr/libexec/mios ExecStart reference found -- the gate has no subject")
+        return 1
+    if bad:
+        print("\n".join(bad))
+        return 1
+    print("%d ExecStart reference(s) into /usr/libexec/mios resolve" % count)
+    return 0
+
+
+_GATES = {"container-names": cn_main, "privileged-quadlets": pq_main, "service-urls": su_main, "daemon-governor": dg_main, "firstboot-degrade-open": fdo_main, "firstboot-provisioners": fp_main, "verify-images": vi_main, "resolver-twin": rt_main, "exec-start-resolves": es_main}
 
 
 def main() -> int:

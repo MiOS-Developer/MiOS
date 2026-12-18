@@ -19,12 +19,85 @@ if ! mkdir -p "$ARTIFACT_DIR"; then
     exit 0
 fi
 
+# Python third-party surface (task_1712): freeze the resolved agent venv into a
+# pinned constraints.lock + CycloneDX component list. Resolved at build, never
+# hand-pinned in the SSOT. Runs before syft so a missing syft cannot skip it.
+# MIOS_SBOM_PY_FREEZE_FILE substitutes a prepared `pip freeze` for the venv.
+_sbom_python_lock() {
+    local toml="${MIOS_TOML:-}" v="${MIOS_VERSION_OVERRIDE:-}"
+    [ -n "$toml" ] || toml="$(_resolve_mios_toml 2>/dev/null || true)"
+    [ -n "$v" ] || v="$(cat /ctx/VERSION 2>/dev/null || echo unknown)"
+    python3 -I - "$toml" "$ARTIFACT_DIR" "$v" <<'PY'
+import hashlib, json, pathlib, subprocess, sys, os, re
+try:
+    import tomllib
+except ImportError:
+    sys.exit("tomllib unavailable")
+toml, out, ver = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+cfg = {}
+if toml and os.path.isfile(toml):
+    cfg = tomllib.loads(pathlib.Path(toml).read_text()).get("sbom", {}).get("python", {})
+venv = cfg.get("venv", "/usr/lib/mios/agents/.venv")
+lock_name = cfg.get("lock_name", "constraints.lock")
+comp_name = cfg.get("components_name", "python-components.cyclonedx.json")
+fz = os.environ.get("MIOS_SBOM_PY_FREEZE_FILE")
+if fz:
+    raw = pathlib.Path(fz).read_text()
+else:
+    py = pathlib.Path(venv) / "bin" / "python3"
+    if not py.is_file():
+        print(f"no agent venv at {venv}; python lock skipped"); sys.exit(0)
+    raw = subprocess.run([str(py), "-m", "pip", "freeze", "--all", "--exclude-editable"],
+                         capture_output=True, text=True, check=True).stdout
+pins = sorted({l.strip() for l in raw.splitlines() if re.fullmatch(r"[A-Za-z0-9_.\-]+==[^\s=;]+", l.strip())},
+              key=str.lower)
+if not pins:
+    sys.exit("python lock: venv resolved zero pinned packages")
+body = "# Generated at build by automation/90-generate-sbom.sh; do not edit.\n" + "\n".join(pins) + "\n"
+digest = hashlib.sha256(body.encode()).hexdigest()
+(out / lock_name).write_text(body)
+comps = []
+for p in pins:
+    n, v = p.split("==", 1)
+    comps.append({"type": "library", "name": n, "version": v,
+                  "purl": f"pkg:pypi/{n.lower().replace('_', '-')}@{v}"})
+(out / comp_name).write_text(json.dumps({
+    "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+    "metadata": {"component": {"type": "application", "name": "mios", "version": ver},
+                 "properties": [{"name": "mios:constraints.lock.sha256", "value": digest}]},
+    "components": comps}, indent=2) + "\n")
+print(f"python lock: {len(pins)} pins, sha256 {digest}")
+PY
+}
+_sbom_python_lock || mios_warn "Python constraints.lock generation failed"
+[ "${MIOS_SBOM_PY_ONLY:-0}" = 1 ] && exit 0
+
 if ! command -v syft &>/dev/null; then
-    # Fedora ships no syft RPM, so the upstream installer is the only route. Given
-    # no version it installs the latest release: nothing here is pinned.
-    mios_log "Syft not found; official install (latest release)"
-    curl -sSfL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 20 https://raw.githubusercontent.com/anchore/syft/main/install.sh 2>/dev/null \
-        | sh -s -- -b /usr/local/bin >/dev/null 2>&1 || true
+    # Fedora ships no syft RPM. Install the newest release from the upstream tarball,
+    # proven by that release's own checksums file ([security.toolchain.syft]); no
+    # installer script is ever piped to a shell. Failure here is non-fatal (SBOM skipped).
+    mios_log "Syft not found; checksum-verified release install"
+    _here_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    _toml_get="${MIOS_TOML_GET:-$_here_root/usr/libexec/mios/mios-toml-get}"
+    _tc() { MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.syft "$1" "" 2>/dev/null; }
+    (
+        # Run under `||` below, so set -e is inert in here: every step is chained with `|| exit`.
+        # shellcheck source=automation/lib/upstream-latest.sh
+        source "$(dirname "$0")/lib/upstream-latest.sh" || exit 1
+        url="$(_tc release_url)"; re="$(_tc tag_re)"; asset="$(_tc asset)"; sums="$(_tc checksums)"
+        [[ -n "$url" && -n "$re" && -n "$asset" && -n "$sums" ]] || { mios_err "SSOT [security.toolchain.syft] incomplete"; exit 1; }
+        case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 1 ;; esac
+        tag="$(mios_latest_git_tag_matching "${url%/releases/download*}.git" "$re")" || exit 1
+        asset="${asset//\{arch\}/$arch}"; asset="${asset//\{tag\}/$tag}"; asset="${asset//\{bare\}/${tag#v}}"
+        sums="${sums//\{tag\}/$tag}"; sums="${sums//\{bare\}/${tag#v}}"
+        tmp="$(mktemp -d)" || exit 1; trap 'rm -rf -- "$tmp"' EXIT
+        scurl -fsSL "${url}/${tag}/${sums}" -o "$tmp/sums" || exit 1
+        sha="$(mios_sha256_from_sums "$tmp/sums" "$asset")" || exit 1
+        mios_fetch_verified "${url}/${tag}/${asset}" "$tmp/$asset" "$sha" "syft ${tag}" || exit $?
+        tar -xzf "$tmp/$asset" -C "$tmp" syft || exit 1
+        install -D -m 0755 "$tmp/syft" /usr/local/bin/syft || exit 1
+        mios_record_resolved syft "$tag" "https://github.com/anchore/syft/releases/tag/${tag}" "$sha"
+    ) || { _rc=$?; [ "$_rc" -eq 3 ] && exit 3; mios_warn "Syft install failed (fetch error)"; }
 fi
 if ! command -v syft &>/dev/null; then
     mios_warn "Syft unavailable"

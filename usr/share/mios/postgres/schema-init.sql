@@ -1449,3 +1449,67 @@ CREATE INDEX IF NOT EXISTS agent_inbox_idempotency ON agent_inbox (idempotency_k
 CREATE INDEX IF NOT EXISTS agent_inbox_status_created ON agent_inbox (status, created_at);
 CREATE INDEX IF NOT EXISTS agent_inbox_source_event ON agent_inbox (source, event_type);
 
+
+-- ===== Consumer manifest (task_941) =====
+-- One line per table that code really reads or writes: `-- consumer: <table> <file>`.
+-- tools/check-testhygiene.py schema-consumers verifies each named tracked file addresses
+-- the table in SQL keyword position (optional schema qualifier) or as a quoted name.
+-- A table with no line and no [schema].unconsumed entry is dead, whatever words collide.
+-- consumer: knowledge automation/support/reattach-knowledge.sh
+-- consumer: agent_memory usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: event usr/lib/mios/agent-pipe/mios_pipe/access/hitlflow.py
+-- consumer: tool_call usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py
+-- consumer: session usr/lib/mios/agent-pipe/mios_pipe/observability/audit.py
+-- consumer: skill usr/lib/mios/agent-pipe/mios_pipe/routing/skills.py
+-- consumer: skill_invocation usr/lib/mios/agent-pipe/mios_pipe/routing/skills.py
+-- consumer: skill_tool_call usr/lib/mios/agent-pipe/mios_pipe/routing/skills.py
+-- consumer: quota_ledger usr/lib/mios/agent-pipe/mios_pipe/access/policy.py
+-- consumer: sys_env usr/libexec/mios/mios-sys-env
+-- consumer: pending_action usr/lib/mios/agent-pipe/mios_pipe/access/hitlflow.py
+-- consumer: run_template usr/lib/mios/agent-pipe/mios_pipe/federation/http_caps.py
+-- consumer: scratch usr/lib/mios/agent-pipe/mios_pipe/context/scratchpad.py
+-- consumer: kanban usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py
+-- consumer: app_install usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py
+-- consumer: alias usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py
+-- consumer: resolves_to usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py
+-- consumer: directory_entry usr/libexec/mios/mios-daemon
+-- consumer: log_digest usr/libexec/mios/mios-daemon
+-- consumer: person usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py
+-- consumer: person_pref usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py
+-- consumer: account usr/lib/mios/agent-pipe/mios_pipe/auth.py
+-- consumer: agent_keypair usr/libexec/mios/mios-passport
+-- consumer: mios_rag usr/libexec/mios/mios-rag
+-- consumer: peer_reputation usr/lib/mios/agent-pipe/mios_pipe/kernel/daemons.py
+-- consumer: gateway_sessions usr/lib/mios/agent-pipe/mios_pipe/routing/chat_history.py
+-- consumer: portal_client usr/lib/mios/agent-pipe/mios_pipe/auth.py
+-- consumer: portal_code usr/lib/mios/agent-pipe/mios_pipe/auth.py
+-- consumer: portal_session usr/lib/mios/agent-pipe/mios_pipe/auth.py
+-- consumer: fact_ledger usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py
+-- consumer: progress_ledger usr/lib/mios/agent-pipe/mios_pipe/routing/swarm.py
+-- consumer: config_layer usr/lib/mios/agent-pipe/test_mios_pg.py
+-- consumer: drift_snapshot usr/lib/mios/agent-pipe/server.py
+-- consumer: config_event usr/lib/mios/agent-pipe/test_mios_config.py
+-- consumer: config_kv src/mios-rs/miosd/src/drift/db.rs
+-- consumer: embeddings usr/libexec/mios/mios-owui-apply-knowledge
+-- consumer: system_config usr/libexec/mios/mios-db
+-- consumer: verb src/mios-rs/miosd/src/drift/db.rs
+-- consumer: domain_verb src/mios-rs/miosd/src/drift/db.rs
+-- consumer: package_set usr/libexec/mios/materialize-build-ctx.py
+-- consumer: build_recipe usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: build_phase usr/libexec/mios/materialize-build-ctx.py
+-- consumer: xbox_feature usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: debloat_policy usr/libexec/mios/materialize-build-ctx.py
+-- consumer: debloat_profile usr/libexec/mios/materialize-build-ctx.py
+-- consumer: feature_set usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: appx_removal usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: feature_removal usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: capability_removal usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: component_removal usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+-- consumer: preset usr/libexec/mios/materialize-build-ctx.py
+-- consumer: account_preference usr/libexec/mios/materialize-user-config.py
+-- consumer: mios_identity.canonical_users usr/libexec/mios/mios-ai-firstboot
+-- consumer: mios_identity.aliases usr/libexec/mios/mios-ai-firstboot
+-- consumer: tasks tools/native/mios-task/src/cli.rs
+-- consumer: system_logs usr/libexec/mios/log/mios-log-streamer
+-- consumer: threat_events usr/lib/mios/agent-pipe/mios_net_anomaly.py
+-- consumer: agent_inbox usr/lib/mios/agent-pipe/mios_webhook.py

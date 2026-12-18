@@ -24,22 +24,44 @@ def load_settings():
     # Fail closed on broken file layers before using the canonical merged resolver.
     mios_toml.load_strict(mios_toml.layer_paths())
     data = mios_toml.load_merged()
-    settings = data.get("security", {}).get("disk_encryption", {})
+    settings = data.get("security", {}).get("luks", {})
     if not isinstance(settings, dict):
-        raise EnrollmentError("security.disk_encryption must be a table")
-    mode = settings.get("mode", "none")
-    if mode not in ("none", "", "tpm2", "clevis"):
-        raise EnrollmentError("unsupported disk encryption mode")
+        raise EnrollmentError("security.luks must be a table")
+    if type(settings.get("enabled", False)) is not bool:
+        raise EnrollmentError("security.luks.enabled must be a boolean")
+    pin = settings.get("pin", "tpm2")
+    if pin != "tpm2":
+        raise EnrollmentError("unsupported security.luks.pin for enrollment: only tpm2 is enrolled")
+    mode = pin if settings.get("enabled", False) else "none"
     backend = settings.get("backend", "systemd-cryptenroll")
     if backend not in ("systemd-cryptenroll", "clevis"):
         raise EnrollmentError("unsupported enrollment backend")
-    pcrs = settings.get("pcrs", [7])
-    if not isinstance(pcrs, list) or not pcrs or any(type(p) is not int or not 0 <= p <= 23 for p in pcrs):
-        raise EnrollmentError("PCRs must be a nonempty list of integers from 0 through 23")
+    pcrs = parse_pcrs(settings.get("pcrs", "7"))
     recovery = settings.get("recovery", True)
     if type(recovery) is not bool:
         raise EnrollmentError("recovery must be a boolean")
+    if not recovery:
+        raise EnrollmentError("security.luks.recovery = false is refused: the recovery keyslot is mandatory")
     return mode, backend, sorted(set(pcrs)), recovery
+
+
+def parse_pcrs(raw):
+    if isinstance(raw, bool):
+        raise EnrollmentError("PCRs must be a nonempty list of integers from 0 through 23")
+    if isinstance(raw, int):
+        raw = [raw]
+    elif isinstance(raw, str):
+        raw = [p.strip() for p in raw.split(",")]
+    if not isinstance(raw, list) or not raw:
+        raise EnrollmentError("PCRs must be a nonempty list of integers from 0 through 23")
+    out = []
+    for p in raw:
+        if isinstance(p, str) and p.isdigit():
+            p = int(p)
+        if type(p) is not int or not 0 <= p <= 23:
+            raise EnrollmentError("PCRs must be a nonempty list of integers from 0 through 23")
+        out.append(p)
+    return out
 
 
 def configured_devices(path="/etc/crypttab"):

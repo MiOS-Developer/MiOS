@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 import uuid
@@ -528,7 +529,7 @@ def disconnect_aware_response(response):
     return wrapped
 
 
-STATUS_AS_REASONING = os.environ.get(
+STATUS_AS_REASONING = env_str(
     "MIOS_STATUS_AS_REASONING", "true").lower() not in {"false", "0", "no"}
 
 _DEBUG_ENABLE = False
@@ -693,7 +694,7 @@ async def _stream_answer(text: str, *, chat_id: str, model: str):
     Char-slicing preserves the text byte-for-byte (markdown/code intact)."""
     if not text:
         return
-    size = int(os.environ.get("MIOS_ANSWER_CHUNK_CHARS", "48"))
+    size = int(env_str("MIOS_ANSWER_CHUNK_CHARS", "48"))
     chunks = [text[i:i + size] for i in range(0, len(text), max(1, size))]
     delay = min(0.03, 1.2 / max(1, len(chunks)))
     for ch in chunks:
@@ -714,11 +715,11 @@ _TAIL_KIND_EMOJI = {
     "tool_call":      "🛠️",
     "frontier":       "🛰️",
 }
-_HERMES_TAIL_PATH = os.environ.get(
+_HERMES_TAIL_PATH = env_str(
     "MIOS_HERMES_TAIL_PATH", "/var/lib/mios/hermes-tail/latest.json")
 
 def _frontier_stream_events(seen_ts: float) -> list:
-    path = os.environ.get("MIOS_FRONTIER_STREAM_PATH") or os.path.join(
+    path = env_str("MIOS_FRONTIER_STREAM_PATH") or os.path.join(
         os.path.dirname(_HERMES_TAIL_PATH), "frontier.jsonl")
     out: list = []
     try:

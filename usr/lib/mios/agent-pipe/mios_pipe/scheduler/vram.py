@@ -8,7 +8,9 @@ import asyncio
 import collections
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
+import urllib.request
 from typing import Optional
 
 import mios_blades
@@ -21,8 +23,8 @@ _HOST_STATS_CACHE: dict = {"t": 0.0, "v": None}
 _RESIDENT_CACHE: dict = {}
 _ENDPOINT_RESERVED: dict = {}
 
-VRAM_CHECKPOINT_ENABLE = os.environ.get("MIOS_VRAM_CHECKPOINT", "true").lower() not in {"false", "0", "no"}
-VRAM_BUDGET_MB = int(os.environ.get("MIOS_VRAM_BUDGET_MB", "23000"))
+VRAM_CHECKPOINT_ENABLE = env_str("MIOS_VRAM_CHECKPOINT", "true").lower() not in {"false", "0", "no"}
+VRAM_BUDGET_MB = int(env_str("MIOS_VRAM_BUDGET_MB", "23000"))
 VRAM_TURN_HEADROOM_MB = 2000
 REFINE_ENDPOINT = ""
 REFINE_MODEL = ""
@@ -31,6 +33,10 @@ ADMIT_LOAD_CEIL = 12.0
 ADMIT_MEM_PCT = 90.0
 MULTIBLADE_ENABLE = False
 VRAM_RECLAIM_IDLE = True
+
+VLLM_SLEEP_MODE = os.environ.get("MIOS_VLLM_SLEEP_MODE", "false").lower() in {"true", "1", "yes"}
+VLLM_SLEEP_LEVEL = int(os.environ.get("MIOS_VLLM_SLEEP_LEVEL", "1") or 1)
+_SLEEPING: set = set()
 
 _host_stats = None
 _endpoint_key = None
@@ -92,7 +98,7 @@ def configure(*, vram_checkpoint_enable=None, vram_budget_mb=None,
 def _checkpoint_keep_models() -> set:
     """Models that must stay resident across turns."""
     keep = set()
-    for m in (REFINE_MODEL, POLISH_MODEL, os.environ.get("MIOS_AGENT_PIPE_BACKEND_MODEL", "")):
+    for m in (REFINE_MODEL, POLISH_MODEL, env_str("MIOS_AGENT_PIPE_BACKEND_MODEL", "")):
         if m:
             keep.add(m)
     return keep
@@ -211,6 +217,8 @@ async def _model_active(ep: str, model: str, delta: int, est_mb: int = 0) -> Non
     if not (ep and model):
         return
     model = _norm_model_tag(model)
+    if delta > 0 and ep in _SLEEPING:
+        await _engine_wake(ep)
     async with _ACTIVE_LOCK:
         _ACTIVE_MODELS[(ep, model)] += delta
         if _ACTIVE_MODELS[(ep, model)] <= 0:
@@ -238,6 +246,8 @@ def _dispatch_priority(cfg: dict) -> float:
 async def _reclaim_idle_vram(ep: str, want_model: str, need_mb: int) -> bool:
     """Evict IDLE resident models on ep to free need_mb."""
     try:
+        if VLLM_SLEEP_MODE and await _engine_sleep(ep):
+            return True
         res = await _resident_cached(ep)
         if not res:
             return False
@@ -262,3 +272,39 @@ async def _reclaim_idle_vram(ep: str, want_model: str, need_mb: int) -> bool:
         return freed > 0
     except Exception:
         return False
+
+
+def _vllm_root(ep: str) -> str:
+    """vLLM serves /sleep and /wake_up at the server root, not under /v1."""
+    ep = str(ep).rstrip("/")
+    return ep[:-3] if ep.endswith("/v1") else ep
+
+def _post(url: str) -> bool:
+    try:
+        req = urllib.request.Request(url, data=b"", method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return 200 <= r.status < 300
+    except Exception:
+        return False
+
+async def _engine_sleep(ep: str) -> bool:
+    """Put a vLLM lane to sleep (weights offloaded, KV dropped) instead of stopping it."""
+    if not (VLLM_SLEEP_MODE and ep) or ep in _SLEEPING or _model_in_flight(ep):
+        return False
+    ok = await asyncio.to_thread(_post, f"{_vllm_root(ep)}/sleep?level={VLLM_SLEEP_LEVEL}")
+    if ok:
+        _SLEEPING.add(ep)
+        _RESIDENT_CACHE.pop(ep, None)
+    return ok
+
+async def _engine_wake(ep: str) -> bool:
+    """Wake a sleeping vLLM lane before it takes work again."""
+    if ep not in _SLEEPING:
+        return True
+    ok = await asyncio.to_thread(_post, f"{_vllm_root(ep)}/wake_up")
+    if ok:
+        _SLEEPING.discard(ep)
+    return ok
+
+def _model_in_flight(ep: str) -> bool:
+    return any(k[0] == ep for k in _ACTIVE_MODELS)

@@ -1,0 +1,65 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: MiOS mios-llm-heavy container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-llm-heavy] in mios.toml.
+# /usr/share/containers/systemd/mios-llm-heavy.container
+# Engine: auto (selected by [ai].heavy_engine; declared engines: auto, llamacpp, llamacpp-vulkan, sglang, vllm).
+
+[Unit]
+After=network-online.target mios-cdi-detect.service mios-heavy-engine.service mios-webtools-firstboot.service
+ConditionPathExists=/usr/share/mios/llamacpp/models/.ready
+Description='MiOS' heavy lane, llama.cpp on the GPU detected at start (CUDA or Vulkan, local GGUF, OpenAI /v1)
+Requires=mios-heavy-engine.service
+Wants=network-online.target mios-cdi-detect.service
+
+[Container]
+AddDevice=/dev/dri/none
+ContainerName=mios-llm-heavy
+DropCapability=ALL
+Entrypoint=/app/llama-server
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+Environment=DO_NOT_TRACK=1
+Environment=HF_HOME=/tmp/.cache
+Environment=XDG_CACHE_HOME=/tmp/.cache
+Environment=GLOO_SOCKET_IFNAME=lo
+Environment=NCCL_SOCKET_IFNAME=lo
+Environment=HOME=/tmp
+Environment=HOME=/var/lib/mios/llamacpp/heavy
+Environment=XDG_CACHE_HOME=/var/lib/mios/llamacpp/heavy/cache
+Exec=--model /models/granite-4.1-8b.gguf --alias mios-heavy --host 0.0.0.0 --port 8520 --device none --n-gpu-layers all --fit-target 1024 --ctx-size 65536 --threads 4 --batch-size 2048 --ubatch-size 512 --parallel 1 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --slot-save-path /var/lib/mios/llamacpp/heavy/slots --jinja --path /proof --log-verbosity 4
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=827
+GroupAdd=65534
+HealthCmd=curl -fsS http://localhost:8520/health || exit 1
+HealthInterval=30s
+HealthRetries=3
+HealthStartPeriod=300s
+Image=ghcr.io/mostlygeek/llama-swap:cuda
+Label=org.opencontainers.image.title=mios-llm-heavy
+Label=org.opencontainers.image.url=http://localhost:8520/v1/models
+Label=io.podman_desktop.openInBrowser=http://localhost:8520/v1/models
+NoNewPrivileges=true
+Pod=mios-ai.pod
+ReadOnly=true
+User=827
+Volume=/usr/share/mios/llamacpp/models:/models:ro
+Volume=/var/lib/mios/llamacpp/heavy:/var/lib/mios/llamacpp/heavy:Z
+Volume=/run/mios/inference/mesh:/proof:ro,z
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+EnvironmentFile=/etc/mios/install.env
+EnvironmentFile=-/run/mios/gpu-numa.env
+EnvironmentFile=-/run/mios/model-tier/heavy.env
+ExecCondition=/usr/bin/mios-gen model-tier --root / --lane heavy --probe
+ExecStartPre=-/usr/bin/mios-gen model-tier --root / --lane heavy --ensure-cdi
+ExecStartPre=/usr/bin/mios-gen model-tier --root / --lane heavy --apply
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=600s

@@ -4,6 +4,8 @@
 # no literal default, so a caller that forgets it fails at FROM instead of
 # silently building a base the SSOT does not name.
 ARG BASE_IMAGE
+# Builder base from the SSOT ([image].rust_builder); the default only covers callers that pass no build-arg.
+ARG RUST_BUILDER_IMAGE=docker.io/library/rust:slim
 
 FROM scratch AS ctx
 COPY automation/           /ctx/automation/
@@ -30,7 +32,7 @@ COPY Containerfile         /ctx/Containerfile
 # The real file: COPY follows the .dockerignore symlink, and source-stage refuses the regular file it leaves.
 COPY .containerignore      /ctx/.containerignore
 
-FROM docker.io/library/rust:slim AS rust-builder
+FROM ${RUST_BUILDER_IMAGE} AS rust-builder
 WORKDIR /build
 ENV CARGO_TARGET_DIR=/build/tools/native/target
 COPY src/mios-rs /build/src/mios-rs
@@ -46,7 +48,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/tools/native/target \
     cargo fetch --locked --target host-tuple --manifest-path /build/src/mios-rs/Cargo.toml && \
     cargo fetch --locked --target host-tuple --manifest-path /build/tools/native/Cargo.toml && \
-    MIOS_NATIVE_INSTALL_ROOT=/out bash /build/automation/55-native-build.sh
+    cargo install --locked cargo-auditable && \
+    MIOS_NATIVE_INSTALL_ROOT=/out bash /build/automation/55-native-build.sh && \
+    install -d /out/usr/share/mios/artifacts/sbom && \
+    printf '%s\t%s\t%s\n' "native-binaries" "cargo-auditable" "$(sha256sum /build/src/mios-rs/Cargo.lock | cut -d' ' -f1)" >> /out/usr/share/mios/artifacts/sbom/binaries.tsv
 
 FROM ${BASE_IMAGE}
 
@@ -194,4 +199,7 @@ CMD ["/sbin/init"]
 # No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
 # so that deprecated command fails ("Not in an ostree-based container environment"). Its own
 # notice names its replacement, the lint below.
-RUN bootc container lint
+# Fatal on warnings; lint names to skip come from [build.lint].skip in the image's own SSOT.
+RUN set -eu; \
+    skips="$(python3 -c 'import tomllib;t=tomllib.load(open("/usr/share/mios/mios.toml","rb"));print(" ".join("--skip "+n for n in t.get("build",{}).get("lint",{}).get("skip",[])))')"; \
+    bootc container lint --fatal-warnings ${skips}

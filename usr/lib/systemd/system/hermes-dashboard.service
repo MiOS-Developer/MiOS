@@ -50,7 +50,7 @@ EnvironmentFile=-/etc/mios/install.env
 ExecStart=/usr/lib/mios/agents/.venv/bin/hermes dashboard \
     --skip-build \
     --no-open \
-    --host 127.0.0.1 \
+    --host ${MIOS_NETWORK_LOOPBACK:-127.0.0.1} \
     --port ${MIOS_PORTS_HERMES_DASHBOARD} \
     --tui
 

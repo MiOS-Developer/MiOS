@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import subprocess
 import sys
 
 MERGE_RULES = {
@@ -84,6 +86,21 @@ def reconcile_rows(table: str, rule: str, left_rows: list[dict], right_rows: lis
     else:
         raise ValueError(f"Unknown merge rule '{rule}' for table '{table}'")
 
+def load_rules(toml_path: str) -> tuple[bool, dict]:
+    """Read [blade.reconcile] from the SSOT layer at toml_path: (enabled, {table: rule})."""
+    import tomllib
+    with open(toml_path, "rb") as fh:
+        sec = tomllib.load(fh).get("blade", {}).get("reconcile", {})
+    rules = {k: v for k, v in sec.items() if isinstance(v, str)}
+    unknown = sorted(set(rules.values()) - set(RULE_NAMES))
+    if unknown:
+        raise ValueError("unknown merge rule(s) in [blade.reconcile]: " + ", ".join(unknown))
+    return bool(sec.get("enabled", True)), rules
+
+
+RULE_NAMES = ("union-by-hash", "append-ordered", "last-writer-wins", "conflict-is-error")
+
+
 def run_selftest() -> int:
     """Run verification test suite for all 4 merge rules."""
     # 1. union-by-hash test
@@ -125,9 +142,39 @@ def run_selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(prog="reconcile-blade.py")
     ap.add_argument("--selftest", action="store_true", help="run verification test suite")
+    ap.add_argument("--toml", help="SSOT file whose [blade.reconcile] chooses the rule per table")
+    ap.add_argument("--table")
+    ap.add_argument("--left", help="JSON list of rows from this blade")
+    ap.add_argument("--right", help="JSON list of rows from the peer blade")
+    ap.add_argument("--left-cmd", help="command (argv, shell-split) printing this blade's rows as a JSON list, e.g. a psql json_agg query")
+    ap.add_argument("--right-cmd", help="command (argv, shell-split) printing the peer blade's rows as a JSON list")
     args = ap.parse_args()
     if args.selftest:
         return run_selftest()
+    if args.toml and args.table and (args.left or args.left_cmd) and (args.right or args.right_cmd):
+        try:
+            enabled, rules = load_rules(args.toml)
+            if args.table not in rules:
+                raise ValueError(f"no [blade.reconcile] rule for table '{args.table}'")
+            rows = []
+            for path, cmd in ((args.left, args.left_cmd), (args.right, args.right_cmd)):
+                if cmd:
+                    out = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=60, check=True)
+                    rows.append(json.loads(out.stdout))
+                else:
+                    with open(path) as fh:
+                        rows.append(json.load(fh))
+            if not all(isinstance(r, list) for r in rows):
+                raise ValueError("row source must print a JSON list")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"reconcile-blade: {exc}", file=sys.stderr)
+            return 2
+        if not enabled:
+            print(json.dumps({"table": args.table, "skipped": True, "merged": rows[0], "conflicts": []}))
+            return 0
+        merged, conflicts = reconcile_rows(args.table, rules[args.table], rows[0], rows[1])
+        print(json.dumps({"table": args.table, "rule": rules[args.table], "merged": merged, "conflicts": conflicts}))
+        return 3 if conflicts else 0
     print("reconcile-blade engine ready")
     return 0
 

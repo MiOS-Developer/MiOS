@@ -3,6 +3,7 @@
 [Unit]
 Description='MiOS': keep WSL interop primary for Windows .exe (disable WINE binfmt shadowing /mnt/c/*.exe)
 Documentation=https://github.com/mios-dev/MiOS
+ConditionVirtualization=wsl
 # WINE ships /usr/lib/binfmt.d/wine.conf which registers binfmt_misc handlers
 # `windows` + `windowsPE` (interpreter /usr/bin/wine) that match ANY PE/.exe by
 # magic -- including /mnt/c/Windows/*.exe. When those win over WSL's `WSLInterop`
@@ -17,7 +18,6 @@ Documentation=https://github.com/mios-dev/MiOS
 # their .desktop launchers, which call wine) -- only bare ./app.exe auto-run via
 # binfmt is dropped, which is the right trade for a WSL distro whose primary job
 # is real-Windows interop.
-ConditionVirtualization=wsl
 After=systemd-binfmt.service
 Wants=systemd-binfmt.service mios-wsl-keepalive.service
 

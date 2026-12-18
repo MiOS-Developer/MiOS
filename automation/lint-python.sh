@@ -116,5 +116,53 @@ else
     echo "[lint-python] PASS: no undefined names"
 fi
 
+# ruff pass: curated F/B/S/E rule set from [ci.python.ruff] in mios.toml, passed
+# as --config overrides. Degrades open when ruff is absent unless
+# MIOS_DRIFT_REQUIRE_TOOLS=1. A seeded unused import (F401) or bandit S rule
+# turns this red.
+if command -v ruff >/dev/null 2>&1; then
+    RUFF=(ruff)
+elif python3 -c 'import ruff' >/dev/null 2>&1; then
+    RUFF=(python3 -m ruff)
+else
+    RUFF=()
+fi
+
+if [ "${#RUFF[@]}" -eq 0 ]; then
+    if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = "1" ]; then
+        echo "[lint-python] FAIL: ruff absent but MIOS_DRIFT_REQUIRE_TOOLS=1" >&2
+        exit 1
+    fi
+    echo "[lint-python] SKIP: ruff absent -- curated rule pass not run"
+else
+    ruff_args=()
+    # Vendor layer first, host override second: later layers win key-by-key.
+    mapfile -t ruff_args < <(python3 - "${ROOT}/usr/share/mios/mios.toml" /etc/mios/mios.toml <<'PYEOF'
+import json, sys, tomllib
+cfg = {}
+for path in sys.argv[1:]:
+    try:
+        with open(path, "rb") as fh:
+            cfg.update(tomllib.load(fh).get("ci", {}).get("python", {}).get("ruff", {}))
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+for key in ("select", "ignore"):
+    if key in cfg:
+        print("--config"); print("lint.%s=%s" % (key, json.dumps(cfg[key])))
+if cfg.get("per_file_ignores"):
+    print("--config"); print("lint.per-file-ignores=%s" % json.dumps(cfg["per_file_ignores"]))
+PYEOF
+)
+    if [ "${#ruff_args[@]}" -eq 0 ]; then
+        ruff_args=(--config 'lint.select=["F","B","S","E"]' --config 'lint.ignore=["E501"]')
+    fi
+    echo "[lint-python] ruff check over ${#files[@]} Python files"
+    if ! "${RUFF[@]}" check --no-cache "${ruff_args[@]}" "${files[@]}" >&2; then
+        echo "[lint-python] FAIL: ruff check reported violations" >&2
+        exit 1
+    fi
+    echo "[lint-python] PASS: ruff clean"
+fi
+
 echo "[lint-python] PASS: all ${#files[@]} Python files compiled clean"
 exit 0

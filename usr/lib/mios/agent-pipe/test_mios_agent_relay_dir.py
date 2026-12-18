@@ -1,3 +1,4 @@
+# AI-hint: The agent relay keeps its state in a writable directory.
 # AI-related: /usr/libexec/mios/mios-mcp-server, /usr/share/mios/mios.toml [mcp.agents]
 """The agent relay must keep state where it can write.
 

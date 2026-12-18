@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 from typing import Optional
 
 import mios_pg as _mios_pg
@@ -42,6 +43,7 @@ _MEMORY = None
 _PG_PRIMARY = False
 _turn_volatile_var = None
 _client_env_var = None
+_turn_tenant = None   # server._turn_tenant: the one principal path, injected by configure()
 _RECALL_POSSESSIVE_RE = None
 _KNOWLEDGE_URL_RE = None
 EMB_MODEL = None
@@ -56,7 +58,7 @@ KNOWLEDGE_STORE_SKIP_VOLATILE = True
 KNOWLEDGE_STORE_GATE_UNSATISFIED = True
 try:
     _pg_cfg = _toml_section("pgvector")
-    MEMORY_GUARD_MODE = (os.environ.get("MIOS_MEMORY_GUARD_MODE")
+    MEMORY_GUARD_MODE = (env_str("MIOS_MEMORY_GUARD_MODE")
                          or _pg_cfg.get("memory_guard_mode", "log")).strip().lower()
 except Exception:
     try:
@@ -89,7 +91,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
               db_read=None, pg_mirror=None, recent_satisfaction_verdicts=None,
               embed_one=None, cosine=None, anchor_tokens=None, shares_anchor=None,
               memory=None, pg_primary=None, turn_volatile_var=None,
-              client_env_var=None, recall_possessive_re=None, knowledge_url_re=None,
+              client_env_var=None, turn_tenant=None, recall_possessive_re=None, knowledge_url_re=None,
               agent_memory_recall_enabled=None, agent_memory_table=None,
               agent_memory_recall_k=None, agent_memory_recall_min_score=None,
               emb_model=None, emb_version=None, knowledge_table=None,
@@ -114,7 +116,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     global _db_fire, _db_post, _db_create, _db_update, _db_read, _pg_mirror
     global _recent_satisfaction_verdicts, _embed_one, _cosine, _anchor_tokens
     global _shares_anchor, _MEMORY, _PG_PRIMARY
-    global _turn_volatile_var, _client_env_var, _RECALL_POSSESSIVE_RE, _KNOWLEDGE_URL_RE
+    global _turn_volatile_var, _client_env_var, _turn_tenant, _RECALL_POSSESSIVE_RE, _KNOWLEDGE_URL_RE
     global AGENT_MEMORY_RECALL_ENABLED, AGENT_MEMORY_TABLE
     global AGENT_MEMORY_RECALL_K, AGENT_MEMORY_RECALL_MIN_SCORE
     global EMB_MODEL, EMB_VERSION, KNOWLEDGE_TABLE, KNOWLEDGE_STORE_ENABLED
@@ -142,6 +144,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     if pg_primary is not None: _PG_PRIMARY = pg_primary
     if turn_volatile_var is not None: _turn_volatile_var = turn_volatile_var
     if client_env_var is not None: _client_env_var = client_env_var
+    if turn_tenant is not None: _turn_tenant = turn_tenant
     if recall_possessive_re is not None: _RECALL_POSSESSIVE_RE = recall_possessive_re
     if knowledge_url_re is not None: _KNOWLEDGE_URL_RE = knowledge_url_re
     if agent_memory_recall_enabled is not None: AGENT_MEMORY_RECALL_ENABLED = agent_memory_recall_enabled
@@ -533,9 +536,9 @@ async def _evict_knowledge() -> dict:
         import json
         import mios_cold_evict
 
-        cold_evict_enable = os.environ.get("MIOS_CONVERGE_MEMORY_COLD_EVICT_ENABLE", "false").lower() in ("true", "1", "yes", "on")
-        cold_storage_dir = os.environ.get("MIOS_CONVERGE_MEMORY_COLD_STORAGE_DIR", "/var/lib/mios/history/")
-        cold_zstd_level = int(os.environ.get("MIOS_CONVERGE_MEMORY_COLD_ZSTD_LEVEL", "3"))
+        cold_evict_enable = env_str("MIOS_CONVERGE_MEMORY_COLD_EVICT_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+        cold_storage_dir = env_str("MIOS_CONVERGE_MEMORY_COLD_STORAGE_DIR", "/var/lib/mios/history/")
+        cold_zstd_level = int(env_str("MIOS_CONVERGE_MEMORY_COLD_ZSTD_LEVEL", "3"))
 
         ttl_candidates = await _db_count(with_ttl=True)
         total = await _db_count(with_ttl=False)
@@ -644,10 +647,10 @@ async def _knowledge_evict_loop() -> None:
             await asyncio.sleep(max(60, KNOWLEDGE_EVICT_INTERVAL_S))
             await _evict_knowledge()
 
-            cold_evict_enable = os.environ.get("MIOS_CONVERGE_MEMORY_COLD_EVICT_ENABLE", "false").lower() in ("true", "1", "yes", "on")
+            cold_evict_enable = env_str("MIOS_CONVERGE_MEMORY_COLD_EVICT_ENABLE", "false").lower() in ("true", "1", "yes", "on")
             if cold_evict_enable:
-                cold_storage_dir = os.environ.get("MIOS_CONVERGE_MEMORY_COLD_STORAGE_DIR", "/var/lib/mios/history/")
-                cold_retention_days = int(os.environ.get("MIOS_CONVERGE_MEMORY_COLD_RETENTION_DAYS", "30"))
+                cold_storage_dir = env_str("MIOS_CONVERGE_MEMORY_COLD_STORAGE_DIR", "/var/lib/mios/history/")
+                cold_retention_days = int(env_str("MIOS_CONVERGE_MEMORY_COLD_RETENTION_DAYS", "30"))
                 await _cold_retention_sweep(cold_storage_dir, cold_retention_days)
 
         except asyncio.CancelledError:
@@ -659,10 +662,7 @@ def _rls_owner() -> "Optional[str]":
     try:
         if str(_toml_section("pgvector").get("rls_mode", "off")).strip().lower() != "enforce":
             return None
-        env = _client_env_var.get()
-        env = env if isinstance(env, dict) else {}
-        owner = str(env.get("user_name") or env.get("user_email") or "").strip()
-        return owner or None
+        return _turn_tenant() if _turn_tenant else None
     except Exception:  # noqa: BLE001 -- degrade-open: never break recall
         return None
 

@@ -3,11 +3,60 @@
 # AI-related: mios-bound-images-firstboot.service, /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
 SENTINEL = pathlib.Path("C:/var/lib/mios/.bound-images-firstboot-done" if os.name == "nt"
                         else "/var/lib/mios/.bound-images-firstboot-done")
+
+
+TSV = pathlib.Path(os.environ.get("MIOS_BOUND_IMAGES_TSV", "/usr/share/mios/artifacts/sbom/bound-images.tsv"))
+POLICY = pathlib.Path(os.environ.get("MIOS_CONTAINERS_POLICY", "/usr/lib/containers/policy.json"))
+DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def recorded_digest(name):
+    """Bake-recorded digest for name from bound-images.tsv, or None (unrecorded/'local')."""
+    try:
+        rows = TSV.read_text().splitlines()
+    except OSError:
+        return None
+    for row in rows:
+        cols = row.split("\t")
+        if len(cols) >= 2 and cols[0] == name and DIGEST.match(cols[1]):
+            return cols[1]
+    return None
+
+
+def repo_of(name):
+    """Image name without tag or digest (a ':' after the last '/' is a tag)."""
+    name = name.split("@", 1)[0]
+    head, _, tail = name.rpartition("/")
+    return (head + "/" if head else "") + tail.split(":", 1)[0]
+
+
+def pull_pinned(name, digest):
+    """Pull by the bake-recorded digest under the on-disk signature policy, verify, tag.
+    Returns True on success; any mismatch removes the pulled ref and returns False."""
+    ref = f"{repo_of(name)}@{digest}"
+    cmd = ["podman", "pull"]
+    if POLICY.is_file():
+        cmd += ["--signature-policy", str(POLICY)]
+    result = subprocess.run(cmd + [ref])
+    if result.returncode != 0:
+        print(f"WARN: pinned pull failed for {ref} (exit {result.returncode})")
+        return False
+    got = subprocess.run(["podman", "image", "inspect", ref, "--format", "{{.Digest}}"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
+    if got != digest:
+        print(f"ERROR: digest mismatch for {name}: recorded {digest}, pulled {got or 'unknown'}; aborting")
+        subprocess.run(["podman", "rmi", "--force", ref],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False
+    if name != ref and subprocess.run(["podman", "tag", ref, name]).returncode != 0:
+        return False
+    return True
 
 
 def image_exists(name):
@@ -34,6 +83,11 @@ def provision():
         print("[ai].firstboot_pulls is false: no bound image is pulled")
         return
 
+    sig = (cfg.get("security") or {}).get("sigstore") or {}
+    pin = sig.get("firstboot_digest_pin", True)
+    if not isinstance(pin, bool):
+        raise ValueError("[security.sigstore].firstboot_digest_pin must be a boolean")
+
     images = ai_cfg.get("firstboot_bound_images", [])
     if not isinstance(images, list):
         raise ValueError("[ai].firstboot_bound_images must be an array")
@@ -50,6 +104,17 @@ def provision():
             if image_exists(name):
                 print(f"Already available: {name}")
                 continue
+            digest = recorded_digest(name) if pin else None
+            if digest:
+                print(f"Pulling {name} pinned to {digest}...")
+                ok = pull_pinned(name, digest)
+                if not ok:
+                    failures.append(name)
+                    continue
+                print(f"Successfully pulled {name} (digest verified)")
+                continue
+            if pin:
+                print(f"WARN: no bake-recorded digest for {name}; tag pull (degrade-open)")
             print(f"Pulling {name}...")
             result = subprocess.run(["podman", "pull", name])
             if result.returncode != 0:

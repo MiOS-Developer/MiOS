@@ -391,7 +391,7 @@ pub fn run_cli(root: std::path::PathBuf, a: CliArgs, json_out: bool) -> Result<S
     }
     let phys_mm = a.phys_mm.as_deref().map(parse_pair).transpose()?;
     let attach = a.attach_below.as_deref().map(parse_rect).transpose()?;
-    let data = crate::terminal::tmux_theme::tmux_runtime::load_layered(&root)?;
+    let data = mios_resolver::tolerant::resolve_tolerant(&root)?;
     let policy = Policy::from_ssot(&data)?;
     let explicit = match (a.explicit_scale, &a.output) {
         (Some(s), _) => Some(s),

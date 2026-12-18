@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,15 +44,15 @@ class IsoGeneratorEngine:
     def __init__(
         self,
         staging_dir: Optional[str] = None,
-        output_iso: str = "/tmp/mios-live.iso",
+        output_iso: Optional[str] = None,
         volid: str = "MIOS_LIVE",
         serial_baud: int = 115200,
         extra_kernel_args: Optional[str] = None,
         dry_run: bool = False,
         mock: bool = False,
     ):
-        self.staging_dir = staging_dir or "/tmp/mios-iso-staging"
-        self.output_iso = output_iso
+        self.staging_dir = staging_dir or tempfile.mkdtemp(prefix="mios-iso-staging-")
+        self.output_iso = output_iso or os.path.join(tempfile.mkdtemp(prefix="mios-live-"), "mios-live.iso")
         self.volid = volid[:32]  # ISO-9660 volume ID limit
         self.serial_baud = serial_baud
         self.extra_kernel_args = extra_kernel_args or ""
@@ -209,8 +210,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="MiOS Hybrid UEFI/BIOS Bootable Live ISO Generator"
     )
-    parser.add_argument("--staging-dir", default="/tmp/mios-iso-staging", help="Path to ISO contents staging directory")
-    parser.add_argument("--output-iso", default="/tmp/mios-live.iso", help="Path for generated output ISO file")
+    parser.add_argument("--staging-dir", default=None, help="Path to ISO contents staging directory (default: private temp dir)")
+    parser.add_argument("--output-iso", default=None, help="Path for generated output ISO file (default: private temp dir)")
     parser.add_argument("--volid", default="MIOS_LIVE", help="ISO-9660 Volume Identifier")
     parser.add_argument("--serial-baud", type=int, default=115200, help="Serial console baud rate (default: 115200)")
     parser.add_argument("--kernel-args", help="Additional kernel command line parameters")

@@ -4,8 +4,6 @@
 # AI-functions: _resolve_hwnd, _show_window, _force_pick, _force_close_linux, usage, _exec_post, _exec_get, _json_str, _fp
 set -euo pipefail
 
-set -u
-
 _resolve_hwnd() {
     local pat="$1"
     [[ -z "$pat" ]] && { echo "" >&2; return 1; }
@@ -130,6 +128,7 @@ USAGE
 }
 
 if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+    # shellcheck disable=SC2317 # reachable when sourced; the || true covers direct execution
     return 0 2>/dev/null || true
 fi
 

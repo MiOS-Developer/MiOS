@@ -374,7 +374,7 @@ pub fn run(
     check: bool,
 ) -> Result<Outcome, String> {
     let ssot = if runtime {
-        crate::terminal::tmux_theme::tmux_runtime::load_layered(root)?
+        mios_resolver::tolerant::resolve_tolerant(root)?
     } else {
         let vendor = root.join("usr/share/mios/mios.toml");
         fs::read_to_string(&vendor)

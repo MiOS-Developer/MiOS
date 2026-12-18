@@ -65,6 +65,9 @@ export interface SettingsWords {
   groups: SettingsGroup[];
   cards: SettingsCard[];
   essentials: string[];
+  /** The UI level and the write tier of a path: the nearest listed path above a key decides. */
+  levels: { admin: string[]; extras: string[] };
+  hostTier: string[];
   fields: Map<string, SettingWords>;
   palettes: { label: string; colors: TomlTable }[];
   apps: SettingsChoice[];
@@ -141,6 +144,7 @@ export function wordsOf(root: TomlTable): SettingsWords {
     groups: tables(s.groups).map((g) => ({ id: words(g.id), label: words(g.label), text: words(g.text), applies: words(g.applies), tables: texts(g.tables) })),
     cards: tables(s.cards).map((c) => ({ group: words(c.group), label: words(c.label), text: words(c.text), keys: texts(c.keys) })),
     essentials: texts(s.essentials), fields,
+    levels: { admin: texts(valueAt(s, ["levels", "admin"])), extras: texts(valueAt(s, ["levels", "extras"])) }, hostTier: texts(valueAt(s, ["tiers", "host"])),
     palettes: tables(s.palettes).map((p) => ({ label: words(p.label), colors: isTable(p.colors) ? p.colors : newTable() })),
     apps: tables(s.apps).map((a) => ({ id: words(a.id), label: words(a.label), text: words(a.text), group: words(a.group) })),
     fixed: texts(s.fixed),
@@ -531,8 +535,24 @@ export function renderSetup(m: SettingsModel, base: string, step = -1): string {
       '<li><a class="mh-set-link" href="' + esc(settingsHref(base, g.id)) + '"><span><b>' + esc(g.label) + "</b><small>" + esc(g.text) + '</small></span><span aria-hidden="true">›</span></a></li>').join("") + "</ul>";
 }
 
+/** "common", "admin" or "extras": the longest listed path that is, or holds, this one. */
+export function levelOf(m: SettingsModel, path: string[]): "common" | "admin" | "extras" {
+  const id = pathId(path), has = (l: string[]) => l.some((p) => id === p || id.startsWith(p + "."));
+  return has(m.words.levels.admin) ? "admin" : has(m.words.levels.extras) ? "extras" : "common";
+}
+
+/** Where a save of this setting is written. The vendor file is never one of them. */
+export function tierOf(m: SettingsModel, path: string[]): "host" | "user" {
+  const id = pathId(path);
+  return m.words.hostTier.some((p) => id === p || id.startsWith(p + ".")) ? "host" : "user";
+}
+
 export function renderGroup(m: SettingsModel, base: string, g: SettingsGroup): string {
-  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + '</h2><ul class="mh-set-links">' + g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length).map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+  const shown = g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length);
+  const list = (ts: string[]) => '<ul class="mh-set-links">' + ts.map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+  const fold = (label: string, ts: string[]) => (ts.length ? '<details class="mh-set-fold"><summary>' + esc(label) + "</summary>" + list(ts) + "</details>" : "");
+  const at = (l: string) => shown.filter((t) => levelOf(m, [t]) === l);
+  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + "</h2>" + list(at("common")) + fold("Admin settings", at("admin")) + fold("Extras", at("extras"));
 }
 
 /** A value in words; a secret is never said. */

@@ -99,6 +99,10 @@ audit-provisioning:
 flight-status:
     @bash ./usr/libexec/mios/flight-control.sh || true   # canonical path (was ./tools/, missing -> broke build/iso); status display is non-fatal
 
+# Fresh checkout: render the per-CLI role shims (.claude/agents, .codex, .gemini, .opencode, .vibe) from the one source.
+dev-setup:
+    python3 tools/render-mios-workspace-agent.py
+
 init:
     sudo ./tools/mios-overlay.sh
 
@@ -111,6 +115,20 @@ live-init:
 lint:
     podman run --rm --entrypoint /usr/bin/bootc {{LOCAL}} container lint
 
+vet:
+    @echo "[vet] cargo vet --locked in both Rust workspaces"
+    cd tools/native && cargo vet --locked
+    cd src/mios-rs && cargo vet --locked
+
+# The sole golden-refresh path: insta accept + trycmd overwrite + goldenfile regeneration in one pass,
+# then drop any leftover pending artifact. check_no_pending_snapshots fails on anything left behind.
+test-accept:
+    @echo "[test-accept] refreshing every golden in one pass"
+    cd tools/native && INSTA_UPDATE=always TRYCMD=overwrite UPDATE_GOLDENFILES=1 cargo test --workspace --no-fail-fast
+    cd tools/native && if cargo insta --version >/dev/null 2>&1; then cargo insta accept --workspace; fi
+    git ls-files -z -co --exclude-standard -- '*.snap.new' '*.snap.pending' '*.pending-snap' '*.trycmd.new' '*.stdout.new' '*.stderr.new' | xargs -0 -r rm -f --
+    @echo "[test-accept] done; review `git status` and commit the refreshed goldens"
+
 lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh
@@ -118,6 +136,10 @@ lint-shell:
 drift-parity:
     @echo "[drift-parity] Running differential parity harness"
     bash ./tests/drift-parity.sh
+
+# Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
+verify-both-repos:
+    python3 tools/check-cross-repo-equivalence.py
 
 ps-gate:
     @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer, Pester, and Signature gates"
@@ -149,11 +171,65 @@ cicd:
     bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
-drift-gate:
+# Template toolchain in strangler-fig order (compile, scaffold, conformance, parity) with the
+# no-delete-before-parity guard; stages and producers live in [template_gate] of mios.toml.
+template-gate:
+    bash ./tools/template-gate.sh
+
+# Local twin of the CI rust-gate: fmt, clippy, test, deny, audit over both
+# workspaces. Each step degrades open when cargo (or its subcommand) is absent,
+# unless MIOS_DRIFT_REQUIRE_TOOLS=1.
+gate-rust:
+    @if ! command -v cargo >/dev/null 2>&1; then \
+        if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = "1" ]; then echo "[gate-rust] cargo absent and MIOS_DRIFT_REQUIRE_TOOLS=1" >&2; exit 1; fi; \
+        echo "  SKIP: cargo absent -- the CI rust-gate will run these"; exit 0; \
+    fi; \
+    for ws in ./src/mios-rs ./tools/native; do \
+        excl=""; [ "$ws" = "./tools/native" ] && excl="--exclude mios-wallpaperd"; \
+        echo "[gate-rust] $ws cargo fmt --check"; \
+        (cd "$ws" && cargo fmt --all --check) || exit 1; \
+        echo "[gate-rust] $ws cargo clippy -- -D warnings"; \
+        (cd "$ws" && cargo clippy --workspace $excl --all-targets --locked -- -D warnings) || exit 1; \
+        echo "[gate-rust] $ws cargo test --workspace --locked"; \
+        (cd "$ws" && cargo test --workspace $excl --locked) || exit 1; \
+        for sub in deny audit; do \
+            if cargo "$sub" --version >/dev/null 2>&1; then \
+                echo "[gate-rust] $ws cargo $sub"; \
+                if [ "$sub" = deny ]; then (cd "$ws" && cargo deny check) || exit 1; \
+                else (cd "$ws" && cargo audit) || exit 1; fi; \
+            elif [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = "1" ]; then \
+                echo "[gate-rust] cargo-$sub absent and MIOS_DRIFT_REQUIRE_TOOLS=1" >&2; exit 1; \
+            else echo "  SKIP: cargo-$sub absent"; fi; \
+        done; \
+    done
+
+# agent-pipe gate: ruff lint + format drift (task_1782)
+agent-pipe-check:
+    ruff check --config pyproject.toml usr/lib/mios/agent-pipe
+    ruff format --check --config pyproject.toml usr/lib/mios/agent-pipe
+
+# task_2030: cargo deny + cargo audit per [rust.supply_chain].workspaces. Missing tools skip
+# unless MIOS_DRIFT_REQUIRE_TOOLS=1 (then they fail).
+supply-chain:
+    @for ws in $(python3 -c 'import tomllib;print(" ".join(tomllib.load(open("usr/share/mios/mios.toml","rb"))["rust"]["supply_chain"]["workspaces"]))'); do \
+        for tool in deny audit; do \
+            if ! cargo "$tool" --version >/dev/null 2>&1; then \
+                if [ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" = 1 ]; then echo "[supply-chain] cargo-$tool missing" >&2; exit 1; fi; \
+                echo "[supply-chain] SKIP cargo-$tool (not installed) $ws"; continue; fi; \
+            echo "[supply-chain] cargo $tool $ws"; \
+            if [ "$tool" = deny ]; then (cd "$ws" && cargo deny check) || exit 1; else (cd "$ws" && cargo audit) || exit 1; fi; \
+        done; \
+    done
+
+drift-gate: agent-pipe-check
+    @echo "[drift-gate] gate-rust"
+    @just gate-rust
     @echo "[drift-gate] 97-ssot-lint.sh"
     bash ./automation/97-ssot-lint.sh
     @echo "[drift-gate] lint-shell"
     bash ./automation/lint-shell.sh
+    @echo "[drift-gate] supply-chain (cargo deny + cargo audit)"
+    @just supply-chain
     @echo "[drift-gate] agent-pipe unit tests"
     @cd ./usr/lib/mios/agent-pipe && fails=0; \
         py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
@@ -284,13 +360,14 @@ ps5: build
     @echo "[OK] Built MiOS-PS5 over {{LOCAL}}"
 
 build-logged: artifact
-    @mkdir -p logs
-    @LOG_FILE="logs/build-$(date -u +%Y%m%dT%H%M%SZ).log"
-    @echo "" | tee -a "${LOG_FILE}"
-    @echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
-    @echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
-    @echo "" | tee -a "${LOG_FILE}"
-    @set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    #!/usr/bin/env bash
+    mkdir -p logs
+    LOG_FILE="logs/build-$(date -u +%Y%m%dT%H%M%SZ).log"
+    echo "" | tee -a "${LOG_FILE}"
+    echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
+    echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
+    echo "" | tee -a "${LOG_FILE}"
+    set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
@@ -308,10 +385,10 @@ build-logged: artifact
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
         -t {{LOCAL}} . 2>&1 | tee -a "${LOG_FILE}"; _rc=${PIPESTATUS[0]}; [ $_rc -eq 0 ] || exit $_rc
-    @echo "" | tee -a "${LOG_FILE}"
-    @echo "[OK] CHECKPOINT: 'MiOS' build complete" | tee -a "${LOG_FILE}"
-    @echo "Unified log available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
-    @echo ""
+    echo "" | tee -a "${LOG_FILE}"
+    echo "[OK] CHECKPOINT: 'MiOS' build complete" | tee -a "${LOG_FILE}"
+    echo "Unified log available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
+    echo ""
 
 build-verbose: artifact
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
@@ -334,23 +411,25 @@ build-verbose: artifact
         -t {{LOCAL}} .; _rc=$?; exit $_rc
 
 embed-log:
-    @echo "[START] Finding most recent build log"
-    @LOG_FILE=$$(ls -t logs/build-*.log 2>/dev/null | head -n 1)
-    @if [ -z "$${LOG_FILE}" ]; then \
-        echo "[FAIL] No build logs found in logs/. Run 'just build-logged' first"; \
-        exit 1; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "[START] Finding most recent build log"
+    LOG_FILE="$(ls -t logs/build-*.log 2>/dev/null | head -n 1 || true)"
+    if [ -z "${LOG_FILE}" ]; then
+        echo "[FAIL] No build logs found in logs/. Run 'just build-logged' first"
+        exit 1
     fi
-    @echo "  Found: $${LOG_FILE}"
-    @echo "[START] Creating temporary Containerfile to embed log"
-    @echo "FROM {{LOCAL}}" > /tmp/Containerfile.embed
-    @echo "COPY" >> /tmp/Containerfile.embed
-    @echo "[START] Building image with embedded log"
-    @set -o pipefail; podman build --no-cache -f /tmp/Containerfile.embed -t localhost/mios:latest-with-log .
-    @rm /tmp/Containerfile.embed
-    @echo ""
-    @echo "[OK] Success! New image created: localhost/mios:latest-with-log"
-    @echo "   Embedded log is at: /usr/share/mios/build-logs/latest-build.log"
-    @echo ""
+    echo "  Found: ${LOG_FILE}"
+    echo "[START] Creating temporary Containerfile to embed log"
+    cf="$(mktemp -t mios-embed-log-XXXXXX)"
+    trap 'rm -f "$cf"' EXIT
+    printf 'FROM %s\nCOPY %s /usr/share/mios/build-logs/latest-build.log\n' "{{LOCAL}}" "${LOG_FILE}" > "$cf"
+    echo "[START] Building image with embedded log"
+    podman build --no-cache -f "$cf" -t localhost/mios:latest-with-log .
+    echo ""
+    echo "[OK] Success! New image created: localhost/mios:latest-with-log"
+    echo "   Embedded log is at: /usr/share/mios/build-logs/latest-build.log"
+    echo ""
 
 artifact:
     ./automation/ai-bootstrap.sh
@@ -395,13 +474,7 @@ rechunk: build
     @echo "[OK] Rechunked: {{IMAGE_NAME}}:{{VERSION}}"
 
 raw: build
-    mkdir -p build/raw
-    sudo podman run --rm -it --privileged \
-        --security-opt label=type:unconfined_t \
-        -v ./build/raw:/output \
-        -v /var/lib/containers/storage:/var/lib/containers/storage \
-        -v ./config/artifacts/bib.toml:/config.toml:ro \
-        {{BIB}} build --type raw --rootfs ext4 {{LOCAL}}
+    sudo -E {{MIOSD}} artifact-build raw --root . --image {{LOCAL}}
     @echo "[OK] RAW image in build/raw"
 
 # iso, qcow2, vhdx: `miosd artifact-build <format>` renders the builder config
@@ -443,15 +516,15 @@ all: build oci-archive raw iso usb-installer qcow2 vhdx wsl2
 
 usb-installer: iso
     @mkdir -p build/usb-installer
-    @isos=$$(ls build/iso/*.iso build/iso/bootiso/*.iso build/*.iso build/bootiso/*.iso 2>/dev/null); \
-    if [ -n "$$isos" ]; then \
-        for src in $$isos; do \
-            [ -f "$$src" ] || continue; \
-            base=$$(basename "$$src" .iso); \
-            dst="build/usb-installer/$${base}-usb.iso"; \
-            [ -f "$$dst" ] || cp -p "$$src" "$$dst"; \
-            sz=$$(stat -c%s "$$dst" 2>/dev/null || stat -f%z "$$dst"); \
-            echo "[OK] USB installer: $$dst"; \
+    @isos=$(ls build/iso/*.iso build/iso/bootiso/*.iso build/*.iso build/bootiso/*.iso 2>/dev/null); \
+    if [ -n "$isos" ]; then \
+        for src in $isos; do \
+            [ -f "$src" ] || continue; \
+            base=$(basename "$src" .iso); \
+            dst="build/usb-installer/${base}-usb.iso"; \
+            [ -f "$dst" ] || cp -p "$src" "$dst"; \
+            sz=$(stat -c%s "$dst" 2>/dev/null || stat -f%z "$dst"); \
+            echo "[OK] USB installer: $dst"; \
         done; \
     else \
         echo "[FAIL] no .iso in build/ or build/bootiso/ — run 'just iso' first"; exit 1; \
@@ -592,3 +665,32 @@ native-clippy:
     cargo clippy --manifest-path src/mios-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
 
 native-lint: native-fmt native-clippy
+
+# Line-coverage ratchet for miosd + mios-resolver (task_2198). Floors live in
+# usr/share/mios/mios.toml [testing.rust_coverage]; `just gate-rust-coverage ratchet`
+# raises them, never lowers. Needs cargo-llvm-cov (rustup llvm-tools-preview).
+gate-rust-coverage mode="check":
+    #!/usr/bin/env python3
+    import json, re, subprocess, sys, tomllib
+    mode = "{{mode}}"
+    path = "usr/share/mios/mios.toml"
+    text = open(path).read()
+    crates = tomllib.loads(text)["testing"]["rust_coverage"]["crates"]
+    bad = 0
+    for name, c in crates.items():
+        r = subprocess.run(["cargo", "llvm-cov", "--summary-only", "--json", "-p", c["package"]],
+                           cwd=c["workspace"], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"gate-rust: cargo llvm-cov failed for {name}:\n{r.stderr[-800:]}")
+        got = json.loads(r.stdout)["data"][0]["totals"]["lines"]["percent"]
+        floor = float(c["floor"])
+        print(f"gate-rust: {name} lines {got:.1f}% (floor {floor:.1f}%)")
+        if got + 1e-9 < floor:
+            print(f"gate-rust: FAIL {name} fell below its floor"); bad = 1
+        elif mode == "ratchet" and int(got * 10) / 10 > floor:
+            new = int(got * 10) / 10
+            text = re.sub(r'(\[testing\.rust_coverage\.crates\.%s\][^\[]*?floor\s*=\s*)[0-9.]+' % re.escape(name),
+                          lambda m: f"{m.group(1)}{new:.1f}", text, count=1)
+    if mode == "ratchet" and not bad:
+        open(path, "w").write(text)
+    sys.exit(bad)

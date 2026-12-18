@@ -32,3 +32,4 @@ localhost/mios-node:latest	local	sys	1.0
 localhost/mios-piper:latest	local	sys	1.0
 localhost/mios-sunshine:latest	local	sys	1.0
 localhost/mios-sys	local	sys	1.0
+ghcr.io/ublue-os/ucore-hci:stable-nvidia	unpinned	base	1.0

@@ -8,6 +8,10 @@ _log() { logger -t mios-wsl-init "$*" 2>/dev/null || true; echo "[wsl-init] $*" 
 
 _log "WSL2 runtime bridge starting"
 
+# `miosd wsl init` owns wsl.conf, tmpfiles, the X11 link and subnet repair; --tail runs only the rest.
+TAIL_ONLY=0; [[ "${1:-}" == --tail ]] && TAIL_ONLY=1
+
+if [[ $TAIL_ONLY == 0 ]]; then
 if [[ -f /usr/lib/wsl.conf ]]; then
     if [[ ! -f /etc/wsl.conf ]] || ! cmp -s /etc/wsl.conf /usr/lib/wsl.conf; then
         if [[ -f /etc/wsl.conf ]]; then
@@ -25,6 +29,7 @@ fi
 
 if [[ -d /mnt/wslg && ! -e /tmp/.X11-unix ]]; then
     ln -sf /mnt/wslg/.X11-unix /tmp/.X11-unix 2>/dev/null || true
+fi
 fi
 
 # A WSL export has no OSTree deployment tree. Keep the bootc store pointer
@@ -83,7 +88,7 @@ _repair_podman_subnet() {
     fi
 }
 
-_repair_podman_subnet
+[[ $TAIL_ONLY == 1 ]] || _repair_podman_subnet
 
 # Windows drives Open WebUI may read ([wsl2.open_webui].drive_mounts). They are
 # not in the vendor Quadlet: podman refuses a missing bind source, and a Blade

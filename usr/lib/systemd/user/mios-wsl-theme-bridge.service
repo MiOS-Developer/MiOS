@@ -12,7 +12,7 @@ ConditionPathIsDirectory=/mnt/wslg
 
 [Service]
 Type=simple
-ExecStart=/usr/libexec/mios/wsl-theme-bridge.sh
+ExecStart=/bin/sh -c '/usr/bin/miosd wsl theme-bridge || exec /usr/libexec/mios/wsl-theme-bridge.sh'
 Restart=on-failure
 RestartSec=10
 # The script's loop body is a registry read + (rare) gsettings write;

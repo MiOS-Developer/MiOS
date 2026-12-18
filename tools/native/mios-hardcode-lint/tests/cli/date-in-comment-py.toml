@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["."]
+status.code = 1
+stdout = ""
+stderr = "    ./m.py:1: DATE-IN-COMMENT: # added 2026-07-20\n[mios-hardcode-lint] FAIL: 1 NO-HARDCODE violation(s) (strip dates/ports/IPs -> timeless comment/string / env vars; move a header below the shebang/BOM).\n"

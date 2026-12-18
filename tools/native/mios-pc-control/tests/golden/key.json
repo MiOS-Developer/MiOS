@@ -1,0 +1,60 @@
+[
+  {
+    "args": [
+      "key",
+      "Enter"
+    ],
+    "code": 0,
+    "host": [
+      "send 1 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key Enter -> {ENTER}\n"
+  },
+  {
+    "args": [
+      "key",
+      "f5"
+    ],
+    "code": 0,
+    "host": [
+      "send 1 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key f5 -> {f5}\n"
+  },
+  {
+    "args": [
+      "key",
+      "a"
+    ],
+    "code": 0,
+    "host": [
+      "send 1 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key a -> a\n"
+  },
+  {
+    "args": [
+      "key",
+      "Esc"
+    ],
+    "code": 0,
+    "host": [
+      "send 1 ops"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] key Esc -> {ESC}\n"
+  },
+  {
+    "args": [
+      "key",
+      "{NOPE}"
+    ],
+    "code": 1,
+    "host": [],
+    "stderr": "mios-pc-control: Keyword 'NOPE' is not valid\n",
+    "stdout": ""
+  }
+]

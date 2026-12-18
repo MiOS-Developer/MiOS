@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 
 from mios_grounding import _capability_grounding
@@ -117,7 +118,7 @@ def _load_verb_catalog() -> dict:
             from mios_pipe.memory.pg import dsn
             conn_str = dsn()
 
-            locale = os.environ.get("MIOS_LOCALE_LANGUAGE") or os.environ.get("LANG", "en")
+            locale = env_str("MIOS_LOCALE_LANGUAGE") or env_str("LANG", "en")
             lang = locale.split("_")[0].split(".")[0].lower()
 
             with psycopg.connect(conn_str, connect_timeout=2) as conn:
@@ -218,7 +219,7 @@ def _load_verb_catalog_from_db() -> dict:
         from mios_pipe.memory.pg import dsn
         conn_str = dsn()
 
-        locale = os.environ.get("MIOS_LOCALE_LANGUAGE") or os.environ.get("LANG", "en")
+        locale = env_str("MIOS_LOCALE_LANGUAGE") or env_str("LANG", "en")
         lang = locale.split("_")[0].split(".")[0].lower()
 
         defaults = {}
@@ -513,7 +514,7 @@ def _build_model_name_map(cat: dict) -> dict:
     if collisions:
         log.error("ALIAS-COLLISION: %d model_name collision(s) -- %s",
                   len(collisions), "; ".join(collisions))
-        if str(os.environ.get("MIOS_STRICT_VERB_ALIASES", "")).strip().lower() \
+        if str(env_str("MIOS_STRICT_VERB_ALIASES", "")).strip().lower() \
                 in {"1", "true", "yes"}:
             raise RuntimeError(
                 f"verb model_name alias collisions ({len(collisions)}): "

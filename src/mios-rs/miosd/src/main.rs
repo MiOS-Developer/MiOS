@@ -6,25 +6,37 @@
 
 #[cfg(target_os = "linux")]
 mod appmenu;
+mod build_log_copy;
 #[cfg(target_os = "linux")]
 mod compositor;
 #[cfg(target_os = "linux")]
 mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod env;
+mod summary;
 mod drift;
+mod enable_wants;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
+mod fetch_verify;
 mod head_feed;
+mod render_cdi;
+mod root_tree;
+mod selinux;
+mod ssot_regen;
 #[cfg(target_os = "linux")]
 mod headless;
+mod portal_spec;
 #[cfg(target_os = "linux")]
 mod ide;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
+#[cfg(target_os = "linux")]
+mod vfio;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
@@ -41,6 +53,10 @@ mod shaderglass;
 mod shell_watchdog;
 #[cfg(target_os = "linux")]
 mod stream_pair;
+#[cfg(target_os = "linux")]
+mod wsl_boot;
+#[cfg(target_os = "linux")]
+mod tune;
 #[cfg(target_os = "linux")]
 mod wsl_login;
 use miosd::fhs_sync;
@@ -490,6 +506,18 @@ mod topbar_runtime {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Compiled facade over the dotfiles engine (render|check|capture|apply|diff).
+    Dotfiles {
+        #[arg(value_parser = ["render", "check", "capture", "apply", "diff"])]
+        verb: String,
+        /// Surface names (capture also accepts `all`)
+        names: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+        /// Repo/system root for the native render|capture verbs (task 2014)
+        #[arg(long, default_value = ".")]
+        root: String,
+    },
     /// Synchronize and maintain FHS Root Overlay and Windows/Linux host-guest topology parity at runtime
     FhsSync {
         #[arg(long, default_value = ".")]
@@ -507,6 +535,11 @@ enum Commands {
         #[arg(long)]
         status: bool,
     },
+    /// Phase-runtime primitives for the bash shims: log, mask, root-merge.
+    PhaseRt {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Update the single build-stage ledger and render its cumulative status.
     BuildProgress {
         #[arg(long, default_value = ".")]
@@ -519,7 +552,15 @@ enum Commands {
         name: Option<String>,
         #[arg(long, value_parser = ["pass", "fail", "warn", "skip", "missing"])]
         status: Option<String>,
+        /// Step log of a failed phase: a fail result then prints a diagnostic naming it.
+        #[arg(long)]
+        log: Option<std::path::PathBuf>,
+        /// Exit code of a failed phase, for the diagnostic.
+        #[arg(long, default_value_t = 1)]
+        exit_code: i32,
     },
+    /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
+    RenderCdi(render_cdi::RenderCdiArgs),
     /// Float-first window placement on Hyprland ([desktop.hyprland.placement])
     #[cfg(target_os = "linux")]
     Placement {
@@ -532,11 +573,38 @@ enum Commands {
         #[command(subcommand)]
         action: resume::ResumeCommand,
     },
+    /// Render the build-time SELinux policy from [selinux]
+    RenderSelinux(selinux::RenderSelinuxArgs),
+    /// Verify what a network-fetch bake pulled against its pinned ref or checksum and record it in the SBOM
+    FetchVerify {
+        #[command(subcommand)]
+        action: fetch_verify::FetchVerifyCommand,
+    },
+    /// Inspect the layered MIOS_* environment (`mios env`)
+    Env {
+        /// --json | --explain | --unset | MIOS_VAR | --help
+        #[arg(allow_hyphen_values = true)]
+        arg: Option<String>,
+    },
+    /// One-screen system overview (`mios summary`)
+    Summary,
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
     HeadFeed {
         #[command(subcommand)]
         action: head_feed::HeadFeedCommand,
+    },
+    /// Regenerate every mios.toml-derived projection; exit non-zero if any generator fails
+    SsotRegen {
+        /// Repository / system root (default: MIOS_ROOT, else /)
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+    },
+    /// Root-as-git-tree machinery: verify | git-init | sync (port of verify-root.sh, git-root-init.sh, mios-sync-to-root)
+    #[cfg(target_os = "linux")]
+    Root {
+        #[command(subcommand)]
+        action: root_tree::RootCommand,
     },
     /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
     #[cfg(target_os = "linux")]
@@ -622,6 +690,12 @@ enum Commands {
         #[command(subcommand)]
         action: ide::Action,
     },
+    /// Write the Portal status view's spec.json (mios.status.spec.v1): the ExecStopPost=- of mios-podman-ps.service
+    #[cfg(target_os = "linux")]
+    PortalSpec {
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
     /// Headless-Blade toggle ([blade.headless]): on, off, toggle (asks first), status.
     /// From a WSL guest it toggles the Windows host (mios-launch --headless) unless --platform linux.
     #[cfg(target_os = "linux")]
@@ -636,6 +710,32 @@ enum Commands {
         /// Windows: do not open the landing terminal now
         #[arg(long)]
         no_landing: bool,
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// VFIO passthrough: config (write modprobe ids / interactive flow), check (binding + IOMMU report), toggle (--add/--remove/--status)
+    #[cfg(target_os = "linux")]
+    Vfio {
+        #[arg(value_parser = ["config", "check", "toggle"])]
+        sub: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
+    #[cfg(target_os = "linux")]
+    Tune {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        isolated: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, value_parser = ["isolcpus", "affinity", "both"])]
+        method: Option<String>,
         #[arg(long, default_value = "/")]
         root: String,
     },
@@ -681,6 +781,12 @@ enum Commands {
         /// The command and its arguments, after --
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
+    },
+    /// WSL2 early-boot bootstrap family (early, init, wslg-env, theme-bridge)
+    #[cfg(target_os = "linux")]
+    Wsl {
+        #[command(subcommand)]
+        action: wsl_boot::WslAction,
     },
     /// Verify or explicitly repair the SSOT tmux namespace without restarting sessions
     TerminalRuntimeCheck {
@@ -843,6 +949,11 @@ enum Commands {
         #[arg(long)]
         parity: bool,
     },
+    /// Build-time gate for [dotfiles.registry.*]: tracked paths, HOME-relative apply.target (task 2037)
+    DotfilesCheckRegistry {
+        #[arg(long, default_value = ".")]
+        root: std::path::PathBuf,
+    },
     /// Scaffold a new file from a template
     Scaffold {
         /// Type of the template
@@ -883,6 +994,13 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Persist the newest build log to /var/log/mios/last-build.log (mios-copy-build-log.service)
+    BuildLogCopy {
+        #[arg(long)]
+        dest: Option<std::path::PathBuf>,
+        #[arg(long)]
+        log_dir: Option<std::path::PathBuf>,
+    },
     /// Export every typed logical phase and dependency without Cargo or a profile filter
     BuildPhaseCatalog {
         #[arg(long)]
@@ -900,6 +1018,14 @@ enum Commands {
         /// Output in shell export format
         #[arg(long)]
         shell: bool,
+    },
+    /// Resolve [packages.<section>] (list = deduped requires_sections closure, enabled = enable state)
+    /// over the MIOS_TOML / user / host / vendor override cascade; mirrors automation/lib/packages.sh
+    Packages {
+        /// `list` or `enabled`
+        action: String,
+        /// Section name under [packages.*]
+        section: String,
     },
     /// Render ports from mios.toml to install.env with stack_id offset
     RenderPorts {
@@ -1679,6 +1805,194 @@ fn operator_image_hash(root: &std::path::Path) -> Result<String, String> {
     Ok(hash)
 }
 
+/// Override cascade of automation/lib/packages.sh, highest priority first.
+fn packages_cascade() -> Vec<std::path::PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    let mut c: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(t) = std::env::var("MIOS_TOML") {
+        if !t.is_empty() {
+            c.push(t.into());
+        }
+    }
+    c.push(format!("{home}/.config/mios/mios.toml").into());
+    for p in [
+        "/etc/mios/mios.toml",
+        "/ctx/mios-bootstrap/mios.toml",
+        "/usr/share/mios/mios.toml",
+        "/ctx/usr/share/mios/mios.toml",
+    ] {
+        c.push(p.into());
+    }
+    c.retain(|p| p.is_file());
+    c
+}
+
+fn packages_str_array(v: &toml::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn packages_authoritative(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Table(t) => t.iter().any(|(k, x)| {
+            (k == "build_catalog_authoritative" && x.as_bool() == Some(true))
+                || packages_authoritative(x)
+        }),
+        _ => false,
+    }
+}
+
+enum PkgErr {
+    /// Authoritative catalog missing/unreadable/lacking the section (shell rc 2).
+    Catalog(String),
+    /// Root section undeclared or empty (shell rc 1, silent for get_packages).
+    Undeclared,
+    Other(String),
+}
+
+fn packages_section_table(doc: &toml::Value, section: &str) -> Option<toml::Value> {
+    doc.get("packages")?.get(section).cloned()
+}
+
+fn packages_load(path: &std::path::Path) -> Option<toml::Value> {
+    std::fs::read_to_string(path).ok()?.parse::<toml::Value>().ok()
+}
+
+/// `_get_raw_packages`: first cascade file declaring the section with a non-empty list.
+fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<String>, PkgErr> {
+    for f in cascade {
+        let Some(doc) = packages_load(f) else { continue };
+        let Some(tbl) = packages_section_table(&doc, section) else {
+            continue;
+        };
+        let pkgs = if packages_authoritative(&doc) {
+            let cat = f.parent().unwrap_or(std::path::Path::new(".")).join("package_sets.json");
+            let raw = std::fs::read_to_string(&cat).map_err(|_| {
+                PkgErr::Catalog(format!("authoritative package catalog is missing: {}", cat.display()))
+            })?;
+            let json: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+                PkgErr::Catalog("authoritative package_sets.json is unreadable".into())
+            })?;
+            let entry = json
+                .as_array()
+                .and_then(|a| a.iter().find(|e| e["name"].as_str() == Some(section)))
+                .ok_or_else(|| {
+                    PkgErr::Catalog(format!("authoritative package_sets.json lacks [packages.{section}]"))
+                })?;
+            entry["pkgs"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default()
+        } else {
+            tbl.get("pkgs").map(packages_str_array).unwrap_or_default()
+        };
+        if !pkgs.is_empty() {
+            return Ok(pkgs);
+        }
+    }
+    Err(PkgErr::Undeclared)
+}
+
+/// `get_package_list_setting`: first file defining the field wins, even when empty.
+fn packages_requires(cascade: &[std::path::PathBuf], section: &str) -> Vec<String> {
+    for f in cascade {
+        let Some(doc) = packages_load(f) else { continue };
+        if let Some(v) = packages_section_table(&doc, section).and_then(|t| t.get("requires_sections").cloned()) {
+            return packages_str_array(&v);
+        }
+    }
+    Vec::new()
+}
+
+fn packages_enabled(cascade: &[std::path::PathBuf], section: &str) -> bool {
+    for f in cascade {
+        let Some(doc) = packages_load(f) else { continue };
+        if let Some(t) = packages_section_table(&doc, section) {
+            return t.get("enable").and_then(|e| e.as_bool()) != Some(false);
+        }
+    }
+    true
+}
+
+fn packages_closure(
+    cascade: &[std::path::PathBuf],
+    section: &str,
+    trail: &mut Vec<String>,
+    out: &mut Vec<String>,
+) -> Result<(), PkgErr> {
+    if trail.iter().any(|t| t == section) {
+        return Err(PkgErr::Other(format!(
+            "cyclic section dependency: {} {section}",
+            trail.join(" ")
+        )));
+    }
+    let pkgs = match packages_raw(cascade, section) {
+        Ok(p) => p,
+        Err(PkgErr::Undeclared) if !trail.is_empty() => {
+            return Err(PkgErr::Other(format!("[packages.{section}].pkgs is empty or undefined")))
+        }
+        Err(e) => return Err(e),
+    };
+    trail.push(section.to_string());
+    for dep in packages_requires(cascade, section) {
+        if !packages_enabled(cascade, &dep) {
+            return Err(PkgErr::Other(format!("[packages.{section}] requires disabled [packages.{dep}]")));
+        }
+        packages_closure(cascade, &dep, trail, out)?;
+    }
+    trail.pop();
+    for p in pkgs {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// Exit codes: 0 ok / enabled, 1 error or disabled, 12 catalog error, 13 root undeclared.
+fn run_packages(action: &str, section: &str) -> i32 {
+    let cascade = packages_cascade();
+    match action {
+        "enabled" => {
+            if packages_enabled(&cascade, section) {
+                println!("true");
+                0
+            } else {
+                println!("false");
+                1
+            }
+        }
+        "list" => {
+            let mut out = Vec::new();
+            match packages_closure(&cascade, section, &mut Vec::new(), &mut out) {
+                Ok(()) => {
+                    println!("{}", out.join(" "));
+                    0
+                }
+                Err(PkgErr::Undeclared) => 13,
+                Err(PkgErr::Catalog(m)) => {
+                    eprintln!("[miosd] packages: {m}");
+                    12
+                }
+                Err(PkgErr::Other(m)) => {
+                    eprintln!("[miosd] packages: {m}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("[miosd] packages: unknown action '{action}' (list|enabled)");
+            64
+        }
+    }
+}
+
 fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Parse the TOML; do NOT scan lines. The line scan this replaced treated any
     // line containing '=' inside [ports] as a key/value pair, so a COMMENT
@@ -1820,6 +2134,36 @@ async fn main() {
     };
 
     match &cli.command {
+        Commands::Dotfiles {
+            verb,
+            names,
+            dry_run,
+            root,
+        } => {
+            // render|capture are ported natively (task 2014); the remaining
+            // verbs still go through the engine facade (task 2009).
+            if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
+                let root = std::path::Path::new(root);
+                let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+                let code = if verb == "render" {
+                    miosd::dotfiles::project::render(root, names, &mut out, &mut err)
+                } else {
+                    miosd::dotfiles::project::capture(root, names, &mut out, &mut err)
+                };
+                std::process::exit(code);
+            }
+            if root != "." {
+                eprintln!("[miosd] dotfiles: --root only applies to the render and capture verbs");
+                std::process::exit(2);
+            }
+            match miosd::dotfiles::run(verb, names, *dry_run) {
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("[miosd] dotfiles: {error}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Commands::FhsSync {
             root,
             daemon,
@@ -1866,6 +2210,9 @@ async fn main() {
         } => {
             let root_dir = root.as_deref().unwrap_or(".");
             drift::run_checks_cli(root_dir, *soft, *list, only.as_deref(), *parity);
+        }
+        Commands::DotfilesCheckRegistry { root } => {
+            std::process::exit(miosd::dotfiles::gate::run_cli(root));
         }
         Commands::Scaffold {
             template_type,
@@ -1931,6 +2278,15 @@ async fn main() {
             let result = mios_resolver::resolve_merged(Some(root), false)
                 .map_err(|e| e.to_string())
                 .and_then(|config| {
+                    if format == mios_build::field_hypervisor::NAME {
+                        let out = match output {
+                            Some(o) => o.clone(),
+                            None => mios_build::artifacts::output_dir(&config, root, format)?,
+                        };
+                        let iso = mios_build::field_hypervisor::build(&config, &out)?;
+                        println!("[miosd] {format} artifact: {}", iso.display());
+                        return Ok(());
+                    }
                     if *plan {
                         let plan = mios_build::artifacts::plan(
                             &config,
@@ -1972,6 +2328,9 @@ async fn main() {
             let result = mios_resolver::resolve_merged(Some(root), false)
                 .map_err(|e| e.to_string())
                 .and_then(|config| {
+                    if format == mios_build::field_hypervisor::NAME {
+                        return mios_build::field_hypervisor::boot_test(&config, disk, serial_log);
+                    }
                     mios_build::artifacts::boot_test(&config, format, disk, identity, serial_log)
                 });
             match result {
@@ -2071,12 +2430,42 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::RenderCdi(args) => {
+            if let Err(error) = render_cdi::run(args.clone()) {
+                eprintln!("[miosd] render-cdi: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::RenderSelinux(args) => {
+            if let Err(error) = selinux::run(args.clone()) {
+                eprintln!("[miosd] render-selinux: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::FetchVerify { action } => {
+            if let Err(error) = fetch_verify::run(&action) {
+                eprintln!("[miosd] fetch-verify: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Summary => std::process::exit(summary::run()),
+        Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
         #[cfg(target_os = "linux")]
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
                 eprintln!("[miosd] head-feed: {error}");
                 std::process::exit(1);
             }
+        }
+        Commands::SsotRegen { root } => {
+            if let Err(error) = ssot_regen::run(root.clone()) {
+                eprintln!("[miosd] ssot-regen: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Root { action } => {
+            std::process::exit(root_tree::run(action.clone()));
         }
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {
@@ -2173,6 +2562,13 @@ async fn main() {
             }
         }
         #[cfg(target_os = "linux")]
+        Commands::PortalSpec { root } => {
+            let code = portal_spec::run(std::path::Path::new(root));
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        #[cfg(target_os = "linux")]
         Commands::Headless {
             action,
             platform,
@@ -2193,6 +2589,38 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        #[cfg(target_os = "linux")]
+        Commands::Vfio { sub, root, args } => {
+            std::process::exit(vfio::run(std::path::Path::new(root), sub, args));
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Tune {
+            dry_run,
+            apply,
+            isolated,
+            host,
+            method,
+            root,
+        } => {
+            if *dry_run == *apply {
+                eprintln!("[miosd] tune: pass exactly one of --dry-run or --apply");
+                std::process::exit(2);
+            }
+            match tune::run(
+                std::path::Path::new(root),
+                isolated.as_deref(),
+                host.as_deref(),
+                method.as_deref(),
+                *dry_run,
+            ) {
+                Ok(0) => {}
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("[miosd] tune: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         Commands::BootTarget { role_target, root } => {
             println!(
@@ -2237,6 +2665,13 @@ async fn main() {
         Commands::WslLogin { user, command } => {
             if let Err(error) = wsl_login::run(user, command) {
                 eprintln!("[miosd] wsl-login: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Wsl { action } => {
+            if let Err(error) = wsl_boot::run(action) {
+                eprintln!("[miosd] wsl: {error}");
                 std::process::exit(1);
             }
         }
@@ -2428,6 +2863,9 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::BuildLogCopy { dest, log_dir } => {
+            std::process::exit(build_log_copy::main(dest.clone(), log_dir.clone()));
+        }
         Commands::BuildStatus { args } | Commands::BuildTail { args } => {
             let kind = if matches!(cli.command, Commands::BuildStatus { .. }) {
                 mios_resolver::native_aliases::Command::BuildStatus
@@ -2477,12 +2915,15 @@ async fn main() {
                 std::process::exit(code);
             }
         }
+        Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(&args)),
         Commands::BuildProgress {
             root,
             state,
             event,
             name,
             status,
+            log,
+            exit_code,
         } => {
             use mios_build::progress::Status;
             let status = status.as_deref().and_then(|s| match s {
@@ -2493,7 +2934,15 @@ async fn main() {
                 "missing" => Some(Status::Missing),
                 _ => None,
             });
-            match mios_build::progress::run(root, state, event, name.as_deref(), status) {
+            let failed = status == Some(Status::Fail);
+            let result = mios_build::progress::run(root, state, event, name.as_deref(), status);
+            if let (true, Some(log), Some(phase)) = (failed, log.as_deref(), name.as_deref()) {
+                match mios_build::diagnostic::PhaseFailure::new(phase, *exit_code, log) {
+                    Ok(d) => eprint!("{}", d.render()),
+                    Err(e) => eprintln!("[build-progress] {e}"),
+                }
+            }
+            match result {
                 Ok(true) => {}
                 Ok(false) => std::process::exit(1),
                 Err(error) => {
@@ -2530,6 +2979,9 @@ async fn main() {
                 let config = mios_config::MiosConfig::load_default().unwrap_or_default();
                 println!("{:#?}", config);
             }
+        }
+        Commands::Packages { action, section } => {
+            std::process::exit(run_packages(action, section));
         }
         Commands::RenderPorts { toml, out } => {
             if let Err(e) = run_render_ports(toml, out) {
@@ -3065,7 +3517,8 @@ baseurl=file:///usr/share/mios/vendored/rpms/fedora-{ver}/$basearch
 enabled=1
 repo_gpgcheck=0
 type=rpm
-gpgcheck=0
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
 skip_if_unavailable=True
 priority=95
 
@@ -3075,7 +3528,8 @@ baseurl=file:///usr/share/mios/vendored/rpms/updates-released-f{ver}/$basearch
 enabled=1
 repo_gpgcheck=0
 type=rpm
-gpgcheck=0
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
 skip_if_unavailable=True
 priority=95
 "#,
@@ -3596,6 +4050,17 @@ fn run_registered_phase(root: &std::path::Path, identity: &str) -> Result<(), (S
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "/etc/chrony.conf".into());
                 run_render_chrony(&toml, &output).map_err(|error| (error.to_string(), 1))
+            }
+            mios_resolver::phases::NativeHandler::EnableWants => {
+                let text = std::fs::read_to_string(&*toml).map_err(|error| (error.to_string(), 1))?;
+                let plan = enable_wants::plan(&text, &phase.script).map_err(|error| (error, 1))?;
+                let dir = std::env::var("SYSTEMD_UNIT_DIR")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| enable_wants::DEFAULT_UNIT_DIR.into());
+                enable_wants::apply(&plan, std::path::Path::new(&dir))
+                    .map(|_| ())
+                    .map_err(|error| (error, 1))
             }
             mios_resolver::phases::NativeHandler::Nut => {
                 let output = std::env::var("UPS_CONF_DIR")
@@ -4760,8 +5225,8 @@ fn run_finalize_osrelease(
     for line in content.lines() {
         if line.starts_with("VERSION=") {
             new_lines.push(format!("VERSION=\"{}\"", ver));
-        } else if line.starts_with("VERSION_ID=") {
-            new_lines.push(format!("VERSION_ID=\"{}\"", ver));
+        // VERSION_ID is the base's upstream release ([versions].fedora, gated by
+        // the drift check); MiOS's own release lives in IMAGE_VERSION (task 3543).
         } else if line.starts_with("BUILD_ID=") {
             new_lines.push(format!("BUILD_ID=\"{}\"", ver));
         } else if line.starts_with("IMAGE_VERSION=") {

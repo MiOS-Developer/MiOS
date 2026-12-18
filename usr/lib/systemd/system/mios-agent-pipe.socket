@@ -5,6 +5,7 @@ Description=MiOS Agent-Pipe Zero-Downtime Socket Activation
 Documentation=man:agent-pipe(1) file:///usr/share/doc/mios/manual/ch87-socket-activation-handoff.md
 
 [Socket]
+EnvironmentFile=-/etc/mios/userenv.sh
 SocketUser=mios-ai
 SocketGroup=mios-ai
 DirectoryMode=0750

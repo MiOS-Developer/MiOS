@@ -25,6 +25,7 @@ User=mios-ai
 Group=mios-ai
 NoNewPrivileges=true
 ProtectSystem=strict
+ReadWritePaths=/var/lib/mios
 ProtectHome=true
 PrivateTmp=true
 

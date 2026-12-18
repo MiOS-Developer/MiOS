@@ -137,14 +137,11 @@ def _content_type_for(path: str) -> str:
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     safe_table = safe_ident(table, KNOWLEDGE_TABLES_ALLOWLIST)
-    return [r[1] for r in conn.execute(f"PRAGMA table_info({safe_table})").fetchall()]
+    return [r[1] for r in conn.execute(f'PRAGMA table_info("{safe_table}")').fetchall()]
 
-
-def _admin_user_id(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute(
-        "SELECT id FROM user WHERE role = 'admin' ORDER BY created_at LIMIT 1"
-    ).fetchone()
-    return row[0] if row else None
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_agent_helpers  # noqa: E402  -- the one shared helper module (task_3479)
+_admin_user_id = mios_agent_helpers.admin_user_id
 
 
 def _vector_collection_dirs(file_id: str) -> Iterable[Path]:
@@ -207,7 +204,7 @@ def main() -> int:
         for tbl in ("file", "knowledge", "knowledge_file", "model"):
             try:
                 safe_tbl = safe_ident(tbl, KNOWLEDGE_TABLES_ALLOWLIST)
-                conn.execute(f"SELECT 1 FROM {safe_tbl} LIMIT 1")
+                conn.execute(f'SELECT 1 FROM "{safe_tbl}" LIMIT 1')
             except sqlite3.OperationalError:
                 _log(f"FATAL: table {tbl!r} missing in {DB}")
                 return 3

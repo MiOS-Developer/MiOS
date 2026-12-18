@@ -13,6 +13,7 @@ import collections
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 import uuid
@@ -985,12 +986,12 @@ BUDGET_AUTO_TOKEN_CEIL = _budget_num(
 BUDGET_AUTO_MAX_INFLIGHT = _budget_num(
     "MIOS_BUDGET_AUTO_MAX_INFLIGHT", "autonomous_max_inflight", 1)
 BUDGET_WINDOW_S = _budget_num("MIOS_BUDGET_WINDOW_S", "window_s", 3600, float)
-BUDGET_ENABLE = str(os.environ.get(
+BUDGET_ENABLE = str(env_str(
     "MIOS_BUDGET_ENABLE",
     str(_BUDGET_TOML.get("enable", "true")))).strip().lower() not in {"0", "false", "no"}
 
 _BUDGET_LEDGER: "collections.OrderedDict" = collections.OrderedDict()
-_BUDGET_LEDGER_MAX = int(os.environ.get("MIOS_BUDGET_LEDGER_MAX", "1024"))
+_BUDGET_LEDGER_MAX = int(env_str("MIOS_BUDGET_LEDGER_MAX", "1024"))
 BUDGET_PER_TURN_ESTIMATE = _budget_num(
     "MIOS_BUDGET_PER_TURN_ESTIMATE", "per_turn_estimate", 8192)
 _BUDGET_AUTO_INFLIGHT: dict = {}
@@ -1339,10 +1340,10 @@ async def chat_completions_logic(request: Request) -> Any:
             memory_cfg = _toml_section("memory") or {}
             messages = _cap_tool_outputs(messages)
             body["messages"] = messages
-            n_ctx = max(int(os.environ.get("MIOS_MEMORY_N_CTX") or memory_cfg.get("n_ctx", 24576)), 24576 if body.get("tools") else 8000)
-            compaction_interval = int(os.environ.get("MIOS_MEMORY_COMPACTION_INTERVAL") or memory_cfg.get("compaction_interval", 20))
-            tool_result_ttl_turns = int(os.environ.get("MIOS_MEMORY_TOOL_RESULT_TTL_TURNS") or memory_cfg.get("tool_result_ttl_turns", 5))
-            compaction_threshold_pct = float(os.environ.get("MIOS_MEMORY_COMPACTION_THRESHOLD_PCT") or memory_cfg.get("compaction_threshold_pct", 80)) / 100.0
+            n_ctx = max(int(env_str("MIOS_MEMORY_N_CTX") or memory_cfg.get("n_ctx", 24576)), 24576 if body.get("tools") else 8000)
+            compaction_interval = int(env_str("MIOS_MEMORY_COMPACTION_INTERVAL") or memory_cfg.get("compaction_interval", 20))
+            tool_result_ttl_turns = int(env_str("MIOS_MEMORY_TOOL_RESULT_TTL_TURNS") or memory_cfg.get("tool_result_ttl_turns", 5))
+            compaction_threshold_pct = float(env_str("MIOS_MEMORY_COMPACTION_THRESHOLD_PCT") or memory_cfg.get("compaction_threshold_pct", 80)) / 100.0
 
             session_id = _conv_key_var.get() or "default"
             total_turns = sum(1 for m in messages if m.get("role") == "assistant")
@@ -2204,7 +2205,7 @@ async def responses_api_logic(request: Request) -> Any:
             cc_payload[key] = body[key]
 
     streaming = bool(body.get("stream", False))
-    _port = os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700")
+    _port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
     headers = {"Content-Type": "application/json"}
     authorization = request.headers.get("authorization")
     if authorization:
@@ -2812,7 +2813,7 @@ async def _kernel_chat_handler(decision, **ctx):
             _store_knowledge(query=last_user_text, answer=reply, session_id=session_id, tool_history=[])
             _write_skill_md_fire(query=last_user_text, answer=reply, tool_history=[], session_id=session_id)
         if streaming:
-            _dedup_refine = os.environ.get(
+            _dedup_refine = env_str(
                 "MIOS_DEDUP_REFINE_STATUS", "true").strip().lower() not in {"0", "false", "no", "off"}
             async def _stream_refine_chat():
                 if not _dedup_refine:
@@ -2833,7 +2834,7 @@ async def _kernel_chat_handler(decision, **ctx):
     decision.mode = "agent"
     return await _KERNEL.dispatcher.run(decision, **ctx)
 
-_ANTIFAB_ENABLE = os.environ.get("MIOS_VERITY_ANTIFAB_ENABLE", "true").lower() not in {"false", "0", "no", "off"}
+_ANTIFAB_ENABLE = env_str("MIOS_VERITY_ANTIFAB_ENABLE", "true").lower() not in {"false", "0", "no", "off"}
 
 def _contains_tool_result_block(text) -> bool:
     """True when `text` narrates a tool EXECUTION result (real-emitter sentinel or a

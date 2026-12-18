@@ -17,6 +17,8 @@ No password is read or written: a person sets their own (mios-first-password).
 Exit status: 0 done (or nothing to do), 4 the login database does not answer or does not know the owner yet,
 5 an entry of mios.toml was refused (the others were done), 6 mios.toml cannot say who the people are, 7 the login
 database refused the change (nothing of this pass was saved)."""
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import os
 import sys
 

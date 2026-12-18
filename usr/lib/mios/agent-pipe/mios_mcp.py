@@ -23,6 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from mios_config import _toml_section
+from mios_mcp_manifest import validate_tool_manifest
 from mios_mcp_schema import (          # noqa: F401 -- re-exported: importers and tests use mios_mcp
     convert_mcp_to_openai_schema,
     canonical_mcp_arguments,
@@ -287,14 +288,10 @@ async def _mcp_list_inventory(list_page: Callable, state: dict) -> Optional[list
         if not isinstance(batch, list) or len(tools) + len(batch) > _MCP_MAX_INVENTORY_TOOLS:
             break
         for tool in batch:
-            name = tool.get("name") if isinstance(tool, dict) else None
-            if not isinstance(name, str) or not name or name != name.strip() or name in names:
+            manifest = validate_tool_manifest(tool)
+            if manifest is None or manifest.name in names:
                 break
-            if not isinstance(tool.get("inputSchema"), dict):
-                break
-            if "outputSchema" in tool and not isinstance(tool["outputSchema"], dict):
-                break
-            names.add(name)
+            names.add(manifest.name)
             tools.append(tool)
         else:
             cursor = result.get("nextCursor")

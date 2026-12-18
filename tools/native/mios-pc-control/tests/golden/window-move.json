@@ -1,0 +1,16 @@
+[
+  {
+    "args": [
+      "window-move",
+      "65872",
+      "10",
+      "20"
+    ],
+    "code": 0,
+    "host": [
+      "move 65872 10,20 801x600"
+    ],
+    "stderr": "",
+    "stdout": "[mios-pc-control] window-move hwnd=65872 to (10,20)\n"
+  }
+]

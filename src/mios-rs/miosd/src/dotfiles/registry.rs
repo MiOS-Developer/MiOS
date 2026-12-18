@@ -20,6 +20,7 @@ pub enum SurfaceKind {
     IniMerge,
     Registry,
     SshMerge,
+    ModeSelect,
 }
 
 impl SurfaceKind {
@@ -30,6 +31,7 @@ impl SurfaceKind {
             Self::IniMerge => "ini-merge",
             Self::Registry => "registry",
             Self::SshMerge => "ssh-merge",
+            Self::ModeSelect => "mode-select",
         }
     }
 
@@ -44,8 +46,9 @@ impl SurfaceKind {
             "ini-merge" => Ok(Self::IniMerge),
             "registry" => Ok(Self::Registry),
             "ssh-merge" => Ok(Self::SshMerge),
+            "mode-select" => Ok(Self::ModeSelect),
             _ => Err(format!(
-                "[dotfiles.registry.{name}] has unknown kind {kind:?}; supported: ini-merge, json-merge, registry, ssh-merge, template"
+                "[dotfiles.registry.{name}] has unknown kind {kind:?}; supported: ini-merge, json-merge, mode-select, registry, ssh-merge, template"
             )),
         }
     }
@@ -79,6 +82,10 @@ pub struct Surface {
     pub literals: Option<String>,
     /// Per-platform HOME-relative apply destinations retained for #2037.
     pub apply_targets: BTreeMap<String, String>,
+    /// mode-select: dotted SSOT path whose value picks the body in `modes`.
+    pub mode_key: Option<String>,
+    /// mode-select: mode -> byte-exact body; a mode with no entry (e.g. `off`) projects nothing.
+    pub modes: BTreeMap<String, String>,
 }
 
 impl Surface {
@@ -189,6 +196,12 @@ impl Registry {
                 None
             };
             let apply_targets = parse_apply_targets(name, raw.apply)?;
+            let (mode_key, modes) = if kind == SurfaceKind::ModeSelect {
+                let (key, modes) = parse_mode_select(name, raw.mode_key, raw.modes)?;
+                (Some(key), modes)
+            } else {
+                (None, BTreeMap::new())
+            };
             surfaces.push(Surface {
                 name: name.clone(),
                 template,
@@ -200,6 +213,8 @@ impl Registry {
                 edge_props,
                 literals,
                 apply_targets,
+                mode_key,
+                modes,
             });
         }
         if surfaces.is_empty() {
@@ -233,6 +248,8 @@ struct RawSurface {
     edge_props: Option<toml::Value>,
     literals: Option<toml::Value>,
     apply: Option<toml::Value>,
+    mode_key: Option<toml::Value>,
+    modes: Option<toml::Value>,
 }
 
 fn nonempty(name: &str, field: &str, value: Option<toml::Value>) -> Result<String, String> {
@@ -257,6 +274,32 @@ fn optional_string(
                 .ok_or_else(|| format!("[dotfiles.registry.{name}].{field} must be a string"))
         })
         .transpose()
+}
+
+fn parse_mode_select(
+    name: &str,
+    mode_key: Option<toml::Value>,
+    modes: Option<toml::Value>,
+) -> Result<(String, BTreeMap<String, String>), String> {
+    let invalid = || {
+        format!("[dotfiles.registry.{name}] kind=mode-select MUST declare mode_key (dotted SSOT path) + a non-empty modes table of mode -> body strings")
+    };
+    let key = mode_key
+        .as_ref()
+        .and_then(toml::Value::as_str)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(invalid)?
+        .to_owned();
+    let table = modes
+        .as_ref()
+        .and_then(toml::Value::as_table)
+        .filter(|table| !table.is_empty())
+        .ok_or_else(invalid)?;
+    let mut bodies = BTreeMap::new();
+    for (mode, body) in table {
+        bodies.insert(mode.clone(), body.as_str().ok_or_else(invalid)?.to_owned());
+    }
+    Ok((key, bodies))
 }
 
 fn merge_fixture_error(name: &str, kind: SurfaceKind) -> String {
@@ -358,6 +401,33 @@ fn empty_registry_error() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_select_requires_key_and_string_bodies() {
+        let ok: toml::Value = r#"
+            [prepare-root]
+            template = "t"
+            target = "t"
+            kind = "mode-select"
+            mode_key = "security.composefs_mode"
+            [prepare-root.modes]
+            verity = "a\n"
+            "#
+        .parse()
+        .unwrap();
+        let surface = Registry::from_section(&ok).unwrap().get("prepare-root").unwrap().clone();
+        assert_eq!(surface.modes["verity"], "a\n");
+        assert!(!surface.modes.contains_key("off"));
+        let bad: toml::Value = r#"
+            [prepare-root]
+            template = "t"
+            target = "t"
+            kind = "mode-select"
+            "#
+        .parse()
+        .unwrap();
+        assert!(Registry::from_section(&bad).unwrap_err().contains("mode_key"));
+    }
 
     #[test]
     fn merge_kinds_require_fixture_pairs() {

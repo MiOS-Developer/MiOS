@@ -5,7 +5,17 @@ from __future__ import annotations
 
 import json
 import os
-from typing import List, Optional
+from typing import Any, List, Optional, Protocol
+
+
+class Backend(Protocol):
+    """The seam every token-count backend satisfies."""
+
+    @property
+    def name(self) -> str: ...
+
+    def count(self, text: str) -> int: ...
+from mios_pipe.kernel.config import env_str
 
 class HeuristicBackend:
     """The default ~chars/token estimate -- exactly the pipe's prior `len // 4`."""
@@ -21,10 +31,10 @@ class HeuristicBackend:
 
 class TiktokenBackend:
 
-    def __init__(self, *, encoding, cache_dir=None) -> None:
+    def __init__(self, *, encoding: Optional[str], cache_dir: Optional[str] = None) -> None:
         if not encoding:
             raise ValueError("tiktoken backend needs an encoding (SSOT [ai].tokenizer_encoding)")
-        if cache_dir and not os.environ.get("TIKTOKEN_CACHE_DIR"):
+        if cache_dir and not env_str("TIKTOKEN_CACHE_DIR"):
             os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
         import tiktoken  # optional dep; ImportError -> caller degrades-open
         self._enc = tiktoken.get_encoding(str(encoding))
@@ -49,7 +59,7 @@ class HFTokenizerBackend:
     tokenizer.json; a missing dep/file raises and the caller degrades-open to the
     heuristic."""
 
-    def __init__(self, *, path) -> None:
+    def __init__(self, *, path: Optional[str]) -> None:
         if not path:
             raise ValueError("hf tokenizer backend needs a tokenizer.json path (SSOT [ai].tokenizer_path)")
         from tokenizers import Tokenizer  # optional dep
@@ -68,9 +78,9 @@ class HFTokenizerBackend:
         n = max(0, int(max_tokens))
         return self._tok.decode(ids[:n]) if len(ids) > n else str(text)
 
-_BACKEND = HeuristicBackend()
+_BACKEND: Any = HeuristicBackend()
 
-def set_backend(backend) -> None:
+def set_backend(backend: Any) -> None:
     """Install an accurate-count backend (must expose .name + .count(text)->int) --
     the provided wiring point for an exact tokenizer once one is provisioned, so the
     heuristic default is an intentional seam, not a forgotten wire. Degrade-safe: a
@@ -80,7 +90,8 @@ def set_backend(backend) -> None:
     if backend is not None and hasattr(backend, "count") and hasattr(backend, "name"):
         _BACKEND = backend
 
-def make_backend(kind, *, encoding=None, path=None, cache_dir=None):
+def make_backend(kind: Any, *, encoding: Optional[str] = None, path: Optional[str] = None,
+                 cache_dir: Optional[str] = None) -> Optional[Backend]:
     k = str(kind or "").strip().lower()
     try:
         if k in ("", "heuristic"):
@@ -94,7 +105,7 @@ def make_backend(kind, *, encoding=None, path=None, cache_dir=None):
     return None
 
 def backend_name() -> str:
-    return _BACKEND.name
+    return str(_BACKEND.name)
 
 def _cpt() -> int:
     return max(1, int(getattr(_BACKEND, "chars_per_token", 4) or 4))
@@ -106,9 +117,9 @@ def count_text(text: str) -> int:
     except Exception:  # noqa: BLE001 -- degrade to the heuristic
         return len(str(text or "")) // 4
 
-def count_messages(messages: Optional[List[dict]],
-                   tools: Optional[list] = None) -> int:
-    parts = []
+def count_messages(messages: Optional[List[dict[str, Any]]],
+                   tools: Optional[list[Any]] = None) -> int:
+    parts: list[str] = []
     for m in (messages or []):
         if not isinstance(m, dict):
             continue
@@ -153,7 +164,7 @@ def truncate_to_tokens(text: str, max_tokens: int) -> str:
     budget = n * _cpt()
     return s[:budget].rstrip()
 
-def _normalize_usage(usage: Optional[dict]) -> dict:
+def _normalize_usage(usage: Optional[dict[str, Any]]) -> dict[str, Any]:
     if not usage or not isinstance(usage, dict):
         return {
             "prompt_tokens": 0,
@@ -183,7 +194,7 @@ def _normalize_usage(usage: Optional[dict]) -> dict:
         "completion_tokens_details": ct_details
     }
 
-def _usage_estimate(prompt: str, completion: str) -> dict:
+def _usage_estimate(prompt: str, completion: str) -> dict[str, Any]:
     """OpenAI `usage` object (Tier-0 conformance; OWUI + clients read it). MiOS is
     a multi-call pipeline, so this reports a ~4-chars/token estimate of the
     CLIENT-VISIBLE exchange (user query + final answer) -- an honest per-turn

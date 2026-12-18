@@ -6,6 +6,13 @@ python_version = "3.11"
 files = [
     "usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py",
     "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/compact.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/kvgc.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/models.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/promptfmt.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/promptver.py",
+    "usr/lib/mios/agent-pipe/mios_pipe/context/tokenize.py",
 ]
 mypy_path = "usr/lib/mios/agent-pipe"
 follow_imports = "silent"
@@ -27,8 +34,23 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
+select = ["E", "F", "W", "I", "B", "ASYNC", "S108"]
 ignore = ["E501"]
+
+# Ratcheting baseline (task_1782): legacy agent-pipe modules keep these
+# bugbear/async findings until each is fixed; delete an entry as it is cleaned.
+# Never add new entries -- new code must pass the full ruleset.
+[tool.ruff.lint.per-file-ignores]
+"usr/lib/mios/agent-pipe/**/*.py" = ["B904", "B008", "B007", "B006", "B905", "B023", "ASYNC109", "ASYNC110", "ASYNC210", "ASYNC230", "ASYNC251"]
+"usr/lib/mios/agent-pipe/**/test_*.py" = ["B011", "E402", "S108"]
+"**/test_*.py" = ["S108"]
+"**/test-*.py" = ["S108"]
+"tests/**" = ["S108"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
 
 [tool.pytest.ini_options]
 minversion = "8.0"

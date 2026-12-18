@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 def content_hash(text: object) -> str:
     """Stable short content fingerprint (sha256, first 12 hex). Deterministic."""
@@ -15,11 +15,11 @@ class PromptRegistry:
     no lock (registration is at import + the rare self-improve edit)."""
 
     def __init__(self, history: int = 8) -> None:
-        self._cur: "Dict[str, dict]" = {}        # name -> {version,hash,len,content}
-        self._hist: "Dict[str, List[dict]]" = {}  # name -> [prior recs, oldest..newest]
+        self._cur: "Dict[str, dict[str, Any]]" = {}        # name -> {version,hash,len,content}
+        self._hist: "Dict[str, List[dict[str, Any]]]" = {}  # name -> [prior recs, oldest..newest]
         self._h = max(1, int(history))
 
-    def register(self, name: str, content: str) -> dict:
+    def register(self, name: str, content: str) -> dict[str, Any]:
         """Stamp `content` for `name`. Returns the current record. The version
         bumps ONLY when the content differs from the last registered (so calling
         it every import with an unchanged prompt keeps version stable -- the hash
@@ -40,13 +40,13 @@ class PromptRegistry:
         self._cur[name] = rec
         return rec
 
-    def current(self, name: str) -> "Optional[dict]":
+    def current(self, name: str) -> "Optional[dict[str, Any]]":
         return self._cur.get(str(name))
 
-    def history(self, name: str) -> "List[dict]":
+    def history(self, name: str) -> "List[dict[str, Any]]":
         return list(self._hist.get(str(name), []))
 
-    def rollback(self, name: str) -> "Optional[dict]":
+    def rollback(self, name: str) -> "Optional[dict[str, Any]]":
         """Restore the PREVIOUS version's content as the new current (a forward
         version bump whose content equals the prior). None if no history. This is
         the safety net for an auto-edited prompt that regressed."""
@@ -56,7 +56,7 @@ class PromptRegistry:
         prev = hist[-1]
         return self.register(name, prev["content"])
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> dict[str, Any]:
         """Content-FREE registry view (version/hash/len + history depth per name)
         for /v1/prompts + drift detection. Never leaks the prompt text."""
         return {n: {"version": r["version"], "hash": r["hash"], "len": r["len"],

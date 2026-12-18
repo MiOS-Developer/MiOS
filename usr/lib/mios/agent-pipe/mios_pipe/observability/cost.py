@@ -2,7 +2,21 @@
 # AI-doc: usr/share/doc/mios/manual/observability.md
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
+
+try:
+    from .events import CostRecord
+except Exception:  # noqa: BLE001 -- degrade open: no pydantic -> plain dicts
+    CostRecord = None  # type: ignore[assignment,misc]
+
+def _emit(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Schema-validate a cost record; on any failure return the raw dict."""
+    if CostRecord is None:
+        return rec
+    try:
+        return CostRecord(**rec).model_dump()
+    except Exception:  # noqa: BLE001
+        return rec
 
 _WH_PER_J = 1.0 / 3600.0   # 1 Wh = 3600 J; here energy_wh = watts * seconds / 3600
 
@@ -23,7 +37,7 @@ class CostModel:
     def estimate(self, *, lane: str = "local", elapsed_s: float = 0.0,
                  prompt_tokens: int = 0, completion_tokens: int = 0,
                  is_remote: bool = False,
-                 usd_per_mtok: "Optional[float]" = None) -> dict:
+                 usd_per_mtok: "Optional[float]" = None) -> Dict[str, Any]:
         """One dispatch's cost. LOCAL: energy = gpu_watts * elapsed_s (Wh), $ from
         usd_per_kwh. REMOTE: energy_wh = 0 (provider's), $ = tokens * the lane's
         $/Mtok (per-lane override or the model default). Deterministic; never
@@ -34,13 +48,13 @@ class CostModel:
             rate = float(usd_per_mtok if usd_per_mtok is not None
                          else self.remote_usd_per_mtok)
             usd = (toks / 1_000_000.0) * max(0.0, rate)
-            return {"lane": str(lane), "energy_wh": 0.0, "usd": round(usd, 6),
-                    "tokens": toks, "elapsed_s": round(el, 3), "remote": True}
+            return _emit({"lane": str(lane), "energy_wh": 0.0, "usd": round(usd, 6),
+                          "tokens": toks, "elapsed_s": round(el, 3), "remote": True})
         energy_wh = self.gpu_watts * el * _WH_PER_J
         usd = (energy_wh / 1000.0) * self.usd_per_kwh
-        return {"lane": str(lane), "energy_wh": round(energy_wh, 4),
-                "usd": round(usd, 6), "tokens": toks,
-                "elapsed_s": round(el, 3), "remote": False}
+        return _emit({"lane": str(lane), "energy_wh": round(energy_wh, 4),
+                      "usd": round(usd, 6), "tokens": toks,
+                      "elapsed_s": round(el, 3), "remote": False})
 
 class CostLedger:
     """Rolling accumulation of dispatch cost: totals + per-lane breakdown. Single
@@ -53,9 +67,9 @@ class CostLedger:
         self._energy_wh = 0.0
         self._tokens = 0
         self._n = 0
-        self._by_lane: "Dict[str, dict]" = {}
+        self._by_lane: "Dict[str, Dict[str, Any]]" = {}
 
-    def record(self, est: dict) -> None:
+    def record(self, est: Dict[str, Any]) -> None:
         """Accumulate one estimate() result. Ignores a falsy/empty estimate."""
         if not est:
             return
@@ -83,7 +97,7 @@ class CostLedger:
     def over_budget(self, budget_usd: "Optional[float]") -> bool:
         return self.remaining(budget_usd) <= 0.0
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> Dict[str, Any]:
         return {
             "dispatches": self._n,
             "usd": round(self._usd, 6),

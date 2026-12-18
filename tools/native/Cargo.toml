@@ -3,23 +3,34 @@
 members = [
     "generate-names-registry",
     "mios-agent-relay",
+    "mios-argval",
     "mios-ai-config",
     "mios-aiplane-lint",
+    "mios-ascii-sweep",
     "mios-bake-plan",
     "mios-browser",
     "mios-comment-lex",
     "mios-controls",
+    "mios-diag",
+    "mios-diagnostics",
     "mios-displays",
     "mios-drift-runner",
     "mios-edge-status",
+    "mios-fakeroot",
     "mios-fanctl",
+    "mios-flatpak",
+    "mios-flatpaks",
     "mios-gen",
+    "mios-golden",
     "mios-hardcode-lint",
     "mios-input-wire",
     "mios-inputd",
     "mios-install",
     "mios-launch",
+    "mios-mcp-runner",
     "mios-mons",
+    "mios-oscap-gate",
+    "mios-pc-control",
     "mios-pip-gravity",
     "mios-render-quadlets",
     "mios-resolver",
@@ -35,6 +46,7 @@ members = [
     "mios-toml-get",
     "mios-toolchain-pin",
     "mios-unit-gen",
+    "mios-unit-sandbox-lint",
     "mios-version-check",
     "mios-wallpaperd",
     "mios-wl-fixtures",
@@ -60,6 +72,10 @@ thiserror = "1.0"
 toml = "0.8"
 toml_edit = "0.20"
 walkdir = "2.4"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+panic = "deny"
 
 # Size-optimized release for the Windows wallpaper daemon (its profile
 # previously sat in the member manifest, where cargo silently ignored

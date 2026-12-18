@@ -25,6 +25,7 @@ Usage: ${0##*/} COMMAND ...
   build IMAGE [DIR...]       The field drive: Ventoy, the start entries in mios.toml
                              [field.image.files.*], the memory test and MiOS. The content
                              of each DIR is copied to the drive.
+  verify DIR                 Check a mounted data partition holds every required path.
   mios TARGET [MIOS [BOOTSTRAP]]
                              Replace only MiOS. TARGET is an image, or the mounted
                              $(mios_ssot_value field.repo_partition label) volume of a drive. MIOS and BOOTSTRAP are a Git
@@ -104,6 +105,26 @@ menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
         + if $theme == "" then {} else {theme: {file: $theme}} end' --args "${titles[@]}"
 }
 
+cmd_verify() { # DIR -- the mounted data partition: every required path is there, and ventoy.json names only files that exist
+    [[ -d "${1:-}" ]] || { usage >&2; exit 2; }
+    need jq
+    local d="$1" n p missing=() want=()
+    want+=($(setting field.image.verify required_paths) "$MEMTEST_PATH")
+    for n in $(entries); do want+=("$(setting "field.image.files.$n" path)"); done
+    for p in "${want[@]}"; do [[ -s "$d/$p" ]] || missing+=("$p"); done
+    if [[ -s "$d/ventoy/ventoy.json" ]]; then
+        jq -e . "$d/ventoy/ventoy.json" >/dev/null 2>&1 || missing+=("ventoy/ventoy.json (not valid JSON)")
+        while IFS= read -r p; do [[ -s "$d$p" ]] || missing+=("${p#/} (named in ventoy.json)"); done \
+            < <(jq -r '(.menu_alias[]?.image), (.theme.file // empty)' "$d/ventoy/ventoy.json" 2>/dev/null)
+        for n in $(entries); do
+            jq -e --arg i "/$(setting "field.image.files.$n" path)" 'any(.menu_alias[]?; .image == $i)' "$d/ventoy/ventoy.json" >/dev/null 2>&1 \
+                || missing+=("ventoy.json has no menu entry for $n")
+        done
+    fi
+    (( ${#missing[@]} == 0 )) || die "the media layout is incomplete: ${missing[*]}"
+    log_ok "$d: ${#want[@]} required paths present, ventoy.json consistent"
+}
+
 # Runs in a private user and mount namespace, where an ordinary user may mount the NTFS file.
 cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
     local part="$1" efi="$2" mnt n d
@@ -123,6 +144,7 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
     cp "$efi" "$mnt/$MEMTEST_PATH"
     bash "$SELF/field-glass.sh" "$ROOT/usr/share/mios/ventoy/autorun" "$mnt"
     menu_json "$mnt" > "$mnt/ventoy/ventoy.json"
+    cmd_verify "$mnt"
     df -h --output=used,avail "$mnt" | tail -1
 }
 
@@ -248,7 +270,7 @@ export GIT_CONFIG_SYSTEM=@@COPY@@/gitconfig
 branch="$(git -C @@COPY@@/repos/mios-bootstrap.git symbolic-ref --short HEAD)"
 mkdir -p @@COPY@@/mios-bootstrap
 git --git-dir=@@COPY@@/repos/mios-bootstrap.git --work-tree=@@COPY@@/mios-bootstrap checkout -f "$branch" -- .
-exec bash @@COPY@@/mios-bootstrap/build-mios.sh
+exec bash @@COPY@@/mios-bootstrap/installation/mios-install.sh fedora
 INSTALLER
 }
 
@@ -256,6 +278,7 @@ case "${1:-}" in
     memtest) shift; cmd_memtest "$@" ;;
     build)   shift; cmd_build "$@" ;;
     mios)    shift; cmd_mios "$@" ;;
+    verify)  shift; cmd_verify "$@" ;;
     _fill)   shift; cmd_fill "$@" ;;
     -h|--help) usage ;;
     *) usage >&2; exit 2 ;;

@@ -10,6 +10,8 @@ Idempotent + non-destructive: if the config file already exists it does NOTHING
 (Headscale state/sqlite remains preserved across runs). Pass --force to regenerate.
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import glob
 import os
 import pwd

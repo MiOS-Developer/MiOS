@@ -26,6 +26,8 @@ so the Podman-hosted k3s (mios-k3s.container) sees it.
   --out DIR                                render somewhere else
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import json
 import os

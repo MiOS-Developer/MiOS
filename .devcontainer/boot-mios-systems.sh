@@ -197,9 +197,9 @@ start_mios_mcp_gateway() {
     local toml_get="${root}/usr/libexec/mios/mios-toml-get"
     [[ -f "$toml_get" ]] || toml_get=/usr/libexec/mios/mios-toml-get
     local mcp_port
-    mcp_port="$("$mcp_py" "$toml_get" ports mcp 2>/dev/null || echo 8770)"
+    mcp_port="$("$mcp_py" "$toml_get" ports mcp 2>/dev/null)" || { echo "[devcontainer:mcp] [ports].mcp did not resolve" >&2; return 1; }
     local pipe_port
-    pipe_port="$("$mcp_py" "$toml_get" ports agent_pipe 2>/dev/null || echo 8700)"
+    pipe_port="$("$mcp_py" "$toml_get" ports agent_pipe 2>/dev/null)" || { echo "[devcontainer:mcp] [ports].agent_pipe did not resolve" >&2; return 1; }
     if ! (exec 3<>"/dev/tcp/127.0.0.1/${mcp_port}") 2>/dev/null; then
         local mcp_log="${XDG_STATE_HOME:-${HOME}/.local/state}/mios/mios-mcp-http.log"
         mkdir -p "$(dirname "$mcp_log")"

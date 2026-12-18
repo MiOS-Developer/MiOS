@@ -3,6 +3,7 @@
 set -euo pipefail
 
 IMAGE_REF="${1:-localhost/mios:latest}"
+PROFILE_ARG="${2:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TOML_PATH="${ROOT}/usr/share/mios/mios.toml"
@@ -123,4 +124,49 @@ fi
 rm -f "/tmp/mios-bake-smoke.$$.log"
 
 echo "[bake-smoke] PASS: ${N_PY} python + ${N_SHIMS} shim + ${N_UNITS} unit assertions verified in ${IMAGE_REF}"
+
+# Optional profile (name, or an image kind such as cloud): assert what
+# [testing.smoke_components.profiles.<p>] declares over the profile's extends
+# closure. A profile that is not declared, or a declared component the image
+# lacks, fails naming it (task_3547).
+if [ -n "${PROFILE_ARG}" ]; then
+    PROBES=$(python3 - "${TOML_PATH}" "${PROFILE_ARG}" <<'PY'
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], 'rb')); want = sys.argv[2]
+P = {k: v for k, v in t.get('profiles', {}).items() if isinstance(v, dict)}
+name = want if want in P else next((k for k, v in P.items() if not v.get('all') and want in v.get('targets', [])), None)
+if name is None:
+    sys.stderr.write(f'profile {want!r} is not declared in [profiles]\n'); sys.exit(2)
+seen, order = set(), []
+def walk(n):
+    if n in seen: return
+    seen.add(n)
+    for e in P.get(n, {}).get('extends', []): walk(e)
+    order.append(n)
+walk(name)
+if P[name].get('all'):
+    order = list(P)
+sc = t.get('testing', {}).get('smoke_components', {}).get('profiles', {})
+print('PROFILE', name)
+for n in order:
+    for kind, items in sc.get(n, {}).items():
+        for i in items: print(kind, i)
+PY
+    ) || { echo "[bake-smoke] FAIL: profile ${PROFILE_ARG} is not declared in [profiles]" >&2; exit 2; }
+    PNAME=$(printf '%s\n' "${PROBES}" | sed -n '1s/^PROFILE //p')
+    MISSING=0
+    while read -r kind item; do
+        [ -n "${kind}" ] && [ "${kind}" != PROFILE ] || continue
+        if [ "${kind}" = commands ]; then probe="command -v ${item}"; else probe="test -e /${item}"; fi
+        if ! ${PODMAN_CMD} run --rm "${IMAGE_REF}" bash -lc "${probe}" >/dev/null 2>&1; then
+            echo "[bake-smoke] MISSING (profile ${PNAME}) ${kind}: ${item}" >&2
+            MISSING=$((MISSING+1))
+        fi
+    done <<< "${PROBES}"
+    if [ "${MISSING}" -ne 0 ]; then
+        echo "[bake-smoke] FAIL: ${MISSING} component(s) of profile ${PNAME} missing from ${IMAGE_REF}" >&2
+        exit 1
+    fi
+    echo "[bake-smoke] PASS: profile ${PNAME} components present in ${IMAGE_REF}"
+fi
 exit 0

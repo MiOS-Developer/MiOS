@@ -1,0 +1,12 @@
+[
+ "verb 'svc' arg 'mode'='restart' is not allowed (mios.toml [verbs.svc.params.mode].enum). Re-issue with one of: ['start', 'stop', \"it's\"].",
+ "verb 'svc' arg 'mode'='bogus' is not allowed (mios.toml [verbs.svc.params.mode].enum). Re-issue with one of: ['start', 'stop', \"it's\"].",
+ "verb 'svc' arg 'mode'=\"it's ok\" is not allowed (mios.toml [verbs.svc.params.mode].enum). Re-issue with one of: ['start', 'stop', \"it's\"].",
+ "verb 'svc' arg 'level'='3' is not allowed (mios.toml [verbs.svc.params.level].enum). Re-issue with one of: ['1', '2'].",
+ "verb 'svc' arg 'level'='True' is not allowed (mios.toml [verbs.svc.params.level].enum). Re-issue with one of: ['1', '2'].",
+ "verb 'svc' arg 'mode'=['start', 'x'] is not allowed (mios.toml [verbs.svc.params.mode].enum). Re-issue with one of: ['start', 'stop', \"it's\"].",
+ "verb 'net' arg 'proto'='icmp\\n' is not allowed (mios.toml [verbs.net.params.proto].enum). Re-issue with one of: ['tcp', 'udp'].",
+ null,
+ null,
+ null
+]

@@ -1,0 +1,32 @@
+---
+source: mios-render-quadlets/tests/quadlet_snapshots.rs
+expression: "std::fs::read_to_string(u).unwrap()"
+---
+# AI-hint: Quadlet user unit for Tier 3 MicroVM execution via libkrun (<=90ms startup) with hardware acceleration (task_170 / ISOL-01).
+# AI-doc: usr/share/doc/mios/concepts/container-os-runtime.md
+[Unit]
+Description=MiOS libkrun MicroVM Sandbox (%i)
+After=network-online.target
+ConditionPathExists=/dev/kvm
+
+[Container]
+Image=localhost/mios-coderun-sandbox:latest
+ContainerName=mios-microvm-krun-%i
+GlobalArgs=--runtime=krun
+User=root
+UserNS=keep-id
+Network=none
+ReadOnly=true
+VolatileTmp=true
+NoNewPrivileges=true
+DropCapability=ALL
+SeccompProfile=/etc/mios/containers/coderun-seccomp.json
+
+[Service]
+Restart=on-failure
+RestartSec=2s
+TimeoutStartSec=30
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

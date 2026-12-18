@@ -1,0 +1,4 @@
+# AI-hint: Golden fixture -- user overlay tier for the mios-resolver scenario goldens.
+[ports]
+hermes = 8082
+ssh = 2222

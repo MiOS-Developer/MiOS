@@ -1,0 +1,10 @@
+# AI-hint: Native agent-facing flatpak lifecycle CLI (search/list/show/install/upgrade/uninstall/remotes/run) emitting stable JSON envelopes.
+# AI-related: usr/libexec/mios/mios-flatpak, usr/libexec/mios/mios-flatpak-run, usr/share/mios/mios.toml [flatpak]
+[package]
+name = "mios-flatpak"
+version.workspace = true
+edition.workspace = true
+description = "Native JSON-envelope flatpak lifecycle CLI"
+
+[dependencies]
+toml = { workspace = true }

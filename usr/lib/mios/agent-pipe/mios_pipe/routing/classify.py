@@ -10,6 +10,7 @@ from mios_lanes_resolver import _leading_card, _pick_inference_backend, _inferen
 import asyncio
 import json
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import logging
 from typing import Optional
@@ -30,6 +31,7 @@ from mios_config import (
     PLANNER_TIMEOUT_S,
 )
 from mios_jsonsalvage import loads_lenient as _loads_lenient
+from mios_pipe.routing.router import BYPASS_OFF, BYPASS_REASON
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -61,7 +63,9 @@ def configure(*, verb_catalog=None, routing_domains=None, routing_enable=None,
         _db_fire = db_fire
 
 async def classify_intent(user_text: str) -> Optional[dict]:
-    """Call the micro-LLM router. Returns the parsed verdict dict
+    """NOT on the live request path (the refine pass + mios_pipe.routing.router
+    decide chat-vs-agent; see router.Router.route). Kept for the legacy server
+    import. Call the micro-LLM router. Returns the parsed verdict dict
     or None to fall through to backend proxy. Best-effort: any error
     falls through cleanly."""
     if not ROUTER_ENABLED or not user_text or not user_text.strip():
@@ -78,7 +82,7 @@ async def classify_intent(user_text: str) -> Optional[dict]:
         "response_format": {"type": "json_object"},
         "stream": False,
     }
-    if os.environ.get("MIOS_ROUTER_STRUCTURED", "true").strip().lower() not in {
+    if env_str("MIOS_ROUTER_STRUCTURED", "true").strip().lower() not in {
             "0", "false", "no", "off"}:
         payload["response_format"] = {"type": "json_schema", "json_schema": {
             "name": "mios_route", "strict": True, "schema": {
@@ -125,14 +129,12 @@ async def classify_intent(user_text: str) -> Optional[dict]:
         return None
     if not isinstance(parsed, dict) or "action" not in parsed:
         return None
-    if (PREFILTER_CONVERSATIONAL_BYPASS_MODE == "off"
+    if (PREFILTER_CONVERSATIONAL_BYPASS_MODE == BYPASS_OFF
             and str(parsed.get("action") or "") == "chat"):
-        # [routing].prefilter_conversational_bypass_mode = "off": a "chat"
-        # verdict may not skip the agent pipeline, so it becomes "agent".
+        # Same rule the live Router applies to a refined "chat" intent.
         parsed["action"] = "agent"
         parsed.pop("reply", None)
-        parsed["reason"] = ("conversational bypass disabled by "
-                            "prefilter_conversational_bypass_mode")
+        parsed["reason"] = BYPASS_REASON
     _db_fire(_db_post(_db_create("event", {
         "source": "mios-agent-pipe",
         "kind": "classify",
@@ -373,7 +375,7 @@ async def _route_domain(user_text: str) -> Optional[str]:
                 PLANNER_ENDPOINT, ROUTER_MODEL,
                 endpoint_env=("MIOS_AGENT_PIPE_PLANNER_ENDPOINT",),
                 model_env=("MIOS_AGENT_PIPE_ROUTER_MODEL", "MIOS_MICRO_MODEL"))
-            if not any(os.environ.get(key) for key in (
+            if not any(env_str(key) for key in (
                     "MIOS_AGENT_PIPE_PLANNER_ENDPOINT", "MIOS_AGENT_PIPE_ROUTER_MODEL")):
                 # The small model sends a story or a translation to the web search; a card does not, and is as fast.
                 endpoint, payload["model"] = await _leading_card() or (endpoint, payload["model"])

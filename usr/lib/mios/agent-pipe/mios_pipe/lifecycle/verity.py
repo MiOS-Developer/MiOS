@@ -8,6 +8,7 @@ from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 import asyncio
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
 from typing import Optional
@@ -21,12 +22,12 @@ from mios_config import (  # SSOT mios.toml reader + model-call scalars (sibling
 
 log = logging.getLogger("mios-agent-pipe")
 
-REFINE_TIMEOUT_S = int(os.environ.get("MIOS_REFINE_TIMEOUT_SECONDS", "30"))
+REFINE_TIMEOUT_S = int(env_str("MIOS_REFINE_TIMEOUT_SECONDS", "30"))
 REFINE_ENDPOINT = ""
 REFINE_MODEL = ""
 _WEB_ENRICH_VERBS: set = set()
 WEB_RESEARCH_SEARCH_TIMEOUT = float(
-    os.environ.get("MIOS_WEB_RESEARCH_SEARCH_TIMEOUT_S", "30"))
+    env_str("MIOS_WEB_RESEARCH_SEARCH_TIMEOUT_S", "30"))
 POLISH_ENABLED = False
 _POLISH_SYSTEM = ""
 POLISH_ENDPOINT = ""
@@ -166,9 +167,9 @@ async def _clarify_question(user_text: str, answer: str) -> str:
         log.debug("clarify judge failed (-> none): %s", e)
         return ""
 
-VERITY_FACTCHECK = os.environ.get(
+VERITY_FACTCHECK = env_str(
     "MIOS_VERITY_FACTCHECK", "true").lower() not in {"false", "0", "no"}
-VERITY_FACTCHECK_MAX_Q = int(os.environ.get("MIOS_VERITY_FACTCHECK_MAX_Q", "2"))
+VERITY_FACTCHECK_MAX_Q = int(env_str("MIOS_VERITY_FACTCHECK_MAX_Q", "2"))
 
 async def _verity_factcheck(draft: str, user_q: str,
                             refined: Optional[dict]) -> str:

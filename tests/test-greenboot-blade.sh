@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-SCRIPT="${ROOT}/usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh"
+SCRIPT="${ROOT}/usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh"
 PASS=0
 
 log()  { printf '[greenboot-blade] %s\n' "$*"; }

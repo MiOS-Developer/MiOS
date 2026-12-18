@@ -1,0 +1,4 @@
+[security.luks]
+enabled = "yes"
+pin = "tpm2"
+pcrs = "7"

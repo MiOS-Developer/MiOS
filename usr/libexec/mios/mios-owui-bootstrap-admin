@@ -33,6 +33,8 @@ Exit 0 when the admin was created or reconciled (or, with --verify, is present);
 database or its schema is not ready. mios-credential apply records the credential as
 applied only on 0, and mios-hermes-firstboot ignores the code, so firstboot never blocks.
 """
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import json
 import os
 import secrets
@@ -300,9 +302,9 @@ def main():
         use = {k: v for k, v in candidate.items() if k in user_cols}
         user_col_allowlist = frozenset(candidate.keys())
         safe_cols = [safe_ident(k, user_col_allowlist) for k in use]
-        safe_cols_sql = ", ".join(safe_cols)
-        ph_sql = ", ".join("?" for _ in safe_cols)
-        conn.execute(f"INSERT INTO user ({safe_cols_sql}) VALUES ({ph_sql})", tuple(use.values()))
+        safe_cols_sql = ", ".join('"%s"' % c for c in safe_cols)
+        safe_ph_sql = ", ".join("?" for _ in safe_cols)
+        conn.execute(f"INSERT INTO user ({safe_cols_sql}) VALUES ({safe_ph_sql})", tuple(use.values()))
         conn.execute(
             "INSERT INTO auth (id, email, password, active) VALUES (?,?,?,?)",
             (uid, email, password_hash, 1),

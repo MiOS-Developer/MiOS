@@ -75,6 +75,13 @@ class WmConfigGenEngine:
             raise ValueError(f"[desktop.hyprland.config.decoration].rounding: {rounding!r} is not a non-negative integer")
         self.rounding = rounding
         self.palette = mios_toml.colors(data)
+        shadow = mios_toml.section(data, "desktop.hyprland.config.decoration.shadow")
+        self.shadow = {}
+        for key in ("rgb", "alpha_active", "alpha_inactive"):
+            val = shadow.get(key)
+            if not isinstance(val, str) or not re.fullmatch(r"#?[0-9A-Fa-f]{6}" if key == "rgb" else r"[0-9A-Fa-f]{2}", val):
+                raise ValueError(f"[desktop.hyprland.config.decoration.shadow].{key}: {val!r} is not a hex {'RGB colour' if key == 'rgb' else 'alpha byte'}")
+            self.shadow[key] = val.lstrip("#")
         self.data = data
 
     def generate_hyprland_conf(self) -> str:
@@ -141,8 +148,8 @@ decoration {{
     shadow_range = 22
     shadow_render_power = 4
     shadow_offset = 0 4
-    col.shadow = rgba(0A0A0A99)
-    col.shadow_inactive = rgba(0A0A0A44)
+    col.shadow = rgba({self.shadow['rgb']}{self.shadow['alpha_active']})
+    col.shadow_inactive = rgba({self.shadow['rgb']}{self.shadow['alpha_inactive']})
     dim_inactive = true
     dim_strength = 0.05
 }}

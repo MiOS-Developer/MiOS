@@ -1,4 +1,4 @@
-#!/usr/lib/mios/agents/.venv/bin/python3
+#!/usr/bin/env python3
 # AI-hint: Fetches rendered text and title from a URL via the Chrome DevTools Protocol (CDP) on port 9222 to provide the agent with grounded, non-hallucinated DOM content instead of predicted text.
 # AI-related: /usr/lib/mios/agents/.venv/bin/python3, mios-hermes-browser
 # AI-functions: main
@@ -17,6 +17,8 @@ Headless + observational (no visible window): the same CDP surface the agent's
 browser_navigate uses, exposed as a deterministic verb the pipeline can call so
 the answer is grounded in the actual page, not the model's guess.
 """
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 import os
 import sys
 import json

@@ -402,6 +402,12 @@ if ! command -v podman >/dev/null 2>&1 && _build_curl_fallback_enabled; then
     _log "WARN: curl build-trigger fallback did not fire -- falling through to the local build"
 fi
 
+# A missing host tool stops here, naming its package and the SSOT key that should carry it.
+if [[ -x /usr/libexec/mios/mios-build-deps ]]; then
+    /usr/libexec/mios/mios-build-deps /usr/share/mios/mios.toml 2>&1 | tee -a "$LOG_FILE"
+    [[ "${PIPESTATUS[0]}" -eq 0 ]] || _fail "build dependencies are missing -- see above"
+fi
+
 # The Containerfile's other inputs, as `just build` gives them: without one the build stops, some only after hours.
 [[ -n "${MIOS_RPM_SIGNING_KEY_FILE:-}" ]] \
     || _fail "set MIOS_RPM_SIGNING_KEY_FILE to the protected release key file that signs the patched packages"

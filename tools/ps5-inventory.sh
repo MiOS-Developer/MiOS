@@ -1,4 +1,6 @@
 #!/bin/sh
+# AI-hint: Read-only inventory of localhost/mios-ps5* images and PS5 build-run logs; never builds, pulls, prunes or deletes.
+# AI-related: tools/, usr/share/mios/mios.toml
 # ps5-inventory.sh - read-only inventory of localhost/mios-ps5* images and PS5 build-run logs.
 # Never builds, pulls, prunes, tags or deletes.
 #

@@ -23,6 +23,8 @@ An agent's drop-in carries only agent keys: server, token-file, flannel-iface an
 node-ip ([k3s].node_ip; servers get that one as --node-ip on their Exec instead).
 """
 from __future__ import annotations
+import mios_cli  # noqa: E402  -- shared --help/--version scaffold
+mios_cli.standard_flags()
 
 import json
 import os
@@ -44,8 +46,14 @@ class ConfigError(Exception):
     """[k3s.cluster] holds a value this projector refuses to render."""
 
 
-def voters(machines, agents):
-    """Preserve roster order. Explicit non-voters can never become seed servers."""
+def voters(machines, agents, storage=None, allowed=("nvme", "ssd")):
+    """Preserve roster order. Explicit non-voters can never become seed servers.
+
+    A machine whose [k3s.cluster.storage] class is not in `allowed` (a usb-storage
+    disk cannot hold etcd) is refused as a server: it is treated like an agent.
+    """
+    storage = storage or {}
+    agents = list(agents) + [n for n in machines if n in storage and storage[n] not in allowed and n not in agents]
     for names in (machines, agents):
         if not isinstance(names, list) or any(not isinstance(n, str) or not n or n.strip() != n for n in names):
             raise ConfigError("expected lists of nonempty machine names")
@@ -65,7 +73,11 @@ def cluster_section(doc):
     if not isinstance(section, dict):
         raise ConfigError("[k3s.cluster] must be a table")
     machines, agents = k3s.get("machines", []), k3s.get("agents", [])
-    vote = voters(machines, agents)
+    storage = section.get("storage", {})
+    if not isinstance(storage, dict) or any(not isinstance(v, str) for v in storage.values()):
+        raise ConfigError("[k3s.cluster.storage] must map machine names to storage classes")
+    allowed = section.get("server_storage", ["nvme", "ssd"])
+    vote = voters(machines, agents, storage, tuple(allowed))
     if machines:
         local = _str(k3s, "machine_name")
         if local not in machines:
@@ -73,6 +85,8 @@ def cluster_section(doc):
         role = _str(section, "role")
         if local not in vote:
             if role and role != "agent":
+                if storage.get(local, "ssd") not in allowed:
+                    raise ConfigError(f"{local} ({storage[local]}) refused as a server: storage class not in {list(allowed)}")
                 raise ConfigError("non-voter configured as server")
             section = dict(section, role="agent")
         elif role not in ("server-init", "server") or (role == "server-init" and local != vote[0]):

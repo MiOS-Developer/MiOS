@@ -1,0 +1,12 @@
+# AI-hint: Cargo manifest for mios-diag -- the shared thiserror (matchable) + miette (span-carrying) error foundation for the native verbs.
+# AI-related: usr/share/mios/mios.toml, tools/native/Cargo.toml, tools/native/deny.toml
+[package]
+name = "mios-diag"
+version.workspace = true
+edition.workspace = true
+description = "Shared two-layer error model: matchable thiserror enums plus miette diagnostics with mios.toml source spans"
+
+[dependencies]
+miette.workspace = true
+thiserror.workspace = true
+toml.workspace = true

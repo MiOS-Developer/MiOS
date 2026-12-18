@@ -38,5 +38,6 @@
 | 0029 | [Agent succession and interop -- a coordinator lease over the MiOS-MCP relay, mapped to A2A, MCP tasks, OpenAI handoffs and OpenTelemetry GenAI](usr/share/doc/mios/adr/0029-agent-succession-and-interop.md) | accepted | 2026-10-09 | 7, 8, 9, 11, 14, 15 | `mcp.agents`, `agent_cli` |
 | 0030 | [500 tracked files per MiOS repo -- shrink-only domain budgets, projections as build outputs, folds into MiOS-MODULES](usr/share/doc/mios/adr/0030-source-file-budget.md) | proposed | 2026-10-09 | 8, 9, 12, 14, 16 | `legibility`, `legibility.file_budget`, `drift.generated_ceilings` |
 | 0031 | [Non-hardware services run on k3s across the Blades, named by Tailscale Services](usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md) | accepted | 2026-11-20 | 3, 6, 7, 8, 11, 12, 14, 16 | `blade.cluster`, `blade.placement`, `blade.planes`, `tailscale`, +1 |
+| 0032 | [The compiled resolver continues the lossless-gated GUP, and [migration] is its rollback contract](usr/share/doc/mios/adr/0032-compiled-resolver-continuation-and-rollback-contract.md) | accepted | 2026-12-18 | 7, 8, 13, 14 | `migration.use_rust_resolver_shell`, `migration.use_rust_resolver_powershell`, `migration.use_rust_resolver_python`, `migration.use_rust_resolver_install_env` |
 
-<!-- derived from the front-matter of 31 file(s) under usr/share/doc/mios/adr/ -->
+<!-- derived from the front-matter of 32 file(s) under usr/share/doc/mios/adr/ -->

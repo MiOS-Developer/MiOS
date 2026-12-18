@@ -11,6 +11,7 @@ mod canonical_bools;
 mod credentials;
 mod dispatch;
 mod doc_refs;
+mod doc_ssot_citations;
 mod gate_registry;
 mod host_parity;
 mod image_equivalence;
@@ -29,6 +30,7 @@ mod ratchet;
 mod rendercov;
 mod rust_categories;
 mod shell_lint;
+mod single_loader;
 mod sigpolicy;
 mod static_linkage;
 mod stubs;
@@ -102,12 +104,12 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
                      \x20      mios-gate image-equivalence --root DIR --profile P [--ssot FILE] [--allow-tree-only]\n\
                      \x20      mios-gate static-linkage [--root DIR] [--format text|json] [--binary PATH] [--arch ARCH] [--census]\n\
                      checks: artifact, artifact-recipes, build-tool-dispatch, canonical-bools, credential-literals,\n\
-                             doc-refs-headers, doc-refs-resolve, drift-stubs, gate-registry, generator-host-parity,\n\
+                             doc-refs-headers, doc-refs-resolve, doc-ssot-citations, drift-stubs, gate-registry, generator-host-parity,\n\
                              image-equivalence, image-freshness, keybind-collisions, module-test-coverage, native-policy, negative-coverage,\n\
                              no-inert-ssot-tables, phase-ratchet, phase-registry, profile-integrity,\n\
                              powershell-parse, powershell-analyze, projection-coverage, protected-refs,\n\
                              ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shell-lint,\n\
-                             signature-policy, static-linkage, version-literals-ssot\n";
+                             signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -236,6 +238,7 @@ fn main() -> ExitCode {
         "credential-literals" => credentials::check(&root),
         "doc-refs-headers" => doc_refs::headers(&root),
         "doc-refs-resolve" => doc_refs::check(&root),
+        "doc-ssot-citations" => doc_ssot_citations::check(&root),
         "drift-stubs" => stubs::check(&root),
         "gate-registry" => gate_registry::check(&root),
         "generator-host-parity" => host_parity::check(&root),
@@ -263,6 +266,7 @@ fn main() -> ExitCode {
         "root-fhs-overlay" | "fhs-root-overlay" => host_parity::check_fhs_overlay(&root),
         "rust-categories" => rust_categories::check(&root),
         "shell-lint" => shell_lint::check(&root),
+        "single-layered-loader" => single_loader::check(&root),
         "signature-policy" => sigpolicy::check(&root),
         "static-linkage" | "native-policy" => static_linkage::check(&static_linkage::Options {
             root: root.clone(),

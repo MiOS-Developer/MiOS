@@ -39,11 +39,31 @@ elif [[ -f "/usr/lib/mios/log.sh" ]]; then
     source "/usr/lib/mios/log.sh"
 fi
 
+# mios_native_phase <phase> -- strangler-fig toggle (ADR-0032). Succeeds when the phase should run
+# its native miosd port: MIOS_NATIVE_<PHASE> wins, then MIOS_NATIVE, then 0 (the legacy bash body).
+# <phase> is an id such as 98-drift-checks or postcheck; non-alphanumerics map to "_".
+mios_native_phase() {
+    local _id _var _val
+    _id=$(printf '%s' "${1:?phase}" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9\n' '_')
+    _var="MIOS_NATIVE_${_id}"
+    _val="${!_var:-${MIOS_NATIVE:-0}}"
+    case "$_val" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
+}
+
 log_ts() { date '+%Y-%m-%d %H:%M:%S'; }
 log()  { printf '[%s] ==> %s\n' "$(log_ts)" "$*"; }
 warn() { printf '[%s] WARN: %s\n' "$(log_ts)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(log_ts)" "$*" >&2; exit 1; }
 diag() { printf '[%s] DIAG: %s\n' "$(log_ts)" "$*"; }
+
+# Opt-in native logging: MIOS_PHASE_RT names a `miosd` binary whose `phase-rt`
+# verbs emit byte-identical lines; unset keeps the bash definitions above.
+if [[ -n "${MIOS_PHASE_RT:-}" && -x "${MIOS_PHASE_RT}" ]]; then
+    log()  { "$MIOS_PHASE_RT" phase-rt log "$@"; }
+    warn() { "$MIOS_PHASE_RT" phase-rt warn "$@"; }
+    die()  { "$MIOS_PHASE_RT" phase-rt die "$@"; exit 1; }
+    diag() { "$MIOS_PHASE_RT" phase-rt diag "$@"; }
+fi
 
 # Native configuration projections share one resolver and fail on older tools.
 mios_project_config() {
@@ -112,4 +132,59 @@ record_version() {
         "$component" "$version" "$resolved_to" "$(log_ts)" \
         >> "$MIOS_VERSION_MANIFEST"
     log "Version: ${component} = ${version}${resolved_to:+}"
+}
+
+# ── Host-tool record/replay seam (task_1639) ─────────────────────────────────
+# A PATH-shadow directory of wrappers for the host tools a phase shells out to
+# (podman, semanage, restorecon, nvidia-ctk, systemd-analyze, ...). Record mode
+# runs the real tool and stores argv/stdin/stdout/stderr/rc under
+# <fixtures>/<tool>/<key>.*; replay mode answers from those fixtures with zero
+# host dependencies and exits 97 on any invocation that has no fixture, so a
+# replay mismatch fails the run. Tool list and fixture root: [hostshim] in
+# mios.toml (MIOS_HOSTSHIM_TOOLS / MIOS_HOSTSHIM_FIXTURES override).
+#   mios_hostshim_install <shim-dir> record|replay [fixtures-dir]
+#   export PATH="<shim-dir>:$PATH"; run the phase; read <fixtures>/MISSES
+mios_hostshim_tools() {
+    if [[ -n "${MIOS_HOSTSHIM_TOOLS:-}" ]]; then printf '%s\n' $MIOS_HOSTSHIM_TOOLS; return 0; fi
+    local toml="${MIOS_TOML:-$(dirname "${BASH_SOURCE[0]}")/../../usr/share/mios/mios.toml}" line
+    [[ -r "$toml" ]] || toml=/usr/share/mios/mios.toml
+    line="$(sed -n '/^\[hostshim\]/,/^\[/{s/^tools[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p}' "$toml" 2>/dev/null | head -1)"
+    printf '%s\n' ${line:-podman semanage restorecon nvidia-ctk systemd-analyze systemd-tmpfiles sshd}
+}
+
+mios_hostshim_install() {
+    local dir="$1" mode="${2:-replay}" fixtures="${3:-${MIOS_HOSTSHIM_FIXTURES:-}}" t
+    case "$mode" in record|replay) ;; *) warn "hostshim: bad mode '$mode'"; return 2 ;; esac
+    [[ -n "$fixtures" ]] || { warn "hostshim: no fixtures directory"; return 2; }
+    mkdir -p "$dir" "$fixtures" || return 1
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        cat > "$dir/$t" <<'SHIM'
+#!/bin/bash
+# mios-hostshim wrapper; tool name = basename of $0
+tool="$(basename "$0")"; self_dir="$(cd "$(dirname "$0")" && pwd)"
+mode="${MIOS_HOSTSHIM_MODE:?MIOS_HOSTSHIM_MODE unset}"; fx="${MIOS_HOSTSHIM_FIXTURES:?MIOS_HOSTSHIM_FIXTURES unset}"
+tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
+if [ -t 0 ]; then : > "$tmp"; else cat > "$tmp"; fi
+key="$( { printf '%s\0' "$tool" "$@"; cat "$tmp"; } | sha256sum | cut -c1-32)"
+base="$fx/$tool/$key"
+if [ "$mode" = record ]; then
+    mkdir -p "$fx/$tool"
+    real=""; IFS=: read -ra dirs <<<"$PATH"
+    for d in "${dirs[@]}"; do [ "$d" = "$self_dir" ] && continue; [ -x "$d/$tool" ] && { real="$d/$tool"; break; }; done
+    [ -n "$real" ] || { echo "hostshim: real $tool not found" >&2; exit 127; }
+    "$real" "$@" < "$tmp" > "$base.stdout" 2> "$base.stderr"; rc=$?
+    printf '%s\n' "$rc" > "$base.rc"; { printf '%s\n' "$tool" "$@"; } > "$base.argv"
+else
+    if [ ! -f "$base.rc" ]; then
+        printf '%s %s\n' "$tool" "$*" >> "$fx/MISSES"
+        echo "hostshim: no recorded fixture for: $tool $*" >&2; exit 97
+    fi
+    rc="$(cat "$base.rc")"
+fi
+cat "$base.stdout"; cat "$base.stderr" >&2; exit "$rc"
+SHIM
+        chmod 0755 "$dir/$t"
+    done < <(mios_hostshim_tools)
+    export MIOS_HOSTSHIM_MODE="$mode" MIOS_HOSTSHIM_FIXTURES="$fixtures"
 }

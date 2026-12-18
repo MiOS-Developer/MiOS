@@ -72,6 +72,7 @@ def summarize(candidate_count: int, batch_size: int = 50) -> dict[str, int]:
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
 import asyncio
 from urllib.parse import urlsplit, urlunsplit
@@ -121,10 +122,10 @@ _BACKFILL_EXEMPT: list[str] = [
 ]
 
 def get_embed_config() -> tuple[str, str]:
-    light_port = os.environ.get("MIOS_PORTS_LLM_LIGHT") or "8500"
+    light_port = env_str("MIOS_PORTS_LLM_LIGHT") or "8500"
     light_base = f"http://localhost:{light_port}"
-    url = os.environ.get("MIOS_VERB_EMBED_URL") or f"{light_base}/v1/embeddings"
-    model = os.environ.get("MIOS_AI_EMBED_MODEL") or "nomic-embed-text"
+    url = env_str("MIOS_VERB_EMBED_URL") or f"{light_base}/v1/embeddings"
+    model = env_str("MIOS_AI_EMBED_MODEL") or "nomic-embed-text"
     return url, model
 
 def get_text_projection(table: str, row: Row) -> Optional[str]:
@@ -259,7 +260,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict[str, int]:
     if not await check_embed_ready(url):
         return {}
 
-    budget_s = float(os.environ.get("MIOS_EMBED_BACKFILL_BUDGET_S") or DEFAULT_RUN_BUDGET_S)
+    budget_s = float(env_str("MIOS_EMBED_BACKFILL_BUDGET_S") or DEFAULT_RUN_BUDGET_S)
     started = time.monotonic()
     results: dict[str, int] = {}
     consecutive_failures = 0

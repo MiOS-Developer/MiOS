@@ -1,11 +1,17 @@
 // AI-hint: Rust implementation of SSOT lint checks for mios.toml structure and invariants.
 // tools/native/mios-ssot-lint/src/main.rs
 // Rust port of 97-ssot-lint.sh (task_1201)
+#![deny(clippy::unwrap_used, clippy::panic, clippy::todo)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
+
+mod census;
+mod rpm_gpg;
 
 fn find_root() -> PathBuf {
     if let Ok(override_root) = env::var("MIOS_SSOT_LINT_ROOT") {
@@ -156,7 +162,14 @@ fn in_render(v: &str, render_lines: &[&str]) -> bool {
 }
 
 fn main() {
+    let argv: Vec<String> = env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("rpm-gpg") {
+        process::exit(rpm_gpg::run(&argv[1..]));
+    }
     let root = find_root();
+    if argv.first().map(|s| s.as_str()) == Some("census") {
+        process::exit(census::census_main(&root, &argv[1..]));
+    }
     let userenv_path = root.join("tools/lib/userenv.sh");
     // The renderer has no allowlist since task_977; "renderable" now means the
     // resolver emits the name, so the twin reads the generated env baseline.

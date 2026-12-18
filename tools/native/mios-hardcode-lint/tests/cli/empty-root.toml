@@ -1,0 +1,6 @@
+# Captured from the frozen Python reference; see README.md.
+bin.name = "mios-hardcode-lint"
+args = ["./empty"]
+status.code = 1
+stdout = ""
+stderr = "[mios-hardcode-lint] FAIL: scanned 0 files under ./empty -- nothing was linted, so this is not a pass\n"

@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import sys
 import time
@@ -80,10 +81,20 @@ def vector_literal(vec: Any) -> str:
     (psycopg binds this to a `vector` column via the `::vector` cast.)"""
     return "[" + ",".join(repr(float(x)) for x in (vec or [])) + "]"
 
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
+
+def _ident(name: str) -> str:
+    """Table/column names are the only text spliced into SQL; refuse anything that
+    is not a plain (optionally schema-qualified) identifier."""
+    if not isinstance(name, str) or not _IDENT_RE.fullmatch(name):
+        raise ValueError(f"unsafe SQL identifier: {name!r}")
+    return name
+
 def build_insert(table: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """`INSERT INTO <table> (cols) VALUES (%(col)s, ...)` -- never interpolates
     values. `emb` (if a list) is bound as a pgvector via the ::vector cast."""
-    cols = list(fields.keys())
+    _ident(table)
+    cols = [_ident(c) for c in fields.keys()]
     params: dict[str, Any] = {}
     placeholders = []
     for c in cols:
@@ -104,6 +115,7 @@ def build_insert(table: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any
 def build_recall(table: str = "knowledge", k: int = 3,
                  owner: Optional[str] = None,
                  emb_version: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    _ident(table)
     if table == "agent_memory":
         proj = "mem_key AS id, fact, scope, source, ts"
     elif table == "mios_rag":
@@ -130,6 +142,7 @@ def build_fts_query(table: str = "knowledge", k: int = 3,
                     owner: Optional[str] = None,
                     emb_version: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     """Postgres FTS ranked recall query builder for hybrid dense+sparse retrieval."""
+    _ident(table)
     if table == "agent_memory":
         proj = "mem_key AS id, fact, scope, source, ts"
         fts_expr = "to_tsvector('simple', coalesce(fact, '') || ' ' || coalesce(scope, ''))"
@@ -171,9 +184,9 @@ async def rerank_candidates(query: str, candidates: list[dict[str, Any]], table:
             return str(r.get("fact") or r.get("answer") or "")
 
     docs = [get_candidate_text(r) for r in candidates]
-    light_port = os.environ.get("MIOS_PORTS_LLM_LIGHT") or "8500"
-    url = os.environ.get("MIOS_RERANK_URL") or f"http://localhost:{light_port}/v1/rerank"
-    model = os.environ.get("MIOS_RERANK_MODEL") or "bge-reranker-v2-m3"
+    light_port = env_str("MIOS_PORTS_LLM_LIGHT") or "8500"
+    url = env_str("MIOS_RERANK_URL") or f"http://localhost:{light_port}/v1/rerank"
+    model = env_str("MIOS_RERANK_MODEL") or "bge-reranker-v2-m3"
 
     payload = {
         "model": model,

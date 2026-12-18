@@ -62,6 +62,9 @@ function Get-MiosSsotValue {
     return $Default
 }
 
+# The shared mios.toml reader lives in automation/lib/MiOS.Toml.psm1 (one definition, every entrypoint imports it).
+Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'automation/lib/MiOS.Toml.psm1') -Force -Global -DisableNameChecking
+
 function Convert-MiosHexToRgb {
     param([string]$Hex, [int[]]$DefaultRgb)
     if ($Hex -and $Hex -match '^#?([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$') {

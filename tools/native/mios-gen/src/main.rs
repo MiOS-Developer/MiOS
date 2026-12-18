@@ -19,6 +19,7 @@ mod display_scale;
 mod distributed_inference;
 mod dock;
 mod docs;
+mod egress_firewall;
 mod dotfiles_sync;
 mod env_snapshot;
 mod flatpak_overrides;
@@ -52,6 +53,7 @@ mod render;
 mod session_scale;
 mod stream_hosts;
 mod sync;
+mod runtime_render;
 mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
@@ -1656,7 +1658,7 @@ fn get_agent_user(root: &Path) -> String {
     "mios-ai".to_string()
 }
 
-fn build_egress_ruleset(mode: &str, allow: &[String], user: &str) -> (String, &'static str) {
+fn build_egress_ruleset(mode: &str, allow: &[egress_firewall::AllowNet], user: &str) -> (String, &'static str) {
     let (final_rule, note, normalized_mode) = match mode {
         "enforce" => (
             "        log prefix \"mios-egress-drop \" drop",
@@ -1676,18 +1678,7 @@ fn build_egress_ruleset(mode: &str, allow: &[String], user: &str) -> (String, &'
     };
 
     let mut allow_rules = String::new();
-    let mut v4: Vec<&str> = allow
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|s| !s.contains(':'))
-        .collect();
-    let mut v6: Vec<&str> = allow
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|s| s.contains(':'))
-        .collect();
-    v4.sort_unstable();
-    v6.sort_unstable();
+    let (v4, v6) = egress_firewall::split_sorted(allow);
 
     if !v4.is_empty() {
         allow_rules.push_str(&format!(
@@ -1766,6 +1757,7 @@ fn run_egress_firewall(root: &Path, check: bool) -> Result<(), (String, i32)> {
         }
     }
 
+    let allow = egress_firewall::parse_all(&allow).map_err(|report| (report, 1))?;
     let user = get_agent_user(root);
     let (ruleset, normalized_mode) = build_egress_ruleset(&mode, &allow, &user);
 
@@ -1832,7 +1824,7 @@ fn main() -> ExitCode {
                             .map(PathBuf::from)
                     })
                     .unwrap_or_else(|| PathBuf::from("/"));
-                let data = crate::terminal::tmux_theme::tmux_runtime::load_layered(&root)?;
+                let data = mios_resolver::tolerant::resolve_tolerant(&root)?;
                 let text = match &monitors {
                     Some(path) => std::fs::read_to_string(path)
                         .map_err(|e| format!("{}: {e}", path.display()))?,
@@ -2184,7 +2176,7 @@ fn main() -> ExitCode {
         }
         Commands::TmuxClientEnv { root } => {
             let root = resolve_root(root);
-            let result = terminal::tmux_theme::tmux_runtime::load_layered(&root)
+            let result = mios_resolver::tolerant::resolve_tolerant(&root)
                 .and_then(|merged| tmux_theme::TmuxThemeEngine::from_toml(&merged, None, None));
             return match result {
                 Ok(engine) => {
@@ -2562,7 +2554,7 @@ fn main() -> ExitCode {
         }
         Commands::TerminalColors { root, term } => {
             let r = resolve_root(root);
-            let result = terminal::tmux_theme::tmux_runtime::load_layered(&r)
+            let result = mios_resolver::tolerant::resolve_tolerant(&r)
                 .and_then(|data| terminal::console::escapes(&data, &term));
             (
                 "terminal-colors",
