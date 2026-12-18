@@ -15680,6 +15680,16 @@ headscale_domain = "mesh.mios.local"
 vnet_cidr = "100.64.0.0/10"
 swtpm_vtpm = true
 
+# L1 flavours (M7 D2, operator ruling 2026-12-16; docs/design/mios-field-hypervisor.md section 8).
+# Both flavours ship. Field is the default entry: it provisions the Metal image, the installed L1.
+# Each satisfies the same L2/L3 contracts listed in `contracts`.
+[metal.l1]
+flavours  = ["field", "metal"]
+default   = "field"
+provision = { field = "metal" }
+contracts = ["domains-from-ssot", "wg-ipkvm-admin-plane", "early-vfio-by-class-selector"]
+class_selectors = "metal.gpu"
+
 [headscale]
 # Port: [ports].headscale. MagicDNS base domain and tailnet prefix: [metal.mesh]
 # headscale_domain / vnet_cidr (mios-headscale-firstboot reads them there).
