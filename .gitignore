@@ -887,7 +887,6 @@ usr/lib/sysusers.d/*
 !/usr/lib/tmpfiles.d/
 usr/lib/tmpfiles.d/*
 !/usr/lib/tmpfiles.d/50-mios.conf
-!/usr/lib/tmpfiles.d/mios-greeter.conf
 
 !/usr/lib/udev/
 usr/lib/udev/*
