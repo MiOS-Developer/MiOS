@@ -231,6 +231,7 @@ drift-gate:
 build: preflight flight-status
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
+    [ -d .git ] || { echo "[FAIL] .git is not a directory (a linked git worktree?): the Containerfile copies .git into the build context, so build from a full clone" >&2; exit 3; }; \
     if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
     trap 'rm -rf -- .staged-portal' EXIT; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
