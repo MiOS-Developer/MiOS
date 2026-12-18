@@ -14932,8 +14932,6 @@ user = "mios-hermes"
 uid  = 820
 gid  = 820
 
-# Migration note: the legacy datastore service (UID 821) is retired. Datastore is now mios-pgvector.
-
 # WS-9 unified agent-plane Postgres+pgvector. AI tier (mios-ai) so agents read it
 # like the legacy DB; own uid for /var/lib ownership stability. 826 = next free after
 # mios-adguard (825) in the 810-829 sidecar range.
@@ -14953,8 +14951,6 @@ gid  = 827
 user = "mios-agent-pipe"
 uid  = 822
 gid  = 822
-
-# Migration note: the retired CPU-inference service (UID 823) is gone; inference is now handled by mios-llm-light.
 
 [services.webtools]
 user = "mios-crawl4ai"
@@ -15002,7 +14998,6 @@ members     = [
   "mios-searxng",
   "mios-forge",
   "mios-forgejo-runner",
-  "mios-code-server",
   "mios-otelcol"
 ]
 doc = """Consolidated webtools pod."""
@@ -17824,7 +17819,7 @@ wt-projection            = { reach = "full", why = "Law 8 projection of the same
 wt-profile-inject        = { reach = "partial", why = "the image ships the WSL terminal profile template wt_profile_inject.py renders (padding/scrollbarState from edge_insets()) and etc/wsl-distribution.conf names it, but WSL documents [windowsterminal].profileTemplate only for the .wsl/tar install while every MiOS installer runs wsl --import, so no install path is shown to apply it", artifact = "usr/share/mios/wsl/terminal-profile.json" }
 code-server-devcontainer = { reach = "partial", why = "stylesheet gutter 0; scrollbar reserve and 4px card perimeter removed by fail-loud bake patches; compact density; residual 1px transparent card border per edge; terminal-editor inset unverified", artifact = "usr/share/mios/themes/code-server-terminal.css", registry = "code-server-terminal" }
 code-server-ide          = { reach = "partial", why = "the same bake, kept from the full image or laid from the pin, in the IDE layer (usr/share/mios/ide/Containerfile), which serves production code-server", artifact = "usr/share/mios/themes/code-server-terminal.css" }
-code-server-quadlet      = { reach = "n/a", why = "mios-code-server is retired and disabled (90-mios.preset); its def is inert" }
+code-server-quadlet      = { reach = "n/a", why = "mios-code-server is retired: no unit, preset line or SSOT block ships" }
 vscode-settings          = { reach = "full", why = "window.density.layout compact with modernUI in every settings projection, gated by mios-gen sync-dotfiles --check", artifact = ".dotfiles/code-server/settings.json" }
 vscode-desktop           = { reach = "partial", why = "stylesheet only through the desktop custom-css extension; a client install gets no bundle patch, so the 10px ModernUI scrollbar reserve stays" }
 github-dev               = { reach = "none", why = "the workbench is served from the vendor CDN; no MiOS code runs in it" }
@@ -19170,7 +19165,6 @@ user = ["mios-sunshine", "mios-ide"]
 mios-k3s              = true
 mios-forge            = true
 mios-open-webui       = true
-mios-code-server      = false
 mios-guacamole        = true
 mios-pxe-hub          = true
 mios-guacd            = true
@@ -20143,49 +20137,6 @@ Description = "'MiOS' Ceph RADOS Gateway (S3 Object Storage)"
 Documentation = "file:///usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md"
 Wants = "network-online.target"
 
-
-[containers.mios-code-server.Container]
-AutoUpdate = "registry"
-ContainerName = "mios-code-server"
-Environment = [
-  "DEFAULT_WORKSPACE=/mnt/mios-root",
-  "BIND_ADDR=0.0.0.0:${MIOS_PORTS_CODE_SERVER:-8900}",
-  "GIT_CONFIG_COUNT=1",
-  "GIT_CONFIG_KEY_0=safe.directory",
-  "GIT_CONFIG_VALUE_0=/mnt/mios-root"
-]
-EnvironmentFile = "/etc/mios/install.env"
-Exec = "code-server --bind-addr 0.0.0.0:${MIOS_PORTS_CODE_SERVER:-8900}"
-Group = "0"
-Image = "${MIOS_CODE_SERVER_IMAGE:-ghcr.io/coder/code-server:latest}"
-Label = [
-  "org.opencontainers.image.title=mios-code-server",
-  "org.opencontainers.image.url=http://localhost:${MIOS_PORTS_CODE_SERVER:-8900}/",
-  "org.opencontainers.image.documentation=https://github.com/coder/code-server",
-  "io.podman_desktop.openInBrowser=http://localhost:${MIOS_PORTS_CODE_SERVER:-8900}/"
-]
-Pod = "mios-webtools.pod"
-SecurityLabelDisable = "true"
-User = "0"
-Volume = [
-  "/var/lib/mios/code-server:/home/coder",
-  "/:/mnt/mios-root:rw,rslave"
-]
-
-[containers.mios-code-server.Install]
-WantedBy = "multi-user.target default.target"
-
-[containers.mios-code-server.Service]
-Delegate = "yes"
-Restart = "on-failure"
-RestartSec = "10s"
-TimeoutStartSec = "600s"
-
-[containers.mios-code-server.Unit]
-After = "network-online.target mios-forge.service"
-Description = "'MiOS' code-server (VS Code in a browser)"
-Documentation = "https://github.com/coder/code-server"
-Wants = "network-online.target"
 
 # The ONE IDE ([ide]): code-server in the FULL MiOS devcontainer image, ROOTLESS as the operator
 # under the operator's user manager ([quadlets.scope].user): the image's passwordless sudo stays
