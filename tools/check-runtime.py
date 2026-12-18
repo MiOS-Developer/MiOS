@@ -1013,7 +1013,58 @@ def rt_main():
     print(f"SUCCESS: resolvers are equivalent ({', '.join(t[0] for t in tiers)})!")
     sys.exit(0)
 
-_GATES = {"container-names": cn_main, "privileged-quadlets": pq_main, "service-urls": su_main, "daemon-governor": dg_main, "firstboot-degrade-open": fdo_main, "firstboot-provisioners": fp_main, "verify-images": vi_main, "resolver-twin": rt_main}
+def es_unit_files(root: str) -> list:
+    base = os.path.join(root, "usr/lib/systemd/system")
+    out = []
+    for dirpath, _dirs, names in os.walk(base):
+        out += [os.path.join(dirpath, n) for n in names if n.endswith((".service", ".path", ".conf"))]
+    return sorted(out)
+
+
+def es_check(root: str, built: set) -> tuple:
+    """(count, findings): every ExecStart-family libexec target must exist and be executable."""
+    pat = re.compile(r"^\s*(Exec\w+)=\s*([-+@!:]*)(/usr/libexec/mios/\S+)")
+    count, bad = 0, []
+    for path in es_unit_files(root):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for num, line in enumerate(fh, 1):
+                m = pat.match(line)
+                if not m:
+                    continue
+                count += 1
+                target = m.group(3)
+                sub = target[len("/usr/libexec/mios/"):]
+                full = os.path.join(root, target.lstrip("/"))
+                if sub in built:
+                    continue
+                if not os.path.exists(full):
+                    bad.append("%s:%d %s=%s dangling (no %s and not in [unit_projection].built_libexec)" % (rel, num, m.group(1), target, target.lstrip("/")))
+                elif not (os.path.isfile(full) and os.access(full, os.X_OK)):
+                    bad.append("%s:%d %s=%s is not an executable file" % (rel, num, m.group(1), target))
+    return count, bad
+
+
+def es_main() -> int:
+    root = os.environ.get("MIOS_DRIFT_ROOT") or os.getcwd()
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        up = tomllib.load(fh).get("unit_projection", {})
+    built = up.get("built_libexec")
+    if not isinstance(built, list):
+        print("[unit_projection].built_libexec is missing from mios.toml -- the gate has no declared build set")
+        return 1
+    count, bad = es_check(root, set(built))
+    if count == 0:
+        print("no /usr/libexec/mios ExecStart reference found -- the gate has no subject")
+        return 1
+    if bad:
+        print("\n".join(bad))
+        return 1
+    print("%d ExecStart reference(s) into /usr/libexec/mios resolve" % count)
+    return 0
+
+
+_GATES = {"container-names": cn_main, "privileged-quadlets": pq_main, "service-urls": su_main, "daemon-governor": dg_main, "firstboot-degrade-open": fdo_main, "firstboot-provisioners": fp_main, "verify-images": vi_main, "resolver-twin": rt_main, "exec-start-resolves": es_main}
 
 
 def main() -> int:
