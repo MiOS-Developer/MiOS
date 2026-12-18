@@ -28,6 +28,7 @@ Volume=/usr/share/mios/mini/headscale-policy.hujson:/usr/share/mios/mini/headsca
 WantedBy=multi-user.target default.target
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Delegate=yes
 ExecCondition=/usr/libexec/mios/mios-headscale-firstboot --enabled-check
 Restart=on-failure

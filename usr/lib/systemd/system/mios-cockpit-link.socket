@@ -8,6 +8,7 @@ After=mios-selinux-init.service
 Requires=mios-selinux-init.service
 
 [Socket]
+EnvironmentFile=-/etc/mios/userenv.sh
 ListenStream=0.0.0.0:${MIOS_PORTS_COCKPIT}
 ListenStream=0.0.0.0:${MIOS_PORTS_COCKPIT_LINK}
 BindIPv6Only=both

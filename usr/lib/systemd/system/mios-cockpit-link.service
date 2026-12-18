@@ -8,6 +8,7 @@ ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 ExecStart=/usr/lib/systemd/systemd-socket-proxyd ${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}
 DynamicUser=yes
 NoNewPrivileges=yes

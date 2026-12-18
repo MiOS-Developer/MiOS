@@ -23,6 +23,7 @@ User=811
 WantedBy=multi-user.target default.target
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Delegate=yes
 Restart=on-failure
 RestartSec=10

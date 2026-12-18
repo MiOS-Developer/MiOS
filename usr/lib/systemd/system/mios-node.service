@@ -8,6 +8,7 @@ Wants=network-online.target
 Conflicts=mios-node-container.service
 
 [Service]
+EnvironmentFile=-/etc/mios/userenv.sh
 Type=simple
 ExecStart=/usr/bin/mios-node run
 Restart=always
