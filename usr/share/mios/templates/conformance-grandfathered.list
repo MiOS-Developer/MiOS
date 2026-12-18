@@ -302,7 +302,6 @@ usr/libexec/mios/mios-knowledge-search
 usr/libexec/mios/mios-lan-status
 usr/libexec/mios/mios-launch
 usr/libexec/mios/mios-launcher-daemon
-usr/libexec/mios/mios-living-wallpaper
 usr/libexec/mios/mios-locate
 usr/libexec/mios/mios-login-account
 usr/libexec/mios/mios-map
