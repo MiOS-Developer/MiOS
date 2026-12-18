@@ -31909,3 +31909,228 @@ ConditionPathExists = "/run/ostree-booted"
 comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
+
+# [selinux] -- SSOT for automation/38-selinux.sh (task_1643). `miosd render-selinux` renders the
+# semanage-import stream (booleans, then fcontexts, then ports, in table order) and the .te module set
+# (sorted by name; each module file is te + newline). required modules abort the phase on failure.
+[selinux]
+restorecon_roots = ["/boot", "/etc", "/usr", "/var"]
+booleans = [
+    "container_manage_cgroup",
+    "container_use_cephfs",
+    "daemons_dump_core",
+    "domain_can_mmap_files",
+    "virt_sandbox_use_all_caps",
+    "virt_use_nfs",
+    "virt_use_samba",
+    "nis_enabled",
+]
+
+[[selinux.fcontexts]]
+type = "boot_t"
+path = '/boot/bootupd-state.json'
+
+[[selinux.fcontexts]]
+type = "accountsd_var_lib_t"
+path = '/usr/share/accountsservice/interfaces(/.*)?'
+
+[[selinux.fcontexts]]
+type = "ceph_var_lib_t"
+path = '/var/lib/ceph(/.*)?'
+
+[[selinux.fcontexts]]
+type = "ceph_log_t"
+path = '/var/log/ceph(/.*)?'
+
+[[selinux.fcontexts]]
+type = "svirt_tmpfs_t"
+path = '/dev/shm/looking-glass'
+
+[[selinux.fcontexts]]
+type = "bin_t"
+path = '/usr/lib/mios/agents/\.venv/bin(/.*)?'
+
+[[selinux.fcontexts]]
+type = "container_ro_file_t"
+path = '/var/lib/mios/llamacpp/models'
+
+[[selinux.fcontexts]]
+type = "container_ro_file_t"
+path = '/var/lib/mios/llamacpp/models/[^/]+\.gguf'
+
+[[selinux.ports]]
+type = "websm_port_t"
+proto = "tcp"
+port = 8090
+
+[selinux.modules.accountsd]
+required = false
+te = '''
+module mios_accountsd 1.0;
+require { type accountsd_t; class lnk_file { read getattr }; }
+allow accountsd_t self:lnk_file { read getattr };'''
+
+[selinux.modules.accountsd_homed]
+required = false
+te = '''
+module mios_accountsd_homed 1.0;
+require { type accountsd_t; type systemd_homed_t; class dbus send_msg; }
+allow accountsd_t systemd_homed_t:dbus send_msg;
+allow systemd_homed_t accountsd_t:dbus send_msg;'''
+
+[selinux.modules.accountsd_malcontent]
+required = false
+te = '''
+module mios_accountsd_malcontent 1.0;
+require { type accountsd_t; type usr_t; class lnk_file { read getattr }; class file { read open getattr ioctl }; class dir { read open getattr search }; }
+allow accountsd_t usr_t:lnk_file { read getattr };
+allow accountsd_t usr_t:file { read open getattr ioctl };
+allow accountsd_t usr_t:dir { read open getattr search };'''
+
+[selinux.modules.accountsd_watch]
+required = false
+te = '''
+module mios_accountsd_watch 1.0;
+require { type accountsd_t; type usr_t; class dir { watch watch_reads }; }
+allow accountsd_t usr_t:dir { watch watch_reads };'''
+
+[selinux.modules.bootupd]
+required = false
+te = '''
+module mios_bootupd 1.0;
+require { type boot_t; type bootupd_t; class file { read getattr open }; }
+allow bootupd_t boot_t:file { read getattr open };'''
+
+[selinux.modules.bootupd_state]
+required = false
+te = '''
+module mios_bootupd_state 1.1;
+require { type bootupd_t; type boot_t; class file { read open getattr lock ioctl }; class dir { read open getattr search }; }
+allow bootupd_t boot_t:file { read open getattr lock ioctl };
+allow bootupd_t boot_t:dir { read open getattr search };'''
+
+[selinux.modules.chcon]
+required = false
+te = '''
+module mios_chcon 1.0;
+require { type chcon_t; class capability mac_admin; }
+allow chcon_t self:capability mac_admin;'''
+
+[selinux.modules.chcon_macadmin]
+required = false
+te = '''
+module mios_chcon_macadmin 1.0;
+require { type chcon_t; class capability2 mac_admin; }
+allow chcon_t self:capability2 mac_admin;'''
+
+[selinux.modules.cockpit_proxy]
+required = true
+te = '''
+module mios_cockpit_proxy 1.1;
+require { type init_t; type systemd_socket_proxyd_t; type websm_port_t; class tcp_socket name_connect; class process2 nnp_transition; }
+allow init_t systemd_socket_proxyd_t:process2 nnp_transition;
+allow systemd_socket_proxyd_t websm_port_t:tcp_socket name_connect;'''
+
+[selinux.modules.coderun_broker]
+required = true
+te = '''
+module mios_coderun_broker 1.0;
+require {
+    type container_t;
+    type unconfined_t;
+    attribute file_type;
+    class unix_stream_socket { create bind listen accept read write getattr getopt setopt shutdown ioctl connectto };
+}
+# Only the explicitly labelled broker endpoint is reachable from a sandbox.
+# Its inode remains container_file_t with the instance private MCS label.
+type mios_coderun_broker_socket_t;
+typeattribute mios_coderun_broker_socket_t file_type;
+allow unconfined_t mios_coderun_broker_socket_t:unix_stream_socket { create bind listen accept read write getattr getopt setopt shutdown ioctl };
+allow container_t mios_coderun_broker_socket_t:unix_stream_socket connectto;
+'''
+
+[selinux.modules.coreos_bootmount]
+required = false
+te = '''
+module mios_coreos_bootmount 1.0;
+require { type coreos_boot_mount_generator_t; type systemd_generator_unit_file_t; class dir { write add_name remove_name }; class file { create write open rename unlink }; }
+allow coreos_boot_mount_generator_t systemd_generator_unit_file_t:dir { write add_name remove_name };
+allow coreos_boot_mount_generator_t systemd_generator_unit_file_t:file { create write open rename unlink };'''
+
+[selinux.modules.fapolicyd]
+required = false
+te = '''
+module mios_fapolicyd 1.0;
+require { type fapolicyd_t; type xdm_var_run_t; class sock_file write; }
+allow fapolicyd_t xdm_var_run_t:sock_file write;'''
+
+[selinux.modules.fapolicyd_gdm]
+required = false
+te = '''
+module mios_fapolicyd_gdm 1.1;
+require { type fapolicyd_t; type xdm_t; class unix_stream_socket connectto; class fd use; class fifo_file write; }
+allow fapolicyd_t xdm_t:unix_stream_socket connectto;
+allow fapolicyd_t xdm_t:fd use;
+allow fapolicyd_t xdm_t:fifo_file write;'''
+
+[selinux.modules.fapolicyd_grd]
+required = false
+te = '''
+module mios_fapolicyd_grd 1.0;
+require { type fapolicyd_t; type gnome_remote_desktop_t; class unix_stream_socket connectto; class fd use; class fifo_file write; }
+allow fapolicyd_t gnome_remote_desktop_t:unix_stream_socket connectto;
+allow fapolicyd_t gnome_remote_desktop_t:fd use;
+allow fapolicyd_t gnome_remote_desktop_t:fifo_file write;'''
+
+[selinux.modules.gdm_cache]
+required = false
+te = '''
+module mios_gdm_cache 1.0;
+require { type xdm_t; type cache_home_t; class dir { add_name write create setattr }; class file { create write open getattr setattr }; }
+allow xdm_t cache_home_t:dir { add_name write create setattr };
+allow xdm_t cache_home_t:file { create write open getattr setattr };'''
+
+[selinux.modules.gdm_session_cache]
+required = false
+te = '''
+module mios_gdm_session_cache 1.0;
+require { type xdm_t; type cache_home_t; class dir { add_name write create read open getattr search setattr }; class file { create write read open getattr setattr }; }
+allow xdm_t cache_home_t:dir { add_name write create read open getattr search setattr };
+allow xdm_t cache_home_t:file { create write read open getattr setattr };'''
+
+[selinux.modules.homed_varhome]
+required = false
+te = '''
+module mios_homed_varhome 1.0;
+require { type systemd_homed_t; type home_root_t; class dir { read getattr open search }; }
+allow systemd_homed_t home_root_t:dir { read getattr open search };'''
+
+[selinux.modules.kvmfr]
+required = false
+te = '''
+module mios_kvmfr 1.0;
+require { type svirt_t; type device_t; class chr_file { open read write map getattr }; }
+allow svirt_t device_t:chr_file { open read write map getattr };'''
+
+[selinux.modules.portabled]
+required = false
+te = '''
+module mios_portabled 1.0;
+require { type init_t; type systemd_portabled_t; class dbus send_msg; }
+allow init_t systemd_portabled_t:dbus send_msg;
+allow systemd_portabled_t init_t:dbus send_msg;'''
+
+[selinux.modules.resolved]
+required = false
+te = '''
+module mios_resolved 1.0;
+require { type systemd_resolved_t; type init_var_run_t; class sock_file write; }
+allow systemd_resolved_t init_var_run_t:sock_file write;'''
+
+[selinux.modules.resolved_hook]
+required = false
+te = '''
+module mios_resolved_hook 1.0;
+require { type systemd_resolved_t; type init_t; class unix_stream_socket connectto; class sock_file write; }
+allow systemd_resolved_t init_t:unix_stream_socket connectto;
+allow systemd_resolved_t init_t:sock_file write;'''
