@@ -52,6 +52,7 @@ mod render;
 mod session_scale;
 mod stream_hosts;
 mod sync;
+mod runtime_render;
 mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
