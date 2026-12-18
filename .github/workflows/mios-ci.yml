@@ -521,6 +521,10 @@ jobs:
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         uses: sigstore/cosign-installer@v3
+        with:
+          # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
+          # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
+          cosign-release: v2.6.4
 
       - name: Sign every pushed tag
         # Keyless OIDC, using the job's id-token permission. Signing :latest as
@@ -694,6 +698,10 @@ jobs:
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
         uses: sigstore/cosign-installer@v3
+        with:
+          # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
+          # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
+          cosign-release: v2.6.4
 
       - name: Sign every pushed core tag
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
