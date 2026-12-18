@@ -14,6 +14,7 @@ pub mod role_units;
 pub mod tmux_os;
 pub mod windows_quadlet;
 pub mod user_preset;
+pub mod unit_base;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]
@@ -1938,7 +1939,8 @@ fn render_units_mode(
         .and_then(|s| s.sandbox_baseline.clone())
         .filter(|b| b.enabled.unwrap_or(false));
 
-    if let Some(units) = root.units {
+    if let Some(mut units) = root.units {
+        unit_base::apply(&mut units, doc.get("unit_bases")).map_err(UnitGenError::GoldenMaster)?;
         for (filename, val) in units {
             if let Some(sections) = val.as_table() {
                 // Roster-only tables (external=true, preset keys) author no unit body.
