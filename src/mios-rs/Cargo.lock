@@ -1357,6 +1357,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "futures-util",
+ "insta",
  "libc",
  "miette 7.6.0",
  "mios-build",

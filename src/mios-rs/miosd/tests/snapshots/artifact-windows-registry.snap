@@ -1,0 +1,10 @@
+---
+source: miosd/tests/dotfiles_golden.rs
+---
+{
+  "HKCU\\Console\\MiOS": {
+    "Background": "#363450",
+    "ScreenColors": 7,
+    "VirtualTerminalLevel": 1
+  }
+}
