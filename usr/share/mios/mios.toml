@@ -10380,7 +10380,7 @@ cpu_node_threads = 14
 # tool-safe floor row (ram-floor): LFM3-1.7B at Q8_0, 32k, which is in bake_models
 # below, so every host serves it from first boot (~2.2 GiB, inside a 14G Blade's
 # cpu_node_memory_high) before its first-boot fetch lands the bigger tier GGUFs.
-cpu_node_model_file = "LFM3-1.7B-Q8_0.gguf"
+cpu_node_model_file = "lfm2-700m.gguf"
 cpu_node_context    = 32768
 # Symmetric K and V cache type of the mios-cpu-node lane (--cache-type-k/-v), within
 # [llamacpp.tool_safe].chat_kv: a 4-bit KV cache flips tool-call decisions. The three
@@ -10457,12 +10457,15 @@ light_gpu_profile = "auto"
 # Select gpu.resources.<id> independently of the desktop profile; empty preserves legacy selection.
 light_gpu_resource = ""
 # The image bake (and, on a host without a baked seed, the required first-boot set).
+# Operator ruling Q2: ONLY the LFM2 micro model (about 0.7 GB) is baked, so
+# /usr/share/mios/llamacpp stays <= 1 GB. Every other model (granite-4.1-8b,
+# embeddinggemma, LFM3) is pulled by mios-models-firstboot from [[ai.firstboot_models]];
+# [ai].firstboot_pulls = false (the cloud overlay) skips those pulls.
 # lfm2-700m.gguf is LFM2-700M at Q8_0: a sub-1B non-reasoning micro needs the
 # [llamacpp.tool_safe] small floor. The local name is unchanged, so every served
 # path stays; a host with the older Q4_K_M file re-fetches it under the same name.
-# LFM3-1.7B-Q8_0.gguf (1846238496 bytes) is the tool-safe floor every host has from
-# first boot: the cpu-node's static fallback and its ram-floor tier row.
-bake_models = "granite-4.1-8b.gguf=unsloth/granite-4.1-8b-GGUF:granite-4.1-8b-Q4_K_M.gguf,lfm2-700m.gguf=LiquidAI/LFM2-700M-GGUF:LFM2-700M-Q8_0.gguf,embeddinggemma-300m-qat-q8_0.gguf=ggml-org/embeddinggemma-300m-qat-q8_0-GGUF:embeddinggemma-300m-qat-Q8_0.gguf,LFM3-1.7B-Q8_0.gguf=LiquidAI/LFM3-1.7B-GGUF:LFM3-1.7B-Q8_0.gguf"
+# LFM3-1.7B-Q8_0.gguf (the ram-floor tier row) is fetched at first boot, not baked.
+bake_models = "lfm2-700m.gguf=LiquidAI/LFM2-700M-GGUF:LFM2-700M-Q8_0.gguf"
 
 
 [llamacpp.distributed]
@@ -25984,9 +25987,18 @@ exclude = [
 # Blade writes all of it to its USB-2 root, which is slow and the root its freezes came from, so
 # run its first fetch while it is idle. Entries are optional and degrade open: one that fails only
 # leaves its tier rows unselectable. Nemotron-3.5-Bolt-E4B stays out while its map entry is disabled.
-# lfm2-700m.gguf and LFM3-1.7B-Q8_0.gguf are also in [llamacpp].bake_models, so the fetch set is one list.
+# lfm2-700m.gguf is also in [llamacpp].bake_models; every other entry here, granite-4.1-8b and
+# embeddinggemma-300m included, is fetched only (not baked), so the fetch set is one list.
 name   = "lfm2-700m.gguf"
 source = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-Q8_0.gguf"
+
+[[ai.firstboot_models]]
+name   = "granite-4.1-8b.gguf"
+source = "https://huggingface.co/unsloth/granite-4.1-8b-GGUF/resolve/main/granite-4.1-8b-Q4_K_M.gguf"
+
+[[ai.firstboot_models]]
+name   = "embeddinggemma-300m-qat-q8_0.gguf"
+source = "https://huggingface.co/ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/resolve/main/embeddinggemma-300m-qat-Q8_0.gguf"
 
 [[ai.firstboot_models]]
 name   = "qwen2.5-coder-1.5b-instruct-q8_0.gguf"
