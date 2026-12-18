@@ -162,8 +162,14 @@ Negative / honest costs:
   re-established once.
 - Client-Hyper-V DDA is unofficial-but-works; and DDA evicts the dGPU from Windows
   (acceptable here because the iGPU drives the desktop).
-- M: is NTFS, not a ReFS Dev Drive — VHDX-on-NTFS is fine but forgoes ReFS
-  block-cloning for fast checkpoint/rebuild.
+- **M: stays NTFS, deliberately (not a ReFS Dev Drive).** A Dev Drive (ReFS) buys
+  WSL nothing: WSL's `metadata` mount option (POSIX permissions/owner on DrvFs) is
+  unsupported on ReFS, and WSL file I/O to a Windows volume goes through the 9p/DrvFs
+  bridge regardless of the host filesystem, so there is no throughput gain. The
+  sovereign deployment keeps its hot data inside the guest's ext4 `/var` and the
+  VHDX/OSD files, which only need NTFS to be opened by Hyper-V. ReFS block-cloning
+  for fast checkpoint/rebuild is not worth losing `metadata` support on the same
+  volume the WSL preview path mounts.
 
 Status — **DONE:** the `just vhdx` artifact path (`config/artifacts/vhdx.toml`
 creates the `mios` user, blacklists nouveau, sets `iommu=pt`, carves 150 GiB `/` +
