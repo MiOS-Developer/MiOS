@@ -4392,6 +4392,7 @@ main() {
     check_portal_product
     check_portal_home_bundle
     check_llms_txt
+    check_units_generated
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
@@ -4870,6 +4871,21 @@ check_manual_generated() {
     echo "[98-drift-checks] generated manual chapters in docs match SSOT output verbatim"
     local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 usr/libexec/mios/mios-manual             --root "$ROOT" render --check 2>&1)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   $out"
+}
+
+# --- generated systemd units match [units.*] (hand-edited unit fails) ---
+check_units_generated() {
+    local bin out
+    bin="$(_unit_gen_bin)" || {
+        _violation "check_units_generated: mios-unit-gen is not built -- build it in MiOS-DEV: cd tools/native && cargo build -p mios-unit-gen"
+        return 0
+    }
+    # env -i: exported MIOS_* values must not bake into the comparison (see check_pod_quadlets).
+    if out="$(env -i PATH=/usr/bin:/bin "$bin" --check --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   systemd units in sync with mios.toml [units.*] SSOT"
+    else
+        _violations_from "check_units_generated: " "$out"
+    fi
 }
 
 # --- llms.txt follows the llms.txt format (llmstxt.org) ---

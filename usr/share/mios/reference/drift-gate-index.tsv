@@ -249,3 +249,4 @@
 248	check_portal_product	MiOS-Portal spec, rendered product tree, scoped Gecko linkage exception and phase header verified
 249	check_portal_home_bundle	Portal home bundle and the settings page as a file match usr/lib/mios/ts/portal
 250	check_llms_txt	llms.txt follows the llms.txt format (llmstxt.org)
+251	check_units_generated	generated systemd units match [units.*] (hand-edited unit fails)
