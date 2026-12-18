@@ -77,7 +77,7 @@ def create_snapshot(volume_path: str, name: Optional[str] = None) -> Dict[str, A
 
     meta_file = os.path.join(snap_dir, f".{name}.meta.json")
     try:
-        with open(meta_file, "w", encoding="utf-8") as f:
+        with open(meta_file, "w", encoding="utf-8", newline="\n") as f:
             json.dump(meta, f, indent=2)
     except Exception:
         pass

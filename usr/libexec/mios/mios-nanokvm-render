@@ -430,7 +430,7 @@ def main(argv):
         return push(merged, cfg, status)
     text = json.dumps(cfg, indent=2) + "\n"
     if opt("--out"):
-        with open(opt("--out"), "w", encoding="utf-8") as f:
+        with open(opt("--out"), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     else:
         sys.stdout.write(text)

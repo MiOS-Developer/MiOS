@@ -217,13 +217,13 @@ def bind_pci_driver(pci_address: str, driver_name: str) -> bool:
         current_driver = os.path.join(sysfs_pci, "driver")
         if os.path.exists(current_driver):
             unbind_path = os.path.join(current_driver, "unbind")
-            with open(unbind_path, "w", encoding="utf-8") as f:
+            with open(unbind_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(pci_address)
 
         # 2. Bind to target driver
         bind_path = f"/sys/bus/pci/drivers/{driver_name}/bind"
         if os.path.exists(bind_path):
-            with open(bind_path, "w", encoding="utf-8") as f:
+            with open(bind_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(pci_address)
         return True
     except (OSError, IOError) as e:
@@ -272,7 +272,7 @@ class GPUArbiter:
                 parent = os.path.dirname(path)
                 if parent and not os.path.exists(parent):
                     os.makedirs(parent, exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
+                with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(self.state + "\n")
             except Exception as e:
                 logger.debug("Could not write GPU state to %s: %s", path, e)

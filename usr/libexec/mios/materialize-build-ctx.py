@@ -44,7 +44,7 @@ def main():
                     if isinstance(p_dict.get("pkgs"), str):
                         p_dict["pkgs"] = json.loads(p_dict["pkgs"])
                     package_sets_out.append(p_dict)
-                with open(os.path.join(ctx_dir, "package_sets.json"), "w", encoding="utf-8") as fh:
+                with open(os.path.join(ctx_dir, "package_sets.json"), "w", encoding="utf-8", newline="\n") as fh:
                     json.dump(package_sets_out, fh, indent=2)
                 log.info("Materialized package_sets.json (%d sets)", len(package_sets_out))
 
@@ -56,7 +56,7 @@ def main():
                     if isinstance(p_dict.get("deps"), str):
                         p_dict["deps"] = json.loads(p_dict["deps"])
                     phases_out.append(p_dict)
-                with open(os.path.join(ctx_dir, "build_phases.json"), "w", encoding="utf-8") as fh:
+                with open(os.path.join(ctx_dir, "build_phases.json"), "w", encoding="utf-8", newline="\n") as fh:
                     json.dump(phases_out, fh, indent=2)
                 log.info("Materialized build_phases.json (%d phases)", len(phases_out))
 
@@ -71,7 +71,7 @@ def main():
                     if toml_dir and toml_dir != "/ctx" and os.path.abspath(toml_dir) != os.path.abspath(ctx_dir):
                         try:
                             os.makedirs(toml_dir, exist_ok=True)
-                            with open(os.path.join(toml_dir, "build_phases.json"), "w", encoding="utf-8") as fh:
+                            with open(os.path.join(toml_dir, "build_phases.json"), "w", encoding="utf-8", newline="\n") as fh:
                                 json.dump(phases_out, fh, indent=2)
                             log.info("Also materialized build_phases.json to %s", toml_dir)
                         except Exception as ex:
@@ -103,7 +103,7 @@ def main():
                     "profiles": profiles,
                     "presets": presets_out
                 }
-                with open(os.path.join(ctx_dir, "debloat_profiles.json"), "w", encoding="utf-8") as fh:
+                with open(os.path.join(ctx_dir, "debloat_profiles.json"), "w", encoding="utf-8", newline="\n") as fh:
                     json.dump(xbox_ctx, fh, indent=2)
                 log.info("Materialized debloat_profiles.json")
 

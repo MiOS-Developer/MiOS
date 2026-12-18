@@ -223,7 +223,7 @@ def main() -> int:
     text = render()
     if a.write:
         os.makedirs(os.path.dirname(a.write), exist_ok=True)
-        with open(a.write, "w", encoding="utf-8") as fh:
+        with open(a.write, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         os.chmod(a.write, 0o644)
         print(f"[mios-codebase-index] wrote {a.write} "

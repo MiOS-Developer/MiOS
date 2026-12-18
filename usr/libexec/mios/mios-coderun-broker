@@ -51,7 +51,7 @@ def main():
     socket_path = os.path.join(runtime_dir, f"mios-coderun-{session_id}.sock")
     pid_path = os.path.join(runtime_dir, f"mios-coderun-{session_id}.pid")
     
-    with open(pid_path, "w") as f:
+    with open(pid_path, "w", newline="\n") as f:
         f.write(str(os.getpid()))
         
     if os.path.exists(socket_path):

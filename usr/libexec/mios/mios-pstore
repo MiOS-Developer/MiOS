@@ -115,7 +115,7 @@ def extract_pstore(pstore_dir: str, archive_dir: str, purge: bool = False, dry_r
         if not dry_run and os.path.isdir(archive_dir):
             dest_file = os.path.join(archive_dir, f"{int(time.time())}-{fname}")
             try:
-                with open(dest_file, "w") as out_f:
+                with open(dest_file, "w", newline="\n") as out_f:
                     out_f.write(content)
                 entry["archived_to"] = dest_file
             except OSError:

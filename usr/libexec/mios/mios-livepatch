@@ -96,7 +96,7 @@ def record_ima_measurement(module_path: str, sha256_hash: str, ima_log_path: str
 
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "a", encoding="utf-8") as f:
+        with open(target, "a", encoding="utf-8", newline="\n") as f:
             f.write(entry)
         return True
     except OSError:
@@ -112,7 +112,7 @@ def log_audit_event(event_type: str, details: Dict[str, Any]) -> None:
             "event": event_type,
             "details": details,
         }
-        with open(AUDIT_LOG, "a", encoding="utf-8") as f:
+        with open(AUDIT_LOG, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(entry) + "\n")
     except OSError:
         pass

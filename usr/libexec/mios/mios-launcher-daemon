@@ -253,7 +253,7 @@ def handle(conn: socket.socket) -> None:
             os.makedirs(log_dir, mode=0o755, exist_ok=True)
             ts_id = subprocess.check_output(["date", "+%Y%m%d-%H%M%S-%N"]).decode().strip()
             log_path = os.path.join(log_dir, f"dispatch-{ts_id}.log")
-            log_fp = open(log_path, "w")
+            log_fp = open(log_path, "w", newline="\n")
             try:
                 os.chmod(log_path, 0o644)
             except OSError:

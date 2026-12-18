@@ -195,7 +195,7 @@ class Instance:
     def __enter__(self):
         self.profile = tempfile.mkdtemp(prefix="profile-", dir=self.out)
         port = _free_port()
-        with open(os.path.join(self.profile, "user.js"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(self.profile, "user.js"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(f'user_pref("marionette.port", {port});\n')
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "MOZ_LOG", "MOZ_LOG_FILE")}
         env.update(MOZ_HEADLESS="1", MOZ_HEADLESS_WIDTH=str(self.width), MOZ_HEADLESS_HEIGHT=str(self.height),
@@ -203,7 +203,7 @@ class Instance:
         if self.moz_log:
             # sync: unbuffered, so a lookup right before quit is on disk (a buffered log lost its tail).
             env.update(MOZ_LOG="sync,timestamp,nsHostResolver:5", MOZ_LOG_FILE=os.path.join(self.out, "moz-resolver.log"))
-        self.console = open(os.path.join(self.out, "console.log"), "w", encoding="utf-8")
+        self.console = open(os.path.join(self.out, "console.log"), "w", encoding="utf-8", newline="\n")
         self.proc = subprocess.Popen(
             ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit", self.unit,
              "-p", f"MemoryMax={self.memory}", "-p", "MemorySwapMax=0", "--",
@@ -638,7 +638,7 @@ def cmd_layout(args):
 
     result = {"mode": "layout", "app": app, "ssot_layout": L, "chat_url": spec["chat_url"], "screenshots": shots,
               "states": states, "scope_after": scope_after, "problems": problems, "ok": not problems}
-    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(result, fh, indent=2, default=str)
     for p in problems:
         sys.stderr.write(f"[mios-portal-probe] layout: {p}\n")
@@ -712,7 +712,7 @@ def cmd_beyond(args):
             problems += check_beyond(name, view, points, colours)
             with open(os.path.join(out, f"{name}.png"), "wb") as fh:
                 fh.write(inst.m.screenshot())
-    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"mode": "beyond", "problems": problems, "ok": not problems}, fh, indent=2)
     for problem in problems:
         sys.stderr.write(f"[mios-portal-probe] beyond: {problem}\n")
@@ -757,7 +757,7 @@ def cmd_assistants(args):
         has["auto-submit"] = inst.m.js("return window.wrappedJSObject ? [...window.wrappedJSObject.sent] : [...window.sent];",
                                        ctx="content") == ["one", "two"]
     problems = [f"the browser no longer has {part}" for part, there in has.items() if not there]
-    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"mode": "assistants", "has": has, "problems": problems, "ok": not problems}, fh, indent=2)
     for problem in problems:
         sys.stderr.write(f"[mios-portal-probe] assistants: {problem}\n")
@@ -890,7 +890,7 @@ def cmd_egress(args):
               "samples": samples, "canary_host": canary, "tracked_processes": {str(k): v for k, v in sorted(tracked.items())},
               "resolved_hosts": sorted(hosts), "non_loopback_hosts": bad_hosts, "non_loopback_peers": sorted(peers),
               "console_failures": console_bad, "scope_after": scope_after, "problems": problems, "ok": not problems}
-    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(result, fh, indent=2)
     for p in problems:
         sys.stderr.write(f"[mios-portal-probe] egress: {p}\n")

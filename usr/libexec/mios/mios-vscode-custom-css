@@ -334,7 +334,7 @@ def configure_settings(settings_files, dry_run=False, verbose=False):
 
         try:
             os.makedirs(os.path.dirname(sf), exist_ok=True)
-            with open(sf, "w", encoding="utf-8") as f:
+            with open(sf, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(data, f, indent=4)
                 f.write("\n")
             log(f"  Updated settings in {sf}")

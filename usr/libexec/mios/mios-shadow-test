@@ -99,7 +99,7 @@ def resolve_state_file(custom_path: Optional[str] = None) -> Path:
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         test_file = target_dir / ".write_test"
-        test_file.write_text("ok")
+        test_file.write_text("ok", newline="\n")
         test_file.unlink()
         return target_dir / "metrics.json"
     except (PermissionError, OSError):
@@ -697,7 +697,7 @@ class ShadowHarness:
         data["runs"] = runs
 
         try:
-            with open(self.state_file, "w", encoding="utf-8") as f:
+            with open(self.state_file, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(data, f, indent=2)
             self.diag(f"Saved run metrics to {self.state_file}")
         except Exception as exc:
@@ -793,7 +793,7 @@ def cmd_mirror(args: argparse.Namespace) -> int:
         if args.output:
             out_p = Path(args.output)
             out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            out_p.write_text(json.dumps(report, indent=2), encoding="utf-8", newline="\n")
             print(f"Saved report to {args.output}")
 
         return EXIT_SUCCESS if report["verdict"] == "PASS" else EXIT_DIVERGENCE

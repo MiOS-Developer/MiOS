@@ -88,7 +88,7 @@ def _load_state() -> set:
 def _save_state(names: set) -> None:
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     tmp = STATE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump({"managed": sorted(names)}, f)
     os.replace(tmp, STATE)
 
@@ -100,7 +100,7 @@ def _apply(steps: list[tuple], managed: set) -> set:
         path = os.path.join(USERDB, f"{name}.user")
         if action == "write":
             tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(rec, f, indent=2, sort_keys=True)
                 f.write("\n")
             os.chmod(tmp, 0o644)

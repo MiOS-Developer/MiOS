@@ -273,7 +273,7 @@ class RatsAttestationServer:
             try:
                 self.quarantine_dir.mkdir(parents=True, exist_ok=True)
                 q_file = self.quarantine_dir / f"{blade_id}.json"
-                with open(q_file, "w", encoding="utf-8") as fh:
+                with open(q_file, "w", encoding="utf-8", newline="\n") as fh:
                     json.dump(quarantine_record, fh, indent=2)
             except Exception as exc:
                 self._log(f"Warning: Could not write quarantine record: {exc}")
@@ -431,7 +431,7 @@ class RatsAttestationServer:
             try:
                 self.attested_dir.mkdir(parents=True, exist_ok=True)
                 att_file = self.attested_dir / f"{blade_id}.json"
-                with open(att_file, "w", encoding="utf-8") as fh:
+                with open(att_file, "w", encoding="utf-8", newline="\n") as fh:
                     json.dump(credentials, fh, indent=2)
             except Exception as exc:
                 self._log(f"Warning: Could not write attested record: {exc}")
@@ -710,7 +710,7 @@ def main() -> int:
             quote = server.generate_quote_for_blade(args.blade_id, args.nonce, tamper=args.tamper)
             out_json = json.dumps(quote, indent=2)
             if args.output:
-                with open(args.output, "w", encoding="utf-8") as fh:
+                with open(args.output, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(out_json)
                 server._log(f"Wrote quote to {args.output}")
             else:
