@@ -10,7 +10,9 @@ DRIFT = os.path.join(ROOT, "automation/98-drift-checks.sh")
 
 
 def binary():
-    for c in (os.environ.get("MIOS_RESOLVER_BIN"), shutil.which("mios-resolver")):
+    tgt = os.environ.get("CARGO_TARGET_DIR") or os.path.join(ROOT, "tools/native/target")
+    built = [os.path.join(tgt, sub, "release/mios-resolver") for sub in ("", "x86_64-unknown-linux-musl")]
+    for c in (os.environ.get("MIOS_RESOLVER_BIN"), *built, shutil.which("mios-resolver")):
         if c and os.path.isfile(c):
             return c
     return None
