@@ -17,7 +17,8 @@
 // (session expired) `authed` flips back to false so the UI can re-prompt.
 //
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py
-// usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Theme.qml
+// usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Theme.qml,
+// usr/share/mios/quickshell/ServicesView.qml, usr/share/mios/quickshell/SwarmView.qml
 //
 // Uses QML's built-in XMLHttpRequest (core Qt Quick JS environment, not a
 // Quickshell-specific API) -- deliberately avoided relying on an unverified
@@ -57,7 +58,9 @@ QtObject {
     // Native mirrors of the web Portal's data -- shapes match portal.py's
     // portal_stats_logic / portal_swarm_logic JSON verbatim.
     property var stats: ({})
+    property var services: []
     property var swarmNodes: []
+    readonly property var nativeViews: ["ServicesView", "SwarmView"]
 
     property int refreshIntervalMs: 15000
 
@@ -126,15 +129,25 @@ QtObject {
     function refresh() {
         if (!portal.authed) return
         _request("GET", "/portal/stats", undefined,
-            function (json) { portal.stats = json })
+            function (json) {
+                portal.stats = json
+                portal.services = Array.isArray(json.services) ? json.services : []
+            })
         _request("GET", "/portal/swarm", undefined,
             function (json) { portal.swarmNodes = json.nodes || json.agents || json })
+    }
+
+    function restartService(serviceId) {
+        if (!portal.authed || !serviceId) return
+        _request("POST", "/portal/service/" + encodeURIComponent(String(serviceId)), "",
+            function () { portal.refresh() })
     }
 
     function logout() {
         token = ""
         authed = false
         stats = ({})
+        services = []
         swarmNodes = []
     }
 }

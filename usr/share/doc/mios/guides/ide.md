@@ -1,16 +1,17 @@
-<!-- AI-hint: The ONE IDE (mios-ide): code-server serving the full MiOS devcontainer image, rootless as the operator on every Blade, node and MiOS-DEV whose role grants it -- the image, the unit, the login and its retrieval, persistence, cgroup bounds, the mios-agents split, and how to check it. -->
+<!-- AI-hint: The ONE IDE (mios-ide): code-server serving the MiOS core devcontainer image, rootless as the operator on every Blade, node and MiOS-DEV whose role grants it -- the image, the unit, the login and its retrieval, persistence, cgroup bounds, the mios-agents split, and how to check it. -->
 # The MiOS IDE (`mios-ide`)
 
-The IDE is code-server running **inside the full MiOS devcontainer image**, so its
-terminal is a MiOS userland with every toolchain the image bakes, opened on every
+The IDE is code-server running **inside the MiOS core devcontainer image** (the core
+profile, `[profiles.core]`, TmuxOS included), so its terminal is a current MiOS userland, opened on every
 MiOS repository at once. It is configured in `mios.toml [ide]`.
 
 ## What runs
 
 | Piece | Source |
 |---|---|
-| Image `[ide].image` | the devcontainer (`[build.images.devcontainer]`: `.devcontainer/Containerfile` FROM `[image].ref`, tagged `[image].dev_local_tag`) plus the IDE layer `/usr/share/mios/ide/Containerfile` |
-| code-server | the `[image.sidecars].code_server` pin with both `[theme.edge]` workbench bake patches: kept from the full image when it is that release and verifies, else laid in from the pinned upstream release and patched; the build fails if the patches do not verify |
+| Image `[ide].image` | the devcontainer (`.devcontainer/Containerfile`, the `[build.images.devcontainer]` recipe) FROM the core image, tagged `[ide].devcontainer_tag`, plus the IDE layer `/usr/share/mios/ide/Containerfile` |
+| Base | `[ide].base_local_key` (`[image].core_local_tag`, made by `just build-core` on MiOS-DEV) when the local store has it, else `[ide].base_ref_key` (`[image].core_ref`, published by CI); a newer local core rebuilds both layers |
+| code-server | the `[image.sidecars].code_server` pin with both `[theme.edge]` workbench bake patches: kept from the base when it is that release and verifies, else laid in from the pinned upstream release and patched; the build fails if the patches do not verify |
 | Unit | the user Quadlet `mios-ide` (`[containers.mios-ide]`, `[quadlets.scope].user`), in the operator's user manager (the operator lingers, so it starts at boot) |
 | Who and where | `miosd ide allowed` (its ExecCondition): `[ide].enabled`, the operator's own account (`[identity].username`), and the capability `[blade.requires].mios-ide` names (`service-plane`: every Blade and node archetype except a seat, and MiOS-DEV) |
 | Network | `[network].loopback:[ports].code_server` only; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
@@ -24,6 +25,20 @@ integrated terminals, and the initial image build. The quota is a ceiling;
 that run their own file walkers may ignore editor search exclusions, so
 narrow their workspace when possible. The quota protects the rest of the
 host even when an extension ignores those exclusions.
+
+## Refreshing the IDE to the current source
+
+On MiOS-DEV, build the core image from the checkout and restart the unit; `miosd build-if-missing
+ide` sees the newer local base and rebuilds the devcontainer and IDE layers:
+
+```sh
+just build-core                       # tags [image].core_local_tag
+systemctl --user restart mios-ide
+```
+
+If the registry refuses `[image].core_ref` (HTTP 403 on the bearer token: the package is private
+or unpublished), the IDE still builds from the local core image; without either, the unit fails
+naming the ref.
 
 ## Persistence and the workspace
 

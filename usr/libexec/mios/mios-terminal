@@ -60,7 +60,7 @@ while IFS='=' read -r _k _v; do
 done < <("$_libgen" tmux-client-env --root / 2>/dev/null || true)
 case "${1:-}" in
     --desktop) shift; _mios_desktop_entry "$@"; exit $? ;;
-    -h|--help) printf 'Usage: mios-terminal [--action terminal|ai|agents|system] [--agent NAME ARGS...] [--workspace [NAME ARGS...]] [--session NAME] [--new] [--bare] [--app ID [--console 0|1]] [--launcher] [--desktop]\nInside MiOS-Tmux: --launcher | --menu apps | --app ID | --float shell|lift|reap | --session-cycle next|prev | --new (each with --client NAME) | --reload\nWith no option outside tmux, [terminal.sessions].selector opens the global session selector; an external SSH terminal first follows the administrator remote-login policy. Only when the selector is disabled can [keybindings.tmux.desktop].enabled open a new desktop. --session attaches NAME; --new starts a Tmux-OS session; --bare starts a bare Tmux-OS session; --app opens a TUI from [[terminal.tuis]]; --launcher enters the bare Tmux-OS session and opens the tmux-os launcher.\nAttach or create the MiOS human tmux session. AI workspaces resize between desktop and portrait layouts.\n'; exit 0 ;;
+    -h|--help) printf 'Usage: mios-terminal [--action terminal|ai|agents|system] [--agent NAME ARGS...] [--workspace [NAME ARGS...]] [--session NAME] [--new] [--bare] [--app ID [--console 0|1]] [--launcher] [--desktop] [--shell] [--picker] [--default]\nInside MiOS-Tmux: --launcher | --menu apps | --app ID | --float shell|lift|reap | --session-cycle next|prev | --new (each with --client NAME) | --reload\nWith no option, [terminal].default_action selects the app; an external SSH terminal first follows the administrator remote-login policy. --default is the authenticated post-login entry and resolves that same user policy without repeating login. --picker opens Systems/Apps/All explicitly; --shell opens a new plain shell. --desktop explicitly opens the native desktop. --session attaches NAME; --new starts a Tmux-OS session; --bare starts a bare Tmux-OS session; --app opens a TUI from [[terminal.tuis]]; --launcher enters the bare Tmux-OS session and opens the tmux-os launcher.\nAttach or create the MiOS human tmux session. AI workspaces resize between desktop and portrait layouts.\n'; exit 0 ;;
     --menu|--float|--session-cycle)
         # Bindings run these as `run-shell -b` jobs with an explicit TMUX_PANE; the executor names every target.
         [[ -n "${TMUX:-}" ]] || { printf 'mios-terminal: %s works inside MiOS-Tmux only\n' "$1" >&2; exit 64; }
@@ -92,6 +92,9 @@ case "${1:-}" in
             case "$1" in --console) [[ "${2:-}" =~ ^[01]$ ]] || exit 64; _mios_console="$2"; shift 2 ;; *) exit 64 ;; esac
         done
         _mios_action=terminal ;;
+    --default) [[ $# == 1 ]] || exit 64 ;; # Authenticated session command: resolve the selected user's app below.
+    --picker) [[ $# == 1 ]] || exit 64; exec "$_miosd" sessions --root / ;;
+    --shell) [[ $# == 1 ]] || exit 64; _mios_new=1; _mios_action=terminal ;;
     --action) [[ $# -ge 2 ]] || exit 64; _mios_action="$2"; shift 2; _mios_workspace=("$@") ;;
     --agent) shift; [[ $# -ge 1 ]] || exit 64; printf -v _mios_head '%q ' /usr/bin/mios agent "$@" ;;
     --workspace) shift; _mios_action=ai; _mios_workspace=("$@") ;;
@@ -116,21 +119,8 @@ case "${1:-}" in
             if [[ -z "$_test_dir" && -n "${SSH_CONNECTION:-}" && -n "${SSH_TTY:-}" && -t 0 && -t 1 ]]; then
                 exec "$_mios_session_program" desktop login --root /
             fi
-            _mios_selector=$(/usr/bin/mios-toml-get terminal.sessions selector) \
-                || { printf 'mios-terminal: session startup policy could not be resolved\n' >&2; exit 64; }
-            case "$_mios_selector" in
-                true)
-                    exec "$_mios_session_program" sessions --root / ;;
-                false) ;;
-                *) printf 'mios-terminal: sessions selector policy must be boolean\n' >&2; exit 64 ;;
-            esac
-            _mios_desktop_enabled=$(/usr/bin/mios-toml-get keybindings.tmux.desktop enabled) \
-                || { printf 'mios-terminal: desktop startup policy could not be resolved\n' >&2; exit 64; }
-            case "$_mios_desktop_enabled" in
-                true) _mios_desktop_entry; exit $? ;;
-                false) ;;
-                *) printf 'mios-terminal: desktop enabled policy must be boolean\n' >&2; exit 64 ;;
-            esac
+            # The selector and desktop are explicit apps. Neither may override
+            # [terminal].default_action before the shared native resolver below.
         fi ;;
     *) printf 'mios-terminal: unsupported option: %s\n' "$1" >&2; exit 64 ;;
 esac
