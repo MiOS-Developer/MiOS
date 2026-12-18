@@ -18528,6 +18528,7 @@ node_host_glob   = "*"         # tailnet HostName filter for nodes
 ssh_user           = ""          # empty = the local login user (owner of the remote human socket)
 ssh_port           = 8100
 ssh_timeout_s      = 3
+query_timeout_s    = 20        # whole tailnet sweep (login + remote inventory) before a peer reads "timed out"; never below ssh_timeout_s + 2. A loaded MiOS-DEV measured 6-18 s per query (Dec 18); the selector shows this node at once meanwhile
 known_hosts_file   = "/etc/ssh/ssh_known_hosts"
 # The account's mesh SSH identity ("~/" = its home): the key the peer queries and the web
 # terminal logon's hop sign in with where a peer names no identity_file. `mios-ssh-ca
