@@ -409,13 +409,25 @@ invoke_mios_data_mirrors() {
                 || printf '%s\tskipped\t\tcould not read the SSOT for this mirror\t0\t0\t\n' "$name" >> "$plan/results.tsv"
         done
     fi
-    python3 - "$plan/results.tsv" <<'PY' 2>/dev/null || printf '{}\n'
-import json, sys
+    python3 - "$plan/results.tsv" "$dataDir" <<'PY' 2>/dev/null || printf '{}\n'
+import hashlib, json, os, sys
+def digest(root):
+    # Cheap, stable store fingerprint (task_241): sha256 over sorted "relative path, size" lines,
+    # so a deployed host compares it with the stick's manifest to see whether its store is current.
+    if not os.path.isdir(root):
+        return ''
+    rows = []
+    for d, _, files in os.walk(root):
+        for f in files:
+            full = os.path.join(d, f)
+            rows.append('%s\t%d' % (os.path.relpath(full, root), os.path.getsize(full)))
+    return hashlib.sha256('\n'.join(sorted(rows)).encode()).hexdigest()
 out = {}
 for line in open(sys.argv[1], encoding='utf-8').read().splitlines():
     name, status, sub, reason, requested, count, tool = line.split('\t')
     out[name] = {'status': status, 'path': 'MiOS-Data/' + sub if sub else '', 'requested': int(requested),
-                 'count': int(count), 'tool': tool, 'reason': reason}
+                 'count': int(count), 'tool': tool, 'reason': reason,
+                 'digest': digest(os.path.join(sys.argv[2], sub)) if sub and status == 'ok' else ''}
 print(json.dumps(out, indent=2))
 PY
     rm -rf "$plan" 2>/dev/null
