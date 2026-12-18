@@ -4283,6 +4283,7 @@ main() {
     check_unit_dependency_closure
     check_docs_ratchet
     check_header_integrity
+    check_condition_fidelity
     check_legibility_ratchet
     check_legacy_archive
     check_docs_ratchet_monotone
@@ -5266,6 +5267,57 @@ check_header_integrity() {
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
+}
+
+# --- Condition*/Assert* substrate gating survives the SSOT render unchanged ---
+# Golden = the shipped unit; generated = mios-unit-gen --render of the same unit.
+# Every gate line must appear identically (operator, `!` negation, globs) in both.
+# MIOS_COND_GOLDEN_DIR / MIOS_COND_GEN_DIR point the check at fixture trees.
+check_condition_fidelity() {
+    echo "[98-drift-checks] Condition*/Assert* gating round-trips from the shipped units into the generated units"
+    _need_python || return 0
+    local golden="${MIOS_COND_GOLDEN_DIR:-$ROOT/usr/lib/systemd/system}" gen="${MIOS_COND_GEN_DIR:-}" bin tmp="" name out
+    if [[ -z "$gen" ]]; then
+        bin="$(_unit_gen_bin)" || { _violation "check_condition_fidelity: mios-unit-gen is not built"; return; }
+        tmp="$(mktemp -d)"; gen="$tmp"
+        while IFS= read -r name; do
+            name="${name%$'\r'}"; [[ -n "$name" ]] || continue
+            mkdir -p "$gen/$(dirname "$name")"
+            "$bin" --root "$ROOT" --render "$name" >"$gen/$name" 2>/dev/null || rm -f "$gen/$name"
+        done < <("$bin" --root "$ROOT" --list)
+    fi
+    out="$(python3 -I - "$golden" "$gen" <<'PYEOF' 2>&1
+import os, re, sys
+golden, gen = sys.argv[1:3]
+GATE = re.compile(r"^\s*((?:Condition|Assert)[A-Za-z]+)\s*=\s*(.*?)\s*$")
+def gates(path):
+    out = []
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = GATE.match(line)
+        if m:
+            out.append(m.group(1) + "=" + m.group(2))
+    return sorted(out)
+bad = checked = 0
+names = sorted(os.path.relpath(os.path.join(d, f), gen) for d, _, fs in os.walk(gen) for f in fs)
+for name in names:
+    g, r = os.path.join(golden, name), os.path.join(gen, name)
+    if not os.path.isfile(g) or not os.path.isfile(r):
+        continue
+    checked += 1
+    a, b = gates(g), gates(r)
+    for line in a:
+        if line not in b:
+            print("%s: generated unit drops %s" % (name, line)); bad += 1
+    for line in b:
+        if line not in a:
+            print("%s: generated unit adds %s" % (name, line)); bad += 1
+if bad:
+    sys.exit(1)
+print("%d units checked, every Condition*/Assert* line identical" % checked)
+PYEOF
+)" || { [[ -n "$tmp" ]] && rm -rf "$tmp"; _violations_from "check_condition_fidelity: " "$out"; return; }
+    [[ -n "$tmp" ]] && rm -rf "$tmp"
+    echo "[98-drift-checks]   $out"
 }
 
 main "$@"
