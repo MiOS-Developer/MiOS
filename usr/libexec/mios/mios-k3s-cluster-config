@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every node either inits the one embedded-etcd cluster, joins it as a server, or joins it as an agent over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server). For role agent it also writes the marker that switches k3s-agent.service on and the server units off.
 # AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/share/containers/systemd/mios-k3s.container, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, usr/libexec/mios/test_mios_k3s_cluster_config.py
-# AI-functions: cluster_section, node_ip_value, render, ensure_token, write_atomic, sync_marker, main
+# AI-functions: policy, voters, cluster_section, node_ip_value, render, ensure_token, write_atomic, sync_marker, main
 """Render [k3s.cluster] as a k3s config.yaml.d drop-in.
 
 role = ""            standalone: the drop-in is removed and k3s keeps its upstream defaults.
@@ -49,14 +49,42 @@ class ConfigError(Exception):
     """[k3s.cluster] holds a value this projector refuses to render."""
 
 
-def voters(machines, agents, storage=None, allowed=("nvme", "ssd")):
-    """Preserve roster order. Explicit non-voters can never become seed servers.
+SERVER_ROLES = ("server-init", "server")
 
-    A machine whose [k3s.cluster.storage] class is not in `allowed` (a usb-storage
-    disk cannot hold etcd) is refused as a server: it is treated like an agent.
+
+def policy(section):
+    """[k3s.cluster]'s membership rules: disk classes, which may hold etcd, the class of an
+    unlisted machine, and how many servers a full fleet runs. All four are required."""
+    classes, allowed = section.get("storage_classes"), section.get("server_storage")
+    unlisted, servers = section.get("unlisted_storage"), section.get("servers")
+    for key, value in (("storage_classes", classes), ("server_storage", allowed)):
+        if not isinstance(value, list) or not value or any(not isinstance(v, str) or not v for v in value):
+            raise ConfigError(f"[k3s.cluster].{key} must be a non-empty list of disk classes")
+    if set(allowed) - set(classes):
+        raise ConfigError("[k3s.cluster].server_storage names a class outside storage_classes")
+    if unlisted not in classes:
+        raise ConfigError("[k3s.cluster].unlisted_storage must be one of storage_classes")
+    if not isinstance(servers, int) or isinstance(servers, bool) or servers < 1 or servers % 2 == 0:
+        raise ConfigError("[k3s.cluster].servers must be an odd positive integer: an even etcd membership adds no fault tolerance")
+    return classes, tuple(allowed), unlisted, servers
+
+
+def quorum(eligible, servers):
+    """How many of `eligible` machines run a server when the fleet is sized for `servers`:
+    the largest odd number <= min(eligible, servers). The one statement of the rule; the
+    drift gate (check_k3s_cluster) calls it too, so the two cannot disagree."""
+    count = min(eligible, servers)
+    return count if count % 2 else count - 1
+
+
+def voters(machines, agents, storage, allowed, unlisted, servers):
+    """The fleet's servers: the first N eligible machines in roster order.
+
+    Eligible = not in [k3s].agents and on a disk class in `allowed` (a usb-storage disk
+    cannot hold etcd). N is the largest odd number <= min(eligible, servers): with
+    servers = 3, three or more eligible machines run three servers and one or two run
+    ONE. Two servers is never returned: it has the quorum of one and twice the exposure.
     """
-    storage = storage or {}
-    agents = list(agents) + [n for n in machines if n in storage and storage[n] not in allowed and n not in agents]
     for names in (machines, agents):
         if not isinstance(names, list) or any(not isinstance(n, str) or not n or n.strip() != n for n in names):
             raise ConfigError("expected lists of nonempty machine names")
@@ -64,10 +92,10 @@ def voters(machines, agents, storage=None, allowed=("nvme", "ssd")):
             raise ConfigError("duplicate machine name")
     if set(agents) - set(machines):
         raise ConfigError("[k3s].agents contains an unknown machine")
-    eligible = [name for name in machines if name not in agents]
-    if machines and (not eligible or (len(machines) >= 3 and len(eligible) < 2)):
-        raise ConfigError("insufficient eligible voters")
-    return eligible[:3 if len(machines) >= 3 else 1]
+    eligible = [n for n in machines if n not in agents and storage.get(n, unlisted) in allowed]
+    if machines and not eligible:
+        raise ConfigError(f"no eligible server among {len(machines)} machines")
+    return eligible[:quorum(len(eligible), servers)]
 
 
 def cluster_section(doc):
@@ -75,25 +103,40 @@ def cluster_section(doc):
     section = k3s.get("cluster") or {}
     if not isinstance(section, dict):
         raise ConfigError("[k3s.cluster] must be a table")
+    classes, allowed, unlisted, servers = policy(section)
     machines, agents = k3s.get("machines", []), k3s.get("agents", [])
     storage = section.get("storage", {})
-    if not isinstance(storage, dict) or any(not isinstance(v, str) for v in storage.values()):
-        raise ConfigError("[k3s.cluster.storage] must map machine names to storage classes")
-    allowed = section.get("server_storage", ["nvme", "ssd"])
-    vote = voters(machines, agents, storage, tuple(allowed))
-    if machines:
-        local = _str(k3s, "machine_name")
-        if local not in machines:
-            raise ConfigError("explicit roster requires [k3s].machine_name in machines")
-        role = _str(section, "role")
-        if local not in vote:
-            if role and role != "agent":
-                if storage.get(local, "ssd") not in allowed:
-                    raise ConfigError(f"{local} ({storage[local]}) refused as a server: storage class not in {list(allowed)}")
-                raise ConfigError("non-voter configured as server")
-            section = dict(section, role="agent")
-        elif role not in ("server-init", "server") or (role == "server-init" and local != vote[0]):
-            raise ConfigError("voter requires an explicit compatible server role")
+    if not isinstance(storage, dict) or any(v not in classes for v in storage.values()):
+        raise ConfigError(f"[k3s.cluster.storage] must map machine names to one of {classes}")
+    vote = voters(machines, agents, storage, allowed, unlisted, servers)
+    local, role = _str(k3s, "machine_name"), _str(section, "role")
+    refused = "{} ({}) refused as a server: storage class not in {}"
+    if not machines:
+        # No roster: the host's class is still known when it is named and listed.
+        if role in SERVER_ROLES:
+            if storage and not local:
+                raise ConfigError(
+                    "[k3s].machine_name is not set, so this host's disk class in [k3s.cluster.storage] "
+                    "is unknown: a server role is refused until it is named"
+                )
+            if storage.get(local, unlisted) not in allowed:
+                raise ConfigError(refused.format(local, storage.get(local, unlisted), list(allowed)))
+        return section
+    if set(storage) - set(machines):
+        raise ConfigError("[k3s.cluster.storage] names a machine outside [k3s].machines")
+    if local not in machines:
+        raise ConfigError("explicit roster requires [k3s].machine_name in machines")
+    if local not in vote:
+        if role and role != "agent":
+            if storage.get(local, unlisted) not in allowed:
+                raise ConfigError(refused.format(local, storage.get(local, unlisted), list(allowed)))
+            raise ConfigError(
+                f"{local} configured as a server, but this fleet of {len(machines)} machines runs "
+                f"{len(vote)} server(s): {', '.join(vote)}"
+            )
+        section = dict(section, role="agent")
+    elif role not in SERVER_ROLES or (role == "server-init" and local != vote[0]):
+        raise ConfigError("voter requires an explicit compatible server role")
     return section
 
 

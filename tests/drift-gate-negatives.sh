@@ -4262,6 +4262,62 @@ _neg_gate() {
         bash "${ROOT}/automation/98-drift-checks.sh" "$1" 2>&1)"
 }
 
+# task_3812: every plant must make check_k3s_cluster NAME what it planted.
+test_k3s_cluster() {
+    log "Testing check_k3s_cluster"
+    local toml="${ROOT}/usr/share/mios/mios.toml" proj="${ROOT}/usr/libexec/mios/mios-k3s-cluster-config"
+    local tbak pbak; tbak="$(mktemp)"; pbak="$(mktemp)"; cp -p "$toml" "$tbak"; cp -p "$proj" "$pbak"
+    _k3c_restore() { cp -p "$tbak" "$toml"; cp -p "$pbak" "$proj"; }
+    _k3c_fail() { _k3c_restore; rm -f "$tbak" "$pbak"; unset -f _k3c_restore _k3c_fail _k3c_expect; die "$1"; }
+    _k3c_expect() {
+        if _neg_gate check_k3s_cluster; then _k3c_fail "check_k3s_cluster passed despite $2"; fi
+        case "$_NEG_GATE_OUT" in *"$1"*) : ;; *) _k3c_fail "check_k3s_cluster failed on $2 without naming it (wanted: $1): $_NEG_GATE_OUT" ;; esac
+        _k3c_restore
+    }
+    _neg_gate check_k3s_cluster || _k3c_fail "check_k3s_cluster is red before the probe: $_NEG_GATE_OUT"
+    # The class and the full membership are the SSOT's, never restated here.
+    local cls full
+    cls="$(python3 -c 'import sys,tomllib; c=tomllib.load(open(sys.argv[1],"rb"))["k3s"]["cluster"]; print(sorted(set(c["storage_classes"])-set(c["server_storage"]))[0])' "$toml")"
+    full="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["k3s"]["cluster"]["servers"])' "$toml")"
+    [[ -n "$cls" && -n "$full" ]] || _k3c_fail "[k3s.cluster] holds no non-server class or no servers count -- the plants have no subject"
+    # A machine on a non-server disk listed as a server.
+    python3 - "$toml" "$cls" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
+import sys
+p, cls = sys.argv[1], sys.argv[2]
+s = open(p).read()
+for old, new in (('machines = []\nagents = []\nmachine_name = ""\n', 'machines = ["negblade", "b", "c"]\nagents = []\nmachine_name = "negblade"\n'),
+                 ('[k3s.cluster]\nrole                    = ""\n', '[k3s.cluster]\nrole                    = "server"\n'),
+                 ('\n[k3s.cluster.storage]\n', '\n[k3s.cluster.storage]\nnegblade = "%s"\n' % cls)):
+    assert s.count(old) == 1, "plant anchor missing or ambiguous: %r" % old
+    s = s.replace(old, new)
+open(p, "w").write(s)
+PYEOF
+    _k3c_expect "negblade (${cls}) refused as a server" "a ${cls} machine listed as a server"
+    # The old rule: a full fleet with one ineligible machine ran full-1 servers.
+    python3 - "$proj" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    return count if count % 2 else count - 1\n"
+assert s.count(old) == 1, "the voter-count line moved -- the mutation would prove nothing"
+open(p, "w").write(s.replace(old, "    return count\n"))
+PYEOF
+    _k3c_expect "a fleet of ${full} machines with 1 ineligible ($(( full - 1 )) eligible), sized for ${full} servers, runs $(( full - 1 )) " "the even-membership voter rule planted back"
+    # The old refusal: only reached with a roster.
+    python3 - "$proj" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    if not machines:\n"
+assert s.count(old) == 1, "the no-roster branch moved -- the mutation would prove nothing"
+open(p, "w").write(s.replace(old, "    if not machines:\n        return section\n"))
+PYEOF
+    _k3c_expect "machine was accepted as server without a roster" "the roster-only refusal planted back"
+    rm -f "$tbak" "$pbak"; unset -f _k3c_restore _k3c_fail _k3c_expect
+    _neg_gate check_k3s_cluster || die "check_k3s_cluster failed after restoration: $_NEG_GATE_OUT"
+    log "check_k3s_cluster negative test passed"
+}
+
 test_fleet_safety() {
     log "Testing check_fleet_safety"
     local toml="${ROOT}/usr/share/mios/mios.toml"
@@ -7583,6 +7639,7 @@ _run_test test_tool_safe_floor
 _run_test test_tracked_readable
 _run_test test_leaked_fixtures
     _run_test test_fleet_safety
+    _run_test test_k3s_cluster
     _run_test test_ai_manifests_fresh
     _run_test test_version_ssot
     _run_test test_version_id_ssot
