@@ -299,7 +299,7 @@ async def _pick_fanout_agents(primary_name: str,
 _TC: dict = {"enabled": True, "live": None, "stream": None, "client": None,
              "tool_backend": None, "inner": None, "loop": None, "sse": None,
              "wrap": None, "inject_identity": None, "prune": None, "tool_ctx": None,
-             "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96,
+             "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96, "thinking_max_tokens": 0,
              "beside": True}
 
 from mios_pipe.routing.fanout_guards import (  # noqa: E402 -- re-exported
@@ -497,6 +497,9 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                 "store": False, "chat_template_kwargs": dict(cfg.get("chat_template_kwargs") or {})}
         if emit_event is not None:
             payload = visible_thinking_payload(payload, model_config=cfg, caller_template=caller_template)
+        if (payload.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+            # Thinking counts against max_tokens: without room of its own it stops mid-thought.
+            payload["max_tokens"] = limit + max(0, int(_TC["thinking_max_tokens"]))
         tasks.append(asyncio.create_task(_run_member(name, cfg, payload)))
     loop = asyncio.get_running_loop()
     deadline = (_state or {}).get("deadline") or loop.time() + timeout_s

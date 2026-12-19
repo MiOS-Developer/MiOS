@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14236 keys.
+Registry total: 14286 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -120,7 +120,7 @@ Registry total: 14236 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 33 | `MIOS_LAWS_` |
+| `laws` | 34 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
@@ -145,7 +145,7 @@ Registry total: 14236 keys.
 | `powershell` | 8 | `MIOS_POWERSHELL_` |
 | `consensus` | 7 | `MIOS_CONSENSUS_` |
 | `drift` | 101 | `MIOS_DRIFT_` |
-| `dispatch` | 112 | `MIOS_DISPATCH_` |
+| `dispatch` | 114 | `MIOS_DISPATCH_` |
 | `council` | 4 | `MIOS_COUNCIL_` |
 | `web_research` | 12 | `MIOS_WEB_RESEARCH_` |
 | `knowledge` | 26 | `MIOS_KNOWLEDGE_` |
@@ -167,7 +167,7 @@ Registry total: 14236 keys.
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
 | `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 52 | `MIOS_IDE_` |
+| `ide` | 54 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 574 | `MIOS_KEYBINDINGS_` |
@@ -183,7 +183,7 @@ Registry total: 14236 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 776 | `MIOS_CONTAINERS_` |
+| `containers` | 777 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -271,6 +271,8 @@ Registry total: 14236 keys.
 | `ci` | 147 | `MIOS_CI_` |
 | `tests` | 12 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
+| `layers` | 36 | `MIOS_LAYERS_` |
+| `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
 | `spec` | 83 | `MIOS_SPEC_` |
