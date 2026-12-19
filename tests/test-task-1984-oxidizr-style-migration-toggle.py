@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: task 1984 -- [migration].use_rust_unit_gen and [migration.unit_families] choose, per unit family, the compiled mios-unit-gen or the Python reference renderer in automation/33b-generate-units.sh.
+# AI-hint: task 1984 -- [migration].use_rust_unit_gen and [migration.unit_families] choose, per unit family, the compiled mios-unit-gen or the Python reference renderer in automation/33-generate-quadlets.sh.
 """Run: python3 tests/test-task-1984-oxidizr-style-migration-toggle.py
 
 Every scratch command works in a temp root and refuses the real system root.
@@ -15,7 +15,7 @@ import unittest
 REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SSOT = os.path.join(REPO, "usr/share/mios/mios.toml")
 REF = os.path.join(REPO, "tools/mios-unit-ref.py")
-GEN = os.path.join(REPO, "automation/33b-generate-units.sh")
+GEN = os.path.join(REPO, "automation/33-generate-quadlets.sh")
 REAL_BIN = next((p for p in ("/usr/bin/mios-unit-gen",) if os.access(p, os.X_OK)), None)
 
 STUB = """#!/bin/sh
@@ -54,7 +54,7 @@ def run_gen(tmp, root, fail=False, bin_path=None):
     dest = os.path.join(tmp, "dest")
     stub = os.path.join(tmp, "mios-unit-gen")
     log = os.path.join(tmp, "stub.log")
-    # 33b runs the binary under `env -i`, so the stub cannot read STUB_LOG/STUB_FAIL/REF
+    # Phase 33 runs the binary under `env -i`, so the stub cannot read STUB_LOG/STUB_FAIL/REF
     # from its environment: bake them into the stub text instead.
     head = "#!/bin/sh\nSTUB_LOG='%s'\nREF='%s'\n" % (log, REF)
     if fail:
@@ -66,7 +66,7 @@ def run_gen(tmp, root, fail=False, bin_path=None):
                MIOS_UNIT_GEN_BIN=bin_path or stub, STUB_LOG=log, REF=REF)
     if fail:
         env["STUB_FAIL"] = "1"
-    p = subprocess.run(["bash", GEN], env=env, capture_output=True, text=True)
+    p = subprocess.run(["bash", GEN, "--units-only"], env=env, capture_output=True, text=True)
     return p, dest, os.path.exists(log)
 
 
@@ -139,7 +139,7 @@ class MigrationToggle(unittest.TestCase):
                    MIOS_UNIT_REF=REF, MIOS_UNIT_GEN_BIN=os.path.join(self.tmp, "absent"))
         if REAL_BIN:
             self.skipTest("a compiled binary is installed; the lookup cannot be made to miss")
-        p = subprocess.run(["bash", GEN], env=env, capture_output=True, text=True)
+        p = subprocess.run(["bash", GEN, "--units-only"], env=env, capture_output=True, text=True)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("use_rust_unit_gen", p.stderr + p.stdout)
 

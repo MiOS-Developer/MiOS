@@ -1101,15 +1101,14 @@ automation/30-dns-config.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
 automation/31-subuid-alloc.sh			4	18	5961a7453ff4	STAY	ai-header		0				0
 automation/31-subuid-alloc.sh			1	8	b57d2151a7fe	STAY	local-scoped		0				0
 automation/31-subuid-alloc.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
-automation/33-generate-quadlets.sh			4	21	687a25c1f6ad	STAY	ai-header		0				0
+automation/33-generate-quadlets.sh			1	0	2d79e36e9dae	DROP	banner		0				0
+automation/33-generate-quadlets.sh			1	12	36f91af14e0b	STAY	local-scoped		0				0
+automation/33-generate-quadlets.sh			3	30	515cc3995da4	STAY	midsize-why		0				0
 automation/33-generate-quadlets.sh			3	36	78c4f1de2033	STAY	midsize-why		0				0
 automation/33-generate-quadlets.sh	1	4	4	25	9dc9177fe79f	STAY	ai-header		0	usr/share/doc/mios/manual/automation.md	mios-src:9dc9177fe79f	25	1
+automation/33-generate-quadlets.sh			1	1	b2a3eee30b9c	DROP	banner		0				0
 automation/33-generate-quadlets.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
-automation/33b-generate-units.sh			1	0	2d79e36e9dae	DROP	banner		0				0
-automation/33b-generate-units.sh			1	12	36f91af14e0b	STAY	local-scoped		0				0
-automation/33b-generate-units.sh			1	1	b2a3eee30b9c	DROP	banner		0				0
-automation/33b-generate-units.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
-automation/33b-generate-units.sh			4	30	f1041382e4fc	STAY	ai-header		0				0
+automation/33-generate-quadlets.sh			4	35	f96b37483249	STAY	ai-header		0				0
 automation/34-render-quadlets.sh			2	42	313b1aaef04b	STAY	midsize-why		0				0
 automation/34-render-quadlets.sh			1	2	31ab0dd09536	DROP	banner		0				0
 automation/34-render-quadlets.sh			2	27	55d3e6e2ea5d	STAY	midsize-why		0				0
@@ -17241,6 +17240,7 @@ tests/test-ps-policy-config.py			1	9	67260ed17e42	STAY	local-scoped		0				0
 tests/test-ps-policy-config.py			3	19	e9ca0f6dffcc	STAY	ai-header		0				0
 tests/test-ps5-inventory.py			1	11	6af39d2a579b	STAY	local-scoped		0				0
 tests/test-ps5-inventory.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
+tests/test-ps5-kernel-modules.py			2	20	d7400f55d159	STAY	ai-header		0				0
 tests/test-ps5-verify-image.py			1	12	1d38cdc26c9b	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	9	84214213a605	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
@@ -19419,14 +19419,16 @@ tests/test-task-1980-gate-privileged-root-service.py			1	9	898f3d8e8eb1	STAY	inl
 tests/test-task-1980-gate-privileged-root-service.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-1980-gate-privileged-root-service.py			1	7	dd5eef3fb77b	STAY	local-scoped		0				0
 tests/test-task-1980-gate-privileged-root-service.py			4	36	de8fe09ef741	STAY	midsize-why		0				0
+tests/test-task-1981-run-mios-unit-gen.py			1	16	24627e407135	STAY	local-scoped		0				0
+tests/test-task-1981-run-mios-unit-gen.py			1	5	9a14fde78f15	STAY	inline-scoped		0				0
 tests/test-task-1981-run-mios-unit-gen.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-1981-run-mios-unit-gen.py			1	11	fffd28f416f1	STAY	local-scoped		0				0
 tests/test-task-1982-extend-bare-port-literal.py			1	9	486ad8cc4601	STAY	local-scoped		0				0
 tests/test-task-1982-extend-bare-port-literal.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-1983-prove-rust-unit-renderer.py			2	23	f69dd8011645	STAY	ai-header		0				0
-tests/test-task-1984-oxidizr-style-migration-toggle.py			2	23	1c2a1052f115	STAY	local-scoped		0				0
+tests/test-task-1984-oxidizr-style-migration-toggle.py			2	23	18f08624c5fe	STAY	ai-header		0				0
+tests/test-task-1984-oxidizr-style-migration-toggle.py			2	24	973a25d881bf	STAY	local-scoped		0				0
 tests/test-task-1984-oxidizr-style-migration-toggle.py			3	17	999a70186bc3	STAY	midsize-why		0				0
-tests/test-task-1984-oxidizr-style-migration-toggle.py			2	23	a3f2cd7f859f	STAY	ai-header		0				0
 tests/test-task-1986-greenboot-required-check-ssot.py			1	10	47b27c57b6f3	STAY	local-scoped		0				0
 tests/test-task-1986-greenboot-required-check-ssot.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-1989-document-units-ssot-surface.py			1	9	3d3c40e92cbd	STAY	local-scoped		0				0
@@ -22816,8 +22818,8 @@ tools/mios-sysext-pack.sh			1	4	f54205d690b4	STAY	inline-scoped		0				0
 tools/mios-unit-oracle.py			3	20	5a9ce5b11dd9	STAY	ai-header		0				0
 tools/mios-unit-oracle.py			12	107	fdbe88cf539c	MIGRATE	narrative-rationale		0				0
 tools/mios-unit-ref.py			11	93	0ba1e7f278e0	MIGRATE	narrative-rationale		0				0
-tools/mios-unit-ref.py			4	32	29fa58aefbe6	STAY	ai-header		0				0
 tools/mios-unit-ref.py			1	11	599f14737bb8	STAY	local-scoped		0				0
+tools/mios-unit-ref.py			4	32	9eeeaac5e6bf	STAY	ai-header		0				0
 tools/mios-unit-ref.py			1	12	a0fb9737a7d5	STAY	local-scoped		0				0
 tools/mios-unit-ref.py			3	20	c2d8b5eeb98b	STAY	midsize-why		0				0
 tools/mios-unit-ref.py			1	6	eb6e10478f3e	STAY	inline-scoped		0				0
@@ -29937,6 +29939,7 @@ tools/native/mios-unit-gen/src/lib.rs			1	14	25b6f5d51dd5	STAY	local-scoped		0		
 tools/native/mios-unit-gen/src/lib.rs			2	22	25cbc9c74aec	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/src/lib.rs			2	19	25f44a611e52	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/src/lib.rs			2	23	28e93f67323d	STAY	local-scoped		0				0
+tools/native/mios-unit-gen/src/lib.rs			2	24	2b1d276e38b4	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/src/lib.rs			1	9	31cde25bd171	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/src/lib.rs			1	8	39ae6554b6df	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/src/lib.rs			2	18	39d138ee9351	STAY	local-scoped		0				0
@@ -44925,6 +44928,7 @@ usr/libexec/mios/ps5/mios-ps5			2	18	33a47ffedaf4	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	18	3b77c4b06ac5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	26	3c041f202bf8	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	6	40565f950bb9	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			1	15	40a5f63eb7de	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	36	42254bb51f4d	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
@@ -44945,6 +44949,7 @@ usr/libexec/mios/ps5/mios-ps5			1	5	5d23dcd1971f	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	5	5d23dcd1971f	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	9	6064e9d10905	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	1	63745ca4ced0	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			1	13	63b201a22253	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	1	64f6350ff574	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	68c6d8f44071	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	8	6a9bc47fcd23	STAY	local-scoped		0				0
@@ -48951,6 +48956,7 @@ usr/share/mios/mios.toml			5	58	3c95f597aa42	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	8	3c9ae0fddcf6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	3cae208b7179	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	3cb98a659441	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	10	3cbe68fa7cd4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	3ccd64ed8c87	DROP	banner		0				0
 usr/share/mios/mios.toml			1	15	3ccf60c26203	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	4	3cdad6b1b509	STAY	inline-scoped		0				0
@@ -53115,7 +53121,6 @@ usr/share/mios/mios.toml			1	10	f2cbe75cf129	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	f2ccb3bbdc88	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	45	f2ce63a09fe2	MIGRATE	midsize-narrative		0				0
 usr/share/mios/mios.toml			1	17	f2dcd028e31e	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	10	f2e97bb6389a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	44	f2eb4f09a4b5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	f2fe4502b2b3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	f3194f8ec377	STAY	inline-scoped		0				0
