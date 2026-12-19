@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the banner credit patch, and the firstboot transforms that used to switch every Hermes MCP server off.
-# AI-related: usr/libexec/mios/mios-hermes-surface.py, automation/support/hermes-banner-credit-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync, usr/share/mios/branding/mios.txt
-# AI-functions: _load, TestHermesSkin, TestHermesConfig, TestBannerCredit, TestFirstbootKeepsMcpOn
+# AI-hint: Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the banner credit patch, the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.
+# AI-related: usr/libexec/mios/mios-hermes-surface.py, automation/support/hermes-banner-credit-patch.py, automation/support/hermes-mcp-v2-compat-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync, usr/share/mios/branding/mios.txt
+# AI-functions: _load, TestHermesSkin, TestHermesConfig, TestBannerCredit, TestMcpV2Compat, TestFirstbootKeepsMcpOn
 """The MiOS face of a Hermes home is projected from mios.toml, never hand-made.
 
 Positive controls run the shipped code against scratch Hermes homes and the
@@ -24,6 +24,7 @@ _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[2]
 _TOOL = _HERE / "mios-hermes-surface.py"
 _PATCH = _ROOT / "automation" / "support" / "hermes-banner-credit-patch.py"
+_MCP_PATCH = _ROOT / "automation" / "support" / "hermes-mcp-v2-compat-patch.py"
 _SHARE = _ROOT / "usr" / "share" / "mios"
 
 
@@ -128,6 +129,37 @@ class TestBannerCredit(unittest.TestCase):
             self.assertEqual(run.returncode, 0)
             self.assertIn("SKIPPED", run.stdout)
             self.assertEqual(Path(tree, "cli.py").read_text(), "nothing to anchor on\n")
+
+
+class TestMcpV2Compat(unittest.TestCase):
+    def _patched(self, tree: str) -> Path:
+        Path(tree, "tools").mkdir()
+        module = Path(tree, "tools", "mcp_tool.py")
+        module.write_text("VALUE = 1\n")
+        for _ in range(2):
+            run = subprocess.run([sys.executable, str(_MCP_PATCH), tree], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout)
+        return module
+
+    def test_the_patch_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tree:
+            self.assertEqual(self._patched(tree).read_text().count("def _mios_mcp_camel_aliases"), 1)
+
+    def test_camel_case_reads_work_on_mcp_2(self) -> None:
+        try:
+            import mcp.types as types
+        except ImportError:
+            self.skipTest("the mcp library is not installed")
+        if "is_error" not in types.CallToolResult.model_fields:
+            self.skipTest("mcp 1.x already uses the camelCase names")
+        failed = types.CallToolResult(content=[], is_error=True)
+        self.assertFalse(hasattr(failed, "isError"), "negative control: mcp 2.x has no isError")
+        with tempfile.TemporaryDirectory() as tree:
+            spec = importlib.util.spec_from_file_location("mios_mcp_tool_probe", self._patched(tree))
+            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        self.assertTrue(failed.isError)
+        tool = types.Tool(name="t", input_schema={"type": "object", "properties": {"path": {"type": "string"}}})
+        self.assertEqual(tool.inputSchema["properties"]["path"]["type"], "string")
 
 
 class TestFirstbootKeepsMcpOn(unittest.TestCase):
