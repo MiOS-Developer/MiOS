@@ -695,11 +695,19 @@ class PrivateWorkspace(unittest.TestCase):
         self.state_dir.mkdir(mode=0o700)
         self.journal = self.state_dir/"workspace-delivery.jsonl"
         self.count = 0
+        # A foreground server is this test's own child, so the test can reap it:
+        # PID 1 of a container may never collect a daemonised one.
+        self.server = subprocess.Popen([self.tmux_bin, "-L", self.socket, "-f", "/dev/null", "-D"],
+                                       env=self.shell_env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while not (self.tmp/("tmux-%d" % os.getuid())/self.socket).exists():
+            self.assertLess(time.monotonic(), deadline, "private tmux server did not start")
+            time.sleep(.02)
         self.head = self.client("head", POLICY_HEAD_KIND, "idle", first=True)
         self.tag(self.head, "@mios-agent-role", "head")
         self.tag(self.head, "@mios-workspace-head", self.head)
-        self.addCleanup(subprocess.run, [self.tmux_bin, "-L", self.socket, "kill-server"],
-                        env=self.shell_env, capture_output=True, timeout=5)
+        self.addCleanup(self.stop_server)
         patches = patch.dict(env, SOCKET=self.socket, STATE=self.state_dir, JOURNAL=self.journal,
                              API={"mios_worker_launch": None}, blockers=Mock(return_value=[]),
                              deadlines=Mock(return_value=[]), refresh_review=Mock(return_value=None),
@@ -713,6 +721,21 @@ class PrivateWorkspace(unittest.TestCase):
         self.messages = []
         self.seen, self.last = set(), {}
         self.now = 1_000_000
+
+    def stop_server(self):
+        """End the stub clients while the server can still collect them, then collect the server."""
+        quiet = dict(env=self.shell_env, capture_output=True, timeout=5)
+        subprocess.run([self.tmux_bin, "-L", self.socket, "kill-session", "-t", "wake-kinds"], **quiet)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and subprocess.run(
+                ["pgrep", "-P", str(self.server.pid)], capture_output=True).returncode == 0:
+            time.sleep(.05)
+        subprocess.run([self.tmux_bin, "-L", self.socket, "kill-server"], **quiet)
+        try:
+            self.server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.server.kill()
+            self.server.wait()
 
     def tmux(self, *args):
         return subprocess.run([self.tmux_bin, "-L", self.socket, *args], env=self.shell_env,
@@ -733,7 +756,7 @@ class PrivateWorkspace(unittest.TestCase):
         command = [sys.executable, str(self.tmp/"stub.py"), shape, mode, marker, str(self.tmp/(name + ".log"))]
         line = " ".join("'" + part + "'" for part in command)
         if first:
-            self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "wake-kinds", "-x", "120", "-y", "30", line)
+            self.tmux("new-session", "-d", "-s", "wake-kinds", "-x", "120", "-y", "30", line)
             pane = self.tmux("display-message", "-p", "#{pane_id}")
         else:
             pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", line)
@@ -954,6 +977,12 @@ class SelfStart(unittest.TestCase):
             self.assertEqual(argv[-2:], [str(DISPATCH), "--self-exit"])
             self.assertTrue(spawn.call_args.kwargs["start_new_session"])
             on_exit.assert_called_once()
+            # The server stops its child and collects it, so no orphan is left for PID 1.
+            child = spawn.return_value
+            child.poll.return_value = None
+            on_exit.call_args.args[0]()
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once()
 
     def test_not_started_under_a_user_manager_or_when_switched_off(self):
         for enabled, manager in ((True, 0), (False, 1)):
@@ -972,7 +1001,7 @@ class SelfExit(PrivateWorkspace):
         with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state_dir.parent/"xdg")}), \
                 patch.object(env["runpy"], "run_path", return_value=api), \
                 patch.object(sys, "argv", ["mios-workspace-dispatch", "--self-exit"]), \
-                patch.object(env["os"], "dup2"), patch("signal.signal"), \
+                patch.object(env["os"], "dup2"), \
                 patch.dict(env, dispatch=Mock()):
             started = time.monotonic()
             mod["main"]()

@@ -812,7 +812,16 @@ def _start_workspace_delivery():
     child = subprocess.Popen(
         [sys.executable, "-B", str(Path(__file__).resolve().with_name("mios-workspace-dispatch")), "--self-exit"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    atexit.register(lambda: child.poll() is None and child.terminate())
+    def reap():
+        # PID 1 may not reap orphans here: stop the child and collect it ourselves.
+        if child.poll() is None:
+            child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+    atexit.register(reap)
     return child
 
 

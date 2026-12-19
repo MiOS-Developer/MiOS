@@ -1190,16 +1190,14 @@ def main():
                 if args.self_exit:
                     return
                 raise
-        stopping = []
         if args.self_exit:
             # Started by a head's MiOS-MCP server, not by a service manager: keep
-            # a private log and leave when the last head pane has gone.
-            import signal
+            # a private log and leave when the last head pane has gone. SIGTERM
+            # keeps its default action, so the starting server can stop and reap it.
             log = os.open(STATE/"workspace-delivery.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             os.dup2(log, 1)
             os.dup2(log, 2)
             os.close(log)
-            signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
         headed = time.monotonic()
         seen, last = set(), {}
         if JOURNAL.exists():
@@ -1240,7 +1238,7 @@ def main():
             if args.self_exit:
                 if head_alive():
                     headed = time.monotonic()
-                elif stopping or time.monotonic() - headed >= IDLE_EXIT:
+                elif time.monotonic() - headed >= IDLE_EXIT:
                     print("workspace delivery stopped: no live head pane", flush=True)
                     return
             time.sleep(max(1, POLL - (time.monotonic() - started)))
