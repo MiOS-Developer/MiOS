@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5514,
-  "total_metadata_entries": 4310,
-  "total_hints": 4304,
+  "total_files_scanned": 5512,
+  "total_metadata_entries": 4308,
+  "total_hints": 4302,
   "total_functions_indexed": 3525,
-  "total_related_links": 9499,
+  "total_related_links": 9493,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13075,18 +13075,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-ps5-kernel-modules.py",
-      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
-      "related": [
-        "usr/libexec/mios/ps5/mios-ps5",
-        "Containerfile.ps5"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tests/test-pstore-crash.py",
       "hint": "Automated unit test suite for pstore ramoops kernel crash buffer manager and extractor (task_734).",
       "related": [],
@@ -15443,6 +15431,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-task-2476-iso-source-gate.py",
+      "hint": "Task 2476 -- `installation/field-image.sh build` stops at an image source that is unreachable or has the wrong SHA-256, naming the URL and the expected digest; a local HTTP server stands in for the publisher (no network, no real ISO).",
+      "related": [
+        "installation/field-image.sh",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/mios-build/src/field_hypervisor.rs",
+        "tests/test-usb-format.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-task-2483-generated-artefacts-are-covered.py",
       "hint": "task 2483 -- generators with a drift check must also be refreshed by the mios-gen sync plan.",
       "related": [],
@@ -16623,19 +16625,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-workspace-dispatch-kinds.py",
-      "hint": "Relay mail wakes an idle worker or head of every catalogued interactive kind exactly once; busy, dialog, typed-text and foreign panes are never typed into. Private tmux server and stub clients only.",
-      "related": [
-        "usr/libexec/mios/mios-workspace-dispatch",
-        "usr/libexec/mios/mios-mcp-server",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -18731,19 +18720,6 @@
         "bounded",
         "portal_mounted"
       ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-gen/src/atlas.rs",
-      "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
-      "related": [
-        "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-        "usr/share/mios/mios.toml [atlas] [layers]",
-        "tools/native/mios-gen/src/atlas.rs"
-      ],
-      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -49229,11 +49205,8 @@
     },
     {
       "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-      "hint": "MiOS Unified Mesh & Models Atlas. Every fact on this page comes from the JSON block",
-      "related": [
-        "tools/native/mios-gen/src/atlas.rs",
-        "usr/share/mios/mios.toml"
-      ],
+      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
