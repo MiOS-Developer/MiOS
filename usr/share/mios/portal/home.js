@@ -275,12 +275,24 @@ function ownHost(ctx             )         {
   return label && label in ctx.ssot.services.items && ctx.selfDns ? ctx.selfDns : ctx.requestHost;
 }
 
+function portalProxyHref(ctx             , routeId        , port        , path        )         {
+  const items = ctx.ssot.services.items;
+  const named = Object.values(items).some((s) => s.routes.includes(routeId));
+  if (named || !ctx.proxyPorts.includes(port) || !items["portal"]) return "";
+  const portal = serviceHref(ctx.ssot, "portal", ctx.suffix, "/", ctx.live);
+  return portal && portal + "portal/proxy/" + port + path;
+}
+
 function appLinks(ctx             , app                                                                    )         {
   const { ssot } = ctx;
   const port = ssot.ports[app.portKey];
   const out         = [];
   const shared = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path, ctx.live) : "";
   if (shared) out.push({ href: shared, via: "service" });
+  else if (typeof port === "number") {
+    const behind = portalProxyHref(ctx, app.routeId, port, app.path);
+    if (behind) out.push({ href: behind, via: "service" });
+  }
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {

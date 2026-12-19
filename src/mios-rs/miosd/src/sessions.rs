@@ -6782,13 +6782,11 @@ mod tests {
             .unwrap()
             .browser
             .unwrap();
-        // Its own `<session>@<host>` connection, on the route of the host's name (the vendor
-        // Tailscale Service for Guacamole is off).
-        let port = doc_port("guacamole_web");
+        // Its own `<session>@<host>` connection, on Guacamole's shared name.
         assert_eq!(
             browser,
             format!(
-                "https://mios-dev.tailnet.ts.net:{port}{}",
+                "https://guacamole.tailnet.ts.net{}",
                 remote_avail::client_path("/guacamole", "gnome@mios-dev", "default")
             )
         );
@@ -6796,6 +6794,7 @@ mod tests {
         let mut off = cfg(3);
         let mut doc = vendor_doc().clone();
         doc["tailscale"]["serve"]["routes"]["guacamole"]["enabled"] = Value::Boolean(false);
+        doc["tailscale"]["services"]["guacamole"]["enabled"] = Value::Boolean(false);
         off.remote = Catalogue::from_doc(&doc).unwrap();
         let rows_off = remote_rows(&off, &nodes, Delivery::Both, &ASCII);
         assert!(

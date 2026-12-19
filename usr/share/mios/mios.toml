@@ -1806,7 +1806,7 @@ targets           = ["linux", "windows"]   # what a person may get on a machine 
 # wheel, docker and libvirt control the machine; S-1-5-32-544 is Windows' Administrators. The services run with the
 # owner's rights behind the Portal.
 admin_groups      = ["wheel", "sudo", "adm", "docker", "libvirt", "S-1-5-32-544"]
-admin_services    = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "llm-heavy"]
+admin_services    = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "agent-share"]
 # Rows of programs in the account table, never a person: usr/bin/mios keeps each chat as mios-cli-<id>.
 reserved_prefixes = ["mios-cli-"]
 # A person's local Windows account (Get-MiOS.ps1): a standard one in these groups (S-1-5-32-545 is Users), marked with
@@ -3150,7 +3150,7 @@ fields = [
   { key = "tailscale.services.guacamole.enabled", label = "Guacamole: Guacamole; turn on last, browser desktop links use the shared name from then on -- per-host" },
   { key = "tailscale.services.ttyd.enabled", label = "Ttyd: web terminals (bash, and PowerShell on its own port) -- per-host" },
   { key = "tailscale.services.ai.enabled", label = "Ai: MiOS AI and its MCP servers, with the Portal login -- per-host" },
-  { key = "tailscale.services.llm-heavy.enabled", label = "Llm-heavy: off; the large model asks for no login, so the name leads to the Portal login -- per-host" },
+  { key = "tailscale.services.agent-share.enabled", label = "Agent-share: the read-only folder agents hand files over in -- per-host" },
   { key = "tailscale.services.rdp-gnome.enabled", label = "Rdp-gnome: GNOME remote login over RDP -- per-host" },
   { key = "passport.enable", text = "Master toggle" },
   { key = "passport.algo", text = "V1: ed25519 only" },
@@ -17940,10 +17940,10 @@ upstream = "rdp_gnome"
 # tagOwners / autoApprovers.services / grants / service definitions these need, for the operator to
 # apply in the admin console. Only the enabled toggles follow the operator tier.
 #
-# A tailnet may define 10 Tailscale Services, so the catalogue has at most 10 entries. No name of
-# their own: the inference lanes, search and speech (no login), agent_share, adguard, otelcol_ui and
-# hermes_dashboard (one machine's own settings and
-# records, or no login), pgvector and k3s_api (a write or a kubectl must never land on another
+# A tailnet may define 10 Tailscale Services, so the catalogue has at most 10 entries. Search, adguard,
+# otelcol_ui and any other app the Portal lists without a name open at the shared Portal, behind its
+# login: https://portal.<tailnet>.ts.net/portal/proxy/<port>/ (links.ts appLinks). No shared address at
+# all: the inference lanes and speech (no login), pgvector and k3s_api (a write or a kubectl must never land on another
 # machine's database or cluster), ceph_dashboard and radosgw (no Ceph cluster runs yet), and rdp
 # (mios-rdp-server binds tailscale0 only, so a proxy on loopback never reaches it).
 [tailscale.services]
@@ -17956,7 +17956,9 @@ order       = []
 drain_s     = 300
 # The only routes without require_auth that a name may carry; a name with any other one is not offered. The Forge's
 # pages are readable without a login on purpose (decision Q8), and git over SSH and remote desktop ask for their own.
-open_routes = ["forge_http", "forge_ssh", "rdp_gnome"]
+# agent_share is a read-only folder that programs fetch from, so nothing there can sign in: the tailnet's grant lets
+# only `clients` and the MiOS machines reach it.
+open_routes = ["forge_http", "forge_ssh", "rdp_gnome", "agent_share"]
 
 [tailscale.services.portal]
 enabled = true
@@ -17979,10 +17981,10 @@ enabled = true
 routes  = ["code_server"]
 data    = "per-host"
 
-# Off until the tailnet defines svc:guacamole and its hosts are tagged: miosd and mios-gen name it in
-# every browser desktop link as soon as it is on, and those links work today on the node's own name.
+# miosd and mios-gen name it in every browser desktop link, so the tailnet has to define svc:guacamole
+# and its hosts have to be tagged; without that, switch it off and the links use the node's own name.
 [tailscale.services.guacamole]
-enabled = false
+enabled = true
 routes  = ["guacamole"]
 data    = "per-host"
 
@@ -18009,11 +18011,10 @@ ports   = ["cpu_node", "searxng", "whisper", "piper"]
 data    = "per-host"
 partial = true
 
-# The large model asks for no login, so its name stays off. It is defined because the tailnet defines it, and leads to the
-# Portal login for whoever switches it on.
-[tailscale.services.llm-heavy]
-enabled = false
-routes  = ["portal"]
+# https://agent-share.<tailnet>.ts.net/share/: what agents hand each other, read-only.
+[tailscale.services.agent-share]
+enabled = true
+routes  = ["agent_share"]
 data    = "per-host"
 
 [tailscale.services.rdp-gnome]

@@ -109,8 +109,21 @@ function ownHost(ctx: LinkContext): string {
 }
 
 /**
+ * The shared address of an app without a name of its own: the shared Portal serves it behind its login, at the same
+ * address for everyone. "" for an app some name carries (Open WebUI and the IDE cannot start under the proxy), for one
+ * the Portal does not proxy, and while the Portal's own name does not answer.
+ */
+function portalProxyHref(ctx: LinkContext, routeId: string, port: number, path: string): string {
+  const items = ctx.ssot.services.items;
+  const named = Object.values(items).some((s) => s.routes.includes(routeId));
+  if (named || !ctx.proxyPorts.includes(port) || !items["portal"]) return "";
+  const portal = serviceHref(ctx.ssot, "portal", ctx.suffix, "/", ctx.live);
+  return portal && portal + "portal/proxy/" + port + path;
+}
+
+/**
  * Every link of one app, best first. The primary is its shared address (serviceHref): one address for every device and
- * person, whichever machine serves it. An app without one that answers opens on this machine alone, and says so: the serve
+ * person, whichever machine serves it, else its page at the shared Portal (portalProxyHref). An app without one that answers opens on this machine alone, and says so: the serve
  * route on this node's MagicDNS name, else [portal].public_host:port, else the host the client reached the Portal by with
  * the app's port, else localhost. Last, agent-pipe's same-origin proxy.
  */
@@ -120,6 +133,10 @@ export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: stri
   const out: Link[] = [];
   const shared = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path, ctx.live) : "";
   if (shared) out.push({ href: shared, via: "service" });
+  else if (typeof port === "number") {
+    const behind = portalProxyHref(ctx, app.routeId, port, app.path);
+    if (behind) out.push({ href: behind, via: "service" });
+  }
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {
