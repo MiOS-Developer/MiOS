@@ -5005,6 +5005,7 @@ surfaces = [
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
+  { generator = "tools/native/mios-gen/src/atlas.rs", check = "check_mios_atlas", output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html (its mios-ssot data block, from [atlas] and [layers])", consumer = "html-json-block", consumer_paths = ["usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"] },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_uki_cmdline_projection", output = "usr/lib/kernel/cmdline" },
@@ -5144,6 +5145,9 @@ kind = "parse-json"
 
 [laws.projection_registry.consumers.toml-parse]
 kind = "parse-toml"
+
+[laws.projection_registry.consumers.html-json-block]
+kind = "html-json-block"   # every <script type="application/json"> block, and the JSON of every <script data-ssot> `window.X = ...;` block, parses
 
 [laws.projection_registry.consumers.containers-policy]
 kind = "json-enum"   # containers-policy.json(5): an unknown requirement type is how insecureAcceptEverything slips past a shape check
@@ -28713,6 +28717,197 @@ tier = "unit"
 # an edition entry, its own table, or only a machine name. status is measured:
 # shipping means built and observed, partial means the machinery runs but not
 # the whole job, design means specified with no artifact.
+# [layers] -- the MiOS layer model: what runs on the metal, what runs on top of it, and what
+# nests inside that. Operator rulings 2026-12-18 (core-image roadmap): MiOS-Core is layer 0 on
+# the metal; the full image is layer 1, built FROM MiOS-Core and hosted on it; anything nested
+# in a layer-1 guest is layer 2+. Every MiOS image is fully featured, MiOS-Core included: core
+# is the base the rest is layered on, never a stripped "minimal" image (ADR-0016's one-artifact
+# rule read that way). Supersedes the Field doc's hardware = L0 numbering and [metal.l1]'s
+# "field/metal are L1 flavours" reading; [layers.rulings] records where the rest of the SSOT
+# still says otherwise. Read by: mios-gen atlas (usr/share/doc/mios/reference/
+# MiOS_Unified_Mesh_Models_Atlas.html).
+[layers]
+order = ["l0", "l1", "l2"]
+
+[layers.l0]
+title      = "MiOS-Core"
+key        = "mios-core"
+layer      = 0
+runs_on    = "bare metal: a Blade owns its NICs, radio, TPM, boot chain, disks and dGPUs"
+summary    = "the fully featured MiOS base on the metal: hypervisor, router, mesh control plane, Ceph OSDs, k3s servers and Pacemaker, hosting every layer-1 guest"
+image_ref  = "image.core_ref"     # dotted SSOT key holding the published reference
+profile    = "core"               # [profiles.<name>]
+# [blade.planes.<plane>] the core host serves itself. A plane named here never moves to a guest.
+planes     = ["hypervisor", "router", "radio", "mesh", "storage", "orchestrator", "ha"]
+# Services that run on MiOS-Core and float across the Blades over the mesh as transients.
+# Everything else in [blade.requires] is an image service (layer 1).
+services   = ["mios-headscale", "mios-adguard", "mios-mdns-mesh", "mios-hostapd", "mios-wan-gateway",
+              "mios-mesh-coordinator", "mios-ceph", "mios-radosgw", "k3s", "mios-k3s", "mios-pxe-hub",
+              "mios-k3s-master", "mios-ssh-ca", "mios-attest", "mios-login-db", "mios-login-vote", "mios-registry",
+              "mios-forgejo-runner", "mios-thermald", "mios-powerd", "mios-power-sampler", "ventulusd",
+              "mios-fhs-sync", "mios-wol-proxy", "mios-self-heal"]
+firewall   = "nftables"           # no firewalld on core
+dns        = "AdGuard on core answers the guests and forwards tailnet names to headscale's MagicDNS"
+root_disk  = "256G"               # the rest of the disk is backends and guest storage
+updates    = "on its own cadence, never in lockstep with the guests"
+rollback   = "a core bootc rollback never touches its guests: guest disks and state in /var are guarded"
+publish    = ["local Forgejo registry", "GHCR"]
+accounts   = "every person from the global login DB (core runs the login-DB client)"
+
+[layers.l1]
+title      = "MiOS (full image)"
+key        = "mios"
+layer      = 1
+runs_on    = "MiOS-Core, as a VM or a systemd container chosen per guest; or directly on metal where there is no Blade (single-GPU desktops, the PS5)"
+summary    = "the one full MiOS image (desktop, AI plane, agents, Portal) built FROM MiOS-Core, plus thin editions layered on it"
+image_ref  = "image.ref"
+profile    = "full"
+built_from = "l0"
+hosting    = ["vm", "systemd-container", "metal"]
+# A layer-1 guest is its own tailnet node; its egress still leaves through the core that hosts it.
+tailnet    = "own node, egress via the hosting core"
+editions   = ["mios-xbox", "mios-xbox-arm", "mios-ps5"]   # [variants.entries.<key>] layered on the full image
+builder    = "one builder in the fleet builds the full image; every other node pulls it from the registry"
+
+[layers.l2]
+title      = "Nested"
+key        = "nested"
+layer      = 2
+runs_on    = "inside a layer-1 guest"
+summary    = "workloads a full image hosts in turn: k3s pods, Quadlet sidecars, devcontainers, nested VMs (Windows guests) and further MiOS guests"
+examples   = ["k3s pods", "Quadlet sidecars", "devcontainers", "nested Windows guest", "nested MiOS guest"]
+
+# Each ruling: topic, the operator's target, and `now` = the dotted SSOT key that still carries
+# today's value ("" = no key yet). `aligned` = the value `now` must hold for the target to be met
+# ("" = judged by hand: the atlas shows it as pending). Shrink-only in spirit: an entry retires
+# once the SSOT key it names carries the target.
+[[layers.rulings]]
+topic   = "Layer-0 image name"
+target  = "MiOS-Core: one image on the metal, the former MiOS-Metal"
+now     = "variants.entries.mios-metal.title"
+aligned = "MiOS-Core"
+[[layers.rulings]]
+topic   = "Layer-0 image status"
+target  = "MiOS-Core ships: built by the same pipeline, published beside the full image"
+now     = "variants.entries.mios-metal.status"
+aligned = "shipping"
+[[layers.rulings]]
+topic   = "MiOS-Field"
+target  = "installer only: writes MiOS-Core to disk; not a live layer-0 hypervisor flavour"
+now     = "metal.l1.default"
+aligned = "metal"
+[[layers.rulings]]
+topic   = "Mesh control plane"
+target  = "headscale self-hosted on MiOS-Core (supersedes ADR-0031's hosted tailnet)"
+now     = "headscale.enabled"
+aligned = "true"
+[[layers.rulings]]
+topic   = "Core firewall"
+target  = "nftables only, no firewalld"
+now     = "blade.planes.router.markers"
+aligned = ""
+[[layers.rulings]]
+topic   = "Guest DNS on a Blade"
+target  = "AdGuard on core + headscale MagicDNS, in place of dnsmasq"
+now     = "blade.planes.router.markers"
+aligned = ""
+[[layers.rulings]]
+topic   = "WAN uplink"
+target  = "every Blade has its own uplink and exit gateway, not one singleton gateway"
+now     = "blade.shapes.singleton-across-blades.roles"
+aligned = ""
+[[layers.rulings]]
+topic   = "Wi-Fi AP"
+target  = "only Blades with an AP-capable radio run one"
+now     = "blade.optional_planes"
+aligned = ""
+[[layers.rulings]]
+topic   = "k3s servers"
+target  = "on MiOS-Core; image services run in layer-1 guests"
+now     = "blade.planes.orchestrator.owner"
+aligned = "mini"
+[[layers.rulings]]
+topic   = "etcd voters"
+target  = "any layer, at most one voter per physical machine"
+now     = "blade.cluster.localhost_hosts"
+aligned = "1"
+[[layers.rulings]]
+topic   = "Pacemaker VM failover"
+target  = "runs on the MiOS-Core hosts"
+now     = "blade.planes.ha.owner"
+aligned = "mini"
+[[layers.rulings]]
+topic   = "Ceph OSDs"
+target  = "served from MiOS-Core"
+now     = "blade.planes.storage.owner"
+aligned = "mini"
+[[layers.rulings]]
+topic   = "Layer-0 root disk"
+target  = "256 GB root; the rest of the disk for backends and guests"
+now     = "bootc_install.root_min_gb"
+aligned = ""
+[[layers.rulings]]
+topic   = "Layer-1 hosting"
+target  = "VM or systemd container on core, chosen per guest"
+now     = "metal.l1.flavours"
+aligned = ""
+[[layers.rulings]]
+topic   = "Layer-1 tailnet identity"
+target  = "each layer-1 guest is its own tailnet node, egress via core"
+now     = ""
+aligned = ""
+[[layers.rulings]]
+topic   = "Accounts on core"
+target  = "MiOS-Core carries every person from the global login DB"
+now     = ""
+aligned = ""
+[[layers.rulings]]
+topic   = "Third etcd voter"
+target  = "the PS5 (full image on metal) until a third Blade exists"
+now     = "k3s.machines"
+aligned = ""
+[[layers.rulings]]
+topic   = "Variants"
+target  = "one full image plus thin editions on MiOS-Core, not an image per variant"
+now     = "variants.max_design_variants"
+aligned = ""
+[[layers.rulings]]
+topic   = "Core builds while hosted CI is locked"
+target  = "the Forgejo runner on the Blades builds MiOS-Core; both registries from the start"
+now     = "image.core_ref"
+aligned = ""
+
+# [atlas] -- the MiOS Unified Mesh & Models Atlas, a self-contained HTML reference page whose
+# every fact is this file. `mios-gen atlas` embeds the tables below as JSON in the page's
+# <script id = block_id data-ssot> block (no fetch, Law 12) and `--check` fails on drift (Law 8). The page
+# derives its reference fleet, placement and failover model from that block alone.
+[atlas]
+output   = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"
+block_id = "mios-ssot"
+global   = "MIOS_SSOT"   # the block is `window.<global> = <JSON>;`, a plain script every host runs
+# Dotted SSOT keys embedded verbatim. A key that does not resolve fails the generator.
+sources  = [
+  "layers", "variants.entries", "profiles", "image.ref", "image.core_ref", "image.base",
+  "deploy.formats", "blades", "blade.type", "blade.fallback", "blade.optional_planes",
+  "blade.placement", "blade.collapse", "blade.discovery", "blade.reconcile", "blade.mesh",
+  "blade.cluster", "blade.fencing", "blade.storage", "blade.uplink", "blade.hardware",
+  "blade.planes", "blade.node_kinds", "blade.shapes", "blade.shape_services", "blade.archetypes",
+  "blade.role_shapes", "blade.capability_shapes", "blade.hardware_caps", "blade.requires",
+  "blade.any_of", "blade.cpu_fallbacks", "blade.seat_side",
+  "k3s.cluster", "k3s.manifests", "k3s.workloads", "k3s.stateful", "k3s.tailscale_operator.enabled",
+  "tailscale.services", "tailscale.serve.routes", "headscale", "metal", "ports", "nodes", "lanes",
+  "ai.endpoint", "ai.agent_model", "ai.available_models", "laws.laws", "storage.cephfs.enable",
+  "storage.backup", "bootc_install.root_min_gb", "colors", "theme.shell", "theme.font.size",
+  "theme.font.family",
+]
+# The reference fleet the page models: a fully specced fleet of [blades].typical_nodes Blades,
+# every plane present, plus the node kinds that are not Blades.
+reference_blades  = "blades.typical_nodes"
+reference_extras  = ["edge", "node"]          # [blade.node_kinds] beside the Blades
+# ${MIOS_*} names that SSOT strings carry (e.g. [nodes.*].model), resolved to the key behind each.
+# MIOS_PORTS_<KEY> needs no entry: the page resolves it from [ports].
+env = { MIOS_MICRO_MODEL = "ai.micro_model", MIOS_LLAMACPP_DISTRIBUTED_MODEL_NAME = "llamacpp.distributed.model_name" }
+
 [variants]
 # Shrink-only: a variant may not sit in "design" forever without someone
 # noticing. Raising this is how a design doc quietly becomes the deliverable.
@@ -29662,6 +29857,9 @@ calls = [{ tool = "mios-gen", args = ["names-registry", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "topology.matrix"
 calls = [{ tool = "mios-gen", args = ["metal-vs-hosted", "--root", "{root}"] }]
+[[generation.sync.steps]]
+id = "atlas.projection"
+calls = [{ tool = "mios-gen", args = ["atlas", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "indexes.projection"
 calls = [

@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5513,
-  "total_metadata_entries": 4309,
-  "total_hints": 4303,
+  "total_files_scanned": 5512,
+  "total_metadata_entries": 4308,
+  "total_hints": 4302,
   "total_functions_indexed": 3525,
   "total_related_links": 9493,
   "entries": [
@@ -11134,18 +11134,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-launch-agent-pane-tags.py",
-      "hint": "Pane-tag ownership of `mios-mcp-server --launch-agent` (task_01MA5ZRZWSCDR59WRSKDH6Q5D5): a nested launch from a pane that already carries @mios-agent-role must leave that pane's tags alone; the pane's own agent in an untagged pane still sets and clears them.",
-      "related": [
-        "usr/libexec/mios/mios-mcp-server",
-        "usr/lib/mios/mios_worker_launch.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-launch-args.py",
       "hint": "A test script for validating the `server._build_dispatch_cmd` logic by iterating through various app launch scenarios to verify that the correct command strings are generated for the agent-pipe.",
       "related": [
@@ -13085,18 +13073,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
-    },
-    {
-      "path": "tests/test-ps5-kernel-modules.py",
-      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
-      "related": [
-        "usr/libexec/mios/ps5/mios-ps5",
-        "Containerfile.ps5"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
     },
     {
       "path": "tests/test-pstore-crash.py",
@@ -15448,6 +15424,20 @@
       "related": [
         "usr/libexec/mios/sec/panic_rollback.py",
         "tests/test-sec.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-2476-iso-source-gate.py",
+      "hint": "Task 2476 -- `installation/field-image.sh build` stops at an image source that is unreachable or has the wrong SHA-256, naming the URL and the expected digest; a local HTTP server stands in for the publisher (no network, no real ISO).",
+      "related": [
+        "installation/field-image.sh",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/mios-build/src/field_hypervisor.rs",
+        "tests/test-usb-format.py"
       ],
       "functions": [],
       "doc": null,
