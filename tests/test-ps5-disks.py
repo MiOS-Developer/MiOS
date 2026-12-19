@@ -118,7 +118,8 @@ class Disks(unittest.TestCase):
         self.ok(run("umount", fat))
         self.assertEqual(files, ["bzImage", "cmdline.txt", "initrd.img", "vram.txt"])
         install = next(c for c in self.calls() if "--privileged" in c)
-        spool = next(v for v in install if v.endswith(":/var/tmp"))
+        self.assertIn("TMPDIR=/mios-spool", install)
+        spool = next(v for v in install if v.endswith(":/mios-spool"))
         self.assertTrue(spool.startswith(f"{self.tmp}/mios-ps5-spool."), spool)
         self.assertEqual(list(self.tmp.glob("mios-ps5-spool.*")), [])
         root = self.tmp / "root"

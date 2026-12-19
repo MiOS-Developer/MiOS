@@ -18,6 +18,11 @@ After=local-fs.target
 # it never makes a data file executable.
 Before=multi-user.target
 ConditionPathIsDirectory=/usr/libexec/mios
+# On an immutable (composefs) deploy /usr is read-only and already carries the
+# exec bits baked at image build, so the chmod can only fail with "Read-only
+# file system". Run solely where / is a writable git working tree that could
+# have stripped the bits in the first place.
+ConditionPathIsReadWrite=/usr
 
 [Service]
 Type=oneshot

@@ -6,6 +6,10 @@ Documentation=https://github.com/mios-dev/mios
 # Idempotency sentinel (ANDed): once we have queued/confirmed enrollment the
 # unit self-disables until the sentinel is removed.
 ConditionPathExists=!/var/lib/mios/.mok-enrolled
+# Needs an EFI runtime: a kexec-booted host with no efivars (e.g. the PS5) has
+# no MOK store and mokutil errors on the absent variables. Skip cleanly where
+# the firmware exposes none, instead of failing the unit.
+ConditionPathExists=/sys/firmware/efi/efivars
 # Trigger group (ORed): run only when a MOK cert is actually baked into the
 # image -- the operator-generated key (generate-mok-key.sh) OR, on ucore-hci
 # variants, the pre-signed ublue akmods key. Same two paths enroll-mok.sh's

@@ -490,6 +490,7 @@ with open(os.path.join(d, "10-mios-ps5.toml"), "w") as fh:
 PY
 
     platform_units
+    ps5_boot_fixes
 
     # Identity: the hostname, and the tailnet node name mios-tailscale-sync uses.
     local host
@@ -622,6 +623,36 @@ EOF
     ln -sf ../boot-efi.mount "$s/local-fs.target.wants/boot-efi.mount"
     ln -sf ../mios-ps5-warm-reboot.service "$s/multi-user.target.wants/mios-ps5-warm-reboot.service"
     ps5_host_layer
+}
+
+# PS5-only boot config measured from the first live boot: a /boot bind for the
+# stickless ostree layout, and masks for units that can only fail on this
+# hardware. Everything here is reversible and PS5-scoped (the base image keeps
+# its real /boot partition and VM/bootloader units untouched).
+ps5_boot_fixes() {
+    local u
+    # The PS5 keeps the deployment's /boot under /sysroot/boot on the single
+    # ext4 root (LABEL mios-ps5-m2) and has no 'boot'-labelled partition.
+    # Without a real /boot mount, coreos-boot-mount-generator waits ~90s for
+    # that device and then drops to emergency.target, and `ostree admin status`,
+    # `bootc status` and mios-verify-root all fail with "no /boot/loader
+    # directory". A real fstab entry makes the generator defer to it
+    # (findmnt --fstab /boot) and binds /sysroot/boot onto /boot once /sysroot
+    # is up -- which also makes mios-verify-root pass with no mask.
+    if [ ! -e /etc/fstab ] || ! grep -qsE '[[:space:]]/boot[[:space:]]' /etc/fstab; then
+        printf '%s\n' '/sysroot/boot /boot none bind,x-systemd.requires-mounts-for=/sysroot 0 0' >> /etc/fstab
+        chmod 0644 /etc/fstab
+    fi
+
+    # Units that cannot work on a PS5 and would otherwise fail every boot:
+    #   qemu-guest-agent  - waits for a virtio-serial port bare metal never has
+    #   bootloader-update - bootupctl update; the PS5 boots via the stock loader
+    #                       and stage-1, so it owns no bootloader to update
+    #   gpm               - console mouse daemon; opens /dev/input/mice, absent
+    mkdir -p /etc/systemd/system
+    for u in qemu-guest-agent.service bootloader-update.service gpm.service; do
+        ln -sf /dev/null "/etc/systemd/system/$u"
+    done
 }
 
 # What the old Fedora PS5 install carried beyond the kernel's ps5-platform
@@ -842,12 +873,12 @@ bootc_install() {
             *) die "$SRC: off a booted bootc host only registry: and containers-storage: images install" ;;
         esac
         command -v podman >/dev/null || die "podman is needed to run bootc install here"
-        # bootc copies each layer to /var/tmp first. Without this mount that is the
-        # container's own layer, on the disk that holds the image store.
+        # bootc's image reader writes each layer to a temporary file first. A mount on
+        # /var/tmp does not move it: bootc mounts this machine's own /var/tmp on top.
         spool="$(mktemp -d "${TMPDIR:-/var/tmp}/mios-ps5-spool.XXXXXX")"
         podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
             -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$mnt:/target" \
-            -v "$spool:/var/tmp" \
+            -v "$spool:/mios-spool" -e TMPDIR=/mios-spool \
             "$img" bootc install to-filesystem "${common[@]}" /target || rc=$?
         rm -rf "$spool"
         [ "$rc" = 0 ] || die "bootc install of $SRC failed ($rc)"

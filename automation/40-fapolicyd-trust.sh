@@ -44,6 +44,20 @@ if ! _missing="$("$_check" "$_froot")"; then
 fi
 mios_ok "every native /usr/libexec/mios binary is enrolled in the fapolicyd trust manifest"
 
+# fapolicyd refuses to start when BOTH the legacy monolithic ruleset
+# (/etc/fapolicyd/fapolicyd.rules -- MiOS renders its complete policy there)
+# and a populated /etc/fapolicyd/rules.d/ exist ("both old and new rule
+# locations exist"). The fapolicyd RPM drops four generic Fedora defaults into
+# rules.d; remove exactly those so the MiOS monolithic policy stands alone, as
+# on a healthy blade. MiOS's own rule fragments live under
+# /usr/lib/fapolicyd/rules.d and are never touched here.
+if [[ "$_froot" == / ]]; then
+    for _fr in 10-languages 20-dracut 21-updaters 30-patterns; do
+        rm -f "/etc/fapolicyd/rules.d/${_fr}.rules"
+    done
+    mios_ok "removed the Fedora default fapolicyd rules.d fragments; monolithic policy stands alone"
+fi
+
 if [[ "$(systemctl is-enabled fapolicyd.service 2>/dev/null)" == masked ]]; then
     mios_skip "fapolicyd.service is masked here (its deploy type gates it off): trust configured, unit left masked"
 else

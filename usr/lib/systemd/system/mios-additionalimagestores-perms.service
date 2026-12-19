@@ -22,6 +22,11 @@ After=local-fs.target
 # already-correct dirs.
 Before=podman-restart.service hermes-agent.service multi-user.target
 ConditionPathIsDirectory=/usr/lib/containers/storage
+# On an immutable (composefs) deploy /usr is read-only and already carries the
+# perms baked at OCI build, so the chmod can only fail with "Read-only file
+# system". Run solely where / is a writable git working tree that could reset
+# them.
+ConditionPathIsReadWrite=/usr
 
 [Service]
 Type=oneshot
