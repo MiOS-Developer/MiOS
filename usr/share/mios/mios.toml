@@ -2205,10 +2205,10 @@ components = ["clippy", "rustfmt", "llvm-tools-preview"]
 # registry downloads never need a writable /usr.
 rustup_home = "/usr/lib/mios/rustup"
 cargo_home = "/usr/lib/mios/cargo"
-# Image profiles ([profiles.*] names) whose image carries that toolchain. Every other
-# profile ships no cargo/rustc/rustup (image size discipline, task_3573); the dev
-# profile is defined by task_3470.
-profiles = ["dev"]
+# Image profiles ([profiles.*] names) whose own selection carries that toolchain: the
+# floor, so the devcontainer, the Codespace and the IDE can rebuild the native catalog,
+# and every image built on it has it too.
+profiles = ["core"]
 
 # One native entry point for current-source builds on every builder platform.
 [build.images]
@@ -2223,14 +2223,13 @@ containerfile = "Containerfile"
 tag_key = "image.local_tag"
 build_args = { BASE_IMAGE = "image.base" }
 
-# The dev container is the OS image plus container wiring: it layers on the
-# image this run has just built, never on a registry copy of an older one.
-# A build argument naming a target carries that target's tag, so the os
-# target's tag_key is declared once and followed here.
+# The dev container is the core image plus container wiring: it layers on the
+# local core build ([image].core_local_tag, made by `just build-core`), never on
+# the full image and never on a registry copy of an older core.
 [build.images.devcontainer]
 containerfile = ".devcontainer/Containerfile"
 tag_key = "image.dev_local_tag"
-build_args = { MIOS_IMAGE_REF = "build.images.os" }
+build_args = { MIOS_IMAGE_REF = "image.core_local_tag" }
 
 # Native executable roles are distinct; libraries remain shared workspace code.
 # Category membership and installation are consumed by miosd native-targets.
@@ -13551,11 +13550,11 @@ pin = "never"
 
 [image]
 ref            = "ghcr.io/mios-developer/mios:latest"
-# The core profile ([profiles.core]) of the SAME pipeline run, published by CI's
-# build-core job beside `ref`. A cloud host whose container store is below
-# [deployment.cloud].min_free_gb but at or above core_min_free_gb runs this
-# instead of `ref` (.devcontainer/cloud-shell/bootstrap.sh preflight); its
-# devcontainer is built FROM it unchanged. Design: docs/research/spike-core-image-profile-cloud.md.
+# The core image ([profiles.core]): the one image the devcontainer, the Codespace, the
+# cloud environment and the IDE run, published by CI's build-core job from the SAME
+# pipeline run as `ref`. `ref` is that image plus the desktop, the apps and the users
+# ([profiles.full.adds]). .devcontainer/Containerfile is built FROM this unchanged, and
+# both devcontainer.json files take it through [dotfiles.devcontainer].image_key.
 core_ref       = "ghcr.io/mios-developer/mios:core"
 branch         = "main"
 # Base OCI image. The script auto-picks NVIDIA vs non-NVIDIA at install
@@ -13582,10 +13581,11 @@ name           = "ghcr.io/mios-developer/mios"
 tag            = "latest"
 local_tag      = "localhost/mios:latest"
 dev_local_tag  = "localhost/mios-devcontainer:latest"
-# What a local build of the core profile ([profiles.core]) is tagged (`just build-core`,
-# the same tag CI bakes before publishing core_ref): the IDE's base ([ide].base_local_key)
-# whenever it is in the local store, so MiOS-DEV serves the IDE from the current source even
-# while the registry's core_ref is stale or unreachable.
+# What a local build of the core image ([profiles.core]) is tagged (`just build-core`,
+# the same tag CI bakes before publishing core_ref): the base of the local devcontainer
+# ([build.images.devcontainer]) and of the IDE ([ide].base_local_key) whenever it is in the
+# local store, so MiOS-DEV serves both from the current source even while the registry's
+# core_ref is stale or unreachable.
 core_local_tag = "localhost/mios:core"
 machine_os_repo = "quay.io/podman/machine-os"
 # The 6.1 tag remains the MiOS-DEV bootstrap contract; update the disk-image
@@ -24770,11 +24770,16 @@ io_weight       = 50
 [dotfiles.devcontainer]
 forward_port_keys  = ["code_server", "agent_pipe", "llm_light", "pgvector"]
 container_env_keys = ["MIOS_AI_ENDPOINT"]
-# hostRequirements of every devcontainer.json above. The devcontainer runs
-# [image].ref itself: ~23 GB compressed and ~49 GB unpacked, and Codespaces'
-# containerd keeps both, so the pull alone needs ~72 GB before the workspace or a
-# nested build of the image. Codespaces offers 128 GB of storage only on its
-# 16-core / 64 GB machine, which is also what a rebuild of MiOS inside it needs.
+# The image every devcontainer.json runs: build.args.MIOS_IMAGE_REF where it builds
+# .devcontainer/Containerfile, `image` in image_surfaces (which have no build). The one
+# place the reference is written; neither file carries a literal of its own.
+image_key      = "image.core_ref"
+image_surfaces = [".devcontainer/codespaces/devcontainer.json"]
+# hostRequirements of every devcontainer.json above. Sized for the full image
+# (~23 GB compressed and ~49 GB unpacked; Codespaces' containerd keeps both), the
+# devcontainer's base before it became the core image ([image].core_ref). Core's size
+# is not measured yet: lower these once a core build is. Codespaces offers 128 GB of
+# storage only on its 16-core / 64 GB machine, which a rebuild of MiOS inside it needs.
 # build.args.MIOS_IDENTITY_USERNAME is projected from [identity].username; the image's
 # USER is the account its build created, so devcontainer.json carries no remoteUser.
 host_requirements = { cpus = 16, memory = "64gb", storage = "128gb" }
@@ -25857,10 +25862,10 @@ rpm_sections = ["critical"]
 
 # Per-profile probes (same kinds as above), asserted by `bake-smoke.sh <image> <profile>`
 # over the profile's extends closure. A missing one fails the smoke naming it.
-[testing.smoke_components.profiles.dev]
+[testing.smoke_components.profiles.core]
 commands = ["just", "git", "gh"]
 
-# The development userspace a full image adds over core.
+# The development userspace: part of core, so every image carries it.
 [testing.smoke_components.sections.devcontainer]
 commands = ["just", "git", "gh"]
 
@@ -28174,6 +28179,7 @@ unit = [
     "tests/test-machine-os-mirror.py",
     "tests/test-cloud-overlay.py",
     "tests/test-codespaces-profile.py",
+    "tests/test-core-is-devcontainer.py",
     "tests/test-quadlet-state-mounts.py",
     "tests/test-swarm-pack-arming.sh",
     "tests/test-hardware-target-profiling.sh",
@@ -29138,52 +29144,131 @@ branding               = { images = "all" }
 [spec.parity]
 equal = [["theme.cursor_windows.base_size", "theme.cursor_linux.size"]]   # shared identity values Windows and Linux images must match
 
-# Image profiles (ADR-0025): every MiOS image kind is the one pipeline run
-# under a profile. A profile selects phases from [build.phases].list and
-# sections from [packages]; `extends` unions a parent's selection and `all`
-# selects everything. `floor` is the profile every other one must contain.
-# Read by `miosd build --list --profile`; gate: check_profile_integrity.
+# Image profiles (ADR-0025, operator ruling 2026-12-19): there is ONE core image and it is
+# fully featured. The devcontainer, the Codespace, the cloud environment and the IDE all run
+# it ([image].core_ref). The full MiOS OCI image is built on it and adds only the desktop,
+# the apps and the users ([profiles.full.adds]). A profile selects phases from
+# [build.phases].list and sections from [packages]; `extends` unions a parent's selection.
+# `floor` is the profile every other one must contain. Read by `miosd build --list --profile`;
+# gates: check_profile_integrity, tests/test-core-is-devcontainer.py.
 [profiles]
 default = "full"
+# Package lists of the Windows host and the dev VM: no image profile installs them.
+host_only_sections = ["windows", "dev_vm_essentials", "dev_overlay"]
 
-# floor = true marks the one profile every other non-`all` profile must contain.
-# Each profile lists the image kinds it serves; a kind in several profiles unions them.
+# floor = true marks the one profile every other profile must contain.
+# Each profile lists the image kinds it serves.
 [profiles.core]
 floor            = true
-summary          = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs"
-# Published as [image].core_ref; the cloud kind takes it where the store cannot
-# hold the full image ([deployment.cloud].core_min_free_gb).
-targets          = ["cloud"]
-# Ruling Q1: sidecars are baked into the full image only; this profile (cloud, dev) skips the bake and
+summary          = "the one MiOS image: everything but the desktop, the apps and the users"
+# Published as [image].core_ref: the base of every devcontainer, Codespace, cloud
+# environment and of the IDE ([ide].base_ref_key).
+targets          = ["devcontainer", "codespace", "cloud"]
+# Ruling Q1: sidecars are baked into the full image only; this profile skips the bake and
 # resolves bound-images.d from the registry. Read as MIOS_BAKE_BOUND_IMAGES; offline media keep [bootc_install].bound_images.
 bake             = 0
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend)
-phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme",
-                    "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
-                    "render-ports", "services", "mios-dropin-fanout", "tools", "finalize",
-                    "cleanup", "ssot-lint", "drift-checks", "postcheck"]
+# Every section and phase that [profiles.full.adds] does not name: the development userspace
+# and Rust toolchain ([build.toolchain].profiles), the agent stack, and the host plane (kernel,
+# boot, virtualisation, GPU compute, security, storage, Ceph, k3s, HA, Cockpit).
+package_sections = [
+    "devcontainer", "repos", "base", "mcp", "agent_cli", "agent_cli_build", "crowdsec", "moby",
+    "uki", "sbom-tools", "k3s-selinux-build", "kernel", "gpu-amd-compute", "gpu-intel-compute",
+    "gpu-nvidia", "gpu-nvidia-runtime", "gpu-cdi-toolkits", "virt", "containers",
+    "build-toolchain", "self-build", "windows-cross-build", "boot", "cockpit", "security",
+    "guests", "storage", "ceph", "k3s", "ha", "utils", "cockpit-plugins-build",
+    "network-discovery", "updater", "ai", "critical", "nut", "docgen", "glibc-hwcaps-v3",
+    "glibc-hwcaps-v4", "tmux-desktop-build"
+]
+phases           = [
+    "system-files-overlay", "materialize-build-ctx", "local-rpm-mirror", "repos",
+    "enable-external-repos", "kernel", "locale-theme", "user", "hostname", "podman-machine-compat",
+    "hardware", "virt", "akmod-guards", "gpu-passthrough", "cpu-affinity", "gpu-cdi-toolkits",
+    "nvidia-cdi-refresh", "vm-gating", "kdump-config", "dns-config", "subuid-alloc",
+    "generate-quadlets", "render-quadlets", "render-ports", "ceph-k3s", "k3s-selinux", "selinux",
+    "moby-engine", "fapolicyd-trust", "services", "chrony-render", "nut-render", "firewall-ports",
+    "firewall", "sshd-port", "init-service", "mios-dropin-fanout", "cosign-policy",
+    "uupd-installer", "hardening", "apply-boot-fixes", "enable-log-copy-service", "native-build",
+    "fonts", "bake-coderun-sandbox", "tools", "oh-my-posh", "bake-fan-control", "hermes-agent",
+    "model-prep", "kargs-render", "uki-render", "composefs-verity", "greenboot", "boot-config",
+    "distribution", "bake-plan", "oscap-compliance", "program-trust", "finalize", "generate-sbom",
+    "strip-build-toolchain", "export-sbom", "cleanup", "ssot-lint", "drift-checks", "postcheck"
+]
 
-# The development image: the floor plus the devcontainer userspace (just, git, gh).
-# `bash tests/bake-smoke.sh <image> dev` asserts it; `<image> cloud` resolves to
-# core, `<image> full` to full (task_3547).
+# To be deleted after one release: `dev` was the floor plus the development userspace, which
+# is core now. An empty alias so `--profile dev` and `bake-smoke.sh <image> dev` still resolve.
 [profiles.dev]
-summary          = "the floor plus the development userspace"
+summary          = "alias of core, to be deleted"
 extends          = ["core"]
-targets          = ["devcontainer"]
-package_sections = ["devcontainer"]
 
-# Every image kind is the full image by default: a devcontainer, Codespace or
-# cloud environment runs [image].ref itself (.devcontainer/Containerfile adds
-# only container wiring). The one exception is a cloud store too small for it,
-# which runs the core profile's image of the SAME pipeline ([image].core_ref);
-# the rest degrades open. A cloud deployment skips runtime model pulls and
-# desktop installs by configuration ([deployment.cloud]), not by a different build.
+# The full image is the core image plus [profiles.full.adds], and nothing else: every section
+# and phase is core's or is named below (tests/test-core-is-devcontainer.py proves the two
+# together are the whole registry, which is what `all` selects). End state, not built yet: this
+# image is built FROM the core image with a run of the added phases only.
 [profiles.full]
-summary = "every enabled section and every registered phase"
+summary = "the core image plus the desktop, the apps and the users"
+extends = ["core"]
 all     = true
 # Ruling Q1: the full image alone bakes the [build.bake].core sidecars (MIOS_BAKE_BOUND_IMAGES=1).
 bake    = 1
-targets = ["oci", "wsl2", "devcontainer", "cloud", "codespace"]
+targets = ["oci", "wsl2"]
+
+# What the full image adds over core, one table per kind the ruling allows; each entry says why
+# it is of that kind. Anything not named here is core.
+[profiles.full.adds]
+kinds = ["desktop", "apps", "users"]
+
+[profiles.full.adds.desktop]
+sections = [
+    "gnome",                 # the GNOME session
+    "gnome-flatpak-runtime", # the runtimes the desktop Flatpaks share
+    "gnome-core-apps",       # the GNOME core applications
+    "phosh",                 # the phone-shaped GNOME shell
+    "hyprland",              # the Hyprland session
+    "quickshell-build",      # build inputs of the Quickshell desktop shell
+    "tuigreet-build",        # build inputs of the graphical-seat greeter
+    "console-pointer",       # the pointer on the seat's console
+    "shaderglass",           # the screen shader of the desktop
+    "gpu-mesa",              # Mesa: rendering for a display, where GPU compute stays in core
+    "remote-desktop",        # the desktop shared over RDP and VNC
+    "rdp-server-build",      # build inputs of the desktop RDP server
+    "wayvnc-build",          # build inputs of the desktop VNC server
+    "looking-glass-build",   # build inputs of the Looking Glass guest display client
+]
+phases = [
+    "gnome",                    # installs the GNOME session
+    "gnome-remote-desktop",     # configures GNOME's remote desktop
+    "bake-hyprland",            # builds the Hyprland session
+    "bake-quickshell",          # builds the desktop shell
+    "bake-portal",              # builds the Portal desktop app
+    "bake-kvmfr",               # the frame-relay module Looking Glass displays through
+    "bake-lookingglass-client", # builds the Looking Glass display client
+    "bake-wayvnc-upstream",     # builds the desktop VNC server
+    "bake-rdp-server",          # builds the desktop RDP server
+    "bake-remote-login",        # the graphical remote login
+]
+
+[profiles.full.adds.apps]
+sections = [
+    "gaming",   # game launchers and tools
+    "steam",    # Steam
+    "xbox",     # Xbox controller drivers for games
+    "android",  # Android apps
+    "wintools", # Windows applications under Wine
+    "bloat",    # optional extra applications, off by default
+]
+phases = [
+    "flatpak-env",  # the Flatpak application environment
+    "flatpak-bake", # stages the desktop Flatpak applications
+]
+
+[profiles.full.adds.users]
+sections = [
+    "freeipa", # the directory client that brings in people
+]
+phases = [
+    "accounts-db",    # the accounts of the people in the login database
+    "freeipa-client", # enrols the machine in the people directory
+]
 
 # Every way MiOS can be deployed, named once. The targets and recipes existed;
 # what did not exist was a statement of the matrix, so [deploy].artifacts listed

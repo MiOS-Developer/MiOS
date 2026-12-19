@@ -302,6 +302,63 @@ class TestSyncDotfilesNative(unittest.TestCase):
         self.assertTrue(diffs and all(d.startswith(("stderr", "tree ")) for d in diffs), diffs)
         self.assertIn("mios-dev-changed", got["stderr"])
 
+    # ---- the image reference -------------------------------------------------------------------------------
+
+    IMAGE_REF = "registry.example/mios:core"
+    IMAGE_SURFACE = ".devcontainer/codespaces/devcontainer.json"
+
+    def image_scenario(self, key='image_key = "image.core_ref"', surface=None):
+        """The stale fixture whose SSOT names the image every devcontainer.json runs, plus an image surface."""
+        def build(root, boot, home):
+            self.scen.stale(root, boot, home)
+            toml = root / "usr/share/mios/mios.toml"
+            text = toml.read_text()
+            head = "[dotfiles.devcontainer]\n"
+            if text.count(head) != 1:
+                raise AssertionError("the fixture no longer has one [dotfiles.devcontainer] table")
+            lines = key + "\n" + f'image_surfaces = ["{self.IMAGE_SURFACE}"]\n'
+            # A literal endpoint: these cases are about the image reference, not the port references.
+            text = text.replace("${MIOS_PORT_API}", "9200")
+            toml.write_text(text.replace(head, head + lines) + f'\n[image]\ncore_ref = "{self.IMAGE_REF}"\n')
+            doc = {"name": "fx-codespace", "image": "registry.example/other@sha256:" + "0" * 64, "KEEP_ME": "preserved"}
+            _write(root / self.IMAGE_SURFACE, json.dumps(surface if surface is not None else doc, indent=2) + "\n")
+        return build
+
+    def test_image_reference_is_projected_into_every_devcontainer(self):
+        """build.args.MIOS_IMAGE_REF and an image surface's `image` are [dotfiles.devcontainer].image_key."""
+        got, _ = self.native(self.image_scenario(), ("--check", "--client-surfaces"))
+        self.assertEqual(got["rc"], 1, got["stderr"])
+        self.assertIn(f"build.args.MIOS_IMAGE_REF None differs from the [dotfiles.devcontainer].image_key projection '{self.IMAGE_REF}'", got["stderr"])
+        self.assertIn(f"MiOS/{self.IMAGE_SURFACE}: image 'registry.example/other@sha256:", got["stderr"])
+        got, tree = self.native(self.image_scenario(), ("--client-surfaces",))
+        self.assertEqual(got["rc"], 0, got["stderr"])
+        for repo in ("MiOS", "mios-bootstrap"):
+            dev = json.loads(tree[f"{repo}/.devcontainer/devcontainer.json"][2])
+            self.assertEqual(dev["build"]["args"], {"KEEP_ME": "preserved", "MIOS_IDENTITY_USERNAME": "fx-user", "MIOS_IMAGE_REF": self.IMAGE_REF})
+        space = json.loads(tree[f"MiOS/{self.IMAGE_SURFACE}"][2])
+        self.assertEqual((space["image"], space["KEEP_ME"], "build" in space), (self.IMAGE_REF, "preserved", False))
+
+    def test_image_reference_refusals(self):
+        """A key that resolves to nothing, and an image surface that builds, each stop with exit 3."""
+        got, _ = self.native(self.image_scenario(key='image_key = "image.absent"'), ("--check", "--client-surfaces"))
+        self.assertEqual(got["rc"], 3, got["stderr"])
+        self.assertIn("image_key 'image.absent' does not name a non-empty string key", got["stderr"])
+        got, _ = self.native(self.image_scenario(surface={"build": {"dockerfile": "Containerfile"}}), ("--check", "--client-surfaces"))
+        self.assertEqual(got["rc"], 3, got["stderr"])
+        self.assertIn("has a build object: an image surface runs the image unchanged", got["stderr"])
+
+    def test_without_an_image_key_no_reference_is_owned(self):
+        """Negative control: the same tree without the key leaves build.args and the surface alone."""
+        def build(root, boot, home):
+            self.image_scenario()(root, boot, home)
+            toml = root / "usr/share/mios/mios.toml"
+            lines = [ln for ln in toml.read_text().splitlines() if not ln.startswith(("image_key", "image_surfaces"))]
+            toml.write_text("\n".join(lines) + "\n")
+        got, tree = self.native(build, ("--client-surfaces",))
+        self.assertEqual(got["rc"], 0, got["stderr"])
+        self.assertNotIn("MIOS_IMAGE_REF", json.loads(tree["MiOS/.devcontainer/devcontainer.json"][2])["build"]["args"])
+        self.assertTrue(json.loads(tree[f"MiOS/{self.IMAGE_SURFACE}"][2])["image"].startswith("registry.example/other@"))
+
     # ---- the real tree ---------------------------------------------------------------------------------------
 
     def test_real_tree_checks_in_sync(self):
@@ -325,7 +382,7 @@ class TestSyncDotfilesNative(unittest.TestCase):
         pol = merged["dotfiles"]["vscode"]
         rels = [".dotfiles/vscode/settings.json", ".dotfiles/code-server/settings.json", "usr/share/mios/mios.toml",
                 "usr/share/mios/keybindings/vscode-settings.json", *pol.get("client_portable_surfaces", []),
-                *TARGETS, *STALE_CSS_COPIES]
+                *merged["dotfiles"]["devcontainer"].get("image_surfaces", []), *TARGETS, *STALE_CSS_COPIES]
         rels += [str(p.relative_to(ROOT)) for p in frags]
         for rel in rels:
             if (ROOT / rel).is_file():

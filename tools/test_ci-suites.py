@@ -17,6 +17,7 @@ from fractions import Fraction
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -322,18 +323,30 @@ class TestFedoraProvisioning(unittest.TestCase):
             self.assertFalse(os.path.exists(marker))
 
 class TestDevcontainerIsTheImage(unittest.TestCase):
-    """.devcontainer/Containerfile is [image].ref plus wiring; each mutant must be named."""
+    """.devcontainer/Containerfile is the SSOT core image plus wiring; each mutant must be named."""
 
-    REF = "registry.example/mios:latest"
     GOOD = ("# comment: dnf install in a comment is fine\n"
-            "ARG MIOS_IMAGE_REF=registry.example/mios:latest\n"
+            "ARG MIOS_IMAGE_REF\n"
             "FROM ${MIOS_IMAGE_REF}\n"
             "RUN set -eu; \\\n    systemd-tmpfiles --create --prefix=/var/home; \\\n"
             "    install -d -m 0755 /workspaces\n"
             "ENV MIOS_DEVCONTAINER=1\n")
 
     def v(self, text):
-        return MOD.devcontainer_violations(text, self.REF)
+        return MOD.devcontainer_violations(text)
+
+    @staticmethod
+    def stage(d):
+        """A root holding what devcontainer_check reads: the SSOT, the Containerfile, every devcontainer.json."""
+        src = Path(_ROOT, "usr/share/mios/mios.toml").read_text(encoding="utf-8")
+        data = tomllib.loads(src)
+        dot = data["dotfiles"]
+        rels = [r for r in dot["vscode"]["client_portable_surfaces"] if os.path.basename(r) == "devcontainer.json"]
+        rels += dot["devcontainer"]["image_surfaces"] + [MOD.DEV_CONTAINERFILE, "usr/share/mios/mios.toml"]
+        for rel in rels:
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            shutil.copyfile(os.path.join(_ROOT, rel), os.path.join(d, rel))
+        return src, data
 
     def test_wiring_only_is_clean(self):
         self.assertEqual([], self.v(self.GOOD))
@@ -348,12 +361,11 @@ class TestDevcontainerIsTheImage(unittest.TestCase):
                 out = self.v(self.GOOD.replace("FROM ${MIOS_IMAGE_REF}", frm))
                 self.assertTrue(any("is not FROM ${MIOS_IMAGE_REF}" in e for e in out), out)
 
-    def test_arg_default_must_be_the_ssot_ref(self):
-        out = self.v(self.GOOD.replace("MIOS_IMAGE_REF=registry.example/mios:latest",
-                                       "MIOS_IMAGE_REF=registry.example/mios:stale"))
-        self.assertTrue(any("differs from [image].ref" in e for e in out), out)
-        out = self.v(self.GOOD.replace("ARG MIOS_IMAGE_REF=registry.example/mios:latest\n", ""))
-        self.assertTrue(any("ARG MIOS_IMAGE_REF default None" in e for e in out), out)
+    def test_arg_carries_no_default(self):
+        out = self.v(self.GOOD.replace("ARG MIOS_IMAGE_REF\n", "ARG MIOS_IMAGE_REF=registry.example/mios:latest\n"))
+        self.assertTrue(any("carries the default 'registry.example/mios:latest'" in e for e in out), out)
+        out = self.v(self.GOOD.replace("ARG MIOS_IMAGE_REF\n", ""))
+        self.assertTrue(any("declares no ARG MIOS_IMAGE_REF" in e for e in out), out)
 
     def test_second_stage_is_named(self):
         out = self.v("FROM registry.example/builder AS b\nRUN true\n" + self.GOOD)
@@ -374,28 +386,44 @@ class TestDevcontainerIsTheImage(unittest.TestCase):
         out = self.v(self.GOOD + "COPY usr/ /usr/\n")
         self.assertTrue(any("brings files into the image" in e for e in out), out)
 
-    def test_local_build_must_layer_on_the_os_tag(self):
-        src = Path(_ROOT, "usr/share/mios/mios.toml").read_text(encoding="utf-8")
-        line = 'build_args = { MIOS_IMAGE_REF = "build.images.os" }'
-        self.assertEqual(1, src.count(line))
+    def test_local_build_must_layer_on_the_local_core_tag(self):
         with tempfile.TemporaryDirectory() as d:
-            for rel in ("usr/share/mios", ".devcontainer"):
-                os.makedirs(os.path.join(d, rel))
-            shutil.copyfile(os.path.join(_ROOT, MOD.DEV_CONTAINERFILE), os.path.join(d, MOD.DEV_CONTAINERFILE))
+            src, data = self.stage(d)
+            local_key = data["ide"]["base_local_key"]
+            line = 'build_args = { MIOS_IMAGE_REF = "%s" }' % local_key
+            self.assertEqual(1, src.count(line))
             toml = os.path.join(d, "usr/share/mios/mios.toml")
-            Path(toml).write_text(src, encoding="utf-8")
             self.assertEqual([], MOD.devcontainer_check(d))
-            # A registry ref, or a copy of the os tag_key instead of the os target.
-            for wrong in ("image.ref", "image.local_tag"):
+            # The full image (as a target or by its tag) or a registry ref instead of the local core build.
+            for wrong in ("build.images.os", "image.local_tag", "image.ref", data["ide"]["base_ref_key"]):
                 Path(toml).write_text(src.replace(line, 'build_args = { MIOS_IMAGE_REF = "%s" }' % wrong), encoding="utf-8")
-                self.assertTrue(any("would not layer on the image it built" in e for e in MOD.devcontainer_check(d)), wrong)
+                self.assertTrue(any("would not layer on the core image" in e for e in MOD.devcontainer_check(d)), wrong)
+
+    def test_every_devcontainer_json_runs_the_core_reference(self):
+        with tempfile.TemporaryDirectory() as d:
+            _src, data = self.stage(d)
+            full = data["image"]["ref"]
+            dot = data["dotfiles"]
+            built = [r for r in dot["vscode"]["client_portable_surfaces"] if os.path.basename(r) == "devcontainer.json"]
+            for rel in built + dot["devcontainer"]["image_surfaces"]:
+                with self.subTest(rel):
+                    path = Path(d, rel)
+                    good = path.read_text(encoding="utf-8")
+                    doc = json.loads(good)
+                    if rel in built:
+                        doc["build"]["args"]["MIOS_IMAGE_REF"] = full
+                    else:
+                        doc["image"] = full
+                    path.write_text(json.dumps(doc), encoding="utf-8")
+                    out = MOD.devcontainer_check(d)
+                    self.assertTrue(any(e.startswith(rel) and "is not the core image" in e for e in out), out)
+                    path.write_text(good, encoding="utf-8")
+            self.assertEqual([], MOD.devcontainer_check(d))
 
     def test_check_reports_a_planted_devcontainer_install(self):
         """End to end through cmd_check: the gate the CI job runs goes red."""
         with tempfile.TemporaryDirectory() as d:
-            for rel in ("usr/share/mios", ".devcontainer"):
-                os.makedirs(os.path.join(d, rel))
-            shutil.copyfile(os.path.join(_ROOT, "usr/share/mios/mios.toml"), os.path.join(d, "usr/share/mios/mios.toml"))
+            self.stage(d)
             cf = Path(_ROOT, MOD.DEV_CONTAINERFILE).read_text(encoding="utf-8")
             Path(d, MOD.DEV_CONTAINERFILE).write_text(cf + "RUN dnf install -y htop\n", encoding="utf-8")
             self.assertTrue(any("RUN installs" in e for e in MOD.devcontainer_check(d)))

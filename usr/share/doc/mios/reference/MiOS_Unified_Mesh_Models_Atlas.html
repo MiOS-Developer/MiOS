@@ -514,39 +514,127 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
     },
     "profiles": {
       "default": "full",
+      "host_only_sections": [
+        "windows",
+        "dev_vm_essentials",
+        "dev_overlay"
+      ],
       "core": {
         "floor": true,
-        "summary": "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs",
+        "summary": "the one MiOS image: everything but the desktop, the apps and the users",
         "targets": [
+          "devcontainer",
+          "codespace",
           "cloud"
         ],
         "bake": 0,
         "package_sections": [
+          "devcontainer",
           "repos",
           "base",
+          "mcp",
+          "agent_cli",
+          "agent_cli_build",
+          "crowdsec",
+          "moby",
+          "uki",
+          "sbom-tools",
+          "k3s-selinux-build",
+          "kernel",
+          "gpu-amd-compute",
+          "gpu-intel-compute",
+          "gpu-nvidia",
+          "gpu-nvidia-runtime",
+          "gpu-cdi-toolkits",
+          "virt",
           "containers",
           "build-toolchain",
           "self-build",
-          "tmux-desktop-build",
+          "windows-cross-build",
+          "boot",
+          "cockpit",
+          "security",
+          "guests",
+          "storage",
+          "ceph",
+          "k3s",
+          "ha",
           "utils",
+          "cockpit-plugins-build",
+          "network-discovery",
+          "updater",
           "ai",
-          "critical"
+          "critical",
+          "nut",
+          "docgen",
+          "glibc-hwcaps-v3",
+          "glibc-hwcaps-v4",
+          "tmux-desktop-build"
         ],
         "phases": [
           "system-files-overlay",
           "materialize-build-ctx",
+          "local-rpm-mirror",
           "repos",
+          "enable-external-repos",
+          "kernel",
           "locale-theme",
           "user",
           "hostname",
+          "podman-machine-compat",
+          "hardware",
+          "virt",
+          "akmod-guards",
+          "gpu-passthrough",
+          "cpu-affinity",
+          "gpu-cdi-toolkits",
+          "nvidia-cdi-refresh",
+          "vm-gating",
+          "kdump-config",
+          "dns-config",
           "subuid-alloc",
           "generate-quadlets",
           "render-quadlets",
           "render-ports",
+          "ceph-k3s",
+          "k3s-selinux",
+          "selinux",
+          "moby-engine",
+          "fapolicyd-trust",
           "services",
+          "chrony-render",
+          "nut-render",
+          "firewall-ports",
+          "firewall",
+          "sshd-port",
+          "init-service",
           "mios-dropin-fanout",
+          "cosign-policy",
+          "uupd-installer",
+          "hardening",
+          "apply-boot-fixes",
+          "enable-log-copy-service",
+          "native-build",
+          "fonts",
+          "bake-coderun-sandbox",
           "tools",
+          "oh-my-posh",
+          "bake-fan-control",
+          "hermes-agent",
+          "model-prep",
+          "kargs-render",
+          "uki-render",
+          "composefs-verity",
+          "greenboot",
+          "boot-config",
+          "distribution",
+          "bake-plan",
+          "oscap-compliance",
+          "program-trust",
           "finalize",
+          "generate-sbom",
+          "strip-build-toolchain",
+          "export-sbom",
           "cleanup",
           "ssot-lint",
           "drift-checks",
@@ -554,28 +642,82 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
         ]
       },
       "dev": {
-        "summary": "the floor plus the development userspace",
+        "summary": "alias of core, to be deleted",
         "extends": [
           "core"
-        ],
-        "targets": [
-          "devcontainer"
-        ],
-        "package_sections": [
-          "devcontainer"
         ]
       },
       "full": {
-        "summary": "every enabled section and every registered phase",
+        "summary": "the core image plus the desktop, the apps and the users",
+        "extends": [
+          "core"
+        ],
         "all": true,
         "bake": 1,
         "targets": [
           "oci",
-          "wsl2",
-          "devcontainer",
-          "cloud",
-          "codespace"
-        ]
+          "wsl2"
+        ],
+        "adds": {
+          "kinds": [
+            "desktop",
+            "apps",
+            "users"
+          ],
+          "desktop": {
+            "sections": [
+              "gnome",
+              "gnome-flatpak-runtime",
+              "gnome-core-apps",
+              "phosh",
+              "hyprland",
+              "quickshell-build",
+              "tuigreet-build",
+              "console-pointer",
+              "shaderglass",
+              "gpu-mesa",
+              "remote-desktop",
+              "rdp-server-build",
+              "wayvnc-build",
+              "looking-glass-build"
+            ],
+            "phases": [
+              "gnome",
+              "gnome-remote-desktop",
+              "bake-hyprland",
+              "bake-quickshell",
+              "bake-portal",
+              "bake-kvmfr",
+              "bake-lookingglass-client",
+              "bake-wayvnc-upstream",
+              "bake-rdp-server",
+              "bake-remote-login"
+            ]
+          },
+          "apps": {
+            "sections": [
+              "gaming",
+              "steam",
+              "xbox",
+              "android",
+              "wintools",
+              "bloat"
+            ],
+            "phases": [
+              "flatpak-env",
+              "flatpak-bake"
+            ]
+          },
+          "users": {
+            "sections": [
+              "freeipa"
+            ],
+            "phases": [
+              "accounts-db",
+              "freeipa-client"
+            ]
+          }
+        }
       }
     },
     "image": {

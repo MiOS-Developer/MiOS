@@ -588,11 +588,13 @@ def cmd_check(root: str, ci: dict) -> int:
               file=sys.stderr)
     return 1 if viol else 0
 
-# The dev container IS the MiOS image plus container wiring, so anything that
-# would make it a different image is refused: a second stage, a FROM other than
-# the ARG, an ARG default other than [image].ref, a file brought in from the
-# build context, or a RUN that installs a package, toolchain or payload. A
-# component the devcontainer lacks belongs in the OS pipeline instead.
+# The dev container IS the MiOS core image plus container wiring, so anything
+# that would make it a different image is refused: a second stage, a FROM other
+# than the ARG, an ARG default (the base is the SSOT's, given by the caller), a
+# file brought in from the build context, or a RUN that installs a package,
+# toolchain or payload. A component the devcontainer lacks belongs in the OS
+# pipeline instead. Its base is the IDE's base ([ide].base_ref_key in every
+# devcontainer.json, [ide].base_local_key in the local build): one core image.
 DEV_CONTAINERFILE = ".devcontainer/Containerfile"
 _DEV_INSTALL = re.compile(
     r"\b(?:dnf5?|microdnf|yum|apt-get|apt|apk|zypper|rpm-ostree|flatpak)\s+(?:-\S+\s+)*"
@@ -605,8 +607,8 @@ _DEV_INSTALL = re.compile(
     r"|\bmios-mcp-server\b|\b[0-9]{2}-[a-z0-9-]+\.sh\b")
 
 
-def devcontainer_violations(text: str, image_ref: str) -> list:
-    """Every way `text` (a dev Containerfile) stops being [image].ref plus wiring."""
+def devcontainer_violations(text: str) -> list:
+    """Every way `text` (a dev Containerfile) stops being the caller's base plus wiring."""
     logical, buf = [], ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -629,9 +631,13 @@ def devcontainer_violations(text: str, image_ref: str) -> list:
         viol.append(f"devcontainer {logical[froms[0]]!r} is not FROM ${{MIOS_IMAGE_REF}}")
     first = froms[0] if froms else len(logical)
     args = [ln for ln in logical[:first] if re.match(r"ARG\s+MIOS_IMAGE_REF(?:=|\s|$)", ln, re.I)]
-    default = args[0].split("=", 1)[1].strip().strip("'\"") if args and "=" in args[0] else None
-    if default != image_ref:
-        viol.append(f"devcontainer ARG MIOS_IMAGE_REF default {default!r} differs from [image].ref {image_ref!r}")
+    if not args:
+        viol.append("devcontainer declares no ARG MIOS_IMAGE_REF before FROM")
+    for ln in args:
+        if "=" in ln:
+            default = ln.split("=", 1)[1].strip().strip("'\"")
+            viol.append(f"devcontainer ARG MIOS_IMAGE_REF carries the default {default!r}; the base is"
+                        f" [image].core_ref, given by the caller, never a literal in this file")
     for ln in logical:
         op = ln.split(None, 1)[0].upper()
         if op in ("COPY", "ADD"):
@@ -643,23 +649,51 @@ def devcontainer_violations(text: str, image_ref: str) -> list:
     return viol
 
 
+def _ssot_at(data: dict, dotted):
+    """The value at a dotted SSOT key, or None."""
+    node = data
+    for part in str(dotted or "").split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node
+
+
 def devcontainer_check(root: str) -> list:
-    """The repo's dev Containerfile against the SSOT, and the local build's layering."""
+    """The repo's dev Containerfile and every devcontainer.json against the SSOT core image."""
     with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
         data = tomllib.load(fh)
-    ref = (data.get("image") or {}).get("ref")
-    if not ref:
-        return ["[image].ref is empty -- the dev container has no image to be"]
+    ide = data.get("ide") or {}
+    ref_key, local_key = ide.get("base_ref_key"), ide.get("base_local_key")
+    core_ref = _ssot_at(data, ref_key)
+    if not core_ref or not _ssot_at(data, local_key):
+        return ["[ide].base_ref_key / base_local_key do not resolve -- the dev container has no core image to be"]
     path = os.path.join(root, DEV_CONTAINERFILE)
     if not os.path.isfile(path):
         return [f"{DEV_CONTAINERFILE} is missing"]
-    viol = devcontainer_violations(Path(path).read_text(encoding="utf-8"), ref)
+    viol = devcontainer_violations(Path(path).read_text(encoding="utf-8"))
     images = (data.get("build") or {}).get("images") or {}
     dev_arg = ((images.get("devcontainer") or {}).get("build_args") or {}).get("MIOS_IMAGE_REF")
-    if dev_arg != "build.images.os" or not (images.get("os") or {}).get("tag_key"):
-        viol.append(f"[build.images.devcontainer].build_args.MIOS_IMAGE_REF {dev_arg!r} does not name the"
-                    f" os target (build.images.os, which carries its tag): a local dev build would not"
-                    f" layer on the image it built")
+    if dev_arg != local_key:
+        viol.append(f"[build.images.devcontainer].build_args.MIOS_IMAGE_REF {dev_arg!r} is not the local"
+                    f" core build ([ide].base_local_key = {local_key!r}): a local dev build would not"
+                    f" layer on the core image")
+    dot = data.get("dotfiles") or {}
+    dc = dot.get("devcontainer") or {}
+    if dc.get("image_key") != ref_key:
+        viol.append(f"[dotfiles.devcontainer].image_key {dc.get('image_key')!r} is not the core image"
+                    f" reference ([ide].base_ref_key = {ref_key!r})")
+    built = [r for r in (dot.get("vscode") or {}).get("client_portable_surfaces") or []
+             if os.path.basename(r) == "devcontainer.json"]
+    for rel, kind in [(r, "build") for r in built] + [(r, "image") for r in dc.get("image_surfaces") or []]:
+        try:
+            doc = json.loads(Path(root, rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            viol.append(f"{rel} cannot be read as JSON ({type(exc).__name__})")
+            continue
+        have = (((doc.get("build") or {}).get("args") or {}).get("MIOS_IMAGE_REF")
+                if kind == "build" else doc.get("image"))
+        where = "build.args.MIOS_IMAGE_REF" if kind == "build" else "image"
+        if have != core_ref:
+            viol.append(f"{rel} {where} {have!r} is not the core image {core_ref!r} ({ref_key})")
     return viol
 
 

@@ -826,8 +826,8 @@ class TestHermesDashboardArtifact(unittest.TestCase):
 
 
 class TestDevImageWiring(unittest.TestCase):
-    """The dev container IS [image].ref: its Containerfile adds wiring only, so every
-    component it used to install by hand must come from the OS image pipeline."""
+    """The dev container IS the MiOS core image: its Containerfile adds wiring only and names no
+    image itself, so every component it used to install by hand must come from the OS image pipeline."""
 
     def setUp(self):
         with open(TOML, "rb") as f:
@@ -837,7 +837,7 @@ class TestDevImageWiring(unittest.TestCase):
         self.ci = _load_ci_suites()
 
     def test_dev_containerfile_is_the_image(self):
-        self.assertEqual(self.ci.devcontainer_violations(_read(DEV_CF), self.ref), [])
+        self.assertEqual(self.ci.devcontainer_violations(_read(DEV_CF)), [])
 
     def test_dev_containerfile_mutants_fail(self):
         cf = _read(DEV_CF)
@@ -847,13 +847,13 @@ class TestDevImageWiring(unittest.TestCase):
             "a toolchain": cf + "RUN rustup-init -y\n",
             "a hardcoded image": cf.replace("FROM ${MIOS_IMAGE_REF}", "FROM " + self.ref),
             "the CI harness": cf.replace("FROM ${MIOS_IMAGE_REF}", "FROM " + self.ci_ref),
-            "a stale default": cf.replace("MIOS_IMAGE_REF=" + self.ref, "MIOS_IMAGE_REF=ghcr.io/mios-dev/mios:0.2.4"),
+            "a literal default": cf.replace("ARG MIOS_IMAGE_REF\n", "ARG MIOS_IMAGE_REF=" + self.ref + "\n"),
             "files from the context": cf + "COPY usr/ /usr/\n",
         }
         for name, text in mutants.items():
             with self.subTest(name):
                 self.assertNotEqual(text, cf, name)
-                self.assertNotEqual(self.ci.devcontainer_violations(text, self.ref), [], name)
+                self.assertNotEqual(self.ci.devcontainer_violations(text), [], name)
 
     def test_setup_verify_is_fatal_and_install_is_reported(self):
         sh = _read(os.path.join(ROOT, ".devcontainer/setup-devcontainer.sh"))
@@ -1482,7 +1482,7 @@ save()
                 result, state = self._run(missing=helper)
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn("base image lacks required account helper", result.stderr)
-                self.assertIn("publish the current full MiOS image", result.stderr)
+                self.assertIn("publish the current MiOS core image", result.stderr)
                 self.assertEqual([], state["calls"])
                 self.assertEqual({}, state["users"])
 

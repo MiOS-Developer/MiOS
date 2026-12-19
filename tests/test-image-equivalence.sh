@@ -72,12 +72,13 @@ main() {
     if run 0 --profile core && grep -q '^\[image-equivalence\] clean' "$TMP/out"; then
         n="$(grep -o 'floor [0-9]* probe' "$TMP/out" | grep -o '[0-9]*' || echo 0)"
         if (( n >= 24 )); then pass "core is clean with a floor of $n probe(s)"; else fail "core floor is $n, below 24"; fi
-        if grep -q 'section:devcontainer' "$TMP/out"; then fail "core listed the devcontainer overlay"; else pass "core lists no devcontainer overlay"; fi
+        # The development userspace is part of the one core image.
+        if grep -q 'section:devcontainer ' "$TMP/out"; then pass "core lists the devcontainer overlay"; else fail "core did not list the devcontainer overlay"; fi
     else
         fail "core is not clean"
     fi
 
-    # Every image kind, the devcontainer included, is the full profile.
+    # The full image is built on core, so it carries the same overlay.
     if run 0 --profile full && grep -q 'section:devcontainer ' "$TMP/out"; then
         pass "full lists the devcontainer overlay: $(grep -o 'overlays: [^;]*' "$TMP/out" | cut -c1-120)"
     else
