@@ -101,6 +101,38 @@ the SSD from the build host instead:
 3. Put the SSD back in the PS5 and boot PS5 OS once (step 3 above), then send
    the loader with the stick in.
 
+### Both disks in one go from a build host
+
+`flash` runs `make-stick` and `m2-install` from another machine. Before it erases anything it
+checks both disks by model, m2-init's table, and the image. One image, the core MiOS image plus
+the PS5 layer, serves every console:
+
+```sh
+just ps5                                  # the core image plus the PS5 layer (on the build machine)
+sudo mios-ps5 send user@host              # optional: copy it to the machine the disks are plugged into
+lsblk -do NAME,SIZE,TRAN,MODEL            # find the two disks
+sudo MIOS_PS5_M2_DISK=/dev/sdY mios-ps5 m2-init      # once per SSD, after PS5 OS formatted it
+sudo mios-ps5 -y flash --stick /dev/sdX --stick-model "STORE N GO" \
+    --disk /dev/sdY --disk-model EQ790 --target-imgref <registry ref> \
+    --tailnet authkey.txt --log /var/tmp/ps5-flash.log &
+mios-ps5 watch /var/tmp/ps5-flash.log sdY            # in another terminal
+```
+
+After `m2-init`, do the PS5 OS check in step 3 of "M.2 SSD" before flashing.
+
+- **Space.** `send` needs 2.5 times the image free in `--remote-tmp` and once the image in the
+  store. `flash` needs room for the image's largest layer in `TMPDIR` (default `/var/tmp`). Both
+  stop with the numbers when there is too little; point them at a bigger disk.
+- **Bound images.** bootc copies every service container the image binds from the build host's
+  root store, and stops when one is missing. `flash` lists the missing ones first. With
+  `--without-bound-images` it installs a derived image that binds none: each container is then
+  pulled when its service first starts. `localhost/` images are in no registry, so `flash` names
+  the ones to copy over by hand.
+- **Upgrades.** `bootc upgrade` follows `--target-imgref`. A `localhost/` image cannot be pulled
+  from the console. With `--without-bound-images`, an upgrade brings the full image's bindings back.
+- `flash` never deletes the files given to `--wifi` and `--tailnet`. Shred them yourself.
+- `--log` ends with `EXIT <code>`; 0 means everything asked for was written.
+
 ## Hotspot and tailnet
 
 The PS5 joins a Windows Mobile Hotspot (WPA2) over Wi-Fi, then the tailnet.

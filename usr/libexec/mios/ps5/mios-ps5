@@ -12,6 +12,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 YES=
+NO_BOUND=
 
 die() { echo "mios-ps5: $*" >&2; exit 1; }
 log() { echo "mios-ps5: $*" >&2; }
@@ -38,10 +39,18 @@ On a PC or on the PS5:
                          NetworkManager keyfile for the hotspot (0600)
   tailnet <authkey-file> [--root DIR]
                          one-shot tailnet enrollment via mios-tailscale-sync
+  send <[user@]host> [--image REF] [--remote-tmp DIR]
+                         copy the image into another machine's root podman store
+  flash [--stick DEV --stick-model TEXT] [--disk DEV --disk-model TEXT]
+        [--image REF] [--rescue REF|none] [--autoloader DIR] [--wifi SSID PSK-FILE]
+        [--tailnet KEY-FILE] [--target-imgref REF] [--log FILE]
+                         make-stick and m2-install in one go, from another machine;
+                         checks both disks and the image before erasing anything
+  watch <log> [dev]      follow a flash log, with GB written to dev and MB/s
 
 On the PS5, booted from the stick:
   m2-init                partition the M.2 SSD (PS5 OS must have formatted it)
-  m2-install [IMGREF] [--target-imgref REF]
+  m2-install [IMGREF] [--target-imgref REF] [--wifi SSID PSK-FILE] [--tailnet KEY-FILE]
                          bootc install onto the SSD; IMGREF is registry:REF,
                          oci-archive:PATH or containers-storage:REF
 
@@ -50,7 +59,9 @@ Internal (image build and units):
   clock-sync  gaming-session [--nested]
   tailnet-cleanup
 
-Options: -y/--yes skips the ERASE confirmation.
+Options: -y/--yes skips the ERASE confirmation. --without-bound-images installs an
+image without its preloaded service containers (they are pulled on first start).
+TMPDIR (default /var/tmp) needs room for the image's largest layer.
 EOF
     exit 2
 }
@@ -784,11 +795,41 @@ imgrefs() {
     TGT="$tgt"
 }
 
+# What makes bootc install of $SRC fail half way, checked before anything is
+# erased: room for the largest layer in TMPDIR, and the bound images, which bootc
+# takes from this machine's store. --without-bound-images points $SRC at a copy
+# of the image that names none.
+check_source() {
+    local img need free missing
+    case "$SRC" in containers-storage:*) img="${SRC#containers-storage:}" ;; *) return 0 ;; esac
+    podman image exists "$img" || die "no image $img in root's podman store"
+    need="$(podman history --format json "$img" |
+        python3 -c 'import json,sys; print(max((int(l.get("size") or 0) for l in json.load(sys.stdin)), default=0))')"
+    free="$(df -B1 --output=avail "${TMPDIR:-/var/tmp}" | tail -n 1 | tr -d ' ')"
+    [ "$free" -gt $((need + need / 20)) ] ||
+        die "${TMPDIR:-/var/tmp} has $((free / 1000000000)) GB free; the largest layer of $img needs $((need / 1000000000)) GB. Set TMPDIR to a bigger disk"
+    missing="$(podman run --rm --network none --entrypoint /bin/sh "$img" -c \
+        'cat /usr/lib/bootc/bound-images.d/* 2>/dev/null | sed -n "s/^Image=//p" | sort -u' |
+        while read -r i; do podman image exists "$i" </dev/null || echo "$i"; done)"
+    if [ -n "$NO_BOUND" ]; then
+        case "$img" in *@*) die "--without-bound-images needs a tag, not a digest: $img" ;; esac
+        printf 'FROM %s\nRUN rm -rf /usr/lib/bootc/bound-images.d && mkdir /usr/lib/bootc/bound-images.d\n' "$img" |
+            podman build -q --pull=never --network=none -t "$img-unbound" - >/dev/null || die "cannot derive $img-unbound"
+        SRC="containers-storage:$img-unbound"
+        log "installs $img-unbound: service containers are pulled on first start"
+        [ -z "$missing" ] || printf '%s\n' "$missing" | grep '^localhost/' |
+            sed 's/^/mios-ps5: not in any registry, copy it over yourself: /' >&2 || true
+    elif [ -n "$missing" ]; then
+        printf '%s\n' "$missing" | sed 's/^/mios-ps5: missing bound image: /' >&2
+        die "bootc needs every bound image of $img in this machine's root store. Load them, or use --without-bound-images"
+    fi
+}
+
 # bootc install to-filesystem of SRC into the mounted MNT, rooted at LABEL.
 # On a booted bootc host, bootc runs here (like psboot's ps5-install);
 # elsewhere in a container of the image (like make-disk.sh).
 bootc_install() {
-    local mnt="$1" label="$2" img
+    local mnt="$1" label="$2" img spool rc=0
     local common=(--root-mount-spec="LABEL=$label" --target-imgref "$TGT" "${TGT_ARGS[@]}"
         --skip-fetch-check --bootloader=none)
     log "bootc install $SRC -> $mnt (LABEL=$label, follows $TGT)"
@@ -801,9 +842,15 @@ bootc_install() {
             *) die "$SRC: off a booted bootc host only registry: and containers-storage: images install" ;;
         esac
         command -v podman >/dev/null || die "podman is needed to run bootc install here"
+        # bootc copies each layer to /var/tmp first. Without this mount that is the
+        # container's own layer, on the disk that holds the image store.
+        spool="$(mktemp -d "${TMPDIR:-/var/tmp}/mios-ps5-spool.XXXXXX")"
         podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
             -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$mnt:/target" \
-            "$img" bootc install to-filesystem "${common[@]}" /target
+            -v "$spool:/var/tmp" \
+            "$img" bootc install to-filesystem "${common[@]}" /target || rc=$?
+        rm -rf "$spool"
+        [ "$rc" = 0 ] || die "bootc install of $SRC failed ($rc)"
     fi
     # Mount point for boot-efi.mount: /boot is read-only once booted, and
     # with --bootloader=none bootc does not make it.
@@ -849,13 +896,15 @@ make_stick() {
     fat_mib="$(cfg fat_mib 512)"
     rescue="${rescue:-${image:-containers-storage:$(cfg image localhost/mios-ps5:latest)}}"
 
+    if [ "$rescue" != none ]; then imgrefs "$rescue" ""; check_source; fi
+
     log "$dev: p1 ext4 $RESCUE_LABEL (${rescue}), p2 FAT32 $FAT_LABEL/$FAT_PARTLABEL 1..${fat_mib} MiB"
     confirm "This erases everything on $dev."
 
     t="$(mktemp -d)"
     # shellcheck disable=SC2064 # expand now
     # rmdir, never rm -rf: a mount that would not let go keeps its files.
-    trap "umount '$t/fat' '$t/root' 2>/dev/null; rm -rf '$t/boot'; rmdir '$t/fat' '$t/root' '$t'" EXIT
+    trap "umount '$t/fat' '$t/root' 2>/dev/null || true; rm -rf '$t/boot'; rmdir '$t/fat' '$t/root' '$t'" EXIT
     mkdir -p "$t/fat" "$t/root" "$t/boot"
     if [ -n "${BOOT_DIR:-}" ]; then
         cp "$BOOT_DIR/bzImage" "$BOOT_DIR/initrd.img" "$t/boot/"
@@ -873,17 +922,19 @@ EOF
     partprobe "$dev" 2>/dev/null || blockdev --rereadpt "$dev" || true
     udevadm settle 2>/dev/null || sleep 2
     p1="$(part "$dev" 1)" p2="$(part "$dev" 2)"
+    # The old partitions' signatures survive the new table, and udev reports them
+    # until it has looked again: clear them, and name the type on every mount.
+    wipefs -a -q "$p1" "$p2"
     mkfs.ext4 -q -F -L "$RESCUE_LABEL" -O "$(cfg mkfs_ext4_features verity)" -m 1 "$p1"
     mkfs.vfat -F 32 -n "$FAT_LABEL" "$p2" >/dev/null
 
     if [ "$rescue" != none ]; then
-        imgrefs "$rescue" ""
-        mount "$p1" "$t/root"
+        mount -t ext4 "$p1" "$t/root"
         bootc_install "$t/root" "$RESCUE_LABEL"
         umount "$t/root"
     fi
 
-    mount "$p2" "$t/fat"
+    mount -t vfat "$p2" "$t/fat"
     cp "$t/boot/bzImage" "$t/boot/initrd.img" "$t/fat/"
     cfg vram 0x40000000 > "$t/fat/vram.txt"
     if [ -n "$netinst" ]; then
@@ -940,11 +991,12 @@ root_image() {
     need_root
     command -v zstd >/dev/null || die "zstd is needed"
     imgrefs "${image:-containers-storage:$(cfg image localhost/mios-ps5:latest)}" "$tgt"
+    check_source
     img="${out%.zst}"
     t="$(mktemp -d)"
     loop=""
     # shellcheck disable=SC2064 # expand now
-    trap "umount '$t/root' 2>/dev/null; [ -z \"\$loop\" ] || losetup -d \"\$loop\"; rmdir '$t/root' '$t'" EXIT
+    trap "umount '$t/root' 2>/dev/null || true; [ -z \"\$loop\" ] || losetup -d \"\$loop\"; rmdir '$t/root' '$t'" EXIT
     mkdir -p "$t/root" "$(dirname "$out")"
     rm -f "$img" "$out"
     truncate -s "$size" "$img"
@@ -1007,7 +1059,7 @@ stage_image() {
     if [ -b "$where" ]; then
         t="$(mktemp -d)"
         # shellcheck disable=SC2064 # expand now
-        trap "umount '$t' 2>/dev/null; rmdir '$t'" EXIT
+        trap "umount '$t' 2>/dev/null || true; rmdir '$t'" EXIT
         mount "$(part "$where" 1)" "$t"
         dest="$(var_of "$t")/lib/mios/ps5/$name"
     else
@@ -1156,30 +1208,38 @@ print("%s:%s" % (t, img["image"]) if img.get("image") else "")' 2>/dev/null || t
 }
 
 m2_install() {
-    local ref="" tgt="" p t fat="" k s hotspot
+    local ref="" tgt="" p t fat="" k s hotspot ssid="" pskf="" keyf=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --target-imgref) tgt="$2"; shift ;;
+            --wifi) ssid="$2"; pskf="$3"; shift 2 ;;
+            --tailnet) keyf="$2"; shift ;;
             -*) usage ;;
             *) [ -z "$ref" ] || usage; ref="$1" ;;
         esac
         shift
     done
     need_root
+    [ -z "$ssid" ] || [ -f "$pskf" ] || die "no passphrase file $pskf"
+    [ -z "$keyf" ] || [ -s "$keyf" ] || die "no tailnet key in $keyf"
     m2_partition
     findmnt -rn -S "$p" >/dev/null && die "$p is mounted"
     ref="${ref:-$(default_imgref)}"
     imgrefs "$ref" "$tgt"
+    check_source
     log "installs $SRC to $p (LABEL=$ROOT_LABEL)"
     confirm "This erases $p."
 
     t="$(mktemp -d)"
     # shellcheck disable=SC2064 # expand now
-    trap "umount '$t/root' '$t/fat' 2>/dev/null; rmdir '$t/root' '$t/fat' '$t'; [ -z '$M2_LOOP' ] || losetup -d '$M2_LOOP'" EXIT
+    trap "umount '$t/root' '$t/fat' 2>/dev/null || true; rmdir '$t/root' '$t/fat' '$t'; [ -z '$M2_LOOP' ] || losetup -d '$M2_LOOP'" EXIT
     mkdir -p "$t/root" "$t/fat"
+    wipefs -a -q "$p"
     mkfs.ext4 -q -F -L "$ROOT_LABEL" -O "$(cfg mkfs_ext4_features verity)" "$p"
-    mount "$p" "$t/root"
+    mount -t ext4 "$p" "$t/root"
     bootc_install "$t/root" "$ROOT_LABEL"
+    if [ -n "$ssid" ]; then wifi "$ssid" "$pskf" --root "$t/root"; fi
+    if [ -n "$keyf" ]; then tailnet "$keyf" --root "$t/root"; fi
 
     # Carry the hotspot connection over, so the SSD system is online at once.
     hotspot="$(cfg hotspot_connection mios-ps5-hotspot).nmconnection"
@@ -1191,11 +1251,12 @@ m2_install() {
 
     # The FAT: stage-1 runs its kernel, which must see the SSD, so it is the
     # installed image's kernel and stage-1, not whatever made the stick.
-    if findmnt -rn /boot/efi >/dev/null; then
+    # On another machine /boot/efi is that machine's own ESP: never write there.
+    if [ "$(findmnt -rno PARTLABEL /boot/efi 2>/dev/null)" = "$FAT_PARTLABEL" ]; then
         fat=/boot/efi
     else
         [ -b "/dev/disk/by-partlabel/$FAT_PARTLABEL" ] || die "no loader partition ($FAT_PARTLABEL): is the stick in?"
-        mount "/dev/disk/by-partlabel/$FAT_PARTLABEL" "$t/fat"
+        mount -t vfat "/dev/disk/by-partlabel/$FAT_PARTLABEL" "$t/fat"
         fat="$t/fat"
     fi
     k="$(find "$t/root/ostree/deploy" -path '*/deploy/*/usr/lib/modules/*/vmlinuz' 2>/dev/null | head -n 1)"
@@ -1211,6 +1272,146 @@ m2_install() {
     sync
     cat "$fat/cmdline.txt"
     log "done. Reboot: stage-1 starts LABEL=$ROOT_LABEL, and LABEL=$RESCUE_LABEL when it is missing."
+}
+
+# ------------------------------------------------- from another machine
+
+# REF into HOST's root podman store as a zstd stream. podman load keeps the
+# stream, the unpacked archive and every layer in its TMPDIR at the same time
+# (2.4 times the image, measured), so the room is checked before sending.
+send() {
+    local host="" image="" rtmp=/var/tmp size id have
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --image) image="$2"; shift ;;
+            --remote-tmp) rtmp="$2"; shift ;;
+            -*) usage ;;
+            *) [ -z "$host" ] || usage; host="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$host" ] || usage
+    case "$rtmp" in /*) ;; *) die "--remote-tmp takes an absolute path" ;; esac
+    need_root
+    command -v zstd >/dev/null || die "zstd is needed"
+    image="${image:-$(cfg image localhost/mios-ps5:latest)}"
+    image="${image#containers-storage:}"
+    size="$(podman image inspect --format '{{.Size}}' "$image")" || die "no image $image"
+    id="$(podman image inspect --format '{{.Id}}' "$image")"
+    ssh -o BatchMode=yes "$host" sudo -n bash -s -- "$size" "$(printf %q "$rtmp")" <<'EOF' || die "nothing sent"
+set -eu
+size="$1" tmp="$2" store="$(podman info --format '{{.Store.GraphRoot}}')"
+room() { df -B1 --output=avail "$1" | tail -n 1 | tr -d ' '; }
+t=$((size * 5 / 2)) s=$((size * 21 / 20))
+[ "$(stat -c %d "$tmp")" != "$(stat -c %d "$store")" ] || s=$((s + t))
+[ "$(room "$tmp")" -ge "$t" ] || { echo "$tmp has $(($(room "$tmp") / 1000000000)) GB free, needs $((t / 1000000000)) (--remote-tmp names another)" >&2; exit 1; }
+[ "$(room "$store")" -ge "$s" ] || { echo "$store has $(($(room "$store") / 1000000000)) GB free, needs $((s / 1000000000))" >&2; exit 1; }
+EOF
+    log "sending $image ($((size / 1000000000)) GB) to $host"
+    # shellcheck disable=SC2029 # rtmp expands here, quoted for the far shell
+    podman save --format docker-archive "$image" | zstd -q -T0 -3 |
+        ssh -o BatchMode=yes -o ServerAliveInterval=30 "$host" \
+            "T=\$(sudo -n mktemp -d $(printf %q "$rtmp")/mios-ps5-load.XXXXXX) && { sudo -n env TMPDIR=\"\$T\" podman load; r=\$?; sudo -n rm -rf \"\$T\"; exit \$r; }"
+    # shellcheck disable=SC2029
+    have="$(ssh -o BatchMode=yes "$host" "sudo -n podman image inspect --format '{{.Id}}' $(printf %q "$image")")"
+    [ "$have" = "$id" ] || die "$host has $image as $have, not $id"
+    log "done: $host has $image ($id)"
+}
+
+# DEV is a whole, unmounted disk whose model contains TEXT: device names move
+# between boots and replugs, so the name alone never decides what is erased.
+want_disk() {
+    local dev="$1" text="$2" model
+    [ -n "$text" ] || die "name the model of $dev too (lsblk -dno MODEL $dev)"
+    [ "$(lsblk -dnro TYPE "$dev" 2>/dev/null)" = disk ] || die "$dev is not a whole disk"
+    model="$(lsblk -dno MODEL "$dev")"
+    case "$model" in *"$text"*) ;; *) die "$dev is '$model', not '$text'. Nothing written" ;; esac
+    check_free_disk "$dev"
+}
+
+# The stick and the SSD (in a USB enclosure, after m2-init) from a build host.
+flash() {
+    local self stick="" smodel="" disk="" dmodel="" image="" tgt="" rescue=none logf="" sargs=() dargs=() opts=(--yes)
+    self="${BASH_SOURCE[0]}"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --stick) stick="$2"; shift ;;
+            --stick-model) smodel="$2"; shift ;;
+            --disk) disk="$2"; shift ;;
+            --disk-model) dmodel="$2"; shift ;;
+            --image) image="$2"; shift ;;
+            --rescue) rescue="$2"; shift ;;
+            --autoloader) sargs+=(--autoloader "$2"); shift ;;
+            --target-imgref) tgt="$2"; dargs+=(--target-imgref "$2"); shift ;;
+            --wifi) [ -s "$3" ] || die "no passphrase in $3"; dargs+=(--wifi "$2" "$3"); shift 2 ;;
+            --tailnet) [ -s "$2" ] || die "no tailnet key in $2"; dargs+=(--tailnet "$2"); shift ;;
+            --log) logf="$2"; shift ;;
+            *) usage ;;
+        esac
+        shift
+    done
+    [ -n "$stick$disk" ] || usage
+    need_root
+    if [ -n "$logf" ]; then exec >>"$logf" 2>&1; fi
+    trap 'echo "EXIT $? $(date -Is)"' EXIT
+    image="${image:-$(cfg image localhost/mios-ps5:latest)}"
+    image="${image#containers-storage:}"
+    [ -z "$stick" ] || want_disk "$stick" "$smodel"
+    if [ -n "$disk" ]; then
+        want_disk "$disk" "$dmodel"
+        [ "$stick" != "$disk" ] || die "--stick and --disk are the same disk"
+        [ -n "$stick" ] || [ -b "/dev/disk/by-partlabel/$FAT_PARTLABEL" ] || die "no loader partition ($FAT_PARTLABEL): is the stick in?"
+        local p
+        M2_DISK="$disk"
+        m2_partition
+        [ -z "$M2_LOOP" ] || losetup -d "$M2_LOOP"
+        imgrefs "containers-storage:$image" "$tgt"
+        check_source
+        [ -n "$tgt" ] || [ -n "$(cfg target_imgref '')" ] || log "WARNING: no --target-imgref: bootc upgrade will have nothing to pull"
+    fi
+    confirm "This erases ${stick:+$stick ($(lsblk -dno MODEL "$stick"))}${stick:+${disk:+ and }}${disk:+partition 1 of $disk ($(lsblk -dno MODEL "$disk"))}."
+    [ -z "$NO_BOUND" ] || opts+=(--without-bound-images)
+    if [ -n "$stick" ]; then
+        log "=== $(date +%T) stick $stick"
+        bash "$self" "${opts[@]}" make-stick "$stick" --image "$image" --rescue "$rescue" "${sargs[@]}"
+    fi
+    if [ -n "$disk" ]; then
+        log "=== $(date +%T) SSD $disk"
+        MIOS_PS5_M2_DISK="$disk" bash "$self" "${opts[@]}" m2-install "containers-storage:$image" "${dargs[@]}"
+    fi
+    log "=== $(date +%T) DONE: ${stick:+stick }${disk:+SSD }written"
+}
+
+# LOG as it grows, above a status line that moves while a step prints nothing.
+watch_log() {
+    local logf="$1" dev="${2:-}" pos=0 size now last=0 w prev="" s
+    dev="${dev#/dev/}"
+    [ -f "$logf" ] || die "no log $logf"
+    size="$(stat -c %s "$logf")"
+    if [ "$size" -gt 2000 ]; then pos=$((size - 2000)); fi
+    while :; do
+        size="$(stat -c %s "$logf" 2>/dev/null || echo 0)"
+        [ "$size" -ge "$pos" ] || pos=0
+        if [ "$size" -gt "$pos" ]; then
+            printf '\r\033[K'
+            tail -c "+$((pos + 1))" "$logf" | head -c $((size - pos)) | tr '\r' '\n'
+            pos="$size"
+        fi
+        s="$(date +%T)"
+        if [ -n "$dev" ]; then
+            if w="$(awk '{print $7}' "/sys/class/block/$dev/stat" 2>/dev/null)" && [ -n "$w" ]; then
+                now="$(date +%s)"
+                s+="$(awk -v w="$w" -v p="${prev:-$w}" -v t=$((now - last)) -v d="$dev" \
+                    'BEGIN { printf "  %s: %.2f GB written, %.0f MB/s", d, w * 512 / 1e9, (t > 0) ? (w - p) * 512 / 1e6 / t : 0 }')"
+                prev="$w" last="$now"
+            else
+                s+="  $dev is NOT CONNECTED"
+            fi
+        fi
+        s+="  log quiet $(($(date +%s) - $(stat -c %Y "$logf" 2>/dev/null || date +%s))) s"
+        printf '\r\033[K%s' "$s"
+        sleep "${WATCH_SECONDS:-2}"
+    done
 }
 
 # ---------------------------------------------------------------- network
@@ -1311,6 +1512,7 @@ args=()
 for a in "$@"; do
     case "$a" in
         -y|--yes) YES=1 ;;
+        --without-bound-images) NO_BOUND=1 ;;
         -h|--help) usage ;;
         *) args+=("$a") ;;
     esac
@@ -1325,6 +1527,9 @@ case "$cmd" in
     stage-image) stage_image "${args[@]}" ;;
     m2-init) [ "${#args[@]}" -eq 0 ] || usage; m2_init ;;
     m2-install) m2_install "${args[@]}" ;;
+    send) send "${args[@]}" ;;
+    flash) flash "${args[@]}" ;;
+    watch) [ "${#args[@]}" -ge 1 ] || usage; watch_log "${args[@]}" ;;
     wifi) need_root; wifi "${args[@]}" ;;
     tailnet) need_root; tailnet "${args[@]}" ;;
     tailnet-cleanup) tailnet_cleanup ;;
