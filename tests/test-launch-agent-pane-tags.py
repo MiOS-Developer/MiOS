@@ -29,6 +29,8 @@ sys.path.insert(0, str(ROOT / "usr/lib/mios"))
 TAGS = ("@mios-agent-kind", "@mios-agent-role", "@mios-agent-state")
 TAG_FORMAT = "|".join("#{" + tag + "}" for tag in TAGS)
 AGENT = "stub-agent"
+LAUNCH_ID = "a" * 64
+OTHER_LAUNCH_ID = "b" * 64
 LIVE_SOCKET = os.environ.get("TMUX", "").rsplit(",", 2)[0]
 
 
@@ -81,7 +83,7 @@ class LaunchAgentPaneTags(unittest.TestCase):
         for tag, value in zip(TAGS, (kind, role, state)):
             self.tmux("set-option", "-p", "-t", self.pane, tag, value)
 
-    def launch(self, role_env=None):
+    def launch(self, role_env=None, launch_id=None):
         server = self.server
         row = {"name": AGENT, "kind": "native", "runtime_backend": "cloud"}
         merged = {"keybindings": {"socket_name": "mios-test-not-this-socket",
@@ -91,6 +93,8 @@ class LaunchAgentPaneTags(unittest.TestCase):
                "TMUX_PANE": self.pane, "STUB_SEEN": str(self.seen)}
         if role_env:
             env["MIOS_AGENT_ROLE"] = role_env
+        if launch_id:
+            env["MIOS_WORKER_LAUNCH_ID"] = launch_id
         with mock.patch.object(server, "_agent_cli_config",
                                return_value={"tools": [row], "linux_prefix": str(self.tmp)}), \
              mock.patch.object(server.mios_toml, "emit_exports", return_value={
@@ -127,6 +131,35 @@ class LaunchAgentPaneTags(unittest.TestCase):
         during = self.launch()
         self.assertEqual(during, "codex|worker|waiting")
         self.assertEqual(self.tags(), "codex|worker|waiting")
+
+    def test_nested_launch_in_designated_worker_pane_keeps_tags(self):
+        self.tag_pane("codex", "worker", "running")
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-worker-launch-id", LAUNCH_ID)
+        during = self.launch()
+        self.assertEqual(during, "codex|worker|running")
+        self.assertEqual(self.tags(), "codex|worker|running")
+
+    def test_foreign_launch_id_in_worker_pane_keeps_tags(self):
+        self.tag_pane("codex", "worker", "running")
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-worker-launch-id", LAUNCH_ID)
+        # The worker adapter refuses a launch id that is not this pane's; the
+        # refusal must not cost the pane its tags either.
+        with self.assertRaises(self.server.mios_worker_launch.Blocked):
+            self.launch(launch_id=OTHER_LAUNCH_ID)
+        self.assertFalse(self.seen.exists(), "the stub must not run under a foreign launch id")
+        self.assertEqual(self.tags(), "codex|worker|running")
+
+    # -- the worker's own designated launch: tagged by the controller, still ours --
+
+    def test_worker_own_launch_sets_kind_and_clears_tags(self):
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-agent-role", "worker")
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-agent-state", "running")
+        self.tmux("set-option", "-p", "-t", self.pane, "@mios-worker-launch-id", LAUNCH_ID)
+        with mock.patch.object(self.server.mios_worker_launch, "run_cli",
+                               side_effect=lambda api, argv: subprocess.call(argv)):
+            during = self.launch(role_env="worker", launch_id=LAUNCH_ID)
+        self.assertEqual(during, AGENT + "|worker|running")
+        self.assertEqual(self.tags(), "||")
 
     # -- the pane's own agent in an untagged pane: unchanged behaviour ----------
 
