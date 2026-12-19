@@ -277,7 +277,9 @@ function appLinks(ctx             , app                                         
     else out.push({ href: app.scheme + "://localhost:" + port + app.path, via: "localhost" });
   }
   const svc = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path) : "";
-  if (svc) out.push({ href: svc, via: "service" });
+  const shared = (ssot.home.shared_links || []).includes(app.portKey);
+  if (svc && shared) out.unshift({ href: svc, via: "service" });
+  else if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
     if (app.portKey === "guacamole_web") out.unshift({ href: "/portal/desktop", via: "desktop" });
@@ -825,6 +827,7 @@ function terminalView(f       , hosts           )                    {
       online: n.online,
       local: n.local,
       error: n.error || "",
+      note: n.note || "",
       sessions: n.sessions || [],
       web: h ? h.terminal : "",
       ssh: h ? h.ssh : "",
@@ -1890,7 +1893,7 @@ function renderTerminals(view      )         {
   const nodes = t.nodes.length
     ? '<div class="mh-grid">' + t.nodes.map((n) => '<div class="mh-card' + (n.online ? "" : " off") + '"><h3>' + dot(n.online ? "ok" : "muted") + '<span class="mh-t">' + esc(n.name) + "</span>" +
       (n.local ? badge("this machine") : "") + badge(n.sessions.length + (n.sessions.length === 1 ? " session" : " sessions")) + "</h3>" +
-      (n.error ? '<div class="mh-warning">' + esc(n.error) + "</div>" : "") +
+      (n.error ? '<div class="mh-warning">' + esc(n.error) + "</div>" : n.note ? '<div class="mh-meta"><span>' + esc(n.note) + "</span></div>" : "") +
       (n.sessions.length ? '<ul class="mh-sessions">' + n.sessions.map((s) => "<li>" + dot(s.unavailable ? "muted" : s.attached ? "ok" : "warn") +
         "<code>" + esc(s.name) + "</code>" + badge(s.windows + (s.windows === 1 ? " window" : " windows")) + (s.attached ? badge("attached", "ok") : "") +
         (s.unavailable ? badge(s.unavailable) : "") + "</li>").join("") + "</ul>" : '<p class="mh-empty">No tmux-os sessions.</p>') +
@@ -2626,6 +2629,7 @@ function wordsOf(root           )                {
     groups: tables(s.groups).map((g) => ({ id: words(g.id), label: words(g.label), text: words(g.text), applies: words(g.applies), tables: texts(g.tables) })),
     cards: tables(s.cards).map((c) => ({ group: words(c.group), label: words(c.label), text: words(c.text), keys: texts(c.keys) })),
     essentials: texts(s.essentials), fields,
+    levels: { admin: texts(valueAt(s, ["levels", "admin"])), extras: texts(valueAt(s, ["levels", "extras"])) }, hostTier: texts(valueAt(s, ["tiers", "host"])),
     palettes: tables(s.palettes).map((p) => ({ label: words(p.label), colors: isTable(p.colors) ? p.colors : newTable() })),
     apps: tables(s.apps).map((a) => ({ id: words(a.id), label: words(a.label), text: words(a.text), group: words(a.group) })),
     fixed: texts(s.fixed),
@@ -2990,8 +2994,22 @@ function renderSetup(m               , base        , step = -1)         {
       '<li><a class="mh-set-link" href="' + esc(settingsHref(base, g.id)) + '"><span><b>' + esc(g.label) + "</b><small>" + esc(g.text) + '</small></span><span aria-hidden="true">›</span></a></li>').join("") + "</ul>";
 }
 
+function levelOf(m               , path          )                                {
+  const id = pathId(path), has = (l          ) => l.some((p) => id === p || id.startsWith(p + "."));
+  return has(m.words.levels.admin) ? "admin" : has(m.words.levels.extras) ? "extras" : "common";
+}
+
+function tierOf(m               , path          )                  {
+  const id = pathId(path);
+  return m.words.hostTier.some((p) => id === p || id.startsWith(p + ".")) ? "host" : "user";
+}
+
 function renderGroup(m               , base        , g               )         {
-  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + '</h2><ul class="mh-set-links">' + g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length).map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+  const shown = g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length);
+  const list = (ts          ) => '<ul class="mh-set-links">' + ts.map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+  const fold = (label        , ts          ) => (ts.length ? '<details class="mh-set-fold"><summary>' + esc(label) + "</summary>" + list(ts) + "</details>" : "");
+  const at = (l        ) => shown.filter((t) => levelOf(m, [t]) === l);
+  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + "</h2>" + list(at("common")) + fold("Admin settings", at("admin")) + fold("Extras", at("extras"));
 }
 
 function valueText(m               , path          , v                       )         {

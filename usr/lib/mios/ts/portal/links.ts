@@ -88,7 +88,8 @@ function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: strin
 /**
  * Every link of one app, best first. The primary is the serve route on this node's MagicDNS name, else
  * [portal].public_host:port, else the host the client reached the Portal by with the app's port, else
- * localhost. Alternates: the tailnet-wide named service, then agent-pipe's same-origin proxy.
+ * localhost. Alternates: the tailnet-wide named service (first of all for a [portal.home].shared_links app), then
+ * agent-pipe's same-origin proxy.
  */
 export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: string; scheme: string; path: string }): Link[] {
   const { ssot } = ctx;
@@ -104,7 +105,10 @@ export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: stri
     else out.push({ href: app.scheme + "://localhost:" + port + app.path, via: "localhost" });
   }
   const svc = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path) : "";
-  if (svc) out.push({ href: svc, via: "service" });
+  // [portal.home].shared_links: one address for every device, whichever machine the tailnet sends it to.
+  const shared = (ssot.home.shared_links || []).includes(app.portKey);
+  if (svc && shared) out.unshift({ href: svc, via: "service" });
+  else if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
     // The desktop gateway opens first in the Portal's own full-screen desktop page (a phone gets the desktop, not

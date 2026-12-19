@@ -97,6 +97,19 @@ test("without a route the app opens on host:port, the public host, or localhost"
   assert.deepEqual(pub[0], { href: "https://mios.example.test:8900/", via: "public" });
 });
 
+test("a [portal.home].shared_links app opens at its one tailnet-wide address first, and keeps the others", () => {
+  const f = facts();
+  const app = { portKey: "open_webui", routeId: "open_webui", scheme: "http", path: "/" };
+  const own = appLinks(ctx(f), app);
+  assert.notEqual(own[0].via, "service", "without the setting this machine's own address comes first");
+  f.ssot.home.shared_links = ["open_webui"];
+  const shared = appLinks(ctx(f), app);
+  assert.equal(shared[0].via, "service");
+  assert.deepEqual(shared.slice(1), own.filter((l) => l.via !== "service"));
+  f.ssot.services.enabled = false;
+  assert.equal(appLinks(ctx(f), app)[0].via, own[0].via, "no shared address: this machine's own");
+});
+
 test("alternates: the tailnet-wide named service, then the Portal's same-origin proxy", () => {
   const f = facts();
   const owui = appLinks(ctx(f), { portKey: "open_webui", routeId: "open_webui", scheme: "http", path: "/" });

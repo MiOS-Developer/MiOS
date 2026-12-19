@@ -108,6 +108,7 @@ def home_config(merged: Json) -> Optional[Json]:
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
             "hosts_show_offline": h["hosts_show_offline"], "pins": portal_person.pins(_strs(h.get("pins"))),
+            "shared_links": _strs(h.get("shared_links")),
             "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True,
             "history_samples": mesh_limits(merged)[1]}
 
@@ -156,18 +157,22 @@ def ssot_facts(merged: Json, home: Json) -> Json:
              for p in (sessions.get("peers") or [])[:_MAX_LIST] if isinstance(p, dict) and _name(p.get("node"))]
     remote = _table(merged, "remote", "sessions")
     public = _text(_table(merged, "portal").get("public_host"), 253)
+    # A [quadlets.scope] user unit runs under a person's systemd, which the Portal cannot ask, and the system's one
+    # answers for a copy of it that never starts: such a service is judged by its own page's answer alone.
+    scope = _table(merged, "quadlets", "scope")
+    personal = {f"{u}.service" for u in _strs(scope.get("user"))}
     kvm = _table(merged, "nanokvm")
     ai_mode = _table(kvm, "ai_mode")
     port = ai_mode.get("port")
     vport = _table(kvm, "viewer").get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
-                                          "category_labels", "app_paths", "hosts_show_offline", "pins",
+                                          "category_labels", "app_paths", "hosts_show_offline", "pins", "shared_links",
                                           "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
             "public_host": env_str("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
             "services": {"enabled": svc.get("enabled") is True, "items": items},
-            "urls": _str_map(_table(merged, "urls")), "units": _str_map(_table(merged, "units")),
+            "urls": _str_map(_table(merged, "urls")), "units": {k: u for k, u in _str_map(_table(merged, "units")).items() if u not in personal},
             "peers": peers, "host_tags": _strs(svc.get("host_tags")), "node_os": _strs(sessions.get("node_os")),
             "remote_sessions": remote.get("enabled") is True,
             # [nanokvm]: the KVM devices on the tailnet and their AI Mode page; no account, no config path.
@@ -504,8 +509,10 @@ def _sessions(value: Any) -> list[Json]:
             for s in (value or [])[:_MAX_LIST] if isinstance(s, dict) and isinstance(s.get("name"), str)] if isinstance(value, list) else []
 
 
-def parse_sessions(raw: bytes, age_s: Optional[int], stale_after_s: int) -> Json:
-    """The operator's `miosd sessions --list` snapshot re-whitelisted field by field."""
+def parse_sessions(raw: bytes, age_s: Optional[int], stale_after_s: int, notes: Optional[dict[str, str]] = None) -> Json:
+    """The operator's `miosd sessions --list` snapshot re-whitelisted field by field. notes: [portal.home.node_notes],
+    what a machine without MiOS sessions is for, said in place of the error that asking it for sessions gives."""
+    notes = notes or {}
     try:
         doc = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
@@ -513,7 +520,8 @@ def parse_sessions(raw: bytes, age_s: Optional[int], stale_after_s: int) -> Json
     if not isinstance(doc, dict) or not isinstance(doc.get("nodes"), list):
         return _no_sessions("corrupt", "snapshot schema mismatch")
     nodes = [{"name": _name(n.get("name")), "address": _name(n.get("address")), "local": n.get("local") is True,
-              "online": n.get("online") is True, "error": _text(n.get("error")) or None, "sessions": _sessions(n.get("sessions"))}
+              "online": n.get("online") is True, "note": _text(notes.get(_name(n.get("name")))),
+              "error": None if _name(n.get("name")) in notes else _text(n.get("error")) or None, "sessions": _sessions(n.get("sessions"))}
              for n in doc["nodes"][:_MAX_LIST] if isinstance(n, dict) and _name(n.get("name"))]
     systems = [{"selector": _text(s.get("selector"), 96), "label": _text(s.get("label")), "ready": s.get("ready") is True,
                 "remote": s.get("remote") is True, "operator": s.get("operator") is True, "error": _text(s.get("error"))}
@@ -606,7 +614,8 @@ def read_sessions(merged: Json, now: float) -> Json:
     if raw is None:
         return _no_sessions(state, detail)
     stale = _table(merged, "portal", "status").get("stale_after_s")
-    return parse_sessions(raw, None if mtime is None else max(0, int(now - mtime)), stale if type(stale) is int else 0)
+    return parse_sessions(raw, None if mtime is None else max(0, int(now - mtime)), stale if type(stale) is int else 0,
+                          _str_map(_table(merged, "portal", "home", "node_notes")))
 
 
 def _pinned() -> Json:

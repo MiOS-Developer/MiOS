@@ -287,6 +287,7 @@ export function terminalView(f: Facts, hosts: HostRow[]): View["terminals"] {
       online: n.online,
       local: n.local,
       error: n.error || "",
+      note: n.note || "",
       sessions: n.sessions || [],
       web: h ? h.terminal : "",
       ssh: h ? h.ssh : "",

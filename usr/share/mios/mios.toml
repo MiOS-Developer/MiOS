@@ -2751,11 +2751,17 @@ nav = [
 ]
 # Services pinned in the sidebar and on Home until a person pins their own ([ports] keys).
 pins = ["open_webui", "forge_http", "code_server"]
+# Services opened at their one tailnet-wide address ([tailscale.services]) and not at this machine's own ([ports] keys).
+shared_links = ["code_server"]
 # The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
 hide_apps = ["portal", "mcp_gateway", "ttyd_bash", "ttyd_powershell", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
              "chrome_cdp", "local_forge_repo", "open_webui_tailnet"]
+
+# A machine on the tailnet that is there for something else than MiOS sessions, said on its Terminal card in place of an
+# error: "<tailnet machine name>" = "what it is for". Names are each owner's own, so they belong in /etc/mios/mios.d.
+[portal.home.node_notes]
 
 # Tile labels by [ports] key (a key without one is title-cased).
 [portal.home.labels]
@@ -33654,7 +33660,7 @@ UMask = '0077'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
 comment_2 = "# Inline (no runtime dependency on automation/enroll-mok.sh, which only exists\n# in the build sandbox). Uses mokutil throughout -- sbctl is the WRONG tool for\n# the Fedora bootc GRUB2+shim chain. --root-pw binds enrollment to the existing\n# root password hash (non-interactive; MokManager asks for that same password on\n# the next reboot), avoiding any shipped/hardcoded MOK secret."
-ExecStart = "/usr/bin/bash -c '\\\n  command -v mokutil >/dev/null 2>&1 || { echo \"mokutil absent -- skipping MOK enrollment\"; exit 0; }; \\\n  KEY=/usr/share/mios/pki/mios-module-ca.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/mios/mok.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \\\n  [ -f \"$KEY\" ] || { echo \"no MOK key present -- nothing to enroll\"; exit 0; }; \\\n  if mokutil --sb-state 2>/dev/null | grep -qi \"SecureBoot disabled\"; then \\\n    echo \"Secure Boot disabled -- MOK enrollment not required\"; exit 0; \\\n  fi; \\\n  if mokutil --test-key \"$KEY\" 2>/dev/null | grep -qi \"already enrolled\"; then \\\n    echo \"MOK already enrolled: $KEY\"; \\\n    install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \\\n  fi; \\\n  echo \"Queuing MOK for enrollment (root-pw bound): $KEY\"; \\\n  mokutil --import \"$KEY\" --root-pw || { echo \"mokutil --import failed\"; exit 1; }; \\\n  install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \\\n  echo \"MOK import queued -- confirm in MokManager on next reboot (enter the root password).\"'"
+ExecStart = "/usr/bin/bash -c '\\\n  command -v mokutil >/dev/null 2>&1 || { echo \"mokutil absent -- skipping MOK enrollment\"; exit 0; }; \\\n  KEY=/usr/share/mios/pki/mios-module-ca.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/mios/mok.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \\\n  [ -f \"$KEY\" ] || { echo \"no MOK key present -- nothing to enroll\"; exit 0; }; \\\n  if mokutil --sb-state 2>/dev/null | grep -qi \"SecureBoot disabled\"; then \\\n    echo \"Secure Boot disabled -- MOK enrollment not required\"; exit 0; \\\n  fi; \\\n  if mokutil --test-key \"$KEY\" 2>/dev/null | grep -qi \"already enrolled\"; then \\\n    echo \"MOK already enrolled: $KEY\"; \\\n    install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \\\n  fi; \\\n  if getent shadow root | grep -q \"^root:.y.\"; then \\\n    echo \"MOK not queued: mokutil cannot read this root password hash (yescrypt). To enroll: sudo mokutil --import $KEY (choose a one-time password), restart, then confirm it in MokManager.\"; exit 0; \\\n  fi; \\\n  echo \"Queuing MOK for enrollment (root-pw bound): $KEY\"; \\\n  mokutil --import \"$KEY\" --root-pw || { echo \"mokutil --import failed\"; exit 1; }; \\\n  install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \\\n  echo \"MOK import queued -- confirm in MokManager on next reboot (enter the root password).\"'"
 
 [units."mios-mok-enroll.service".Install]
 WantedBy = 'multi-user.target'

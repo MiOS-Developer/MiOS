@@ -79,6 +79,18 @@ class TestPortalHome(unittest.TestCase):
         del merged["portal"]["home"]["lanes"]
         self.assertIsNone(portal_home.home_config(merged))
 
+    def test_a_unit_of_a_persons_own_systemd_is_not_asked_of_the_systems(self):
+        merged = _vendor()
+        unit = merged["units"]["code_server"]
+        self.assertIn(unit, [f"{u}.service" for u in merged["quadlets"]["scope"]["user"]])
+        home = portal_home.home_config(merged)
+        self.assertEqual(home["shared_links"], ["code_server"])
+        ssot = portal_home.ssot_facts(merged, home)
+        self.assertNotIn(unit, ssot["units"].values())
+        self.assertIn("code_server", portal_home.app_probe_targets(ssot, ssot["urls"]), "its page is still asked")
+        merged["quadlets"]["scope"]["user"] = []
+        self.assertIn(unit, portal_home.ssot_facts(merged, home)["units"].values())
+
     def test_the_browser_never_sees_a_credential_probe_list_or_identity_file(self):
         merged = _vendor()
         merged.setdefault("terminal", {}).setdefault("sessions", {})["peers"] = [
@@ -156,6 +168,10 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(snap["state"], "ok")
         self.assertEqual(snap["nodes"][0]["sessions"], [{"name": "tmux-os", "windows": 3, "attached": True}], "socket paths stay server-side")
         self.assertEqual(portal_home.parse_sessions(raw, 500, 120)["state"], "stale")
+        voter = json.dumps({"nodes": [{"name": n, "online": True, "error": "no MiOS session service"} for n in ("voter", "other")]}).encode()
+        noted, other = portal_home.parse_sessions(voter, 1, 120, {"voter": "Votes only."})["nodes"]
+        self.assertEqual((noted["note"], noted["error"]), ("Votes only.", None))
+        self.assertEqual((other["note"], other["error"]), ("", "no MiOS session service"))
         self.assertEqual(portal_home.parse_sessions(b"{", 1, 120)["state"], "corrupt")
 
     def test_the_session_snapshot_is_bound_to_the_operator_uid(self):
