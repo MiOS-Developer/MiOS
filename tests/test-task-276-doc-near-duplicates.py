@@ -58,6 +58,19 @@ def _files(root, globs):
     return sorted({p for g in globs for p in root.glob(g) if p.is_file()})
 
 
+def instance(glob, name):
+    """A concrete relative path the glob matches: `**` becomes one directory, `*` becomes name."""
+    return "/".join("sub" if part == "**" else part.replace("*", name) for part in glob.split("/"))
+
+
+def plant_plan(root, cfg, name):
+    """(path to plant under sources, canonical file to copy there), both taken from the SSOT globs."""
+    for s in _files(root, cfg["canonical"]):
+        if len(norm_lines(s)) >= cfg["min_lines"]:
+            return instance(cfg["sources"][0], name), str(s.relative_to(root))
+    raise SystemExit("[docs.near_duplicates].canonical matches no file with min_lines distinct lines")
+
+
 def find_pairs(root, cfg):
     sources, canonical = _files(root, cfg["sources"]), _files(root, cfg["canonical"])
     cache = {}
@@ -103,23 +116,31 @@ class NearDuplicates(unittest.TestCase):
 
     def test_negative_detector_catches_copy(self):
         import tempfile
-        cfg = dict(self.cfg, sources=["docs/design/*.md"], canonical=["usr/share/doc/mios/**/*.md"])
+        cfg = self.cfg
+        src = instance(cfg["sources"][0], "a")
+        twin, other = instance(cfg["canonical"][0], "a"), instance(cfg["canonical"][0], "b")
+        self.assertEqual(len({src, twin, other}), 3, "sources and canonical globs name the same file")
+        n = cfg["min_lines"] + 32
+        body = "\n".join("line number %d of the doc" % i for i in range(n))
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
-            (t / "docs/design").mkdir(parents=True)
-            (t / "usr/share/doc/mios").mkdir(parents=True)
-            body = "\n".join("line number %d of the doc" % i for i in range(40))
-            (t / "docs/design/a.md").write_text(body)
-            (t / "usr/share/doc/mios/a.md").write_text(body.replace("line", "Line", 3))
-            (t / "usr/share/doc/mios/b.md").write_text("\n".join("other %d text" % i for i in range(40)))
+            for rel, text in ((src, body), (twin, body.replace("line", "Line", 3)),
+                              (other, "\n".join("other %d text" % i for i in range(n)))):
+                (t / rel).parent.mkdir(parents=True, exist_ok=True)
+                (t / rel).write_text(text)
             got = find_pairs(t, cfg)
-            self.assertEqual([(g[0], g[1]) for g in got], [("docs/design/a.md", "usr/share/doc/mios/a.md")])
+            self.assertEqual([(g[0], g[1]) for g in got], [(src, twin)])
 
     def test_negative_tiny_files_ignored(self):
         self.assertEqual(overlap({"a b c d"}, {"a b c d"}, self.cfg["min_lines"]), 0.0)
 
 
 if __name__ == "__main__":
+    if "--plant-plan" in sys.argv:
+        # For tests/drift-gate-negatives.sh: where to plant a copy, and what to copy.
+        root = Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv else ROOT
+        print("\n".join(plant_plan(root, load_cfg(root), sys.argv[sys.argv.index("--plant-plan") + 1])))
+        sys.exit(0)
     if "--check" in sys.argv or "--list" in sys.argv:
         root = Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv else ROOT
         cfg = load_cfg(root)

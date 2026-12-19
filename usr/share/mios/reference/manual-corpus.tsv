@@ -9707,7 +9707,7 @@ tests/drift-gate-negatives.sh			2	22	fe7fb1c663cd	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	14	febc488d6d53	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			2	34	ff679742bf33	STAY	midsize-why		0				0
 tests/drift-gate-negatives.sh			1	16	ffa0bdfd1a79	STAY	local-scoped		0				0
-tests/drift-gate-negatives.sh			1	14	ecb1e83dbc86	STAY	local-scoped		0				0
+tests/drift-gate-negatives.sh			3	30	be18545e20b6	STAY	midsize-why		0				0
 tests/drift-gate-readonly.sh			2	21	85c6329ea0f2	STAY	ai-header		0				0
 tests/drift-parity.sh			3	16	61d899f4c217	STAY	ai-header		0				0
 tests/e2e/__init__.py			1	5	7fbf106c548e	STAY	local-scoped		0				0
@@ -20020,6 +20020,9 @@ tests/test-task-276-doc-near-duplicates.py			1	12	0c8daf21952d	STAY	local-scoped
 tests/test-task-276-doc-near-duplicates.py			9	80	1b4b9939179f	MIGRATE	narrative-history		0				0
 tests/test-task-276-doc-near-duplicates.py			1	10	46f166e450c3	STAY	local-scoped		0				0
 tests/test-task-276-doc-near-duplicates.py			1	13	ba091feb36c4	STAY	local-scoped		0				0
+tests/test-task-276-doc-near-duplicates.py			1	12	06cddf174d53	STAY	local-scoped		0				0
+tests/test-task-276-doc-near-duplicates.py			1	11	b0d9383f8e74	STAY	local-scoped		0				0
+tests/test-task-276-doc-near-duplicates.py			1	16	d167f3c49a0b	STAY	local-scoped		0				0
 tests/test-task-2760-hermetic-multi-language-pre.py			3	21	0f70fb9b17a6	STAY	ai-header		0				0
 tests/test-task-2760-hermetic-multi-language-pre.py			1	12	37d3ad3f2be2	STAY	local-scoped		0				0
 tests/test-task-281-bypass-live.py			6	39	5c6d1c07af51	STAY	ai-header		0				0
