@@ -1,3 +1,6 @@
+// AI-hint: Renders the generated section index of naming-unification.md from the names registry (names.generated.txt) and checks the committed block against it.
+// AI-related: usr/share/doc/mios/reference/naming-unification.md, usr/share/mios/names.generated.txt, tools/native/mios-gen/src/main.rs
+
 //! naming-unification.md: the generated section index of the names registry.
 //!
 //! The block between BEGIN/END is rendered from `names.generated.txt` content
