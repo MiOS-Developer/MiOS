@@ -3,7 +3,7 @@
   "total_files_scanned": 5513,
   "total_metadata_entries": 4309,
   "total_hints": 4303,
-  "total_functions_indexed": 3525,
+  "total_functions_indexed": 3529,
   "total_related_links": 9506,
   "entries": [
     {
@@ -39698,7 +39698,10 @@
       "functions": [
         "operator_section",
         "frontdoor_names",
+        "publishers",
         "check_one_publisher",
+        "workload_of",
+        "check_workloads",
         "render",
         "write_tree",
         "drift",
@@ -43524,7 +43527,8 @@
         "TestVendorSsot",
         "TestRender",
         "TestOnePublisher",
-        "TestCli"
+        "TestCli",
+        "TestCopiedTree"
       ],
       "doc": null,
       "comment_style": "hash",
