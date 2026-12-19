@@ -142,9 +142,21 @@ test("every service with a shared address opens there from every page, pin and l
 
 test("on the Portal's shared name an app of this machine alone opens at this machine, not at a port of that name", () => {
   const f = facts();
-  const code = appLinks({ ...ctx(f), requestHost: "portal.tail1234.ts.net" }, { portKey: "searxng", routeId: "", scheme: "http", path: "/" });
+  const code = appLinks({ ...ctx(f), proxyPorts: [], requestHost: "portal.tail1234.ts.net" }, { portKey: "searxng", routeId: "", scheme: "http", path: "/" });
   assert.deepEqual(code[0], { href: "http://mios-1.tail1234.ts.net:8800/", via: "host-port" });
-  assert.equal(appLinks({ ...ctx(f), requestHost: "192.0.2.7" }, { portKey: "searxng", routeId: "", scheme: "http", path: "/" })[0].href, "http://192.0.2.7:8800/");
+  assert.equal(appLinks({ ...ctx(f), proxyPorts: [], requestHost: "192.0.2.7" }, { portKey: "searxng", routeId: "", scheme: "http", path: "/" })[0].href, "http://192.0.2.7:8800/");
+});
+
+test("an app without a name of its own opens at the shared Portal, behind its login", () => {
+  const f = facts();
+  const c = { ...ctx(f), proxyPorts: [8800, 8900], live: { portal: { ok: true, ms: 1 } } };
+  const app = { portKey: "searxng", routeId: "searxng", scheme: "http", path: "/" };
+  assert.deepEqual(appLinks(c, app)[0], { href: "https://portal.tail1234.ts.net/portal/proxy/8800/", via: "service" });
+  assert.notEqual(appLinks({ ...c, proxyPorts: [] }, app)[0].via, "service", "the Portal does not proxy it");
+  assert.notEqual(appLinks({ ...c, live: { portal: { ok: false, ms: 1 } } }, app)[0].via, "service", "nobody serves the Portal's name");
+  f.ssot.services.items["code-server"] = { enabled: true, routes: ["code_server"] };
+  const ide = appLinks({ ...c, live: { ...c.live, "code-server": { ok: false, ms: 1 } } }, { portKey: "code_server", routeId: "code_server", scheme: "http", path: "/" });
+  assert.notEqual(ide[0].via, "service", "the IDE has its own name and cannot start under the proxy");
 });
 
 test("a desktop icon's #/open/<app> names an app and nothing else", () => {
@@ -247,7 +259,7 @@ test("apps: serve routes and [urls] merged on the port key, grouped by [ports.ca
   const cockpit = all.find((t) => t.id === "cockpit");
   assert.equal(cockpit && cockpit.primary.href, "https://mios-1.tail1234.ts.net:8110/");
   const searx = all.find((t) => t.id === "searxng");
-  assert.ok(searx && searx.primary.via === "host-port" && searx.tone === "bad" && searx.unit && searx.unit.tone === "bad");
+  assert.ok(searx && searx.primary.href === "https://portal.tail1234.ts.net/portal/proxy/8800/" && searx.tone === "bad" && searx.unit && searx.unit.tone === "bad");
   const owui = all.find((t) => t.id === "open_webui");
   assert.ok(owui && owui.label === "Open WebUI" && owui.requireAuth && owui.tone === "ok");
   assert.ok(!ids.includes("chrome_cdp") && !ids.includes("agent_pipe") && !ids.includes("llm_light"), "hide_apps and the portal route itself are not tiles");

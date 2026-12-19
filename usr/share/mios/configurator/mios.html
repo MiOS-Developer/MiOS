@@ -364,7 +364,7 @@ services = ["portal", "open-webui"]
 uids = [2000, 29999]
 targets = ["linux", "windows"]
 admin_groups = ["wheel", "sudo", "adm", "docker", "libvirt", "S-1-5-32-544"]
-admin_services = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "llm-heavy"]
+admin_services = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "agent-share"]
 reserved_prefixes = ["mios-cli-"]
 windows_groups = ["S-1-5-32-545"]
 windows_description = "MiOS person (mios.toml)"
@@ -1463,7 +1463,7 @@ fields = [
 { key = "tailscale.services.guacamole.enabled", label = "Guacamole: Guacamole; turn on last, browser desktop links use the shared name from then on -- per-host" },
 { key = "tailscale.services.ttyd.enabled", label = "Ttyd: web terminals (bash, and PowerShell on its own port) -- per-host" },
 { key = "tailscale.services.ai.enabled", label = "Ai: MiOS AI and its MCP servers, with the Portal login -- per-host" },
-{ key = "tailscale.services.llm-heavy.enabled", label = "Llm-heavy: off; the large model asks for no login, so the name leads to the Portal login -- per-host" },
+{ key = "tailscale.services.agent-share.enabled", label = "Agent-share: the read-only folder agents hand files over in -- per-host" },
 { key = "tailscale.services.rdp-gnome.enabled", label = "Rdp-gnome: GNOME remote login over RDP -- per-host" },
 { key = "passport.enable", text = "Master toggle" },
 { key = "passport.algo", text = "V1: ed25519 only" },
@@ -8814,7 +8814,7 @@ tag_owners = ["autogroup:owner"]
 host_access = ["*"]
 order = []
 drain_s = 300
-open_routes = ["forge_http", "forge_ssh", "rdp_gnome"]
+open_routes = ["forge_http", "forge_ssh", "rdp_gnome", "agent_share"]
 [tailscale.services.portal]
 enabled = true
 routes = ["portal"]
@@ -8833,7 +8833,7 @@ enabled = true
 routes = ["code_server"]
 data = "per-host"
 [tailscale.services.guacamole]
-enabled = false
+enabled = true
 routes = ["guacamole"]
 data = "per-host"
 [tailscale.services.cockpit]
@@ -8851,9 +8851,9 @@ routes = ["portal", "mcp_gateway"]
 ports = ["cpu_node", "searxng", "whisper", "piper"]
 data = "per-host"
 partial = true
-[tailscale.services.llm-heavy]
-enabled = false
-routes = ["portal"]
+[tailscale.services.agent-share]
+enabled = true
+routes = ["agent_share"]
 data = "per-host"
 [tailscale.services.rdp-gnome]
 enabled = true
@@ -12387,12 +12387,24 @@ function ownHost(ctx             )         {
   return label && label in ctx.ssot.services.items && ctx.selfDns ? ctx.selfDns : ctx.requestHost;
 }
 
+function portalProxyHref(ctx             , routeId        , port        , path        )         {
+  const items = ctx.ssot.services.items;
+  const named = Object.values(items).some((s) => s.routes.includes(routeId));
+  if (named || !ctx.proxyPorts.includes(port) || !items["portal"]) return "";
+  const portal = serviceHref(ctx.ssot, "portal", ctx.suffix, "/", ctx.live);
+  return portal && portal + "portal/proxy/" + port + path;
+}
+
 function appLinks(ctx             , app                                                                    )         {
   const { ssot } = ctx;
   const port = ssot.ports[app.portKey];
   const out         = [];
   const shared = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path, ctx.live) : "";
   if (shared) out.push({ href: shared, via: "service" });
+  else if (typeof port === "number") {
+    const behind = portalProxyHref(ctx, app.routeId, port, app.path);
+    if (behind) out.push({ href: behind, via: "service" });
+  }
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {

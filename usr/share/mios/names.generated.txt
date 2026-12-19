@@ -10934,9 +10934,9 @@ tailscale.services.ai.routes  MIOS_TAILSCALE_SERVICES_AI_ROUTES
 tailscale.services.ai.ports  MIOS_TAILSCALE_SERVICES_AI_PORTS
 tailscale.services.ai.data  MIOS_TAILSCALE_SERVICES_AI_DATA
 tailscale.services.ai.partial  MIOS_TAILSCALE_SERVICES_AI_PARTIAL
-tailscale.services.llm-heavy.enabled  MIOS_TAILSCALE_SERVICES_LLM_HEAVY_ENABLED
-tailscale.services.llm-heavy.routes  MIOS_TAILSCALE_SERVICES_LLM_HEAVY_ROUTES
-tailscale.services.llm-heavy.data  MIOS_TAILSCALE_SERVICES_LLM_HEAVY_DATA
+tailscale.services.agent-share.enabled  MIOS_TAILSCALE_SERVICES_AGENT_SHARE_ENABLED
+tailscale.services.agent-share.routes  MIOS_TAILSCALE_SERVICES_AGENT_SHARE_ROUTES
+tailscale.services.agent-share.data  MIOS_TAILSCALE_SERVICES_AGENT_SHARE_DATA
 tailscale.services.rdp-gnome.enabled  MIOS_TAILSCALE_SERVICES_RDP_GNOME_ENABLED
 tailscale.services.rdp-gnome.routes  MIOS_TAILSCALE_SERVICES_RDP_GNOME_ROUTES
 tailscale.services.rdp-gnome.data  MIOS_TAILSCALE_SERVICES_RDP_GNOME_DATA
