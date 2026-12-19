@@ -1,76 +1,85 @@
 #!/usr/bin/env python3
-"""task 3814: [k3s.stateful.*] records the pgvector/forge data choice; a drain
-plan derived from it must restore (pin) or promote (replicate) accordingly."""
-import copy, tomllib, unittest
+"""task 3814: the SSOT side of off-Blade backups for the pinned stateful services.
+
+[k3s.stateful.*] declares each service's data choice and backup; the timers that run
+`miosd stateful-backup` take their schedule from it and restate nothing. Target
+resolution, restore, verification and retention are tested in the binary
+(src/mios-rs/miosd/src/stateful_backup.rs), not here.
+"""
+import re
+import tomllib
+import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+STATEFUL = SSOT["k3s"]["stateful"]
+SERVICES = {name: table for name, table in STATEFUL.items() if isinstance(table, dict)}
 
 
-def check(cfg):
-    """Return a list of problems with cfg['k3s']['stateful']."""
-    st = cfg.get("k3s", {}).get("stateful", {})
+def problems(name, table, cfg=SSOT):
+    """What is wrong with one [k3s.stateful.<name>] table and its units."""
     errs = []
-    if int(st.get("replicate_min_good_nodes", 0)) < 3:
-        errs.append("replicate_min_good_nodes < 3")
-    if st.get("block_storage", "") != "":
-        errs.append("block_storage set before task_933")
-    for name, t in st.items():
-        if not isinstance(t, dict):
-            continue
-        if t.get("service") not in cfg.get("services", {}):
-            errs.append(f"{name}: unknown service")
-        if t.get("data") not in ("pin", "replicate"):
-            errs.append(f"{name}: bad data")
-        if t.get("backup_target") != "other-blade" or int(t.get("backup_keep", 0)) < 1:
-            errs.append(f"{name}: backup not off-Blade")
-        if not str(t.get("state_path", "")).startswith(("/var/", "/srv/")):
-            errs.append(f"{name}: state_path")
-        if name in cfg.get("k3s", {}).get("workloads", {}):
-            errs.append(f"{name}: also a workload")
+    if table.get("service") not in cfg.get("services", {}):
+        errs.append("unknown service")
+    if table.get("data") not in ("pin", "replicate"):
+        errs.append("bad data")
+    if table.get("backup_target") != "other-blade":
+        errs.append("backup not off-Blade")
+    if int(table.get("backup_keep", 0)) < 1:
+        errs.append("backup_keep")
+    for key in ("state_path", "backup_source"):
+        if not str(table.get(key, "")).startswith(("/var/", "/srv/")):
+            errs.append(key)
+    if name in cfg.get("k3s", {}).get("workloads", {}):
+        errs.append("also a workload")
+    units = cfg.get("units", {})
+    timer = units.get(f"mios-stateful-backup-{name}.timer", {})
+    service = units.get(f"mios-stateful-backup-{name}.service", {})
+    env = "MIOS_K3S_STATEFUL_%s_BACKUP_SCHEDULE" % re.sub(r"\W", "_", name).upper()
+    if timer.get("Timer", {}).get("OnCalendar") != "${%s}" % env:
+        errs.append("timer restates or lacks the schedule")
+    if timer.get("enable") is not True:
+        errs.append("timer not enabled")
+    commands = service.get("Service", {}).get("ExecStart", [])
+    if not any(c.endswith(f"stateful-backup backup {name}") for c in commands):
+        errs.append("no backup command")
+    if not any(c.endswith(f"stateful-backup prune {name}") for c in commands):
+        errs.append("no prune command")
     return errs
-
-
-def drain_action(t, good_nodes, need):
-    """What a drain of the node holding t does."""
-    if t["data"] == "replicate" and good_nodes >= need:
-        return "promote"
-    return "restore"
 
 
 class Stateful(unittest.TestCase):
     def test_declared(self):
-        st = SSOT["k3s"]["stateful"]
-        for n in ("pgvector", "forge"):
-            self.assertEqual(st[n]["data"], "pin")
-        self.assertEqual(check(SSOT), [])
-
-    def test_drain_matches_choice(self):
-        st = SSOT["k3s"]["stateful"]
-        need = st["replicate_min_good_nodes"]
-        for n in ("pgvector", "forge"):
-            self.assertEqual(drain_action(st[n], 2, need), st[n]["on_drain"])
-        rep = dict(st["pgvector"], data="replicate")
-        self.assertEqual(drain_action(rep, 3, need), "promote")
-        self.assertEqual(drain_action(rep, 2, need), "restore")
+        self.assertEqual(sorted(SERVICES), ["forge", "pgvector"])
+        for name, table in SERVICES.items():
+            self.assertEqual(problems(name, table), [], name)
+        self.assertGreaterEqual(STATEFUL["replicate_min_good_nodes"], 3)
+        self.assertEqual(STATEFUL["block_storage"], "", "block storage waits for task_933")
+        self.assertEqual(STATEFUL["transport"], "rsync-ssh")
+        self.assertTrue(STATEFUL["store_dir"].startswith("/var/"))
+        # A file copy of a running database does not restore: pgvector ships its dumps.
+        pg = SERVICES["pgvector"]
+        self.assertNotEqual(pg["backup_source"], pg["state_path"])
+        after = SSOT["units"]["mios-stateful-backup-pgvector.service"]["Unit"]["After"]
+        self.assertIn("mios-backup-pgvector.service", after)
 
     def test_negative(self):
-        for path, val in (
-            (("pgvector", "data"), "maybe"),
-            (("pgvector", "backup_target"), "same-blade"),
-            (("forge", "service"), "nope"),
-            (("forge", "state_path"), "/tmp/x"),
+        for name, key, value, expect in (
+            ("pgvector", "data", "maybe", "bad data"),
+            ("pgvector", "backup_target", "same-blade", "backup not off-Blade"),
+            ("forge", "service", "nope", "unknown service"),
+            ("forge", "backup_source", "/tmp/x", "backup_source"),
+            ("forge", "backup_keep", 0, "backup_keep"),
         ):
-            c = copy.deepcopy(SSOT)
-            c["k3s"]["stateful"][path[0]][path[1]] = val
-            self.assertNotEqual(check(c), [], path)
-        c = copy.deepcopy(SSOT)
-        c["k3s"]["stateful"]["replicate_min_good_nodes"] = 2
-        self.assertNotEqual(check(c), [])
-        c = copy.deepcopy(SSOT)
-        c["k3s"]["workloads"]["pgvector"] = {}
-        self.assertNotEqual(check(c), [])
+            self.assertIn(expect, problems(name, dict(SERVICES[name], **{key: value})))
+        # A service with no timer of its own is caught, as is a schedule typed into the unit.
+        self.assertIn("timer not enabled", problems("other", SERVICES["forge"]))
+        literal = {"k3s": SSOT["k3s"], "services": SSOT["services"], "units": dict(SSOT["units"])}
+        literal["units"]["mios-stateful-backup-forge.timer"] = {
+            "enable": True, "Timer": {"OnCalendar": SERVICES["forge"]["backup_schedule"]}}
+        self.assertIn("timer restates or lacks the schedule",
+                      problems("forge", SERVICES["forge"], literal))
 
 
 if __name__ == "__main__":
