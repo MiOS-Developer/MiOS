@@ -262,17 +262,22 @@ _sysusers_effective() {
         done
     done
 }
+# systemd-sysusers reads the effective files in basename order and the FIRST line for a user
+# wins (later ones are ignored), so judge each user by its first definition only. A package's
+# own file (e.g. cephadm.conf, auto UID + bash) is fine when an earlier MiOS file pins it.
 _sysusers_bad=$(
-    while IFS= read -r f; do
-        [[ -f "$f" ]] || continue
+    mapfile -t _sysusers_files < <(_sysusers_effective | awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | cut -f2-)
+    if (( ${#_sysusers_files[@]} )); then
         awk '
             /^u[[:space:]]+/ {
+                if ($2 in seen) next
+                seen[$2] = 1
                 shell = $NF
                 if ($3 == "-" && shell ~ /\/(bash|zsh|sh|fish|dash|csh|tcsh|ksh)$/) {
-                    print FILENAME ":" NR ": " $0
+                    print FILENAME ":" FNR ": " $0
                 }
-            }' "$f"
-    done < <(_sysusers_effective)
+            }' "${_sysusers_files[@]}"
+    fi
 )
 if [[ -n "$_sysusers_bad" ]]; then
     printf '%s\n' "$_sysusers_bad" >&2
