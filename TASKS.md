@@ -4965,4 +4965,4 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · P1 · size L
 - `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
 - `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · P1 · size M
-- `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- pending · P1 · size S
+- `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- pending · owner mios-metal-doc-dedup · P1 · size S
