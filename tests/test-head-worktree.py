@@ -1171,6 +1171,48 @@ class WorktreeWitnessTests(unittest.TestCase):
         self.assertEqual(wt, str(self.root))
         self.assertTrue(len(rev) == 40)
 
+    def _other_repo(self, name):
+        repo = Path(self.temp.name) / name
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=MiOS test",
+                        "-c", "user.email=test@example.invalid", "commit", "-q",
+                        "--allow-empty", "-m", "fixture"], check=True)
+        return repo
+
+    def test_fleet_registry_is_the_configured_checkout_of_the_head_repo(self):
+        fake_home = Path(self.temp.name) / "home"
+        fake_home.mkdir()
+        # No ~/Projects/MiOS on this host: the registry is [workspace].root/primary.
+        data = {"workspace": {"root": str(self.temp.name), "primary": "owned"}, "mcp": VENDOR["mcp"]}
+        self.assertEqual(launcher._fleet_registry({"head_worktree": str(self.root)}, data=data,
+                                                  home=str(fake_home)), self.root)
+        # A head in a linked worktree still reads the primary checkout's registry.
+        linked = Path(self.temp.name) / "linked"
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-q", "--detach",
+                        str(linked), "HEAD"], check=True)
+        self.assertEqual(launcher._fleet_registry({"head_worktree": str(linked)}, data=data,
+                                                  home=str(fake_home)), self.root)
+        # A configured checkout of another repository is skipped for a later base_repos entry.
+        self._other_repo("elsewhere")
+        (fake_home / "Projects").mkdir()
+        (fake_home / "Projects" / "MiOS").symlink_to(self.root)
+        skipped = {**data, "workspace": {"root": str(self.temp.name), "primary": "elsewhere"}}
+        self.assertEqual(launcher._fleet_registry({"head_worktree": str(linked)}, data=skipped,
+                                                  home=str(fake_home)), self.root)
+
+    def test_fleet_registry_rejects_a_head_outside_every_configured_checkout(self):
+        fake_home = Path(self.temp.name) / "home"
+        fake_home.mkdir()
+        stray = self._other_repo("stray")
+        data = {"workspace": {"root": str(self.temp.name), "primary": "owned"}, "mcp": VENDOR["mcp"]}
+        with self.assertRaises(launcher.Blocked) as raised:
+            launcher._fleet_registry({"head_worktree": str(stray)}, data=data, home=str(fake_home))
+        self.assertEqual(raised.exception.code, "fleet_registry_mismatch")
+        # Without the checkout list there is nothing to trust.
+        with self.assertRaises(launcher.Blocked):
+            launcher._fleet_registry({"head_worktree": str(self.root)}, data={}, home=str(fake_home))
+
     def test_non_git_owned_pane_falls_back_to_real_mcp_git_root(self):
         non_git = Path(self.temp.name) / "plain-home"
         non_git.mkdir()

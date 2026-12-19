@@ -322,17 +322,24 @@ def _worktree_settings(data, home_dir):
     return path(root), [path(b) for b in bases], path(fallback)
 
 
-def _find_owned_base_repo(data=None, home=None):
-    """Find an owned Git repository to branch fresh workspace worktrees from."""
-    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
-    _, bases, base = _worktree_settings(data, home_dir)
+def _configured_checkouts(data, home_dir):
+    """The checkouts the SSOT names, in order: [workspace].root/primary, then
+    [mcp.tmux.workspace.worktrees].base_repos."""
+    _, bases, _ = _worktree_settings(data, home_dir)
     candidates = []
     if isinstance(data, dict):
         ws = data.get("workspace")
         if isinstance(ws, dict) and isinstance(ws.get("root"), str) and isinstance(ws.get("primary"), str):
             candidates.append(Path(ws["root"]) / ws["primary"])
     candidates.extend(bases)
-    for cand in candidates:
+    return candidates
+
+
+def _find_owned_base_repo(data=None, home=None):
+    """Find an owned Git repository to branch fresh workspace worktrees from."""
+    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
+    _, _, base = _worktree_settings(data, home_dir)
+    for cand in _configured_checkouts(data, home_dir):
         try:
             resolved = cand.resolve(strict=True)
             worktree_identity(str(resolved))
@@ -1797,12 +1804,22 @@ def handoff(api, items, *, claim=False):
     return results
 
 
-def _fleet_registry(ctx):
-    """Use the authenticated head's primary checkout, shared by its worktrees."""
-    root = Path(pwd.getpwuid(os.getuid()).pw_dir) / "Projects" / "MiOS"
-    if worktree_identity(str(root))[1] != worktree_identity(ctx["head_worktree"])[1]:
-        raise Blocked("fleet_registry_mismatch")
-    return root
+def _fleet_registry(ctx, *, data=None, home=None):
+    """Use the authenticated head's primary checkout, shared by its worktrees:
+    the first configured checkout that has the head worktree's Git common dir."""
+    if data is None:
+        import mios_toml
+        data = mios_toml.load_merged()
+    home_dir = Path(home) if home is not None else Path(pwd.getpwuid(os.getuid()).pw_dir)
+    common = worktree_identity(ctx["head_worktree"])[1]
+    for cand in _configured_checkouts(data, home_dir):
+        try:
+            root = cand.resolve(strict=True)
+            if worktree_identity(str(root))[1] == common:
+                return root
+        except (OSError, Blocked):
+            continue
+    raise Blocked("fleet_registry_mismatch")
 
 
 def _fleet_task(root, *args):
