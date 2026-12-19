@@ -4422,6 +4422,16 @@ fn build_local_image(
             .arg(&build.context)
             .status()?;
         if !status.success() {
+            if present {
+                // A stale-but-working image stays in service: failing here made the
+                // unit's Restart=on-failure rebuild it forever (X570, Dec 19: a
+                // crawl4ai rebuild failed with 125 every few minutes and held the
+                // memory the GPU inference lane needed). Only a MISSING image is fatal.
+                eprintln!(
+                    "[miosd] WARN: rebuild of {img} failed ({status}); keeping the existing image"
+                );
+                return Ok(());
+            }
             return Err(format!("failed to build {img}: {status}").into());
         }
         let verified = std::process::Command::new(podman)
@@ -4892,6 +4902,21 @@ fi
         .unwrap_err()
         .to_string();
         assert!(error.contains("failed to build"), "{error}");
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_existing_image() {
+        let f = Fixture::new();
+        std::fs::write(f.root.path().join("cache"), "localhost/mios-test:latest\n").unwrap();
+        f.mark("stale");
+        f.mark("build-error");
+        build_local_image(
+            "webtools",
+            &f.build("localhost/mios-test:latest"),
+            &f.runtime,
+        )
+        .unwrap();
+        assert!(f.calls().lines().any(|line| line.starts_with("build ")));
     }
 
     #[test]
