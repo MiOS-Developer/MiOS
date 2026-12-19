@@ -55,6 +55,29 @@ COUNCIL_REVIEW_MAX_TOKENS = _cfg_num(
 COUNCIL_SETTLE_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_SETTLE_S", "council_settle_s", 1.0, cast=float)
 COUNCIL_THINKING_MAX_TOKENS = _cfg_num(
     _DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_THINKING_MAX_TOKENS", "council_thinking_max_tokens", 0, cast=int)
+# A lane that said a word this recently is still thinking: no window, settle or deadline cuts it off.
+COUNCIL_QUIET_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_QUIET_S", "council_quiet_s", 0.0, cast=float)
+# The longest any lane may keep talking, from the question on.
+COUNCIL_TALK_MAX_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_TALK_MAX_S", "council_talk_max_s", 0.0, cast=float)
+
+
+async def _while_talking(pending, heard, *, until, quiet_s, end_s):
+    """Wait for `pending` tasks until `until` (loop time); past it, keep waiting while any of them
+    said a word within `quiet_s` and `end_s` (loop time) is not reached. Returns the tasks still pending."""
+    loop = asyncio.get_running_loop()
+    pending = set(pending)
+    while pending:
+        now = loop.time()
+        if now >= until:
+            talking = {t for t in pending if now - heard.get(t, float("-inf")) < quiet_s}
+            if not talking or now >= end_s:
+                break
+            wait_s = min(quiet_s, end_s - now)
+        else:
+            wait_s = until - now
+        done, pending = await asyncio.wait(pending, timeout=max(0.0, wait_s),
+                                           return_when=asyncio.FIRST_COMPLETED)
+    return pending
 
 from mios_pipe.routing.native_loop_step import (  # noqa: F401 -- re-exported under the original names
     _is_punt, _ANTIFAB_ENABLE, _antifab_min_entities, _antifab_ground_min,
@@ -219,10 +242,12 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
         return []
     # Explicitly selected independent lanes still use admission and endpoint
     # deduplication. A CPU primary alone does not make every remote lane serial.
-    tasks, streams = [], []
+    tasks, streams, heard = [], [], {}
     timed_out = False
+    loop = asyncio.get_running_loop()
+    started = loop.time()
     try:
-        async with asyncio.timeout(max(0.0, COUNCIL_REVIEW_TIMEOUT_S)):
+        async with asyncio.timeout(max(0.0, COUNCIL_REVIEW_TIMEOUT_S)) as guard:
             live = await _live_agent_names()
             registry = _get_agent_registry() or {}
             seen = {main_endpoint.rstrip("/").removesuffix("/v1")}
@@ -293,6 +318,8 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                         async def put(self, value):
                             tag, _name, data = value
                             if tag == "SF":
+                                heard[asyncio.current_task()] = loop.time()
+                            if tag == "SF":
                                 await publish(data["kind"], data)
                             elif tag == "SE":
                                 await publish(data["kind"], data)
@@ -319,13 +346,21 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                         return name, ""
                 tasks.append(asyncio.create_task(review()))
             if tasks:
+                # The wait below owns the clock from here: a lane that is still talking is never cut off.
+                guard.reschedule(None)
+                review_end = started + max(0.0, COUNCIL_REVIEW_TIMEOUT_S)
+                talk_end = started + max(COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_TALK_MAX_S)
                 thinking, end = set(tasks), asyncio.create_task((answered or asyncio.Event()).wait())
                 tasks.append(end)  # cancelled with the others below
-                while thinking and not end.done():
-                    done, _ = await asyncio.wait({*thinking, end}, return_when=asyncio.FIRST_COMPLETED)
+                while thinking and not end.done() and loop.time() < review_end:
+                    done, _ = await asyncio.wait({*thinking, end}, timeout=review_end - loop.time(),
+                                                 return_when=asyncio.FIRST_COMPLETED)
                     thinking -= done
-                if thinking:
-                    await asyncio.wait(thinking, timeout=COUNCIL_SETTLE_S)
+                until = min(review_end, loop.time() + max(0.0, COUNCIL_SETTLE_S)) if end.done() else review_end
+                if thinking and await _while_talking(thinking, heard, until=until,
+                                                     quiet_s=max(0.0, COUNCIL_QUIET_S), end_s=talk_end):
+                    timed_out = True
+                    log.info("council: review deadline reached; using completed perspectives")
     except TimeoutError:
         timed_out = True
         log.info("council: review deadline reached; using completed perspectives")

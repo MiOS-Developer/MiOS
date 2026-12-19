@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14286 keys.
+Registry total: 14288 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -145,7 +145,7 @@ Registry total: 14286 keys.
 | `powershell` | 8 | `MIOS_POWERSHELL_` |
 | `consensus` | 7 | `MIOS_CONSENSUS_` |
 | `drift` | 101 | `MIOS_DRIFT_` |
-| `dispatch` | 114 | `MIOS_DISPATCH_` |
+| `dispatch` | 116 | `MIOS_DISPATCH_` |
 | `council` | 4 | `MIOS_COUNCIL_` |
 | `web_research` | 12 | `MIOS_WEB_RESEARCH_` |
 | `knowledge` | 26 | `MIOS_KNOWLEDGE_` |
