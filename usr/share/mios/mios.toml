@@ -4894,7 +4894,6 @@ max_lines = 200
 max_functions = 8
 roots = ["automation", "usr/libexec/mios"]
 grandfathered = [
-  "automation/38-selinux.sh",
   "automation/50-uupd-installer.sh",
   "automation/59-tools.sh",
   "automation/61-flatpak-bake.sh",
@@ -4939,7 +4938,6 @@ grandfathered = [
   "usr/libexec/mios/mios-rdp",
   "usr/libexec/mios/mios-shared-data",
   "usr/libexec/mios/mios-steamcmd",
-  "usr/libexec/mios/mios-sync-theme",
   "usr/libexec/mios/mios-terminal",
   "usr/libexec/mios/mios-vendor-refresh",
   "usr/libexec/mios/mios-window",
@@ -25299,8 +25297,11 @@ reason              = ""
 # with any of these directory names in its path is never claimed by a template and is not counted as
 # checked (check-template-conformance and mios-template-conform). Lives beside [templates] rather than
 # inside it because every key of [templates] is a template type (mios new, template compile).
+# The two whole-path globs name the data directories below a Rust crate's tests/ directory (fixtures,
+# snapshots, golden output, trycmd cases). Those files are inputs a test feeds to a program, and a
+# header would change the input. A test source sits directly in tests/ and stays checked.
 [template_exclude]
-globs = ["target/", "dist/", "node_modules/", "web_dist/", "__pycache__/", ".git/", "vendor/"]
+globs = ["target/", "dist/", "node_modules/", "web_dist/", "__pycache__/", ".git/", "vendor/", "tools/native/*/tests/*/*", "src/mios-rs/*/tests/*/*"]
 
 [templates.adr]
 match = "^usr/share/doc/mios/adr/\\d{4}-.*\\.md$"
@@ -34100,6 +34101,9 @@ User = 'root'
 ProtectHome = 'true'
 PrivateTmp = 'true'
 NoNewPrivileges = 'yes'
+
+[units."mios-pgvector-copy.service".Install]
+comment = "# No WantedBy: started only by mios-pgvector-copy.timer (WantedBy=timers.target); never enabled on its own."
 
 [units."mios-pgvector-copy.timer".Unit]
 comment = "# AI-hint: Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).\n# AI-related: usr/lib/systemd/system/mios-pgvector-copy.service, usr/lib/systemd/system/mios-pgvector-backup.timer"
