@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1773 |
+| pending | 1772 |
 | in_progress | 78 |
-| completed | 1939 |
+| completed | 1940 |
 | incomplete | 20 |
 | cancelled | 25 |
 | total | 3835 |
@@ -1449,7 +1449,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2473` Ventoy media layout is not verified after build -- pending · P2 · size M · depends_on task_2464
 - `task_2474` Installed systems are not checked against the image they claim to be -- pending · P2 · size M · depends_on task_2467
 - `task_2475` Kickstart runs attended and blocks unattended install -- pending · P1 · size M · depends_on task_2464
-- `task_2476` The Fedora ISO source is a 404 stub with no validity gate -- pending · owner mios-iso-source-gate · P1 · size S
+- `task_2476` The Fedora ISO source is a 404 stub with no validity gate -- completed · owner mios-iso-source-gate · P1 · size S
 - `task_2477` The variants registry is declared but variants are not built -- pending · P2 · size L · depends_on task_2471
 - `task_2478` Firstboot tier evicts large images and the split is undocumented -- pending · P2 · size M
 - `task_2615` Offline OCI image archive extractor streaming layers directly to storage -- completed · P1 · size M · depends_on task_2614
