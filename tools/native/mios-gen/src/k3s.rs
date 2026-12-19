@@ -1353,17 +1353,17 @@ service = "store"
     fn the_shipped_manifests_match_the_shipped_ssot() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let outcome = run(&root, true).unwrap_or_else(|e| panic!("{e}"));
-        for name in ["portal", "open-webui", "code-server", "ttyd"] {
-            assert!(
-                outcome
-                    .rendered
-                    .iter()
-                    .chain(&outcome.skipped)
-                    .any(|n| n == name),
-                "[k3s.workloads.{name}] is not seeded"
-            );
-        }
         let data = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        // Every record is accounted for: rendered, or declared with the reason it is not.
+        let mut seen: Vec<&String> = outcome.rendered.iter().chain(&outcome.skipped).collect();
+        seen.sort();
+        let mut records: Vec<&String> = table(&data, "k3s.workloads").unwrap().keys().collect();
+        records.sort();
+        assert_eq!(seen, records);
+        // No per-Blade name has a record left behind.
+        for name in table(&data, "k3s.per_blade").unwrap().keys() {
+            assert!(!records.contains(&name), "[k3s.workloads.{name}] is per-Blade");
+        }
         let s = settings(&data).unwrap();
         let ws = workloads(&data, &s).unwrap();
         let webui = ws.iter().find(|w| w.name == "open-webui").unwrap();
