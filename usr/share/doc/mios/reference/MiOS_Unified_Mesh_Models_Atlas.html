@@ -17,7 +17,6 @@ html,body{height:100%}
 body{margin:0;background:var(--page);color:var(--fg);font:var(--fs)/1.5 var(--font);font-variant-numeric:tabular-nums;
   background-image:radial-gradient(90% 120% at 10% 0%,color-mix(in srgb,var(--subtle) 14%,transparent),transparent 60%),
   radial-gradient(80% 100% at 95% 100%,color-mix(in srgb,var(--cursor) 14%,transparent),transparent 60%);background-attachment:fixed}
-body:not(.ready){visibility:hidden}
 a{color:var(--subtle)}
 ::selection{background:color-mix(in srgb,var(--accent) 65%,transparent)}
 :focus-visible{outline:2px solid var(--cursor);outline-offset:2px}
@@ -80,6 +79,49 @@ th{color:var(--muted);font-weight:normal;position:sticky;top:0;background:var(--
 .log{max-height:240px;overflow:auto;padding:var(--inset) calc(var(--inset)*2);margin-top:var(--gap);border-radius:calc(var(--R)*.6)}
 .log div{padding:2px 0;border-bottom:1px solid var(--line)}
 .log .t{color:var(--muted);margin-right:8px}
+/* live mesh */
+.meshview{border-radius:calc(var(--R)*.6);overflow:hidden}
+#mesh-svg{display:block;width:100%;height:min(78vh,100vw);touch-action:none;cursor:grab;user-select:none}
+.mn circle{fill:var(--card);stroke:var(--line-strong);stroke-width:2;transition:fill var(--t-out),stroke var(--t-out)}
+.mn text{fill:var(--fg);text-anchor:middle;font-size:13px;pointer-events:none;paint-order:stroke;stroke:var(--page);stroke-width:3px;stroke-linejoin:round}
+.mn.blade text.lbl{font-size:16px;font-weight:bold}
+.pk{filter:drop-shadow(0 0 4px currentColor)}
+.mn text.sub{fill:var(--muted);font-size:10px}
+.mn.hub circle{fill:color-mix(in srgb,var(--cursor) 30%,var(--card));stroke:var(--cursor)}
+.mn.svc circle,.lg .svc{fill:var(--subtle);stroke:var(--subtle)}
+.mn.svc text.lbl{font-size:10px}
+.mn.blade circle,.lg .blade{fill:color-mix(in srgb,var(--accent) 45%,var(--card));stroke:var(--accent);stroke-width:3}
+.mn.blade{cursor:pointer}
+.mn.blade.st-down circle{fill:color-mix(in srgb,var(--error) 35%,var(--card));stroke:var(--error)}
+.mn.blade.st-recovering circle{stroke:var(--warning)}
+.mn.blade.st-upgrade circle,.mn.blade.st-rollback circle{fill:color-mix(in srgb,var(--warning) 35%,var(--card));stroke:var(--warning);stroke-dasharray:6 4}
+.mn.guest circle,.lg .guest{fill:color-mix(in srgb,var(--success) 30%,var(--card));stroke:var(--success)}
+.mn.guest.away circle{stroke:var(--cursor);stroke-width:3}
+.mn.pod circle,.lg .pod{fill:color-mix(in srgb,var(--earth) 55%,var(--card));stroke:var(--earth)}
+.mn.pod text.lbl{font-size:9px}
+.mn.pod.declared circle{stroke-dasharray:3 2;opacity:.7}
+.mn.core-svc circle,.lg .core-svc{fill:var(--accent);stroke:var(--accent)}
+.mn.core-svc text.lbl,.mn.core-svc text.sub{font-size:9px}
+.mn.pin circle{fill:var(--warning);stroke:var(--warning)}
+.mn.extra circle{stroke-dasharray:4 3}
+.mn.dead{opacity:.35}
+.ln{stroke:var(--line-strong);stroke-width:1.5}
+.ln.mesh{stroke:color-mix(in srgb,var(--cursor) 55%,transparent);stroke-width:2}
+.ln.host{stroke:color-mix(in srgb,var(--success) 60%,transparent);stroke-width:2}
+.ln.pod{stroke:color-mix(in srgb,var(--earth) 60%,transparent)}
+.ln.core{stroke:color-mix(in srgb,var(--accent) 70%,transparent)}
+.ln.backup{stroke:var(--warning);stroke-dasharray:2 4;opacity:.6}
+.ln.etcd{stroke:var(--subtle);stroke-dasharray:6 5;opacity:.55}
+.ln.dead{stroke:var(--error);opacity:.3;stroke-dasharray:3 5}
+.pk{stroke:none}
+.pk.svc,.lg .pk.svc{fill:var(--subtle)}
+.pk.ai,.lg .pk.ai{fill:var(--success)}
+.pk.gpu,.lg .pk.gpu{fill:var(--cursor)}
+.pk.etcd,.lg .pk.etcd{fill:var(--fg)}
+.pk.ceph,.lg .pk.ceph{fill:var(--warning)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:var(--gap) var(--inset);color:var(--muted)}
+.lg{display:inline-flex;align-items:center;gap:6px}
+.log .err{color:var(--error)}.log .warn{color:var(--warning)}.log .ok{color:var(--success)}
 /* ports */
 .band-row{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:4px 0}
 .port{padding:1px 8px;border-radius:6px;background:color-mix(in srgb,var(--accent) 35%,transparent);border:1px solid var(--line)}
@@ -99,6 +141,23 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
   <nav id="nav" aria-label="Views"></nav>
 </header>
 <main>
+  <section class="pane" id="pane-mesh" data-title="Live mesh">
+    <div class="pane-head"><h2>Live mesh</h2><span class="sub">a fully specced fleet running on the SSOT's own rules and timings: Blades (L0), their L1 guests, L2 pods, svc: names, etcd, Ceph and AI traffic. Chaos fails, upgrades and rolls back Blades; tap a Blade to fail or heal it.</span></div>
+    <div class="toolbar">
+      <label>Blades <input id="n-blades" type="range"></label><span id="n-blades-v"></span>
+      <button id="sim-play" aria-pressed="true">Running</button>
+      <label>Speed <select id="sim-speed"><option value="1">1x</option><option value="5">5x</option><option value="20" selected>20x</option><option value="60">60x</option></select></label>
+      <button id="sim-chaos" aria-pressed="true">Chaos</button>
+      <button id="heal">Heal all</button>
+      <button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">&minus;</button><button id="zoom-fit">Fit</button>
+      <span class="sub" id="sim-clock"></span>
+      <span class="sub" id="quorum-state"></span>
+    </div>
+    <div class="meshview glass"><svg id="mesh-svg" role="img" aria-label="Live MiOS mesh"></svg></div>
+    <div class="legend" id="mesh-legend"></div>
+    <div class="log glass simlog" aria-live="polite"></div>
+  </section>
+
   <section class="pane" id="pane-layers" data-title="Layers">
     <div class="pane-head"><h2>Layer model</h2><span class="sub">what runs on the metal, what runs on it, what nests inside &middot; [layers], [blade.planes], [profiles], [variants]</span></div>
     <div class="stack" id="layer-stack"></div>
@@ -107,15 +166,10 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
   </section>
 
   <section class="pane" id="pane-fleet" data-title="Fleet">
-    <div class="pane-head"><h2>Reference fleet</h2><span class="sub">a fully specced fleet of [blades].typical_nodes Blades, placed by the SSOT's own rules; fail a Blade to watch failover</span></div>
-    <div class="toolbar">
-      <label>Blades <input id="n-blades" type="range"></label><span id="n-blades-v"></span>
-      <button id="heal">Heal all</button>
-      <span class="sub" id="quorum-state"></span>
-    </div>
+    <div class="pane-head"><h2>Reference fleet</h2><span class="sub">the same live fleet as text: what each Blade runs right now, by layer; the buttons drive the same simulation</span></div>
     <div class="mesh glass" id="mesh"></div>
     <div class="fleet" id="fleet"></div>
-    <div class="log glass" id="log" aria-live="polite"></div>
+    <div class="log glass simlog"></div>
   </section>
 
   <section class="pane" id="pane-services" data-title="Services">
@@ -167,8 +221,8 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
 </main>
 <footer id="footer"></footer>
 
-<script type="application/json" id="mios-ssot">
-{
+<script id="mios-ssot" data-ssot>
+window.MIOS_SSOT = {
   "meta": {
     "source": "usr/share/mios/mios.toml",
     "generator": "mios-gen atlas",
@@ -2593,11 +2647,12 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
       "status": "review"
     }
   ]
-}
+};
 </script>
+<noscript><p>This page draws everything from the SSOT block above with JavaScript.</p></noscript>
 <script>
 "use strict";
-const DOC = JSON.parse(document.getElementById("mios-ssot").textContent);
+const DOC = window.MIOS_SSOT || {};
 const S = DOC.ssot || {}, META = DOC.meta || {}, RULINGS = DOC.rulings || [];
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -2697,125 +2752,343 @@ function renderLayers() {
     `<span class="arrow">&middot; base</span>`, chip(ssot("image.base") || "")].join("");
 }
 
-/* ---------- reference fleet model ---------- */
-const FLEET = {n: 0, blades: [], log: [], t: 0};
+/* ---------- reference fleet: one state, a sim clock, and SSOT timings ---------- */
+/* Every delay below is an SSOT value: [blade.collapse], [blade.discovery].health_timeout_s,
+   [k3s.manifests].not_ready_toleration_s, [tailscale.services].drain_s. The page only picks
+   which event happens next when chaos is on. */
+const SIM = {t: 0, speed: 20, running: true, chaos: true, q: [], nextChaos: 0, blades: [], guests: [], pods: [], singles: [], pins: [], svcHosts: new Set(), log: [], packets: [], dirty: true};
+const T = () => {
+  const c = ssot("blade.collapse") || {}, m = ssot("k3s.manifests") || {};
+  return {
+    checks: (c.fail_checks || 0) * (ssot("blade.discovery.health_timeout_s") || 0),
+    dwell: c.dwell_s || 0, recover: c.recover_dwell_s || 0,
+    evict: m.not_ready_toleration_s || 0, drain: (ssot("tailscale.services") || {}).drain_s || 0,
+  };
+};
 function bladeName(i) { return `${(L.l0 && L.l0.key) || "blade"}-${i + 1}`; }
-function makeFleet(n) {
-  FLEET.n = n;
-  FLEET.blades = Array.from({length: n}, (_, i) => ({id: i, name: bladeName(i), up: true, radio: true, dgpu: true, hosting: hostingFor(i), guestOn: i}));
-  FLEET.log = []; FLEET.t = 0;
-}
 function hostingFor(i) {
   const opts = ((L.l1 && L.l1.hosting) || []).filter(h => h !== "metal");
   return opts.length ? opts[i % opts.length] : "";
 }
-function upBlades() { return FLEET.blades.filter(b => b.up); }
-function voters() {
-  const k = ssot("blade.cluster.k3s_servers") || 0;
-  return FLEET.blades.slice(0, Math.min(k, FLEET.blades.length));
-}
-function quorum() {
-  const v = voters(), up = v.filter(b => b.up).length;
-  return {voters: v.length, up, ok: up > v.length / 2, tolerates: Math.floor((v.length - 1) / 2)};
-}
-function place() {
-  const up = upBlades();
-  const out = {};
-  for (const b of FLEET.blades) out[b.id] = {l0: [], l1: [], l2: [], singles: [], pinned: [], backups: []};
+function setupSim(n) {
+  SIM.t = 0; SIM.q = []; SIM.log = []; SIM.packets = []; SIM.nextChaos = T().drain / 2;
+  SIM.blades = Array.from({length: n}, (_, i) => ({id: i, name: bladeName(i), up: true, state: "up", radio: true, dgpu: true}));
+  SIM.guests = SIM.blades.map(b => ({id: b.id, owner: b.id, on: b.id, hosting: hostingFor(b.id), down: false}));
+  SIM.pods = [];
+  for (const [name, w] of entries(ssot("k3s.workloads")))
+    for (let r = 0; r < (w.replicas || 0); r++) SIM.pods.push({key: `${name}-${r}`, name, rendered: !!w.image_key, svc: w.tailscale_service, on: null});
   const shapes = ssot("blade.shape_services") || {};
-  /* universal-per-Blade core services: every Blade (hostapd only where an AP radio is present) */
-  for (const b of up) for (const s of (shapes["universal-per-blade"] || [])) if (s !== "mios-hostapd" || b.radio) out[b.id].l0.push(s);
-  /* singleton-across-Blades: exactly one up Blade, by election (lowest id) */
-  if (up.length) for (const s of (shapes["singleton-across-blades"] || [])) out[up[0].id].singles.push(s);
-  /* stateful, pinned with a backup on another Blade ([k3s.stateful]) */
-  const st = Object.entries(ssot("k3s.stateful") || {}).filter(([, v]) => v && typeof v === "object");
-  st.forEach(([name, v], i) => {
-    if (!up.length) return;
-    const home = up[i % up.length], other = up.find(b => b.id !== home.id);
-    out[home.id].pinned.push(`${name} (${v.data}, ${v.replicated_by || ""})`);
-    if (other && v.backup_target === "other-blade") out[other.id].backups.push(`${name} backup ${v.backup_schedule}`);
-  });
-  /* k3s workloads (class K) on the layer-1 guests, spread one replica per Blade */
-  const spread = ssot("k3s.manifests.spread_when_unsatisfiable");
-  const pending = [];
-  for (const [name, w] of entries(ssot("k3s.workloads"))) {
-    const reps = w.replicas || 0;
-    for (let r = 0; r < reps; r++) {
-      const b = up[r];
-      if (b) out[b.id].l2.push({name, rendered: !!w.image_key, svc: w.tailscale_service, data: w.data});
-      else if (spread === "DoNotSchedule") pending.push(name);
-      else if (up.length) out[up[r % up.length].id].l2.push({name, rendered: !!w.image_key, svc: w.tailscale_service});
-    }
-  }
-  return {out, pending};
+  SIM.singles = (shapes["singleton-across-blades"] || []).map(name => ({name, on: 0}));
+  SIM.pins = entries(ssot("k3s.stateful")).map(([name, v], i) => ({name, v, on: i % n, backup: n > 1 ? (i + 1) % n : null}));
+  SIM.svcHosts = new Set(SIM.blades.map(b => b.id));
+  schedulePods();
+  logEv(`Fleet of ${n} Blades up. ${quorumText()}`, "ok");
+  SIM.dirty = true;
 }
-/* GPU lanes are Blade-plane (gpu-serving); without a dGPU each falls back to its CPU lane */
+const bladeUp = id => SIM.blades[id] && SIM.blades[id].up;
+const guestUp = g => bladeUp(g.on) && !g.down;
+function schedulePods() {
+  const byName = {};
+  for (const p of SIM.pods) if (p.on !== null && guestUp(SIM.guests[p.on])) (byName[p.name] = byName[p.name] || new Set()).add(SIM.guests[p.on].on); else p.on = null;
+  const spread = ssot("k3s.manifests.spread_when_unsatisfiable");
+  for (const p of SIM.pods.filter(p => p.on === null)) {
+    const used = byName[p.name] = byName[p.name] || new Set();
+    const load = g => SIM.pods.filter(x => x.on === g.id).length;
+    const cands = SIM.guests.filter(guestUp).sort((a, b) => load(a) - load(b));
+    const pick = cands.find(g => !used.has(g.on)) || (spread === "DoNotSchedule" ? null : cands[0]);
+    if (pick) { p.on = pick.id; used.add(pick.on); }
+  }
+}
+function voters() { return SIM.blades.slice(0, Math.min(ssot("blade.cluster.k3s_servers") || 0, SIM.blades.length)); }
+function quorum() { const v = voters(), up = v.filter(b => b.up).length; return {voters: v.length, up, ok: up > v.length / 2, tolerates: Math.floor((v.length - 1) / 2)}; }
+function quorumText() { const q = quorum(); return `etcd ${q.up}/${q.voters} voters, ${q.ok ? "quorum holds" : "NO quorum: the k3s API is read-only"}.`; }
+function logEv(msg, cls = "") { SIM.log.unshift({t: Math.round(SIM.t), msg, cls}); SIM.log = SIM.log.slice(0, 120); SIM.dirty = true; }
+function schedule(after, fn) { SIM.q.push({at: SIM.t + after, fn}); SIM.q.sort((a, b) => a.at - b.at); }
+function leastLoaded(exclude) {
+  const ups = SIM.blades.filter(b => b.up && b.id !== exclude);
+  return ups.sort((a, b) => SIM.guests.filter(g => g.on === a.id).length - SIM.guests.filter(g => g.on === b.id).length)[0];
+}
+function failBlade(id, why = "lost", state = "down") {
+  const b = SIM.blades[id]; if (!b || !b.up) return;
+  const t = T(), fen = ssot("blade.fencing") || {}, place = ssot("blade.placement") || {};
+  b.up = false; b.state = state;
+  for (const g of SIM.guests.filter(g => g.on === id)) g.down = true;
+  logEv(`${b.name} ${why}. ${fen.method || ""}${fen.diskless ? " (diskless watchdog)" : ""} fences it if it lost quorum. ${quorumText()}`, "err");
+  schedule(t.checks, () => {
+    for (const s of SIM.singles.filter(s => s.on === id)) { const to = leastLoaded(id); if (to) { s.on = to.id; logEv(`${s.name} re-elected on ${to.name} after ${ssot("blade.collapse.fail_checks")} failed health checks.`, "ok"); } }
+  });
+  schedule(t.evict, () => {
+    const moved = SIM.pods.filter(p => p.on !== null && !guestUp(SIM.guests[p.on]));
+    moved.forEach(p => p.on = null); schedulePods();
+    const pend = SIM.pods.filter(p => p.on === null).map(p => p.name);
+    if (moved.length) logEv(`k3s evicted ${moved.length} pods after ${t.evict}s not-ready and rescheduled them${pend.length ? `; pending (no spare node): ${[...new Set(pend)].join(", ")}` : ""}.`, pend.length ? "warn" : "ok");
+    for (const p of SIM.pins.filter(p => p.on === id)) {
+      const to = p.backup !== null && bladeUp(p.backup) ? SIM.blades[p.backup] : leastLoaded(id);
+      if (!to) continue;
+      p.on = to.id; const nb = leastLoaded(to.id); p.backup = nb ? nb.id : null;
+      logEv(`${p.name} (${p.v.data}) restored from the newest backup on ${to.name}; backups now go to ${nb ? nb.name : "nowhere"}.`, "warn");
+    }
+  });
+  schedule(t.checks + t.dwell, () => {
+    for (const g of SIM.guests.filter(g => g.on === id)) {
+      if (g.hosting === "vm") { const to = leastLoaded(id); if (to) { g.on = to.id; g.down = false; logEv(`Pacemaker restarted ${bladeName(g.owner)}'s L1 VM on ${to.name} (${place.vms}; order ${fmt(place.failover_order)}).`, "ok"); } }
+      else logEv(`${bladeName(g.owner)}'s L1 ${g.hosting} is not a ${place.vms} resource: it waits for ${b.name}.`, "warn");
+    }
+    schedulePods();
+  });
+  schedule(t.drain, () => { if (b.up) return; SIM.svcHosts.delete(id); logEv(`svc: names dropped ${b.name} after the ${t.drain}s drain.`); });
+}
+function healBlade(id) {
+  const b = SIM.blades[id]; if (!b || b.up) return;
+  const t = T();
+  b.up = true; b.state = "recovering";
+  for (const g of SIM.guests.filter(g => g.on === id)) g.down = false;
+  logEv(`${b.name} is back. ${quorumText()} Work moves back after ${t.recover}s healthy.`, "ok");
+  schedule(t.recover, () => {
+    if (!b.up) return;
+    b.state = "up";
+    for (const g of SIM.guests.filter(g => g.owner === id && g.on !== id)) { g.on = id; logEv(`${b.name}'s L1 VM live-migrated home.`, "ok"); }
+    SIM.svcHosts.add(id); schedulePods();
+    logEv(`${b.name} rejoined the svc: names and takes pods again.`, "ok");
+  });
+}
+/* a MiOS-Core bootc upgrade or rollback: [layers.l0].updates / .rollback */
+function coreCycle(id, kind) {
+  const b = SIM.blades[id]; if (!b || !b.up) return;
+  const t = T(), l0 = L.l0 || {};
+  b.state = kind;
+  const vms = SIM.guests.filter(g => g.on === id && g.hosting === "vm");
+  for (const g of vms) { const to = leastLoaded(id); if (to) g.on = to.id; }
+  logEv(`${b.name}: MiOS-Core bootc ${kind} (${kind === "upgrade" ? l0.updates : l0.rollback}). ${vms.length ? `Pacemaker live-migrated ${vms.length} L1 VM away first.` : ""}`, "");
+  failBlade(id, `rebooting for the ${kind}`, kind);
+  schedule(t.recover, () => healBlade(id));
+}
+function chaosStep() {
+  const ups = SIM.blades.filter(b => b.up && b.state === "up");
+  if (ups.length < 2 || SIM.blades.some(b => !b.up)) return;
+  const b = ups[Math.floor(Math.random() * ups.length)], r = Math.random();
+  if (r < 0.45) { failBlade(b.id); schedule(T().drain + T().dwell, () => healBlade(b.id)); }
+  else coreCycle(b.id, r < 0.8 ? "upgrade" : "rollback");
+}
+function tickSim(dt) {
+  if (!SIM.running) return;
+  SIM.t += dt * SIM.speed;
+  while (SIM.q.length && SIM.q[0].at <= SIM.t) SIM.q.shift().fn();
+  if (SIM.chaos && SIM.t >= SIM.nextChaos) { chaosStep(); SIM.nextChaos = SIM.t + T().drain + T().recover; }
+}
+
+/* ---------- live mesh (SVG) ---------- */
+const NS = "http://www.w3.org/2000/svg";
+const MESH = {els: {}, pos: {}, vb: {x: 0, y: 0, w: 1000}, last: 0, spawn: 0};
+function svgEl(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function layout() {
+  const n = SIM.blades.length, R = 300, C = 500, out = {};
+  out.hub = [C, C];
+  const ang = i => (-90 + i * 360 / Math.max(n, 1)) * Math.PI / 180;
+  SIM.blades.forEach((b, i) => { out["b" + i] = [C + R * Math.cos(ang(i)), C + R * Math.sin(ang(i))]; });
+  const perBlade = {};
+  SIM.guests.forEach(g => { (perBlade[g.on] = perBlade[g.on] || []).push(g); });
+  for (const [bid, gs] of Object.entries(perBlade)) gs.forEach((g, k) => {
+    const a = ang(+bid) + (k - (gs.length - 1) / 2) * 0.42;
+    out["g" + g.id] = [C + (R + 115) * Math.cos(a), C + (R + 115) * Math.sin(a)];
+  });
+  const perGuest = {};
+  SIM.pods.forEach(p => { if (p.on !== null) (perGuest[p.on] = perGuest[p.on] || []).push(p); });
+  SIM.pods.forEach(p => {
+    if (p.on === null) { const k = SIM.pods.filter(x => x.on === null).indexOf(p); out["p" + p.key] = [C - 120 + k * 40, C + 170]; return; }
+    const gs = perGuest[p.on], k = gs.indexOf(p), [gx, gy] = out["g" + p.on];
+    const base = Math.atan2(gy - C, gx - C), a = base + (k - (gs.length - 1) / 2) * 0.62;
+    out["p" + p.key] = [gx + 70 * Math.cos(a), gy + 70 * Math.sin(a)];
+  });
+  const inner = {};
+  [...SIM.singles.map(s => ["s" + s.name, s.on]), ...SIM.pins.map(p => ["k" + p.name, p.on])].forEach(([key, on]) => {
+    const list = inner[on] = inner[on] || []; list.push(key);
+  });
+  for (const [bid, keys] of Object.entries(inner)) keys.forEach((key, k) => {
+    const a = ang(+bid) + (k - (keys.length - 1) / 2) * 0.3;
+    out[key] = [C + (R - 88) * Math.cos(a), C + (R - 88) * Math.sin(a)];
+  });
+  const svcs = entries(ssot("tailscale.services")).filter(([, v]) => v.enabled);
+  svcs.forEach(([name], k) => { const a = (k / svcs.length) * 2 * Math.PI - Math.PI / 2; out["v" + name] = [C + 140 * Math.cos(a), C + 140 * Math.sin(a)]; });
+  (META.reference_extras || []).forEach((x, k) => { out["x" + x] = [70 + k * 860, 950]; });
+  return out;
+}
+function node(key, cls, label, sub, r, title) {
+  let g = MESH.els[key];
+  if (!g) {
+    g = MESH.els[key] = svgEl("g", {class: "mn " + cls}, $("#mesh-nodes"));
+    svgEl("circle", {r}, g); svgEl("text", {class: "lbl", y: r + 15}, g); svgEl("text", {class: "sub", y: r + 28}, g); svgEl("title", {}, g);
+    g.dataset.key = key;
+  }
+  g.setAttribute("class", "mn " + cls);
+  g.querySelector(".lbl").textContent = label; g.querySelector(".sub").textContent = sub || "";
+  g.querySelector("title").textContent = title || label;
+  g.dataset.live = "1";
+  return g;
+}
+function drawMesh(dt) {
+  const L0 = layout(), P = MESH.pos;
+  for (const k in L0) { const [tx, ty] = L0[k]; const p = P[k] || (P[k] = [tx, ty]); const f = Math.min(1, dt * 3.2); p[0] += (tx - p[0]) * f; p[1] += (ty - p[1]) * f; }
+  for (const k in MESH.els) MESH.els[k].dataset.live = "";
+  const vs = new Set(voters().map(b => b.id)), hs = ssot("headscale") || {};
+  node("hub", "hub", hs.enabled ? "headscale" : "tailnet", `${ssot("metal.mesh.headscale_domain") || ""}`, 46, `mesh control plane: headscale ${hs.enabled ? "on" : "off in SSOT (target: on MiOS-Core)"}; ${ssot("metal.mesh.vnet_cidr") || ""}`);
+  for (const [name, v] of entries(ssot("tailscale.services")).filter(([, v]) => v.enabled)) {
+    const live = SIM.blades.some(b => b.up && SIM.svcHosts.has(b.id));
+    node("v" + name, "svc " + (live ? "" : "dead"), "svc:" + name, "", 9, `svc:${name} -> ${routePorts(v.routes).map(r => `${r.key}:${r.port}`).join(", ")} (${v.data})`);
+  }
+  SIM.blades.forEach(b => {
+    const badges = [vs.has(b.id) ? "voter" : "agent", b.radio ? "AP" : "", b.dgpu ? "dGPU" : "cpu lanes"].filter(Boolean).join(" \u00b7 ");
+    node("b" + b.id, "blade st-" + b.state, b.name, `L0 ${(L.l0 || {}).title} \u00b7 ${badges}`, 34, `${b.name}: ${b.state}. Planes ${((L.l0 || {}).planes || []).join(", ")}. Tap to ${b.up ? "fail" : "heal"}.`).dataset.blade = b.id;
+  });
+  SIM.guests.forEach(g => node("g" + g.id, "guest" + (guestUp(g) ? "" : " dead") + (g.on !== g.owner ? " away" : ""), `L1 ${g.hosting}`, `of ${bladeName(g.owner)}`, 22, `${(L.l1 || {}).title} guest of ${bladeName(g.owner)} as ${g.hosting}, own tailnet node, now on ${bladeName(g.on)}`));
+  SIM.pods.forEach(p => node("p" + p.key, "pod" + (p.on === null ? " dead" : "") + (p.rendered ? "" : " declared"), p.name, p.on === null ? "pending" : "", 10, `L2 k3s pod ${p.name}${p.svc ? " (svc:" + p.svc + ")" : ""}${p.rendered ? "" : ": declared, no OCI image yet"}`));
+  SIM.singles.forEach(s => node("s" + s.name, "core-svc" + (bladeUp(s.on) ? "" : " dead"), s.name.replace(/^mios-/, ""), "singleton", 8, `${s.name}: singleton-across-Blades, on ${bladeName(s.on)}`));
+  SIM.pins.forEach(p => node("k" + p.name, "core-svc pin" + (bladeUp(p.on) ? "" : " dead"), p.name, `pin \u2192 ${p.backup === null ? "-" : bladeName(p.backup)}`, 8, `${p.name}: ${p.v.data}, ${p.v.replicated_by}, backup ${p.v.backup_schedule} to ${p.backup === null ? "nowhere" : bladeName(p.backup)}`));
+  const kinds = ssot("blade.node_kinds") || {};
+  (META.reference_extras || []).forEach(x => node("x" + x, "extra", x, x === "edge" ? `${(L.l1 || {}).title} on metal` : "hosted guest", 14, kinds[x] || x));
+  for (const k in MESH.els) {
+    const g = MESH.els[k];
+    if (!g.dataset.live) { g.remove(); delete MESH.els[k]; delete P[k]; continue; }
+    const p = P[k]; g.setAttribute("transform", `translate(${p[0].toFixed(1)},${p[1].toFixed(1)})`);
+  }
+  /* links */
+  const links = [];
+  SIM.blades.forEach(b => links.push(["hub", "b" + b.id, b.up ? "mesh" : "mesh dead"]));
+  SIM.guests.forEach(g => links.push(["b" + g.on, "g" + g.id, guestUp(g) ? "host" : "host dead"]));
+  SIM.pods.forEach(p => { if (p.on !== null) links.push(["g" + p.on, "p" + p.key, "pod"]); });
+  SIM.singles.forEach(s => links.push(["b" + s.on, "s" + s.name, "core"]));
+  SIM.pins.forEach(p => { links.push(["b" + p.on, "k" + p.name, "core"]); if (p.backup !== null) links.push(["k" + p.name, "b" + p.backup, "backup"]); });
+  const vl = voters(); for (let i = 0; i < vl.length; i++) for (let j = i + 1; j < vl.length; j++) links.push(["b" + vl[i].id, "b" + vl[j].id, vl[i].up && vl[j].up ? "etcd" : "etcd dead"]);
+  (META.reference_extras || []).forEach(x => links.push(["hub", "x" + x, "mesh"]));
+  $("#mesh-links").innerHTML = links.filter(([a, b]) => P[a] && P[b]).map(([a, b, c]) => `<line class="ln ${c}" x1="${P[a][0].toFixed(1)}" y1="${P[a][1].toFixed(1)}" x2="${P[b][0].toFixed(1)}" y2="${P[b][1].toFixed(1)}"/>`).join("");
+  /* packets: real paths of the model, only between live ends */
+  if (SIM.running) MESH.spawn += dt * Math.min(6, 1 + SIM.speed / 10);
+  while (MESH.spawn > 1) { MESH.spawn -= 1; spawnPacket(); }
+  const pk = $("#mesh-packets"); pk.innerHTML = "";
+  SIM.packets = SIM.packets.filter(p => {
+    p.u += dt * (SIM.running ? 0.9 : 0) / p.path.length;
+    if (p.u >= 1) return false;
+    const segs = p.path.length - 1, s = Math.min(segs - 1, Math.floor(p.u * segs)), f = p.u * segs - s;
+    const A = P[p.path[s]], B = P[p.path[s + 1]]; if (!A || !B) return false;
+    svgEl("circle", {class: "pk " + p.cls, r: p.r, cx: A[0] + (B[0] - A[0]) * f, cy: A[1] + (B[1] - A[1]) * f}, pk);
+    return true;
+  });
+}
+function spawnPacket() {
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const svcs = entries(ssot("tailscale.services")).filter(([, v]) => v.enabled).map(([n]) => n);
+  const hosts = SIM.blades.filter(b => b.up && SIM.svcHosts.has(b.id));
+  const liveGuests = SIM.guests.filter(guestUp);
+  const r = Math.random();
+  if (r < 0.4 && hosts.length && svcs.length) {
+    const s = pick(svcs), pod = SIM.pods.find(p => p.svc === s && p.on !== null);
+    const g = pod ? SIM.guests[pod.on] : liveGuests.find(x => SIM.svcHosts.has(x.on));
+    if (!g) return;
+    SIM.packets.push({path: ["v" + s, "hub", "b" + g.on, "g" + g.id].concat(pod ? ["p" + pod.key] : []), u: 0, cls: "svc", r: 5});
+  } else if (r < 0.65 && liveGuests.length) {
+    const g = pick(liveGuests), b = SIM.blades[g.on];
+    SIM.packets.push({path: ["hub", "b" + g.on, "g" + g.id].concat(b.dgpu ? ["b" + g.on] : []), u: 0, cls: b.dgpu ? "ai gpu" : "ai", r: 5});
+  } else if (r < 0.82) {
+    const vl = voters().filter(b => b.up); if (vl.length < 2) return;
+    const a = pick(vl), b = pick(vl.filter(x => x !== a));
+    SIM.packets.push({path: ["b" + a.id, "b" + b.id], u: 0, cls: "etcd", r: 3});
+  } else {
+    const ups = SIM.blades.filter(b => b.up); if (ups.length < 2) return;
+    const a = pick(ups), b = pick(ups.filter(x => x !== a));
+    SIM.packets.push({path: ["b" + a.id, "hub", "b" + b.id], u: 0, cls: "ceph", r: 4});
+  }
+}
+function setVB() { const v = MESH.vb; $("#mesh-svg").setAttribute("viewBox", `${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.w.toFixed(1)} ${v.w.toFixed(1)}`); }
+function zoom(f, cx = MESH.vb.x + MESH.vb.w / 2, cy = MESH.vb.y + MESH.vb.w / 2) {
+  const v = MESH.vb, w = Math.min(1100, Math.max(220, v.w * f));
+  v.x = cx - (cx - v.x) * w / v.w; v.y = cy - (cy - v.y) * w / v.w; v.w = w; setVB();
+}
+function svgPoint(e) { const s = $("#mesh-svg"), r = s.getBoundingClientRect(), v = MESH.vb; return [v.x + (e.clientX - r.left) / r.width * v.w, v.y + (e.clientY - r.top) / r.height * v.w]; }
+function initMesh() {
+  const s = $("#mesh-svg");
+  s.innerHTML = `<g id="mesh-links"></g><g id="mesh-packets"></g><g id="mesh-nodes"></g>`;
+  MESH.vb = {x: -50, y: -50, w: 1100}; setVB();
+  const ptr = new Map(); let pinch = 0, moved = 0;
+  s.addEventListener("pointerdown", e => { s.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; });
+  s.addEventListener("pointermove", e => {
+    if (!ptr.has(e.pointerId)) return;
+    const prev = ptr.get(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]);
+    const r = s.getBoundingClientRect();
+    if (ptr.size === 1) { const k = MESH.vb.w / r.width; MESH.vb.x -= (e.clientX - prev[0]) * k; MESH.vb.y -= (e.clientY - prev[1]) * k; moved += Math.abs(e.clientX - prev[0]) + Math.abs(e.clientY - prev[1]); setVB(); }
+    else if (ptr.size === 2) { const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) zoom(pinch / d); pinch = d; moved = 99; }
+  });
+  const up = e => { ptr.delete(e.pointerId); if (ptr.size < 2) pinch = 0; };
+  s.addEventListener("pointerup", e => {
+    if (moved < 6) { const g = e.target.closest && e.target.closest("g.mn"); if (g && g.dataset.blade !== undefined) { const id = +g.dataset.blade; SIM.blades[id].up ? failBlade(id) : healBlade(id); } }
+    up(e);
+  });
+  s.addEventListener("pointercancel", up);
+  s.addEventListener("wheel", e => { e.preventDefault(); const [x, y] = svgPoint(e); zoom(e.deltaY > 0 ? 1.12 : 1 / 1.12, x, y); }, {passive: false});
+  $("#zoom-in").addEventListener("click", () => zoom(1 / 1.25));
+  $("#zoom-out").addEventListener("click", () => zoom(1.25));
+  $("#zoom-fit").addEventListener("click", () => { MESH.vb = {x: -50, y: -50, w: 1100}; setVB(); });
+  $("#sim-play").addEventListener("click", e => { SIM.running = !SIM.running; e.target.setAttribute("aria-pressed", String(SIM.running)); e.target.textContent = SIM.running ? "Running" : "Paused"; });
+  $("#sim-chaos").addEventListener("click", e => { SIM.chaos = !SIM.chaos; e.target.setAttribute("aria-pressed", String(SIM.chaos)); });
+  $("#sim-speed").addEventListener("change", e => { SIM.speed = +e.target.value; });
+  SIM.speed = +$("#sim-speed").value;
+  const legend = [["blade", "L0 MiOS-Core Blade"], ["guest", "L1 full-image guest"], ["pod", "L2 k3s pod"], ["core-svc", "singleton / pinned core service"], ["svc", "svc: front door"], ["pk svc", "svc: request"], ["pk ai", "AI request"], ["pk ai gpu", "AI on dGPU lane"], ["pk etcd", "etcd"], ["pk ceph", "Ceph replication"]];
+  $("#mesh-legend").innerHTML = legend.map(([c, t]) => `<span class="lg"><svg width="14" height="14" viewBox="-7 -7 14 14"><g class="mn ${c.startsWith("pk") ? "" : c}"><circle class="${c}" r="5"/></g></svg>${esc(t)}</span>`).join("");
+  requestAnimationFrame(frame);
+}
+function frame(ts) {
+  const dt = Math.min(0.1, MESH.last ? (ts - MESH.last) / 1000 : 0); MESH.last = ts;
+  tickSim(dt);
+  if (document.getElementById("pane-mesh").classList.contains("on")) drawMesh(dt);
+  if (SIM.dirty) { SIM.dirty = false; renderFleet(); renderLog(); }
+  $("#sim-clock").textContent = `sim t+${Math.round(SIM.t)}s`;
+  requestAnimationFrame(frame);
+}
+function renderLog() {
+  const html = SIM.log.length ? SIM.log.map(e => `<div class="${e.cls}"><span class="t">t+${e.t}s</span>${esc(e.msg)}</div>`).join("") : `<div class="key">No events yet.</div>`;
+  document.querySelectorAll(".simlog").forEach(el => el.innerHTML = html);
+}
+
+/* ---------- pane: fleet cards (the same state, as text) ---------- */
 function gpuLanesFor(b) {
   const fb = ssot("blade.cpu_fallbacks") || {};
   return Object.keys(fb).map(k => b.dgpu ? chip(k, "core", bladeCap(k)) : chip(`${k} \u2192 ${fb[k]}`, "warn", "no dGPU: same /v1 on the CPU lane"));
 }
 function guestLanes() { return Object.keys(ssot("blade.any_of") || {}).filter(u => layerOf(u) === "image"); }
-function logEv(msg, cls = "", after = 0) { FLEET.log.unshift({t: FLEET.t + after, msg, cls}); FLEET.log = FLEET.log.slice(0, 80); }
-function failBlade(id) {
-  const b = FLEET.blades[id]; if (!b || !b.up) return;
-  const before = place();
-  b.up = false;
-  const c = ssot("blade.collapse") || {}, m = ssot("k3s.manifests") || {}, ts = ssot("tailscale.services") || {}, fen = ssot("blade.fencing") || {};
-  logEv(`${b.name} lost. ${fen.method || ""}${fen.diskless ? " (diskless watchdog)" : ""} self-fences it if it lost quorum.`, "err");
-  const q = quorum();
-  logEv(`etcd: ${q.up}/${q.voters} voters up, ${q.ok ? "quorum holds" : "NO quorum: the API is read-only until a voter returns"}.`, q.ok ? "ok" : "err");
-  const after = place();
-  const survivor = upBlades()[0];
-  const checks = (c.fail_checks || 0) * (ssot("blade.discovery.health_timeout_s") || 0);
-  const lostSingles = before.out[id].singles; if (lostSingles.length) logEv(`Re-elected on ${survivor ? survivor.name : "nobody"}: ${lostSingles.join(", ")}.`, survivor ? "ok" : "err", checks);
-  for (const g of FLEET.blades.filter(x => x.guestOn === id)) {
-    if (g.hosting === "vm" && survivor) { g.guestOn = survivor.id; logEv(`Pacemaker: ${g.name}'s layer-1 VM restarts on ${survivor.name} after ${c.fail_checks} failed checks + ${c.dwell_s}s dwell (failover order ${fmt(ssot("blade.placement.failover_order"))}).`, "ok", checks + (c.dwell_s || 0)); }
-    else logEv(`${g.name}'s layer-1 ${g.hosting || "guest"} is not a Pacemaker resource ([blade.placement].vms = ${ssot("blade.placement.vms")}): it returns with ${b.name}.`, "warn");
-  }
-  logEv(`k3s: pods on it are evicted after ${m.not_ready_toleration_s}s not-ready and rescheduled; the PDB keeps ${m.pdb_min_available} running.${after.pending.length ? " Pending (no spare Blade): " + [...new Set(after.pending)].join(", ") : ""}`, after.pending.length ? "warn" : "ok", m.not_ready_toleration_s || 0);
-  const lostPins = before.out[id].pinned; if (lostPins.length) logEv(`Pinned data restored from the newest backup on a surviving Blade: ${lostPins.join(", ")}.`, "warn", m.not_ready_toleration_s || 0);
-  logEv(`Tailnet: svc: names drop ${b.name} after a ${ts.drain_s}s drain; another host of each name answers.`, "", ts.drain_s || 0);
-  logEv(`Recovery is slow on purpose: ${c.recover_dwell_s}s healthy before work moves back.`, "", ts.drain_s || 0);
-  render(); flash(id);
-}
-function healBlade(id) {
-  const b = FLEET.blades[id]; if (!b || b.up) return;
-  b.up = true; FLEET.t += ssot("blade.collapse.recover_dwell_s") || 0;
-  if (b.guestOn !== b.id) { const from = FLEET.blades[b.guestOn]; b.guestOn = b.id; logEv(`Its layer-1 VM moves back from ${from.name}.`, "ok"); }
-  logEv(`${b.name} back. After ${ssot("blade.collapse.recover_dwell_s")}s healthy it rejoins etcd, Pacemaker and the svc: names.`, "ok");
-  render(); flash(id);
-}
-function flash(id) { const el = document.getElementById("blade-" + id); if (el) { el.classList.remove("moved"); void el.offsetWidth; el.classList.add("moved"); } }
 function renderFleet() {
-  const {out, pending} = place();
   const q = quorum(), vs = new Set(voters().map(b => b.id));
-  const planes = (L.l0 && L.l0.planes) || [];
-  const l1 = L.l1 || {}, l2 = L.l2 || {};
+  const planes = (L.l0 && L.l0.planes) || [], l1 = L.l1 || {}, l2 = L.l2 || {};
+  const shapes = ssot("blade.shape_services") || {};
   $("#quorum-state").innerHTML = `${chip(`etcd ${q.up}/${q.voters}`, q.ok ? "ok" : "err")} ${chip(`tolerates ${q.tolerates} voter loss`)} ${q.voters < 3 ? chip("fewer than 3 voters: not HA", "warn") : ""}`;
   const svcs = entries(ssot("tailscale.services")).filter(([, v]) => v.enabled);
-  const up = upBlades();
+  const hosts = SIM.blades.filter(b => b.up && SIM.svcHosts.has(b.id));
   const hs = ssot("headscale") || {}, mm = ssot("metal.mesh") || {};
   $("#mesh").innerHTML = `<div class="key">mesh VPN &middot; control plane ${esc(hs.enabled ? "headscale (on)" : "headscale (off in SSOT; target: on MiOS-Core)")} &middot; ${esc(mm.headscale_domain || "")} ${esc(mm.vnet_cidr || "")} &middot; flannel over ${esc(ssot("k3s.cluster.flannel_iface"))}</div>
-    <div class="chips">${svcs.map(([n, v]) => chip(`svc:${n} \u2192 ${up.length ? up.map(b => b.name).join(" | ") : "no host"}`, up.length ? "ok" : "err", routePorts(v.routes).map(r => `${r.route}:${r.port}${r.auth ? " auth" : ""}`).join(", "))).join("")}</div>`;
-  $("#fleet").innerHTML = FLEET.blades.map(b => {
-    const o = out[b.id];
+    <div class="chips">${svcs.map(([n, v]) => chip(`svc:${n} \u2192 ${hosts.length ? hosts.map(b => b.name).join(" | ") : "no host"}`, hosts.length ? "ok" : "err", routePorts(v.routes).map(r => `${r.route}:${r.port}${r.auth ? " auth" : ""}`).join(", "))).join("")}</div>`;
+  $("#fleet").innerHTML = SIM.blades.map(b => {
     const plane = planes.filter(p => p !== "radio" || b.radio).map(p => chip(p === "orchestrator" ? (vs.has(b.id) ? "k3s server + etcd voter" : "k3s agent") : p, "core", ((ssot("blade.planes") || {})[p] || {}).role || "")).join("");
-    const guests = FLEET.blades.filter(g => g.guestOn === b.id);
-    const guest = guests.map((g, gi) => `<div class="band l1${g.id !== b.id ? " moved" : ""}"><div class="bt">L1 &middot; ${esc(l1.title)} guest of ${esc(g.name)} as ${esc(g.hosting)}${g.id !== b.id ? " (failed over here)" : ""} &middot; own tailnet node, egress via core</div>
+    const universal = (shapes["universal-per-blade"] || []).filter(s => s !== "mios-hostapd" || b.radio);
+    const guests = SIM.guests.filter(g => g.on === b.id);
+    const guest = guests.map(g => {
+      const pods = SIM.pods.filter(p => p.on === g.id);
+      return `<div class="band l1${g.owner !== b.id ? " moved" : ""}"><div class="bt">L1 &middot; ${esc(l1.title)} guest of ${esc(bladeName(g.owner))} as ${esc(g.hosting)}${g.owner !== b.id ? " (moved here)" : ""}${guestUp(g) ? "" : " (down)"} &middot; own tailnet node, egress via core</div>
       <div class="chips">${chip("desktop + Portal", "image")}${chip(ssot("ai.agent_model") || "AI", "image", ssot("ai.endpoint"))}${guestLanes().map(x => chip(x, "image")).join("")}</div>
-      ${gi === 0 ? `<div class="band l2"><div class="bt">L2 &middot; ${esc(l2.title)} &middot; k3s pods</div><div class="chips">${o.l2.map(w => chip(w.name + (w.svc ? ` (svc:${w.svc})` : ""), w.rendered ? "image" : "image dim", w.rendered ? "rendered by mios-gen k3s" : "declared, no OCI image yet")).join("") || '<span class="key">none</span>'}</div></div>` : ""}</div>`).join("") || '<div class="band l1"><div class="bt">L1 &middot; no guest here</div></div>';
+      <div class="band l2"><div class="bt">L2 &middot; ${esc(l2.title)} &middot; k3s pods</div><div class="chips">${pods.map(w => chip(w.name + (w.svc ? ` (svc:${w.svc})` : ""), w.rendered ? "image" : "image dim", w.rendered ? "rendered by mios-gen k3s" : "declared, no OCI image yet")).join("") || '<span class="key">none</span>'}</div></div></div>`;
+    }).join("") || '<div class="band l1"><div class="bt">L1 &middot; no guest here</div></div>';
+    const singles = SIM.singles.filter(s => s.on === b.id).map(s => chip(s.name + " (singleton)", "core"));
+    const pins = SIM.pins.filter(p => p.on === b.id).map(p => chip(`${p.name} (${p.v.data}, ${p.v.replicated_by})`, "warn"));
+    const backs = SIM.pins.filter(p => p.backup === b.id).map(p => chip(`${p.name} backup ${p.v.backup_schedule}`, "dim"));
     return `<div class="blade glass ${b.up ? "" : "down"}" id="blade-${b.id}">
-      <div class="blade-head"><b>${esc(b.name)}</b>${vs.has(b.id) ? chip("voter", b.up ? "ok" : "err") : ""}${b.up ? "" : chip("down", "err")}
+      <div class="blade-head"><b>${esc(b.name)}</b>${vs.has(b.id) ? chip("voter", b.up ? "ok" : "err") : ""}${b.state !== "up" ? chip(b.state, b.up ? "warn" : "err") : ""}
         <span style="flex:1"></span>
         <button data-act="radio" data-id="${b.id}" aria-pressed="${b.radio}">AP radio</button>
         <button data-act="dgpu" data-id="${b.id}" aria-pressed="${b.dgpu}">dGPU</button>
         <button data-act="${b.up ? "fail" : "heal"}" data-id="${b.id}">${b.up ? "Fail" : "Heal"}</button></div>
       <div class="band l0"><div class="bt">L0 &middot; ${esc((L.l0 || {}).title)} on metal &middot; ${esc((L.l0 || {}).firewall || "")}</div>
         <div class="chips">${plane}</div>
-        <div class="chips">${gpuLanesFor(b).join("")}${o.l0.map(s => chip(s, "core")).join("")}${o.singles.map(s => chip(s + " (singleton)", "core")).join("")}${o.pinned.map(s => chip(s, "warn")).join("")}${o.backups.map(s => chip(s, "dim")).join("")}</div>
+        <div class="chips">${gpuLanesFor(b).join("")}${universal.map(s => chip(s, "core")).join("")}${singles.join("")}${pins.join("")}${backs.join("")}</div>
         ${guest}</div></div>`;
   }).join("") + extrasHtml();
-  $("#log").innerHTML = FLEET.log.length ? FLEET.log.map(e => `<div class="${e.cls}"><span class="t">t+${e.t}s</span>${esc(e.msg)}</div>`).join("") : `<div class="key">No events. Fail a Blade.</div>`;
 }
 function extrasHtml() {
   const kinds = ssot("blade.node_kinds") || {}, ex = META.reference_extras || [];
@@ -2933,11 +3206,11 @@ function renderTarget() {
 }
 
 /* ---------- shell ---------- */
-function render() { renderFleet(); }
 function showView(id) {
   document.querySelectorAll("section.pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + id));
   document.querySelectorAll("#nav button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === id)));
-  if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
+  /* a previewer that re-hosts the page (another origin) refuses replaceState: the view still switches */
+  try { if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id); } catch (e) { /* not ours to set */ }
 }
 function init() {
   applyTheme();
@@ -2948,22 +3221,27 @@ function init() {
   $("#nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) showView(b.dataset.view); });
   const bl = ssot("blades") || {}, typ = get(S, META.reference_blades || "") || bl.typical_nodes || 1;
   const r = $("#n-blades"); r.min = bl.min_nodes || 1; r.max = bl.max_nodes || typ; r.value = typ;
-  const setN = () => { makeFleet(+r.value); $("#n-blades-v").textContent = r.value; render(); };
+  const setN = () => { setupSim(+r.value); $("#n-blades-v").textContent = r.value; };
   r.addEventListener("input", setN);
-  $("#heal").addEventListener("click", () => { FLEET.blades.forEach(b => healBlade(b.id)); });
+  $("#heal").addEventListener("click", () => { SIM.blades.forEach(b => healBlade(b.id)); });
   $("#fleet").addEventListener("click", e => {
     const b = e.target.closest("button[data-act]"); if (!b) return;
-    const id = +b.dataset.id, bl = FLEET.blades[id];
+    const id = +b.dataset.id, bl = SIM.blades[id];
     if (b.dataset.act === "fail") failBlade(id);
     else if (b.dataset.act === "heal") healBlade(id);
-    else { bl[b.dataset.act] = !bl[b.dataset.act]; render(); }
+    else { bl[b.dataset.act] = !bl[b.dataset.act]; SIM.dirty = true; }
   });
-  renderLayers(); setN(); renderServices(); renderHA(); renderAI(); renderNet(); renderImages(); renderLaws(); renderTarget();
+  renderLayers(); setN(); initMesh(); renderServices(); renderHA(); renderAI(); renderNet(); renderImages(); renderLaws(); renderTarget();
   const start = (location.hash || "").slice(1);
-  showView(panes.some(p => p.id === "pane-" + start) ? start : "layers");
+  showView(panes.some(p => p.id === "pane-" + start) ? start : "mesh");
   document.body.classList.add("ready");
 }
-init();
+try { init(); } catch (e) {
+  document.body.classList.add("ready");
+  const m = document.createElement("pre"); m.className = "card glass";
+  m.textContent = "The atlas could not render: " + e.message + (DOC.meta ? "" : " (the SSOT block is missing: run mios-gen atlas)");
+  document.querySelector("main").prepend(m);
+}
 </script>
 </body>
 </html>

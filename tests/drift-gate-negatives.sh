@@ -5339,6 +5339,29 @@ test_manual_links() {
     log "check_manual_links negative test passed (both phases)"
 }
 
+test_doc_near_duplicates() {
+    log "Testing check_doc_near_duplicates"
+    # Both ends come from [docs.near_duplicates]: the plant goes under the first
+    # sources glob, and is an unchanged copy of the first canonical file that is
+    # long enough to be compared.
+    local plan plant_rel src_rel plant
+    plan="$(python3 "${ROOT}/tests/test-task-276-doc-near-duplicates.py" --plant-plan zz-negative-near-duplicate --root "$ROOT")" \
+        || die "test_doc_near_duplicates: could not derive a plant from [docs.near_duplicates]: $plan"
+    plant_rel="$(sed -n 1p <<<"$plan")"; src_rel="$(sed -n 2p <<<"$plan")"
+    [[ -n "$plant_rel" && -f "${ROOT}/${src_rel}" ]] || die "test_doc_near_duplicates: unusable plant plan: $plan"
+    plant="${ROOT}/${plant_rel}"
+    [[ -e "$plant" ]] && die "test_doc_near_duplicates: $plant already exists; refusing to overwrite it"
+    [[ -d "$(dirname "$plant")" ]] || die "test_doc_near_duplicates: $(dirname "$plant_rel") is not a directory, so a plant there would leave it behind"
+    _neg_gate check_doc_near_duplicates || die "check_doc_near_duplicates failed on the clean tree, so the arm below would prove nothing"
+    cp "${ROOT}/${src_rel}" "$plant"
+    if _neg_gate check_doc_near_duplicates; then rm -f "$plant"; die "check_doc_near_duplicates passed with a copy of ${src_rel} at ${plant_rel}"; fi
+    rm -f "$plant"
+    [[ "$_NEG_GATE_OUT" == *"$plant_rel"* && "$_NEG_GATE_OUT" == *"$src_rel"* ]] \
+        || die "check_doc_near_duplicates failed without naming ${plant_rel} and ${src_rel}: $_NEG_GATE_OUT"
+    _neg_gate check_doc_near_duplicates || die "check_doc_near_duplicates failed after restoration"
+    log "check_doc_near_duplicates negative test passed"
+}
+
 test_doc_port_scheme() {
     log "Testing check_doc_port_scheme"
     local doc="${ROOT}/README.md"
@@ -7618,6 +7641,7 @@ _run_test test_leaked_fixtures
     _run_test test_redact_coverage
     _run_test test_daemon_governor
     _run_test test_manual_links
+    _run_test test_doc_near_duplicates
     _run_test test_doc_port_scheme
     _run_test test_unit_dependency_closure
     _run_test test_unit_security
