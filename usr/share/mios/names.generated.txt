@@ -15952,6 +15952,8 @@ ide.workspaces_dir  MIOS_IDE_WORKSPACES_DIR
 ide.open  MIOS_IDE_OPEN
 ide.system_root  MIOS_IDE_SYSTEM_ROOT
 ide.podman_dir  MIOS_IDE_PODMAN_DIR
+ide.home  MIOS_IDE_HOME
+ide.home_volume  MIOS_IDE_HOME_VOLUME
 ide.settings  MIOS_IDE_SETTINGS
 ide.keybindings  MIOS_IDE_KEYBINDINGS
 ide.migrate_from  MIOS_IDE_MIGRATE_FROM
