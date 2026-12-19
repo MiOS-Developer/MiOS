@@ -27879,6 +27879,11 @@ max_failure_path_leaks = 18
 max_toplevel_py_tests = 435
 max_toplevel_sh_tests = 66
 max_toplevel_ps1_tests = 3
+# Shrink-only. Per-task test files, tests/test-task-*. A new case goes into the
+# suite for its domain (tests/test-drift-gate.py for a drift check), never into
+# a new per-task file; each domain merge lowers this to the measured count, and
+# it ends at 0. check_no_new_task_tests reads it; ratchet-direction refuses a raise.
+max_task_test_files = 441
 # Shrink-only. check_negatives_registered has always CLAIMED that every
 # drift check has a negative test; it only detected orphans. This is the
 # measured gap it never enforced: write a test, lower the number.
