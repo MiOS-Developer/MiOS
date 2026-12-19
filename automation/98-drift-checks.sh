@@ -4136,6 +4136,67 @@ check_remote_projections() {
     echo "[98-drift-checks]   streaming firewalld services current; the transport map and the Guacamole catalog resolve"
 }
 
+# One publisher per shared tailnet name (ADR-0031 decision 4, task_3813): per-node serve
+# ([tailscale.services.<name>].enabled) or the operator's ProxyGroup, never both and never
+# neither; an operator record needs a rendered k3s workload behind it; and the committed
+# front-door manifests are exactly what the vendor tier renders (nothing while the operator is off).
+check_tailnet_publishers() {
+    echo "[98-drift-checks] every shared tailnet name has exactly one publisher"
+    local out rc=0
+    out=$(env -u MIOS_VENDOR_TOML -u MIOS_VENDOR_TOML_D -u MIOS_TOML "$PYTHON" - "$ROOT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, os, sys
+root = sys.argv[1]
+sys.argv = sys.argv[:1]
+path = os.path.join(root, "usr/libexec/mios/mios-k3s-tailscale-frontdoors")
+loader = importlib.machinery.SourceFileLoader("k3s_tailscale_frontdoors", path)
+fd = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(fd)
+sys.path.insert(0, os.path.join(root, "usr/lib/mios"))
+import mios_toml
+doc = mios_toml.vendor_tree(root)
+bad = []
+try:
+    operator_on = fd.operator_section(doc).get("enabled") is True
+    table = fd.publishers(doc)
+    if not table:
+        bad.append("[tailscale.services] declares no shared name: the check would pass over an empty set")
+    for name, who in table.items():
+        if len(who) > 1:
+            bad.append(f"svc:{name}: more than one publisher: per-node serve ([tailscale.services.{name}].enabled) "
+                       f"and the operator ([k3s.tailscale_operator.services.{name}].enabled); turn one off")
+        elif not who:
+            bad.append(f"svc:{name}: no publisher: per-node serve is off and no operator record is on")
+        elif who == ["operator"] and not operator_on:
+            bad.append(f"svc:{name}: no publisher: its operator record is on but [k3s.tailscale_operator].enabled is false")
+    bad += [e for e in fd.check_one_publisher(doc) if "more than one publisher" not in e]
+    bad += fd.check_workloads(doc, root)
+    files = {} if bad else fd.render(doc, root)
+except fd.ConfigError as exc:
+    print(f"[k3s.tailscale_operator] does not render: {exc}")
+    sys.exit(1)
+if not bad:
+    out_dir = os.path.join(root, fd.GENERATED_REL)
+    for name in fd.drift(files, out_dir):
+        bad.append(f"{fd.GENERATED_REL}/{name} differs from the vendor tier's rendering "
+                   f"(regenerate: mios-k3s-tailscale-frontdoors --root .)")
+    # k3s applies every manifest it finds, whatever its name.
+    for dirpath, _dirs, names in os.walk(out_dir):
+        for name in sorted(names):
+            rel = os.path.relpath(os.path.join(dirpath, name), out_dir)
+            if name.endswith((".yaml", ".yml", ".json")) and rel not in files:
+                bad.append(f"{fd.GENERATED_REL}/{rel} is not rendered from [k3s.tailscale_operator]: "
+                           f"k3s would apply it")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYEOF
+    ) || rc=$?
+    if (( rc )); then
+        _violations_from "check_tailnet_publishers: " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   one publisher per name; front-door manifests equal their SSOT rendering"
+}
+
 # [k3s.workloads.*] (Law 8): the committed usr/share/mios/k3s-workloads/*.yaml are what `mios-gen k3s` renders
 # from the SSOT alone; --check regenerates in memory and fails on a stale, missing or orphaned file.
 check_k3s_manifests() {
@@ -5196,6 +5257,7 @@ main() {
     check_btop_theme
     check_fastfetch
     check_guacamole_consistency
+    check_tailnet_publishers
     check_remote_projections
     check_k3s_manifests
     check_wsl_conf_reference
