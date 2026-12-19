@@ -2828,7 +2828,7 @@ function failBlade(id, why = "lost", state = "down") {
     }
     schedulePods();
   });
-  schedule(t.drain, () => { SIM.svcHosts.delete(id); logEv(`svc: names dropped ${b.name} after the ${t.drain}s drain.`); });
+  schedule(t.drain, () => { if (b.up) return; SIM.svcHosts.delete(id); logEv(`svc: names dropped ${b.name} after the ${t.drain}s drain.`); });
 }
 function healBlade(id) {
   const b = SIM.blades[id]; if (!b || b.up) return;
