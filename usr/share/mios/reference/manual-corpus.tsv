@@ -1566,6 +1566,7 @@ automation/98-drift-checks.sh			1	2	102e5c0dedde	STAY	inline-scoped		0				0
 automation/98-drift-checks.sh			3	37	114c3d1579f9	STAY	midsize-why		0				0
 automation/98-drift-checks.sh			1	2	12475d941ca7	STAY	inline-scoped		0				0
 automation/98-drift-checks.sh			1	7	13965db211ea	STAY	local-scoped		0				0
+automation/98-drift-checks.sh			1	13	13b0536f13a9	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			2	21	13efaae6a477	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			3	33	1656b9563726	STAY	midsize-why		0				0
 automation/98-drift-checks.sh			3	30	16c6c1dc9147	MIGRATE	midsize-narrative		0				0
@@ -1644,6 +1645,7 @@ automation/98-drift-checks.sh			1	14	531c3a194530	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			6	73	53939c423fea	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/automation.md	mios-src:53939c423fea	73	0
 automation/98-drift-checks.sh			1	12	54e912d2a9cb	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			1	1	55222f9d195b	STAY	inline-scoped		0				0
+automation/98-drift-checks.sh			1	16	557d4ee3b704	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			1	9	569e82aab3e1	STAY	inline-scoped		0				0
 automation/98-drift-checks.sh			1	13	57031b798e8e	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			5	55	576294673b3f	STAY	midsize-why		0				0
@@ -1890,6 +1892,7 @@ automation/98-drift-checks.sh			1	12	f99d682f543b	STAY	inline-scoped		0				0
 automation/98-drift-checks.sh			1	5	fa982e32d16a	STAY	inline-scoped		0				0
 automation/98-drift-checks.sh			1	9	fb4c7091737c	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			1	4	fb9e01bdf78b	STAY	inline-scoped		0				0
+automation/98-drift-checks.sh			1	13	fbd60932e94f	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			1	12	fc591d2b154e	STAY	local-scoped		0				0
 automation/98-drift-checks.sh			3	33	fcac6fb8baab	STAY	midsize-why		0				0
 automation/98-drift-checks.sh			1	5	fd1467d69ca0	STAY	inline-scoped		0				0
@@ -9336,6 +9339,7 @@ tests/drift-gate-negatives.sh			1	13	489b89ec46af	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	13	48dd3af6745a	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	9	49f8d9b8e1b4	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	6	4a8fec16b54c	STAY	inline-scoped		0				0
+tests/drift-gate-negatives.sh			1	16	4ac7fb0133ce	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	11	4af45f15aeb3	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	11	4b1c7fe5097a	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	2	4b68e4dc1141	STAY	inline-scoped		0				0
@@ -9441,6 +9445,7 @@ tests/drift-gate-negatives.sh			1	8	76a916e7c205	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	5	7741ccb82e77	DROP	banner		0				0
 tests/drift-gate-negatives.sh			2	17	77adf362a9c8	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	9	782b880d759e	STAY	inline-scoped		0				0
+tests/drift-gate-negatives.sh			1	8	784a8a63dbcb	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	10	78fec3f78f0a	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	11	792dc0d3457c	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	6	793a000dcf30	STAY	local-scoped		0				0
@@ -9632,6 +9637,7 @@ tests/drift-gate-negatives.sh			1	12	d1e69bd24275	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	5	d25c0dce7125	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	12	d2cc19462215	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	7	d2f99063b6e1	STAY	inline-scoped		0				0
+tests/drift-gate-negatives.sh			1	17	d3d91383b30b	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			3	32	d3eeb93744c9	STAY	midsize-why		0				0
 tests/drift-gate-negatives.sh			1	9	d4a5cb6a7161	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			2	21	d5c686c94b4c	STAY	local-scoped		0				0
@@ -48296,6 +48302,7 @@ usr/share/mios/mios.toml			7	92	1c73b6b33d1b	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	19	1c7abe1cfe22	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	1c7e74472e3b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	30	1c82c7ef8494	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			4	47	1c82f4edc408	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			4	50	1c8fc9a3498b	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	1c90aed0e329	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	29	1c9887dd7afb	STAY	inline-scoped		0				0

@@ -5361,6 +5361,35 @@ test_doc_near_duplicates() {
     log "check_doc_near_duplicates negative test passed"
 }
 
+test_no_new_task_tests() {
+    log "Testing check_no_new_task_tests"
+    local toml="${ROOT}/usr/share/mios/mios.toml" plant_rel="tests/test-task-99999-x.py" plant max
+    plant="${ROOT}/${plant_rel}"
+    [[ -e "$plant" ]] && die "test_no_new_task_tests: $plant already exists; refusing to overwrite it"
+    max="$(awk '/^\[tests\]/{m=1;next} /^\[/{m=0} m&&/^max_task_test_files[ ]*=/{print $3}' "$toml")"
+    [[ "$max" =~ ^[0-9]+$ ]] || die "test_no_new_task_tests: [tests].max_task_test_files is not an integer in mios.toml"
+    _neg_gate check_no_new_task_tests || die "check_no_new_task_tests failed on the clean tree, so the arms below would prove nothing: $_NEG_GATE_OUT"
+    # The ceiling must be the measured count, or one new file would still fit under it.
+    [[ "$_NEG_GATE_OUT" == *" $max tests/test-task-* files <= $max"* ]] \
+        || die "[tests].max_task_test_files=$max is not the measured count, so a new file fits under it: $_NEG_GATE_OUT"
+
+    # Arm 1: one new, empty, untracked per-task file.
+    : > "$plant"
+    if _neg_gate check_no_new_task_tests; then rm -f "$plant"; die "check_no_new_task_tests passed with ${plant_rel} planted"; fi
+    rm -f "$plant"
+    [[ "$_NEG_GATE_OUT" == *"$plant_rel"* ]] || die "check_no_new_task_tests failed without naming ${plant_rel}: $_NEG_GATE_OUT"
+
+    # Arm 2: the key removed. An absent ceiling bounds nothing and must not read as a pass.
+    local saved; saved="$(mktemp)"; cp -p "$toml" "$saved"
+    sed -i '/^max_task_test_files[ ]*=/d' "$toml"
+    if _neg_gate check_no_new_task_tests; then cp -p "$saved" "$toml"; rm -f "$saved"; die "check_no_new_task_tests passed with [tests].max_task_test_files removed"; fi
+    cp -p "$saved" "$toml"; rm -f "$saved"
+    [[ "$_NEG_GATE_OUT" == *"max_task_test_files is missing"* ]] || die "check_no_new_task_tests failed without naming the missing key: $_NEG_GATE_OUT"
+
+    _neg_gate check_no_new_task_tests || die "check_no_new_task_tests failed after restoration: $_NEG_GATE_OUT"
+    log "check_no_new_task_tests negative test passed (both arms)"
+}
+
 test_doc_port_scheme() {
     log "Testing check_doc_port_scheme"
     local doc="${ROOT}/README.md"
@@ -7640,6 +7669,7 @@ _run_test test_leaked_fixtures
     _run_test test_daemon_governor
     _run_test test_manual_links
     _run_test test_doc_near_duplicates
+    _run_test test_no_new_task_tests
     _run_test test_doc_port_scheme
     _run_test test_unit_dependency_closure
     _run_test test_unit_security
