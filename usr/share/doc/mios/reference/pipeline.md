@@ -60,6 +60,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | 60 | flatpak-env | `60-flatpak-env.sh` | yes | universal |
 | 61 | flatpak-bake | `61-flatpak-bake.sh` | yes | universal |
 | 62 | oh-my-posh | `62-oh-my-posh.sh` | no | universal |
+| 63 | bake-greeter | `63-bake-greeter.sh` | yes | universal |
 | 64 | bake-fan-control | `64-bake-fan-control.sh` | no | universal |
 | 65 | bake-hyprland | `65-bake-hyprland.sh` | yes | universal |
 | 66 | bake-quickshell | `66-bake-quickshell.sh` | yes | bake-only |
@@ -89,5 +90,5 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | 98 | drift-checks | `98-drift-checks.sh` | yes | containerfile |
 | 99 | postcheck | `99-postcheck.sh` | yes | containerfile |
 
-<!-- derived from usr/share/mios/mios.toml [build.phases].list (81 phases) -->
+<!-- derived from usr/share/mios/mios.toml [build.phases].list (82 phases) -->
 <!-- /MIOS-GEN:pipeline -->

@@ -180,11 +180,14 @@ class Lint(unittest.TestCase):
             out = subprocess.run([self.LINT, "shell.qml"], cwd=d, capture_output=True, text=True, timeout=60)
             self.assertIn("[syntax]", out.stdout + out.stderr)
 
-    def test_hyprland_provisions_the_configured_login_stack(self):
+    def test_the_core_image_provisions_the_configured_login_stack(self):
+        """The greeter is part of the core image: every program [desktop.greeter] names is a core package."""
         with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
             data = tomllib.load(fh)
-        packages = set(data["packages"]["hyprland"]["pkgs"])
-        self.assertTrue({"greetd", "cage", "tuigreet"} <= packages)
+        floor = next(v for v in data["profiles"].values() if isinstance(v, dict) and v.get("floor") is True)
+        packages = {pkg for name in floor["package_sections"] for pkg in data["packages"][name].get("pkgs", [])}
+        greeter = data["desktop"]["greeter"]
+        self.assertTrue({greeter["user"], greeter["compositor"], greeter["fallback"]} <= packages)
 
     def test_theme_is_the_shared_projection(self):
         self.assertEqual(os.readlink(os.path.join(GREETER, "Theme.qml")), "../quickshell/Theme.qml")

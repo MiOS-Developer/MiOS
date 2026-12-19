@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5513,
-  "total_metadata_entries": 4309,
-  "total_hints": 4303,
+  "total_files_scanned": 5514,
+  "total_metadata_entries": 4310,
+  "total_hints": 4304,
   "total_functions_indexed": 3525,
-  "total_related_links": 9499,
+  "total_related_links": 9502,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1511,6 +1511,19 @@
       "path": "automation/62-oh-my-posh.sh",
       "hint": "Installs the Oh-My-Posh shell prompt customizer by fetching the latest Go binary from GitHub, placing it in /usr/bin/oh-my-po...",
       "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/63-bake-greeter.sh",
+      "hint": "Installs the login greeter ([packages.greeter]: greetd, cage, tuigreet) and replaces tuigreet with the patched MiOS build, retaining its signed RPM and source; part of the core image, so a node without the desktop has a console login screen. The custom RPM repository is sealed later by automation/65-bake-hyprland.sh.",
+      "related": [
+        "automation/65-bake-hyprland.sh",
+        "tools/native/mios-gen/src/rpm_artifacts.rs",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
       "comment_style": "hash",

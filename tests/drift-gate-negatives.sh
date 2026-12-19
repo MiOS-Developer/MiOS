@@ -5809,7 +5809,7 @@ PY
     _pi_plant 'extends = ["core"]' 'extends = ["core"]
 floor   = true' "more than one profile declares floor"
     _pi_plant '[profiles.full]' '[profiles.devloop-planted-partial]
-package_sections = ["devcontainer"]
+package_sections = ["dev"]
 
 [profiles.full]' "does not contain the floor"
     # Package level: the floor (the core image) declares a package the full image

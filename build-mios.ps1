@@ -8064,7 +8064,7 @@ $miosRepo = $MiosRepoDir
         if (-not (Test-Path -LiteralPath $p)) { continue }
         try {
             $tomlText = [IO.File]::ReadAllText($p, (New-Object System.Text.UTF8Encoding($false)))
-            $rx = '(?ms)^\[packages\.dev_vm_essentials\]\s*$.*?^\s*pkgs\s*=\s*\[(?<list>.*?)\]\s*$'
+            $rx = '(?ms)^\[packages\.dev\]\s*$.*?^\s*pkgs\s*=\s*\[(?<list>.*?)\]\s*$'
             $m  = [regex]::Match($tomlText, $rx)
             if ($m.Success) {
                 # Strip TOML inline comments per line FIRST, then split.
@@ -8083,17 +8083,17 @@ $miosRepo = $MiosRepoDir
                 if ($pkgs.Count -gt 0) {
                     $miosEssentials  = ($pkgs -join ' ')
                     $essentialsSource = $p
-                    Log-Ok "Sourced $($pkgs.Count) dev-VM essentials from $p [packages.dev_vm_essentials]"
+                    Log-Ok "Sourced $($pkgs.Count) dev-VM essentials from $p [packages.dev]"
                     break
                 }
             }
         } catch {
-            Log-Warn "Failed to parse $p for [packages.dev_vm_essentials]: $($_.Exception.Message)"
+            Log-Warn "Failed to parse $p for [packages.dev]: $($_.Exception.Message)"
         }
     }
     if (-not $miosEssentials) {
         $miosEssentials = 'mkpasswd whois openssl python3-passlib bootc git iptables nftables fastfetch oh-my-posh python3-rich python3-textual python3-psutil bash-completion'
-        Log-Warn "Using fallback dev-VM essentials list (mios.toml [packages.dev_vm_essentials] not found / unparseable)"
+        Log-Warn "Using fallback dev-VM essentials list (mios.toml [packages.dev] not found / unparseable)"
     }
     $essentialsRc = -1
     & {

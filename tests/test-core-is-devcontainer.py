@@ -165,6 +165,31 @@ def profile_findings(data):
             out.append(f"image kind {target!r} ([build.images.{target}] layers on another image) is not a target of the "
                        f"core image [profiles.{floor}]")
 
+    # Every list that names package sections names registered ones (a merged or renamed section leaves none behind).
+    sections = set(registry["section"])
+    naming = {"[bootstrap.linux].categories": at(data, "bootstrap.linux.categories"),
+              "[ci.fedora].package_sets": at(data, "ci.fedora.package_sets")}
+    for name in registry["section"]:
+        for key in ("requires_sections", "sections"):
+            listed = at(data, f"packages.{name}.{key}")
+            if listed is not None:
+                naming[f"[packages.{name}].{key}"] = listed
+    for where, listed in naming.items():
+        for name in strings(listed) or []:
+            if name not in sections:
+                out.append(f"{where} names section {name!r}, which is not a [packages] section")
+    for name in (at(data, "testing.smoke_components.sections") or {}):
+        if name not in sections:
+            out.append(f"[testing.smoke_components.sections.{name}] names section {name!r}, which is not a [packages] section")
+
+    # The login greeter belongs to the core image: the programs [desktop.greeter] names are core packages.
+    core_packages = {pkg for name in core_sections for pkg in strings(at(data, f"packages.{name}.pkgs")) or []}
+    for key in ("user", "compositor", "fallback"):
+        program = at(data, f"desktop.greeter.{key}")
+        if isinstance(program, str) and program and program not in core_packages:
+            out.append(f"greeter program {program!r} ([desktop.greeter].{key}) is in no core section: the core image "
+                       f"would have no login greeter")
+
     baked = strings(at(data, "build.bake.core")) or []
     for image in strings(core.get("bake_images")) or []:
         if image not in baked:
@@ -296,6 +321,15 @@ def plant(name, data, files):
     if name == "addition-not-selected":
         gone = profiles[default]["phases"].pop()
         return [repr(gone), "would be built without it"]
+    if name == "list-names-merged-section":
+        data["bootstrap"]["linux"]["categories"].append("planted-merged-section")
+        return ["[bootstrap.linux].categories", "'planted-merged-section'", "is not a [packages] section"]
+    if name == "greeter-leaves-core":
+        program = at(data, "desktop.greeter.compositor")
+        holder = next(s for s in profiles[floor]["package_sections"]
+                      if program in (strings(at(data, f"packages.{s}.pkgs")) or []))
+        data["packages"][holder]["pkgs"].remove(program)
+        return [repr(program), "would have no login greeter"]
     if name == "core-bakes-unknown-image":
         profiles[floor].setdefault("bake_images", []).append("registry.invalid/planted:latest")
         return ["'registry.invalid/planted:latest'", "[build.bake].core does not build or pull"]
@@ -311,6 +345,7 @@ def plant(name, data, files):
 PLANTS = ["move-ai-section-to-full", "devcontainer-base-full", "codespace-base-foreign",
           "containerfile-default-literal", "full-adds-other-kind", "section-in-no-group",
           "extra-in-the-full-image", "full-selects-everything", "addition-not-selected", "core-bakes-unknown-image",
+          "list-names-merged-section", "greeter-leaves-core",
           "dev-profile-selects"]
 
 

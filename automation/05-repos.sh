@@ -152,6 +152,6 @@ rpm -q systemd glibc dbus-broker filesystem || true
 # Install selected build and service dependencies before native-build (phase
 # 55). Core also omits the browser-bake phase that otherwise installs ai.
 mios_log "Install selected MiOS self-development dependencies"
-for _build_section in containers build-toolchain self-build devcontainer ai utils; do
+for _build_section in containers build-toolchain self-build dev ai utils; do
     install_packages_strict "$_build_section"
 done

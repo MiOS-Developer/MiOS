@@ -4049,7 +4049,7 @@ foreach ($mod in $psModules) {
         if (-not $tomlText) { throw 'no toml source resolved' }
         # Regex-extract `[packages.windows] ... pkgs = [ ... ]`. Multiline
         # DOTALL across the TOML section. Stop at the next `[section]`
-        # header so we don't accidentally swallow [packages.dev_vm_essentials]
+        # header so we don't accidentally swallow [packages.dev]
         # right below.
         $rx = '(?ms)^\[packages\.windows\]\s*$.*?^\s*pkgs\s*=\s*\[(?<list>.*?)\]\s*$'
         $m  = [regex]::Match($tomlText, $rx)

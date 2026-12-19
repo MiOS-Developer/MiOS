@@ -5191,11 +5191,9 @@ browser_ai.smart_window  MIOS_BROWSER_AI_SMART_WINDOW
 browser_ai.package  MIOS_BROWSER_AI_PACKAGE
 browser_ai.provider_url  MIOS_BROWSER_AI_PROVIDER_URL
 browser_ai.prefs  MIOS_BROWSER_AI_PREFS
-packages.dev_vm_essentials.enable  MIOS_PACKAGES_DEV_VM_ESSENTIALS_ENABLE
-packages.dev_vm_essentials.pkgs  MIOS_PACKAGES_DEV_VM_ESSENTIALS_PKGS
-packages.devcontainer.enable  MIOS_PACKAGES_DEVCONTAINER_ENABLE
-packages.devcontainer.requires_sections  MIOS_PACKAGES_DEVCONTAINER_REQUIRES_SECTIONS
-packages.devcontainer.pkgs  MIOS_PACKAGES_DEVCONTAINER_PKGS
+packages.dev.enable  MIOS_PACKAGES_DEV_ENABLE
+packages.dev.requires_sections  MIOS_PACKAGES_DEV_REQUIRES_SECTIONS
+packages.dev.pkgs  MIOS_PACKAGES_DEV_PKGS
 orchestration.conductor_enable  MIOS_ORCHESTRATION_CONDUCTOR_ENABLE
 orchestration.conductor_step_timeout  MIOS_ORCHESTRATION_CONDUCTOR_STEP_TIMEOUT
 orchestration.conductor_allowed_exec_commands  MIOS_ORCHESTRATION_CONDUCTOR_ALLOWED_EXEC_COMMANDS
@@ -5214,8 +5212,6 @@ packages.agent_cli.enable  MIOS_PACKAGES_AGENT_CLI_ENABLE
 packages.agent_cli.pkgs  MIOS_PACKAGES_AGENT_CLI_PKGS
 packages.agent_cli_build.enable  MIOS_PACKAGES_AGENT_CLI_BUILD_ENABLE
 packages.agent_cli_build.pkgs  MIOS_PACKAGES_AGENT_CLI_BUILD_PKGS
-packages.crowdsec.enable  MIOS_PACKAGES_CROWDSEC_ENABLE
-packages.crowdsec.pkgs  MIOS_PACKAGES_CROWDSEC_PKGS
 packages.moby.enable  MIOS_PACKAGES_MOBY_ENABLE
 packages.moby.pkgs  MIOS_PACKAGES_MOBY_PKGS
 packages.uki.enable  MIOS_PACKAGES_UKI_ENABLE
@@ -5898,6 +5894,8 @@ desktop.hyprland.config.cursor.hide_on_touch  MIOS_DESKTOP_HYPRLAND_CONFIG_CURSO
 desktop.hyprland.config.cursor.no_hardware_cursors  MIOS_DESKTOP_HYPRLAND_CONFIG_CURSOR_NO_HARDWARE_CURSORS
 desktop.hyprland.config.cursor.sync_gsettings_theme  MIOS_DESKTOP_HYPRLAND_CONFIG_CURSOR_SYNC_GSETTINGS_THEME
 desktop.hyprland.config.xwayland.force_zero_scaling  MIOS_DESKTOP_HYPRLAND_CONFIG_XWAYLAND_FORCE_ZERO_SCALING
+packages.greeter.enable  MIOS_PACKAGES_GREETER_ENABLE
+packages.greeter.pkgs  MIOS_PACKAGES_GREETER_PKGS
 packages.hyprland.enable  MIOS_PACKAGES_HYPRLAND_ENABLE
 packages.hyprland.pkgs  MIOS_PACKAGES_HYPRLAND_PKGS
 packages.quickshell-build.enable  MIOS_PACKAGES_QUICKSHELL_BUILD_ENABLE
@@ -16548,7 +16546,7 @@ testing.smoke_components.commands  MIOS_TESTING_SMOKE_COMPONENTS_COMMANDS
 testing.smoke_components.paths  MIOS_TESTING_SMOKE_COMPONENTS_PATHS
 testing.smoke_components.rpm_sections  MIOS_TESTING_SMOKE_COMPONENTS_RPM_SECTIONS
 testing.smoke_components.profiles.core.commands  MIOS_TESTING_SMOKE_COMPONENTS_PROFILES_CORE_COMMANDS
-testing.smoke_components.sections.devcontainer.commands  MIOS_TESTING_SMOKE_COMPONENTS_SECTIONS_DEVCONTAINER_COMMANDS
+testing.smoke_components.sections.dev.commands  MIOS_TESTING_SMOKE_COMPONENTS_SECTIONS_DEV_COMMANDS
 testing.negative_coverage_exempt.max_exempt  MIOS_TESTING_NEGATIVE_COVERAGE_EXEMPT_MAX_EXEMPT
 testing.negative_coverage_exempt.exempt  MIOS_TESTING_NEGATIVE_COVERAGE_EXEMPT_EXEMPT
 pipeline.space.min  MIOS_PIPELINE_SPACE_MIN

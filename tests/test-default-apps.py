@@ -88,9 +88,12 @@ class DesktopPackages(unittest.TestCase):
         owners = {"htop": "htop", "mc": "mc", "ranger": "ranger", "ncdu": "ncdu", "lazygit": "lazygit",
                   "nmtui": "NetworkManager-tui"}
         self.assertLessEqual(set(owners), {row["argv"][0] for row in SSOT["terminal"]["tuis"]})
-        self.declared("gnome-core-apps", owners.values())
-        # automation/05-repos.sh installs utils strictly in every image: one missing program would stop the build.
-        self.assertFalse(set(owners.values()) & set(SSOT["packages"]["utils"]["pkgs"]))
+        # Each program is declared exactly once, in the graphical apps section or in utils. The terminal
+        # tools are in utils (operator ruling 2026-12-19: the core image carries them), which
+        # automation/05-repos.sh installs strictly: one of them missing from the repositories stops the build.
+        sections = [SSOT["packages"][name]["pkgs"] for name in ("gnome-core-apps", "utils")]
+        for package in owners.values():
+            self.assertEqual(sum(package in pkgs for pkgs in sections), 1, package)
 
     def test_fonts_cover_emoji_and_east_asian_text(self):
         self.declared("gnome", ["google-noto-color-emoji-fonts", "google-noto-sans-cjk-vf-fonts"])

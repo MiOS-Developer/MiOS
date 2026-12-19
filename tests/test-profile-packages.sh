@@ -129,7 +129,7 @@ EOF
     fi
     if grep -Eq 'strict=0|skip-unavailable' "$TMP/dnf.log"; then fail "strict install permits missing dependencies"; else pass "strict install requires every requested package"; fi
     # Verify the actual MiOS closures, including the transitive developer image.
-    for group in self-build devcontainer; do
+    for group in self-build dev; do
         got="$(resolve get_packages_from_toml "$group" "$ROOT/usr/share/mios/mios.toml")"
         for pkg in rust cargo rustup clippy rustfmt musl-devel musl-gcc musl-libc-static just python3-pytest python3-jsonschema python3-pyflakes; do
             [[ " $got" == *" $pkg "* ]] || fail "$group lacks $pkg"
@@ -192,8 +192,9 @@ import sys
 # Stop before the greeter rebuild: it needs the real SSOT tools and its own build, outside this
 # compositor/plugin source-lifetime test.
 text=Path(sys.argv[1]).read_text()
-assert '\n_tg_root=' in text, 'phase 65 no longer starts the greeter block with _tg_root='
-source=text.split('\n_tg_root=',1)[0]+'\n'
+# The greeter is its own phase (63-bake-greeter.sh); the compositor part ends where the RPM repository is sealed.
+assert '\n# The patched greeter RPM is built' in text, 'phase 65 no longer ends its compositor part at the seal comment'
+source=text.split('\n# The patched greeter RPM is built',1)[0]+'\n'
 # Theme renderers are outside this source-lifetime test and must not write /usr.
 theme_start=source.index('# Render each imperative generator')
 # Start at the comment that opens the plugin block, so its `if (( _hl_rc == 0 ))` guard stays whole.

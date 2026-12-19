@@ -13927,37 +13927,14 @@ prefs = [
     "browser.ml.linkPreview.enabled|bool|true",   # AI link previews
 ]
 
-[packages.dev_vm_essentials]
-enable = true
-pkgs = [
-    "mkpasswd",            # sha512crypt password hash
-    "whois",               # mkpasswd is in mkpasswd pkg on F44, but ship whois too
-    "openssl",             # password fallback + general TLS
-    "python3-passlib",     # password fallback (Python 3.13+ removed crypt)
-    "python3-bcrypt",      # bcrypt backend for passlib + mios-adguard-firstboot admin pw
-    "bootc",               # bootc switch + self-replication closure
-    "git",                 # in-distro clone
-    "curl",                # required for Bibata/AI CLI downloads
-    "tar",                 # required for Bibata extraction
-    "iptables",            # netavark backend (binary; firewall_driver=none)
-    "nftables",            # netavark alternative backend
-    "fastfetch",           # MiOS dashboard / motd
-    "btop",                # required by the global Windows/WSL monitor entry
-    "tmux",                # human terminal and peer workspaces
-    "oh-my-posh",          # MiOS themed prompt
-    "python3-rich",        # MiOS TUI dashboard (mios-mon.py)
-    "python3-textual",     # MiOS TUI dashboard full monitor
-    "python3-psutil",      # MiOS system resource telemetry
-    "bash-completion",     # tab-complete in interactive shells
-]
-
-# The ONE development userspace, part of every full MiOS image: the repos phase
+# The ONE development userspace, part of the core image: the repos phase
 # (automation/05-repos.sh) installs it with its declared dependency closure, so
 # the devcontainer, Codespaces and the cloud environments, which all run
-# [image].ref (.devcontainer/Containerfile adds only container wiring), carry it
-# because MiOS does. [ci.fedora].package_sets also provisions the lean CI harness
-# from it. The core profile selects self-build without these editor extras.
-[packages.devcontainer]
+# [image].core_ref (.devcontainer/Containerfile adds only container wiring), carry
+# it because MiOS does. [ci.fedora].package_sets also provisions the lean CI harness
+# from it. It holds what were [packages.devcontainer] and [packages.dev_vm_essentials]
+# (operator ruling 2026-12-19).
+[packages.dev]
 enable = true
 # The development image shares the self-build dependency closure with MiOS.
 # Section dependencies are resolved and deduplicated by automation/lib/packages.sh.
@@ -13979,6 +13956,14 @@ pkgs = [
     "ripgrep", "tar", "gzip", "unzip", "zip",
     "openssl", "qemu-img", "attr", "tailscale",
     "btop", "fastfetch", "oh-my-posh",
+    # What a development VM needs before anything else (was [packages.dev_vm_essentials]).
+    "mkpasswd",            # sha512crypt password hash
+    "whois",               # mkpasswd is in mkpasswd pkg on F44, but ship whois too
+    "python3-passlib",     # password fallback (Python 3.13+ removed crypt)
+    "python3-bcrypt",      # bcrypt backend for passlib + mios-adguard-firstboot admin pw
+    "iptables",            # netavark backend (binary; firewall_driver=none)
+    "nftables",            # netavark alternative backend
+    "bash-completion",     # tab-complete in interactive shells
 ]
 
 [orchestration]
@@ -14043,12 +14028,6 @@ pkgs = ["nodejs", "npm", "python3.12", "git", "ripgrep", "curl", "tar", "gzip", 
 [packages.agent_cli_build]
 enable = true
 pkgs = ["make", "gcc-c++"]
-
-[packages.crowdsec]
-enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
-pkgs = [
-    "crowdsec",
-]
 
 [packages.moby]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
@@ -14172,10 +14151,7 @@ pkgs = [
     "grim",
     "gnome-screenshot",
     # The Apps and TUIs launcher ([[terminal.tuis]]) hides a row whose program is missing.
-    "htop",
-    "mc",
-    "ranger",
-    "ncdu",
+    # Its terminal tools htop, mc, ranger and ncdu are in [packages.utils]: the core image carries them.
     "lazygit",
     "NetworkManager-tui",
 ]
@@ -14454,6 +14430,8 @@ pkgs = [
     "setools-console",
     # cosign is installed and checksum-verified by stage 49 from security.sigstore.
     "iptables-legacy",
+    # Was its own one-package section; automation/06-enable-external-repos.sh enables its repository first.
+    "crowdsec",
 ]
 
 [packages.gaming]
@@ -15916,13 +15894,22 @@ sync_gsettings_theme = false
 force_zero_scaling = false
 
 
+# The login greeter: greetd, the cage kiosk compositor the glass greeter runs in, and the tuigreet
+# fallback. In the core image, so a node without the desktop still has a console login screen
+# (operator ruling 2026-12-19). Installed by automation/63-bake-greeter.sh, which then replaces
+# tuigreet with the patched build ([packages.tuigreet-build], [desktop.greeter.tuigreet_source]).
+[packages.greeter]
+enable = true
+pkgs = [
+    "greetd", "cage", "tuigreet",
+]
+
 [packages.hyprland]
 enable = true
 pkgs = [
     "hyprland",
     "hyprland-guiutils",  # the "application is not responding" dialog; without it the compositor warns at every login
-    # The configured glass login uses greetd, cage and the tuigreet fallback.
-    "greetd", "cage", "tuigreet",
+    # The login greeter (greetd, cage, tuigreet) is [packages.greeter]: the core image carries it.
     "hyprlock", "hypridle",  # the lock screen and what brings it up; the compositor only recommends them
     "alacritty",
     "plocate",
@@ -16023,6 +16010,13 @@ pkgs = [
     "lsof",
     "iotop",
     "socat",
+    # Terminal tools the Apps and TUIs launcher lists ([[terminal.tuis]]); in core, so a headless
+    # node has them (operator ruling 2026-12-19). They were in [packages.gnome-core-apps].
+    "htop",
+    "mc",
+    "ranger",
+    "ncdu",
+    "pandoc",   # document conversion; it was in [packages.docgen] beside the office suite
 ]
 
 [packages.android]
@@ -16197,8 +16191,8 @@ pkgs = [
 # the FEATURE stays gated by [computer_use].docgen_enable (default off).
 [packages.docgen]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+# pandoc is in [packages.utils]: the core image converts documents without the office suite.
 pkgs = [
-    "pandoc",
     "libreoffice-core",
     "libreoffice-writer",
     "libreoffice-calc",
@@ -18311,7 +18305,7 @@ script = "/usr/lib/tuned/profiles/mios-host-powersave/gpu-power-cap.sh"   # Tune
 # [packages.<name>] categories installed by the prereqs stage.
 categories = [
     "build-toolchain", "self-build", "windows-cross-build", "containers", "virt",
-    "dev_vm_essentials", "devcontainer", "mcp", "agent_cli", "sbom-tools", "boot", "wintools",
+    "dev", "mcp", "agent_cli", "sbom-tools", "boot", "wintools",
     "gpu-nvidia-runtime",
 ]
 # The workstation repo package is not for this host.
@@ -25874,7 +25868,7 @@ rpm_sections = ["critical"]
 commands = ["just", "git", "gh"]
 
 # The development userspace: part of core, so every image carries it.
-[testing.smoke_components.sections.devcontainer]
+[testing.smoke_components.sections.dev]
 commands = ["just", "git", "gh"]
 
 [testing.negative_coverage_exempt]
@@ -26380,6 +26374,7 @@ list = [
   { ordinal = "60", name = "flatpak-env", script = "60-flatpak-env.sh", fatal = true, apply_class = "universal" },
   { ordinal = "61", name = "flatpak-bake", script = "61-flatpak-bake.sh", fatal = true, apply_class = "universal" },
   { ordinal = "62", name = "oh-my-posh", script = "62-oh-my-posh.sh", fatal = false, apply_class = "universal" },
+  { ordinal = "63", name = "bake-greeter", script = "63-bake-greeter.sh", fatal = true, apply_class = "universal" },
   { ordinal = "64", name = "bake-fan-control", script = "64-bake-fan-control.sh", fatal = false, apply_class = "universal" },
   { ordinal = "65", name = "bake-hyprland", script = "65-bake-hyprland.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "66", name = "bake-quickshell", script = "66-bake-quickshell.sh", fatal = true, apply_class = "bake-only", product = "/usr/share/mios/quickshell/build.json" },
@@ -27642,7 +27637,7 @@ ratchet_headroom_lines_pct = 1
 max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)
 max_ps_lines      = 36286  # no new PowerShell-as-program (Law 14)
-max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
+max_automation_phases = 78  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth. 78 since the greeter left 65-bake-hyprland.sh for its own core phase (operator ruling 2026-12-19)
 max_libexec_verbs     = 338  # verbs only; 8 verbs folded into subdirs (task_1008); retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
 # the deepest directory chain, measured on the tracked tree. Exact ceilings; they only come down.
@@ -28081,8 +28076,8 @@ Pester = "6.0.1"
 # entries older containerd cannot read. The dev container is NOT built from it:
 # .devcontainer/Containerfile is FROM [image].ref, the full MiOS image.
 image = "ghcr.io/mios-developer/machine-os:6.2"
-# [packages.<set>] lists installed first; devcontainer is MiOS's development userspace.
-package_sets = ["devcontainer", "tmux-desktop-build"]  # the second builds the shipped mios-tmux for the relay tests
+# [packages.<set>] lists installed first; dev is MiOS's development userspace.
+package_sets = ["dev", "tmux-desktop-build"]  # the second builds the shipped mios-tmux for the relay tests
 # Repo-config RPMs installed before any package. Fedora does not package
 # PowerShell; Microsoft's repository does, floating, as it documents for Fedora.
 repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.rpm"]
@@ -29222,8 +29217,8 @@ bake_images      = [
 # the host plane (kernel, boot, virtualisation, guests, every GPU stack, the greeter, security,
 # storage, Ceph, k3s, HA, Cockpit, Looking Glass, network discovery, the directory client).
 package_sections = [
-    "dev_vm_essentials", "devcontainer", "repos", "base", "mcp", "agent_cli", "agent_cli_build",
-    "crowdsec", "uki", "sbom-tools", "k3s-selinux-build", "kernel", "gpu-mesa", "gpu-amd-compute",
+    "dev", "greeter", "repos", "base", "mcp", "agent_cli", "agent_cli_build",
+    "uki", "sbom-tools", "k3s-selinux-build", "kernel", "gpu-mesa", "gpu-amd-compute",
     "gpu-intel-compute", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-cdi-toolkits", "virt",
     "containers", "build-toolchain", "self-build", "windows-cross-build", "boot", "cockpit",
     "wintools", "security", "guests", "storage", "ceph", "k3s", "ha", "utils",
@@ -29240,7 +29235,7 @@ phases           = [
     "k3s-selinux", "selinux", "fapolicyd-trust", "services", "chrony-render", "nut-render",
     "firewall-ports", "firewall", "sshd-port", "init-service", "mios-dropin-fanout",
     "cosign-policy", "uupd-installer", "hardening", "apply-boot-fixes", "enable-log-copy-service",
-    "native-build", "fonts", "bake-coderun-sandbox", "tools", "oh-my-posh", "bake-fan-control",
+    "native-build", "fonts", "bake-coderun-sandbox", "tools", "oh-my-posh", "bake-greeter", "bake-fan-control",
     "bake-portal", "bake-kvmfr", "bake-lookingglass-client", "hermes-agent", "model-prep",
     "kargs-render", "uki-render", "composefs-verity", "greenboot", "boot-config", "distribution",
     "bake-plan", "oscap-compliance", "program-trust", "finalize", "generate-sbom",

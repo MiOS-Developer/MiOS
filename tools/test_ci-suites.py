@@ -189,7 +189,8 @@ class TestFedoraProvisioning(unittest.TestCase):
         pkgs = MOD.fedora_arguments(_ROOT, MOD._load(_ROOT), "--dnf-packages")
         self.assertEqual(len(pkgs), len(set(pkgs)))
         closure = MOD._load_packages(_ROOT)
-        for section in ("devcontainer", "self-build", "build-toolchain"):
+        sets = MOD._load(_ROOT)["fedora"]["package_sets"]
+        for section in (sets[0], "self-build", "build-toolchain"):
             self.assertTrue(set(closure[section]["pkgs"]).issubset(pkgs), section)
 
     def test_missing_disabled_and_cyclic_sections_fail(self):
