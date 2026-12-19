@@ -17,7 +17,6 @@ html,body{height:100%}
 body{margin:0;background:var(--page);color:var(--fg);font:var(--fs)/1.5 var(--font);font-variant-numeric:tabular-nums;
   background-image:radial-gradient(90% 120% at 10% 0%,color-mix(in srgb,var(--subtle) 14%,transparent),transparent 60%),
   radial-gradient(80% 100% at 95% 100%,color-mix(in srgb,var(--cursor) 14%,transparent),transparent 60%);background-attachment:fixed}
-body:not(.ready){visibility:hidden}
 a{color:var(--subtle)}
 ::selection{background:color-mix(in srgb,var(--accent) 65%,transparent)}
 :focus-visible{outline:2px solid var(--cursor);outline-offset:2px}
@@ -167,8 +166,8 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
 </main>
 <footer id="footer"></footer>
 
-<script type="application/json" id="mios-ssot">
-{
+<script id="mios-ssot" data-ssot>
+window.MIOS_SSOT = {
   "meta": {
     "source": "usr/share/mios/mios.toml",
     "generator": "mios-gen atlas",
@@ -2585,11 +2584,12 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
       "status": "review"
     }
   ]
-}
+};
 </script>
+<noscript><p>This page draws everything from the SSOT block above with JavaScript.</p></noscript>
 <script>
 "use strict";
-const DOC = JSON.parse(document.getElementById("mios-ssot").textContent);
+const DOC = window.MIOS_SSOT || {};
 const S = DOC.ssot || {}, META = DOC.meta || {}, RULINGS = DOC.rulings || [];
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -2929,7 +2929,8 @@ function render() { renderFleet(); }
 function showView(id) {
   document.querySelectorAll("section.pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + id));
   document.querySelectorAll("#nav button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === id)));
-  if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
+  /* a previewer that re-hosts the page (another origin) refuses replaceState: the view still switches */
+  try { if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id); } catch (e) { /* not ours to set */ }
 }
 function init() {
   applyTheme();
@@ -2955,7 +2956,12 @@ function init() {
   showView(panes.some(p => p.id === "pane-" + start) ? start : "layers");
   document.body.classList.add("ready");
 }
-init();
+try { init(); } catch (e) {
+  document.body.classList.add("ready");
+  const m = document.createElement("pre"); m.className = "card glass";
+  m.textContent = "The atlas could not render: " + e.message + (DOC.meta ? "" : " (the SSOT block is missing: run mios-gen atlas)");
+  document.querySelector("main").prepend(m);
+}
 </script>
 </body>
 </html>
