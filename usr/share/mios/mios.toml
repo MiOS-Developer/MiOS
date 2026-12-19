@@ -4191,7 +4191,8 @@ node_ip = ""
 #                        k3s.service and mios-k3s.container only without it. Its drop-in carries
 #                        server, token-file, flannel_iface and [k3s].node_ip; tls_san and
 #                        etcd_snapshot_retention are server keys and an agent ignores them.
-# Grow to three servers on three physical Blades; two servers is never a resting state.
+# Grow to three servers on three physical Blades; two servers is never a state the
+# projector renders (see servers below).
 # token_file is a PATH: the token itself never enters any mios.toml tier. It lives under
 # /etc/rancher/k3s so the Podman unit sees it through its /etc/rancher/k3s mount.
 [k3s.cluster]
@@ -4201,11 +4202,20 @@ token_file              = "/etc/rancher/k3s/cluster-token"
 flannel_iface           = "tailscale0"
 tls_san                 = []
 etcd_snapshot_retention = 14
-# Servers hold etcd, so only these disk classes may be one. [k3s.cluster.storage] maps a
-# [k3s].machines name to its class (nvme, ssd, hdd, usb-storage); an unlisted machine is
-# taken as ssd. A machine outside server_storage is an agent, and a server role set on it is
-# refused. Three eligible Blades form one etcd cluster; fewer run one server.
+# Servers hold etcd, so only the server_storage disk classes may be one. [k3s.cluster.storage]
+# maps a machine name to one of storage_classes; an unlisted machine is taken as
+# unlisted_storage. A machine outside server_storage is an agent, and a server role set on it
+# is refused, with or without a [k3s].machines roster (without one, the host is the entry
+# named by [k3s].machine_name; a server role is refused while storage has entries and that
+# name is empty).
+# servers is the size of a full etcd membership and must be odd. The fleet's servers are the
+# first N eligible machines in [k3s].machines order, N the largest odd number that is at most
+# both servers and the eligible count: three or more eligible Blades form one three-member
+# etcd cluster, one or two run ONE server and the rest join as agents.
+storage_classes         = ["nvme", "ssd", "hdd", "usb-storage"]
 server_storage          = ["nvme", "ssd"]
+unlisted_storage        = "ssd"
+servers                 = 3
 
 [k3s.cluster.storage]
 

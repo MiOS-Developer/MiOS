@@ -1514,10 +1514,18 @@ window.MIOS_SSOT = {
         "flannel_iface": "tailscale0",
         "tls_san": [],
         "etcd_snapshot_retention": 14,
+        "storage_classes": [
+          "nvme",
+          "ssd",
+          "hdd",
+          "usb-storage"
+        ],
         "server_storage": [
           "nvme",
           "ssd"
         ],
+        "unlisted_storage": "ssd",
+        "servers": 3,
         "storage": {}
       },
       "manifests": {
