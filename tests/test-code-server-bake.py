@@ -952,13 +952,31 @@ class TestOsImageProvides(unittest.TestCase):
                     out = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, env=env).stdout.strip()
                     self.assertEqual(out, want)
 
-    def test_agent_catalog_is_devcontainer_only(self):
+    def test_core_bakes_the_agent_catalog_without_hermes(self):
+        # The IDE is the core image plus account wiring: the tools phase, which the core profile
+        # runs, bakes the agent CLIs; the hermes-agent phase (not a core phase) keeps Hermes.
         install = "mios-mcp-server --agent-cli --install"
+        tools = _read(os.path.join(ROOT, "automation/59-tools.sh"))
+        self.assertIn(install, tools)
+        self.assertIn('_in_build_profile "agent_cli"', tools)
         self.assertNotIn(install, _read(AGENT_PHASE))
         self.assertNotIn(install, _read(os.path.join(ROOT, "usr/share/mios/base/Containerfile")))
-        self.assertIn(install, _read(os.path.join(ROOT, "usr/libexec/mios/mios-dev-agents")))
+        with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            ssot = tomllib.load(f)
+        core = ssot["profiles"]["core"]
+        self.assertIn("tools", core["phases"])
+        self.assertNotIn("hermes-agent", core["phases"])
+        self.assertTrue({"agent_cli", "agent_cli_build"} <= set(core["package_sections"]))
+        hermes = next(t for t in ssot["agent_cli"]["tools"] if t["name"] == "hermes")
+        self.assertTrue(hermes.get("system_owned"), "the CLI installer leaves Hermes to its own phase")
+        # The devcontainer still provisions on a base without the catalog, and skips a baked one.
+        dev = _read(os.path.join(ROOT, "usr/libexec/mios/mios-dev-agents"))
+        self.assertIn(install, dev)
+        self.assertRegex(dev, r'if \[\[ ! -x "\$prefix/npm/bin/codex"')
         for path in (DEV_CF, os.path.join(ROOT, ".devcontainer/codespaces/startup.sh")):
             self.assertIn("mios-dev-agents", _read(path))
+        # Download caches never stay in the layer.
+        self.assertIn('rm -rf -- "$_ac_prefix/cache" /root/.npm', tools)
 
     def test_an_older_npm_install_no_longer_hides_the_trusted_cli(self):
         loader = importlib.machinery.SourceFileLoader("mios_mcp_wrappers", os.path.join(ROOT, "usr/libexec/mios/mios-mcp-server"))

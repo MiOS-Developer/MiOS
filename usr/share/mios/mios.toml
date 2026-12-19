@@ -29196,7 +29196,8 @@ targets          = ["cloud"]
 # Ruling Q1: sidecars are baked into the full image only; this profile (cloud, dev) skips the bake and
 # resolves bound-images.d from the registry. Read as MIOS_BAKE_BOUND_IMAGES; offline media keep [bootc_install].bound_images.
 bake             = 0
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend)
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical",
+                    "agent_cli", "agent_cli_build"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend); agent_cli*: phase tools bakes the agent CLIs, never Hermes or a model
 phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme",
                     "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
                     "render-ports", "services", "mios-dropin-fanout", "tools", "finalize",
