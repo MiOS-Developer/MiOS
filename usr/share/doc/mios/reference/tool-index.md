@@ -357,7 +357,7 @@ is generated, its generator is here.
 | `tools/mios-artifact-ingest.py` | the ingest validator for the daily out-of-loop artifact bundle. It alone may print ACCEPTED ([artifacts.daily].ingest_validator). |
 | `tools/mios-repro-compare.py` | Compares two rootfs trees from one commit and names the FIRST divergent path (reproducibility gate, task_1606). |
 | `tools/mios-unit-oracle.py` | Python reference renderer for [units.*]; the oracle the Rust mios-unit-gen differential suite diffs against. |
-| `tools/mios-unit-ref.py` | Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/32-generate-units.sh... |
+| `tools/mios-unit-ref.py` | Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33-generate-quadlets.sh... |
 | `tools/mios_port_keys.py` | The one derivation of the numeric [ports] keys that the service-url gate (tools/check-runtime.py) and the port-binding gate (tools/check-ssot.py) both count. |
 | `tools/mios_tracked.py` | Lists tracked files for a gate, raising when git could not answer -- an empty listing is never reported as a clean corpus. |
 | `tools/namespace-bijection.py` | Fails when one MIOS_* env name is derived from two distinct SSOT dotted paths, unless allowlisted. |
