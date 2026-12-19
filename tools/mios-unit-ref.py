@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33b-generate-units.sh from [migration].
+# AI-hint: Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33-generate-quadlets.sh from [migration].
 # AI-doc: usr/share/doc/mios/manual/mios.md
-# AI-related: tools/native/mios-unit-gen/src/lib.rs, automation/33b-generate-units.sh, usr/share/mios/mios.toml
+# AI-related: tools/native/mios-unit-gen/src/lib.rs, automation/33-generate-quadlets.sh, usr/share/mios/mios.toml
 """mios-unit-ref: reference twin of `mios-unit-gen --write` for system units.
 
 Subcommands (root = $MIOS_ROOT or --root, default: two levels above this file):

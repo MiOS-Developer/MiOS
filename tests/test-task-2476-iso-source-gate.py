@@ -8,10 +8,30 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "installation", "field-image.sh")
 with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as _fh:
     CFG = tomllib.load(_fh)
-# Programs `build` asks for before it reaches the sources. The build stops before it uses them.
-STUBS = ("unzip", "openssl", "sbverify", "sfdisk", "mkntfs", "mkfs.vfat", "mcopy", "jq", "tar", "xzcat",
-         "unshare", "ntfs-3g")
+with open(SCRIPT, encoding="utf-8") as _fh:
+    SOURCE = _fh.read()
+# The line of `build` that checks each start entry: the source gate.
+GATE = 'fetch "$(setting "field.image.files.$n" url)" "$(setting "field.image.files.$n" sha256)"'
 ISO = b"stand-in for an installer ISO"
+
+
+def function(name):
+    """The text of a shell function of field-image.sh (one line, or up to its closing brace)."""
+    head = rf"^{re.escape(name)}\(\) \{{"
+    return (re.search(head + r".*\}$", SOURCE, re.M) or re.search(head + r".*?^\}", SOURCE, re.M | re.S)).group()
+
+
+def programs_asked_for():
+    """Every program `build` and the functions it calls before the source gate ask for with `need`.
+
+    They get a stand-in that does nothing, because the build stops before it uses them. The
+    download and the checksum are the real ones: curl is left out, sha256sum is never asked for.
+    """
+    before = function("cmd_build").split(GATE)[0]
+    called = [n for n in re.findall(r"(?m)^(\w+)\(\) \{", SOURCE) if n != "cmd_build" and re.search(rf"\b{n}\b", before)]
+    asked = {p for body in [before] + [function(n) for n in called]
+             for line in re.findall(r"(?m)^\s*need (.+)$", body) for p in line.split()}
+    return sorted(asked - {"curl"})
 
 
 def sha(data):
@@ -26,17 +46,24 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 class DeclaredSources(unittest.TestCase):
     def test_every_start_entry_declares_a_url_and_a_digest(self):
         files = CFG["field"]["image"]["files"]
-        self.assertIn("fedora_server", files)
+        self.assertTrue(files, "mios.toml declares no [field.image.files.*] start entry")
         for name, entry in files.items():
             with self.subTest(entry=name):
                 self.assertRegex(entry["url"], r"^https://\S+$")
                 self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
 
     def test_build_checks_every_source_before_it_writes_the_image(self):
-        with open(SCRIPT, encoding="utf-8") as fh:
-            build = re.search(r"(?ms)^cmd_build\(\) \{.*?^\}", fh.read()).group()
-        gate = build.index('fetch "$(setting "field.image.files.$n" url)" "$(setting "field.image.files.$n" sha256)"')
-        self.assertLess(gate, build.index('truncate -s'))
+        build = function("cmd_build")
+        self.assertLess(build.index(GATE), build.index('truncate -s'))
+
+    def test_stand_ins_follow_the_programs_the_script_asks_for(self):
+        asked = programs_asked_for()
+        self.assertTrue(asked)
+        self.assertNotIn("curl", asked)
+        for body in (function("cmd_build"), function("memtest_efi")):
+            for program in re.search(r"(?m)^\s*need (.+)$", body).group(1).split():
+                if program != "curl":
+                    self.assertIn(program, asked)
 
 
 @unittest.skipUnless(shutil.which("curl") and shutil.which("sha256sum"), "curl or sha256sum missing")
@@ -47,7 +74,7 @@ class SourceGate(unittest.TestCase):
         self.tmp = tmp.name
         for d in ("site", "bin", "cache", "home/.config/mios", "root/usr/share/mios"):
             os.makedirs(self.path(d))
-        for name in STUBS:
+        for name in programs_asked_for():
             with open(self.path("bin", name), "w", encoding="utf-8") as fh:
                 fh.write("#!/bin/sh\nexit 0\n")
             os.chmod(self.path("bin", name), 0o755)

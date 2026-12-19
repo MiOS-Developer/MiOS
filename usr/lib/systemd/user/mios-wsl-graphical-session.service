@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/user.md
 [Unit]
 Description='MiOS': pull in graphical-session.target on WSLg
-Documentation=https://github.com/mios-dev/MiOS
+Documentation=https://github.com/mios-developer/MiOS
 Documentation=https://systemd.io/DESKTOP_ENVIRONMENTS/
 
 # WSLg-only. On bare-metal MiOS the GNOME session manager
