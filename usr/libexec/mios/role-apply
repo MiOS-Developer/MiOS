@@ -210,6 +210,13 @@ for f in "${FEAT_ARR[@]:-}"; do
     log "Materialized additional capability marker: $f"
 done
 
+# [blade].node_kind: hardware-facing units ([blade.hardware_roles]) start only with this marker.
+if _node_kind_marker; then
+    log "Bare-metal node (kind: ${SSOT_NODE_KIND}): hardware roles may start"
+else
+    log "Hosted node (kind: ${SSOT_NODE_KIND:-unset}, virtualization: ${VIRT}): no hardware role starts"
+fi
+
 ALL_CAPS=""
 if [[ -d "$BLADE_D" ]]; then
     ALL_CAPS=$(ls -A "$BLADE_D" | tr '\n' ',' | sed 's/,$//')

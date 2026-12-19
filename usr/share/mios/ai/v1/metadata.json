@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5515,
+  "total_metadata_entries": 4311,
+  "total_hints": 4305,
   "total_functions_indexed": 3525,
   "total_related_links": 9493,
   "entries": [
@@ -17019,7 +17019,7 @@
       "hint": "gate for the Blade/guest plane boundary (task_3162). Every capability an archetype grants has a declared role shape; a guest-plane archetype never grants a Blade-plane capability.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary]",
+      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary] [blade.hardware_roles]",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -32949,6 +32949,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-hostapd.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-hostapd (role radio). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-hybrid.target",
       "hint": "Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, k3s worker nodes, and Ceph OSD services as the primary system state for hybrid-role nodes.",
       "related": [],
@@ -33193,6 +33202,15 @@
         "network-online.target",
         "multi-user.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-mesh-coordinator.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-mesh-coordinator (role mesh-coordinator). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -34281,6 +34299,15 @@
         "network.target",
         "multi-user.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-wan-gateway.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-wan-gateway (role wan-gateway). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",

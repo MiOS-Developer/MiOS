@@ -10407,6 +10407,8 @@ arbitration = "static"
 mios-guest = ["discrete"]
 [blade]
 type = "hybrid"
+node_kind = "node"
+bare_metal_marker = "/etc/mios/node.d/bare-metal"
 opt_in_caps = ["seat-floor"]
 fallback = "headless"
 wsl_gpu_fallback = "compute"
@@ -10523,6 +10525,10 @@ quorum_external_arbiter = false
 blade-or-edge-only = ["mios-ceph", "mios-radosgw", "mios-pgvector", "mios-pgvector-backup", "mios-forge", "mios-login-db", "mios-agent-share", "mios-registry"]
 universal-per-blade = ["mios-hostapd", "mios-mdns-mesh"]
 singleton-across-blades = ["mios-wan-gateway", "mios-mesh-coordinator"]
+[blade.hardware_roles]
+mios-hostapd = "radio"
+mios-wan-gateway = "wan-gateway"
+mios-mesh-coordinator = "mesh-coordinator"
 [blade.archetypes]
 hybrid = ["gpu-serving", "controller", "service-plane", "stream-host", "agent-browser"]
 compute = ["gpu-serving", "service-plane", "stream-host"]

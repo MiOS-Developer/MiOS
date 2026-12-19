@@ -5375,6 +5375,7 @@ main() {
     check_blade_reconcile_schema
     check_no_tailnet_ip_literal
     check_role_ssot
+    check_plane_boundary
     check_port_fallbacks
     check_node_pool
     check_metal_vs_hosted
@@ -6339,6 +6340,7 @@ check_mios_atlas() {
 check_node_pool() { _run_py_check check_node_pool "tools/check-ssot.py node-pool" ""; }
 check_port_fallbacks() { _run_py_check check_port_fallbacks "tools/check-ssot.py port-fallbacks" ""; }
 check_role_ssot() { _run_py_check check_role_ssot "tools/check-ssot.py role-ssot" ""; }
+check_plane_boundary() { _run_py_check check_plane_boundary "tools/check-plane-boundary.py" ""; }
 check_blade_karg() { _run_deployment_projection blade-karg; }
 check_firstboot_provisioners() { _run_py_check check_firstboot_provisioners "tools/check-runtime.py firstboot-provisioners"; }
 check_desktop_launchers() {
