@@ -39,6 +39,8 @@ pub struct Workload {
     pub env: Vec<(String, String)>,
     /// The Quadlet's Exec, expanded, as container args (empty: the image's CMD).
     pub args: Vec<String>,
+    /// Why a workload with no image is not rendered (empty for a rendered one).
+    pub not_rendered: String,
     pub tailscale_service: String,
 }
 
@@ -269,6 +271,20 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
         }
         let memory_mib = int(t, &ctx, "memory_mib", 1)?;
         let image_key = string(t, &ctx, "image_key")?;
+        // A record with no image says why: "declared, not rendered" is a state with a reason.
+        let not_rendered = t
+            .get("not_rendered")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if image_key.is_empty() == not_rendered.is_empty() {
+            return Err(if image_key.is_empty() {
+                format!("{ctx}: image_key is empty, so not_rendered must say why the workload cannot render yet")
+            } else {
+                format!("{ctx}: not_rendered is set on a workload that has an image and renders")
+            });
+        }
         let image = if image_key.is_empty() {
             None
         } else {
@@ -326,6 +342,7 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
             listen_port,
             env,
             args,
+            not_rendered,
             tailscale_service,
         });
     }
@@ -457,6 +474,56 @@ fn namespace_file(s: &Settings) -> Result<String, String> {
     ))
 }
 
+/// Every shared name ([tailscale.services]) is placed exactly once: fronted by a [k3s.workloads]
+/// record, pinned by a [k3s.stateful] record, or declared per-Blade with a reason in
+/// [k3s.per_blade]. A per-Blade name is never a k3s workload.
+fn shared_names(data: &Value, workloads: &[Workload]) -> Result<(), String> {
+    let ctx = "k3s.per_blade";
+    let per_blade = table(data, ctx)?;
+    let services = table(data, "tailscale.services")?;
+    let pinned: Vec<&str> = lookup(data, "k3s.stateful")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(|r| r.get("service").and_then(Value::as_str))
+        .collect();
+    let mut problems = Vec::new();
+    for w in workloads {
+        if per_blade.contains_key(&w.tailscale_service) {
+            problems.push(format!(
+                "k3s.workloads.{}: shared name {} is per-Blade ([{ctx}]), and a per-Blade service is never a k3s workload",
+                w.name, w.tailscale_service
+            ));
+        }
+    }
+    for (name, reason) in per_blade {
+        if !services.get(name).is_some_and(Value::is_table) {
+            problems.push(format!("[{ctx}].{name} is not a [tailscale.services] name"));
+        }
+        if !reason.as_str().is_some_and(|r| !r.trim().is_empty()) {
+            problems.push(format!("[{ctx}].{name} must give the reason it stays on each Blade"));
+        }
+        if pinned.contains(&name.as_str()) {
+            problems.push(format!("[{ctx}].{name} is also pinned by a [k3s.stateful] record"));
+        }
+    }
+    for name in services.iter().filter(|(_, v)| v.is_table()).map(|(n, _)| n) {
+        let placed = per_blade.contains_key(name)
+            || pinned.contains(&name.as_str())
+            || workloads.iter().any(|w| w.tailscale_service == *name);
+        if !placed {
+            problems.push(format!(
+                "shared name {name} is placed nowhere: it needs a [k3s.workloads] record, a [k3s.stateful] record, or a reason in [{ctx}]"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
 /// The namespace file sorts first so it applies before the workloads.
 pub const NAMESPACE_FILE: &str = "00-namespace.yaml";
 
@@ -465,7 +532,9 @@ pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome
     let s = settings(data)?;
     let mut files = BTreeMap::new();
     let mut outcome = Outcome::default();
-    for w in workloads(data, &s)? {
+    let all = workloads(data, &s)?;
+    shared_names(data, &all)?;
+    for w in all {
         if w.image.is_none() {
             outcome.skipped.push(w.name.clone());
             continue;
@@ -883,8 +952,17 @@ replicas = 2
 data = "replicate"
 memory_mib = 64
 image_key = ""
+not_rendered = "no image is built for it yet"
 port_key = "web"
 tailscale_service = "web"
+[tailscale.services.console]
+enabled = true
+[tailscale.services.store]
+enabled = true
+[k3s.per_blade]
+console = "the console of the machine it runs on"
+[k3s.stateful.store]
+service = "store"
 "#;
 
     fn parse(text: &str) -> Value {
@@ -1065,6 +1143,57 @@ tailscale_service = "web"
                 "names no port",
             ),
             (("serve --bind", "serve \\\"--bind\\\""), "unquoted"),
+            (
+                ("not_rendered = \"no image is built for it yet\"\n", ""),
+                "k3s.workloads.later: image_key is empty, so not_rendered must say why",
+            ),
+            (
+                ("listen_env = \"PORT\"", "listen_env = \"PORT\"\nnot_rendered = \"x\""),
+                "k3s.workloads.web: not_rendered is set on a workload that has an image",
+            ),
+        ] {
+            let err = plan(&with(edit)).unwrap_err();
+            assert!(err.contains(want), "{edit:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn every_shared_name_is_placed_once_and_a_per_blade_name_is_never_a_workload() {
+        plan(&parse(SSOT)).unwrap();
+        for (edit, want) in [
+            // A per-Blade name claimed by a workload, rendered or not.
+            (
+                ("port_key = \"web\"\ntailscale_service = \"web\"\n[tailscale", "port_key = \"web\"\ntailscale_service = \"console\"\n[tailscale"),
+                "k3s.workloads.later: shared name console is per-Blade ([k3s.per_blade]), and a per-Blade service is never a k3s workload",
+            ),
+            (
+                ("listen_env = \"PORT\"\ntailscale_service = \"web\"", "listen_env = \"PORT\"\ntailscale_service = \"console\""),
+                "k3s.workloads.web: shared name console is per-Blade",
+            ),
+            // A shared name in none of the three tables.
+            (
+                ("console = \"the console of the machine it runs on\"\n", ""),
+                "shared name console is placed nowhere",
+            ),
+            (("service = \"store\"", "service = \"other\""), "shared name store is placed nowhere"),
+            (
+                ("[k3s.per_blade]", "[tailscale.services.extra]\nenabled = true\n[k3s.per_blade]"),
+                "shared name extra is placed nowhere",
+            ),
+            // An entry that places nothing, has no reason, or is placed twice.
+            (
+                ("[k3s.per_blade]", "[k3s.per_blade]\nghost = \"gone\""),
+                "[k3s.per_blade].ghost is not a [tailscale.services] name",
+            ),
+            (
+                ("console = \"the console of the machine it runs on\"", "console = \" \""),
+                "[k3s.per_blade].console must give the reason",
+            ),
+            (
+                ("[k3s.per_blade]", "[k3s.per_blade]\nstore = \"both\""),
+                "[k3s.per_blade].store is also pinned by a [k3s.stateful] record",
+            ),
+            (("[k3s.per_blade]\nconsole", "[k3s.elsewhere]\nconsole"), "[k3s.per_blade] is missing"),
         ] {
             let err = plan(&with(edit)).unwrap_err();
             assert!(err.contains(want), "{edit:?}: {err}");

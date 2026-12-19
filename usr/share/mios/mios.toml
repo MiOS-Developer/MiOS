@@ -4280,8 +4280,8 @@ ledger = "pod-members.tsv"
 mios-adguard                   = "B: DNS must answer before the cluster is healthy; one per Blade"
 mios-pxe-hub                   = "S: one router-core holder per uplink, outside k3s"
 mios-k3s                       = "B: it is the substrate"
-mios-guacamole                 = "B: desktop sessions reach host sockets and displays"
-mios-guacd                     = "B: desktop sessions reach host sockets and displays"
+mios-guacamole                 = "K: [k3s.workloads.guacamole] is declared, not rendered yet"
+mios-guacd                     = "K: runs beside guacamole; [k3s.workloads.guacamole] is declared, not rendered yet"
 mios-radosgw                   = "B: storage plane; k3s consumes Ceph and does not host it"
 mios-headscale                 = "S: the control plane of the mesh k3s runs on"
 mios-webtools-redis            = "K: no [k3s.workloads] record yet"
@@ -4301,6 +4301,22 @@ mios-pgvector                  = "K, stateful: pinned in [k3s.stateful]; statefu
 mios-piper                     = "K: no [k3s.workloads] record yet"
 mios-whisper                   = "K: no [k3s.workloads] record yet"
 
+# [k3s.per_blade] -- the shared names ([tailscale.services]) that stay one per Blade, each with
+# the reason. `mios-gen k3s` places every shared name exactly once: fronted by a [k3s.workloads]
+# record, pinned by a [k3s.stateful] record, or listed here. A name listed here is refused as a
+# k3s workload, and a shared name placed nowhere fails the check. The key is the shared name, so
+# renaming one (rdp-gnome) is one key here.
+#   code-server  was a K record with replicas while its own comment said it cannot replicate: the
+#                IDE is [containers.mios-ide], which holds the operator's checkout and login.
+#   ttyd         was a K record, per-Blade in the design: it is the login shell of the machine it
+#                runs on, so a replica in a Pod would be a different machine's shell.
+[k3s.per_blade]
+cockpit     = "the console of the Blade it runs on: it manages that host's own systemd, storage and network"
+rdp-gnome   = "the desktop session of the Blade it runs on: it reaches that host's display and seat"
+ai          = "inference is bound to the Blade's GPU and its model files; its routes are served by host units"
+code-server = "the IDE is [containers.mios-ide], which holds the operator's checkout and login on one Blade"
+ttyd        = "the login shell of the Blade it runs on, behind that host's own Portal socket"
+
 # [k3s.workloads.<name>] -- one k3s workload, rendered by `mios-gen k3s` (ADR-0031 decision 5).
 #   class             K (k3s, guest-plane), B (per-Blade, hardware-bound) or S (singleton with
 #                     election). Only K with data = "replicate" is rendered today; B is never a
@@ -4309,7 +4325,8 @@ mios-whisper                   = "K: no [k3s.workloads] record yet"
 #   data              replicate (stateless or application-replicated) | pin (one node + backups).
 #   memory_mib        memory request and limit per replica, MiB. Initial budgets, not measured.
 #   image_key         dotted SSOT key holding the image reference (e.g. image.sidecars.open_webui).
-#                     "" = no OCI image exists yet: the workload is declared but not rendered.
+#                     "" = the workload is declared but not rendered, and not_rendered says why.
+#   not_rendered      the reason a record with no image cannot render yet; refused on one that renders.
 #   port_key          the [ports] key the ClusterIP Service publishes (stack_id offset applied).
 #   container         the [containers.<c>] Quadlet the workload replaces; read only when rendered.
 #   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
@@ -4317,14 +4334,13 @@ mios-whisper                   = "K: no [k3s.workloads] record yet"
 #                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
 #   tailscale_service the [tailscale.services] name that fronts it (recorded as an annotation;
 #                     publishing is the Tailscale operator's job, decision 4).
-# portal and ttyd are served today by host units (agent-pipe's venv, the host ttyd binary) and
-# have no OCI image, so their image_key stays empty until one exists (ADR-0031 consequences).
 [k3s.workloads.portal]
 class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 512
 image_key         = ""
+not_rendered      = "the Portal is agent-pipe's second listener, and [k3s.venv_images.services.agent-pipe] declares its image without building it"
 port_key          = "portal_tailnet"
 tailscale_service = "portal"
 
@@ -4339,25 +4355,25 @@ container         = "mios-open-webui"
 listen_env        = "PORT"
 tailscale_service = "open-webui"
 
-# code-server's own Quadlet is retired: the IDE is the per-Blade [containers.mios-ide], which holds the
-# operator's checkout and login and cannot replicate, so this workload stays declared, not rendered.
-[k3s.workloads.code-server]
+[k3s.workloads.guacamole]
 class             = "K"
 replicas          = 2
 data              = "replicate"
-memory_mib        = 2048
+memory_mib        = 1024
 image_key         = ""
-port_key          = "code_server"
-tailscale_service = "code-server"
+not_rendered      = "nobody could sign in: its database is not in the cluster, its sessions and their logins are written on each host by `mios-gen render-guacamole` and need a secret, and guacd has to run beside it as a second container"
+port_key          = "guacamole_web"
+tailscale_service = "guacamole"
 
-[k3s.workloads.ttyd]
+[k3s.workloads.agent-share]
 class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 128
 image_key         = ""
-port_key          = "ttyd_bash"
-tailscale_service = "ttyd"
+not_rendered      = "the share folder ([paths].srv_agent_share_dir) is node-local, so replicas would each serve their own node's copy: it needs shared storage or a single-holder declaration; its server is a host unit with no image and refuses any bind that is not loopback"
+port_key          = "agent_share"
+tailscale_service = "agent-share"
 
 # [k3s.venv_images] -- K3S-02 (task 3811, ADR-0031): the host venv services as OCI images, one
 # image per service, all from the one venv base. Each [k3s.venv_images.services.<name>] names the
