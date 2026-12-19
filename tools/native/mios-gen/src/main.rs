@@ -43,6 +43,7 @@ mod indexes;
 mod light_tiers;
 mod mem_admit;
 mod metal_vs_hosted;
+mod atlas;
 mod nested_devices;
 mod nested_headless;
 mod nested_session;
@@ -440,6 +441,18 @@ enum Commands {
         root: Option<PathBuf>,
 
         /// Check mode: verify committed ADR.md is in sync without modifying it
+        #[arg(long)]
+        check: bool,
+    },
+
+    /// Fills the SSOT block of the MiOS Unified Mesh & Models Atlas ([atlas], [layers])
+    #[command(name = "atlas")]
+    Atlas {
+        /// Repository root directory
+        #[arg(long)]
+        root: Option<PathBuf>,
+
+        /// Check mode: verify the committed page's SSOT block without modifying it
         #[arg(long)]
         check: bool,
     },
@@ -2473,6 +2486,14 @@ fn main() -> ExitCode {
                 "adr-index",
                 "ADR.md",
                 adr_index::run_adr_index(&r, check, cli.format == "json"),
+            )
+        }
+        Commands::Atlas { root, check } => {
+            let r = resolve_root(root);
+            (
+                "atlas",
+                "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+                atlas::run_atlas(&r, check, cli.format == "json"),
             )
         }
         Commands::MetalVsHosted { root, check } => {
