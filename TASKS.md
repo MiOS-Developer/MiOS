@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1801 |
+| pending | 1803 |
 | in_progress | 78 |
 | completed | 1944 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3868 |
+| total | 3870 |
 
 48 record(s) carry at least one override.
 
@@ -4607,6 +4607,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3700` Repair remaining source CI fitness failures without relaxing shrink-only budgets -- in_progress · owner mios-controller-repair · P0 · size L
 - `task_3701` Fail closed when image signature evidence is unavailable -- completed · owner mios-signature-fail-closed · P0 · size M
 - `task_3756` Triage the hosted main behavioral suite failures independently of the Mon release -- in_progress · owner mios-claude-continuation · P1 · size L
+- `task_3870` TESTCEIL-01: the top-level test file ceilings are read by one test that no tier runs -- pending · P2 · size S
 
 ## core-image
 
@@ -4628,6 +4629,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3866` LAW-17: law 17 names an enforcer that does not exist -- pending · P1 · size S
 - `task_3867` GEN-01: generated count rows make every open PR conflict with main -- pending · P1 · size M
 - `task_3868` DUP-01: check_no_duplicate_value_key is red on main with 714 groups against a ledger of 577 -- pending · P1 · size L
+- `task_3869` CLEAN-01: gates that read rendered, git-ignored files are red on a fresh checkout -- pending · P1 · size M
 
 ## input
 
