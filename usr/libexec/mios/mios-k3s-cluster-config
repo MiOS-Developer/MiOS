@@ -69,6 +69,14 @@ def policy(section):
     return classes, tuple(allowed), unlisted, servers
 
 
+def quorum(eligible, servers):
+    """How many of `eligible` machines run a server when the fleet is sized for `servers`:
+    the largest odd number <= min(eligible, servers). The one statement of the rule; the
+    drift gate (check_k3s_cluster) calls it too, so the two cannot disagree."""
+    count = min(eligible, servers)
+    return count if count % 2 else count - 1
+
+
 def voters(machines, agents, storage, allowed, unlisted, servers):
     """The fleet's servers: the first N eligible machines in roster order.
 
@@ -87,8 +95,7 @@ def voters(machines, agents, storage, allowed, unlisted, servers):
     eligible = [n for n in machines if n not in agents and storage.get(n, unlisted) in allowed]
     if machines and not eligible:
         raise ConfigError(f"no eligible server among {len(machines)} machines")
-    count = min(len(eligible), servers)
-    return eligible[:count if count % 2 else count - 1]
+    return eligible[:quorum(len(eligible), servers)]
 
 
 def cluster_section(doc):

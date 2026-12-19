@@ -4197,15 +4197,21 @@ def refused(what, *args):
     bad.append(what)
     return ""
 
-for size in range(1, 2 * full + 1):
-    machines = [f"m{i}" for i in range(size)]
-    for down in range(size):
-        got = cc.voters(machines, [], {m: weak[0] for m in machines[:down]} if weak else {}, allowed, unlisted, full)
-        eligible = size - down
-        want = full if eligible >= full else 1
-        if len(got) != want or len(got) % 2 == 0:
-            bad.append(f"a fleet of {size} machines with {down} ineligible ({eligible} eligible) runs {len(got)} "
-                       f"servers ({', '.join(got)}); the rule is {want}: an odd count, never two")
+# The rule is the projector's own quorum(); what the gate adds is the properties it must
+# have, for the SSOT's fleet size and the next odd one up (a rule that holds at one size
+# only is how the gate and the code disagreed before).
+for servers in (full, full + 2):
+    for size in range(1, 2 * servers + 1):
+        machines = [f"m{i}" for i in range(size)]
+        for down in range(size):
+            got = cc.voters(machines, [], {m: weak[0] for m in machines[:down]} if weak else {}, allowed, unlisted, servers)
+            eligible = size - down
+            want = cc.quorum(eligible, servers)
+            top = min(eligible, servers)
+            if len(got) != want or want % 2 == 0 or want > top or want + 2 <= top:
+                bad.append(f"a fleet of {size} machines with {down} ineligible ({eligible} eligible), sized for {servers} "
+                           f"servers, runs {len(got)} ({', '.join(got)}); the rule is the largest odd count "
+                           f"<= {top}: an odd count, never two")
 for cls in weak:
     for role in cc.SERVER_ROLES:
         for machines, shape in ((["a", "b"], "with a roster"), ([], "without a roster")):

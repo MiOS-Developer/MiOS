@@ -99,6 +99,15 @@ class TestRoster(unittest.TestCase):
         self.assertEqual(vote(["a", "b"]), ["a"])
         self.assertEqual(section(["a", "b"], "b", "")["role"], AGENT)
 
+    def test_the_rule_holds_for_a_larger_fleet_size(self):
+        # servers = 5: the largest odd count the eligible machines allow, not "5 or 1".
+        # Its own numbers only: one server-grade class, every machine on it.
+        for eligible, want in ((2, 1), (4, 3), (5, 5), (7, 5)):
+            names = [f"m{i}" for i in range(eligible)]
+            got = P.voters(names, [], dict.fromkeys(names, "fast"), ("fast",), "slow", 5)
+            self.assertEqual(len(got), want, f"{eligible} eligible, sized for 5")
+            self.assertEqual(P.quorum(eligible, 5), want)
+
     def test_agents_do_not_vote(self):
         machines = self.fleet + ["wsl"]
         self.assertEqual(vote(machines, ["wsl"]), self.fleet)
