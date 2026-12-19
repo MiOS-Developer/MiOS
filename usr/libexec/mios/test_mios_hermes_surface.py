@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the banner credit patch, the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.
-# AI-related: usr/libexec/mios/mios-hermes-surface.py, automation/support/hermes-banner-credit-patch.py, automation/support/hermes-mcp-v2-compat-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync, usr/share/mios/branding/mios.txt
-# AI-functions: _load, TestHermesSkin, TestHermesConfig, TestBannerCredit, TestMcpV2Compat, TestFirstbootKeepsMcpOn
+# AI-hint: Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the brand patch (frame title, credit, compact banner, status marks), the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.
+# AI-related: usr/libexec/mios/mios-hermes-surface.py, automation/support/hermes-brand-patch.py, automation/support/hermes-mcp-v2-compat-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync, usr/share/mios/branding/mios.txt
+# AI-functions: _load, TestHermesSkin, TestHermesConfig, TestBrandPatch, TestMcpV2Compat, TestFirstbootKeepsMcpOn
 """The MiOS face of a Hermes home is projected from mios.toml, never hand-made.
 
 Positive controls run the shipped code against scratch Hermes homes and the
@@ -23,7 +23,7 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[2]
 _TOOL = _HERE / "mios-hermes-surface.py"
-_PATCH = _ROOT / "automation" / "support" / "hermes-banner-credit-patch.py"
+_PATCH = _ROOT / "automation" / "support" / "hermes-brand-patch.py"
 _MCP_PATCH = _ROOT / "automation" / "support" / "hermes-mcp-v2-compat-patch.py"
 _SHARE = _ROOT / "usr" / "share" / "mios"
 
@@ -36,6 +36,12 @@ def _load(path: Path, name: str):
 
 
 class TestHermesSkin(unittest.TestCase):
+    @staticmethod
+    def skin_branding() -> dict:
+        with open(_SHARE / "mios.toml", "rb") as fh:
+            ssot = tomllib.load(fh)
+        return _load(_TOOL, "mios_hermes_surface_brand").render_skin(ssot, _SHARE)["branding"]
+
     def setUp(self) -> None:
         self.surface = _load(_TOOL, "mios_hermes_surface")
         with open(_SHARE / "mios.toml", "rb") as fh:
@@ -48,7 +54,7 @@ class TestHermesSkin(unittest.TestCase):
         self.assertTrue(art, "[branding].logo_ascii names a file with art in it")
         for line in art:
             self.assertIn(line.strip(), self.skin["banner_hero"])
-        self.assertIn(self.ssot["mios"]["name"], self.skin["banner_hero"])
+        self.assertIn(self.ssot["branding"]["tagline"], self.skin["banner_hero"])
         self.assertNotIn("Nous", json.dumps(self.skin))
 
     def test_every_colour_comes_from_the_palette(self) -> None:
@@ -57,10 +63,12 @@ class TestHermesSkin(unittest.TestCase):
         for role, value in self.skin["colors"].items():
             self.assertIn(value, palette, role)
 
-    def test_branding_and_credit_come_from_mios(self) -> None:
-        brand = self.skin["branding"]
-        self.assertEqual(brand["agent_name"], self.ssot["mios"]["name"])
-        self.assertEqual(brand["credit"], self.ssot["mios"]["developer"])
+    def test_branding_comes_from_mios_without_upstream_marks(self) -> None:
+        brand, name = self.skin["branding"], self.ssot["mios"]["name"]
+        self.assertEqual(brand["agent_name"], name)
+        self.assertEqual(brand["title"], f"{name} {self.ssot['meta']['mios_version']}")
+        self.assertEqual((brand["credit"], brand["status_mark"]), ("", ""))
+        self.assertNotIn("⚕", json.dumps(self.skin, ensure_ascii=False))
 
     def test_a_missing_logo_fails_loudly(self) -> None:
         broken = json.loads(json.dumps(self.ssot))
@@ -105,20 +113,111 @@ class TestHermesConfig(unittest.TestCase):
             self.assertEqual(config["display"]["skin"], "mios")
 
 
-class TestBannerCredit(unittest.TestCase):
-    def test_the_credit_follows_the_skin_and_the_patch_is_idempotent(self) -> None:
+_FIXTURE_BANNER = """VERSION, RELEASE_DATE = "0.19.1", "2026.7.30"
+
+
+def title():
+    base = f"Hermes Agent v{VERSION} ({RELEASE_DATE})"
+    return base
+
+
+def model_line(dim="d"):
+    return f"[a]model[/] [dim {dim}]·[/] [dim {dim}]Nous Research[/]"
+
+
+def logo(console, _logo):
+    if True:
+        console.print(_logo)
+        console.print()
+"""
+_FIXTURE_CLI = """import hermes_cli.banner
+
+
+def status(snapshot):
+    return f"⚕ {snapshot['model_short']}"
+
+
+def fragment():
+    return ("class:status-bar", " ⚕ ")
+
+
+def compact(title_color="c", tiny_line="t", dim_color="d"):
+    return f"[{title_color}]{tiny_line}[/] [dim {dim_color}]- Nous Research[/]"
+"""
+_FIXTURE_SKIN = """BRANDING = {}
+
+
+class _Skin:
+    branding = BRANDING
+
+
+def get_active_skin():
+    return _Skin
+"""
+_PROBE = """import json, sys
+sys.path.insert(0, sys.argv[1])
+from hermes_cli import skin_engine
+skin_engine.BRANDING.update(json.loads(sys.argv[2]))
+import cli
+from hermes_cli import banner
+print(json.dumps([banner.title(), banner.model_line(), cli.status({"model_short": "m"}), cli.fragment()[1], cli.compact()]))
+"""
+
+
+class TestBrandPatch(unittest.TestCase):
+    def _tree(self, tree: str) -> None:
+        Path(tree, "hermes_cli").mkdir()
+        Path(tree, "hermes_cli", "__init__.py").write_text("")
+        Path(tree, "hermes_cli", "banner.py").write_text(_FIXTURE_BANNER, encoding="utf-8")
+        Path(tree, "hermes_cli", "skin_engine.py").write_text(_FIXTURE_SKIN)
+        Path(tree, "cli.py").write_text(_FIXTURE_CLI, encoding="utf-8")
+
+    def _probe(self, tree: str, branding: dict) -> list:
+        run = subprocess.run([sys.executable, "-c", _PROBE, tree, json.dumps(branding)],
+                             capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_the_mios_skin_replaces_every_upstream_mark(self) -> None:
         with tempfile.TemporaryDirectory() as tree:
-            Path(tree, "hermes_cli").mkdir()
-            banner = Path(tree, "hermes_cli", "banner.py")
-            cli = Path(tree, "cli.py")
-            banner.write_text('dim = "x"\nline = f"[dim {dim}]Nous Research[/]"\n')
-            cli.write_text('dim_color = "x"\nline = f"[dim {dim_color}]- Nous Research[/]"\n')
+            self._tree(tree)
             for _ in range(2):
                 run = subprocess.run([sys.executable, str(_PATCH), tree], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout)
-            for path in (banner, cli):
-                self.assertNotIn("Nous Research[/]", path.read_text())
-            self.assertEqual(banner.read_text().count("def _mios_credit"), 1)
+            self.assertEqual(Path(tree, "hermes_cli", "banner.py").read_text(encoding="utf-8").count("def _mios_brand"), 1)
+            skin = TestHermesSkin.skin_branding()
+            title, model, status, fragment, compact = self._probe(tree, skin)
+            self.assertEqual(title, skin["title"])
+            self.assertEqual(model, "[a]model[/]")
+            self.assertEqual((status, fragment), ("m", " "))
+            self.assertNotIn("Nous", compact)
+
+    def test_a_skin_without_the_keys_keeps_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as tree:
+            self._tree(tree)
+            subprocess.run([sys.executable, str(_PATCH), tree], capture_output=True, text=True, check=True)
+            title, model, status, fragment, compact = self._probe(tree, {})
+            self.assertEqual(title, "Hermes Agent v0.19.1 (2026.7.30)")
+            self.assertTrue(model.endswith("[dim d]Nous Research[/]"))
+            self.assertEqual((status, fragment), ("⚕ m", " ⚕ "))
+            self.assertTrue(compact.endswith("- Nous Research[/]"))
+
+    def test_every_anchor_exists_in_the_installed_hermes(self) -> None:
+        import shutil
+        installed = Path("/usr/lib/mios/agents/hermes-agent")
+        if not (installed / "cli.py").is_file():
+            self.skipTest("no Hermes installed here")
+        if "MIOS-PATCH: brand" in (installed / "hermes_cli" / "banner.py").read_text(encoding="utf-8"):
+            self.skipTest("the installed Hermes is already patched")
+        with tempfile.TemporaryDirectory() as tree:
+            Path(tree, "hermes_cli").mkdir()
+            for rel in ("hermes_cli/banner.py", "cli.py"):
+                shutil.copyfile(installed / rel, Path(tree, rel))
+            run = subprocess.run([sys.executable, str(_PATCH), tree], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertNotIn("SKIPPED", run.stdout)
+            for rel in ("hermes_cli/banner.py", "cli.py"):
+                compile(Path(tree, rel).read_text(encoding="utf-8"), rel, "exec")
 
     def test_upstream_drift_changes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tree:
