@@ -71,7 +71,7 @@ class IdeEditor(unittest.TestCase):
         self.assertIsNotNone(m, "the IDE Quadlet has no Exec=")
         args = shlex.split(m.group(1))
         self.assertTrue(args[0].startswith("--"), f"first argument {args[0]!r} would replace the entrypoint's role")
-        self.assertIn("--bind-addr", args)
+        self.assertIn("--socket", args)
         self.assertIn("--config", args)
 
 

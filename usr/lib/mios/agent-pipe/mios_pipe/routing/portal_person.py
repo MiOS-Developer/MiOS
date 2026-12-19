@@ -1,6 +1,6 @@
 # AI-hint: The per-person MiOS Portal ([desktop.portal.person]). A signed-in person who is not an administrator gets the whole Portal (apps, terminals, agents, settings) from a Portal process that runs as their OWN Linux account (mios-portal-person@<name>.service, socket-activated on a private socket only they and the owner's Portal process may open), so the kernel, not the Portal, keeps them to their own rights and files. The owner's Portal (auth.TailnetSignIn) checks the sign-in and forwards the request (HTTP and websocket) to that socket; the person's Portal (PersonGate) admits only its own account and the owner's Portal process, by SO_PEERCRED, and signs every request in as its own account. Its web terminal is the person's own ttyd (mios-ttyd-person@<name>.service). mios-account-sync starts and stops each person's socket.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn._gate, person_home), /usr/lib/mios/agent-pipe/server.py (main), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_terminal_socket), /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/libexec/mios/mios-ttyd-launch, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person], /usr/lib/mios/agent-pipe/test_mios_portal_person.py
-# AI-functions: settings, person_mode, own_name, socket_for, forward_for, terminal_socket, visible, nav, pins, Forward, PersonGate, guard_protocol, person_home
+# AI-functions: settings, person_mode, own_name, socket_for, forward_for, terminal_socket, visible, nav, pins, Forward, doors, PersonGate, guard_protocol, person_home
 
 """The per-person Portal: one Portal process per person, running as that person.
 
@@ -157,10 +157,10 @@ def _forward_headers(scope: dict) -> list[tuple[bytes, bytes]]:
 
 
 class Forward:
-    """ASGI app: the request, as it came, to the person's own Portal on its unix socket."""
+    """ASGI app: the request, as it came, to the person's own Portal (or another service, `what`) on its unix socket."""
 
-    def __init__(self, path: str):
-        self.path = path
+    def __init__(self, path: str, what: str = "your Portal"):
+        self.path, self.what = path, what
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "websocket":
@@ -193,7 +193,7 @@ class Forward:
                                                content=body() if scope["method"] not in ("GET", "HEAD") else None)
                 response = await client.send(request, stream=True)
             except (httpx.HTTPError, OSError):
-                return await _unavailable(send)
+                return await _unavailable(scope, send, self.what)
             try:
                 headers = [(k.lower(), v) for k, v in response.headers.raw if k.lower() not in _HOP]
                 await send({"type": "http.response.start", "status": response.status_code, "headers": headers})
@@ -214,10 +214,10 @@ class Forward:
         try:
             upstream = await websockets.unix_connect(self.path, "ws://person-portal" + self._target(scope),
                                                      additional_headers=headers, subprotocols=asked or None,
-                                                     max_size=None, open_timeout=10)
-        except Exception as exc:  # noqa: BLE001 -- the person's Portal is not there: the browser sees a refused socket
+                                                     max_size=None, open_timeout=10, compression=None)
+        except Exception as exc:  # noqa: BLE001 -- it is not there: the browser sees a refused socket
             import logging
-            logging.getLogger("mios-agent-pipe").warning("person Portal websocket %s: %r", scope["path"], exc)
+            logging.getLogger("mios-agent-pipe").warning("%s: websocket %s: %r", self.what, scope["path"], exc)
             return await send({"type": "websocket.close", "code": 1011})
         await send({"type": "websocket.accept", "subprotocol": upstream.subprotocol})
 
@@ -246,11 +246,27 @@ class Forward:
                 await upstream.close()
 
 
-async def _unavailable(send):
-    body = b'{"error": "your Portal is starting or not available; try again in a moment"}'
-    await send({"type": "http.response.start", "status": 503,
-                "headers": [(b"content-type", b"application/json"), (b"retry-after", b"2")]})
+async def _unavailable(scope, send, what):
+    text = f"{what} is starting or not available; try again in a moment"
+    page = b"text/html" in dict(scope.get("headers") or ()).get(b"accept", b"")
+    body = (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+            f'<meta http-equiv="refresh" content="5"><title>MiOS</title><p>{html.escape(text[0].upper() + text[1:])}.</p>'
+            if page else json.dumps({"error": text})).encode()
+    await send({"type": "http.response.start", "status": 503, "headers": [
+        (b"content-type", b"text/html; charset=utf-8" if page else b"application/json"), (b"retry-after", b"2"),
+        (b"cache-control", b"no-store")]})
     await send({"type": "http.response.body", "body": body})
+
+
+def doors() -> dict:
+    """{port: app} of auth.TailnetSignIn: the IDE ([ide]) has no login of its own. It listens only on a socket of the
+    operator that this process may open ([ide].web_dir), and [ports].code_server (mios-ide-web.socket) leads to it."""
+    from mios_pipe.kernel.config import _toml_section
+    ide = _toml_section("ide") or {}
+    port = env_str("MIOS_PORTS_CODE_SERVER", "") or str((_toml_section("ports") or {}).get("code_server") or "")
+    if ide.get("enabled") is not True or not port.isdigit() or not str(ide.get("web_dir") or "").startswith("/"):
+        return {}
+    return {int(port): Forward(os.path.join(ide["web_dir"], "code-server.sock"), "the IDE")}
 
 
 def _allowed_uids(cfg: dict) -> frozenset[int]:

@@ -5026,8 +5026,9 @@ def main() -> int:
 
     tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
     from mios_callers import LocalCallers
-    served = _TailnetSignIn(LocalCallers(app, {"/portal/session"}), local_port=PORT, tailnet=tailnet)
     from mios_pipe.routing import portal_person
+    served = _TailnetSignIn(LocalCallers(app, {"/portal/session"}), local_port=PORT, tailnet=tailnet,
+                            doors=portal_person.doors())
     person = portal_person.person_mode()
     if person:      # a person's Portal (mios-portal-person@.service): only its own unix socket, only its own account
         if not inherited_sockets or any(s.family != _socket.AF_UNIX for s in inherited_sockets):

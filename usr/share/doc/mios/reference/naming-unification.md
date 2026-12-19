@@ -167,7 +167,7 @@ Registry total: 14236 keys.
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
 | `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 52 | `MIOS_IDE_` |
+| `ide` | 53 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 574 | `MIOS_KEYBINDINGS_` |
@@ -216,7 +216,7 @@ Registry total: 14236 keys.
 | `vfio` | 8 | `MIOS_VFIO_` |
 | `cockpit` | 3 | `MIOS_COCKPIT_` |
 | `headscale` | 5 | `MIOS_HEADSCALE_` |
-| `tailscale` | 204 | `MIOS_TAILSCALE_` |
+| `tailscale` | 203 | `MIOS_TAILSCALE_` |
 | `greenboot` | 13 | `MIOS_GREENBOOT_` |
 | `aliases` | 2 | `MIOS_ALIASES_` |
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |

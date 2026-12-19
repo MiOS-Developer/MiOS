@@ -321,6 +321,7 @@ disable mios-attest.service
 # --- Core MiOS System Daemons & Units (task_1993 complete preset roster) ---
 enable mios-account-sync.service
 enable mios-agent-pipe.socket
+enable mios-ide-web.socket
 enable mios-agent-share.service
 enable mios-ai.target
 enable mios-boot-diag.service
