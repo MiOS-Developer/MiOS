@@ -24574,7 +24574,7 @@ tools/native/mios-gen/src/k3s.rs			1	10	dbcae519cd88	STAY	local-scoped		0				0
 tools/native/mios-gen/src/k3s.rs			1	9	df97f012ffa5	STAY	local-scoped		0				0
 tools/native/mios-gen/src/k3s.rs			1	6	f7e603c79318	STAY	local-scoped		0				0
 tools/native/mios-gen/src/k3s.rs			1	9	f935265b449e	STAY	local-scoped		0				0
-tools/native/mios-gen/src/k3s.rs			8	113	fbc99df972d0	MIGRATE	narrative-rationale		0				0
+tools/native/mios-gen/src/k3s.rs			9	113	fbc99df972d0	MIGRATE	narrative-rationale		0				0
 tools/native/mios-gen/src/k3s.rs			2	149	fcffb499519c	MIGRATE_HEADER	overlong-hint		0				0
 tools/native/mios-gen/src/lib.rs			1	19	05eecf0976f5	STAY	ai-header		0				0
 tools/native/mios-gen/src/lib.rs			1	9	09c1e490580d	STAY	local-scoped		0				0

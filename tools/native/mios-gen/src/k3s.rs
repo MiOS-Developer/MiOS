@@ -594,6 +594,7 @@ const POD_ONLY: &str = "pod-only";
 ///   * the member a [k3s.workloads] record names as its `container` runs the image that record
 ///     renders, and is not declared not projected;
 ///   * every other member is declared in [k3s.pod_projection.not_projected] with a reason.
+///
 /// Returns the ledger's file name and text; any disagreement is an error naming pod and member.
 pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
     let ctx = "k3s.pod_projection";
