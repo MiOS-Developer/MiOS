@@ -1895,6 +1895,7 @@ automation/98-drift-checks.sh			3	33	fcac6fb8baab	STAY	midsize-why		0				0
 automation/98-drift-checks.sh			1	5	fd1467d69ca0	STAY	inline-scoped		0				0
 automation/98-drift-checks.sh			3	36	fd4b78f8ccd3	MIGRATE	midsize-narrative		0				0
 automation/98-drift-checks.sh			1	9	ff0584643d4b	STAY	local-scoped		0				0
+automation/98-drift-checks.sh			1	12	d4c81c585cd0	STAY	local-scoped		0				0
 automation/99-postcheck.sh			3	30	0d7c3b30a372	STAY	midsize-why		0				0
 automation/99-postcheck.sh			1	2	2785e2ac1246	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	12	2e5d700cb1da	STAY	inline-scoped		0				0
@@ -9706,6 +9707,7 @@ tests/drift-gate-negatives.sh			2	22	fe7fb1c663cd	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	14	febc488d6d53	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			2	34	ff679742bf33	STAY	midsize-why		0				0
 tests/drift-gate-negatives.sh			1	16	ffa0bdfd1a79	STAY	local-scoped		0				0
+tests/drift-gate-negatives.sh			1	14	ecb1e83dbc86	STAY	local-scoped		0				0
 tests/drift-gate-readonly.sh			2	21	85c6329ea0f2	STAY	ai-header		0				0
 tests/drift-parity.sh			3	16	61d899f4c217	STAY	ai-header		0				0
 tests/e2e/__init__.py			1	5	7fbf106c548e	STAY	local-scoped		0				0
@@ -20013,9 +20015,11 @@ tests/test-task-272-seat-floor.py			1	4	68df2adc78d6	STAY	local-scoped		0				0
 tests/test-task-272-seat-floor.py			3	24	e7104333ad69	STAY	ai-header		0				0
 tests/test-task-272-seat-floor.py			2	21	fa3a2f08ddc1	STAY	local-scoped		0				0
 tests/test-task-274-task-gb-payload-ships.py			3	28	feba85420361	STAY	ai-header		0				0
-tests/test-task-276-doc-near-duplicates.py			1	13	499042f49179	STAY	local-scoped		0				0
 tests/test-task-276-doc-near-duplicates.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-tests/test-task-276-doc-near-duplicates.py			8	60	f8e46e8a2614	MIGRATE	narrative-history		0				0
+tests/test-task-276-doc-near-duplicates.py			1	12	0c8daf21952d	STAY	local-scoped		0				0
+tests/test-task-276-doc-near-duplicates.py			9	80	1b4b9939179f	MIGRATE	narrative-history		0				0
+tests/test-task-276-doc-near-duplicates.py			1	10	46f166e450c3	STAY	local-scoped		0				0
+tests/test-task-276-doc-near-duplicates.py			1	13	ba091feb36c4	STAY	local-scoped		0				0
 tests/test-task-2760-hermetic-multi-language-pre.py			3	21	0f70fb9b17a6	STAY	ai-header		0				0
 tests/test-task-2760-hermetic-multi-language-pre.py			1	12	37d3ad3f2be2	STAY	local-scoped		0				0
 tests/test-task-281-bypass-live.py			6	39	5c6d1c07af51	STAY	ai-header		0				0
@@ -53398,6 +53402,7 @@ usr/share/mios/mios.toml			1	3	ffe8ddd5014c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	ffe8ddd5014c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	ffefcdd6bb7f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	fff25ae27624	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			6	66	1ecb012c1536	MIGRATE	narrative-rationale		0				0
 usr/share/mios/nix/nix.conf			1	6	2f26dd5cc452	STAY	local-scoped		0				0
 usr/share/mios/nix/nix.conf			1	3	45d8fc5d4675	STAY	local-scoped		0				0
 usr/share/mios/nix/nix.conf			1	7	49f68b33b675	STAY	local-scoped		0				0
