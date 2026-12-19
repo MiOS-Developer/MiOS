@@ -1062,7 +1062,7 @@ mod tests {
         let mut server = GraphicsPipelineServer::new(Box::new(Handler { gfx: Arc::clone(&gfx), max_in_flight: 1 }));
         server.start(7).unwrap();
         let cap = CapabilitySet::V10_6 { flags: CapabilitiesV104Flags::AVC_DISABLED };
-        let caps = GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(vec![(&cap).into()]));
+        let caps = GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(vec![(&cap).into()], Vec::new()));
         server.process(7, &ironrdp_core::encode_vec(&caps).unwrap()).unwrap();
         assert!(server.is_ready());
         assert!(!server.supports_avc420());
@@ -1091,7 +1091,7 @@ mod tests {
         let mut server = GraphicsPipelineServer::new(Box::new(Handler { gfx: Arc::clone(&gfx), max_in_flight: 1 }));
         server.start(8).unwrap();
         let cap=CapabilitySet::V10_6 { flags: CapabilitiesV104Flags::AVC_DISABLED };
-        let caps=GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(vec![(&cap).into()]));
+        let caps=GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(vec![(&cap).into()], Vec::new()));
         server.process(8,&ironrdp_core::encode_vec(&caps).unwrap()).unwrap();
         *gfx.handle.lock().unwrap()=Some(Arc::new(Mutex::new(server)));
         let (tx,mut rx)=tokio::sync::mpsc::unbounded_channel();
