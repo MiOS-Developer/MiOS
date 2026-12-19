@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.
+# AI-hint: bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail. Also the owner-login gate: a locked login passes, a baked password fails, the account is the layered SSOT's, and an unreadable SSOT fails closed.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 set -euo pipefail
 
@@ -74,22 +74,72 @@ if gate "$fix/discard"; then die "case 5c: rootflags=discard=async passed with n
 printf '[bootc_install]\nroot_fs_type = "btrfs"\n' > "$fix/discard/usr/share/mios/mios.toml"
 gate "$fix/discard" || { cat "$fix/out" >&2; die "case 5c: discard=async rejected on a btrfs root"; }
 
-log "Case 6: a locked owner login ('!*', no password baked) passes"
-mkdir -p "$fix/good_pw/etc"
-printf 'mios:!*:20799:0:99999:7:::\n' > "$fix/good_pw/etc/shadow"
+# The owner gate on root $1 with no account input of the caller's and no user tier of this host:
+# the account comes from the fixture's own layered SSOT. 0 when it passes, 1 when it dies.
 # shellcheck source=/dev/null
-( source "$PC" && mios_postcheck_expired_password "$fix/good_pw" ) >"$fix/out_pw" 2>&1 || { cat "$fix/out_pw" >&2; die "case 6: locked owner login was rejected"; }
+pwgate() {
+    ( unset MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER MIOS_TOML MIOS_TOML_ROOT MIOS_VENDOR_TOML MIOS_VENDOR_TOML_D MIOS_HOST_TOML MIOS_HOST_TOML_D MIOS_USER_TOML_D
+      export MIOS_USER_TOML="$fix/no-user-tier/mios.toml"
+      for _kv in "$@"; do export "${_kv?}"; done
+      source "$PC" && mios_postcheck_expired_password "$pw_root" ) >"$fix/out_pw" 2>&1
+}
+# The account name is the SSOT's; the second one is derived from it for the overlay cases.
+OWNER="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["identity"]["username"])' "$ROOT/usr/share/mios/mios.toml")"
+[ -n "$OWNER" ] || die "the vendor SSOT names no [identity].username"
+OTHER="${OWNER}2"
+pwroot() { # a fixture root $1 carrying the shipped vendor SSOT
+    mkdir -p "$fix/$1/etc" "$fix/$1/usr/share/mios"
+    cp "$ROOT/usr/share/mios/mios.toml" "$fix/$1/usr/share/mios/mios.toml"
+    pw_root="$fix/$1"
+}
+
+log "Case 6: a locked owner login ('!*', no password baked) passes"
+pwroot good_pw
+printf '%s:!*:20799:0:99999:7:::\n' "$OWNER" > "$pw_root/etc/shadow"
+pwgate || { cat "$fix/out_pw" >&2; die "case 6: locked owner login was rejected"; }
+grep -q "User '${OWNER}' in .* is locked" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 6: the gate did not check the SSOT account"; }
 
 log "Case 7: a baked password fails, expired (lastchg = 0) or not, and so does a locked one that keeps its hash"
-mkdir -p "$fix/bad_pw/etc"
-for row in 'mios:$6$fakehash:0:0:99999:7:::' 'mios:$6$fakehash:19800:0:99999:7:::' 'mios:!$6$fakehash:0:0:99999:7:::' 'mios::0:0:99999:7:::'; do
-    printf '%s\n' "$row" > "$fix/bad_pw/etc/shadow"
-    # shellcheck source=/dev/null
-    if ( source "$PC" && mios_postcheck_expired_password "$fix/bad_pw" ) >"$fix/out_pw" 2>&1; then
-        die "case 7: baked or empty password passed: $row"
-    fi
-    grep -q 'baked password' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7: failure does not name the baked password"; }
+pwroot bad_pw
+for rest in '$6$fakehash:0:0:99999:7:::' '$6$fakehash:19800:0:99999:7:::' '!$6$fakehash:0:0:99999:7:::' ':0:0:99999:7:::'; do
+    printf '%s:%s\n' "$OWNER" "$rest" > "$pw_root/etc/shadow"
+    if pwgate; then die "case 7: baked or empty password passed: $rest"; fi
+    grep -q "User '${OWNER}' .* baked password" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7: failure does not name the account and the baked password"; }
 done
+
+log "Case 7b: an overlay [identity].username is the account checked, not the vendor one"
+pwroot overlay_pw
+mkdir -p "$pw_root/etc/mios"
+printf '[identity]\nusername = "%s"\n' "$OTHER" > "$pw_root/etc/mios/mios.toml"
+printf '%s:!*:20799:0:99999:7:::\n%s:$6$fakehash:19800:0:99999:7:::\n' "$OWNER" "$OTHER" > "$pw_root/etc/shadow"
+if pwgate; then cat "$fix/out_pw" >&2; die "case 7b: the host-tier account's baked password passed (the vendor account was checked)"; fi
+grep -q "User '${OTHER}' .* baked password" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7b: failure does not name the overlay account"; }
+printf '%s:$6$fakehash:19800:0:99999:7:::\n%s:!*:20799:0:99999:7:::\n' "$OWNER" "$OTHER" > "$pw_root/etc/shadow"
+pwgate || { cat "$fix/out_pw" >&2; die "case 7b: the locked overlay account was rejected"; }
+grep -q "User '${OTHER}' in .* is locked" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7b: the gate did not check the overlay account"; }
+# The caller's build input outranks the SSOT, as in automation/11-user.sh.
+if pwgate MIOS_IDENTITY_USERNAME="$OWNER"; then die "case 7b: the build-input account's baked password passed"; fi
+grep -q "User '${OWNER}' .* baked password" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7b: failure does not name the build-input account"; }
+
+log "Case 7c: an SSOT that is missing, does not parse or names no account fails, naming the file (no literal fallback)"
+pwroot nossot_pw
+# Rows that a fallback name would wave through: every account here is locked.
+printf '%s:!*:20799:0:99999:7:::\nmios:!*:20799:0:99999:7:::\n' "$OWNER" > "$pw_root/etc/shadow"
+rm -f "$pw_root/usr/share/mios/mios.toml"
+if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed with no SSOT (a literal account name was used)"; fi
+grep -q "SSOT $pw_root/usr/share/mios/mios.toml is missing or unreadable" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the missing SSOT"; }
+printf 'not toml [[[\n' > "$pw_root/usr/share/mios/mios.toml"
+if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on a vendor SSOT that does not parse"; fi
+grep -q "$pw_root/usr/share/mios/mios.toml: does not parse as TOML" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the unparsable vendor SSOT"; }
+cp "$ROOT/usr/share/mios/mios.toml" "$pw_root/usr/share/mios/mios.toml"
+mkdir -p "$pw_root/etc/mios"
+printf 'not toml [[[\n' > "$pw_root/etc/mios/mios.toml"
+if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on a host overlay that does not parse"; fi
+grep -q "$pw_root/etc/mios/mios.toml: does not parse as TOML" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the unparsable host overlay"; }
+rm -f "$pw_root/etc/mios/mios.toml"
+printf '[bootc_install]\nroot_fs_type = "btrfs"\n' > "$pw_root/usr/share/mios/mios.toml"
+if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on an SSOT with no [identity].username"; fi
+grep -q 'username is missing or empty' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the missing username"; }
 
 log "Case 8: shipped kargs.d and usr/lib/kernel/cmdline carry conflict-free lockdown=integrity and iommu=pt"
 CMDLINE_SRC="$ROOT/usr/lib/kernel/cmdline"
