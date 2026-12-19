@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1803 |
+| pending | 1804 |
 | in_progress | 78 |
 | completed | 1944 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3870 |
+| total | 3871 |
 
 48 record(s) carry at least one override.
 
@@ -4596,6 +4596,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3493` Collapse duplicate appearance names; remove literals (WS-ZEROHC | P2 | M) -- pending · P2 · size M · depends_on task_3488
 - `task_3583` [headscale].server_url and listen_addr derive from [metal.mesh] and [ports], with an override (WS-ZEROHC | P2 | S) -- pending · P2 · size S
 - `task_3587` Two shipped units restate SSOT values: mios-agents.service's lane-B model and mios-cockpit-link.socket's port hint (WS-ZEROHC | P2 | S) -- pending · P2 · size S
+
+## build
+
+### No epic
+
+- `task_3871` REG-MAIN-04: the image build fails at 85-bake-plan on the base image's cockpit-ws Quadlet -- pending · P0 · size S
 
 ## ci
 
