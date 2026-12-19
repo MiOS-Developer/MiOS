@@ -447,8 +447,11 @@ class TestSeedSectionCoverage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             planted = os.path.join(d, "seed-db-config.py")
             src = _read(_SEED_DB)
-            self.assertIn(", 'ide'\n", src)
-            _write(planted, src.replace(", 'ide'\n", "\n"))
+            # Drop the 'ide' entry wherever it sits in _CANONICAL_SECTIONS: sections added
+            # after it (#808 appended 'layers', 'atlas') must not break the plant.
+            dropped, n = re.subn(r"'ide',\s*|,\s*'ide'(?=\s*\n)", "", src, count=1)
+            self.assertEqual(n, 1, "seed-db-config.py lists 'ide' in _CANONICAL_SECTIONS")
+            _write(planted, dropped)
             self.assertIn("Section 'ide' is not handled by seed-db-config.py",
                           check_seed_section_coverage(planted))
 
