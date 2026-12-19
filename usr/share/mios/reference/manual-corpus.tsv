@@ -14483,6 +14483,11 @@ tests/test-lane12-waiting-states.py			3	29	249b26b5d0b9	STAY	midsize-why		0				0
 tests/test-lane12-waiting-states.py			1	13	92261220a7cd	STAY	local-scoped		0				0
 tests/test-lane12-waiting-states.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-lane12-waiting-states.py			1	10	ebbbab1cda15	STAY	local-scoped		0				0
+tests/test-launch-agent-pane-tags.py			6	64	48951d38533b	MIGRATE	narrative-rationale		0				0
+tests/test-launch-agent-pane-tags.py			3	43	53b573cc7dec	STAY	ai-header		0				0
+tests/test-launch-agent-pane-tags.py			1	9	6de496ddf578	STAY	local-scoped		0				0
+tests/test-launch-agent-pane-tags.py			1	11	bdc59ff4d050	STAY	local-scoped		0				0
+tests/test-launch-agent-pane-tags.py			1	14	e669efc1da65	STAY	local-scoped		0				0
 tests/test-launch-args.py			2	30	1bedc1bd110b	STAY	ai-header		0				0
 tests/test-launch-args.py			1	2	458f7e85be09	STAY	inline-scoped		0				0
 tests/test-launch-args.py			1	2	74a64c79f57a	STAY	inline-scoped		0				0
@@ -42518,6 +42523,7 @@ usr/libexec/mios/mios-mcp-server			1	9	a6f93354ef89	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			3	32	aa0f31bc211e	STAY	midsize-why		0				0
 usr/libexec/mios/mios-mcp-server			1	3	ac538d17c858	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			4	38	ac5a230932ca	STAY	midsize-why		0				0
+usr/libexec/mios/mios-mcp-server			4	55	b29fa4d64796	STAY	midsize-why		0				0
 usr/libexec/mios/mios-mcp-server			1	15	b5713c1895bd	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	16	b90d4ab2a1d0	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	21	b9b9eba99c22	STAY	local-scoped		0				0

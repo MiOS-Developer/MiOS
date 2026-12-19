@@ -11143,6 +11143,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-launch-agent-pane-tags.py",
+      "hint": "Pane-tag ownership of `mios-mcp-server --launch-agent` (task_01MA5ZRZWSCDR59WRSKDH6Q5D5): a nested launch from a pane that already carries @mios-agent-role must leave that pane's tags alone; the pane's own agent in an untagged pane still sets and clears them.",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-launch-args.py",
       "hint": "A test script for validating the `server._build_dispatch_cmd` logic by iterating through various app launch scenarios to verify that the correct command strings are generated for the agent-pipe.",
       "related": [
