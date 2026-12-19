@@ -67,10 +67,10 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 |---|---|
 | pending | 1802 |
 | in_progress | 78 |
-| completed | 1942 |
+| completed | 1943 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3867 |
+| total | 3868 |
 
 48 record(s) carry at least one override.
 
@@ -725,7 +725,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3810` K3S-01: mios-gen k3s projection + k3s-manifest template + drift gate; retire generate-k3s-manifests.* -- completed · P1 · size L
 - `task_3811` K3S-02: package the host venv services (agent-pipe, prefilter, arbiter, mcp, opencode-gateway, daemon-agent) as OCI images -- pending · P1 · size L
 - `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- pending · owner mios-inert-table-gate · P0 · size L
-- `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- pending · owner mios-inert-table-gate · P1 · size M
+- `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- completed · owner mios-inert-table-gate · P1 · size M
 - `task_3814` K3S-05: stateful strategy (pgvector, forge) -- pin+backup, then replicate; ceph-csi after task_933 -- pending · owner mios-metal-doc-dedup · P2 · size L
 - `task_3815` K3S-06: scrub and rotate token-looking values committed in usr/share/mios/k3s-manifests/*.yaml -- completed · P1 · size S
 
@@ -4627,6 +4627,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3842` NEG-01: dead and padded negatives in tests/drift-gate-negatives.sh -- pending · P1 · size M
 - `task_3866` LAW-17: law 17 names an enforcer that does not exist -- pending · P1 · size S
 - `task_3867` GEN-01: generated count rows make every open PR conflict with main -- pending · P1 · size M
+- `task_3868` DUP-01: check_no_duplicate_value_key is red on main with 714 groups against a ledger of 577 -- pending · P1 · size L
 
 ## input
 
