@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14292 keys.
+Registry total: 14246 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -120,7 +120,7 @@ Registry total: 14292 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 34 | `MIOS_LAWS_` |
+| `laws` | 33 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
@@ -183,7 +183,7 @@ Registry total: 14292 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 777 | `MIOS_CONTAINERS_` |
+| `containers` | 776 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -271,8 +271,6 @@ Registry total: 14292 keys.
 | `ci` | 147 | `MIOS_CI_` |
 | `tests` | 12 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
-| `layers` | 36 | `MIOS_LAYERS_` |
-| `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
 | `spec` | 83 | `MIOS_SPEC_` |
