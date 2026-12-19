@@ -3781,6 +3781,7 @@ fields = [
   { key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
   { key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
   { key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
+  { key = "dispatch.answer_handoff_s", label = "Hand the answer to a faster machine after (seconds)", text = "When the machine writing it has said no word by then and another one has.", min = 0 },
   { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
   { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
   { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
@@ -6376,6 +6377,7 @@ council_settle_s       = 1.0    # so long they may still finish when the answer 
 council_additions      = true   # add what the answer lacks, when the other lanes know it
 council_beside_answer  = false  # also the processors of the machine that writes the answer; on an RTX 3060 Ti they made it 1.5 to 2.5 times slower
 answer_first_word_s    = 90.0   # a lane that says no word this long after the question (a model that never loads) gives way to the next
+answer_handoff_s       = 8.0    # the answer moves to the first lane of another machine that has said words of its own when the lane writing it has said none this long (a busy machine)
 # A card with this much context or less gets short prompts and the few best tools, like a processor. An RTX 3060 Ti
 # with an 8B model needed half a minute for the full set of tools, and as long for a plan of its own.
 compact_context        = 65536
