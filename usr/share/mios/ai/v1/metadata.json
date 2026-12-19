@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5514,
+  "total_metadata_entries": 4310,
+  "total_hints": 4304,
   "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_related_links": 9502,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5189,6 +5189,21 @@
         "docs/design/doc-rust-static-port.md",
         "automation/98-drift-checks.sh",
         "tests/drift-gate-negatives.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-gate/src/shared_address_ha.rs",
+      "hint": "Asserts every shared svc: name in [tailscale.services] declares one availability mode in [tailscale.availability], that the records its mode needs exist, and that the pending list is exactly the names whose mode is not delivered yet.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "automation/98-drift-checks.sh",
+        "tests/drift-gate-negatives.sh",
+        "tests/test-shared-address-ha-coverage.py",
+        "docs/design/doc-k3s-fleet-conversion.md"
       ],
       "functions": [],
       "doc": null,
@@ -13588,6 +13603,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch86-shadow-candidate-testing.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-shared-address-ha-coverage.py",
+      "hint": "Two-sided test of `mios-gate shared-address-ha`: the clean SSOT passes, and each planted failure (a shared name with no mode, a missing record, replicas at the floor, a stale pending entry, ...) exits 1 naming the planted name. Every name, mode and floor is read from mios.toml.",
+      "related": [
+        "src/mios-rs/mios-gate/src/shared_address_ha.rs",
+        "usr/share/mios/mios.toml",
+        "automation/98-drift-checks.sh",
+        "tests/drift-gate-negatives.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },

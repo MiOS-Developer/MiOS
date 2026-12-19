@@ -5346,6 +5346,7 @@ main() {
     check_k3s_cluster
     check_wsl_conf_reference
     check_no_inert_ssot_tables
+    check_shared_address_ha
     check_profile_integrity
     check_doc_refs_resolve
     check_resolver_differential_parity
@@ -6398,6 +6399,21 @@ check_no_inert_ssot_tables() {
         echo "[98-drift-checks]   every mios.toml SSOT table has an access-shaped consumer or sits in the shrink-only [ssot_tables] register"
     else
         _violations_from "" "$out"
+    fi
+}
+
+# --- every shared svc: name declares how it stays available ([tailscale.availability]) ---
+check_shared_address_ha() {
+    local bin; bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_shared_address_ha could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    local out
+    if out="$("$bin" shared-address-ha --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   ${out}"
+    else
+        _violations_from "check_shared_address_ha: " "$out"
     fi
 }
 
