@@ -7391,7 +7391,9 @@ busy_markers = ["esc to interrupt", "enter to submit", "would you like", "allow 
 # Where workspace heads and their workers get fresh Git worktrees ("~" = the agent's home).
 # root: new worktrees go here; a host with a separate volume for agent worktrees sets it in
 # /etc/mios/mios.d. base_repos: checkouts a head worktree may branch from, first owned one wins
-# (after [workspace].root/primary). base_fallback: an empty repo made on a clean host.
+# (after [workspace].root/primary). The same ordered list locates the task registry: the first
+# checkout sharing the head worktree's Git common dir. base_fallback: an empty repo made on a
+# clean host.
 [mcp.tmux.workspace.worktrees]
 root = "~/wt/mios-workspaces"
 base_repos = ["~/Projects/MiOS", "~/Projects/mios-integrate", "~/src/MiOS", "~/wt/mios-reconcile-main", "~/MiOS"]
