@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # AI-hint: Pane-tag ownership of `mios-mcp-server --launch-agent` (task_01MA5ZRZWSCDR59WRSKDH6Q5D5): a nested launch from a pane that already carries @mios-agent-role must leave that pane's tags alone; the pane's own agent in an untagged pane still sets and clears them.
 # AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py
-"""Drive the --launch-agent branch against a PRIVATE tmux server.
+"""Drive the --launch-agent branch against a private tmux server.
 
-Every tmux call goes to a socket created in a fresh 0700 temporary directory and
-killed in teardown. The launcher runs in-process with a cleared environment, so
-the caller's own $TMUX / $TMUX_PANE are never consulted. A stub executable stands
-in for the agent CLI and records the pane tags it sees while it runs.
+The launcher runs in-process with a cleared environment; a stub executable
+stands in for the agent CLI and records the pane tags it sees mid-run.
 """
 
 from __future__ import annotations
@@ -142,8 +140,7 @@ class LaunchAgentPaneTags(unittest.TestCase):
     def test_foreign_launch_id_in_worker_pane_keeps_tags(self):
         self.tag_pane("codex", "worker", "running")
         self.tmux("set-option", "-p", "-t", self.pane, "@mios-worker-launch-id", LAUNCH_ID)
-        # The worker adapter refuses a launch id that is not this pane's; the
-        # refusal must not cost the pane its tags either.
+        # The worker adapter refuses a launch id that is not this pane's.
         with self.assertRaises(self.server.mios_worker_launch.Blocked):
             self.launch(launch_id=OTHER_LAUNCH_ID)
         self.assertFalse(self.seen.exists(), "the stub must not run under a foreign launch id")

@@ -4570,11 +4570,10 @@ def main() -> int:
             os.environ.setdefault("OPENAI_BASE_URL", endpoint)
             os.environ.setdefault("OPENAI_API_BASE", endpoint)
         ui = None if inspection else _agent_tmux_context()
-        # A pane that already carries a role belongs to the agent that put it there.
-        # A launch from that pane's shell is a nested call: it must neither retag
-        # the pane nor clear the tags on exit, or the owner loses its workspace
-        # identity. The one tagged pane this launch does own is its designated
-        # worker pane: the controller wrote this launch id on it before bootstrap.
+        # A pane that already has a role belongs to another agent: a launch from
+        # its shell is nested and must not retag it or clear its tags on exit.
+        # The exception is this launch's own worker pane, which the controller
+        # marked with this launch id before bootstrap.
         owns_pane_tags = False
         if ui:
             os.environ["MIOS_TMUX_UI_SOCKET"] = ui["socket"]
