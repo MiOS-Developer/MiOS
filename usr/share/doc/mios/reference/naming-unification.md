@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14228 keys.
+Registry total: 14233 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -265,7 +265,7 @@ Registry total: 14228 keys.
 | `tasks` | 12 | `MIOS_TASKS_` |
 | `hostshim` | 2 | `MIOS_HOSTSHIM_` |
 | `namespace_census` | 1 | `MIOS_NAMESPACE_CENSUS_` |
-| `docs` | 69 | `MIOS_DOCS_` |
+| `docs` | 74 | `MIOS_DOCS_` |
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
 | `ci` | 147 | `MIOS_CI_` |

@@ -22251,6 +22251,10 @@ Wants = "network-online.target"
 # [workspace].repos checkouts. ExecCondition (`miosd ide allowed`) skips it for any other account
 # and on a role without [blade.requires].mios-ide; the cgroup bounds keep the AI lanes serving.
 [containers.mios-ide.Container]
+# code-server runs as the container's first process and never reaps its orphans: every git and
+# tmux server its agents leave behind stays a zombie until the IDE hits its process limit. An
+# init process reaps them.
+RunInit = "true"
 ContainerName = "mios-ide"
 Image = "${MIOS_IDE_IMAGE}"
 Pull = "never"
@@ -26986,6 +26990,19 @@ Fedora workstation -- the whole OS is a single container image, so `bootc
 upgrade` behaves like a `git pull` and `bootc rollback` like a Ctrl-Z -- that
 is *also* a local, self-hosted, agentic AI operating system.
 """
+
+[docs.near_duplicates]
+# One canonical document per subject (task_276). A file matched by `sources`
+# that shares at least threshold_percent of its distinct lines (measured against
+# the smaller file of the pair) with a file matched by `canonical` fails
+# check_doc_near_duplicates, naming the pair. Files with fewer than min_lines
+# distinct lines are pointers and are not compared. `allow` holds
+# "source|canonical" pairs known and not yet fixed; it may only shrink.
+threshold_percent = 60
+min_lines         = 8
+sources           = ["docs/design/*.md"]
+canonical         = ["usr/share/doc/mios/**/*.md"]
+allow             = []
 
 [docs.signals]
 why       = '\b(because|so that|otherwise|avoid|prevents?|must not|never|do not|fail-open|fail-closed|deliberately|intentionally|noqa|workaround|upstream bug|race|deadlock)\b'

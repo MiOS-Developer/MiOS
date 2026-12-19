@@ -5330,6 +5330,7 @@ main() {
     check_ports_category_schema
     check_globals_generated
     check_ci_suite_coverage
+    check_doc_near_duplicates
     check_manpages
     check_rust_test_coverage
     check_rust_categories
@@ -6146,6 +6147,14 @@ check_ci_suite_coverage() {
     _need_python || return 0
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/ci-suites.py --check 2>&1)" || { _violations_from "check_ci_suite_coverage: " "$out"; return; }
     echo "[98-drift-checks]   every tracked CI suite is registered or exempt"
+}
+
+# --- no docs/design document is a near-copy of a shipped usr/share/doc/mios document (task_276) ---
+check_doc_near_duplicates() {
+    echo "[98-drift-checks] no docs/design document is a near-copy of a shipped usr/share/doc/mios document"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 tests/test-task-276-doc-near-duplicates.py --check --root "$ROOT" 2>&1)" || { _violations_from "check_doc_near_duplicates: " "$out"; return; }
+    echo "[98-drift-checks]   every design document and shipped document pair is distinct"
 }
 
 # --- every tracked file is present and readable, so no corpus-scanning gate drops one in silence ---
