@@ -4962,7 +4962,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- in_progress · owner codex · P2
 - `task_3828` HA-01: a gate proves every shared svc: name stays available: k3s replicas, pinned with restore, or one instance per Blade -- pending · owner mios-iso-source-gate · P1 · size M
 - `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · P1 · size M
-- `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · P1 · size L
+- `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · owner mios-expired-password · P1 · size L
 - `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
-- `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · P1 · size M
+- `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · owner mios-launcher-pane-tags · P1 · size M
 - `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- pending · owner mios-metal-doc-dedup · P1 · size S
