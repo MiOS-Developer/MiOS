@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1771 |
+| pending | 1770 |
 | in_progress | 78 |
-| completed | 1937 |
+| completed | 1939 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3831 |
+| total | 3832 |
 
 48 record(s) carry at least one override.
 
@@ -722,7 +722,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2276` Cover the reconcile-blade merge classes with adversarial tests -- pending · P1 · size M · depends_on task_2265
 - `task_3406` Wire the placement-failover resolver into role-apply -- completed · P1 · size M
 - `task_3559` P1-12: fleet updates -- staged rollout with a disruption budget, signatures enforced first (WS-BLADE | P1 | M) -- pending · P1 · size M · depends_on task_3536
-- `task_3810` K3S-01: mios-gen k3s projection + k3s-manifest template + drift gate; retire generate-k3s-manifests.* -- pending · P1 · size L
+- `task_3810` K3S-01: mios-gen k3s projection + k3s-manifest template + drift gate; retire generate-k3s-manifests.* -- completed · P1 · size L
 - `task_3811` K3S-02: package the host venv services (agent-pipe, prefilter, arbiter, mcp, opencode-gateway, daemon-agent) as OCI images -- pending · P1 · size L
 - `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- pending · P0 · size L
 - `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- pending · P1 · size M
@@ -1836,7 +1836,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3521` Legibility ratchet green on PR #61 without raising a ceiling: tracked files and shell lines (WS-DRIFT | P0 | M) -- in_progress · owner claude-code · P0 · size M
 - `task_3532` Every Law 8 projection names its consumer, and the gate runs that consumer's own validator (WS-DRIFT | P1 | M) -- pending · P1 · size M
 - `task_3588` Native bootstrap-sync names the drifted table key again, not only the file (WS-DRIFT | P2 | S) -- pending · P2 · size S
-- `task_3589` Register the two unchecked projections: the k3s manifests and the wsl.conf reference copy (WS-DRIFT | P2 | S) -- pending · P2 · size S
+- `task_3589` Register the two unchecked projections: the k3s manifests and the wsl.conf reference copy (WS-DRIFT | P2 | S) -- completed · P2 · size S
 - `task_3590` `mios-gen standardize-docs --check` on an empty scope cannot run, instead of passing (WS-DRIFT | P2 | S) -- pending · P2 · size S
 - `task_3591` Running one drift check by name reports every violation, not only the first (WS-DRIFT | P2 | S) -- pending · P2 · size S
 - `task_3594` Gate hygiene: dead Python compatibility entries, and check_names_registry registered twice in main() (WS-DRIFT | P3 | S) -- pending · P3 · size S
@@ -4964,3 +4964,4 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · P1 · size M
 - `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · P1 · size L
 - `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
+- `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · P1 · size M
