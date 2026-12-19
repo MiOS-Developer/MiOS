@@ -387,8 +387,13 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
         emit_event=emit_event, turn_id=turn_id, caller_template=caller_template, answered=answered)
     if emit_event is None:
         return await _tools_council(messages, emit, **options)
-    state = {}
-    deadline = asyncio.timeout(max(0.5, float(_TC["timeout_s"])))
+    # One budget for the whole council, measured from here. The members' own deadline ends a slice of it
+    # earlier, so the council closes every member (done, or error with its reason) itself; this outer
+    # guard only fires when a stopped output sink keeps that closing from finishing.
+    budget = max(0.5, float(_TC["timeout_s"]))
+    reserve = min(max(0.0, float(_TC["settle_s"])), budget / 4)
+    state = {"deadline": asyncio.get_running_loop().time() + budget - reserve}
+    deadline = asyncio.timeout(budget)
     try:
         async with deadline:
             return await _tools_council(messages, emit, _state=state, **options)
@@ -495,7 +500,7 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
             payload = visible_thinking_payload(payload, model_config=cfg, caller_template=caller_template)
         tasks.append(asyncio.create_task(_run_member(name, cfg, payload)))
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_s
+    deadline = (_state or {}).get("deadline") or loop.time() + timeout_s
     try:
         while True:
             if answered is not None and answered.is_set():

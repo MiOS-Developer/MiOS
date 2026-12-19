@@ -338,6 +338,35 @@ def t_tools_council_partial():
           "slow but useful" in dict(out).get("node:b550-cpu", "")
           and "partial" in dict(out).get("node:b550-cpu", ""), str(out))
 
+def t_tools_council_closes_every_member_after_slow_setup():
+    """Finding the members takes time (their /models checks). The council still closes each one itself:
+    the answering node is done, the silent one fails with its reason, and none is left open for the
+    caller to mark incomplete."""
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:local-cpu":
+            await asyncio.sleep(30)                       # never answers
+        await q.put(("SF", name, "fact."))
+        return name, "fact."
+    tc_setup(stream, live={"node:b550-cpu", "node:local-cpu"}, timeout_s=0.6)
+    live = f._TC["live"]
+    async def slow_live():
+        await asyncio.sleep(0.3)                          # membership checks eat into the budget
+        return await live()
+    f._TC["live"] = slow_live
+    events = []
+    async def collect(event):
+        events.append(event)
+    try:
+        out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], emit_event=collect))
+    finally:
+        f._TC["live"] = live
+    last = {}
+    for event in events:
+        last[event.get("agent")] = event.get("kind")
+    check("tools-council: slow setup still closes every member (done / error), none left open",
+          last == {"node:b550-cpu": "done", "node:local-cpu": "error"}, str(last))
+    check("tools-council: slow setup keeps the answering node's finding", dict(out).get("node:b550-cpu") == "fact.", str(out))
+
 def t_tools_council_complete():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
         await q.put(("SF", name, "insight"))
@@ -1064,6 +1093,7 @@ def main():
     t_tools_council_stream()
     t_tools_council_ends_with_last_answer()
     t_tools_council_partial()
+    t_tools_council_closes_every_member_after_slow_setup()
     t_tools_council_complete()
     t_tools_council_followup_and_selfheal()
     t_tools_council_parallel_gpu_sticky_and_guards()
