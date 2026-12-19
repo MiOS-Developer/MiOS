@@ -324,11 +324,13 @@ class _ThinkingView:
         if isinstance(text, str) and text:
             if pid is not None:
                 found = self._HEADING.match(text)
-                if found:  # agent-pipe's heading for this model: shown once per block here
-                    self.headings[pid] = found.group(1)
+                if found:  # agent-pipe's own heading: this view shows one per block
                     text = text[found.end():]
-                self.headings.setdefault(pid, " · ".join(
-                    str(who[k]) for k in ("machine", "lane", "model") if who.get(k)) or pid)
+                # The processor, the machine and the lane, whatever agent-pipe's short headings say.
+                name = str(who.get("agent") or "").removeprefix("node:")
+                self.headings.setdefault(pid, " · ".join(dict.fromkeys(
+                    str(part) for part in (who.get("processor"), who.get("machine"), name, who.get("model"))
+                    if part)) or (found.group(1) if found else pid))
             if self.live is None:
                 self.live = pid
             if pid == self.live:

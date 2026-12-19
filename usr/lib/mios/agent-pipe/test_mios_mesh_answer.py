@@ -279,6 +279,19 @@ class CouncilLaneTests(unittest.IsolatedAsyncioTestCase):
     async def test_every_other_lane_thinks_along(self):
         self.assertEqual({"node:beside", "node:here"}, await self.lanes("http://peer.invalid:1/v1", True))
 
+    async def test_the_lane_that_writes_never_also_thinks_along(self):
+        # Live Dec 19 (b550): the answer's one-slot lane also thought along and kept the answer waiting.
+        registry = {name: {"lane": lane, "endpoint": url, "model": "m", "blade": blade}
+                    for name, (lane, url, blade) in self.NODES.items()}
+
+        async def live():
+            return set(registry)
+        with mock.patch.multiple(fanout, _AGENT_REGISTRY=registry, COUNCIL_MAX_DEFAULT=8), \
+                mock.patch.dict(fanout._TC, {"enabled": True, "live": live, "tool_backend": None, "binding": None,
+                                             "beside": True}):
+            lanes_now = {name for name, _cfg in await fanout.council_lanes(("http://127.0.0.1:3/v1", "other"))}
+        self.assertEqual({"node:card", "node:beside"}, lanes_now)
+
     async def test_the_machine_that_answers_is_left_alone(self):
         self.assertEqual({"node:here"}, await self.lanes("http://peer.invalid:1/v1", False))
         self.assertEqual({"node:card", "node:beside"}, await self.lanes("http://localhost:3/v1", False))

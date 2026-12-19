@@ -320,7 +320,8 @@ def configure_tools_council(**kw) -> None:
 
 
 def _tc_ep_key(ep) -> str:
-    return str(ep or "").strip().rstrip("/").removesuffix("/v1").lower()
+    # 127.0.0.1 and localhost are one lane: the answer's lane must never also be asked to think along.
+    return str(ep or "").strip().rstrip("/").removesuffix("/v1").lower().replace("://127.0.0.1", "://localhost")
 
 
 def _tc_text_capable(cfg: dict) -> bool:
@@ -371,12 +372,18 @@ def _tools_council_members(live: set, exclude_targets: set) -> list:
     return out if COUNCIL_MAX_DEFAULT <= 0 else out[:COUNCIL_MAX_DEFAULT]
 
 
-async def council_lanes() -> list:
-    """Every live lane of every machine, except the one that writes the answer."""
+async def council_lanes(writer=None) -> list:
+    """Every live lane of every machine, except the one that writes the answer.
+
+    `writer` is (endpoint, model) of the lane that writes it when the caller already chose one: a lane with one
+    slot that also thinks along keeps the answer waiting behind its own thinking."""
     if not _TC["enabled"] or not _TC["live"]:
         return []
     live, exclude, endpoint = set(await _TC["live"]() or ()), set(), ""
-    if callable(_TC["tool_backend"]):
+    if writer:
+        endpoint = str(writer[0] or "")
+        exclude.update({(_tc_ep_key(endpoint), str(writer[1] or "")), _tc_ep_key(endpoint)})
+    elif callable(_TC["tool_backend"]):
         endpoint, model = await _TC["tool_backend"]()
         exclude.add((_tc_ep_key(endpoint), str(model or "")))
     members = _tools_council_members(live, exclude)
@@ -395,8 +402,8 @@ async def council_lanes() -> list:
 
 async def tools_council(messages: list, emit=None, *, followup: bool = False,
                         emit_node=None, emit_event=None, turn_id="", caller_template=None,
-                        answered=None) -> list:
-    options = dict(followup=followup, emit_node=emit_node,
+                        answered=None, writer=None) -> list:
+    options = dict(followup=followup, emit_node=emit_node, writer=writer,
         emit_event=emit_event, turn_id=turn_id, caller_template=caller_template, answered=answered)
     if emit_event is None:
         return await _tools_council(messages, emit, **options)
@@ -420,7 +427,7 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
 
 async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                         emit_node=None, emit_event=None, turn_id="", caller_template=None,
-                        answered=None, _state=None) -> list:
+                        answered=None, _state=None, writer=None) -> list:
     """Run the bounded mesh council; `emit(text)` receives coherent Thinking live.
     Returns [(node_name, perspective)]."""
     if not _TC["enabled"] or not all((_TC["live"], _TC["stream"], _TC["client"])):
@@ -431,7 +438,7 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
     import asyncio
     _emit = emit if callable(emit) else (lambda _t: None)
     try:
-        members = await council_lanes()
+        members = await council_lanes(writer)
     except Exception as e:  # noqa: BLE001 -- degrade-open: no council, turn proceeds
         log.warning("tools-council: membership unavailable: %s", type(e).__name__)
         return []

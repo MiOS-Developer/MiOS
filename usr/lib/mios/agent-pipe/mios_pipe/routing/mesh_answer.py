@@ -168,7 +168,7 @@ def _lane_of(name: str):
 
 
 async def with_mesh(answer, messages: list, client, *, chat_id: str, model: str, template=None, followup=False,
-                    relead=None):
+                    relead=None, answer_lane=None):
     """Pass the answer on at once, while every other lane of every machine thinks along.
 
     Their text goes to the thinking channel, never between two words of the answer. When the answer
@@ -200,7 +200,7 @@ async def with_mesh(answer, messages: list, client, *, chat_id: str, model: str,
         loop = asyncio.get_running_loop()
         others = asyncio.create_task(fanout.tools_council(
             messages, emit_event=think, turn_id=chat_id, caller_template=template,
-            followup=followup, answered=answered))
+            followup=followup, answered=answered, writer=answer_lane))
         writer, handed, began = asyncio.create_task(run(answer)), relead is None, loop.time()
         try:
             while True:
@@ -305,9 +305,11 @@ async def respond(payload: dict, client, *, chat_id: str, model: str):
 
     async def frames():
         try:
+            # The lane that writes is chosen first, so that it is not also asked to think along.
+            first = await _fastest()
             async with aclosing(with_mesh(
-                    lead(payload, client, chat_id=chat_id, model=model), payload["messages"], client,
-                    chat_id=chat_id, model=model, template=payload.get("chat_template_kwargs"),
+                    lead(payload, client, chat_id=chat_id, model=model, first=first), payload["messages"], client,
+                    chat_id=chat_id, model=model, template=payload.get("chat_template_kwargs"), answer_lane=first,
                     relead=lambda lane: lead(payload, client, chat_id=chat_id, model=model, first=lane, turn=2))) as answer:
                 async for chunk in answer:
                     yield chunk

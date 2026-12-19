@@ -126,8 +126,10 @@ class TestCliChatCompletion(unittest.TestCase):
             delta = {"reasoning_content": text} if text else {}
             return ("data: " + json.dumps({"id": "f", "object": "chat.completion.chunk", "created": 1,
                 "model": "f", "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
-                "mios_participant": {"id": pid, "kind": kind, "machine": pid}}) + "\n\n")
-        wire = "".join([piece("a", "reasoning", "\n[CPU · a] A1 "), piece("b", "reasoning", "\n[CPU · b] B1 "),
+                "mios_participant": {"id": pid, "kind": kind, "processor": "CPU", "machine": pid,
+                                     "agent": "node:" + pid + "-cpu"}}) + "\n\n")
+        # agent-pipe's short heading ("[CPU]") does not name the machine; the view does.
+        wire = "".join([piece("a", "reasoning", "\n[CPU] A1 "), piece("b", "reasoning", "\n[CPU] B1 "),
             piece("a", "reasoning", "A2 "), piece("b", "reasoning", "B2 "), piece("a", "done"),
             piece("b", "done")]) + self.wire(({"role": "assistant", "content": "Done."}, None), ({}, "stop"))
         err = io.StringIO()
@@ -137,9 +139,9 @@ class TestCliChatCompletion(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 self.cli.chat_streaming(client, [{"role": "user", "content": "q"}], None, None)
         text = err.getvalue()
-        self.assertIn("[CPU · a] A1 A2 ", text)
-        self.assertIn("[CPU · b] B1 B2 ", text)
-        self.assertEqual(1, text.count("[CPU · a]"))
+        self.assertIn("[CPU · a · a-cpu] A1 A2 ", text)
+        self.assertIn("[CPU · b · b-cpu] B1 B2 ", text)
+        self.assertEqual(1, text.count("[CPU · a · a-cpu]"))
 
     def test_truncated_and_empty_streams_fail(self):
         for reason, content in ((None, "partial"), ("length", "partial"),
