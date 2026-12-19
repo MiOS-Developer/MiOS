@@ -115,6 +115,36 @@ class TestServicesFirewall(_FwEnv):
         self.assertIn("22/tcp", st["zones"]["public"]["ports"])  # not ours: left alone
         self.assertIn("removed plain %d/tcp from zone public" % PORTS["ssh"], err)
 
+    def test_a_port_inside_a_plain_range_is_scrubbed_too(self):
+        p = PORTS["ssh"]
+        sp = os.path.join(self.tmp, "calls")
+        with open(os.path.join(self.bin, "firewall-cmd")) as f:
+            fake = f.read()
+        head, rest = fake.split("\n", 1)
+        _GNOME._bin(self.bin, "firewall-cmd", head + "\nimport sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % sp + rest)
+        self.run_fw({"public": self._z(ports=["%d-%d/tcp" % (p - 1, p + 1), "%d/udp" % PORTS["cockpit"]]),
+                     "FedoraServer": self._z()})
+        with open(sp) as f:
+            removed = [line for line in f.read().splitlines() if "--zone=public --remove-port=" in line]
+        self.assertTrue(any(line.endswith("--remove-port=%d/tcp" % p) for line in removed), removed)
+        self.assertFalse(any("--remove-port=%d/" % PORTS["cockpit"] in line for line in removed), removed)
+
+    def test_no_firewall_call_per_port_and_zone(self):
+        # every firewall-cmd starts Python; one per port and zone kept the Portal down for minutes at each boot
+        sp = os.path.join(self.tmp, "calls")
+        with open(os.path.join(self.bin, "firewall-cmd")) as f:
+            head, rest = f.read().split("\n", 1)
+        _GNOME._bin(self.bin, "firewall-cmd", head + "\nopen(%r, 'a').write('x')\n" % sp + rest)
+        def calls(n):
+            if os.path.exists(sp):
+                os.unlink(sp)
+            zones = {"public": self._z(), "FedoraServer": self._z()}
+            zones.update(("z%d" % i, self._z()) for i in range(n))
+            self.run_fw(zones)
+            return os.path.getsize(sp)
+        few, many = calls(0), calls(6)
+        self.assertLessEqual(many - few, 6 * 3)
+
     def test_dns_alone_stays_plain_for_the_blades_lan_clients(self):
         st, _ = self.run_fw({"public": self._z(), "FedoraServer": self._z()})
         log = [a for a in st["log"] if any(x.startswith("--add-port=") for x in a) and not any(x.startswith("--zone=") or x.startswith("--service=") for x in a)]
