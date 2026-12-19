@@ -31,7 +31,7 @@ _CANONICAL_SECTIONS = {
     'windows_quadlets', 'testlib', 'repro_gate', 'namespace_bijection', 'verify_snapshot', 'edge',
     'security_enroll', 'typing', 'cli_contract', 'materialize', 'env_alias_guard', 'supply_chain',
     'snapshots', 'projector_coverage', 'selinux', 'presets', 'devcontainer', 'scripts',
-    'monitor', 'shared_login', 'k3s', 'ps5', 'ide'
+    'monitor', 'shared_login', 'k3s', 'ps5', 'ide', 'layers', 'atlas'
 }
 
 def _typed_config():

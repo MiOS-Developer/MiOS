@@ -64,7 +64,6 @@ pub struct Ide {
     pub image: String,
     pub home: PathBuf,
     pub workspaces: PathBuf,
-    pub primary: String,
     /// The host directory [ide].system_root is mounted over, inside `workspaces`.
     pub system_mount: PathBuf,
     pub repos: Vec<Repo>,
@@ -213,7 +212,6 @@ impl Ide {
             home,
             system_mount: workspaces.join(system_name),
             workspaces,
-            primary,
             repos,
             migrate_from,
             settings: strings(doc, "ide.settings")?,
@@ -717,7 +715,8 @@ clone_timeout_s = 5
             !ide.capabilities.is_empty(),
             "[blade.requires].mios-ide gates it"
         );
-        assert!(ide.repos.iter().any(|r| r.name == ide.primary));
+        let primary = vendor["workspace"]["primary"].as_str().unwrap();
+        assert!(ide.repos.iter().any(|r| r.name == primary));
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         assert!(
             first_present(&tree, &ide.settings).is_some(),

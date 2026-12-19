@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5511,
-  "total_metadata_entries": 4307,
-  "total_hints": 4301,
+  "total_files_scanned": 5512,
+  "total_metadata_entries": 4308,
+  "total_hints": 4302,
   "total_functions_indexed": 3525,
-  "total_related_links": 9489,
+  "total_related_links": 9493,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -15424,6 +15424,20 @@
       "related": [
         "usr/libexec/mios/sec/panic_rollback.py",
         "tests/test-sec.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-2476-iso-source-gate.py",
+      "hint": "Task 2476 -- `installation/field-image.sh build` stops at an image source that is unreachable or has the wrong SHA-256, naming the URL and the expected digest; a local HTTP server stands in for the publisher (no network, no real ISO).",
+      "related": [
+        "installation/field-image.sh",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/mios-build/src/field_hypervisor.rs",
+        "tests/test-usb-format.py"
       ],
       "functions": [],
       "doc": null,
