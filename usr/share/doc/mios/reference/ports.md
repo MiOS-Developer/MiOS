@@ -26,6 +26,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | audio | whisper | 8178 |
 | audio | piper | 8179 |
 | bridge | oscontrol | 8950 |
+| bridge | agent_bridge | 8960 |
 | cluster | k3s_api | 8450 |
 | cluster | ceph_dashboard | 8460 |
 | cluster | radosgw | 8470 |
@@ -50,6 +51,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | forge | forge_ssh | 8410 |
 | forge | registry | 8420 |
 | forge | registry_internal (pinned) | 5000 |
+| forge | forge_internal (pinned) | 3000 |
 | inference | llm_light | 8500 |
 | inference | cpu_node | 8510 |
 | inference | llm_heavy | 8520 |
@@ -57,6 +59,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | inference | llm_igpu | 8540 |
 | inference | rpc_igpu | 8550 |
 | inference | igpu (pinned) | 11436 |
+| inference | finetune_serve (pinned) | 11438 |
 | inference | win_llm_light (pinned) | 11450 |
 | login | login_db_api | 8660 |
 | login | login_db_vote | 8670 |
@@ -83,6 +86,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | webtools | searxng | 8800 |
 | webtools | crawl4ai | 8810 |
 | webtools | firecrawl | 8820 |
+| webtools | searxng_internal (pinned) | 8888 |
 | webtools | crawl4ai_internal (pinned) | 11235 |
 | webtools | firecrawl_internal (pinned) | 3002 |
 | webui | open_webui | 8200 |

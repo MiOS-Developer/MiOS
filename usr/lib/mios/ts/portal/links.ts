@@ -1,8 +1,8 @@
 // AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
-// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, parseRoute, startPlace, deviceFrameHref, frameHref, portalJoinHref
+// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, serviceHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, openTarget, parseRoute, startPlace, deviceFrameHref, frameHref, portalJoinHref
 
-import type { Link, Route, Ssot } from "./facts.ts";
+import type { Link, Probe, Route, Ssot } from "./facts.ts";
 
 /** What the Portal knows about where it is answering from. */
 export interface LinkContext {
@@ -12,6 +12,8 @@ export interface LinkContext {
   requestHost: string;
   requestScheme: string;
   proxyPorts: number[];
+  /** probes.services: which shared addresses answered just now; absent from a Portal server that predates the probe. */
+  live?: Record<string, Probe>;
 }
 
 /** A MagicDNS name without its trailing root dot; "" for anything that is not a plain DNS name. */
@@ -65,16 +67,26 @@ export function parseUrlTemplate(value: string): { scheme: string; portKey: stri
 }
 
 /**
- * The named Tailscale Service carrying a route, as svc:<label> at <label>.<tailnet>: the first https route of a
- * service under a path answers on the bare name, a later one on its upstream's port (mios-tailscale-sync).
+ * Whether a shared name can be opened. Any machine of the mesh may serve it, so whether it answered decides, and this
+ * machine's own [tailscale.services] switch (does *this* machine offer it) only where nothing asked.
  */
-function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: string): string {
+function serviceUp(ssot: Ssot, label: string, live?: Record<string, Probe>): boolean {
+  if (live && live[label]) return live[label].ok;
+  return ssot.services.enabled && ssot.services.items[label].enabled;
+}
+
+/**
+ * The shared address of a route, whichever machine serves it: the named Tailscale Service carrying it, svc:<label> at
+ * <label>.<tailnet>. The first https route of a service under a path answers on the bare name, a later one on its
+ * upstream's port (mios-tailscale-sync). "" when no name carries the route or none answers.
+ */
+export function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: string, live?: Record<string, Probe>): string {
   const sfx = bareDns(suffix);
-  if (!ssot.services.enabled || !sfx) return "";
+  if (!sfx) return "";
   const route = ssot.serve.routes[routeId];
   if (!route || route.proto !== "https") return "";
   for (const [label, item] of Object.entries(ssot.services.items)) {
-    if (item.enabled && item.routes.includes(routeId) && bareDns(label + "." + sfx)) {
+    if (item.routes.includes(routeId) && bareDns(label + "." + sfx) && serviceUp(ssot, label, live)) {
       const before = item.routes.slice(0, item.routes.indexOf(routeId)).map((id) => ssot.serve.routes[id]);
       const taken = before.some((r) => r && r.proto === "https" && (r.path || "/") === (route.path || "/"));
       const port = taken ? ssot.ports[route.upstream] : 443;
@@ -86,25 +98,38 @@ function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: strin
 }
 
 /**
- * Every link of one app, best first. The primary is the serve route on this node's MagicDNS name, else
- * [portal].public_host:port, else the host the client reached the Portal by with the app's port, else
- * localhost. Alternates: the tailnet-wide named service, then agent-pipe's same-origin proxy.
+ * The host this machine's own ports are on. A Portal opened at a shared name (https://portal.<tailnet>/) was sent here
+ * by the tailnet: that name has none of this machine's ports, so its MagicDNS name stands for it.
+ */
+function ownHost(ctx: LinkContext): string {
+  const host = bareDns(ctx.requestHost).toLowerCase();
+  const tail = "." + bareDns(ctx.suffix).toLowerCase();
+  const label = tail !== "." && host.endsWith(tail) ? host.slice(0, -tail.length) : "";
+  return label && label in ctx.ssot.services.items && ctx.selfDns ? ctx.selfDns : ctx.requestHost;
+}
+
+/**
+ * Every link of one app, best first. The primary is its shared address (serviceHref): one address for every device and
+ * person, whichever machine serves it. An app without one that answers opens on this machine alone, and says so: the serve
+ * route on this node's MagicDNS name, else [portal].public_host:port, else the host the client reached the Portal by with
+ * the app's port, else localhost. Last, agent-pipe's same-origin proxy.
  */
 export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: string; scheme: string; path: string }): Link[] {
   const { ssot } = ctx;
   const port = ssot.ports[app.portKey];
   const out: Link[] = [];
+  const shared = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path, ctx.live) : "";
+  if (shared) out.push({ href: shared, via: "service" });
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {
     const pub = hostPart(ssot.public_host);
-    const req = hostPart(ctx.requestHost);
+    const here = ownHost(ctx);
+    const req = hostPart(here);
     if (pub) out.push({ href: "https://" + pub + ":" + port + app.path, via: "public" });
-    else if (req && !isLoopback(ctx.requestHost)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
+    else if (req && !isLoopback(here)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
     else out.push({ href: app.scheme + "://localhost:" + port + app.path, via: "localhost" });
   }
-  const svc = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path) : "";
-  if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
     // The desktop gateway opens first in the Portal's own full-screen desktop page (a phone gets the desktop, not
@@ -147,6 +172,12 @@ export function sshHref(ssot: Ssot, dns: string, address: string, user: string):
   if (!host || isLoopback(host) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return "";
   if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) return "";
   return "ssh://" + encodeURIComponent(user) + "@" + host + ":" + port;
+}
+
+/** "#/open/code_server": the app a desktop icon opens, by its [ports] key; "" for any other address. */
+export function openTarget(hash: string): string {
+  const m = /^#\/open\/([a-z0-9_]{1,64})$/.exec(String(hash || ""));
+  return m ? m[1] : "";
 }
 
 /** Where the Portal stands: a machine ("" = all machines), a page, and one service on it. */
@@ -209,9 +240,9 @@ export function frameHref(portal: string, page: string, here: { protocol: string
  * Service name https://portal.<tailnet>/ when [tailscale.services] and its portal name are on and the tailnet is known
  * (one name for all devices, whichever machine serves it now); else this page's own https origin; else "".
  */
-export function portalJoinHref(ssot: Ssot, suffix: string, here: { protocol: string; host: string }): string {
+export function portalJoinHref(ssot: Ssot, suffix: string, here: { protocol: string; host: string }, live?: Record<string, Probe>): string {
   const tail = bareDns(suffix).toLowerCase();
   const svc = ssot.services;
-  if (svc && svc.enabled && svc.items["portal"] && svc.items["portal"].enabled && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
+  if (svc && svc.items["portal"] && serviceUp(ssot, "portal", live) && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
   return here.protocol === "https:" && /^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(here.host) ? "https://" + here.host + "/" : "";
 }

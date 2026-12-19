@@ -336,6 +336,8 @@ z = kv("--zone")
 if z:
     zz = st["zones"][z]
     if "--list-rich-rules" in a: save(out="\n".join(zz["rich"]))
+    if "--list-ports" in a: save(out=" ".join(zz["ports"]))
+    if "--list-services" in a: save(out=" ".join(zz["services"]))
     if kv("--query-port"): save(0 if kv("--query-port") in zz["ports"] else 1)
     for key, fld in (("--remove-service", "services"), ("--remove-port", "ports"), ("--remove-rich-rule", "rich")):
         v = kv(key)

@@ -79,6 +79,18 @@ class TestPortalHome(unittest.TestCase):
         del merged["portal"]["home"]["lanes"]
         self.assertIsNone(portal_home.home_config(merged))
 
+    def test_a_unit_of_a_persons_own_systemd_is_not_asked_of_the_systems(self):
+        merged = _vendor()
+        unit = merged["units"]["code_server"]
+        self.assertIn(unit, [f"{u}.service" for u in merged["quadlets"]["scope"]["user"]])
+        home = portal_home.home_config(merged)
+        self.assertNotIn("shared_links", home, "no list: every service with a shared address opens there")
+        ssot = portal_home.ssot_facts(merged, home)
+        self.assertNotIn(unit, ssot["units"].values())
+        self.assertIn("code_server", portal_home.app_probe_targets(ssot, ssot["urls"]), "its page is still asked")
+        merged["quadlets"]["scope"]["user"] = []
+        self.assertIn(unit, portal_home.ssot_facts(merged, home)["units"].values())
+
     def test_the_browser_never_sees_a_credential_probe_list_or_identity_file(self):
         merged = _vendor()
         merged.setdefault("terminal", {}).setdefault("sessions", {})["peers"] = [
@@ -156,6 +168,10 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(snap["state"], "ok")
         self.assertEqual(snap["nodes"][0]["sessions"], [{"name": "tmux-os", "windows": 3, "attached": True}], "socket paths stay server-side")
         self.assertEqual(portal_home.parse_sessions(raw, 500, 120)["state"], "stale")
+        voter = json.dumps({"nodes": [{"name": n, "online": True, "error": "no MiOS session service"} for n in ("voter", "other")]}).encode()
+        noted, other = portal_home.parse_sessions(voter, 1, 120, {"voter": "Votes only."})["nodes"]
+        self.assertEqual((noted["note"], noted["error"]), ("Votes only.", None))
+        self.assertEqual((other["note"], other["error"]), ("", "no MiOS session service"))
         self.assertEqual(portal_home.parse_sessions(b"{", 1, 120)["state"], "corrupt")
 
     def test_the_session_snapshot_is_bound_to_the_operator_uid(self):
@@ -614,6 +630,14 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual((out["refused"], out["sent"]), (0, [["hi", "capital?"]]))
         self.assertEqual(out["back"][0][1], "https://here")
         self.assertEqual([t["role"] for t in out["back"][0][0]["turns"]], ["user", "user", "assistant"])
+
+    def test_service_probe_targets_ask_every_web_name_of_the_tailnet(self):
+        ssot = {"serve": {"routes": {"web": {"proto": "https"}, "raw": {"proto": "tcp"}}},
+                "services": {"enabled": False, "items": {"app": {"enabled": False, "routes": ["raw", "web"]},
+                                                         "tcp": {"enabled": True, "routes": ["raw", "gone"]}}}}
+        self.assertEqual(portal_home.service_probe_targets(ssot, {"suffix": "tail1.ts.net."}), {"app": "https://app.tail1.ts.net/"},
+                         "what another machine serves is asked too, a name without a page never")
+        self.assertEqual(portal_home.service_probe_targets(ssot, None), {})
 
     def test_app_probe_targets_follow_routes_urls_and_hide_apps(self):
         merged = _vendor()

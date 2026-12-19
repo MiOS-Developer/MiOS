@@ -2139,7 +2139,7 @@ def test_portal_status_git_dirty_skips_unreadable():
     if not _shutil.which("git") or _os.geteuid() != 0 or portal_spec._git_identity() is None:
         print("[SKIP] git_dirty (unreadable): needs git, root and the throwaway account; not run")
         return
-    g = [_shutil.which("git"), "-c", "user.name=t", "-c", "user.email=t@t", "-C"]
+    g = [_shutil.which("git"), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false", "-C"]
     timeout = _VENDOR["portal"]["status"]["probe_timeout_s"]
     with _tempfile.TemporaryDirectory() as tmp:
         _os.chmod(tmp, 0o755)

@@ -81,7 +81,7 @@ case "${1:-}" in
         _mios_runtime="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/mios-terminal"
         [[ -z "$_test_dir" ]] || _mios_runtime="$_test_dir/runtime"
         umask 077
-        "$_libgen" render-tmux-theme --runtime "$_mios_runtime"
+        "$_libgen" render-tmux-theme --root / --runtime "$_mios_runtime"
         "$_mios_tmux" source-file "$_mios_runtime/tmux.conf"
         exec "$_mios_tmux" display-message -l "$(/usr/bin/mios-toml-get keybindings.tmux reload_message)" ;;
     --app)
@@ -230,7 +230,7 @@ elif [[ -n "${HOME:-}" && -d "$HOME" && -O "$HOME" ]]; then
 else
     cd -- "${_mios_terminal_config[7]}"
 fi
-(umask 077 && "$_libgen" render-tmux-theme --runtime "$_mios_runtime")
+(umask 077 && "$_libgen" render-tmux-theme --root / --runtime "$_mios_runtime")
 export MIOS_OMP_THEME="$_mios_runtime/mios.omp.json"
 export MIOS_THEME_PROJECTED=1
 _mios_bootstrap=""

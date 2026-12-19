@@ -5,7 +5,7 @@
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
-import { deviceFrameHref, frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
+import { deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
@@ -39,6 +39,8 @@ interface HomeState {
   meshSamples: Sample[];
   asking: boolean;
   feedGenerations: Map<string, number>;
+  /** The app a desktop icon's #/open/<app> asked for, until the first facts say where it is. */
+  opening: string;
 }
 
 const RENDERERS: Record<string, (v: View, s: Sample[]) => string> = {
@@ -867,6 +869,12 @@ async function tick(s: HomeState): Promise<void> {
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
     selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
+    // A desktop icon's #/open/<app>: the first facts say where that app is now.
+    const wanted = first ? s.opening : "";
+    s.opening = "";
+    const tile = wanted ? tilesOf(s.view).find((t) => t.id === wanted) : undefined;
+    if (tile && !tile.off) { window.location.replace(tile.primary.href); return; }
+    if (tile) { s.place = { host: "", page: tile.page, item: tile.id }; window.location.hash = routeHref("", tile.page, tile.id); }
     // The first facts say which machine is which, so the chosen one can now open.
     if (first) go(s, s.place, false);
     else { renderChrome(s); renderPage(s); loadFeeds(s); }
@@ -898,7 +906,7 @@ export function bootPortalHome(): void {
   const s: HomeState = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored<Recent>("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(),
+    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(), opening: openTarget(window.location.hash),
   };
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);

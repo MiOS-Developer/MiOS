@@ -3,7 +3,7 @@
 // AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, staleStyleNotice, limitsOf, stubView, buildView
 
 import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, Style, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
-import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
+import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, serviceHref, sshHref, webTerminal } from "./links.ts";
 import type { LinkContext } from "./links.ts";
 
 /** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
@@ -52,6 +52,7 @@ function linkContext(f: Facts): LinkContext {
     requestHost: f.request.host,
     requestScheme: f.request.scheme,
     proxyPorts: f.proxy_ports || [],
+    live: f.probes.services,
   };
 }
 
@@ -209,7 +210,9 @@ export function appGroups(f: Facts): AppGroup[] {
       prev.scheme = t.scheme;
       prev.path = t.path;
     } else {
-      seeds.set(t.portKey, { portKey: t.portKey, routeId: "", urlKey, scheme: t.scheme, path: t.path });
+      // A route named after the app but fed by a guarded listener of its own ([ports].open_webui_tailnet) is still the app's.
+      const own = ssot.serve.routes[t.portKey];
+      seeds.set(t.portKey, { portKey: t.portKey, routeId: own && own.proto === "https" ? t.portKey : "", urlKey, scheme: t.scheme, path: t.path });
     }
   }
   const ctx = linkContext(f);
@@ -287,6 +290,7 @@ export function terminalView(f: Facts, hosts: HostRow[]): View["terminals"] {
       online: n.online,
       local: n.local,
       error: n.error || "",
+      note: n.note || "",
       sessions: n.sessions || [],
       web: h ? h.terminal : "",
       ssh: h ? h.ssh : "",
@@ -394,8 +398,12 @@ export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: st
   const groups = appGroups(f);
   const home = f.ssot.home;
   const lanes = laneRows(f);
+  const suffix = f.probes.tailnet ? f.probes.tailnet.suffix : "";
   const published = Object.entries(f.ssot.serve.routes)
-    .map(([id, r]) => ({ label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: serveHref(f.ssot, id, self.dns, "/") }))
+    .map(([id, r]) => {
+      const own = serveHref(f.ssot, id, self.dns, "/");
+      return { label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: own && (serviceHref(f.ssot, id, suffix, "/", f.probes.services) || own) };
+    })
     .filter((r) => r.href);
   return {
     title: home.title || "MiOS",
@@ -419,8 +427,8 @@ export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: st
     published,
     spec,
     ready: true,
-    suffix: bareDns(f.probes.tailnet ? f.probes.tailnet.suffix : ""),
-    join: portalJoinHref(f.ssot, f.probes.tailnet ? f.probes.tailnet.suffix : "", here),
+    suffix: bareDns(suffix),
+    join: portalJoinHref(f.ssot, suffix, here, f.probes.services),
     terminals: terminalView(f, hosts),
     desktops: {
       remote_sessions: f.ssot.remote_sessions,

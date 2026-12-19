@@ -33,7 +33,8 @@ IMG_TOOL = "/usr/libexec/mios/mios-vscode-custom-css"
 IMG_CSS = "/usr/share/mios/themes/code-server-terminal.css"
 ARGS = {"MIOS_CODE_SERVER_VERSION": ("image.sidecars", "code_server"),
         "CODE_SERVER_SCROLLBAR_PX": ("theme.edge", "code_server_scrollbar_px"),
-        "CODE_SERVER_PERIMETER_PX": ("theme.edge", "code_server_perimeter_px")}
+        "CODE_SERVER_PERIMETER_PX": ("theme.edge", "code_server_perimeter_px"),
+        "MIOS_IDE_SYSTEM_ROOT": ("ide", "system_root")}
 
 # Measured once each in code-server 4.139.1 lib/vscode/out/vs/code/browser/workbench/workbench.js.
 JS_SCROLLBAR = 'get scrollbarWidth(){return this._configurationService.getValue("workbench.experimental.modernUI")===!0?10:14}'

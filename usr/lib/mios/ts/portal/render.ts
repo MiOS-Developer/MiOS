@@ -46,8 +46,8 @@ export function renderState(kind: "loading" | "empty" | "off" | "error", title: 
 }
 
 const VIA_LABEL: Record<string, string> = {
-  serve: "tailnet HTTPS", public: "public host", "host-port": "host:port", localhost: "localhost",
-  proxy: "via Portal", service: "mesh service", desktop: "Portal desktop",
+  serve: "this machine only", public: "public host", "host-port": "this machine only", localhost: "this machine only",
+  proxy: "via Portal", service: "shared address", desktop: "Portal desktop",
 };
 
 function kv(k: string, v: unknown): string {
@@ -495,7 +495,7 @@ export function renderTerminals(view: View): string {
   const nodes = t.nodes.length
     ? '<div class="mh-grid">' + t.nodes.map((n) => '<div class="mh-card' + (n.online ? "" : " off") + '"><h3>' + dot(n.online ? "ok" : "muted") + '<span class="mh-t">' + esc(n.name) + "</span>" +
       (n.local ? badge("this machine") : "") + badge(n.sessions.length + (n.sessions.length === 1 ? " session" : " sessions")) + "</h3>" +
-      (n.error ? '<div class="mh-warning">' + esc(n.error) + "</div>" : "") +
+      (n.error ? '<div class="mh-warning">' + esc(n.error) + "</div>" : n.note ? '<div class="mh-meta"><span>' + esc(n.note) + "</span></div>" : "") +
       (n.sessions.length ? '<ul class="mh-sessions">' + n.sessions.map((s) => "<li>" + dot(s.unavailable ? "muted" : s.attached ? "ok" : "warn") +
         "<code>" + esc(s.name) + "</code>" + badge(s.windows + (s.windows === 1 ? " window" : " windows")) + (s.attached ? badge("attached", "ok") : "") +
         (s.unavailable ? badge(s.unavailable) : "") + "</li>").join("") + "</ul>" : '<p class="mh-empty">No tmux-os sessions.</p>') +

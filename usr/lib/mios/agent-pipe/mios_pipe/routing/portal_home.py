@@ -156,6 +156,10 @@ def ssot_facts(merged: Json, home: Json) -> Json:
              for p in (sessions.get("peers") or [])[:_MAX_LIST] if isinstance(p, dict) and _name(p.get("node"))]
     remote = _table(merged, "remote", "sessions")
     public = _text(_table(merged, "portal").get("public_host"), 253)
+    # A [quadlets.scope] user unit runs under a person's systemd, which the Portal cannot ask, and the system's one
+    # answers for a copy of it that never starts: such a service is judged by its own page's answer alone.
+    scope = _table(merged, "quadlets", "scope")
+    personal = {f"{u}.service" for u in _strs(scope.get("user"))}
     kvm = _table(merged, "nanokvm")
     ai_mode = _table(kvm, "ai_mode")
     port = ai_mode.get("port")
@@ -167,7 +171,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
             "services": {"enabled": svc.get("enabled") is True, "items": items},
-            "urls": _str_map(_table(merged, "urls")), "units": _str_map(_table(merged, "units")),
+            "urls": _str_map(_table(merged, "urls")), "units": {k: u for k, u in _str_map(_table(merged, "units")).items() if u not in personal},
             "peers": peers, "host_tags": _strs(svc.get("host_tags")), "node_os": _strs(sessions.get("node_os")),
             "remote_sessions": remote.get("enabled") is True,
             # [nanokvm]: the KVM devices on the tailnet and their AI Mode page; no account, no config path.
@@ -498,14 +502,27 @@ def portal_probe_targets(ssot: Json, tailnet: Optional[Json]) -> dict[str, str]:
     return out
 
 
+def service_probe_targets(ssot: Json, tailnet: Optional[Json]) -> dict[str, str]:
+    """{[tailscale.services] name: its shared address} of every name that carries a web page, whichever machine serves it:
+    this machine's own switches say what it offers, not what the mesh does, so each name is asked (links.ts serviceHref)."""
+    suffix = str((tailnet or {}).get("suffix") or "").strip(".")
+    if not suffix:
+        return {}
+    routes = ssot["serve"]["routes"]
+    return {label: f"https://{label}.{suffix}/" for label, s in ssot["services"]["items"].items()
+            if any((routes.get(r) or {}).get("proto") == "https" for r in s["routes"])}
+
+
 def _sessions(value: Any) -> list[Json]:
     return [{"name": _text(s.get("name"), 96), "windows": s["windows"] if type(s.get("windows")) is int else 0,
              "attached": s.get("attached") is True, **({"unavailable": _text(s["unavailable"])} if isinstance(s.get("unavailable"), str) else {})}
             for s in (value or [])[:_MAX_LIST] if isinstance(s, dict) and isinstance(s.get("name"), str)] if isinstance(value, list) else []
 
 
-def parse_sessions(raw: bytes, age_s: Optional[int], stale_after_s: int) -> Json:
-    """The operator's `miosd sessions --list` snapshot re-whitelisted field by field."""
+def parse_sessions(raw: bytes, age_s: Optional[int], stale_after_s: int, notes: Optional[dict[str, str]] = None) -> Json:
+    """The operator's `miosd sessions --list` snapshot re-whitelisted field by field. notes: [portal.home.node_notes],
+    what a machine without MiOS sessions is for, said in place of the error that asking it for sessions gives."""
+    notes = notes or {}
     try:
         doc = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
@@ -513,7 +530,8 @@ def parse_sessions(raw: bytes, age_s: Optional[int], stale_after_s: int) -> Json
     if not isinstance(doc, dict) or not isinstance(doc.get("nodes"), list):
         return _no_sessions("corrupt", "snapshot schema mismatch")
     nodes = [{"name": _name(n.get("name")), "address": _name(n.get("address")), "local": n.get("local") is True,
-              "online": n.get("online") is True, "error": _text(n.get("error")) or None, "sessions": _sessions(n.get("sessions"))}
+              "online": n.get("online") is True, "note": _text(notes.get(_name(n.get("name")))),
+              "error": None if _name(n.get("name")) in notes else _text(n.get("error")) or None, "sessions": _sessions(n.get("sessions"))}
              for n in doc["nodes"][:_MAX_LIST] if isinstance(n, dict) and _name(n.get("name"))]
     systems = [{"selector": _text(s.get("selector"), 96), "label": _text(s.get("label")), "ready": s.get("ready") is True,
                 "remote": s.get("remote") is True, "operator": s.get("operator") is True, "error": _text(s.get("error"))}
@@ -566,7 +584,7 @@ async def _run(argv: list[str], timeout: float) -> tuple[int, bytes]:
     return (proc.returncode if proc.returncode is not None else -1), (out if len(out) <= _MAX_OUT else b"")
 
 
-async def _http_probe(client: httpx.AsyncClient, url: str, models: bool) -> Json:
+async def _http_probe(client: httpx.AsyncClient, url: str, models: bool, plain: bool = True) -> Json:
     t0 = time.monotonic()
     try:
         r = await client.get(url)
@@ -579,7 +597,7 @@ async def _http_probe(client: httpx.AsyncClient, url: str, models: bool) -> Json
                 pass
         return res
     except (httpx.HTTPError, OSError):
-        if url.startswith("https://"):  # tailscale serve proxies plain HTTP; a loopback listener may speak only that
+        if plain and url.startswith("https://"):  # tailscale serve proxies plain HTTP; a loopback listener may speak only that
             return await _http_probe(client, "http://" + url[len("https://"):], models)
         return {"ok": False, "ms": int((time.monotonic() - t0) * 1000)}
 
@@ -606,7 +624,8 @@ def read_sessions(merged: Json, now: float) -> Json:
     if raw is None:
         return _no_sessions(state, detail)
     stale = _table(merged, "portal", "status").get("stale_after_s")
-    return parse_sessions(raw, None if mtime is None else max(0, int(now - mtime)), stale if type(stale) is int else 0)
+    return parse_sessions(raw, None if mtime is None else max(0, int(now - mtime)), stale if type(stale) is int else 0,
+                          _str_map(_table(merged, "portal", "home", "node_notes")))
 
 
 def _pinned() -> Json:
@@ -632,12 +651,15 @@ async def collect_probes(merged: Json, ssot: Json, timeout: float) -> Json:
         lane_jobs = {k: _http_probe(client, f"http://{host}:{p}/v1/models", True) for k, p in lanes.items()} if loop else {}
         app_jobs = {k: _http_probe(client, f"{s}://{host}:{p}{path}", False) for k, (s, p, path) in apps.items()} if loop else {}
         keys = list(lane_jobs) + list(app_jobs)
-        async def mesh() -> tuple[Optional[Json], Json]:
+        async def mesh() -> tuple[Optional[Json], Json, Json]:
             """The tailnet, then whether each other machine's sign-in page answers; no session goes with the question."""
             rc, out = await _run(["tailscale", "status", "--json"], timeout)
             tailnet = parse_tailnet(out.decode("utf-8", "replace")) if rc == 0 else None
             urls = portal_probe_targets(ssot, tailnet)
-            return tailnet, dict(zip(urls, await asyncio.gather(*(_http_probe(client, u, False) for u in urls.values()))))
+            shared = service_probe_targets(ssot, tailnet)
+            got = await asyncio.gather(*(_http_probe(client, u, False) for u in urls.values()),
+                                       *(_http_probe(client, u, False, plain=False) for u in shared.values()))
+            return tailnet, dict(zip(urls, got)), dict(zip(shared, got[len(urls):]))
 
         results = await asyncio.gather(mesh(),
                                        _run(["systemctl", "show", *(a for p in _UNIT_PROPERTIES for a in ("-p", p)), "--", *units], timeout) if units else _none(),
@@ -646,9 +668,9 @@ async def collect_probes(merged: Json, ssot: Json, timeout: float) -> Json:
                                        _run(["ip", "-j", "-s", "address"], timeout),
                                        asyncio.to_thread(lambda: (system_facts(), volumes(), accounts())), _portal._podman_ps(),
                                        *lane_jobs.values(), *app_jobs.values())
-    (tailnet, portals), (_rc, u_out), sessions, (failed_rc, failed), (_ip_rc, ip_out), (system, disks, people), podman = results[:7]
+    (tailnet, portals, services), (_rc, u_out), sessions, (failed_rc, failed), (_ip_rc, ip_out), (system, disks, people), podman = results[:7]
     probed = dict(zip(keys, results[7:]))
-    return {"host": {**_portal._host_stats(), **system}, "tailnet": tailnet, "portals": portals,
+    return {"host": {**_portal._host_stats(), **system}, "tailnet": tailnet, "portals": portals, "services": services,
             "units": parse_units(u_out.decode("utf-8", "replace")) if u_out else {},
             "failed_units": [line.split()[0][:_MAX_TEXT] for line in failed.decode("utf-8", "replace").splitlines() if line.strip()][:_MAX_LIST] if failed_rc == 0 else None,
             "volumes": disks, "network": parse_interfaces(ip_out), "containers": containers(podman), "accounts": people,

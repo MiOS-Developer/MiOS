@@ -6988,7 +6988,8 @@ mod tests {
         let t = on
             .resolve("ide", Some(Kind::CodeServer), &hosts[0], &Mesh::default())
             .unwrap();
-        let url = format!("https://mios-x.tailnet.ts.net:{port}/");
+        // The vendor's svc:code-server carries it: one address, whichever machine serves it.
+        let url = "https://code-server.tailnet.ts.net/".to_owned();
         assert_eq!(t.browser.as_deref(), Some(url.as_str()));
         assert!(web_app_lines(&t, true, false)[0].contains(&url));
         let command = catalogue

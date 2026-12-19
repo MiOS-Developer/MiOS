@@ -990,6 +990,16 @@ else:
 # without Tailscale: the Blade console (NanoKVM or local). DNS ([ports].adguard_dns) stays plain: LAN clients' resolver.
 SERVICES_SVC=mios-services
 
+_fw_listed() { # port/proto "listed ports": one of them is that port or a range holding it
+    local want="${1%/*}" proto="${1#*/}" item lo hi
+    for item in $2; do
+        [[ "${item#*/}" == "$proto" ]] || continue
+        lo="${item%/*}"; hi="${lo#*-}"; lo="${lo%-*}"
+        ((want >= lo && want <= hi)) && return 0
+    done
+    return 1
+}
+
 cmd_services_firewall() {
     load_cfg
     command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
@@ -1029,15 +1039,19 @@ for s in d.get("tailnet_services", []):
         [[ "$port" =~ ^[0-9]+$ ]] && specs+=("${port}/tcp")
     fi
     _fw_define "$SERVICES_SVC" "MiOS services" "MiOS service ports from [firewall].open_ports, tailnet only" "${specs[@]}"
+    # One listing per zone, not one query per port and zone: each firewall-cmd starts Python, and the Portal waits
+    # for this unit at every boot.
+    local zone_ports zone_svcs
     for z in $(firewall-cmd --permanent --get-zones); do
-        _fw --permanent --zone="$z" --remove-service="$SERVICES_SVC" || true
+        zone_ports="$(firewall-cmd --permanent --zone="$z" --list-ports 2>/dev/null || true)"
+        zone_svcs=" $(firewall-cmd --permanent --zone="$z" --list-services 2>/dev/null || true) "
         for p in "${specs[@]}"; do
-            if firewall-cmd --permanent --zone="$z" --query-port="$p" >/dev/null 2>&1; then
+            if _fw_listed "$p" "$zone_ports"; then
                 _fw --permanent --zone="$z" --remove-port="$p" && log "removed plain ${p} from zone ${z} (tailnet only)"
             fi
         done
-        for s in "${svcs[@]}"; do
-            _fw --permanent --zone="$z" --remove-service="$s" || true
+        for s in "$SERVICES_SVC" "${svcs[@]}"; do
+            [[ "$zone_svcs" != *" $s "* ]] || _fw --permanent --zone="$z" --remove-service="$s" || true
         done
         while IFS= read -r r; do
             [[ -n "$r" ]] && _fw --permanent --zone="$z" --remove-rich-rule="$r"

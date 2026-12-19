@@ -246,13 +246,18 @@ function parseUrlTemplate(value        )                                        
   return { scheme: m[1], portKey: m[2].toLowerCase(), path: m[3] || "/" };
 }
 
-function serviceHref(ssot      , routeId        , suffix        , appPath        )         {
+function serviceUp(ssot      , label        , live                        )          {
+  if (live && live[label]) return live[label].ok;
+  return ssot.services.enabled && ssot.services.items[label].enabled;
+}
+
+function serviceHref(ssot      , routeId        , suffix        , appPath        , live                        )         {
   const sfx = bareDns(suffix);
-  if (!ssot.services.enabled || !sfx) return "";
+  if (!sfx) return "";
   const route = ssot.serve.routes[routeId];
   if (!route || route.proto !== "https") return "";
   for (const [label, item] of Object.entries(ssot.services.items)) {
-    if (item.enabled && item.routes.includes(routeId) && bareDns(label + "." + sfx)) {
+    if (item.routes.includes(routeId) && bareDns(label + "." + sfx) && serviceUp(ssot, label, live)) {
       const before = item.routes.slice(0, item.routes.indexOf(routeId)).map((id) => ssot.serve.routes[id]);
       const taken = before.some((r) => r && r.proto === "https" && (r.path || "/") === (route.path || "/"));
       const port = taken ? ssot.ports[route.upstream] : 443;
@@ -263,21 +268,29 @@ function serviceHref(ssot      , routeId        , suffix        , appPath       
   return "";
 }
 
+function ownHost(ctx             )         {
+  const host = bareDns(ctx.requestHost).toLowerCase();
+  const tail = "." + bareDns(ctx.suffix).toLowerCase();
+  const label = tail !== "." && host.endsWith(tail) ? host.slice(0, -tail.length) : "";
+  return label && label in ctx.ssot.services.items && ctx.selfDns ? ctx.selfDns : ctx.requestHost;
+}
+
 function appLinks(ctx             , app                                                                    )         {
   const { ssot } = ctx;
   const port = ssot.ports[app.portKey];
   const out         = [];
+  const shared = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path, ctx.live) : "";
+  if (shared) out.push({ href: shared, via: "service" });
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {
     const pub = hostPart(ssot.public_host);
-    const req = hostPart(ctx.requestHost);
+    const here = ownHost(ctx);
+    const req = hostPart(here);
     if (pub) out.push({ href: "https://" + pub + ":" + port + app.path, via: "public" });
-    else if (req && !isLoopback(ctx.requestHost)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
+    else if (req && !isLoopback(here)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
     else out.push({ href: app.scheme + "://localhost:" + port + app.path, via: "localhost" });
   }
-  const svc = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path) : "";
-  if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
     if (app.portKey === "guacamole_web") out.unshift({ href: "/portal/desktop", via: "desktop" });
@@ -309,6 +322,11 @@ function sshHref(ssot      , dns        , address        , user        )        
   if (!host || isLoopback(host) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return "";
   if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) return "";
   return "ssh://" + encodeURIComponent(user) + "@" + host + ":" + port;
+}
+
+function openTarget(hash        )         {
+  const m = /^#\/open\/([a-z0-9_]{1,64})$/.exec(String(hash || ""));
+  return m ? m[1] : "";
 }
 
 function routeHref(host        , page        , item = "")         {
@@ -348,10 +366,10 @@ function frameHref(portal        , page        , here                           
   return portal + routeHref("", page);
 }
 
-function portalJoinHref(ssot      , suffix        , here                                    )         {
+function portalJoinHref(ssot      , suffix        , here                                    , live                        )         {
   const tail = bareDns(suffix).toLowerCase();
   const svc = ssot.services;
-  if (svc && svc.enabled && svc.items["portal"] && svc.items["portal"].enabled && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
+  if (svc && svc.items["portal"] && serviceUp(ssot, "portal", live) && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
   return here.protocol === "https:" && /^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(here.host) ? "https://" + here.host + "/" : "";
 }
 
@@ -615,6 +633,7 @@ function linkContext(f       )              {
     requestHost: f.request.host,
     requestScheme: f.request.scheme,
     proxyPorts: f.proxy_ports || [],
+    live: f.probes.services,
   };
 }
 
@@ -750,7 +769,8 @@ function appGroups(f       )             {
       prev.scheme = t.scheme;
       prev.path = t.path;
     } else {
-      seeds.set(t.portKey, { portKey: t.portKey, routeId: "", urlKey, scheme: t.scheme, path: t.path });
+      const own = ssot.serve.routes[t.portKey];
+      seeds.set(t.portKey, { portKey: t.portKey, routeId: own && own.proto === "https" ? t.portKey : "", urlKey, scheme: t.scheme, path: t.path });
     }
   }
   const ctx = linkContext(f);
@@ -825,6 +845,7 @@ function terminalView(f       , hosts           )                    {
       online: n.online,
       local: n.local,
       error: n.error || "",
+      note: n.note || "",
       sessions: n.sessions || [],
       web: h ? h.terminal : "",
       ssh: h ? h.ssh : "",
@@ -905,8 +926,12 @@ function buildView(f       , spec                  , here                       
   const groups = appGroups(f);
   const home = f.ssot.home;
   const lanes = laneRows(f);
+  const suffix = f.probes.tailnet ? f.probes.tailnet.suffix : "";
   const published = Object.entries(f.ssot.serve.routes)
-    .map(([id, r]) => ({ label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: serveHref(f.ssot, id, self.dns, "/") }))
+    .map(([id, r]) => {
+      const own = serveHref(f.ssot, id, self.dns, "/");
+      return { label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: own && (serviceHref(f.ssot, id, suffix, "/", f.probes.services) || own) };
+    })
     .filter((r) => r.href);
   return {
     title: home.title || "MiOS",
@@ -930,8 +955,8 @@ function buildView(f       , spec                  , here                       
     published,
     spec,
     ready: true,
-    suffix: bareDns(f.probes.tailnet ? f.probes.tailnet.suffix : ""),
-    join: portalJoinHref(f.ssot, f.probes.tailnet ? f.probes.tailnet.suffix : "", here),
+    suffix: bareDns(suffix),
+    join: portalJoinHref(f.ssot, suffix, here, f.probes.services),
     terminals: terminalView(f, hosts),
     desktops: {
       remote_sessions: f.ssot.remote_sessions,
@@ -1500,8 +1525,8 @@ function renderState(kind                                       , title        ,
 }
 
 const VIA_LABEL                         = {
-  serve: "tailnet HTTPS", public: "public host", "host-port": "host:port", localhost: "localhost",
-  proxy: "via Portal", service: "mesh service", desktop: "Portal desktop",
+  serve: "this machine only", public: "public host", "host-port": "this machine only", localhost: "this machine only",
+  proxy: "via Portal", service: "shared address", desktop: "Portal desktop",
 };
 
 function kv(k        , v         )         {
@@ -1890,7 +1915,7 @@ function renderTerminals(view      )         {
   const nodes = t.nodes.length
     ? '<div class="mh-grid">' + t.nodes.map((n) => '<div class="mh-card' + (n.online ? "" : " off") + '"><h3>' + dot(n.online ? "ok" : "muted") + '<span class="mh-t">' + esc(n.name) + "</span>" +
       (n.local ? badge("this machine") : "") + badge(n.sessions.length + (n.sessions.length === 1 ? " session" : " sessions")) + "</h3>" +
-      (n.error ? '<div class="mh-warning">' + esc(n.error) + "</div>" : "") +
+      (n.error ? '<div class="mh-warning">' + esc(n.error) + "</div>" : n.note ? '<div class="mh-meta"><span>' + esc(n.note) + "</span></div>" : "") +
       (n.sessions.length ? '<ul class="mh-sessions">' + n.sessions.map((s) => "<li>" + dot(s.unavailable ? "muted" : s.attached ? "ok" : "warn") +
         "<code>" + esc(s.name) + "</code>" + badge(s.windows + (s.windows === 1 ? " window" : " windows")) + (s.attached ? badge("attached", "ok") : "") +
         (s.unavailable ? badge(s.unavailable) : "") + "</li>").join("") + "</ul>" : '<p class="mh-empty">No tmux-os sessions.</p>') +
@@ -2626,6 +2651,7 @@ function wordsOf(root           )                {
     groups: tables(s.groups).map((g) => ({ id: words(g.id), label: words(g.label), text: words(g.text), applies: words(g.applies), tables: texts(g.tables) })),
     cards: tables(s.cards).map((c) => ({ group: words(c.group), label: words(c.label), text: words(c.text), keys: texts(c.keys) })),
     essentials: texts(s.essentials), fields,
+    levels: { admin: texts(valueAt(s, ["levels", "admin"])), extras: texts(valueAt(s, ["levels", "extras"])) }, hostTier: texts(valueAt(s, ["tiers", "host"])),
     palettes: tables(s.palettes).map((p) => ({ label: words(p.label), colors: isTable(p.colors) ? p.colors : newTable() })),
     apps: tables(s.apps).map((a) => ({ id: words(a.id), label: words(a.label), text: words(a.text), group: words(a.group) })),
     fixed: texts(s.fixed),
@@ -2990,8 +3016,22 @@ function renderSetup(m               , base        , step = -1)         {
       '<li><a class="mh-set-link" href="' + esc(settingsHref(base, g.id)) + '"><span><b>' + esc(g.label) + "</b><small>" + esc(g.text) + '</small></span><span aria-hidden="true">›</span></a></li>').join("") + "</ul>";
 }
 
+function levelOf(m               , path          )                                {
+  const id = pathId(path), has = (l          ) => l.some((p) => id === p || id.startsWith(p + "."));
+  return has(m.words.levels.admin) ? "admin" : has(m.words.levels.extras) ? "extras" : "common";
+}
+
+function tierOf(m               , path          )                  {
+  const id = pathId(path);
+  return m.words.hostTier.some((p) => id === p || id.startsWith(p + ".")) ? "host" : "user";
+}
+
 function renderGroup(m               , base        , g               )         {
-  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + '</h2><ul class="mh-set-links">' + g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length).map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+  const shown = g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length);
+  const list = (ts          ) => '<ul class="mh-set-links">' + ts.map((t) => tableLink(m, base, [t])).join("") + "</ul>";
+  const fold = (label        , ts          ) => (ts.length ? '<details class="mh-set-fold"><summary>' + esc(label) + "</summary>" + list(ts) + "</details>" : "");
+  const at = (l        ) => shown.filter((t) => levelOf(m, [t]) === l);
+  return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + "</h2>" + list(at("common")) + fold("Admin settings", at("admin")) + fold("Extras", at("extras"));
 }
 
 function valueText(m               , path          , v                       )         {
@@ -4177,6 +4217,11 @@ async function tick(s           )                {
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
     selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
+    const wanted = first ? s.opening : "";
+    s.opening = "";
+    const tile = wanted ? tilesOf(s.view).find((t) => t.id === wanted) : undefined;
+    if (tile && !tile.off) { window.location.replace(tile.primary.href); return; }
+    if (tile) { s.place = { host: "", page: tile.page, item: tile.id }; window.location.hash = routeHref("", tile.page, tile.id); }
     if (first) go(s, s.place, false);
     else { renderChrome(s); renderPage(s); loadFeeds(s); }
     if (foot) foot.textContent = "Updated " + new Date(s.facts.ts * 1000).toLocaleTimeString();
@@ -4205,7 +4250,7 @@ function bootPortalHome()       {
   const s            = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored        ("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(),
+    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(), opening: openTarget(window.location.hash),
   };
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);

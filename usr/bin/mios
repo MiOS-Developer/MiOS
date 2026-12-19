@@ -466,6 +466,7 @@ KNOWN_VERBS = {
     "secret": ["/usr/libexec/mios/miosd", "secret"],
     "rde":    ["/usr/libexec/mios/miosd", "rde"],
     "ide":    ["/usr/libexec/mios/miosd", "ide"],
+    "sync":   ["/usr/libexec/mios/miosd", "workspace", "push"],
     "help":   None,        # special-cased below
 }
 

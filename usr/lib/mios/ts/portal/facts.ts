@@ -81,6 +81,7 @@ export interface HomeConfig {
   app_paths: Record<string, string>;
   hosts_show_offline: boolean;
   pins?: string[];
+  /** [ports] keys whose tailnet-wide service address opens first, before this machine's own. */
   /** Bound on every probe, and on the Overview's question to each other machine's Portal (GET /portal/home/stats). */
   probe_timeout_s?: number;
   /** Overview asks every online MiOS machine's Portal for its quick stats. */
@@ -216,6 +217,8 @@ export interface SessionNode {
   local: boolean;
   online: boolean;
   error: string | null;
+  /** [portal.home.node_notes]: what a machine without MiOS sessions is for. */
+  note?: string;
   sessions: TmuxSession[];
 }
 
@@ -255,6 +258,8 @@ export interface Facts {
   probes: {
     host: HostStats;
     tailnet: Tailnet | null;
+    /** The [tailscale.services] names at their shared address, asked from this machine. */
+    services?: Record<string, Probe>;
     units: Record<string, UnitState>;
     lanes: Record<string, Probe>;
     apps: Record<string, Probe>;
@@ -445,6 +450,7 @@ export interface TerminalNode {
   online: boolean;
   local: boolean;
   error: string;
+  note: string;
   sessions: TmuxSession[];
   web: string;
   ssh: string;

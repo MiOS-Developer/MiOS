@@ -241,6 +241,11 @@ pub struct Catalogue {
     /// [guacamole.sessions.<entry>].port_key: the server a browser row's connection dials.
     guacamole_ports: BTreeMap<String, String>,
     guacamole: Option<Guacamole>,
+    /// A web app's route -> the Tailscale Service ([tailscale.services]) carrying it: its one shared
+    /// address, whichever machine serves it.
+    services: BTreeMap<String, String>,
+    /// [ports].tailnet_https, where a Tailscale Service answers.
+    service_port: Option<u16>,
     /// The availability report of a host nobody probed, by its roles' virtualization class
     /// ("wsl" = MiOS-DEV, "none" = a Blade): hardware assumed, nothing live.
     assumed: BTreeMap<String, Report>,
@@ -494,6 +499,8 @@ impl Catalogue {
             streams: BTreeMap::new(),
             guacamole_ports: BTreeMap::new(),
             guacamole: None,
+            services: BTreeMap::new(),
+            service_port: None,
             assumed: BTreeMap::new(),
             loopback: None,
         };
@@ -661,20 +668,7 @@ impl Catalogue {
                 };
                 let route = text("serve_route")?;
                 self.routes.insert(route.clone(), route_of(doc, &route)?);
-                let on = |path: &str| at(doc, path).and_then(Value::as_bool) == Some(true);
-                let service =
-                    at(doc, "tailscale.services")
-                        .and_then(Value::as_table)
-                        .filter(|_| on("tailscale.services.enabled"))
-                        .and_then(|services| {
-                            services.iter().find(|(_, svc)| {
-                                svc.get("enabled").and_then(Value::as_bool) == Some(true)
-                                    && svc.get("routes").and_then(Value::as_array).is_some_and(
-                                        |r| r.iter().any(|r| r.as_str() == Some(route.as_str())),
-                                    )
-                            })
-                        })
-                        .map(|(label, _)| label.clone());
+                let service = service_of(doc, &route, false);
                 self.guacamole = Some(Guacamole {
                     url_path: text("url_path")?,
                     data_source: text("data_source")?,
@@ -691,6 +685,10 @@ impl Catalogue {
                 ));
             }
             if transport.id.web_app() {
+                if let Some(service) = service_of(doc, &transport.route, true) {
+                    self.services.insert(transport.route.clone(), service);
+                    self.service_port = port_of(doc, FRONT_DOOR_PORT_KEY).ok();
+                }
                 // Reached on its serve route, else through an ssh port forward to its loopback
                 // listener: it names both, and the address it listens on is [network].loopback.
                 if transport.route.is_empty() || transport.port.is_empty() {
@@ -1457,22 +1455,7 @@ impl Catalogue {
             .ok_or("the browser stream has no [guacamole]")?;
         let name = server.dns_name.trim_end_matches('.');
         let origin = match &g.service {
-            Some(service) => {
-                let suffix = name
-                    .split_once('.')
-                    .map(|(_, suffix)| suffix)
-                    .filter(|suffix| !suffix.is_empty() && host_ok(suffix))
-                    .ok_or_else(|| {
-                        format!(
-                            "{} has no MagicDNS name to find the tailnet's svc:{service}",
-                            server.name
-                        )
-                    })?;
-                match g.https_port {
-                    Some(443) | None => format!("https://{service}.{suffix}"),
-                    Some(port) => format!("https://{service}.{suffix}:{port}"),
-                }
-            }
+            Some(service) => service_origin(service, server, g.https_port)?,
             None => {
                 let route = self
                     .routes
@@ -1510,7 +1493,20 @@ impl Catalogue {
         ))
     }
 
+    /// A web app opens at its shared address while a Tailscale Service carries its route; anything
+    /// else (and an app no service carries) at `server`'s own.
     fn browser_url(&self, transport: &Transport, server: &Host) -> Result<String, String> {
+        if let Some(service) = self
+            .services
+            .get(&transport.route)
+            .filter(|_| transport.id.web_app())
+        {
+            return Ok(format!(
+                "{}/{}",
+                service_origin(service, server, self.service_port)?,
+                transport.path.trim_start_matches('/')
+            ));
+        }
         let route = self
             .routes
             .get(&transport.route)
@@ -1535,6 +1531,44 @@ impl Catalogue {
             transport.path.trim_start_matches('/')
         ))
     }
+}
+
+/// The enabled [tailscale.services] name carrying `route`; `first` = only where that route is the
+/// name's first one, which answers on the name itself.
+fn service_of(doc: &Value, route: &str, first: bool) -> Option<String> {
+    let on = |v: &Value| v.get("enabled").and_then(Value::as_bool) == Some(true);
+    let services = at(doc, "tailscale.services").filter(|v| on(v))?;
+    services
+        .as_table()?
+        .iter()
+        .find(|(_, svc)| {
+            let found = svc
+                .get("routes")
+                .and_then(Value::as_array)
+                .and_then(|r| r.iter().position(|r| r.as_str() == Some(route)));
+            on(svc) && found.is_some_and(|i| i == 0 || !first)
+        })
+        .map(|(label, _)| label.clone())
+}
+
+/// https://<service>.<tailnet>: the tailnet is the one `server` is on.
+fn service_origin(service: &str, server: &Host, port: Option<u16>) -> Result<String, String> {
+    let suffix = server
+        .dns_name
+        .trim_end_matches('.')
+        .split_once('.')
+        .map(|(_, suffix)| suffix)
+        .filter(|suffix| !suffix.is_empty() && host_ok(suffix))
+        .ok_or_else(|| {
+            format!(
+                "{} has no MagicDNS name to find the tailnet's svc:{service}",
+                server.name
+            )
+        })?;
+    Ok(match port {
+        Some(443) | None => format!("https://{service}.{suffix}"),
+        Some(port) => format!("https://{service}.{suffix}:{port}"),
+    })
 }
 
 fn computer_name(host: &Host) -> String {
@@ -3039,6 +3073,44 @@ delivery = ["both", "app", "browser"]
         Catalogue::from_doc(&doc(&ide_fixture(route_on)))
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn a_shared_ide_has_one_address_on_every_host() {
+        let named = |on: bool| {
+            let text = ide_fixture(true)
+                + &format!(
+                    "\n[tailscale.services.ide]\nenabled = {on}\nroutes = [\"code_server\"]\n"
+                );
+            let text = text.replacen(
+                "[tailscale.services]\n",
+                "[tailscale.services]\nenabled = true\n",
+                1,
+            );
+            Catalogue::from_doc(&doc(&text)).unwrap().unwrap()
+        };
+        let url = |catalogue: &Catalogue, name: &str| {
+            catalogue
+                .resolve(
+                    "ide",
+                    Some(Kind::CodeServer),
+                    &host(name, &["blade"]),
+                    &Mesh::default(),
+                )
+                .unwrap()
+                .browser
+        };
+        let shared = named(true);
+        for name in ["b550", "x870e"] {
+            assert_eq!(
+                url(&shared, name).as_deref(),
+                Some("https://ide.tailnet.ts.net/")
+            );
+        }
+        assert_eq!(
+            url(&named(false), "b550").as_deref(),
+            Some("https://b550.tailnet.ts.net:8900/")
+        );
     }
 
     #[test]

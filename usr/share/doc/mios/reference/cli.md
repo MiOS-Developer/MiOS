@@ -61,6 +61,15 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | `mios linux_input` |  |  |
 | `mios list_dir` |  |  |
 | `mios list_windows` |  |  |
+| `mios lsfs_create` |  |  |
+| `mios lsfs_mount` |  |  |
+| `mios lsfs_rollback` |  |  |
+| `mios lsfs_search` |  |  |
+| `mios lsfs_share` |  |  |
+| `mios lsfs_task_add` |  |  |
+| `mios lsfs_task_set` |  |  |
+| `mios lsfs_tasks` |  |  |
+| `mios lsfs_write` |  |  |
 | `mios maximize_window` |  |  |
 | `mios memory` |  |  |
 | `mios memory_append` |  |  |
@@ -120,6 +129,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | `mios update` | all | Check and perform OS updates via bootc |
 | `mios user` | dev_vm | Initialize user space (dotfiles/XDG) |
 | `mios vault` |  |  |
+| `mios verify_install_image` |  |  |
 | `mios verify_launch` |  |  |
 | `mios vfio` | dev_vm | Configure GPU/USB passthrough (Isolation) |
 | `mios viking_cat` |  |  |
@@ -141,5 +151,5 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | `mios winget_upgrade` |  |  |
 | `mios xbox` | dev_vm | Xbox VM Secure Boot / XML repair |
 
-<!-- derived from usr/share/mios/mios.toml [verbs] (133 verb(s)) -->
+<!-- derived from usr/share/mios/mios.toml [verbs] (143 verb(s)) -->
 <!-- /MIOS-GEN:verbs -->

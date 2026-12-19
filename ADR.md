@@ -3,7 +3,7 @@
 
 # MiOS Architecture Decision Records
 
-**31 ADRs** (27 accepted). The records live at [`usr/share/doc/mios/adr/`](usr/share/doc/mios/adr/) and are **baked into the image** -- a running MiOS carries its own *why*. This file is the root breadcrumb so an agent starting at either repo root reaches any decision in two hops; the format and status lifecycle are described in [the ADR README](usr/share/doc/mios/adr/README.md).
+**33 ADRs** (28 accepted). The records live at [`usr/share/doc/mios/adr/`](usr/share/doc/mios/adr/) and are **baked into the image** -- a running MiOS carries its own *why*. This file is the root breadcrumb so an agent starting at either repo root reaches any decision in two hops; the format and status lifecycle are described in [the ADR README](usr/share/doc/mios/adr/README.md).
 
 | # | Decision | Status | Date | Laws | SSOT keys |
 |---|---|---|---|---|---|
@@ -39,5 +39,6 @@
 | 0030 | [500 tracked files per MiOS repo -- shrink-only domain budgets, projections as build outputs, folds into MiOS-MODULES](usr/share/doc/mios/adr/0030-source-file-budget.md) | proposed | 2026-10-09 | 8, 9, 12, 14, 16 | `legibility`, `legibility.file_budget`, `drift.generated_ceilings` |
 | 0031 | [Non-hardware services run on k3s across the Blades, named by Tailscale Services](usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md) | accepted | 2026-11-20 | 3, 6, 7, 8, 11, 12, 14, 16 | `blade.cluster`, `blade.placement`, `blade.planes`, `tailscale`, +1 |
 | 0032 | [The compiled resolver continues the lossless-gated GUP, and [migration] is its rollback contract](usr/share/doc/mios/adr/0032-compiled-resolver-continuation-and-rollback-contract.md) | accepted | 2026-12-18 | 7, 8, 13, 14 | `migration.use_rust_resolver_shell`, `migration.use_rust_resolver_powershell`, `migration.use_rust_resolver_python`, `migration.use_rust_resolver_install_env` |
+| 0032 | [Strangler-fig cutover order and the per-phase MIOS_NATIVE toggle](usr/share/doc/mios/adr/0032-strangler-fig-native-cutover.md) | proposed | 2026-12-17 | 14, 15 | `migration.native` |
 
-<!-- derived from the front-matter of 32 file(s) under usr/share/doc/mios/adr/ -->
+<!-- derived from the front-matter of 33 file(s) under usr/share/doc/mios/adr/ -->

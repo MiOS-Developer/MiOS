@@ -65,6 +65,8 @@ pub struct Ide {
     pub home: PathBuf,
     pub workspaces: PathBuf,
     pub primary: String,
+    /// The host directory [ide].system_root is mounted over, inside `workspaces`.
+    pub system_mount: PathBuf,
     pub repos: Vec<Repo>,
     pub migrate_from: Option<PathBuf>,
     pub settings: Vec<String>,
@@ -149,6 +151,17 @@ impl Ide {
                 "[workspace].primary {primary:?} is not one path component"
             ));
         }
+        let root = text(doc, &exports, "workspace.root")?;
+        let system_root = text(doc, &exports, "ide.system_root")?;
+        let system_name = Path::new(&system_root)
+            .strip_prefix(&root)
+            .ok()
+            .and_then(|p| p.to_str())
+            .filter(|n| repo_name_ok(n))
+            .ok_or_else(|| {
+                format!("[ide].system_root {system_root:?} is not a folder of [workspace].root")
+            })?
+            .to_owned();
         let mut repos = Vec::new();
         if let Some(list) = at(doc, "workspace.repos").and_then(Value::as_array) {
             for entry in list {
@@ -180,6 +193,11 @@ impl Ide {
             .ok_or("[ide].clone_timeout_s must be a positive integer")?;
         let home = PathBuf::from(text(doc, &exports, "paths.var_ide_dir")?);
         let workspaces = PathBuf::from(text(doc, &exports, "ide.workspaces_dir")?);
+        if repos.iter().any(|r: &Repo| r.name == system_name) {
+            return Err(format!(
+                "[ide].system_root {system_root:?} is a [workspace].repos checkout"
+            ));
+        }
         for (what, p) in [
             ("[paths].var_ide_dir", &home),
             ("[ide].workspaces_dir", &workspaces),
@@ -193,6 +211,7 @@ impl Ide {
             unit: text(doc, &exports, "ide.unit")?,
             image: text(doc, &exports, "ide.image")?,
             home,
+            system_mount: workspaces.join(system_name),
             workspaces,
             primary,
             repos,
@@ -392,11 +411,11 @@ fn run_bounded(cmd: &mut Command, limit: Duration) -> Result<(), String> {
     }
 }
 
-/// The checkout of every [workspace].repos entry beside the primary (the deployed root, which
-/// the Quadlet mounts at <workspace root>/<primary>). A failed clone only warns: the IDE starts,
+/// The operator's checkout of every [workspace].repos entry; the deployed root is mounted
+/// read-only beside them at [ide].system_root. A failed clone only warns: the IDE starts,
 /// and the folder shows as missing until the next start clones it.
 fn sync_checkouts(ide: &Ide, log: &mut dyn FnMut(String)) {
-    for repo in ide.repos.iter().filter(|r| r.name != ide.primary) {
+    for repo in &ide.repos {
         let dir = ide.workspaces.join(&repo.name);
         if dir.join(".git").exists() {
             continue;
@@ -463,7 +482,7 @@ pub fn prepare(
         ide.home.join(".config/code-server"),
         data.join("User"),
         data.join("extensions"),
-        ide.workspaces.join(&ide.primary),
+        ide.system_mount.clone(),
     ] {
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -636,6 +655,7 @@ enabled = true
 unit = "mios-ide.service"
 image = "localhost/mios-ide:latest"
 workspaces_dir = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
+system_root = "${MIOS_WORKSPACE_ROOT}/system"
 migrate_from = "${MIOS_PATHS_VAR_AGENTS_DIR}"
 settings = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
 keybindings = ["etc/skel/.local/share/code-server/User/keybindings.json"]
@@ -650,6 +670,7 @@ clone_timeout_s = 5
         let mut ide = Ide::from_doc(&doc()).unwrap();
         ide.home = home.join("ide");
         ide.workspaces = ide.home.join("workspaces");
+        ide.system_mount = ide.workspaces.join("system");
         ide.migrate_from = Some(home.join("agents"));
         ide
     }
@@ -676,6 +697,13 @@ clone_timeout_s = 5
         let mut bad = doc();
         bad["ide"]["workspaces_dir"] = Value::String("relative".into());
         assert!(Ide::from_doc(&bad).unwrap_err().contains("not absolute"));
+        assert_eq!(ide.system_mount, ide.workspaces.join("system"));
+        for taken in ["/elsewhere/system", "/workspaces/MiOS", "/workspaces"] {
+            let mut bad = doc();
+            bad["ide"]["system_root"] = Value::String(taken.into());
+            let err = Ide::from_doc(&bad).unwrap_err();
+            assert!(err.contains("[ide].system_root"), "{taken}: {err}");
+        }
     }
 
     #[test]
@@ -808,10 +836,7 @@ clone_timeout_s = 5
             fs::read_to_string(user.join("keybindings.json")).unwrap(),
             "[]"
         );
-        assert!(
-            ide.workspaces.join("MiOS").is_dir(),
-            "the primary's mountpoint"
-        );
+        assert!(ide.system_mount.is_dir(), "the deployed root's mountpoint");
         fs::write(
             ide.config_file(),
             "bind-addr: x\nauth: password\nhashed-password: \"$argon2id$v=19$x\"\n",

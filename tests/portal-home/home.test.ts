@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, deviceFrameHref, frameHref, joinPath, openTarget, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
@@ -97,12 +97,67 @@ test("without a route the app opens on host:port, the public host, or localhost"
   assert.deepEqual(pub[0], { href: "https://mios.example.test:8900/", via: "public" });
 });
 
-test("alternates: the tailnet-wide named service, then the Portal's same-origin proxy", () => {
+test("an app opens at its shared address when that answers, whatever this machine offers, else at this machine's own", () => {
+  const f = facts();
+  const app = { portKey: "open_webui", routeId: "open_webui", scheme: "http", path: "/" };
+  assert.equal(appLinks(ctx(f), app)[0].via, "service", "nothing asked: the setting decides");
+  f.ssot.services.items["open-webui"].enabled = false;
+  const own = appLinks(ctx(f), app);
+  assert.equal(own[0].via, "serve");
+  const up = appLinks({ ...ctx(f), live: { "open-webui": { ok: true, ms: 1 } } }, app);
+  assert.deepEqual(up, [{ href: "https://open-webui.tail1234.ts.net/", via: "service" }, ...own], "another machine serves it");
+  f.ssot.services.items["open-webui"].enabled = true;
+  assert.deepEqual(appLinks({ ...ctx(f), live: { "open-webui": { ok: false, ms: 1 } } }, app), own, "nobody serves it now");
+});
+
+test("every service with a shared address opens there from every page, pin and list: never at one machine's address", () => {
+  const f = facts();
+  // The vendor's own catalogue, with every route on and every name answering.
+  const ts = VENDOR.tailscale as Record<string, any>;
+  f.ssot.ports = Object.fromEntries(Object.entries(VENDOR.ports as Record<string, any>).filter(([, v]) => v && v.raw).map(([k, v]) => [k, Number(v.raw)]));
+  f.ssot.serve = { enabled: true, routes: Object.fromEntries(Object.entries(ts.serve.routes as Record<string, any>).map(([id, r]) => [id, { enabled: true,
+    proto: r.proto || ts.serve.defaults.proto, path: r.path || ts.serve.defaults.path, front_door: r.front_door === true, upstream: r.upstream, require_auth: false }])) };
+  f.ssot.urls = VENDOR.urls as Record<string, string>;
+  f.ssot.home.hide_apps = ((VENDOR.portal as any).home as any).hide_apps;
+  const names = Object.entries(ts.services as Record<string, any>).filter(([, v]) => v && Array.isArray(v.routes));
+  f.ssot.services = { enabled: true, items: Object.fromEntries(names.map(([k, v]) => [k, { enabled: false, routes: v.routes }])) };
+  f.probes.services = Object.fromEntries(names.map(([k]) => [k, { ok: true, ms: 1 }]));
+  const shared = new Set(names.flatMap(([, v]) => v.routes as string[]).filter((id) => f.ssot.serve.routes[id].proto === "https"));
+  const keys = new Set([...shared].flatMap((id) => [id, f.ssot.serve.routes[id].upstream]));
+  f.probes.apps = Object.fromEntries(Object.keys(f.ssot.ports).map((k) => [k, { ok: true, ms: 1 }]));
+  const view = buildView(f);
+  const tiles = tilesOf(view).filter((t) => keys.has(t.id));
+  assert.ok(["code_server", "forge_http", "open_webui", "cockpit"].every((k) => tiles.some((t) => t.id === k)), tiles.map((t) => t.id).join());
+  for (const t of tiles) {
+    if (t.id === "guacamole_web") continue;
+    assert.match(t.primary.href, /^https:\/\/[a-z-]+\.tail1234\.ts\.net\//, t.id);
+    assert.ok(!t.primary.href.includes("mios-1."), t.id + " opens one machine: " + t.primary.href);
+  }
+  view.pins = tiles.map((t) => t.id);
+  const pinned = renderHomeMore(view, []) + renderNav(view, at("home"));
+  for (const t of tiles) if (t.id !== "guacamole_web") assert.ok(pinned.includes('href="' + t.primary.href + '"'), t.id);
+  assert.ok(!/href="https?:\/\/mios-1\./.test(pinned), "no pin opens one machine");
+  for (const id of shared) assert.ok(!view.published.some((p) => p.href === serveHref(f.ssot, id, "mios-1.tail1234.ts.net", "/")), id);
+});
+
+test("on the Portal's shared name an app of this machine alone opens at this machine, not at a port of that name", () => {
+  const f = facts();
+  const code = appLinks({ ...ctx(f), requestHost: "portal.tail1234.ts.net" }, { portKey: "searxng", routeId: "", scheme: "http", path: "/" });
+  assert.deepEqual(code[0], { href: "http://mios-1.tail1234.ts.net:8800/", via: "host-port" });
+  assert.equal(appLinks({ ...ctx(f), requestHost: "192.0.2.7" }, { portKey: "searxng", routeId: "", scheme: "http", path: "/" })[0].href, "http://192.0.2.7:8800/");
+});
+
+test("a desktop icon's #/open/<app> names an app and nothing else", () => {
+  assert.equal(openTarget("#/open/code_server"), "code_server");
+  for (const bad of ["", "#/open/", "#/open/a/b", "#/open/https://x", "#/files/code_server"]) assert.equal(openTarget(bad), "", bad);
+});
+
+test("the shared address first, this machine's own next, the Portal's same-origin proxy last", () => {
   const f = facts();
   const owui = appLinks(ctx(f), { portKey: "open_webui", routeId: "open_webui", scheme: "http", path: "/" });
-  assert.deepEqual(owui.map((l) => l.via), ["serve", "host-port", "service", "proxy"]);
-  assert.equal(owui[0].href, "https://mios-1.tail1234.ts.net:8200/");
-  assert.equal(owui[2].href, "https://open-webui.tail1234.ts.net/");
+  assert.deepEqual(owui.map((l) => l.via), ["service", "serve", "host-port", "proxy"]);
+  assert.equal(owui[1].href, "https://mios-1.tail1234.ts.net:8200/");
+  assert.equal(owui[0].href, "https://open-webui.tail1234.ts.net/");
   assert.equal(owui[3].href, "/portal/proxy/8200/");
 });
 
@@ -200,7 +255,9 @@ test("apps: serve routes and [urls] merged on the port key, grouped by [ports.ca
 
 test("the chat pane opens Open WebUI at its own address, never through the Portal proxy it cannot start under", () => {
   const f = facts();
-  assert.equal(buildView(f).chat, "https://mios-1.tail1234.ts.net:8200/", "a serve route wins");
+  assert.equal(buildView(f).chat, "https://open-webui.tail1234.ts.net/", "its shared address wins");
+  f.probes.services = { "open-webui": { ok: false, ms: 1 } };
+  assert.equal(buildView(f).chat, "https://mios-1.tail1234.ts.net:8200/", "then this machine's serve route");
   f.ssot.serve.routes.open_webui.enabled = false;
   assert.ok(f.proxy_ports.includes(8200), "the proxy link exists and is still not used");
   const remote = buildView(f).chat;
@@ -406,7 +463,7 @@ test("every page renders from the fixture", () => {
   assert.match(renderStorage(view), /\/mnt\/shared<\/b><\/td><td data-label="Used">network storage/);
   const net = renderNetwork(view);
   assert.match(net, /tailscale0/);
-  assert.match(net, /<span>Portal<\/span><a class="" href="https:\/\/mios-1\.tail1234\.ts\.net\/"/);
+  assert.match(net, /<span>Portal<\/span><a class="" href="https:\/\/portal\.tail1234\.ts\.net\/"/);
   assert.match(renderAccounts(view), /<b>mios<\/b> <span class="mh-badge ok">you/);
   const models = renderModels(view);
   assert.match(models, /Light lane.*?Nothing answers on port 8520/);

@@ -58,6 +58,16 @@ def render(out, scratch, root=ROOT, extra_env=None, user_toml=None):
                           env=env, capture_output=True, text=True)
 
 
+class RuntimeCallersNameTheirRoot(unittest.TestCase):
+    """A terminal starts in the caller's home, so a relative root cannot find the installed SSOT."""
+
+    def test_terminal_and_login_shell_pass_the_installed_root(self):
+        for rel, calls in (("usr/libexec/mios/mios-terminal", 2), ("etc/profile.d/50-mios.sh", 1)):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertEqual(text.count("render-tmux-theme --root / --runtime"), calls, rel)
+            self.assertNotIn("render-tmux-theme --runtime", text, rel)
+
+
 class SourceTests(unittest.TestCase):
     def test_no_subprocess_for_runtime_render(self):
         text = TERMINAL_RS.read_text(encoding="utf-8")

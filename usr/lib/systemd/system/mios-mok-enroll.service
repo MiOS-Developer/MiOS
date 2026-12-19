@@ -40,6 +40,9 @@ ExecStart=/usr/bin/bash -c '\
     echo "MOK already enrolled: $KEY"; \
     install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \
   fi; \
+  if getent shadow root | grep -q "^root:.y."; then \
+    echo "MOK not queued: mokutil cannot read this root password hash (yescrypt). To enroll: sudo mokutil --import $KEY (choose a one-time password), restart, then confirm it in MokManager."; exit 0; \
+  fi; \
   echo "Queuing MOK for enrollment (root-pw bound): $KEY"; \
   mokutil --import "$KEY" --root-pw || { echo "mokutil --import failed"; exit 1; }; \
   install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \

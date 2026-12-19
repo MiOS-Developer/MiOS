@@ -237,7 +237,10 @@ fi
 if compgen -G "/etc/pki/akmods/certs/*.der" > /dev/null 2>/dev/null; then
     printf '|  %-38s [ OK ] |\n' "MOK certs"
 fi
-if rpm -q malcontent-libs > /dev/null 2>&1; then
+# Only flatpak links it, and a profile without flatpak (core) has nothing to break.
+if ! rpm -q flatpak > /dev/null 2>&1; then
+    printf '|  %-38s [SKIP] |\n' "malcontent-libs (no flatpak here)"
+elif rpm -q malcontent-libs > /dev/null 2>&1; then
     printf '|  %-38s [ OK ] |\n' "malcontent-libs (flatpak dep)"
 else
     printf '|  %-38s [WARN] |\n' "malcontent-libs MISSING -- flatpak may break"
