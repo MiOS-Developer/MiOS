@@ -5232,6 +5232,7 @@ main() {
     check_port_fallbacks
     check_node_pool
     check_metal_vs_hosted
+    check_mios_atlas
     check_unit_projection
     check_ssot_consumer_keys
     check_spec_coverage
@@ -6172,6 +6173,12 @@ check_metal_vs_hosted() {
     echo "[98-drift-checks]   check_metal_vs_hosted"
     local bin out; bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
     out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$bin" metal-vs-hosted --root "$ROOT" --check 2>&1)" || { _violations_from "check_metal_vs_hosted: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+check_mios_atlas() {
+    echo "[98-drift-checks]   check_mios_atlas"
+    local bin out; bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$bin" atlas --root "$ROOT" --check 2>&1)" || { _violations_from "check_mios_atlas: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 check_node_pool() { _run_py_check check_node_pool "tools/check-ssot.py node-pool" ""; }
