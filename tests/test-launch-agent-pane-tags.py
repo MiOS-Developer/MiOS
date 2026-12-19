@@ -9,13 +9,16 @@ stands in for the agent CLI and records the pane tags it sees mid-run.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.machinery
 import importlib.util
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,7 +44,7 @@ def load_server():
     return module
 
 
-class LaunchAgentPaneTags(unittest.TestCase):
+class PrivateTmuxCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = load_server()
@@ -81,6 +84,8 @@ class LaunchAgentPaneTags(unittest.TestCase):
         for tag, value in zip(TAGS, (kind, role, state)):
             self.tmux("set-option", "-p", "-t", self.pane, tag, value)
 
+
+class LaunchAgentPaneTags(PrivateTmuxCase):
     def launch(self, role_env=None, launch_id=None):
         server = self.server
         row = {"name": AGENT, "kind": "native", "runtime_backend": "cloud"}
@@ -175,6 +180,95 @@ class LaunchAgentPaneTags(unittest.TestCase):
         self.tmux("set-option", "-p", "-t", self.pane, "@mios-agent-state", "running")
         self.launch()
         self.assertEqual(self.tags(), "||")
+
+
+class _Captured(BaseException):
+    """Stops nested_workflow once the pane command it built is in hand."""
+
+
+DRIVER = r'''
+import importlib.machinery, importlib.util, os, sys
+from unittest import mock
+root, stub, agent = sys.argv[1:4]
+os.environ.setdefault("MIOS_TOML_ROOT", root)
+sys.path.insert(0, root + "/usr/lib/mios")
+loader = importlib.machinery.SourceFileLoader("mios_mcp_server_wrapped", root + "/usr/libexec/mios/mios-mcp-server")
+server = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(server)
+row = {"name": agent, "kind": "native", "runtime_backend": "cloud"}
+merged = {"keybindings": {"socket_name": "mios-test-not-this-socket", "terminal_session": "mios-test-not-this-session"},
+          "mcp": {"tmux": {"timeout_s": 3, "workspace": {"head": {}}}}}
+with mock.patch.object(server, "_agent_cli_config", return_value={"tools": [row], "linux_prefix": os.path.dirname(stub)}), \
+     mock.patch.object(server.mios_toml, "emit_exports", return_value={"MIOS_AI_ENDPOINT": "http://localhost:1/v1", "MIOS_AI_AGENT_MODEL": "brain"}), \
+     mock.patch.object(server.mios_toml, "load_merged", return_value=merged), \
+     mock.patch.object(server, "_project_agent_clients"), \
+     mock.patch.object(server, "_resolve_native_agent_executable", return_value=stub), \
+     mock.patch.object(sys, "argv", ["server", "--launch-agent", agent]):
+    sys.exit(server.main())
+'''
+
+
+class WrapperLaunchPaneTags(PrivateTmuxCase):
+    """The shell wrapper nested_workflow builds tags its own pane, then launches."""
+
+    def wrapper_command(self, task_id=None):
+        server = self.server
+        driver = self.tmp / "driver.py"
+        driver.write_text(DRIVER)
+        dispatcher = self.tmp / "mios"
+        # Stands in for /usr/bin/mios: `mios agent NAME TASK` -> the launcher under test.
+        dispatcher.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " " + shlex.quote(str(driver))
+                              + " " + shlex.quote(str(ROOT)) + " " + shlex.quote(str(self.stub)) + ' "$2"\n')
+        dispatcher.chmod(0o755)
+        bridge = object.__new__(server._TmuxBridge)
+        bridge.config = {"timeout_s": 30}
+        bridge.env = {"PATH": str(self.tmp)}
+        bridge.visible, bridge.visible_slots = {}, {}
+        bridge.slot_locks = {1: mock.Mock()}
+        bridge.start = mock.AsyncMock()
+        bridge._reserve_nested_slot = mock.AsyncMock(return_value=1)
+
+        def capture(_tool, arguments):
+            raise _Captured(arguments["command"])
+        bridge.arguments = capture
+        arguments = {"agent": AGENT, "task": "work"}
+        if task_id:
+            arguments["task_id"] = task_id
+        row = {"name": AGENT, "kind": "native", "runtime_backend": "cloud"}
+        with mock.patch.object(server, "_agent_cli_config", return_value={"tools": [row], "linux_prefix": str(self.tmp)}), \
+             mock.patch.dict(os.environ, self.base_env, clear=True):
+            with self.assertRaises(_Captured) as caught:
+                asyncio.run(bridge.nested_workflow(arguments))
+        return caught.exception.args[0]
+
+    def run_wrapper(self, task_id=None):
+        command = self.wrapper_command(task_id)
+        done = self.tmp / "done"
+        self.pane = self.tmux(
+            "new-window", "-d", "-P", "-F", "#{pane_id}", "-e", "STUB_SEEN=" + str(self.seen),
+            "sh -c " + shlex.quote(command + "; echo $? > " + shlex.quote(str(done)) + "; sleep 600"))
+        deadline = time.monotonic() + 30
+        while not done.exists() or not done.read_text().strip():
+            self.assertLess(time.monotonic(), deadline, "wrapper did not finish")
+            time.sleep(0.05)
+        self.assertEqual(done.read_text().strip(), "7", "the stub agent CLI must have run")
+        return self.seen.read_text().strip(), self.tags()
+
+    def test_wrapper_mark_does_not_reach_the_agent(self):
+        self.stub.write_text(self.stub.read_text().replace(
+            "exit 7", 'env | grep -c "^MIOS_AGENT_LAUNCH_PANE=" > "$STUB_SEEN.env"\nexit 7'))
+        self.run_wrapper(task_id="task-1")
+        self.assertEqual(Path(str(self.seen) + ".env").read_text().strip(), "0")
+
+    def test_wrapper_without_task_ends_untagged(self):
+        during, after = self.run_wrapper()
+        self.assertEqual(during, AGENT + "|worker|running")
+        self.assertEqual(after, "||")
+
+    def test_wrapper_with_task_ends_waiting_only(self):
+        during, after = self.run_wrapper(task_id="task-1")
+        self.assertEqual(during, AGENT + "|worker|running")
+        self.assertEqual(after, "||waiting")
 
 
 if __name__ == "__main__":
