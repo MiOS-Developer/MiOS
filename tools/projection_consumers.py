@@ -4,6 +4,7 @@
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -46,6 +47,16 @@ def _run_one(root, spec, path):
                 _enum_walk(doc, key, set(allowed), rel, bad, spec.get("skip", []))
             if bad:
                 return "; ".join(bad), None
+        elif kind == "html-json-block":
+            # A page that carries its data as <script type="application/json"> blocks: each
+            # must parse, and at least one must be present (the page reads nothing else).
+            with open(path, encoding="utf-8") as f:
+                html = f.read()
+            blocks = re.findall(r'<script type="application/json"[^>]*>(.*?)</script>', html, re.S)
+            if not blocks:
+                return f"{rel}: no <script type=\"application/json\"> block", None
+            for b in blocks:
+                json.loads(b)
         elif kind == "exec":
             argv = list(spec.get("argv", []))
             if not argv or shutil.which(argv[0]) is None and not os.path.exists(argv[0]):
