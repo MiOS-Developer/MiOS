@@ -1262,9 +1262,11 @@ async def _respond_native_loop_direct(
                 if emit is not None:
                     await send_stream({"participant": _final_stream.event("start")})
                     _raw_parts = []
+                    _thought_parts = []
                     async def final_delta(value):
                         nonlocal _buffer_protocol, _answer_started
                         if value["kind"] == "reasoning":
+                            _thought_parts.append(value["text"] or "")
                             await send_stream({"participant": _final_stream.event(
                                 "reasoning", text=value["text"], model=value.get("model"))})
                         elif value["kind"] == "content":
@@ -1287,6 +1289,10 @@ async def _respond_native_loop_direct(
                     if _finish_reason != "stop":
                         raise ValueError("final inference stream ended without a stop acknowledgment")
                     _raw = "".join(_raw_parts)
+                    if not _raw.strip():
+                        # A lane that wrote its tool call into its thinking left no
+                        # answer: hand that call to the unfinished-request recovery.
+                        _raw = _toolexec._tool_text_in_reasoning("".join(_thought_parts), _tools)
                     if _buffer_protocol and _raw.strip() and not _toolexec._unfinished_tool_text(_raw, _tools):
                         _answer_started = True
                         await send_stream({"content": _raw, "answer": True,
@@ -1299,8 +1305,12 @@ async def _respond_native_loop_direct(
                                        content=json.dumps(_pb).encode("utf-8"),
                                        headers=_hdrs, timeout=_nl_timeout)
                     _ch = (_r.json().get("choices") or [])
-                    _raw = (str((_ch[0].get("message") or {}).get("content") or "")
+                    _msg0 = (_ch[0].get("message") or {}) if _ch else {}
+                    _raw = (str(_msg0.get("content") or "")
                             if _ch and _ch[0].get("finish_reason") == "stop" else "")
+                    if not _raw.strip() and _ch:
+                        _raw = _toolexec._tool_text_in_reasoning(
+                            str(_msg0.get("reasoning_content") or _msg0.get("reasoning") or ""), _tools)
             except Exception as _e:  # noqa: BLE001
                 log.warning("native-loop final completion failed (%s): %s", type(_e).__name__, _e)
                 if _live_emit:

@@ -1013,11 +1013,14 @@ _mios_complete() {
 if [ -n "${BASH_VERSION:-}" ]; then complete -F _mios_complete mios; fi
 
 command_not_found_handle() {
+    # "@<agent> prompt" typed without the readline rewrite (zsh/non-readline
+    # shells): hand the whole line to /usr/bin/@, which routes a third-party
+    # agent name to that CLI and everything else to MiOS AI.
     if [[ "${1:-}" == @* ]] && [[ "${1}" != "@" ]]; then
         local first="${1#@}"
         shift
-        if [[ -x /usr/bin/mios ]]; then
-            /usr/bin/mios "$first" "$@"
+        if [[ -x /usr/bin/@ ]]; then
+            /usr/bin/@ "$first${*:+ $*}"
             return $?
         fi
     fi

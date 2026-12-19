@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5518,
-  "total_metadata_entries": 4315,
-  "total_hints": 4309,
+  "total_files_scanned": 5519,
+  "total_metadata_entries": 4316,
+  "total_hints": 4310,
   "total_functions_indexed": 3552,
-  "total_related_links": 9523,
+  "total_related_links": 9529,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -8976,6 +8976,19 @@
       "related": [
         "usr/libexec/mios/git/ast_merge.py",
         "tests/test-ast-merge.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-at-prompt-route.py",
+      "hint": "Checks /usr/bin/@ routing: \"@ <prompt>\" reaches MiOS AI's chat path (never a mios verb), \"@<agent> <prompt>\" reaches that third-party agent CLI, with the agent list read from mios.toml [agent_cli].tools.",
+      "related": [
+        "usr/bin/@",
+        "etc/profile.d/50-mios.sh",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -23835,9 +23848,12 @@
     },
     {
       "path": "usr/bin/@",
-      "hint": "Provides a shell-compatible entry point for the MiOS agent, mapping the @ symbol to the mios CLI to unify interactive and piped command inputs into a single agent interface.",
+      "hint": "Shell entry point for MiOS AI: \"@ <prompt>\" always asks MiOS AI (never a mios verb); \"@<agent> <prompt>\" hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.",
       "related": [
-        "mios-agent"
+        "/usr/bin/mios",
+        "/etc/profile.d/50-mios.sh",
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/lib/mios/mios_toml.py"
       ],
       "functions": [],
       "doc": null,

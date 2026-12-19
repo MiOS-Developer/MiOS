@@ -336,3 +336,23 @@ def _test_bare_structured_data_is_not_unfinished_transport():
     print("ordinary raw JSON entities preserved; known bare tools and explicit unknown transport envelopes rejected: OK")
 
 _test_bare_structured_data_is_not_unfinished_transport()
+
+
+def _test_tool_call_written_into_thinking():
+    # A thinking-mode lane can end its turn with the call written as reasoning
+    # text and no content: that is an unfinished request, not an empty answer.
+    from mios_pipe.routing.toolexec import _tool_text_in_reasoning, _unfinished_tool_text
+    tools = [{"function": {"name": "arbitrary_read"}}]
+    call = ("<tool_call>\n<function=arbitrary_read>\n<parameter=query>\ncurrent facts\n"
+            "</parameter>\n</function>\n</tool_call>")
+    thought = "We need live data. Let me search: \"current facts\".\n" + call
+    found = _tool_text_in_reasoning(thought, tools)
+    assert found == call, found
+    assert _unfinished_tool_text(found, tools)
+    json_call = '<tool_call>{"name": "arbitrary_read", "arguments": {"query": "x"}}</tool_call>'
+    assert _tool_text_in_reasoning("first\n" + call + "\nthen\n" + json_call, tools) == json_call
+    for text in ("", "Jupiter has the most moons.", "The tag <function> is only named here."):
+        assert _tool_text_in_reasoning(text, tools) == "", text
+    print("tool call written into thinking found; plain thinking left alone: OK")
+
+_test_tool_call_written_into_thinking()
