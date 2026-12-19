@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1767 |
+| pending | 1771 |
 | in_progress | 78 |
 | completed | 1937 |
 | incomplete | 20 |
-| cancelled | 23 |
-| total | 3825 |
+| cancelled | 25 |
+| total | 3831 |
 
 48 record(s) carry at least one override.
 
@@ -553,6 +553,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3781` Preserve authenticated physical VT ownership and classify explicit console seats -- completed · owner mios-console-login-ownership · P1 · size M
 - `task_3782` Center global console surfaces and keep MiOS-Mons scene unobstructed -- completed · owner mios-popup-surfaces · P1 · size M
 - `task_3819` MiOS Workspace retains launch task after head-approved reassignment -- pending · owner fleet-w-b3edb944ed73c10ba377e88916bcafdf · P0 · size S
+- `task_3826` A nested --launch-agent call clears the head pane's workspace tags on exit, locking the head out of every workspace call (WS-AI | P1 | S) -- pending · owner mios-launcher-pane-tags · P1 · size S
 
 ## WS-AIOS
 
@@ -994,6 +995,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3525` PR #61 lands: drift-gate and smoke-test green, bootstrap #26 first, merged only on the operator's final go (WS-CI | P0 | M) -- cancelled · owner claude-code · P0 · size M · depends_on task_3521, task_3522, task_957
 - `task_3544` Turn on the CI VHDX build and boot job ([ci.artifacts].vhdx) once the disk blockers are fixed (WS-CI | P0 | S) -- pending · P0 · size S · depends_on task_3526, task_3534, task_3542, task_3543
 - `task_3554` P1-3: CI shape -- tier matrix from [ci.tiers], natives built once, the build's own image smoke-tested, timeouts from SSOT (WS-CI | P1 | M) -- pending · P1 · size M
+- `task_3827` check_ci_suite_coverage is red on main: 464 tracked test files run in no CI tier (WS-CI | P1 | M) -- pending · owner mios-ssot-walk-constants · P1 · size M
 
 ## WS-CI-PARITY
 
@@ -1447,7 +1449,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2473` Ventoy media layout is not verified after build -- pending · P2 · size M · depends_on task_2464
 - `task_2474` Installed systems are not checked against the image they claim to be -- pending · P2 · size M · depends_on task_2467
 - `task_2475` Kickstart runs attended and blocks unattended install -- pending · P1 · size M · depends_on task_2464
-- `task_2476` The Fedora ISO source is a 404 stub with no validity gate -- pending · P1 · size S
+- `task_2476` The Fedora ISO source is a 404 stub with no validity gate -- pending · owner mios-iso-source-gate · P1 · size S
 - `task_2477` The variants registry is declared but variants are not built -- pending · P2 · size L · depends_on task_2471
 - `task_2478` Firstboot tier evicts large images and the split is undocumented -- pending · P2 · size M
 - `task_2615` Offline OCI image archive extractor streaming layers directly to storage -- completed · P1 · size M · depends_on task_2614
@@ -1791,7 +1793,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_941` GATE-02: check_schema_consumers shares the name-collision blind spot -- pending · P2 · size S · depends_on task_940
 - `task_942` GATE-03: the value-dup ledger's sanctioned remedy for coincidental duplicates is rejected by check_value_aliases -- completed · P3 · size S · depends_on task_940
 - `task_944` GATE-04: the Law 9 closure gate exempts nearly the whole tree, so it has never failed and cannot -- completed · P1 · size M · depends_on task_940
-- `task_945` GATE-05: check_no_inert_ssot_tables credits a table from prose, and cannot tell a sub-table read from a top-level one -- pending · P1 · size S · depends_on task_940
+- `task_945` GATE-05: check_no_inert_ssot_tables credits a table from prose, and cannot tell a sub-table read from a top-level one -- pending · owner mios-inert-table-gate · P1 · size S · depends_on task_940
 - `task_969` PYSHIM-01: the gate ran every check on a cached copy of a different interpreter -- completed · P0 · size S
 - `task_970` BSPATH-01: the Law 15 gate could only run in CI -- completed · P1 · size S
 - `task_974` HOLLOW-01: 55 of 76 drift checks in miosd are a constant Pass -- completed · P0 · size L · depends_on task_967
@@ -2756,7 +2758,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_275` task_275: MiOS-Metal is the BOX, and most of what it is meant to be is unbuilt -- in_progress · P0 · size XL
-- `task_276` task_276: one architecture, two documents, two names, both shipped -- pending · P1 · size S
+- `task_276` task_276: one architecture, two documents, two names, both shipped -- pending · owner mios-metal-doc-dedup · P1 · size S
 - `task_277` task_3261: every capability a MiOS-Metal is defined by is single-node or absent -- completed · P0 · size XL
 - `task_278` task_278: the fleet had no declared size, so nothing could see a one-node-only config -- completed · P1 · size M
 - `task_279` task_279: "offload" means SHED, and the live mesh is not installed -- in_progress · P0 · size L
@@ -3370,7 +3372,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_1791` Register the 5 orphaned native crates as workspace members and add a fmt/clippy build-gate -- pending · P1 · size S
-- `task_1792` Promote mios-ssot-walk from a 12-line stub to the typed SSOT of the section-partition constants -- pending · P1 · size S
+- `task_1792` Promote mios-ssot-walk from a 12-line stub to the typed SSOT of the section-partition constants -- cancelled · owner mios-ssot-walk-constants · P1 · size S
 - `task_1793` Design the mios-resolver crate: typed layered model, figment providers, thiserror/miette error surface -- completed · P1 · size M
 - `task_1794` Port tier/layer discovery (layer_paths + _frags + _tier_dirs) into mios-resolver -- completed · P1 · size M
 - `task_1795` Port deep_merge overlay semantics (empty-string-never-overrides) with golden unit tests -- completed · P1 · size S
@@ -3796,7 +3798,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### Epic task_3522
 
 - `task_3535` P0-4: lock down the config server -- same-origin, Host allowlist, per-launch token, secrets redacted on GET (WS-SEC | P0 | S) -- pending · P0 · size S
-- `task_3537` Q5 (brief P1-4): keep the password `mios`, but ship it expired so the first login must change it (WS-SEC | P0 | S) -- pending · P0 · size S
+- `task_3537` Q5 (brief P1-4): keep the password `mios`, but ship it expired so the first login must change it (WS-SEC | P0 | S) -- cancelled · owner mios-expired-password · P0 · size S
 - `task_3539` Q7 (brief P0-7): mios-attest-server is disabled now; Keylime replaces it later and may only issue a short-lived headscale pre-auth key and a k3s token (WS-SEC | P0 | S) -- pending · P0 · size S
 
 ### Epic task_3523
@@ -4958,3 +4960,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3719` Independently verify final animal roster, dialogue and mobile HUD build -- completed · owner mios-tamagotchi-final-verifier
 - `task_3736` Serve responsive MiOS-Mon browser play through authenticated localhost -- completed · owner mios-tamagotchi-live-coordinator
 - `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- in_progress · owner codex · P2
+- `task_3828` HA-01: a gate proves every shared svc: name stays available: k3s replicas, pinned with restore, or one instance per Blade -- pending · P1 · size M
+- `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · P1 · size M
+- `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · P1 · size L
+- `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
