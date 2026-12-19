@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5511,
+  "total_metadata_entries": 4307,
+  "total_hints": 4301,
   "total_functions_indexed": 3525,
   "total_related_links": 9489,
   "entries": [
@@ -1249,16 +1249,7 @@
     },
     {
       "path": "automation/33-generate-quadlets.sh",
-      "hint": "Automatically generates Quadlet configuration files (.pod, .container, .network) from the mios.toml SSOT at im...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/automation.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "automation/33b-generate-units.sh",
-      "hint": "Projects [units.*] onto usr/lib/systemd/system per unit family, choosing the compiled mios-unit-gen or the Python reference tools/mios-unit-ref.py from [migration].use_rust_unit_gen and [migration.unit_families].<family>s.",
+      "hint": "Generates Quadlets (.pod, .container, .network) from the mios.toml SSOT with miosd, then projects [units.*] onto usr/lib/systemd/system per unit family with mios-unit-gen or tools/mios-unit-ref.py ([migration]); --units-only skips the Quadlets.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -14742,7 +14733,7 @@
     },
     {
       "path": "tests/test-task-1984-oxidizr-style-migration-toggle.py",
-      "hint": "task 1984 -- [migration].use_rust_unit_gen and [migration.unit_families] choose, per unit family, the compiled mios-unit-gen or the Python reference renderer in automation/33b-generate-units.sh.",
+      "hint": "task 1984 -- [migration].use_rust_unit_gen and [migration.unit_families] choose, per unit family, the compiled mios-unit-gen or the Python reference renderer in automation/33-generate-quadlets.sh.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -17454,10 +17445,10 @@
     },
     {
       "path": "tools/mios-unit-ref.py",
-      "hint": "Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33b-generate-units.sh from [migration].",
+      "hint": "Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33-generate-quadlets.sh from [migration].",
       "related": [
         "tools/native/mios-unit-gen/src/lib.rs",
-        "automation/33b-generate-units.sh",
+        "automation/33-generate-quadlets.sh",
         "usr/share/mios/mios.toml"
       ],
       "functions": [],
