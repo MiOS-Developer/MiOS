@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
+  "total_files_scanned": 5508,
   "total_metadata_entries": 4308,
   "total_hints": 4302,
   "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_related_links": 9496,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9201,6 +9201,22 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-build-pipeline.py",
+      "hint": "The build-pipeline suite: cases that run automation/NN-*.sh bake steps and automation/lib helpers against stub tools, one section per originating task; new cases for a build step extend this file rather than adding a tests/test-task-* file.",
+      "related": [
+        "automation/02-materialize-build-ctx.sh",
+        "automation/61-flatpak-bake.sh",
+        "automation/73-model-prep.sh",
+        "automation/85-bake-plan.sh",
+        "automation/lib/packages.sh",
+        "usr/share/mios/mios.toml [ci.tiers]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-camera-v4l2-launcher.py",
       "hint": "Offline positive/negative controls for usr/bin/mios-camera-v4l2: the PipeWire V4L2 library is preloaded only when remote cameras, V4L2 compatibility and the library are all present in the layered SSOT; otherwise the program starts unchanged with a reason. No camera, PipeWire or device access.",
       "related": [
@@ -15531,19 +15547,6 @@
         "automation/48-mios-dropin-fanout.sh",
         "usr/lib/mios/blade.sh",
         "tools/check-ssot.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-274-task-gb-payload-ships.py",
-      "hint": "Heavy-lane AWQ payload is opt-in; the bake gate states the decision and never downloads unless engine+model are set.",
-      "related": [
-        "automation/73-model-prep.sh",
-        "usr/share/mios/mios.toml [ai.sglang]",
-        "ADR-0016 D7"
       ],
       "functions": [],
       "doc": null,
