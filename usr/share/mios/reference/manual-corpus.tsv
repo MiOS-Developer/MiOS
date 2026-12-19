@@ -3485,6 +3485,7 @@ etc/profile.d/50-mios.sh			1	22	53aca34c6ef2	STAY	local-scoped		0				0
 etc/profile.d/50-mios.sh			3	31	53cc66f38b51	STAY	midsize-why		0				0
 etc/profile.d/50-mios.sh			1	23	5ab03a9cdbe7	STAY	local-scoped		0				0
 etc/profile.d/50-mios.sh			3	2	5c58334ab5b9	STAY	midsize-why		0				0
+etc/profile.d/50-mios.sh			3	30	5ea27f7d13a6	STAY	midsize-why		0				0
 etc/profile.d/50-mios.sh			1	14	60bd2da87d22	STAY	local-scoped		0				0
 etc/profile.d/50-mios.sh			1	23	642e3ba30234	STAY	local-scoped		0				0
 etc/profile.d/50-mios.sh			1	2	653d7d254b03	DROP	banner		0				0
@@ -11369,6 +11370,9 @@ tests/test-ast-merge.py			1	13	8430cc8947c1	STAY	local-scoped		0				0
 tests/test-ast-merge.py			1	10	8f004ffd5724	STAY	local-scoped		0				0
 tests/test-ast-merge.py			1	6	e3a6841ee62d	STAY	local-scoped		0				0
 tests/test-ast-merge.py			3	18	f9fce31d5550	STAY	ai-header		0				0
+tests/test-at-prompt-route.py			1	14	53666a18dcfb	STAY	local-scoped		0				0
+tests/test-at-prompt-route.py			3	37	e11c5098bc26	STAY	ai-header		0				0
+tests/test-at-prompt-route.py			1	9	eacbb8859fda	STAY	local-scoped		0				0
 tests/test-atomic-writes.py			3	18	742c742b246e	STAY	ai-header		0				0
 tests/test-atomic-writes.py			1	14	76d134a3f42c	STAY	local-scoped		0				0
 tests/test-attest-server.sh			1	4	07c168887fb4	STAY	local-scoped		0				0
