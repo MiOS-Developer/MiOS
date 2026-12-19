@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 5517,
-  "total_metadata_entries": 4313,
-  "total_hints": 4307,
-  "total_functions_indexed": 3525,
-  "total_related_links": 9500,
+  "total_metadata_entries": 4314,
+  "total_hints": 4308,
+  "total_functions_indexed": 3535,
+  "total_related_links": 9503,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -15912,6 +15912,19 @@
       "related": [
         "usr/libexec/mios/system-sync-env.sh",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-3812-k3s-cluster-membership-ssot.py",
+      "hint": "task 3812 acceptance for [k3s.cluster] membership: a full fleet forms one etcd cluster, a two-Blade fleet runs one server, a fleet with one ineligible Blade never runs two, and a non-server disk class is refused as a server with and without a roster. Every class and count is read from mios.toml.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/test_mios_k3s_cluster_config.py"
       ],
       "functions": [],
       "doc": null,
@@ -39684,6 +39697,8 @@
         "usr/libexec/mios/test_mios_k3s_cluster_config.py"
       ],
       "functions": [
+        "policy",
+        "voters",
         "cluster_section",
         "node_ip_value",
         "render",
@@ -39709,7 +39724,10 @@
       "functions": [
         "operator_section",
         "frontdoor_names",
+        "publishers",
         "check_one_publisher",
+        "workload_of",
+        "check_workloads",
         "render",
         "write_tree",
         "drift",
@@ -43509,7 +43527,11 @@
       ],
       "functions": [
         "load_projector",
+        "vendor_cluster",
+        "vote",
+        "section",
         "run_cli",
+        "TestRoster",
         "TestRender",
         "TestCli",
         "TestUnitsWired"
@@ -43535,7 +43557,8 @@
         "TestVendorSsot",
         "TestRender",
         "TestOnePublisher",
-        "TestCli"
+        "TestCli",
+        "TestCopiedTree"
       ],
       "doc": null,
       "comment_style": "hash",
