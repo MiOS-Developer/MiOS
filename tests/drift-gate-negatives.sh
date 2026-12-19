@@ -5283,6 +5283,21 @@ test_manual_links() {
     log "check_manual_links negative test passed (both phases)"
 }
 
+test_doc_near_duplicates() {
+    log "Testing check_doc_near_duplicates"
+    local plant="${ROOT}/docs/design/zz-negative-near-duplicate.md"
+    [[ -e "$plant" ]] && die "test_doc_near_duplicates: $plant already exists; refusing to overwrite it"
+    _neg_gate check_doc_near_duplicates || die "check_doc_near_duplicates failed on the clean tree, so the arm below would prove nothing"
+    # A shipped document copied into docs/design under the other product name: the task_276 pair.
+    sed 's/MiOS-Metal/MiOS-MINI/g' "${ROOT}/usr/share/doc/mios/concepts/mios-metal-architecture.md" > "$plant"
+    if _neg_gate check_doc_near_duplicates; then rm -f "$plant"; die "check_doc_near_duplicates passed with a near-copy of a shipped document in docs/design"; fi
+    rm -f "$plant"
+    [[ "$_NEG_GATE_OUT" == *zz-negative-near-duplicate.md*mios-metal-architecture.md* ]] \
+        || die "check_doc_near_duplicates failed without naming the pair: $_NEG_GATE_OUT"
+    _neg_gate check_doc_near_duplicates || die "check_doc_near_duplicates failed after restoration"
+    log "check_doc_near_duplicates negative test passed"
+}
+
 test_doc_port_scheme() {
     log "Testing check_doc_port_scheme"
     local doc="${ROOT}/README.md"
@@ -7561,6 +7576,7 @@ _run_test test_leaked_fixtures
     _run_test test_redact_coverage
     _run_test test_daemon_governor
     _run_test test_manual_links
+    _run_test test_doc_near_duplicates
     _run_test test_doc_port_scheme
     _run_test test_unit_dependency_closure
     _run_test test_unit_security
