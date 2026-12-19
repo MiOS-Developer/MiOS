@@ -53,6 +53,8 @@ COUNCIL_REVIEW_TIMEOUT_S = _cfg_num(
 COUNCIL_REVIEW_MAX_TOKENS = _cfg_num(
     _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_MAX_TOKENS", "council_review_max_tokens", 96, cast=int)
 COUNCIL_SETTLE_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_SETTLE_S", "council_settle_s", 1.0, cast=float)
+COUNCIL_THINKING_MAX_TOKENS = _cfg_num(
+    _DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_THINKING_MAX_TOKENS", "council_thinking_max_tokens", 0, cast=int)
 
 from mios_pipe.routing.native_loop_step import (  # noqa: F401 -- re-exported under the original names
     _is_punt, _ANTIFAB_ENABLE, _antifab_min_entities, _antifab_ground_min,

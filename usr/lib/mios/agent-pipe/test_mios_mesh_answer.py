@@ -187,6 +187,44 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([("busy.invalid", "local-model")], self.requests)
 
 
+class ThinkingRoomTests(unittest.IsolatedAsyncioTestCase):
+    """A lane that thinks gets room for its thinking on top of its reply, so the thinking is not cut off."""
+
+    async def asked(self, template):
+        with open(pathlib.Path(__file__).resolve().parents[4] / "usr/share/mios/mios.toml", "rb") as handle:
+            dispatch = tomllib.load(handle)["dispatch"]
+        bodies = []
+        registry = {"node:peer": {"endpoint": "http://peer.invalid/v1", "model": "m", "lane": "cpu",
+                                  "chat_template_kwargs": template}}
+
+        async def live():
+            return set(registry)
+
+        async def stream(name, cfg, body, headers, client, q, prefer_cpu=False):
+            bodies.append(body)
+            return name, "ok"
+
+        async def client():
+            return None
+        with mock.patch.object(fanout, "_AGENT_REGISTRY", registry), mock.patch.dict(fanout._TC, {
+                "enabled": True, "live": live, "stream": stream, "client": client, "tool_backend": None,
+                "binding": None, "beside": True, "max_tokens": dispatch["council_review_max_tokens"],
+                "thinking_max_tokens": dispatch["council_thinking_max_tokens"], "timeout_s": 5}):
+            async def sink(_event):
+                return None
+            await fanout.tools_council([{"role": "user", "content": "q"}], emit_event=sink)
+        return bodies[0]["max_tokens"], dispatch
+
+    async def test_thinking_has_room_of_its_own(self):
+        tokens, dispatch = await self.asked({})
+        self.assertGreater(dispatch["council_thinking_max_tokens"], 0)
+        self.assertEqual(dispatch["council_review_max_tokens"] + dispatch["council_thinking_max_tokens"], tokens)
+
+    async def test_a_lane_that_does_not_think_gets_its_reply_budget(self):
+        tokens, dispatch = await self.asked({"enable_thinking": False})
+        self.assertEqual(dispatch["council_review_max_tokens"], tokens)
+
+
 class CouncilLaneTests(unittest.IsolatedAsyncioTestCase):
     NODES = {"node:card": ("gpu", "http://peer.invalid:1/v1", "one"), "node:beside": ("cpu", "http://peer.invalid:2/v1", "one"),
              "node:here": ("cpu", "http://localhost:3/v1", "two")}
