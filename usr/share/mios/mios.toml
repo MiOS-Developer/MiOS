@@ -4262,6 +4262,45 @@ unreachable_toleration_s  = 30
 spread_when_unsatisfiable = "DoNotSchedule"
 pdb_min_available         = 1
 
+# [k3s.pod_projection] -- how `mios-gen k3s` holds the pods ([pods.*]) to the k3s projection.
+# Every pod member is accounted for: it is the `container` of a [k3s.workloads] record (and then
+# runs the image that record renders), or it is listed in not_projected with the reason it has no
+# workload. A member is a [pods.<p>].members entry, or a container whose own Pod line names the pod. `ledger` is the file `mios-gen k3s` writes into [k3s.manifests].output_dir with one row
+# per member (pod, member, how it is attached, projection, image, [ports] it uses), so a member, image or port changed
+# here without re-running `mios-gen k3s` fails `mios-gen k3s --check`, naming the pod and member.
+# The ledger is not a manifest: its name may not end in .yaml, .yml or .json, which k3s applies.
+# not_projected only shrinks: an entry leaves when its member gets a [k3s.workloads] record, and
+# the check fails on an entry whose member has one, or that is no longer a pod member. The
+# reasons follow docs/design/doc-k3s-fleet-conversion.md section 1 (K = moves to k3s, B = stays
+# on each Blade, S = one holder across Blades).
+[k3s.pod_projection]
+ledger = "pod-members.tsv"
+
+[k3s.pod_projection.not_projected]
+mios-adguard                   = "B: DNS must answer before the cluster is healthy; one per Blade"
+mios-pxe-hub                   = "S: one router-core holder per uplink, outside k3s"
+mios-k3s                       = "B: it is the substrate"
+mios-guacamole                 = "B: desktop sessions reach host sockets and displays"
+mios-guacd                     = "B: desktop sessions reach host sockets and displays"
+mios-radosgw                   = "B: storage plane; k3s consumes Ceph and does not host it"
+mios-headscale                 = "S: the control plane of the mesh k3s runs on"
+mios-webtools-redis            = "K: no [k3s.workloads] record yet"
+mios-webtools-firecrawl-api    = "K: no [k3s.workloads] record yet"
+mios-webtools-firecrawl-worker = "K: no [k3s.workloads] record yet"
+mios-webtools-crawl4ai         = "K: no [k3s.workloads] record yet"
+mios-searxng                   = "K: no [k3s.workloads] record yet"
+mios-forge                     = "K, stateful: pinned in [k3s.stateful]; stateful workloads are not rendered yet"
+mios-forgejo-runner            = "B: needs a privileged container runtime"
+mios-otelcol                   = "K: no [k3s.workloads] record yet"
+mios-node-container             = "B: the mesh daemon of the Blade; joins the pod by its own Pod line, not started by it"
+mios-llm-light                 = "K, node-affine inference: no [k3s.workloads] record yet"
+mios-cpu-node                  = "K, node-affine inference: no [k3s.workloads] record yet"
+"mios-llm-worker@"             = "B first: the GPU belongs to the Blade"
+mios-llm-heavy                 = "B first: the GPU belongs to the Blade"
+mios-pgvector                  = "K, stateful: pinned in [k3s.stateful]; stateful workloads are not rendered yet"
+mios-piper                     = "K: no [k3s.workloads] record yet"
+mios-whisper                   = "K: no [k3s.workloads] record yet"
+
 # [k3s.workloads.<name>] -- one k3s workload, rendered by `mios-gen k3s` (ADR-0031 decision 5).
 #   class             K (k3s, guest-plane), B (per-Blade, hardware-bound) or S (singleton with
 #                     election). Only K with data = "replicate" is rendered today; B is never a
