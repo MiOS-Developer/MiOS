@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14236 keys.
+Registry total: 14248 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -100,7 +100,7 @@ Registry total: 14236 keys.
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 24 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 186 | `MIOS_MCP_` |
+| `mcp` | 198 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
