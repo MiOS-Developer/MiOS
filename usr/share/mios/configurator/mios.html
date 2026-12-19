@@ -1094,8 +1094,21 @@ health_interval_s = 300
 evidence_s = 300
 deliverable_s = 900
 busy_markers = ["esc to interrupt", "enter to submit", "would you like", "allow the mios", "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires", "compacting context", "making room to continue", "do you want to", "waiting for permission"]
+wake_text = "Read your MiOS relay inbox."
+wake_retry_s = 120
+wake_attempts = 3
+undeliverable_text = " Undeliverable: {panes}."
+self_start = true
+idle_exit_s = 600
 [mcp.tmux.workspace.dispatch.execution]
 codex = "headless"
+[mcp.tmux.workspace.dispatch.wake]
+codex = "queue"
+claude = "type"
+gemini = "type"
+copilot = "type"
+opencode = "type"
+agy = "type"
 [mcp.tmux.workspace.worktrees]
 root = "~/wt/mios-workspaces"
 base_repos = ["~/Projects/MiOS", "~/Projects/mios-integrate", "~/src/MiOS", "~/wt/mios-reconcile-main", "~/MiOS"]

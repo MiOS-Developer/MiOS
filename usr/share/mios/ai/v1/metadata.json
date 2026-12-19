@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5511,
-  "total_metadata_entries": 4307,
-  "total_hints": 4301,
+  "total_files_scanned": 5514,
+  "total_metadata_entries": 4310,
+  "total_hints": 4304,
   "total_functions_indexed": 3525,
-  "total_related_links": 9489,
+  "total_related_links": 9499,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13075,6 +13075,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ps5-kernel-modules.py",
+      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
+      "related": [
+        "usr/libexec/mios/ps5/mios-ps5",
+        "Containerfile.ps5"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-pstore-crash.py",
       "hint": "Automated unit test suite for pstore ramoops kernel crash buffer manager and extractor (task_734).",
       "related": [],
@@ -16615,6 +16627,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-workspace-dispatch-kinds.py",
+      "hint": "Relay mail wakes an idle worker or head of every catalogued interactive kind exactly once; busy, dialog, typed-text and foreign panes are never typed into. Private tmux server and stub clients only.",
+      "related": [
+        "usr/libexec/mios/mios-workspace-dispatch",
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-workspace-overlay-dryrun.sh",
       "hint": "Container dry run of `miosd workspace`: syncs a throwaway workspace root from local mirrors of this checkout (identity and remotes from a throwaway user tier), then mounts the repo overlay in a disposable rootless podman container and checks that repo edits show at their FHS paths, container writes stay out of the repo, excluded and runtime paths keep the container's own copies, watch follows renames, and reset restores the container's own trees. No host change: one mktemp directory and one --rm container.",
       "related": [
@@ -18706,6 +18731,19 @@
         "bounded",
         "portal_mounted"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/atlas.rs",
+      "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
+      "related": [
+        "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+        "usr/share/mios/mios.toml [atlas] [layers]",
+        "tools/native/mios-gen/src/atlas.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -49191,8 +49229,11 @@
     },
     {
       "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
-      "related": [],
+      "hint": "MiOS Unified Mesh & Models Atlas. Every fact on this page comes from the JSON block",
+      "related": [
+        "tools/native/mios-gen/src/atlas.rs",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
