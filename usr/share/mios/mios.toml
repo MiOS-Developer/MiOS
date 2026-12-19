@@ -22286,6 +22286,7 @@ Volume = [
   "${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}",
   "/:${MIOS_IDE_SYSTEM_ROOT}:ro,rslave",
   "%t/podman:${MIOS_IDE_PODMAN_DIR}",
+  "${MIOS_IDE_HOME_VOLUME}:${MIOS_IDE_HOME}",
 ]
 
 [containers.mios-ide.Install]
@@ -24765,6 +24766,12 @@ system_root     = "/workspaces/system"       # a folder of [workspace].root
 # Where the operator's own podman socket directory (%t/podman) is mounted: rootless podman cannot
 # nest in this container, so its podman drives the operator's.
 podman_dir      = "/run/mios-ide/podman"
+# The account's home in the image ([identity].username, under the image's /var/home) is kept
+# in the named podman volume home_volume, not in the container's own layer: recreating the
+# container (an image update, a Quadlet change) keeps the agents' sign-in, sessions and
+# worktrees. Podman fills an empty named volume from the image's home the first time.
+home            = "/var/home/${MIOS_IDENTITY_USERNAME}"
+home_volume     = "mios-ide-home"
 # The SSOT code-server settings and keybindings, relative to the deployed root, the first
 # present wins: the .dotfiles source on a checkout root, its byte copy in the image's skel.
 # Missing keys are merged in at every start; the operator's own values are never replaced.

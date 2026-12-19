@@ -3994,6 +3994,8 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 [ -n "${MIOS_IDE_EXTENSIONS_INSTALL+x}" ] || MIOS_IDE_EXTENSIONS_INSTALL='{ agent = "claude", id = "anthropic.claude-code" },{ agent = "codex", id = "openai.chatgpt" },{ agent = "gemini", id = "google.geminicodeassist" },{ agent = "opencode", id = "sst-dev.opencode" }'
 : "${MIOS_IDE_EXTENSIONS_REFRESH_ON_START:=true}"
 [ -n "${MIOS_IDE_EXTENSIONS_TERMINAL_ONLY+x}" ] || MIOS_IDE_EXTENSIONS_TERMINAL_ONLY='{ agent = "claude-cloud", reason = "the claude row'"'"'s extension and CLI serve it" },{ agent = "codex-cloud", reason = "the codex row'"'"'s extension and CLI serve it" },{ agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor'"'"'s own editors only" },{ agent = "zcode", reason = "no Open VSX extension" },{ agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },{ agent = "aider", reason = "no Open VSX extension" },{ agent = "jules", reason = "no Open VSX extension" },{ agent = "gh-agent-task", reason = "a command of the system gh CLI" },{ agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },{ agent = "vibe", reason = "no Open VSX extension" }'
+[ -n "${MIOS_IDE_HOME+x}" ] || MIOS_IDE_HOME='/var/home/'"${MIOS_IDENTITY_USERNAME:-}"
+: "${MIOS_IDE_HOME_VOLUME:=mios-ide-home}"
 : "${MIOS_IDE_IMAGE:=localhost/mios-ide:latest}"
 : "${MIOS_IDE_IO_WEIGHT:=50}"
 : "${MIOS_IDE_KEYBINDINGS:=etc/skel/.local/share/code-server/User/keybindings.json}"
