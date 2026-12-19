@@ -250,11 +250,14 @@ class TailnetSignIn:
     The accepted socket decides, so no header takes the sign-in away. The [ports].agent_pipe listener and the unix
     socket serve this machine; any other listener is the one `tailscale serve` forwards to. A tailnet address on
     [ports].agent_pipe signs in too: a host that binds it wider, or an older forward that names its caller.
-    scope["mios_peer"] keeps the caller's own socket address, which X-Forwarded-For replaces in scope["client"]."""
+    scope["mios_peer"] keeps the caller's own socket address, which X-Forwarded-For replaces in scope["client"].
+    doors {port: app}: listeners of another service that has no login of its own (the IDE). The same sign-in guards
+    them, for administrators only: no caller key, no tailnet identity and no person's own Portal opens one."""
 
-    def __init__(self, app, *, local_port, tailnet):
+    def __init__(self, app, *, local_port, tailnet, doors=None):
         from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
         self.app, self.local_port, self.forwarded = app, local_port, ProxyHeadersMiddleware(self._gate)
+        self.doors = {port: door for port, door in (doors or {}).items() if port != local_port}
         self.tailnet = [ipaddress.ip_network(cidr) for cidr in tailnet or ("0.0.0.0/0", "::/0")]
 
     def _on_tailnet(self, address):
@@ -369,10 +372,12 @@ class TailnetSignIn:
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
             return await refuse("tailnet only")
         own, path = _own_page(conn), scope["path"]
-        mesh = not own and _mesh_read(conn)
+        door = self.doors.get((scope.get("server") or ("", None))[1])
+        mesh = door is None and not own and _mesh_read(conn)
         if mesh and scope["method"] == "OPTIONS":       # a preflight carries no session and gets no data
             return await self.app(scope, receive, send)
-        if own and http and path in SIGN_IN_PATHS:
+        # The Portal's service worker must not take over another service's address.
+        if own and http and path in SIGN_IN_PATHS and not (door and path == "/sw.js"):
             if path == "/portal/login" and scope["method"] == "POST":
                 return await (await tailnet_login(Request(scope, receive)))(scope, receive, send)
             if path == "/portal/logout" and conn.headers.get("sec-fetch-site", "none") in ("none", "same-origin"):
@@ -385,10 +390,10 @@ class TailnetSignIn:
             scope["mios_portal_username"] = session.get("username")
             if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):     # the Portal passes headers on
                 scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"authorization"]}
-            return await self._while_signed_in(conn, scope, receive, send)
-        if session and own and (person := portal_person.forward_for(conn, scope, session, _signed_in)):     # not an administrator:
+            return await self._while_signed_in(conn, scope, receive, send, app=door)
+        if session and own and door is None and (person := portal_person.forward_for(conn, scope, session, _signed_in)):     # not an administrator:
             return await self._while_signed_in(conn, scope, receive, send, *person)       # their own Portal, as their account
-        principal, still = await self._proof(conn, scope, own)
+        principal, still = await self._proof(conn, scope, own) if door is None else (None, None)
         if principal is not None:
             return await self._admit(conn, scope, receive, send, principal, still)
         if not http:

@@ -1,6 +1,6 @@
 // AI-hint: `miosd ide` (also `mios ide`) -- the ONE IDE ([ide]): `allowed` is the mios-ide user Quadlet's ExecCondition ([ide].enabled, the operator's own account, the capability markers its [blade.requires] entry names), `prepare` its ExecStartPre run as the operator (the persistent IDE home, a one-time copy-only import of the code-server data mios-agents served, the SSOT code-server settings and keybindings merged in, the applied login, the [workspace].repos checkouts), `status` what this host serves (the remote_avail "ide" row plus the login state, JSON) and `credentials` the root-only login report (`--show` prints a generated login, never by default).
 // AI-related: usr/share/mios/mios.toml [ide] [workspace] [blade.requires] [paths].var_ide_dir, usr/share/mios/ide/Containerfile, usr/share/containers/systemd/users/mios-ide.container, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, tools/native/mios-service-core/src/remote_avail.rs, src/mios-rs/miosd/src/main.rs
-// AI-functions: Action, Ide::load, Ide::from_doc, denied, prepare, merge_settings, import_agents_data, login_state, status, run
+// AI-functions: Action, Ide::load, Ide::from_doc, denied, prepare, merge_settings, import_agents_data, web_dir_problem, status, run
 
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
@@ -21,7 +21,6 @@ const IMPORT_MARK: &str = ".mios-ide-imported";
 const QUADLET: &str = "mios-ide";
 /// The IDE's [remote.apps] id in the availability report.
 const APP: &str = "ide";
-const CREDENTIAL_TOOL: &str = "/usr/libexec/mios/mios-credential";
 
 #[derive(clap::Subcommand, Debug)]
 pub enum Action {
@@ -30,7 +29,7 @@ pub enum Action {
         #[arg(long, default_value = "/")]
         root: String,
     },
-    /// The mios-ide ExecStartPre, as the operator: home, mios-agents import, SSOT settings, login, [workspace] checkouts
+    /// The mios-ide ExecStartPre, as the operator: home, mios-agents import, SSOT settings, socket directory, [workspace] checkouts
     Prepare {
         #[arg(long, default_value = "/")]
         root: String,
@@ -43,9 +42,9 @@ pub enum Action {
         #[arg(long, default_value = "/")]
         root: String,
     },
-    /// Root only: where the IDE login comes from; --show also prints a generated one
+    /// How to sign in to the IDE: with the MiOS account (it has no login of its own)
     Credentials {
-        #[arg(long)]
+        #[arg(long, hide = true)]
         show: bool,
     },
 }
@@ -73,6 +72,8 @@ pub struct Ide {
     pub keybindings: Vec<String>,
     pub capabilities: Vec<String>,
     pub operator: String,
+    /// Where code-server's only listener is ([ide].web_dir).
+    pub web_dir: PathBuf,
     pub clone_timeout: Duration,
 }
 
@@ -220,6 +221,7 @@ impl Ide {
             keybindings: strings(doc, "ide.keybindings")?,
             capabilities: strings(doc, &format!("blade.requires.{QUADLET}"))?,
             operator: text(doc, &exports, "identity.username")?,
+            web_dir: PathBuf::from(text(doc, &exports, "ide.web_dir")?),
             clone_timeout: Duration::from_secs(clone_timeout),
         })
     }
@@ -227,11 +229,6 @@ impl Ide {
     /// code-server's user-data dir (settings, globalStorage, the extensions under it).
     pub fn data_dir(&self) -> PathBuf {
         self.home.join(".local/share/code-server")
-    }
-
-    /// The login mios-credential apply writes (as this home's owner, 0600).
-    pub fn config_file(&self) -> PathBuf {
-        self.home.join(".config/code-server/config.yaml")
     }
 }
 
@@ -372,25 +369,21 @@ pub fn import_agents_data(from: &Path, data: &Path) -> io::Result<Option<usize>>
     Ok(Some(copied))
 }
 
-/// "applied" (auth: password with a hashed-password), "missing", or "unknown" (unreadable here).
-pub fn login_state(config: &Path) -> &'static str {
-    match fs::read_to_string(config) {
-        Ok(text) => {
-            let auth = text.lines().any(|l| l.trim() == "auth: password");
-            let hashed = text.lines().any(|l| {
-                l.trim_start()
-                    .strip_prefix("hashed-password:")
-                    .is_some_and(|v| !v.trim().trim_matches('"').is_empty())
-            });
-            if auth && hashed {
-                "applied"
-            } else {
-                "missing"
-            }
+/// Why code-server's only listener may not go into `dir`, or None. code-server asks for no login, so
+/// the directory is the lock: this account's, closed to others, and setgid to the Portal's group.
+pub fn web_dir_problem(dir: &Path, me: u32) -> Option<String> {
+    let found = match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && meta.uid() == me && meta.mode() & 0o7777 == 0o2750 => {
+            return None
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => "missing",
-        Err(_) => "unknown",
-    }
+        Ok(meta) => format!("has mode {:o} and owner {}", meta.mode() & 0o7777, meta.uid()),
+        Err(e) => e.to_string(),
+    };
+    Some(format!(
+        "[ide].web_dir {} must be uid {me}'s with mode 2750 ({found}); usr/lib/tmpfiles.d declares it: \
+         run systemd-tmpfiles --create",
+        dir.display()
+    ))
 }
 
 /// Run `cmd` for at most `limit`; a run past it is killed and reported as failed.
@@ -456,7 +449,7 @@ fn first_present(root: &Path, rels: &[String]) -> Option<PathBuf> {
 }
 
 /// The ExecStartPre, run as the operator under its user manager. Err fails the start (the unit
-/// retries): the home missing or not the caller's, or the login not applied yet.
+/// retries): the home or the directory of its socket missing or not the caller's.
 pub fn prepare(
     ide: &Ide,
     root: &Path,
@@ -526,15 +519,8 @@ pub fn prepare(
             log(format!("seeded keybindings from {}", src.display()));
         }
     }
-    match login_state(&ide.config_file()) {
-        "applied" => {}
-        state => {
-            return Err(format!(
-            "the IDE login is {state} at {}: `sudo mios-credential apply code_server` writes it \
-                 (mios-credential-apply.service does at boot)",
-            ide.config_file().display()
-        ))
-        }
+    if let Some(why) = web_dir_problem(&ide.web_dir, me) {
+        return Err(why);
     }
     if clone {
         sync_checkouts(ide, log);
@@ -561,7 +547,7 @@ pub fn status(ide: &Ide, root: &Path, doc: &Value, caller: &str) -> Json {
         "reason": denied,
         "unit": ide.unit,
         "image": ide.image,
-        "login": login_state(&ide.config_file()),
+        "login": "mios",
         "availability": row,
     })
 }
@@ -616,16 +602,11 @@ pub fn run(action: &Action) -> i32 {
                 }
             }
         }
-        Action::Credentials { show } => {
-            use std::os::unix::process::CommandExt;
-            let mut cmd = Command::new(CREDENTIAL_TOOL);
-            cmd.args(["show", "code_server"]);
-            if *show {
-                cmd.arg("--reveal");
-            }
-            let err = cmd.exec();
-            eprintln!("[miosd] ide: {CREDENTIAL_TOOL}: {err}");
-            127
+        Action::Credentials { .. } => {
+            println!(
+                "The IDE has no login of its own: sign in with your MiOS account, as on the Portal (administrators only)."
+            );
+            0
         }
     }
 }
@@ -657,6 +638,7 @@ image = "localhost/mios-ide:latest"
 workspaces_dir = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
 system_root = "${MIOS_WORKSPACE_ROOT}/system"
 migrate_from = "${MIOS_PATHS_VAR_AGENTS_DIR}"
+web_dir = "/run/mios-ide-web"
 settings = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
 keybindings = ["etc/skel/.local/share/code-server/User/keybindings.json"]
 clone_timeout_s = 5
@@ -803,7 +785,8 @@ clone_timeout_s = 5
     }
 
     #[test]
-    fn prepare_needs_the_applied_login_and_seeds_the_ssot_settings() {
+    fn prepare_needs_the_closed_socket_directory_and_seeds_the_ssot_settings() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("root");
         fs::create_dir_all(root.join(".dotfiles/code-server")).unwrap();
@@ -819,13 +802,14 @@ clone_timeout_s = 5
         )
         .unwrap();
         let mut ide = rooted(d.path());
+        ide.web_dir = d.path().join("web");
         ide.repos.clear();
         let mut logs = Vec::new();
         let err = prepare(&ide, &root, false, &mut |m| logs.push(m)).unwrap_err();
         assert!(err.contains("tmpfiles"), "{err}");
         fs::create_dir_all(&ide.home).unwrap();
         let err = prepare(&ide, &root, false, &mut |m| logs.push(m)).unwrap_err();
-        assert!(err.contains("login is missing"), "{err}");
+        assert!(err.contains("web_dir"), "{err}");
         let user = ide.data_dir().join("User");
         assert_eq!(
             serde_json::from_str::<Json>(&fs::read_to_string(user.join("settings.json")).unwrap())
@@ -837,17 +821,17 @@ clone_timeout_s = 5
             "[]"
         );
         assert!(ide.system_mount.is_dir(), "the deployed root's mountpoint");
-        fs::write(
-            ide.config_file(),
-            "bind-addr: x\nauth: password\nhashed-password: \"$argon2id$v=19$x\"\n",
-        )
-        .unwrap();
+        fs::create_dir_all(&ide.web_dir).unwrap();
+        let mode = |m| fs::set_permissions(&ide.web_dir, fs::Permissions::from_mode(m)).unwrap();
+        for open in [0o2755, 0o750, 0o2770] {
+            mode(open);
+            assert!(
+                prepare(&ide, &root, false, &mut |m| logs.push(m)).is_err(),
+                "mode {open:o} is refused"
+            );
+        }
+        mode(0o2750);
         prepare(&ide, &root, false, &mut |m| logs.push(m)).unwrap();
-        fs::write(ide.config_file(), "auth: password\npassword: plain\n").unwrap();
-        assert!(
-            prepare(&ide, &root, false, &mut |m| logs.push(m)).is_err(),
-            "a plaintext login is refused"
-        );
     }
 
     #[test]

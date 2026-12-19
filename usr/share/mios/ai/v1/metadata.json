@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
-  "total_functions_indexed": 3525,
-  "total_related_links": 9489,
+  "total_files_scanned": 5513,
+  "total_metadata_entries": 4309,
+  "total_hints": 4303,
+  "total_functions_indexed": 3526,
+  "total_related_links": 9494,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6525,7 +6525,7 @@
         "prepare",
         "merge_settings",
         "import_agents_data",
-        "login_state",
+        "web_dir_problem",
         "status",
         "run"
       ],
@@ -26937,6 +26937,7 @@
         "nav",
         "pins",
         "Forward",
+        "doors",
         "PersonGate",
         "guard_protocol",
         "person_home"
@@ -32958,6 +32959,21 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-ide-web.socket",
+      "hint": "The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).",
+      "related": [
+        "/usr/lib/systemd/system/mios-agent-pipe.service",
+        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors)",
+        "/usr/share/containers/systemd/users/mios-ide.container",
+        "/usr/share/mios/mios.toml [ide]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
