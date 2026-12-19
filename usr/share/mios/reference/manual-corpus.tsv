@@ -9352,6 +9352,7 @@ tests/drift-gate-negatives.sh			1	12	57654ad288b6	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	11	5879a8911ba5	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	8	58bc38c6cb9e	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	18	58e08e7466a2	STAY	local-scoped		0				0
+tests/drift-gate-negatives.sh			1	18	58fda53f6b5c	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			2	23	59062455030c	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			5	50	592a28d0a698	STAY	midsize-why		0				0
 tests/drift-gate-negatives.sh			3	26	59ce5e69d3f4	STAY	midsize-why		0				0
@@ -11808,17 +11809,18 @@ tests/test-context-processing.py			1	2	d3f3165289cc	STAY	local-scoped		0				0
 tests/test-context-processing.py			1	4	f371b3ed9558	STAY	local-scoped		0				0
 tests/test-context-processing.py			1	5	f3a55fb523de	STAY	local-scoped		0				0
 tests/test-context-processing.py			7	37	f6b2a73a4f1f	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/tests.md	mios-src:f6b2a73a4f1f	37	0
-tests/test-core-is-devcontainer.py			3	76	040de19daff3	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-core-is-devcontainer.py			1	9	271fef96fcc5	STAY	local-scoped		0				0
 tests/test-core-is-devcontainer.py			1	14	2f05ec54240d	STAY	local-scoped		0				0
 tests/test-core-is-devcontainer.py			1	15	507bb48a3dd3	STAY	local-scoped		0				0
-tests/test-core-is-devcontainer.py			10	73	7f26d4ffbb54	MIGRATE	narrative-history		0				0
+tests/test-core-is-devcontainer.py			1	15	9159e8b582ff	STAY	local-scoped		0				0
+tests/test-core-is-devcontainer.py			11	81	91ee496a1048	MIGRATE	narrative-history		0				0
+tests/test-core-is-devcontainer.py			3	84	af758c37b0af	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-core-is-devcontainer.py			1	11	c02f9ac8d500	STAY	local-scoped		0				0
 tests/test-core-is-devcontainer.py			1	15	c4b1084435dc	STAY	local-scoped		0				0
 tests/test-core-is-devcontainer.py			1	16	c6bdc8c57bec	STAY	local-scoped		0				0
 tests/test-core-is-devcontainer.py			1	13	cce599c06770	STAY	local-scoped		0				0
-tests/test-core-is-devcontainer.py			1	13	cecd0348db8e	STAY	local-scoped		0				0
 tests/test-core-is-devcontainer.py			1	19	e8a8e6d583f5	STAY	local-scoped		0				0
+tests/test-core-is-devcontainer.py			1	17	fc778918db52	STAY	local-scoped		0				0
 tests/test-core-sched.sh			1	8	03a891e9f312	STAY	local-scoped		0				0
 tests/test-core-sched.sh			1	9	056a4a8e6b24	STAY	local-scoped		0				0
 tests/test-core-sched.sh			1	9	31ef87a19464	STAY	local-scoped		0				0
@@ -14074,7 +14076,6 @@ tests/test-image-equivalence.sh			4	36	6b47b083cb63	STAY	ai-header		0				0
 tests/test-image-equivalence.sh			1	9	6c8b97dd77cf	STAY	local-scoped		0				0
 tests/test-image-equivalence.sh			1	13	73136d0edfc4	STAY	local-scoped		0				0
 tests/test-image-equivalence.sh			1	6	953d43538201	DROP	banner		0				0
-tests/test-image-equivalence.sh			1	10	af078ffa8892	STAY	local-scoped		0				0
 tests/test-image-equivalence.sh			1	8	b429187cf7f7	STAY	local-scoped		0				0
 tests/test-image-equivalence.sh			1	9	c7f8bbd975cf	STAY	inline-scoped		0				0
 tests/test-image-equivalence.sh			1	11	d1d6c04e56cf	STAY	local-scoped		0				0
@@ -18917,7 +18918,6 @@ tests/test-sync-dotfiles-native.py			2	29	176bba4c5120	STAY	midsize-why		0				0
 tests/test-sync-dotfiles-native.py			1	19	188eae1ae1bc	STAY	local-scoped		0				0
 tests/test-sync-dotfiles-native.py			1	10	1c7408c273ef	STAY	local-scoped		0				0
 tests/test-sync-dotfiles-native.py			1	17	1d336b915aeb	STAY	local-scoped		0				0
-tests/test-sync-dotfiles-native.py			1	15	25f012145d2d	STAY	local-scoped		0				0
 tests/test-sync-dotfiles-native.py			1	15	41ea3d1d8709	STAY	local-scoped		0				0
 tests/test-sync-dotfiles-native.py			1	14	4719fcdcb9cd	STAY	local-scoped		0				0
 tests/test-sync-dotfiles-native.py			1	17	77d48c70489b	STAY	local-scoped		0				0
@@ -47705,7 +47705,6 @@ usr/share/mios/mios.toml			1	13	011c098ebc45	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			6	66	0120327ef529	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			3	40	0129d967d650	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			6	66	012bb1ef5fee	MIGRATE	narrative-history		0				0
-usr/share/mios/mios.toml			1	7	0138627c7e54	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	21	013e363fd299	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	10	0140dffcd328	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	17	01471e52035c	STAY	inline-scoped		0				0
@@ -47760,6 +47759,7 @@ usr/share/mios/mios.toml			1	16	02d29c52ed24	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	20	02dce560b889	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	3	02dfef7d48c4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	02f12ea90882	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	16	02f6f81b3329	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	20	02f93657babf	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	03099a9ad0bb	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	29	030dc0cd8fa7	STAY	inline-scoped		0				0
@@ -47810,6 +47810,7 @@ usr/share/mios/mios.toml			2	11	05d3678b0daa	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	36	05e44a44507e	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	16	05e58c1af4ac	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	11	05f2475bc753	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	15	05feed26dde3	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	2	06052f64a793	DROP	banner		0				0
 usr/share/mios/mios.toml			4	71	0608e097e72e	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	10	0624b3d51585	STAY	inline-scoped		0				0
@@ -47879,7 +47880,6 @@ usr/share/mios/mios.toml			1	4	09172b364e16	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	09351e6958a1	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	09370f9deea4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	093c7ecc6623	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			2	30	0943f91156d6	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	29	094d29a27d22	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	18	09718ab670d8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	0973ca474154	STAY	inline-scoped		0				0
@@ -47991,6 +47991,7 @@ usr/share/mios/mios.toml			1	8	0ef1d59d8baa	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	33	0ef4ac42d116	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	16	0ef973a9abfe	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	74	0efc45e1b40a	MIGRATE	narrative-history		0				0
+usr/share/mios/mios.toml			1	8	0efc953256b1	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	26	0efe2b4462aa	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			4	42	0f00a1532ec3	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	9	0f02a4938c04	STAY	inline-scoped		0				0
@@ -48149,6 +48150,7 @@ usr/share/mios/mios.toml			1	12	166376f27d3a	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	3	1663ff1b6d45	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	166697a09612	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	167dfb45027e	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			2	29	168da54897cc	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			2	24	168e4a44402d	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	21	16d0e0088171	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	17	16ef00af379d	STAY	inline-scoped		0				0
@@ -48158,7 +48160,6 @@ usr/share/mios/mios.toml			5	65	16f9844928be	MIGRATE	narrative-rationale		0	usr/
 usr/share/mios/mios.toml			1	14	16f9bdc40772	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	12	17049bde3e1c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	7	171ac8b763ea	STAY	local-scoped		0				0
-usr/share/mios/mios.toml			1	4	17311bceeebe	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	80	173654e5c1ad	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:173654e5c1ad	80	0
 usr/share/mios/mios.toml			1	4	1736db9da5d5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	51	173bff9039bd	STAY	midsize-why		0				0
@@ -48252,6 +48253,7 @@ usr/share/mios/mios.toml			1	13	1b0693245806	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	1b06d7a7f50f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	1b06d7a7f50f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	2	1b11d7456816	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			4	50	1b17f2b719f5	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	27	1b1b7d2d47ce	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	34	1b1c9f25b180	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	1b2d611391f0	STAY	local-scoped		0				0
@@ -48294,6 +48296,7 @@ usr/share/mios/mios.toml			1	4	1c7e74472e3b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	30	1c82c7ef8494	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	50	1c8fc9a3498b	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	1c90aed0e329	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	12	1c91734cc7fc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	29	1c9887dd7afb	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			7	67	1ca1aeba12fa	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			5	62	1ca2011192de	MIGRATE	narrative-history		0				0
@@ -48467,7 +48470,6 @@ usr/share/mios/mios.toml			3	36	2423a45f8080	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	55	243724c7fc6a	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	4	2438c8895e2b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	24465a15c6d5	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	5	2466bfceccb3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	2476a952ba0c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	22	247b27af1e86	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	12	2492d9510c49	STAY	inline-scoped		0				0
@@ -48514,6 +48516,7 @@ usr/share/mios/mios.toml			1	10	26c9c1c6c264	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	20	26e1557020dc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	26e479a9e1a2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	34	271ff1aafe18	MIGRATE	midsize-narrative		0				0
+usr/share/mios/mios.toml			4	57	272ad5953798	MIGRATE	midsize-narrative		0				0
 usr/share/mios/mios.toml			1	120	27316db918b9	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	29	275ed930a2c2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	24	2761ae4a6c06	STAY	inline-scoped		0				0
@@ -48661,6 +48664,7 @@ usr/share/mios/mios.toml			1	7	2dc81763b638	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	10	2dd6b4ccfebb	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	21	2de4fbe6ac23	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	9	2deed0e0d940	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	14	2dfa43af4d1b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	2e006f34e63d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	2e04c3e31d41	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			6	62	2e091008c8d1	MIGRATE	narrative-rationale		0				0
@@ -49173,6 +49177,7 @@ usr/share/mios/mios.toml			1	26	444e822389d1	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	44556d97be94	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	44665a46babf	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	19	447141d10c58	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			2	23	4479fd414912	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	4	448607b06a55	DROP	banner		0				0
 usr/share/mios/mios.toml			1	11	448c2b5b7177	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	44a37977fcc6	STAY	inline-scoped		0				0
@@ -49245,7 +49250,6 @@ usr/share/mios/mios.toml			1	9	478bae122a6a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	34	478f8d9b7ab3	MIGRATE	fat-inline-narrative	note	0				0
 usr/share/mios/mios.toml			1	8	479ac98ab859	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	19	479e7ac5bd22	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	3	47a7c434a759	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	21	47b0243649d1	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	4801fdaa46ee	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			7	105	4829f00d4549	MIGRATE	narrative-rationale		0				0
@@ -49428,7 +49432,6 @@ usr/share/mios/mios.toml			8	139	4f806150cd9a	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	19	4f9b7f9a4dea	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	4f9c99108c18	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	44	4fa084055002	STAY	midsize-why		0				0
-usr/share/mios/mios.toml			7	86	4fa998a3c1db	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	5	4fad5e340014	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	16	4fae29a59142	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	33	4fc5f1686ea1	MIGRATE	fat-inline-narrative	note	0				0
@@ -49678,6 +49681,7 @@ usr/share/mios/mios.toml			1	4	5aeb887a8ed8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	5af5f392708a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	5afe6627be03	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	5b0111999e12	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			1	10	5b09032bb1b3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	5b09af82680d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	55	5b101b3ff13c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	5b1a5be13ef9	STAY	inline-scoped		0				0
@@ -49721,7 +49725,6 @@ usr/share/mios/mios.toml			1	26	5cad110b4a45	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	5caf1a2b90ea	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	6	5cb1221e1782	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	29	5cb15f038cb2	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	6	5cbac2c7a37f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	5cca68707823	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	32	5ce6933d3106	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	36	5ceab84b38bf	STAY	inline-scoped		0				0
@@ -49997,6 +50000,7 @@ usr/share/mios/mios.toml			3	55	680ad3ea9311	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			2	19	681984d98cb8	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	8	68264aacde93	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	6832451ac682	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	14	6834acbeda07	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	43	683cffdab8c9	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	8	683dd4409a89	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	1	684be438b04d	DROP	banner		0				0
@@ -50063,6 +50067,7 @@ usr/share/mios/mios.toml			1	11	6b2f5ab94be2	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	5	6b3730f6b200	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	6b3948b3a023	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	11	6b3d62cd4af8	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			1	6	6b4bb14288f9	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	29	6b65376ee578	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	52	6b6fc12d048b	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:6b6fc12d048b	52	0
 usr/share/mios/mios.toml			1	7	6b86adf0b37f	STAY	inline-scoped		0				0
@@ -50305,7 +50310,6 @@ usr/share/mios/mios.toml			1	3	733d92ec7ee6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	32	73422978c20b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	27	734c75bbd5b4	MIGRATE	fat-inline-narrative	note	0				0
 usr/share/mios/mios.toml			3	46	73580d6865e0	STAY	midsize-why		0				0
-usr/share/mios/mios.toml			1	3	7361004169cb	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	736471114a14	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	15	7367dc686b93	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			8	135	7380b0e641a9	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:7380b0e641a9	135	0
@@ -50389,7 +50393,6 @@ usr/share/mios/mios.toml			1	5	76c877f7e11f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	58	76e07fe01c43	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	76fae734fca7	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	10	7708fb6f76b8	STAY	local-scoped		0				0
-usr/share/mios/mios.toml			1	9	770d23869088	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	771ba50de8f4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	772a91cb015d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	7730cae9acb4	STAY	inline-scoped		0				0
@@ -50520,7 +50523,6 @@ usr/share/mios/mios.toml			1	37	7c633a09f77a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	7c643228e70b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	26	7c6477cc3881	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			4	50	7ca3195f29ab	STAY	midsize-why		0				0
-usr/share/mios/mios.toml			4	58	7cab7de2dcc9	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			7	83	7cb03bf6cafe	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:7cb03bf6cafe	83	0
 usr/share/mios/mios.toml			3	42	7cb3559c548a	MIGRATE	midsize-narrative		0				0
 usr/share/mios/mios.toml			1	16	7cbc9eccc273	STAY	inline-scoped		0				0
@@ -50955,6 +50957,7 @@ usr/share/mios/mios.toml			1	26	9029ab0c1f69	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	903c95da15ce	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	904367c4c7ea	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	12	9049ac8dda80	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			2	23	90576d300352	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	6	905ad25e9c20	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	905e03386f4c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	90783efa2aff	STAY	local-scoped		0				0
@@ -50972,6 +50975,7 @@ usr/share/mios/mios.toml			1	14	912b93238ad6	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	11	91417cca5e12	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	32	91431a585ef5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	914707bbb689	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	13	915569030384	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	17	9156b4052cbc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	44	915bd1d0c761	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	9162c4f12df2	STAY	inline-scoped		0				0
@@ -51024,7 +51028,6 @@ usr/share/mios/mios.toml			1	1	931eb6a23222	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	24	933c7843952e	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			7	111	933eed5a160d	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	6	936145e6dc1a	STAY	local-scoped		0				0
-usr/share/mios/mios.toml			1	11	937fa89e7540	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	938ffc836170	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	18	9399f3340229	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			7	82	939cbfc76d21	MIGRATE	narrative-history		0				0
@@ -51258,6 +51261,7 @@ usr/share/mios/mios.toml			1	12	9d56de9399ac	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	9	9d58a1809ded	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	49	9d71ac950297	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	24	9d7404f582a9	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	19	9d754c4eee8b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	57	9d79c0943108	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	7	9d7d3206058d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	9dbce791de09	STAY	local-scoped		0				0
@@ -51647,6 +51651,7 @@ usr/share/mios/mios.toml			1	18	ae0237405f1c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	37	ae2559be786b	MIGRATE	midsize-narrative		0				0
 usr/share/mios/mios.toml			1	19	ae366fc166c8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	ae423c6f8de0	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	3	ae4971f8ff13	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	20	ae4ae05eb81f	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	57	ae7d24a045e9	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	18	ae85ca0d796d	STAY	inline-scoped		0				0
@@ -51807,6 +51812,7 @@ usr/share/mios/mios.toml			1	8	b48b4eedaa66	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	b49bf43a381f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	25	b4e2a0d3b0a7	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	b4e77f2cb6c5	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	3	b4e88cabc0be	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	b4ea5cdb04fd	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	b4fa604ef963	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	36	b5013cb1ce39	STAY	inline-scoped		0				0
@@ -51824,7 +51830,6 @@ usr/share/mios/mios.toml			1	16	b59adb789080	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	4	b5acc6a3e3ee	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	b5acc6a3e3ee	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	b5ad563c2055	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			3	35	b5b6d6f7c115	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	15	b5be5d3ec026	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	b5bf5e2dc480	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	b5cc992f9700	STAY	inline-scoped		0				0
@@ -51860,7 +51865,6 @@ usr/share/mios/mios.toml			1	13	b7605cbd203b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	34	b7642a66974d	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	10	b77b148f5a84	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	37	b781800c6018	MIGRATE	midsize-narrative		0				0
-usr/share/mios/mios.toml			1	7	b7990bf990e7	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	b7a07ad31d6d	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	1	b7cb2d51ea47	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	2	b7d357490800	STAY	inline-scoped		0				0
@@ -51909,6 +51913,7 @@ usr/share/mios/mios.toml			1	19	b9a3126dc575	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			8	106	b9a8f2d03426	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			2	30	b9ab1f8c9df8	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			5	55	b9b56f7a6ff4	MIGRATE	midsize-narrative		0				0
+usr/share/mios/mios.toml			1	6	b9ba8ac576eb	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	b9bdbc4c63ea	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	b9c9b02ee4a4	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			3	33	b9d818f9cd93	STAY	midsize-why		0				0
@@ -52060,6 +52065,7 @@ usr/share/mios/mios.toml			1	16	c05ab5a30f7e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	c06ce69f4648	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	c07173b10775	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	c07d2a370b25	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			9	109	c0858cc99040	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	8	c08cf261fee9	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	c0ad94350dec	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	35	c0c01c673603	STAY	inline-scoped		0				0
@@ -52089,7 +52095,6 @@ usr/share/mios/mios.toml			1	8	c1a47c68b4a0	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	c1b2098b4553	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	c1b98a0eddd4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	c1cfbad43687	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	4	c1d391a85ad2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	c1d3ecc3e164	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	46	c1e144995467	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			11	83	c1ec5a2269f8	MIGRATE	narrative-rationale		0				0
@@ -52114,7 +52119,6 @@ usr/share/mios/mios.toml			1	14	c31faa85241d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	c3270536f91a	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	3	c327711fdec6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	c32c6410ebf5	STAY	local-scoped		0				0
-usr/share/mios/mios.toml			1	15	c3327fd28f34	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	17	c342d3765291	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	7	c35f467f1178	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	c36288938741	STAY	inline-scoped		0				0
@@ -52218,7 +52222,6 @@ usr/share/mios/mios.toml			1	11	c7b2bc8c6c26	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	c7b4d741f72a	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			5	42	c7b4d84b50b2	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	c7b65941634b	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	6	c7b74faecb55	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	46	c7bd3316e022	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			3	52	c7bfbbd9989c	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:c7bfbbd9989c	52	0
 usr/share/mios/mios.toml			1	13	c7c03b2402b8	STAY	local-scoped		0				0
@@ -52435,6 +52438,7 @@ usr/share/mios/mios.toml			7	95	d1e49b1b86d5	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	7	d1e730da5270	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	d1f26b45721b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	d1f44f896d64	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			2	24	d20bc38f3c5c	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			6	67	d2456988365f	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	4	d25f3213bbb3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	d27e269a63d1	STAY	inline-scoped		0				0
@@ -52493,6 +52497,7 @@ usr/share/mios/mios.toml			1	2	d4f940f2dac8	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	12	d52178c8951c	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			2	25	d52a9b54d09f	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	14	d53815e043bc	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			4	62	d53e32380f0c	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	77	d544230b6650	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	d5504dc6754d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	18	d55fea58ac13	STAY	local-scoped		0				0
@@ -52526,7 +52531,6 @@ usr/share/mios/mios.toml			1	3	d6a2602b97ea	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	23	d6a856effed2	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	22	d6a942d9dd3e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	d6be460e6823	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	4	d6c6420289a5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			10	94	d6cb288e3660	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:17a41992aa6e	94	0
 usr/share/mios/mios.toml			1	6	d6d952aa5e2d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	d70c708d987a	STAY	inline-scoped		0				0
@@ -52867,7 +52871,6 @@ usr/share/mios/mios.toml			6	65	e5beff6c634a	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			24	263	e5bf40f2388c	MIGRATE	narrative-history	adr-candidate	0	usr/share/doc/mios/manual/mios.md	mios-src:e5bf40f2388c	263	0
 usr/share/mios/mios.toml			1	6	e5cc8097c9df	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	e5dd5b0d9edc	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	7	e5ed044d2f7c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	e5f276172953	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	e5f4050e617b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	21	e5fe36556bd0	STAY	local-scoped		0				0
@@ -52925,7 +52928,6 @@ usr/share/mios/mios.toml			4	49	e838a816c416	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	14	e83b15a510ce	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	e83e240d51fe	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	e840a248c055	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	9	e853f3dd2704	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	e859739f3ad5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	e8665e3f952d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	e87dbd4abc36	STAY	inline-scoped		0				0
@@ -53037,7 +53039,6 @@ usr/share/mios/mios.toml			2	32	ecbcf62d250c	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	9	ecbfaf9ca258	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	ecc2502b3819	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	ece917495a64	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	4	ecfc92b56d5b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	ed12a99fdb51	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	45	ed27131c4ad4	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	8	ed2e89adb9ae	STAY	local-scoped		0				0
@@ -53090,11 +53091,11 @@ usr/share/mios/mios.toml			1	15	eefed8075396	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	37	ef03edc3c8c6	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			8	112	ef1cedbd7691	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	3	ef24a2aa8631	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	17	ef67a2bc186f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	26	ef694dbab478	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			5	95	ef6e3151f81b	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			4	69	ef9b6beebafd	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:ef9b6beebafd	69	0
 usr/share/mios/mios.toml			1	23	f007effd896f	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			2	29	f00af75caf38	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			5	45	f0111d977e07	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	f0150326ab16	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	20	f01d1b643e83	STAY	local-scoped		0				0
@@ -53141,6 +53142,7 @@ usr/share/mios/mios.toml			1	8	f1e3f5bfa1fc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	f1fb4c9a2675	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	40	f22900028b78	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	9	f22d6e06a68d	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	5	f233cf297603	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	21	f2357d9aebb6	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	16	f23a11c062ad	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	17	f24219bb5c33	STAY	local-scoped		0				0
@@ -53263,7 +53265,6 @@ usr/share/mios/mios.toml			1	12	f700038c6fdc	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	13	f728e333495c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	f72d0b05733d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	f730ce2baa97	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	5	f742a5a410b0	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	22	f7463e63b654	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	16	f74f8c5f783e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	f7547228f496	STAY	inline-scoped		0				0
@@ -53275,7 +53276,6 @@ usr/share/mios/mios.toml			1	11	f7850e6b9f20	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	f7a46e63a78f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	f7bd7cbcb5d1	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	50	f7c1b08dd424	STAY	midsize-why		0				0
-usr/share/mios/mios.toml			1	6	f7d4a24abcdf	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	f7d4acc1f4e7	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	6	f7da61d9b3b6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	f7dd361af36d	STAY	inline-scoped		0				0
@@ -53306,7 +53306,6 @@ usr/share/mios/mios.toml			1	6	f924fd45f861	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	f92c84759a42	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	f946ecd0ad4b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	f96daa855169	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	7	f9725b1c7f73	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	f976483e1932	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			18	280	f98583dde1df	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:f98583dde1df	280	0
 usr/share/mios/mios.toml			5	88	f98a33cfb7dc	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:f98a33cfb7dc	88	0
@@ -53355,7 +53354,6 @@ usr/share/mios/mios.toml			1	4	fb4a9429edab	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	fb588c82bed1	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	28	fb5a77722bc0	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	fb667e87eec9	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	4	fb6727f363eb	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	34	fb75916bc9e0	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	18	fb85744e4826	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	52	fb8f0582d0df	STAY	midsize-why		0				0

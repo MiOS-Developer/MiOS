@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Proves the one-core-image shape from mios.toml alone: [profiles] splits every package section and phase between the floor profile and [profiles.full.adds] (desktop, apps, users), the full profile is the floor plus those additions and nothing else, and the devcontainer, every devcontainer.json and the Codespace take the core image reference with no literal of their own. `--plant NAME` applies one defect in memory and exits 1 naming it.
+# AI-hint: Proves the one-core-image shape from mios.toml alone: [profiles] puts every package section and phase in exactly one of the floor profile, [profiles.full.adds] (desktop, apps, users), the extras and the non-image sections, the full profile is the floor plus those additions and nothing else, and the devcontainer, every devcontainer.json and the Codespace take the core image reference with no literal of their own. `--plant NAME` applies one defect in memory and exits 1 naming it.
 # AI-related: usr/share/mios/mios.toml, .devcontainer/Containerfile, .devcontainer/devcontainer.json, .devcontainer/codespaces/devcontainer.json, tools/ci-suites.py, src/mios-rs/mios-gate/src/profiles.rs
 """One core image (operator ruling 2026-12-19).
 
 The devcontainer, the Codespace and the IDE run the core image; the full MiOS
-image is that image plus the desktop, the apps and the users. Every name below
+image is that image plus the desktop, the apps and the users; extras and the
+non-image sections are in neither. Every name below
 is read from usr/share/mios/mios.toml: the floor profile, the default profile,
 the kinds of addition, the image keys and the devcontainer surfaces.
 
@@ -85,7 +86,9 @@ def profile_findings(data):
             out.append(f"[profiles.{default}.adds.{name}] is not a declared kind of addition "
                        f"([profiles.{default}.adds].kinds = {kinds}): the full image adds only those")
 
-    host_only = strings(profiles.get("host_only_sections")) or []
+    # Groups outside both images, each one SSOT list: extras (off by default) and non-image sections.
+    outside = {"section": [("extras_sections", "an extra"), ("non_image_sections", "a non-image section")],
+               "phase": [("extras_phases", "an extra")]}
     registry = {
         "section": [k for k, v in (data.get("packages") or {}).items() if isinstance(v, dict)],
         "phase": [p.get("name") for p in at(data, "build.phases.list") or [] if isinstance(p, dict)],
@@ -104,14 +107,23 @@ def profile_findings(data):
                 continue
             for name in listed:
                 owners.setdefault(name, []).append(f"[profiles.{default}.adds.{kind}].{adds_key}")
-        if what == "section":
-            for name in host_only:
-                owners.setdefault(name, []).append("[profiles].host_only_sections")
-        # The default profile's own selection is an addition outside every declared kind.
-        for name in strings(full.get(profile_key)) or []:
-            out.append(f"{what} {name!r} is named by [profiles.{default}].{profile_key} itself: the full image "
-                       f"adds only {kinds} ([profiles.{default}.adds]), and {name!r} is in none of them"
-                       + ("" if name in owners else f" and is not in the core image [profiles.{floor}] either"))
+        added = {n for n, where in owners.items() if any(".adds." in w for w in where)}
+        for list_key, _label in outside[what]:
+            listed = strings(profiles.get(list_key))
+            if listed is None:
+                out.append(f"[profiles].{list_key} is not a list of names")
+                continue
+            for name in listed:
+                owners.setdefault(name, []).append(f"[profiles].{list_key}")
+        # What the builder reads for the full image is its declared additions, no more and no less.
+        selected = strings(full.get(profile_key)) or []
+        for name in selected:
+            if name not in added:
+                out.append(f"{what} {name!r} is named by [profiles.{default}].{profile_key} itself: the full image "
+                           f"adds only {kinds} ([profiles.{default}.adds]), and {name!r} is in none of them")
+        for name in sorted(added - set(selected)):
+            out.append(f"{what} {name!r} is a declared addition ({owners[name][0]}) that [profiles.{default}].{profile_key} "
+                       f"does not select: the full image would be built without it")
         for name in sorted(owners):
             if name not in known:
                 out.append(f"{what} {name!r} ({owners[name][0]}) is not a registered {what}")
@@ -119,8 +131,9 @@ def profile_findings(data):
                 out.append(f"{what} {name!r} is claimed more than once: {', '.join(owners[name])}")
         for name in registry[what]:
             if name not in owners:
-                out.append(f"{what} {name!r} is neither in the core image ([profiles.{floor}].{profile_key}) nor a "
-                           f"declared addition of the full image ([profiles.{default}.adds]: {kinds})")
+                out.append(f"{what} {name!r} is in no group: not in the core image ([profiles.{floor}].{profile_key}), not a "
+                           f"declared addition of the full image ([profiles.{default}.adds]: {kinds}), not "
+                           + " and not ".join(f"{label} ([profiles].{key})" for key, label in outside[what]))
 
     # A core section must not need a section only the full image has.
     core_sections = set(strings(core.get("package_sections")) or [])
@@ -129,6 +142,9 @@ def profile_findings(data):
             if dep not in core_sections:
                 out.append(f"core section {name!r} requires section {dep!r}, which is outside the core image")
 
+    for name, table in tables.items():
+        if table.get("all"):
+            out.append(f"[profiles.{name}].all selects every section and phase, the extras included: no image is everything")
     if strings(full.get("extends")) != [floor]:
         out.append(f"[profiles.{default}].extends {full.get('extends')!r} must be exactly [{floor!r}]: the full image is built on the core image")
     for name, table in tables.items():
@@ -148,6 +164,11 @@ def profile_findings(data):
                 and target not in core_targets:
             out.append(f"image kind {target!r} ([build.images.{target}] layers on another image) is not a target of the "
                        f"core image [profiles.{floor}]")
+
+    baked = strings(at(data, "build.bake.core")) or []
+    for image in strings(core.get("bake_images")) or []:
+        if image not in baked:
+            out.append(f"[profiles.{floor}].bake_images names {image!r}, which [build.bake].core does not build or pull")
 
     carriers = at(data, "build.toolchain.profiles")
     if carriers != [floor]:
@@ -262,9 +283,22 @@ def plant(name, data, files):
         profiles[floor]["package_sections"].remove(section)
         profiles[default]["adds"]["planted-kind"] = {"sections": [section], "phases": []}
         return ["[profiles.%s.adds.planted-kind]" % default, "is not a declared kind of addition"]
-    if name == "core-section-unclassified":
+    if name == "section-in-no-group":
         gone = profiles[floor]["package_sections"].pop()
-        return [repr(gone), "is neither in the core image"]
+        return [repr(gone), "is in no group"]
+    if name == "extra-in-the-full-image":
+        extra = profiles["extras_sections"][0]
+        profiles[default].setdefault("package_sections", []).append(extra)
+        return [repr(extra), f"[profiles.{default}].package_sections itself"]
+    if name == "full-selects-everything":
+        profiles[default]["all"] = True
+        return [f"[profiles.{default}].all", "no image is everything"]
+    if name == "addition-not-selected":
+        gone = profiles[default]["phases"].pop()
+        return [repr(gone), "would be built without it"]
+    if name == "core-bakes-unknown-image":
+        profiles[floor].setdefault("bake_images", []).append("registry.invalid/planted:latest")
+        return ["'registry.invalid/planted:latest'", "[build.bake].core does not build or pull"]
     if name == "dev-profile-selects":
         other = next((k for k, v in profiles.items() if isinstance(v, dict) and k not in (floor, default)), None)
         if other is None:
@@ -275,7 +309,8 @@ def plant(name, data, files):
 
 
 PLANTS = ["move-ai-section-to-full", "devcontainer-base-full", "codespace-base-foreign",
-          "containerfile-default-literal", "full-adds-other-kind", "core-section-unclassified",
+          "containerfile-default-literal", "full-adds-other-kind", "section-in-no-group",
+          "extra-in-the-full-image", "full-selects-everything", "addition-not-selected", "core-bakes-unknown-image",
           "dev-profile-selects"]
 
 

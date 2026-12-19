@@ -3949,7 +3949,7 @@ fields = [
   { key = "colors.ansi_14_bright_cyan", label = "Terminal: bright cyan" },
   { key = "colors.ansi_15_bright_white", label = "Terminal: bright white" },
   { key = "packages.repos", text = "RPM Fusion + DNF plugin repos (most other packages depend on these)" },
-  { key = "packages.critical", text = "critical baseline: gnome-shell, podman, bootc, libvirt, kernel-core, firewalld, cockpit (do NOT disable)" },
+  { key = "packages.critical", text = "critical baseline: podman, bootc, libvirt, kernel-core, firewalld, cockpit (do NOT disable)" },
   { key = "packages.base", text = "selinux, firewalld, audit, fapolicyd, crowdsec, usbguard baseline" },
   { key = "packages.security", text = "audit, tpm2-tools, clevis, openscap, aide, nftables" },
   { key = "packages.utils", text = "lsof, jq, ripgrep, vim, tmux, fastfetch, htop" },
@@ -16150,9 +16150,9 @@ pkgs = [
 
 [packages.critical]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+# The core image's validation list. gnome-shell and gdm left it (operator ruling 2026-12-19):
+# GNOME is an extra ([profiles].extras_sections), and [packages.gnome] names both.
 pkgs = [
-    "gnome-shell",
-    "gdm",
     "podman",
     "bootc",
     "libvirt",
@@ -29145,116 +29145,146 @@ branding               = { images = "all" }
 equal = [["theme.cursor_windows.base_size", "theme.cursor_linux.size"]]   # shared identity values Windows and Linux images must match
 
 # Image profiles (ADR-0025, operator ruling 2026-12-19): there is ONE core image and it is
-# fully featured. The devcontainer, the Codespace, the cloud environment and the IDE all run
-# it ([image].core_ref). The full MiOS OCI image is built on it and adds only the desktop,
-# the apps and the users ([profiles.full.adds]). A profile selects phases from
-# [build.phases].list and sections from [packages]; `extends` unions a parent's selection.
-# `floor` is the profile every other one must contain. Read by `miosd build --list --profile`;
-# gates: check_profile_integrity, tests/test-core-is-devcontainer.py.
+# fully featured and bootable. The devcontainer, the Codespace, the cloud environment and
+# the IDE all run it ([image].core_ref). The full MiOS OCI image is built on it and adds only
+# the desktop, the apps and the users ([profiles.full.adds]). Extras are in neither image.
+# Every package section and phase is in exactly one of: [profiles.core], [profiles.full.adds],
+# [profiles].extras_*, [profiles].non_image_sections (tests/test-core-is-devcontainer.py).
+# A profile selects phases from [build.phases].list and sections from [packages]; `extends`
+# unions a parent's selection. `floor` is the profile every other one must contain. Read by
+# `miosd build --list --profile`; gate: check_profile_integrity.
 [profiles]
 default = "full"
-# Package lists of the Windows host and the dev VM: no image profile installs them.
-host_only_sections = ["windows", "dev_vm_essentials", "dev_overlay"]
+# Sections that belong to no image: no profile selects them and no bake installs them.
+non_image_sections = [
+    "windows",     # the Windows host's package list; it moves to the bootstrap repository (task 3838)
+    "dev_overlay", # names other sections for the dev overlay and holds no packages of its own
+]
+# Extras: off by default and in neither image. A build carries one only when an operator
+# adds it to the profile being built.
+extras_sections = [
+    "gnome", # the GNOME session: Hyprland is the default desktop
+    "moby",  # the Moby engine beside podman
+    "bloat", # optional extra applications
+]
+extras_phases = [
+    "moby-engine", # installs and configures the Moby engine
+]
 
 # floor = true marks the one profile every other profile must contain.
 # Each profile lists the image kinds it serves.
 [profiles.core]
 floor            = true
-summary          = "the one MiOS image: everything but the desktop, the apps and the users"
+summary          = "the one MiOS image: bootable and fully featured, without the desktop, the apps and the users"
 # Published as [image].core_ref: the base of every devcontainer, Codespace, cloud
 # environment and of the IDE ([ide].base_ref_key).
 targets          = ["devcontainer", "codespace", "cloud"]
 # Ruling Q1: sidecars are baked into the full image only; this profile skips the bake and
 # resolves bound-images.d from the registry. Read as MIOS_BAKE_BOUND_IMAGES; offline media keep [bootc_install].bound_images.
 bake             = 0
-# Every section and phase that [profiles.full.adds] does not name: the development userspace
-# and Rust toolchain ([build.toolchain].profiles), the agent stack, and the host plane (kernel,
-# boot, virtualisation, GPU compute, security, storage, Ceph, k3s, HA, Cockpit).
+# Operator ruling 2026-12-19: the core image bakes these sidecars only (the local registry,
+# mios-sys, the IDE, the AI lane, pgvector); every other [build.bake].core image is pulled on
+# first start. Declared here and checked against [build.bake].core; the bake phase does not
+# read it yet (bake = 0 still skips the whole bake), so today core bakes none.
+bake_images      = [
+    "docker.io/library/registry:3.1.2",
+    "localhost/mios-sys",
+    "localhost/mios-ide:latest",
+    "ghcr.io/mostlygeek/llama-swap:cpu",
+    "ghcr.io/mostlygeek/llama-swap:cuda",
+    "ghcr.io/mostlygeek/llama-swap:vulkan",
+    "docker.io/pgvector/pgvector:pg18",
+]
+# Everything the lists above and [profiles.full.adds] do not name: the development userspace
+# and Rust toolchain ([build.toolchain].profiles), the agent stack, the uid 1000 account, and
+# the host plane (kernel, boot, virtualisation, guests, every GPU stack, the greeter, security,
+# storage, Ceph, k3s, HA, Cockpit, Looking Glass, network discovery, the directory client).
 package_sections = [
-    "devcontainer", "repos", "base", "mcp", "agent_cli", "agent_cli_build", "crowdsec", "moby",
-    "uki", "sbom-tools", "k3s-selinux-build", "kernel", "gpu-amd-compute", "gpu-intel-compute",
-    "gpu-nvidia", "gpu-nvidia-runtime", "gpu-cdi-toolkits", "virt", "containers",
-    "build-toolchain", "self-build", "windows-cross-build", "boot", "cockpit", "security",
-    "guests", "storage", "ceph", "k3s", "ha", "utils", "cockpit-plugins-build",
-    "network-discovery", "updater", "ai", "critical", "nut", "docgen", "glibc-hwcaps-v3",
-    "glibc-hwcaps-v4", "tmux-desktop-build"
+    "dev_vm_essentials", "devcontainer", "repos", "base", "mcp", "agent_cli", "agent_cli_build",
+    "crowdsec", "uki", "sbom-tools", "k3s-selinux-build", "kernel", "gpu-mesa", "gpu-amd-compute",
+    "gpu-intel-compute", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-cdi-toolkits", "virt",
+    "containers", "build-toolchain", "self-build", "windows-cross-build", "boot", "cockpit",
+    "wintools", "security", "guests", "storage", "ceph", "k3s", "ha", "utils",
+    "looking-glass-build", "cockpit-plugins-build", "network-discovery", "updater", "freeipa",
+    "ai", "critical", "nut", "glibc-hwcaps-v3", "glibc-hwcaps-v4", "tuigreet-build",
+    "tmux-desktop-build", "console-pointer"
 ]
 phases           = [
     "system-files-overlay", "materialize-build-ctx", "local-rpm-mirror", "repos",
     "enable-external-repos", "kernel", "locale-theme", "user", "hostname", "podman-machine-compat",
-    "hardware", "virt", "akmod-guards", "gpu-passthrough", "cpu-affinity", "gpu-cdi-toolkits",
-    "nvidia-cdi-refresh", "vm-gating", "kdump-config", "dns-config", "subuid-alloc",
-    "generate-quadlets", "render-quadlets", "render-ports", "ceph-k3s", "k3s-selinux", "selinux",
-    "moby-engine", "fapolicyd-trust", "services", "chrony-render", "nut-render", "firewall-ports",
-    "firewall", "sshd-port", "init-service", "mios-dropin-fanout", "cosign-policy",
-    "uupd-installer", "hardening", "apply-boot-fixes", "enable-log-copy-service", "native-build",
-    "fonts", "bake-coderun-sandbox", "tools", "oh-my-posh", "bake-fan-control", "hermes-agent",
-    "model-prep", "kargs-render", "uki-render", "composefs-verity", "greenboot", "boot-config",
-    "distribution", "bake-plan", "oscap-compliance", "program-trust", "finalize", "generate-sbom",
+    "freeipa-client", "hardware", "virt", "akmod-guards", "gpu-passthrough", "cpu-affinity",
+    "gpu-cdi-toolkits", "nvidia-cdi-refresh", "vm-gating", "kdump-config", "dns-config",
+    "subuid-alloc", "generate-quadlets", "render-quadlets", "render-ports", "ceph-k3s",
+    "k3s-selinux", "selinux", "fapolicyd-trust", "services", "chrony-render", "nut-render",
+    "firewall-ports", "firewall", "sshd-port", "init-service", "mios-dropin-fanout",
+    "cosign-policy", "uupd-installer", "hardening", "apply-boot-fixes", "enable-log-copy-service",
+    "native-build", "fonts", "bake-coderun-sandbox", "tools", "oh-my-posh", "bake-fan-control",
+    "bake-portal", "bake-kvmfr", "bake-lookingglass-client", "hermes-agent", "model-prep",
+    "kargs-render", "uki-render", "composefs-verity", "greenboot", "boot-config", "distribution",
+    "bake-plan", "oscap-compliance", "program-trust", "finalize", "generate-sbom",
     "strip-build-toolchain", "export-sbom", "cleanup", "ssot-lint", "drift-checks", "postcheck"
 ]
 
-# To be deleted after one release: `dev` was the floor plus the development userspace, which
-# is core now. An empty alias so `--profile dev` and `bake-smoke.sh <image> dev` still resolve.
+# To be deleted (task 3835): `dev` was the floor plus the development userspace, which is
+# core now. An empty alias so `--profile dev` and `bake-smoke.sh <image> dev` still resolve.
 [profiles.dev]
 summary          = "alias of core, to be deleted"
 extends          = ["core"]
 
-# The full image is the core image plus [profiles.full.adds], and nothing else: every section
-# and phase is core's or is named below (tests/test-core-is-devcontainer.py proves the two
-# together are the whole registry, which is what `all` selects). End state, not built yet: this
-# image is built FROM the core image with a run of the added phases only.
+# The full image is the core image plus [profiles.full.adds], and nothing else. The two lists
+# here are what the builder reads; they must equal the union of the adds tables below
+# (tests/test-core-is-devcontainer.py), which say what kind each addition is. End state, not
+# built yet (task 3834): this image is built FROM the core image with a run of the added phases only.
 [profiles.full]
 summary = "the core image plus the desktop, the apps and the users"
 extends = ["core"]
-all     = true
 # Ruling Q1: the full image alone bakes the [build.bake].core sidecars (MIOS_BAKE_BOUND_IMAGES=1).
 bake    = 1
 targets = ["oci", "wsl2"]
+package_sections = [
+    "hyprland", "quickshell-build", "shaderglass", "gnome-flatpak-runtime", "phosh",
+    "remote-desktop", "rdp-server-build", "wayvnc-build", "gnome-core-apps", "gaming", "steam",
+    "xbox", "android", "docgen"
+]
+phases  = [
+    "gnome", "gnome-remote-desktop", "bake-hyprland", "bake-quickshell", "bake-wayvnc-upstream",
+    "bake-rdp-server", "bake-remote-login", "flatpak-env", "flatpak-bake", "accounts-db"
+]
 
 # What the full image adds over core, one table per kind the ruling allows; each entry says why
-# it is of that kind. Anything not named here is core.
+# it is of that kind.
 [profiles.full.adds]
 kinds = ["desktop", "apps", "users"]
 
 [profiles.full.adds.desktop]
 sections = [
-    "gnome",                 # the GNOME session
-    "gnome-flatpak-runtime", # the runtimes the desktop Flatpaks share
-    "gnome-core-apps",       # the GNOME core applications
-    "phosh",                 # the phone-shaped GNOME shell
-    "hyprland",              # the Hyprland session
+    "hyprland",              # the Hyprland compositor, the default desktop (its greeter packages belong to core and leave this section in the regrouping)
     "quickshell-build",      # build inputs of the Quickshell desktop shell
-    "tuigreet-build",        # build inputs of the graphical-seat greeter
-    "console-pointer",       # the pointer on the seat's console
     "shaderglass",           # the screen shader of the desktop
-    "gpu-mesa",              # Mesa: rendering for a display, where GPU compute stays in core
+    "gnome-flatpak-runtime", # the runtimes the desktop Flatpaks share
+    "phosh",                 # the phone-shaped shell
     "remote-desktop",        # the desktop shared over RDP and VNC
     "rdp-server-build",      # build inputs of the desktop RDP server
     "wayvnc-build",          # build inputs of the desktop VNC server
-    "looking-glass-build",   # build inputs of the Looking Glass guest display client
 ]
 phases = [
-    "gnome",                    # installs the GNOME session
-    "gnome-remote-desktop",     # configures GNOME's remote desktop
-    "bake-hyprland",            # builds the Hyprland session
-    "bake-quickshell",          # builds the desktop shell
-    "bake-portal",              # builds the Portal desktop app
-    "bake-kvmfr",               # the frame-relay module Looking Glass displays through
-    "bake-lookingglass-client", # builds the Looking Glass display client
-    "bake-wayvnc-upstream",     # builds the desktop VNC server
-    "bake-rdp-server",          # builds the desktop RDP server
-    "bake-remote-login",        # the graphical remote login
+    "gnome",                # installs the graphical apps and phosh (its GNOME session section is an extra)
+    "gnome-remote-desktop", # installs and configures the shared desktop
+    "bake-hyprland",        # builds the Hyprland session (it also builds the greeter, which belongs to core: split in the regrouping)
+    "bake-quickshell",      # builds the desktop shell
+    "bake-wayvnc-upstream", # builds the desktop VNC server
+    "bake-rdp-server",      # builds the desktop RDP server
+    "bake-remote-login",    # the graphical remote login
 ]
 
 [profiles.full.adds.apps]
 sections = [
-    "gaming",   # game launchers and tools
-    "steam",    # Steam
-    "xbox",     # Xbox controller drivers for games
-    "android",  # Android apps
-    "wintools", # Windows applications under Wine
-    "bloat",    # optional extra applications, off by default
+    "gnome-core-apps", # the graphical applications (its terminal tools belong to core and move to utils in the regrouping)
+    "gaming",          # game launchers and tools
+    "steam",           # Steam
+    "xbox",            # Xbox controller drivers for games
+    "android",         # Android apps
+    "docgen",          # LibreOffice (pandoc belongs to core and leaves this section in the regrouping)
 ]
 phases = [
     "flatpak-env",  # the Flatpak application environment
@@ -29263,11 +29293,9 @@ phases = [
 
 [profiles.full.adds.users]
 sections = [
-    "freeipa", # the directory client that brings in people
 ]
 phases = [
-    "accounts-db",    # the accounts of the people in the login database
-    "freeipa-client", # enrols the machine in the people directory
+    "accounts-db", # the operator accounts of the people in the login database
 ]
 
 # Every way MiOS can be deployed, named once. The targets and recipes existed;

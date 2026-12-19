@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5511,
-  "total_metadata_entries": 4307,
-  "total_hints": 4301,
+  "total_files_scanned": 5512,
+  "total_metadata_entries": 4308,
+  "total_hints": 4302,
   "total_functions_indexed": 3525,
   "total_related_links": 9489,
   "entries": [
@@ -9401,7 +9401,7 @@
     },
     {
       "path": "tests/test-core-is-devcontainer.py",
-      "hint": "Proves the one-core-image shape from mios.toml alone: [profiles] splits every package section and phase between the floor profile and [profiles.full.adds] (desktop, apps, users), the full profile is the floor plus those additions and nothing else, and the devcontainer, every devcontainer.json and the Codespace take the core image reference with no literal of their own. `--plant NAME` applies one defect in memory and exits 1 naming it.",
+      "hint": "Proves the one-core-image shape from mios.toml alone: [profiles] puts every package section and phase in exactly one of the floor profile, [profiles.full.adds] (desktop, apps, users), the extras and the non-image sections, the full profile is the floor plus those additions and nothing else, and the devcontainer, every devcontainer.json and the Codespace take the core image reference with no literal of their own. `--plant NAME` applies one defect in memory and exits 1 naming it.",
       "related": [
         "usr/share/mios/mios.toml",
         ".devcontainer/Containerfile",

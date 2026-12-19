@@ -514,21 +514,38 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
     },
     "profiles": {
       "default": "full",
-      "host_only_sections": [
+      "non_image_sections": [
         "windows",
-        "dev_vm_essentials",
         "dev_overlay"
+      ],
+      "extras_sections": [
+        "gnome",
+        "moby",
+        "bloat"
+      ],
+      "extras_phases": [
+        "moby-engine"
       ],
       "core": {
         "floor": true,
-        "summary": "the one MiOS image: everything but the desktop, the apps and the users",
+        "summary": "the one MiOS image: bootable and fully featured, without the desktop, the apps and the users",
         "targets": [
           "devcontainer",
           "codespace",
           "cloud"
         ],
         "bake": 0,
+        "bake_images": [
+          "docker.io/library/registry:3.1.2",
+          "localhost/mios-sys",
+          "localhost/mios-ide:latest",
+          "ghcr.io/mostlygeek/llama-swap:cpu",
+          "ghcr.io/mostlygeek/llama-swap:cuda",
+          "ghcr.io/mostlygeek/llama-swap:vulkan",
+          "docker.io/pgvector/pgvector:pg18"
+        ],
         "package_sections": [
+          "dev_vm_essentials",
           "devcontainer",
           "repos",
           "base",
@@ -536,11 +553,11 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           "agent_cli",
           "agent_cli_build",
           "crowdsec",
-          "moby",
           "uki",
           "sbom-tools",
           "k3s-selinux-build",
           "kernel",
+          "gpu-mesa",
           "gpu-amd-compute",
           "gpu-intel-compute",
           "gpu-nvidia",
@@ -553,6 +570,7 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           "windows-cross-build",
           "boot",
           "cockpit",
+          "wintools",
           "security",
           "guests",
           "storage",
@@ -560,16 +578,19 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           "k3s",
           "ha",
           "utils",
+          "looking-glass-build",
           "cockpit-plugins-build",
           "network-discovery",
           "updater",
+          "freeipa",
           "ai",
           "critical",
           "nut",
-          "docgen",
           "glibc-hwcaps-v3",
           "glibc-hwcaps-v4",
-          "tmux-desktop-build"
+          "tuigreet-build",
+          "tmux-desktop-build",
+          "console-pointer"
         ],
         "phases": [
           "system-files-overlay",
@@ -582,6 +603,7 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           "user",
           "hostname",
           "podman-machine-compat",
+          "freeipa-client",
           "hardware",
           "virt",
           "akmod-guards",
@@ -599,7 +621,6 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           "ceph-k3s",
           "k3s-selinux",
           "selinux",
-          "moby-engine",
           "fapolicyd-trust",
           "services",
           "chrony-render",
@@ -620,6 +641,9 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           "tools",
           "oh-my-posh",
           "bake-fan-control",
+          "bake-portal",
+          "bake-kvmfr",
+          "bake-lookingglass-client",
           "hermes-agent",
           "model-prep",
           "kargs-render",
@@ -652,11 +676,38 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
         "extends": [
           "core"
         ],
-        "all": true,
         "bake": 1,
         "targets": [
           "oci",
           "wsl2"
+        ],
+        "package_sections": [
+          "hyprland",
+          "quickshell-build",
+          "shaderglass",
+          "gnome-flatpak-runtime",
+          "phosh",
+          "remote-desktop",
+          "rdp-server-build",
+          "wayvnc-build",
+          "gnome-core-apps",
+          "gaming",
+          "steam",
+          "xbox",
+          "android",
+          "docgen"
+        ],
+        "phases": [
+          "gnome",
+          "gnome-remote-desktop",
+          "bake-hyprland",
+          "bake-quickshell",
+          "bake-wayvnc-upstream",
+          "bake-rdp-server",
+          "bake-remote-login",
+          "flatpak-env",
+          "flatpak-bake",
+          "accounts-db"
         ],
         "adds": {
           "kinds": [
@@ -666,29 +717,20 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           ],
           "desktop": {
             "sections": [
-              "gnome",
-              "gnome-flatpak-runtime",
-              "gnome-core-apps",
-              "phosh",
               "hyprland",
               "quickshell-build",
-              "tuigreet-build",
-              "console-pointer",
               "shaderglass",
-              "gpu-mesa",
+              "gnome-flatpak-runtime",
+              "phosh",
               "remote-desktop",
               "rdp-server-build",
-              "wayvnc-build",
-              "looking-glass-build"
+              "wayvnc-build"
             ],
             "phases": [
               "gnome",
               "gnome-remote-desktop",
               "bake-hyprland",
               "bake-quickshell",
-              "bake-portal",
-              "bake-kvmfr",
-              "bake-lookingglass-client",
               "bake-wayvnc-upstream",
               "bake-rdp-server",
               "bake-remote-login"
@@ -696,12 +738,12 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
           },
           "apps": {
             "sections": [
+              "gnome-core-apps",
               "gaming",
               "steam",
               "xbox",
               "android",
-              "wintools",
-              "bloat"
+              "docgen"
             ],
             "phases": [
               "flatpak-env",
@@ -709,12 +751,9 @@ footer{color:var(--muted);padding:var(--gap) calc(var(--gap)*2) calc(var(--gap)*
             ]
           },
           "users": {
-            "sections": [
-              "freeipa"
-            ],
+            "sections": [],
             "phases": [
-              "accounts-db",
-              "freeipa-client"
+              "accounts-db"
             ]
           }
         }
