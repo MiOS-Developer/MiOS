@@ -4243,11 +4243,11 @@ PYEOF
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "return eligible[:count if count % 2 else count - 1]"
+old = "    return count if count % 2 else count - 1\n"
 assert s.count(old) == 1, "the voter-count line moved -- the mutation would prove nothing"
-open(p, "w").write(s.replace(old, "return eligible[:count]"))
+open(p, "w").write(s.replace(old, "    return count\n"))
 PYEOF
-    _k3c_expect "a fleet of ${full} machines with 1 ineligible ($(( full - 1 )) eligible) runs $(( full - 1 )) servers" "the even-membership voter rule planted back"
+    _k3c_expect "a fleet of ${full} machines with 1 ineligible ($(( full - 1 )) eligible), sized for ${full} servers, runs $(( full - 1 )) " "the even-membership voter rule planted back"
     # The old refusal: only reached with a roster.
     python3 - "$proj" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
 import sys
