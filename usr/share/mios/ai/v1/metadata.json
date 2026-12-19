@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5511,
-  "total_metadata_entries": 4307,
-  "total_hints": 4301,
+  "total_files_scanned": 5512,
+  "total_metadata_entries": 4308,
+  "total_hints": 4302,
   "total_functions_indexed": 3525,
-  "total_related_links": 9489,
+  "total_related_links": 9493,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -12960,7 +12960,7 @@
     },
     {
       "path": "tests/test-postcheck-kargs.sh",
-      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.",
+      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail. Also the owner-login gate: a locked login passes, a baked password fails, the account is the layered SSOT's, and an unreadable SSOT fails closed.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -15424,6 +15424,20 @@
       "related": [
         "usr/libexec/mios/sec/panic_rollback.py",
         "tests/test-sec.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-2476-iso-source-gate.py",
+      "hint": "Task 2476 -- `installation/field-image.sh build` stops at an image source that is unreachable or has the wrong SHA-256, naming the URL and the expected digest; a local HTTP server stands in for the publisher (no network, no real ISO).",
+      "related": [
+        "installation/field-image.sh",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/mios-build/src/field_hypervisor.rs",
+        "tests/test-usb-format.py"
       ],
       "functions": [],
       "doc": null,

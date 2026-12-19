@@ -535,7 +535,10 @@ k3s.cluster.token_file  MIOS_K3S_CLUSTER_TOKEN_FILE
 k3s.cluster.flannel_iface  MIOS_K3S_CLUSTER_FLANNEL_IFACE
 k3s.cluster.tls_san  MIOS_K3S_CLUSTER_TLS_SAN
 k3s.cluster.etcd_snapshot_retention  MIOS_K3S_CLUSTER_ETCD_SNAPSHOT_RETENTION
+k3s.cluster.storage_classes  MIOS_K3S_CLUSTER_STORAGE_CLASSES
 k3s.cluster.server_storage  MIOS_K3S_CLUSTER_SERVER_STORAGE
+k3s.cluster.unlisted_storage  MIOS_K3S_CLUSTER_UNLISTED_STORAGE
+k3s.cluster.servers  MIOS_K3S_CLUSTER_SERVERS
 k3s.tailscale_operator.enabled  MIOS_K3S_TAILSCALE_OPERATOR_ENABLED
 k3s.tailscale_operator.repo  MIOS_K3S_TAILSCALE_OPERATOR_REPO
 k3s.tailscale_operator.chart  MIOS_K3S_TAILSCALE_OPERATOR_CHART
@@ -549,7 +552,6 @@ k3s.tailscale_operator.oauth_secret_dir  MIOS_K3S_TAILSCALE_OPERATOR_OAUTH_SECRE
 k3s.tailscale_operator.services.open-webui.enabled  MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_ENABLED
 k3s.tailscale_operator.services.open-webui.kind  MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_KIND
 k3s.tailscale_operator.services.open-webui.workload  MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_WORKLOAD
-k3s.tailscale_operator.services.open-webui.namespace  MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_NAMESPACE
 k3s.tailscale_operator.services.open-webui.port_key  MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_PORT_KEY
 k3s.manifests.output_dir  MIOS_K3S_MANIFESTS_OUTPUT_DIR
 k3s.manifests.namespace  MIOS_K3S_MANIFESTS_NAMESPACE
@@ -14832,6 +14834,7 @@ containers.mios-radosgw.Unit.ConditionVirtualization  MIOS_CONTAINERS_MIOS_RADOS
 containers.mios-radosgw.Unit.Description  MIOS_CONTAINERS_MIOS_RADOSGW_UNIT_DESCRIPTION
 containers.mios-radosgw.Unit.Documentation  MIOS_CONTAINERS_MIOS_RADOSGW_UNIT_DOCUMENTATION
 containers.mios-radosgw.Unit.Wants  MIOS_CONTAINERS_MIOS_RADOSGW_UNIT_WANTS
+containers.mios-ide.Container.RunInit  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_RUNINIT
 containers.mios-ide.Container.ContainerName  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_CONTAINERNAME
 containers.mios-ide.Container.Image  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_IMAGE
 containers.mios-ide.Container.Pull  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_PULL
@@ -16822,6 +16825,11 @@ docs.sanitize.redact_patterns  MIOS_DOCS_SANITIZE_REDACT_PATTERNS
 docs.sanitize.redact_with  MIOS_DOCS_SANITIZE_REDACT_WITH
 docs.sanitize.path_rewrites  MIOS_DOCS_SANITIZE_PATH_REWRITES
 docs.boilerplate.what-mios-is  MIOS_DOCS_BOILERPLATE_WHAT_MIOS_IS
+docs.near_duplicates.threshold_percent  MIOS_DOCS_NEAR_DUPLICATES_THRESHOLD_PERCENT
+docs.near_duplicates.min_lines  MIOS_DOCS_NEAR_DUPLICATES_MIN_LINES
+docs.near_duplicates.sources  MIOS_DOCS_NEAR_DUPLICATES_SOURCES
+docs.near_duplicates.canonical  MIOS_DOCS_NEAR_DUPLICATES_CANONICAL
+docs.near_duplicates.allow  MIOS_DOCS_NEAR_DUPLICATES_ALLOW
 docs.signals.why  MIOS_DOCS_SIGNALS_WHY
 docs.signals.narrative  MIOS_DOCS_SIGNALS_NARRATIVE
 docs.signals.fact  MIOS_DOCS_SIGNALS_FACT

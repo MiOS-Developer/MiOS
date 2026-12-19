@@ -205,6 +205,26 @@ fn curl(url: &str, dest: Option<&Path>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Downloads `url` to `cached` unless it is already there, and keeps the file only if it has
+/// the digest `expected`. Every failure names the URL and the expected digest. A download
+/// that fails is never replaced by an older copy, and a cached copy is reported when used.
+pub fn fetch_iso(url: &str, cached: &Path, expected: &str) -> Result<String, String> {
+    let source = format!("source {url}, expected SHA-256 {expected}");
+    if cached.is_file() {
+        eprintln!("{NAME}: not downloading, using the cached {} ({source})", cached.display());
+        return verify_iso(cached, expected).map_err(|e| format!("{e} ({source}; delete the file and try again)"));
+    }
+    let part = cached.with_extension("part");
+    let fetched = curl(url, Some(&part))
+        .map_err(|e| format!("download failed: {e} ({source})"))
+        .and_then(|_| verify_iso(&part, expected).map_err(|e| format!("{e} ({source})")));
+    let digest = fetched.inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
+    std::fs::rename(&part, cached).map_err(|e| format!("{}: {e}", cached.display()))?;
+    Ok(digest)
+}
+
 /// Resolves, downloads (once), verifies, writes the recipe and SBOM, and runs
 /// `sysrescue-customize --auto`. Returns the customised ISO.
 pub fn build(config: &toml::Value, output: &Path) -> Result<PathBuf, String> {
@@ -215,10 +235,7 @@ pub fn build(config: &toml::Value, output: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
     let cached = output.join(&name);
     let expected = expected_digest(&curl(&format!("{base}/{release}/{name}.sha256"), None)?, &name)?;
-    if !cached.is_file() {
-        curl(&format!("{base}/{release}/{name}"), Some(&cached))?;
-    }
-    let digest = verify_iso(&cached, &expected)?;
+    let digest = fetch_iso(&format!("{base}/{release}/{name}"), &cached, &expected)?;
     let recipe = output.join("recipe");
     write_recipe(config, &recipe)?;
     let dest = output.join(format!("mios-hypervisor-{release}.iso"));
@@ -297,5 +314,47 @@ mod tests {
         let d = "a".repeat(64);
         assert_eq!(expected_digest(&format!("{d}  x.iso\n"), "x.iso").unwrap(), d);
         assert!(expected_digest(&format!("{d}  y.iso\n"), "x.iso").is_err());
+    }
+
+    /// A local file stands in for upstream: no network and no real ISO.
+    fn source(dir: &Path, body: &[u8]) -> (String, String) {
+        let file = dir.join("upstream.iso");
+        std::fs::write(&file, body).unwrap();
+        (format!("file://{}", file.display()), file_digest(&file).unwrap())
+    }
+
+    #[test]
+    fn good_source_is_kept_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, digest) = source(dir.path(), b"good");
+        let cached = dir.path().join("cached.iso");
+        assert_eq!(fetch_iso(&url, &cached, &digest).unwrap(), digest);
+        assert_eq!(std::fs::read(&cached).unwrap(), b"good");
+        assert_eq!(fetch_iso("file:///nonexistent/gone.iso", &cached, &digest).unwrap(), digest);
+    }
+
+    #[test]
+    fn unreachable_source_names_url_and_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, digest) = (format!("file://{}/missing.iso", dir.path().display()), "b".repeat(64));
+        let cached = dir.path().join("cached.iso");
+        let err = fetch_iso(&url, &cached, &digest).unwrap_err();
+        assert!(err.contains("download failed") && err.contains(&url) && err.contains(&digest), "{err}");
+        assert!(!cached.exists() && !cached.with_extension("part").exists());
+    }
+
+    #[test]
+    fn mismatched_source_names_url_and_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _) = source(dir.path(), b"tampered");
+        let digest = "c".repeat(64);
+        let cached = dir.path().join("cached.iso");
+        let err = fetch_iso(&url, &cached, &digest).unwrap_err();
+        assert!(err.contains("sha256 mismatch") && err.contains(&url) && err.contains(&digest), "{err}");
+        assert!(!cached.exists() && !cached.with_extension("part").exists());
+        // A stale cached copy is refused the same way, and is not silently replaced.
+        std::fs::write(&cached, b"stale").unwrap();
+        let err = fetch_iso(&url, &cached, &digest).unwrap_err();
+        assert!(err.contains("sha256 mismatch") && err.contains(&url) && err.contains(&digest), "{err}");
     }
 }
