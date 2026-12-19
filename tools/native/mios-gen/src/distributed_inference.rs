@@ -595,6 +595,15 @@ pub struct Policy {
     #[serde(default)]
     #[cfg_attr(not(test), allow(dead_code))]
     pub give_way_lanes: Vec<String>,
+    /// [llamacpp.distributed.rpc_workers] and [llamacpp.distributed.vulkan]: the per-lane RPC workers and the Vulkan
+    /// probe, read by the worker units. Part of the table so the table parses as a whole; the policy itself
+    /// does not use them.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub rpc_workers: Value,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub vulkan: Value,
     #[serde(skip)]
     pub native_vram_reserve_mib: u64,
 }
