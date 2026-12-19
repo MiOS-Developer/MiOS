@@ -4972,9 +4972,12 @@ extensions = [".go"]
 globs = ["tests/fixtures/*"]
 reason = "Upstream test fixtures verifying integration with external CLI/APIs retain their native upstream source language."
 
+# A row here means "a file is generated": `generator` is the path of the program that
+# writes it, `output` the tracked file(s), `check` the drift check that regenerates and
+# diffs, `consumer` the validator of whatever reads the file. A check that only audits
+# (a verdict, no file) is a drift check and nothing more; it does not belong on this table.
 [laws.projection_registry]
 surfaces = [
-  { generator = "[rust.categories] in usr/share/mios/mios.toml", check = "check_rust_categories", output = "[build.native.categories.<role>].binaries" },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5002,14 +5005,15 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
   { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/repart.d/50-root.conf", consumer = "unit-file", consumer_paths = ["usr/lib/repart.d/50-root.conf"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/image-builder/bootc/disk.yaml", consumer = "yaml-parse", consumer_paths = ["usr/lib/image-builder/bootc/disk.yaml"] },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
   { generator = "tools/native/mios-gen/src/atlas.rs", check = "check_mios_atlas", output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html (its mios-ssot data block, from [atlas] and [layers])", consumer = "html-json-block", consumer_paths = ["usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"] },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_uki_cmdline_projection", output = "usr/lib/kernel/cmdline" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_unit_projection", output = "usr/lib/systemd/system/, usr/lib/systemd/user/ and their drop-ins (every shipped unit, from [units.*] and [user_units.*]; CLI: mios-unit-gen --check, --selftest, --write)" },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_unit_projection", output = "usr/lib/systemd/system/, usr/lib/systemd/user/ and their drop-ins (every shipped unit, from [units.*] and [user_units.*]; CLI: mios-unit-gen --check, --selftest, --write)", consumer = "unit-file", consumer_paths = ["usr/lib/systemd/system/*.service", "usr/lib/systemd/system/*.socket", "usr/lib/systemd/system/*.timer", "usr/lib/systemd/system/*.target", "usr/lib/systemd/system/*.path", "usr/lib/systemd/system/*.mount", "usr/lib/systemd/system/*.slice", "usr/lib/systemd/system/*.d/*.conf", "usr/lib/systemd/user/*.service", "usr/lib/systemd/user/*.path", "usr/lib/systemd/user/*.timer", "usr/lib/systemd/user/*.target", "usr/lib/systemd/user/*.d/*.conf"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_manpages", output = "usr/share/man/" },
   { generator = "tools/native/mios-task/src/overrides.rs", check = "check_task_store", output = "TASKS.md (rendered from tasks.jsonl)" },
   { generator = "tools/native/mios-size-ceiling/src/main.rs", check = "check_size_ceiling", output = "usr/share/mios/mios.toml [legibility].max_tracked_mb" },
@@ -5040,11 +5044,8 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/dotfiles_sync.rs", check = "check_dotfiles_projection", output = ".dotfiles/{vscode,code-server}/settings.json byte copies, the client-portable settings of .devcontainer/devcontainer.json and *.code-workspace (mios-gen sync-dotfiles, which replaced tools/sync-dotfiles.py)" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_dotfiles_projection", output = "the Python-compatible JSON rendering (json.dumps indent=2, ensure_ascii) of the sync-dotfiles settings projections" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_ai_metadata_fresh", output = "the Python-compatible JSON rendering of usr/share/mios/ai/v1/metadata.json" },
-  { generator = "usr/libexec/mios/mios-new", check = "check_template_conformance", output = "new files scaffolded from usr/share/mios/templates/ (mios new <type>, Law 16)" },
-  { generator = "tools/native/mios-template-conform/src/main.rs", check = "check_template_conformance", output = "the [templates.<type>] conformance verdict over every tracked file of a templated type (Law 16)" },
-  { generator = "tools/native/mios-template-compile/src/main.rs", check = "check_templates_compilation", output = "the round-trip compile of usr/share/mios/templates/ (every template parses and validates)" },
-  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)" },
-  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)" },
+  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)", consumer = "k8s-manifest", consumer_paths = ["usr/share/mios/k3s-workloads/*.yaml"] },
+  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)", consumer = "ini-unique", consumer_paths = ["usr/lib/wsl.conf"] },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
@@ -5053,9 +5054,14 @@ surfaces = [
 # `check_projection_registry` (forward only) never asked. Single `*`, final
 # path segment only; a pattern the matcher cannot express is a hard error, not
 # a silent widening.
+# The mios-gen crate is not globbed: it also holds runtime tools and libraries, and a
+# filename cannot tell them from a projector. Its scope is a fact: the modules a
+# [generation.sync] step reaches through `sync_dispatch` (an arm that calls no module
+# counts as the dispatcher file itself).
+sync_tool = "mios-gen"
+sync_dispatch = "tools/native/mios-gen/src/main.rs"
 generator_globs = [
   "tools/generate-*.py", "tools/render-*.py", "tools/gen-*.py",
-  "tools/native/mios-gen/src/*.rs",
   "tools/native/mios-unit-gen/src/lib*.rs",
   "tools/native/mios-bake-plan/src/main*.rs",
   "tools/native/generate-names-registry/src/main*.rs",
@@ -5069,12 +5075,8 @@ generator_globs = [
 
 # Shrink-only. A generator belongs here ONLY if it projects nothing tracked, and
 # then with the reason spelled out -- a bare name would make this a count.
-exempt = [
-  { generator = "tools/native/mios-gen/src/hyprland_build.rs", reason = "builds the patched compositor RPM from the installed SRPM and [desktop.hyprland.compositor].patches; its only output is the RPM in --out (never a tracked file), and every patch is checked against the pristine source before the build" },
-  { generator = "tools/native/mios-gen/src/rpm_artifacts.rs", reason = "signs, retains and seals the custom RPMs a bake or fleet transaction built; it writes only those RPMs and their manifest under the --out/retention directories it is given (never a tracked file)" },
-  { generator = "tools/native/mios-gen/src/source_stage.rs", reason = "stages the root-overlay source and the exact-release Git seed into the image root during the Containerfile build; its outputs exist only in the built image, never in the tracked tree" },
-]
-max_exempt = 3
+exempt = []
+max_exempt = 0
 
 # Consumer leg. Every `surfaces` row names the validator its CONSUMER runs
 # (`consumer`, with `consumer_paths` globs of the rendered output); the gate
@@ -5145,6 +5147,26 @@ kind = "parse-json"
 
 [laws.projection_registry.consumers.toml-parse]
 kind = "parse-toml"
+
+[laws.projection_registry.consumers.yaml-parse]
+kind = "parse-yaml"
+
+[laws.projection_registry.consumers.k8s-manifest]
+kind = "parse-yaml"   # the API server is the real reader and a gate never reaches a cluster: every document parses and says what it is
+require = ["apiVersion", "kind", "metadata"]
+
+[laws.projection_registry.consumers.unit-file]
+kind = "parse-ini"   # systemd's file syntax: [Section], key=value, # or ; comments, backslash continuation; repeated keys are legal
+
+[laws.projection_registry.consumers.ini-unique]
+kind = "parse-ini"   # the same syntax where a repeated section or key is an error (wsl.conf)
+unique = true
+
+# For a row whose output set is legitimately empty today. Not an exemption: no list, no
+# ceiling. Its consumer_paths must match nothing, and the first file that appears fails
+# the row until it names the consumer that reads that file.
+[laws.projection_registry.consumers.empty-set]
+kind = "empty-set"
 
 [laws.projection_registry.consumers.html-json-block]
 kind = "html-json-block"   # every <script type="application/json"> block, and the JSON of every <script data-ssot> `window.X = ...;` block, parses

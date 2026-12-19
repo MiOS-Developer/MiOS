@@ -26,8 +26,17 @@ fn tree(
     for g in on_disk {
         fs::write(dir.join(g), "#!/usr/bin/env python3\n").unwrap();
     }
+    // The sync-derived half of the scope: one step, one arm that does its work
+    // in the dispatcher itself, registered like any other generator.
+    fs::create_dir_all(dir.join("gen")).unwrap();
+    fs::write(
+        dir.join("gen/main.rs"),
+        "enum Commands {\n    Inline,\n}\nfn main() { if let Commands::Inline = c {} }\n",
+    )
+    .unwrap();
     let body: String = defined_checks
         .iter()
+        .chain(["check_sync"].iter())
         .map(|c| format!("{c}() {{\n    true\n}}\n"))
         .collect();
     fs::write(
@@ -53,8 +62,11 @@ fn tree(
     fs::write(
         dir.join("usr/share/mios/mios.toml"),
         format!(
-            "[laws.projection_registry]\nsurfaces = [\n{rows}]\n\
-             generator_globs = [{gl}]\nexempt = [\n{ex}]\nmax_exempt = {max_exempt}\n"
+            "[laws.projection_registry]\nsurfaces = [\n{rows}  \
+             {{ generator = \"gen/main.rs\", check = \"check_sync\", output = \"usr/share/s\" }},\n]\n\
+             generator_globs = [{gl}]\nexempt = [\n{ex}]\nmax_exempt = {max_exempt}\n\
+             sync_tool = \"gen\"\nsync_dispatch = \"gen/main.rs\"\n\
+             [[generation.sync.steps]]\nid = \"s\"\ncalls = [{{ tool = \"gen\", args = [\"inline\"] }}]\n"
         ),
     )
     .unwrap();
@@ -90,7 +102,8 @@ fn a_fully_registered_tree_is_clean() {
     );
     let (code, text) = run(d.path());
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("2 generator(s) in scope"), "{text}");
+    // The two globbed generators and the fixture's sync dispatcher.
+    assert!(text.contains("3 generator(s) in scope"), "{text}");
 }
 
 #[test]
