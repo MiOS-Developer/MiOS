@@ -4,7 +4,6 @@
 
 : "${ROLE_CONF:=${MIOS_ETC_DIR:-/etc/mios}/role.conf}"
 : "${BLADE_D:=${MIOS_ETC_DIR:-/etc/mios}/blade.d}"
-: "${NODE_D:=${MIOS_ETC_DIR:-/etc/mios}/node.d}"
 : "${CMDLINE_FILE:=/proc/cmdline}"
 # Prefix for the hardware the sniff reads (/dev, /sys, /proc, the WSL driver
 # store). Empty on a host; a fixture tree in the tests.
@@ -120,6 +119,7 @@ print("SSOT_TYPE=%s" % shlex.quote(str(blade.get("type") or "")))
 kinds = set(blade.get("node_kinds") or {})
 hosts = [set(flat(s.get("hosts"))) for s in (blade.get("shapes") or {}).values() if isinstance(s, dict)]
 print("SSOT_NODE_KIND=%s" % shlex.quote(str(blade.get("node_kind") or "")))
+print("SSOT_BARE_METAL_MARKER=%s" % shlex.quote(str(blade.get("bare_metal_marker") or "")))
 print("SSOT_BARE_KINDS=%s" % shlex.quote(" ".join(sorted(
     kinds & {k for h in hosts if not kinds <= h for k in h}))))
 print("SSOT_FALLBACK=%s" % shlex.quote(str(blade.get("fallback") or "")))
@@ -365,14 +365,18 @@ _gpu_vram_capable() {
     return 1
 }
 
-# The one marker every [blade.hardware_roles] unit waits for. Written only where
-# [blade].node_kind is a bare-metal kind AND the box is bare metal; removed otherwise.
-# It is not a capability, so it stays out of BLADE_D. Callers set VIRT.
+# [blade].bare_metal_marker: the file every [blade.hardware_roles] unit waits for. Written
+# only where [blade].node_kind is a bare-metal kind AND the box is bare metal; removed
+# otherwise. It is not a capability, so it stays out of BLADE_D. Callers set VIRT.
 _node_kind_marker() {
-    rm -f "${NODE_D}/bare-metal" 2>/dev/null || true
+    local marker="${SSOT_BARE_METAL_MARKER:-}"
+    [[ "$marker" == /* ]] || return 1
+    # MIOS_ETC_DIR relocates the tree, as it does for BLADE_D.
+    [[ "$marker" != /etc/mios/* ]] || marker="${MIOS_ETC_DIR:-/etc/mios}${marker#/etc/mios}"
+    rm -f "$marker" 2>/dev/null || true
     [[ "${VIRT:-}" == none && -n "${SSOT_NODE_KIND:-}" ]] || return 1
     [[ " ${SSOT_BARE_KINDS:-} " == *" ${SSOT_NODE_KIND} "* ]] || return 1
-    mkdir -p "$NODE_D" && : > "${NODE_D}/bare-metal"
+    mkdir -p "${marker%/*}" && : > "$marker"
 }
 
 # Why this box may not hold a capability, or nothing when it may. Only the

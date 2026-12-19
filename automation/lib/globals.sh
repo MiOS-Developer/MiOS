@@ -540,6 +540,7 @@ _mios_input MIOS_AUTH_SSH_KEY_ACTION MIOS_SSH_KEY_ACTION || { return 1 2>/dev/nu
 : "${MIOS_BLADE_ARCHETYPES_HEADLESS:=service-plane}"
 : "${MIOS_BLADE_ARCHETYPES_HYBRID:=gpu-serving,controller,service-plane,stream-host,agent-browser}"
 : "${MIOS_BLADE_ARCHETYPES_K3S_MASTER:=controller,service-plane}"
+: "${MIOS_BLADE_BARE_METAL_MARKER:=/etc/mios/node.d/bare-metal}"
 : "${MIOS_BLADE_CAPABILITY_SHAPES_AGENT_BROWSER:=guest-plane}"
 : "${MIOS_BLADE_CAPABILITY_SHAPES_CONTROLLER:=singleton-across-Blades}"
 : "${MIOS_BLADE_CAPABILITY_SHAPES_GPU_SERVING:=universal-per-Blade}"

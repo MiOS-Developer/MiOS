@@ -23767,6 +23767,9 @@ type = "hybrid"
 # starts no unit of [blade.hardware_roles]. A bare-metal install sets "blade" or "edge"
 # in /etc/mios/mios.toml. Reader: role-apply. Gate: tools/check-plane-boundary.py.
 node_kind = "node"
+# The file role-apply writes for a bare-metal node kind on bare metal; every
+# [blade.hardware_roles] unit waits for it. Read by the generator, the gate and blade.sh.
+bare_metal_marker = "/etc/mios/node.d/bare-metal"
 
 # Capabilities NO archetype grants. Legal only through the FEATURES escape hatch
 # (/etc/mios/role.conf, or mios.features= on the cmdline); each must be named by a
@@ -24017,7 +24020,7 @@ universal-per-blade = ["mios-hostapd", "mios-mdns-mesh"]
 singleton-across-blades = ["mios-wan-gateway", "mios-mesh-coordinator"]
 
 # unit = role: the hardware-facing units. Each gets a generated drop-in and starts only
-# where role-apply wrote /etc/mios/node.d/bare-metal ([blade].node_kind on bare metal).
+# where role-apply wrote [blade].bare_metal_marker ([blade].node_kind on bare metal).
 # The unit must stand in [blade.shape_services] under the shape that holds its role.
 [blade.hardware_roles]
 mios-hostapd          = "radio"             # task_929

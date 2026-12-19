@@ -7,9 +7,6 @@ import os
 import sys
 import tomllib
 
-# Both must stand on a hardware-role unit: the marker role-apply writes, and systemd's own check.
-HARDWARE_CONDITIONS = ("ConditionPathExists=/etc/mios/node.d/bare-metal", "ConditionVirtualization=no")
-
 
 def violations(doc):
     blade = doc.get("blade", {})
@@ -41,7 +38,12 @@ def hardware_role_violations(doc, root):
     """[blade.hardware_roles] (task 3839): off on the default node kind, gated on the unit, never a guest's."""
     blade = doc.get("blade", {})
     roles, shapes, kind = blade.get("hardware_roles", {}), blade.get("shapes", {}), blade.get("node_kind")
+    marker = blade.get("bare_metal_marker")
+    # Both must stand on a hardware-role unit: the marker role-apply writes, and systemd's own check.
+    conditions = (f"ConditionPathExists={marker}", "ConditionVirtualization=no")
     out = []
+    if roles and not (isinstance(marker, str) and marker.startswith("/")):
+        out.append(f"[blade].bare_metal_marker {marker!r} is not an absolute path")
     if kind not in blade.get("node_kinds", {}):
         out.append(f"[blade].node_kind {kind!r} is not a key of [blade.node_kinds]")
     for unit, role in sorted(roles.items()):
@@ -58,7 +60,7 @@ def hardware_role_violations(doc, root):
         if files or f"{unit}.service" in doc.get("units", {}):
             files += glob.glob(os.path.join(root, f"usr/lib/systemd/system/{unit}.service.d/*.conf"))
             lines = {line.strip() for p in files for line in open(p, encoding="utf-8", errors="replace")}
-            for cond in HARDWARE_CONDITIONS:
+            for cond in conditions:
                 if cond not in lines:
                     out.append(f"hardware-role unit {unit} (role {role}) lacks {cond}: it could start on a hosted node")
     needs = {u: [c] if isinstance(c, str) else list(c) for t in ("requires", "any_of")

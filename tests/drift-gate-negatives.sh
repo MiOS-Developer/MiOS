@@ -7491,13 +7491,15 @@ test_plane_boundary() (
     printf '[Unit]\nDescription=planted access point\n[Service]\nExecStart=/bin/true\n' > "${s}/${u}"
     _neg_scratch_gate "$s" check_plane_boundary \
         || die "check_plane_boundary is red on a planted unit that carries its drop-in: ${_NEG_GATE_OUT}"
-    grep -qx 'ConditionPathExists=/etc/mios/node.d/bare-metal' "${s}/${u}.d/50-blade-hardware-role.conf" \
+    local marker; marker="$(sed -n 's/^bare_metal_marker = "\(.*\)"$/\1/p' "${s}/${t}")"
+    [[ "$marker" == /* ]] || die "check_plane_boundary: [blade].bare_metal_marker is not in the tree's SSOT"
+    grep -qx "ConditionPathExists=${marker}" "${s}/${u}.d/50-blade-hardware-role.conf" \
         && grep -qx 'ConditionVirtualization=no' "${s}/${u}.d/50-blade-hardware-role.conf" \
         || die "the generated hardware-role drop-in does not carry both start conditions"
     # (1) The unit without its drop-in.
     mv "${s}/${u}.d" "${s}/dropin.saved"
     _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a hardware-role unit with no start condition"
-    grep -qF 'hardware-role unit mios-hostapd (role radio) lacks ConditionPathExists=/etc/mios/node.d/bare-metal' <<<"$_NEG_GATE_OUT" \
+    grep -qF "hardware-role unit mios-hostapd (role radio) lacks ConditionPathExists=${marker}" <<<"$_NEG_GATE_OUT" \
         && grep -qF 'hardware-role unit mios-hostapd (role radio) lacks ConditionVirtualization=no' <<<"$_NEG_GATE_OUT" \
         || die "check_plane_boundary went red without naming mios-hostapd and both conditions: ${_NEG_GATE_OUT}"
     mv "${s}/dropin.saved" "${s}/${u}.d"
@@ -7518,7 +7520,13 @@ test_plane_boundary() (
     grep -qF 'guest-plane archetype headless claims hardware role wan-gateway' <<<"$_NEG_GATE_OUT" \
         || die "check_plane_boundary went red without naming wan-gateway: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${t}" "${s}/${t}"
-    # (4) The vendor default turned to a bare-metal kind.
+    # (4) The SSOT marker moved: the drop-in still waits for the old path.
+    _neg_scratch_sed "$s" "$t" 's|^(bare_metal_marker = ")[^"]*"$|\1/etc/mios/negprobe-marker"|'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a drop-in that waits for another marker than the SSOT names"
+    grep -qF 'mios-hostapd (role radio) lacks ConditionPathExists=/etc/mios/negprobe-marker' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary did not compare the drop-in against [blade].bare_metal_marker: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (5) The vendor default turned to a bare-metal kind.
     _neg_scratch_sed "$s" "$t" 's/^node_kind = "node"$/node_kind = "blade"/'
     _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a bare-metal default node kind"
     grep -qF 'hardware role radio (mios-hostapd) is open to the default node kind blade' <<<"$_NEG_GATE_OUT" \

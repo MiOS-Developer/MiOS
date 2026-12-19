@@ -15550,6 +15550,7 @@ editions.mios-xbox-arm.metal.gpu.arbitration  MIOS_EDITIONS_MIOS_XBOX_ARM_METAL_
 editions.mios-xbox-arm.metal.gpu.assignments.mios-guest  MIOS_EDITIONS_MIOS_XBOX_ARM_METAL_GPU_ASSIGNMENTS_MIOS_GUEST
 blade.type  MIOS_BLADE_TYPE
 blade.node_kind  MIOS_BLADE_NODE_KIND
+blade.bare_metal_marker  MIOS_BLADE_BARE_METAL_MARKER
 blade.opt_in_caps  MIOS_BLADE_OPT_IN_CAPS
 blade.fallback  MIOS_BLADE_FALLBACK
 blade.wsl_gpu_fallback  MIOS_BLADE_WSL_GPU_FALLBACK

@@ -649,7 +649,6 @@ pub const BIB_DISK_YAML: &str = "usr/lib/image-builder/bootc/disk.yaml";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DROPINS: &str = "usr/share/mios/dropins";
 const HARDWARE_ROLE_DROPIN: &str = "50-blade-hardware-role.conf";
-const BARE_METAL_MARKER: &str = "/etc/mios/node.d/bare-metal";
 
 #[derive(Clone, Copy, Debug)]
 pub enum DeploymentKind {
@@ -1235,7 +1234,13 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
     }
     // [blade.hardware_roles]: the drop-in sits on the unit itself, so a hardware-facing
     // unit is gated the day it lands. Both lines are false on a hosted node.
+    let marker = doc.get("blade").and_then(|b| b.get("bare_metal_marker")).and_then(|v| v.as_str());
     for (unit, roles) in blade_cap_table(&doc, "hardware_roles")? {
+        let marker = marker
+            .filter(|m| m.starts_with('/') && m.bytes().all(|c| c.is_ascii_graphic()))
+            .ok_or_else(|| UnitGenError::GoldenMaster(
+                "[blade].bare_metal_marker must be an absolute path: [blade.hardware_roles] units wait for it".into(),
+            ))?;
         let [role] = roles.as_slice() else {
             return Err(UnitGenError::GoldenMaster(format!(
                 "blade.hardware_roles.{unit}: expected exactly one role"
@@ -1243,7 +1248,7 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
         };
         blade_cap_check("hardware_roles", "unit", &unit)?;
         out.insert(format!("usr/lib/systemd/system/{unit}.service.d/{HARDWARE_ROLE_DROPIN}"), format!(
-            "# AI-hint: GENERATED hardware-role drop-in for {unit} (role {role}). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\nConditionPathExists={BARE_METAL_MARKER}\nConditionVirtualization=no\n"
+            "# AI-hint: GENERATED hardware-role drop-in for {unit} (role {role}). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\nConditionPathExists={marker}\nConditionVirtualization=no\n"
         ));
     }
     // k3s/Pacemaker placement is an AND of node labels; it cannot express the
