@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1777 |
+| pending | 1780 |
 | in_progress | 78 |
 | completed | 1940 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3840 |
+| total | 3843 |
 
 48 record(s) carry at least one override.
 
@@ -4621,6 +4621,8 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3836` REG-MAIN-02: check_projection_registry and check_projection_coverage are red on main -- pending · owner mios-inert-table-gate · P1 · size M
+- `task_3841` REG-MAIN-03: standing drift gates are red on unmutated main, so their negatives prove nothing -- pending · owner mios-metal-doc-dedup · P0 · size L
+- `task_3842` NEG-01: dead and padded negatives in tests/drift-gate-negatives.sh -- pending · P1 · size M
 
 ## input
 
@@ -4652,6 +4654,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · P2 · size M
+- `task_3843` BKP-01: the off-Blade backup runs as root but the mesh SSH identity belongs to the login account -- pending · P1 · size M
 
 ## terminal
 
