@@ -281,6 +281,39 @@ def test_portal_login_logic():
     finally:
         mios_portal.PORTAL_REQUIRE_LOGIN = saved
 
+def test_portal_local_login_uses_shared_database():
+    """The dock signs in on this machine's own address. Images bake no owner password, so with a shared login database
+    the local sign-in must take an administrator's password from there, as the tailnet sign-in does."""
+    from unittest import mock
+    from mios_pipe import auth, shared_login
+    admin = {"uid": 1000, "is_admin": False, "meta": {}, "password_hash": "$6$fixture"}
+    person = {"uid": 2000, "is_admin": False, "meta": {"services": ["portal"]}, "password_hash": "$6$fixture"}
+    saved = mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD
+    def login(rows, shared=True, ok=True, form=None):
+        async def db(sql, params=None):
+            return rows
+        auth._ATTEMPTS.pop("local-sign-in", None)
+        with mock.patch.object(shared_login, "enabled", return_value=shared), mock.patch.object(auth, "_db", db), \
+                mock.patch.object(auth, "_password_ok", return_value=ok):
+            body = urlencode(form or {"password": "fixture-shared"}).encode()
+            return asyncio.run(mios_portal.portal_login_logic(_ReqBody(body, headers={"accept": "application/json"})))
+    try:
+        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD = True, ""
+        got = login([admin])
+        check("local sign-in: the owner's shared-database password gives a token",
+              got.status_code == 200 and mios_portal._portal_token_ok(_body(got).get("token")))
+        check("local sign-in: a wrong shared password is refused", login([admin], ok=False).status_code == 401)
+        check("local sign-in: a regular person is refused (this address has the owner's rights)",
+              login([person]).status_code == 401)
+        check("local sign-in: no such account is refused", login([]).status_code == 401)
+        check("local sign-in: no database answer says so", login(None).status_code == 503)
+        check("local sign-in: without a shared database nothing but the machine's own password counts",
+              login([admin], shared=False).status_code == 401)
+        check("local sign-in: an empty password never asks the database", login([admin], form={"password": ""}).status_code == 401)
+    finally:
+        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD = saved
+        auth._ATTEMPTS.pop("local-sign-in", None)
+
 def test_portal_unicode_login_logic():
     saved = mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD
     try:
@@ -1460,6 +1493,7 @@ def main():
     test_portal_swarm_logic()
     test_portal_term_ws_logic()
     test_portal_login_logic()
+    test_portal_local_login_uses_shared_database()
     test_portal_unicode_login_logic()
     test_portal_unencodable_login_logic()
     test_portal_login_page_logic()

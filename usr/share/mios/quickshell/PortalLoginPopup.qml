@@ -26,6 +26,11 @@ QS.Scope {
         : (portal ? portal.lastError : "")
 
     property alias dialogLoader: promptLoader
+    // The prompt's own layer surface: the host dock adds it to its focus grab, so typing in it does not close the dock
+    // (and with it the prompt) the moment the prompt takes the keyboard.
+    readonly property var promptWindow: shown ? promptLoader.item : null
+    // The output of the host dock; the prompt opens there, not on whichever output is the default.
+    property var screen: null
 
     signal authenticated()
     signal loginRejected(string reason)
@@ -79,6 +84,7 @@ QS.Scope {
         active: root.shown
         SecretPrompt {
             standalone: false
+            Component.onCompleted: if (root.screen) screen = root.screen
             promptTitle: "MiOS Portal Sign In"
             promptMessage: root.portal && root.portal.loading
                 ? "Signing in to MiOS Portal..."

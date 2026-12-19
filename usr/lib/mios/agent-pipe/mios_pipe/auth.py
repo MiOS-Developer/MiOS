@@ -580,6 +580,24 @@ def _too_many_attempts(address):
     return len(tries) >= MAX_ATTEMPTS
 
 
+async def local_admin_login(user, password):
+    """The sign-in on this machine's own address (the dock's Portal client, a page on localhost) once the machines share
+    a login database: an administrator's password there, as on the tailnet. The machine's own credential store has no
+    owner password any more (images bake none), so that check alone refused everybody. The user name for a match, ""
+    for a wrong password, too many tries or no administrator, None when PostgreSQL gives no answer."""
+    if not shared_login.enabled() or _too_many_attempts("local-sign-in"):
+        return ""
+    rows = await _db("SELECT uid, is_admin, meta, password_hash FROM account WHERE name = %(user)s AND kind = 'user'"
+                     " AND enabled AND password_hash IS NOT NULL", {"user": user})
+    if rows is None:
+        return None
+    if rows and _operates(rows[0]) and _may_use(rows[0], "portal") \
+            and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"]):
+        _ATTEMPTS.pop("local-sign-in", None)
+        return user
+    return ""
+
+
 async def tailnet_login(request):
     """The Portal login for a request from the tailnet: a user PostgreSQL has, with their password."""
     from mios_pipe.routing import portal
