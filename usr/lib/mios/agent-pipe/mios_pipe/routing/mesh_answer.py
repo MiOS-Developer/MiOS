@@ -229,7 +229,9 @@ async def with_mesh(answer, messages: list, client, *, chat_id: str, model: str,
                         if failed:
                             raise failed
                         break
-                elif not (quiet and heard and loop.time() >= began + HANDOFF_S):
+                elif not (heard and loop.time() >= began + HANDOFF_S
+                          and not (handed or state["content"] or state["calls"])):
+                    # Read again: the writer may have begun while this waited. Never splice two answers.
                     continue
                 lane = _lane_of(min(heard, key=heard.get))
                 handed = True

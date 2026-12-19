@@ -186,6 +186,22 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Rayleigh.", body["choices"][0]["message"]["content"])
         self.assertEqual([("busy.invalid", "local-model")], self.requests)
 
+    async def test_a_machine_that_began_and_then_pauses_keeps_the_answer(self):
+        # Live Dec 19: "The" then a long pause, and a second answer was spliced on ("TheSunlight ...").
+        pause = self.handoff_s / 100 * 3
+
+        class Slow(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for text in ("The ", "sky."):
+                    yield ("data: " + json.dumps({"choices": [
+                        {"index": 0, "delta": {"content": text}, "finish_reason": None}]}) + "\n\n").encode()
+                    await asyncio.sleep(pause)
+                yield ("data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                       + "\n\ndata: [DONE]\n\n").encode()
+        body = await asyncio.wait_for(self.ask(lambda: httpx.Response(200, stream=Slow())), 10)
+        self.assertEqual("The sky.", body["choices"][0]["message"]["content"])
+        self.assertEqual([("busy.invalid", "local-model")], self.requests)
+
 
 class ThinkingRoomTests(unittest.IsolatedAsyncioTestCase):
     """A lane that thinks gets room for its thinking on top of its reply, so the thinking is not cut off."""
