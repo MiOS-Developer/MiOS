@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1780 |
+| pending | 1801 |
 | in_progress | 78 |
 | completed | 1940 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3843 |
+| total | 3864 |
 
 48 record(s) carry at least one override.
 
@@ -4615,6 +4615,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3838` REPO-01: move the Windows winget package list to the bootstrap repository -- pending · P3 · size S
 - `task_3839` HW-01: one SSOT deployment role key gates hardware services baked into core -- pending · owner mios-launcher-pane-tags · P1 · size M
 - `task_3840` SIZE-01: measure core and set a shrink-only size ceiling -- pending · P2 · size S
+- `task_3845` BOOT-01: bring mios-bootstrap and -dev-loop in step with the one-core-image change -- pending · P1 · size M
 
 ## gates
 
@@ -4655,6 +4656,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 - `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · P2 · size M
 - `task_3843` BKP-01: the off-Blade backup runs as root but the mesh SSH identity belongs to the login account -- pending · P1 · size M
+- `task_3844` TPL-01: the k3s-manifest template type (Law 16) that mios-gen k3s renders from -- pending · P2 · size M
 
 ## terminal
 
@@ -4667,6 +4669,30 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_1097` Close every drift-6 / drift-11 gap across the agent-pipe module set -- completed · P2 · size M
+
+## test-defects
+
+### No epic
+
+- `task_3846` DEFECT (test 1007): agent-pipe module mios_mcp_manifest is not folded into the package -- pending · P2 · size S
+- `task_3847` DEFECT (test 1703): globals.ps1 and globals.sh are stale against the manifest -- pending · P2 · size S
+- `task_3848` DEFECT (test 1732): mios_mcp.py bypasses the shared tool route -- pending · P2 · size S
+- `task_3849` DEFECT (test 1780): os.environ.get is back in the gateway server -- pending · P2 · size S
+- `task_3850` DEFECT (test 1980): hermes-worker.service runs as root with no justification -- pending · P2 · size S
+- `task_3851` DEFECT (test 2036): hardcoded colour #363450 in mios_tui_design.py line 69 -- pending · P2 · size S
+- `task_3852` DEFECT (test 2103): check_internal_ports_distinct dies with a Python traceback -- pending · P2 · size S
+- `task_3853` DEFECT (test 2419): hermes-worker-firstboot unit values are not literals -- pending · P2 · size S
+- `task_3854` DEFECT (test 2441): tests/fixtures/mios-rdp/speaker.py line 199 never removes its temp directory -- pending · P2 · size S
+- `task_3855` DEFECT (test 2488): DiffReview.qml holds a colour literal in an unregistered theme surface -- pending · P2 · size S
+- `task_3856` DEFECT (test 3479): pg_rows is defined more than once -- pending · P2 · size S
+- `task_3857` DEFECT (test 3575): globals.ps1, globals.sh and the SSOT fail the unsigned-literal rule -- pending · P2 · size S
+- `task_3858` DEFECT (test 3654): mios-appmenu.service runs as root but is not in the privileged list -- pending · P2 · size S
+- `task_3859` DEFECT (test 3801): the old organisation name is still in URLs -- pending · P2 · size S
+- `task_3860` DEFECT (test 932): [metal.gpu].assignments has no binder -- pending · P2 · size S
+- `task_3861` DEFECT (test 3579): [devcontainer.booted].config names .devcontainer/booted/devcontainer.json, which is not in the tree -- pending · P2 · size S
+- `task_3862` DEFECT (test 3594): tools/drift-checks.py lists subcommand ratchet-ceilings-present that nothing dispatches -- pending · P2 · size S
+- `task_3863` DEFECT (test 2346): .githooks/pre-commit is missing (confirm whether the hook should exist) -- pending · P2 · size S
+- `task_3864` DEFECT (test 3549): an expected ValueError is not raised -- pending · P2 · size S
 
 ## (no workstream)
 
