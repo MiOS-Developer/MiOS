@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1771 |
+| pending | 1773 |
 | in_progress | 78 |
 | completed | 1939 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3833 |
+| total | 3835 |
 
 48 record(s) carry at least one override.
 
@@ -4008,7 +4008,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2003` Make the generator emit the EnvironmentFile that backs every floated `${MIOS_PORT_*}`, and gate the contract -- pending · P2 · size M
 - `task_2004` Bind generated `User=`/`Group=` to the existing `[services.*]` uid/gid table so identity has exactly one source -- pending · P2 · size M
 - `task_2005` Retire dead unit files together with their preset lines and SSOT blocks so the generator roster equals the live set -- pending · P3 · size S
-- `task_2006` Gate that generated pods project faithfully to k3s so the cluster path cannot silently diverge -- pending · P3 · size M
+- `task_2006` Gate that generated pods project faithfully to k3s so the cluster path cannot silently diverge -- pending · owner mios-iso-source-gate · P3 · size M
 - `task_3289` Generate the 168 systemd units from SSOT + unit<->SSOT drift-check + sandboxing ratchet **[P1/P2]** (-> task_1960..task_2006, 47 tasks) -- pending
 
 ## WS-TEMPLATE
@@ -4966,3 +4966,5 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
 - `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · owner mios-launcher-pane-tags · P1 · size M
 - `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- pending · owner mios-metal-doc-dedup · P1 · size S
+- `task_3834` Build the full MiOS image FROM the core image: a delta run of only the phases full adds -- pending · P1 · size L
+- `task_3835` Delete the empty [profiles.dev] alias one release after core became the devcontainer image -- pending · P3 · size S
