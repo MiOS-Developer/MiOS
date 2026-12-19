@@ -353,13 +353,15 @@ def t_tools_council_closes_every_member_after_slow_setup():
         await asyncio.sleep(0.3)                          # membership checks eat into the budget
         return await live()
     f._TC["live"] = slow_live
+    settle = f._TC["settle_s"]
+    f._TC["settle_s"] = 0.15                              # [dispatch].council_settle_s: the closing slice
     events = []
     async def collect(event):
         events.append(event)
     try:
         out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], emit_event=collect))
     finally:
-        f._TC["live"] = live
+        f._TC["live"], f._TC["settle_s"] = live, settle
     last = {}
     for event in events:
         last[event.get("agent")] = event.get("kind")
