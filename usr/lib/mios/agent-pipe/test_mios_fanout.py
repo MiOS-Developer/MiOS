@@ -354,7 +354,7 @@ def t_tools_council_closes_every_member_after_slow_setup():
         return await live()
     f._TC["live"] = slow_live
     settle = f._TC["settle_s"]
-    f._TC["settle_s"] = 0.15                              # [dispatch].council_settle_s: the closing slice
+    f._TC["settle_s"] = 0.15                              # [dispatch].council_settle_s: room to close after the budget
     events = []
     async def collect(event):
         events.append(event)

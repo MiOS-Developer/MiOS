@@ -387,13 +387,12 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
         emit_event=emit_event, turn_id=turn_id, caller_template=caller_template, answered=answered)
     if emit_event is None:
         return await _tools_council(messages, emit, **options)
-    # One budget for the whole council, measured from here. The members' own deadline ends settle_s
-    # ([dispatch].council_settle_s) earlier, so the council closes every member (done, or error with its
-    # reason) itself; this outer guard only fires when a stopped output sink keeps that closing from finishing.
+    # One budget for the whole council, measured from here: the members' own deadline. The council then
+    # closes every member (done, or error with its reason) itself; this outer guard allows that closing
+    # [dispatch].council_settle_s more and only fires when a stopped output sink keeps it from finishing.
     budget = max(0.5, float(_TC["timeout_s"]))
-    settle = float(_TC["settle_s"])
-    state = {"deadline": asyncio.get_running_loop().time() + budget - (settle if 0 < settle < budget else 0)}
-    deadline = asyncio.timeout(budget)
+    state = {"deadline": asyncio.get_running_loop().time() + budget}
+    deadline = asyncio.timeout(budget + max(0.0, float(_TC["settle_s"])))
     try:
         async with deadline:
             return await _tools_council(messages, emit, _state=state, **options)
