@@ -166,16 +166,18 @@ pub fn build(data: &Value, version: &str) -> Result<Json, String> {
     Ok(Json::Object(doc))
 }
 
-/// Serialise for an HTML <script> block: pretty, and with every '<' escaped so no SSOT string
+/// Serialise for an HTML <script> block as `window.<global> = <JSON>;`: a plain script runs in
+/// every host, including previewers that re-inject the page's scripts and would execute a
+/// `type="application/json"` block as code. Pretty, and with every '<' escaped so no SSOT string
 /// can close the block or open a comment.
-pub fn serialise(doc: &Json) -> String {
+pub fn serialise(doc: &Json, global: &str) -> String {
     let text = serde_json::to_string_pretty(doc).expect("JSON from a TOML tree always serialises");
-    text.replace('<', "\\u003c")
+    format!("window.{global} = {};", text.replace('<', "\\u003c"))
 }
 
-/// Replace the interior of `<script type="application/json" id="{block_id}">...</script>`.
+/// Replace the interior of `<script id="{block_id}" data-ssot>...</script>`.
 pub fn splice(html: &str, block_id: &str, body: &str) -> Result<String, String> {
-    let open = format!("<script type=\"application/json\" id=\"{block_id}\">");
+    let open = format!("<script id=\"{block_id}\" data-ssot>");
     let start = html
         .find(&open)
         .ok_or_else(|| format!("the page has no {open} block"))?
@@ -201,6 +203,10 @@ pub fn run_atlas(root: &Path, check: bool, json_mode: bool) -> Result<(), (Strin
         .and_then(Value::as_str)
         .ok_or_else(|| err("[atlas].block_id is missing".into()))?
         .to_string();
+    let global = lookup(&data, "atlas.global")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err("[atlas].global is missing".into()))?
+        .to_string();
     let doc = build(&data, &version).map_err(err)?;
     let path = root.join(&out);
     let have = fs::read_to_string(&path)
@@ -210,7 +216,7 @@ pub fn run_atlas(root: &Path, check: bool, json_mode: bool) -> Result<(), (Strin
             ))
         })?
         .replace("\r\n", "\n");
-    let want = splice(&have, &block_id, &serialise(&doc)).map_err(err)?;
+    let want = splice(&have, &block_id, &serialise(&doc, &global)).map_err(err)?;
     if check {
         if have != want {
             return Err(err(format!(
@@ -299,15 +305,19 @@ mod tests {
 
     #[test]
     fn serialised_block_cannot_close_its_script() {
-        let body = serialise(&build(&ssot(), "").unwrap());
+        let body = serialise(&build(&ssot(), "").unwrap(), "G");
         assert!(!body.contains('<'));
-        let back: Json = serde_json::from_str(&body).unwrap();
+        let json = body
+            .strip_prefix("window.G = ")
+            .and_then(|b| b.strip_suffix(';'))
+            .unwrap();
+        let back: Json = serde_json::from_str(json).unwrap();
         assert_eq!(back["ssot"]["c"]["d"], "</script><!--");
     }
 
     #[test]
     fn splice_is_idempotent_and_keeps_the_page() {
-        let page = "<p>a</p><script type=\"application/json\" id=\"s\">old</script><p>b</p>";
+        let page = "<p>a</p><script id=\"s\" data-ssot>old</script><p>b</p>";
         let once = splice(page, "s", "{}").unwrap();
         assert_eq!(splice(&once, "s", "{}").unwrap(), once);
         assert!(once.starts_with("<p>a</p>") && once.ends_with("<p>b</p>"));
