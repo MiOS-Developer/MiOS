@@ -515,7 +515,7 @@ The machine-readable state is `.devloop/goal_state.json`. The design is
 | HA-SC-2 | Every k3s-class name renders deterministically from `mios.toml` with replicas spread across nodes; no generated manifest is hand-kept. | 3810, 3829, 3814, 3589, 2006 |
 | HA-SC-3 | Each shared name has one publisher; the k3s front door takes a name only when the per-node serve is off. | 3813 |
 | HA-SC-4 | The cluster forms from `[k3s.cluster]`: three servers on three SSD Blades, one server below that. | 3812 |
-| HA-SC-5 | `[profiles.core]` is the fully featured MiOS; the devcontainer, Codespace and IDE run it, the full image adds only desktop, apps and users, and k3s workloads with no upstream image run it with a per-service Exec. | 3830, 3811, 3579 |
+| HA-SC-5 | There is one core image. The devcontainer, the Codespace profile and the IDE all run it; the full MiOS OCI image is built from it and adds only desktop, apps and users; k3s workloads with no upstream image run it with a per-service Exec. | 3830, 3811, 3579 |
 
 Each condition closes on a positive control on the real tree and a planted negative that fails. Live
 failover proof needs a separate operator-approved window and is not part of this node's work.
