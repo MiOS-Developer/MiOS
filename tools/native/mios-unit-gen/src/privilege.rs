@@ -72,4 +72,15 @@ mod tests {
         assert!(run(u, "root=[]").is_ok());
         assert!(run(ROOT, "").is_ok());
     }
+
+    #[test]
+    fn a_user_unit_is_not_root_but_the_same_system_unit_is() {
+        let ssot = |table: &str| {
+            format!(
+                "[security.privileged_units]\nroot=[]\n[{table}.\"a.service\".Service]\nExecStart=\"/x\"\n"
+            )
+        };
+        assert!(crate::render_user_units(&ssot("user_units")).is_ok());
+        assert!(crate::render_units(&ssot("units")).is_err());
+    }
 }

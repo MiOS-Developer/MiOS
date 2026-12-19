@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1768 |
+| pending | 1767 |
 | in_progress | 78 |
-| completed | 1935 |
+| completed | 1937 |
 | incomplete | 20 |
 | cancelled | 23 |
-| total | 3824 |
+| total | 3825 |
 
 48 record(s) carry at least one override.
 
@@ -892,10 +892,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3491` Build-time consumers read the layered resolver, including host-tier pre-build edits (WS-BUILD | P1 | M) -- pending · P1 · size M · depends_on task_3485
 - `task_3530` M5: an installed MiOS rebuilds its own OCI image from its own SSOT through bootc container lint (WS-BUILD | P1 | L) -- pending · P1 · size L
 - `task_3557` P1-7: one rechunk recipe in mios-build that reuses the previous image's layers and fails closed on main (WS-BUILD | P1 | S) -- pending · P1 · size S
+- `task_3825` The unit-generation phase is named 33b-, which the phase-registry gate rejects: fold it into 33-generate-quadlets.sh and keep the ceiling at 77 (WS-BUILD | P0 | S) -- completed · owner mios-phase-identity · P0 · size S
 
 ### Epic task_3522
 
-- `task_3533` Q8 (brief P0-2): source-tree drift gates run only in the CI drift-gate job; the bake keeps image-content checks and `bootc container lint --fatal-warnings` (WS-BUILD | P0 | S) -- pending · P0 · size S
+- `task_3533` Q8 (brief P0-2): source-tree drift gates run only in the CI drift-gate job; the bake keeps image-content checks and `bootc container lint --fatal-warnings` (WS-BUILD | P0 | S) -- completed · owner mios-phase-identity · P0 · size S
 
 ### Epic task_3596
 
