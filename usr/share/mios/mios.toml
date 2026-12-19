@@ -17652,12 +17652,12 @@ timeout_s     = 20
 # in the same positive untagged account, or in the declared MiOS role relationship
 # ([remote.sessions.roles] intersect [tailscale.services].host_tags, under its owner-only declaration).
 # Tags select candidates, not human ownership or access: existing ACLs and command authentication still apply.
-# Adds the lanes `nodes` ([nodes.*]) that answer; operator tiers cannot widen peer membership.
+# Adds the lanes `nodes` ([nodes.*]) that answer, with the model each serves; operator tiers cannot widen peer membership.
 # No tailnet address is in the vendor file. A lane a host file already names is left to that file.
 [tailscale.ai_lanes]
 enabled   = true
 hosts     = "mios-*"
-nodes     = ["local-heavy", "local-cpu", "local-llamaswap"]
+nodes     = []    # [] = every local lane whose port [firewall].open_ports opens to the tailnet; or name [nodes.*] lanes
 timeout_s = 4
 
 # Exit nodes as a standby failover. Each mios-tailscale-sync run pings `probe`
