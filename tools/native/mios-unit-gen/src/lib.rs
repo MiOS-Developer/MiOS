@@ -1891,6 +1891,15 @@ fn render_user_units_mode(
     doc.as_table_mut()
         .ok_or_else(|| UnitGenError::GoldenMaster("SSOT must be a table".into()))?
         .insert("units".into(), users);
+    // A user manager's unit runs as that user, so a missing `User=` is not root:
+    // the root roster (`privilege.rs`) covers system units only.
+    if let Some(roster) = doc
+        .get_mut("security")
+        .and_then(|s| s.get_mut("privileged_units"))
+        .and_then(toml::Value::as_table_mut)
+    {
+        roster.remove("root");
+    }
     render_units_mode(
         &toml::to_string(&doc).map_err(|e| UnitGenError::GoldenMaster(e.to_string()))?,
         keep_bake,

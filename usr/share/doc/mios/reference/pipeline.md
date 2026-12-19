@@ -31,7 +31,6 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | 30 | dns-config | `30-dns-config.sh` | yes | universal |
 | 31 | subuid-alloc | `31-subuid-alloc.sh` | yes | universal |
 | 33 | generate-quadlets | `33-generate-quadlets.sh` | yes | universal |
-| 33b | generate-units | `33b-generate-units.sh` | yes | universal |
 | 34 | render-quadlets | `34-render-quadlets.sh` | yes | universal |
 | 35 | render-ports | `35-render-ports.sh` | yes | universal |
 | 36 | ceph-k3s | `36-ceph-k3s.sh` | no | universal |
@@ -90,5 +89,5 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | 98 | drift-checks | `98-drift-checks.sh` | yes | containerfile |
 | 99 | postcheck | `99-postcheck.sh` | yes | containerfile |
 
-<!-- derived from usr/share/mios/mios.toml [build.phases].list (82 phases) -->
+<!-- derived from usr/share/mios/mios.toml [build.phases].list (81 phases) -->
 <!-- /MIOS-GEN:pipeline -->

@@ -496,14 +496,19 @@ PY
         /usr/lib/dracut/dracut.conf.d/*.conf /etc/dracut.conf.d/*.conf 2>/dev/null | grep -o '[^[:space:]]\+')
     for m in "${mods[@]}"; do
         m="${m//-/_}"
-        if find "/usr/lib/modules/$kver" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) | grep -q . ||
-            grep -qE "/(${m}|${m//_/-})\.ko\$" "/usr/lib/modules/$kver/modules.builtin" 2>/dev/null; then
+        if kernel_has_module "$kver" "$m"; then
             kept+=" $m"
         else
             log "dracut: dropping add_drivers $m, not in $kver"
         fi
     done
     echo "add_drivers=\"$kept \"" > /usr/lib/dracut/dracut.conf.d/99-mios-ps5-drivers.conf
+    # The base also adds dracut modules for virtual machines that fail without virtiofs.
+    if ! kernel_has_module "$kver" virtiofs; then
+        log "dracut: omitting the virtiofs modules, no virtiofs in $kver"
+        echo 'omit_dracutmodules+=" virtiofs import-virtiofs-systemd-credentials "' \
+            >> /usr/lib/dracut/dracut.conf.d/99-mios-ps5-drivers.conf
+    fi
 
     # dracut skips the dangling /root link (/var/roothome).
     local made_roothome='' bootc_module=()
@@ -526,6 +531,13 @@ PY
     rm -rf /var/cache/dnf /var/cache/libdnf5 /var/lib/dnf /var/log/dnf*.log /var/log/hawkey.log
     rm -f /var/cache/ldconfig/aux-cache
     log "image-build: kernel $kver, stage-1 $STAGE1_PATH"
+}
+
+# Whether kernel $1 has module $2, loadable or built in; - and _ are the same.
+kernel_has_module() {
+    local dir="${MIOS_PS5_MODULES:-/usr/lib/modules}/$1" m="${2//-/_}"
+    find "$dir" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) 2>/dev/null | grep -q . ||
+        grep -qE "/(${m}|${m//_/-})\.ko\$" "$dir/modules.builtin" 2>/dev/null
 }
 
 # Units of the stock-loader boot. Adapted from psboot-dev/images PR #18
