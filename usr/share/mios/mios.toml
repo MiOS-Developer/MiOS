@@ -4221,6 +4221,10 @@ server_storage          = ["nvme", "ssd"]
 # One publisher per name: [k3s.tailscale_operator.services.<name>] maps a [tailscale.services]
 # name to its k3s workload, and is refused while [tailscale.services.<name>].enabled (per-node
 # serve by mios-tailscale-sync) is true. Turn the per-node name off when the operator takes it.
+# A record needs a rendered workload behind it: `workload` names a [k3s.workloads] record whose
+# tailscale_service is this name and whose manifest exists under [k3s.manifests].output_dir, on
+# the same port. Leave `namespace` out: it is the workload's, [k3s.manifests].namespace; a record
+# that names another one is refused, on or off, because a front door reaches only its own namespace.
 [k3s.tailscale_operator]
 enabled          = false
 repo             = "https://pkgs.tailscale.com/helmcharts"
@@ -4238,7 +4242,6 @@ oauth_secret_dir = "/etc/rancher/k3s/tailscale-operator-oauth"
 enabled   = false
 kind      = "ingress"
 workload  = "open-webui"
-namespace = "default"
 port_key  = "open_webui"
 
 # [k3s.manifests] -- how `mios-gen k3s` renders [k3s.workloads.*] (ADR-0031 decisions 3 and 5).
@@ -5044,6 +5047,7 @@ surfaces = [
   { generator = "tools/native/mios-template-compile/src/main.rs", check = "check_templates_compilation", output = "the round-trip compile of usr/share/mios/templates/ (every template parses and validates)" },
   { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)" },
   { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)" },
+  { generator = "usr/libexec/mios/mios-k3s-tailscale-frontdoors", check = "check_tailnet_publishers", output = "usr/share/mios/k3s/generated/tailscale/mios-tailscale-*.yaml (rendered from [k3s.tailscale_operator] and the vendor tier alone; empty while the operator is off, because k3s applies every manifest it finds)" },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
@@ -29965,6 +29969,10 @@ calls = [{ tool = "mios-gen", args = ["light-tiers", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "k3s.workloads"
 calls = [{ tool = "mios-gen", args = ["k3s", "--root", "{root}"] }]
+# After k3s.workloads: a front door is refused while its workload has no rendered manifest.
+[[generation.sync.steps]]
+id = "k3s.tailscale-frontdoors"
+calls = [{ script = "usr/libexec/mios/mios-k3s-tailscale-frontdoors", args = ["--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]

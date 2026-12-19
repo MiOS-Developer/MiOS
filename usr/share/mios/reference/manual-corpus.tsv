@@ -1902,12 +1902,14 @@ automation/99-postcheck.sh			1	12	2e5d700cb1da	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	0	37f952327d54	DROP	banner		0				0
 automation/99-postcheck.sh			1	5	43d20e42c8f2	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	14	4422e0f1e094	STAY	local-scoped		0				0
+automation/99-postcheck.sh			7	97	59e5964cc14f	MIGRATE	narrative-rationale		0				0
 automation/99-postcheck.sh			3	54	63bf5795df3a	STAY	midsize-why		0				0
+automation/99-postcheck.sh			1	16	6aa924d26cdf	STAY	local-scoped		0				0
 automation/99-postcheck.sh			4	23	6dda98971f11	STAY	ai-header		0				0
 automation/99-postcheck.sh			1	0	75a3dedb3323	DROP	banner		0				0
+automation/99-postcheck.sh			2	25	7662f85f70e1	STAY	local-scoped		0				0
 automation/99-postcheck.sh	1	5	5	43	845010814b0e	STAY	ai-header		0	usr/share/doc/mios/manual/automation.md	mios-src:845010814b0e	43	1
 automation/99-postcheck.sh			2	19	865de700554c	STAY	local-scoped		0				0
-automation/99-postcheck.sh			4	48	981ace639a4e	STAY	midsize-why		0				0
 automation/99-postcheck.sh			1	4	a745dfc28176	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	9	ae3d3c1e8a8e	STAY	local-scoped		0				0
 automation/99-postcheck.sh			1	2	bd3a3e388485	STAY	inline-scoped		0				0
@@ -17177,11 +17179,14 @@ tests/test-portal-winpack.py			1	14	cdf20baa5b13	STAY	local-scoped		0				0
 tests/test-portal-winpack.py			1	14	d14ab07af4ef	STAY	local-scoped		0				0
 tests/test-portal-winpack.py			2	25	d1d56259f21e	STAY	local-scoped		0				0
 tests/test-portal-winpack.py			1	10	f402709c92dc	STAY	inline-scoped		0				0
+tests/test-postcheck-kargs.sh			3	68	2b940894e95c	STAY	ai-header		0				0
 tests/test-postcheck-kargs.sh			2	22	6b5e68791dad	STAY	local-scoped		0				0
-tests/test-postcheck-kargs.sh			3	43	7a7d48b57e0d	STAY	ai-header		0				0
+tests/test-postcheck-kargs.sh			1	11	6ff81fe0b142	STAY	local-scoped		0				0
 tests/test-postcheck-kargs.sh			2	15	9e0ce50d053c	STAY	local-scoped		0				0
-tests/test-postcheck-kargs.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
-tests/test-postcheck-kargs.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
+tests/test-postcheck-kargs.sh			1	18	a809ad507052	STAY	local-scoped		0				0
+tests/test-postcheck-kargs.sh			3	42	c2e2adfc7d77	STAY	midsize-why		0				0
+tests/test-postcheck-kargs.sh			1	13	e0e8efa5094b	STAY	local-scoped		0				0
+tests/test-postcheck-kargs.sh			1	9	eaaa431be343	STAY	inline-scoped		0				0
 tests/test-postcheck-unit-execs.sh			1	11	4737b0e63dcd	STAY	local-scoped		0				0
 tests/test-postcheck-unit-execs.sh			2	15	9e0ce50d053c	STAY	local-scoped		0				0
 tests/test-postcheck-unit-execs.sh			4	60	f7f0f99d0c7e	STAY	ai-header		0				0

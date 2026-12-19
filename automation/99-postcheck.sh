@@ -5,6 +5,9 @@
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
+# The caller's own account input, captured before common.sh fills MIOS_IDENTITY_USERNAME with the
+# generated vendor default (mios_postcheck_expired_password must not take that default for an input).
+_mios_postcheck_owner_input="${MIOS_IDENTITY_USERNAME:-}"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/repo-hygiene.sh"
 
@@ -50,34 +53,57 @@ PY
 # Gate: /etc/shadow under root $1 carries NO password for the owner ([identity].username): the
 # login is locked ("!*") and mios-owner-password fills it from the login database on the first
 # join (#242, Kabu 12 December: images bake no credentials). This replaces ruling Q5's expired
-# baked hash. tests/test-postcheck-kargs.sh sources this.
+# baked hash. The account is the one automation/11-user.sh made: the caller's MIOS_IDENTITY_USERNAME
+# build input, else [identity].username from the layered SSOT of root $1 (vendor + mios.d < host < user,
+# mios_toml.load_strict). There is no literal fallback: an SSOT that is missing, unreadable or names
+# no account fails the gate, naming the file. tests/test-postcheck-kargs.sh sources this.
 mios_postcheck_expired_password() {
     local root="${1:-}"
     local shadow="${root}/etc/shadow"
     [[ -f "$shadow" ]] || return 0
-    local default_user="mios"
-    local toml="${root}/usr/share/mios/mios.toml"
-    if [[ -f "$toml" ]] && command -v python3 >/dev/null 2>&1; then
-        default_user=$(python3 -c '
+    local owner="${_mios_postcheck_owner_input:-}"
+    if [[ -z "$owner" ]]; then
+        local vendor="${root}/usr/share/mios/mios.toml" vendor_d="${root}/usr/lib/mios/mios.d" host="${root}/etc/mios/mios.toml"
+        if [[ -z "$root" ]]; then
+            vendor="${MIOS_VENDOR_TOML:-${MIOS_TOML:-$vendor}}"
+            vendor_d="${MIOS_VENDOR_TOML_D:-$vendor_d}"
+            host="${MIOS_HOST_TOML:-$host}"
+        fi
+        [[ -f "$vendor" && -r "$vendor" ]] || die "Owner login gate: SSOT $vendor is missing or unreadable; cannot resolve [identity].username (no literal fallback)"
+        local lib="" c out
+        for c in "${root}/usr/lib/mios" "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios" /usr/lib/mios; do
+            [[ -f "$c/mios_toml.py" ]] && { lib="$c"; break; }
+        done
+        [[ -n "$lib" ]] || die "Owner login gate: mios_toml not found; cannot resolve [identity].username from $vendor"
+        # load_strict, not the merged load: a layer that exists but does not parse fails, naming it.
+        out=$(MIOS_TOML_ROOT="$root" MIOS_VENDOR_TOML="$vendor" MIOS_VENDOR_TOML_D="$vendor_d" MIOS_HOST_TOML="$host" \
+            MIOS_HOST_TOML_D="${host%/*}/mios.d" python3 - "$lib" 2>&1 <<'PY'
 import sys
+sys.path.insert(0, sys.argv[1])
+import mios_toml
 try:
-    import tomllib
-    with open(sys.argv[1], "rb") as f:
-        t = tomllib.load(f)
-        print(t.get("identity", {}).get("username", "mios"))
-except Exception:
-    print("mios")
-' "$toml" 2>/dev/null || echo "mios")
+    data = mios_toml.load_strict(mios_toml.layer_paths())
+except mios_toml.LayerError as exc:
+    sys.exit(f"SSOT layer {exc}")
+ident = data.get("identity")
+name = ident.get("username") if isinstance(ident, dict) else None
+if not isinstance(name, str) or not name.strip():
+    sys.exit("[identity].username is missing or empty in every layer")
+print(name.strip())
+PY
+        ) || die "Owner login gate: cannot resolve [identity].username from the layered SSOT (vendor $vendor): ${out}"
+        owner="$out"
     fi
+    [[ "$owner" =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ ]] || die "Owner login gate: [identity].username is not a Linux account name"
     local line
-    line=$(grep -E "^${default_user}:" "$shadow" 2>/dev/null || true)
+    line=$(grep -E "^${owner//./\\.}:" "$shadow" 2>/dev/null || true)
     if [[ -n "$line" ]]; then
         local field
         field=$(echo "$line" | cut -d: -f2)
         if [[ ! "$field" =~ ^[!*]+$ ]]; then
-            die "User '${default_user}' in $shadow has a baked password (field is not locked '!*'); images bake no credentials (mios-owner-password sets it at runtime)"
+            die "User '${owner}' in $shadow has a baked password (field is not locked '!*'); images bake no credentials (mios-owner-password sets it at runtime)"
         fi
-        mios_ok "User '${default_user}' in $shadow is locked ('${field}'); mios-owner-password sets it at runtime"
+        mios_ok "User '${owner}' in $shadow is locked ('${field}'); mios-owner-password sets it at runtime"
     fi
 }
 # Gate: every boot-reachable unit under root $1 (enabled links, timer/socket/path

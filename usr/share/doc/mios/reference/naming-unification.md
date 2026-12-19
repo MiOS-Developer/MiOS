@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14293 keys.
+Registry total: 14233 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -106,7 +106,7 @@ Registry total: 14293 keys.
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
 | `network` | 20 | `MIOS_NETWORK_` |
 | `registry` | 6 | `MIOS_REGISTRY_` |
-| `k3s` | 109 | `MIOS_K3S_` |
+| `k3s` | 108 | `MIOS_K3S_` |
 | `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
 | `power` | 4 | `MIOS_POWER_` |
 | `hardware` | 22 | `MIOS_HARDWARE_` |
@@ -120,7 +120,7 @@ Registry total: 14293 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 34 | `MIOS_LAWS_` |
+| `laws` | 33 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
@@ -183,7 +183,7 @@ Registry total: 14293 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 777 | `MIOS_CONTAINERS_` |
+| `containers` | 776 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -243,7 +243,7 @@ Registry total: 14293 keys.
 | `blade` | 249 | `MIOS_BLADE_` |
 | `cat` | 7 | `MIOS_CAT_` |
 | `field` | 92 | `MIOS_FIELD_` |
-| `dotfiles` | 192 | `MIOS_DOTFILES_` |
+| `dotfiles` | 190 | `MIOS_DOTFILES_` |
 | `rde` | 22 | `MIOS_RDE_` |
 | `workspace` | 19 | `MIOS_WORKSPACE_` |
 | `shell` | 3 | `MIOS_SHELL_` |
@@ -271,12 +271,10 @@ Registry total: 14293 keys.
 | `ci` | 147 | `MIOS_CI_` |
 | `tests` | 12 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
-| `layers` | 36 | `MIOS_LAYERS_` |
-| `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
 | `spec` | 83 | `MIOS_SPEC_` |
-| `profiles` | 26 | `MIOS_PROFILES_` |
+| `profiles` | 15 | `MIOS_PROFILES_` |
 | `rust` | 110 | `MIOS_RUST_` |
 | `tools` | 3 | `MIOS_TOOLS_` |
 | `generation` | 12 | `MIOS_GENERATION_` |
