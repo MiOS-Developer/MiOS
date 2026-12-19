@@ -5,7 +5,7 @@
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
-type mios_log >/dev/null 2>&1 || { mios_log() { echo "[33b] $*"; }; mios_err() { echo "[33b] ERROR: $*" >&2; }; mios_ok() { echo "[33b] $*"; }; }
+type mios_log >/dev/null 2>&1 || { mios_log() { echo "[32] $*"; }; mios_err() { echo "[32] ERROR: $*" >&2; }; mios_ok() { echo "[32] $*"; }; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${MIOS_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"

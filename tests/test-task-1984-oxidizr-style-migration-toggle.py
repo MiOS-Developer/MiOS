@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: task 1984 -- [migration].use_rust_unit_gen and [migration.unit_families] choose, per unit family, the compiled mios-unit-gen or the Python reference renderer in automation/33b-generate-units.sh.
+# AI-hint: task 1984 -- [migration].use_rust_unit_gen and [migration.unit_families] choose, per unit family, the compiled mios-unit-gen or the Python reference renderer in automation/32-generate-units.sh.
 """Run: python3 tests/test-task-1984-oxidizr-style-migration-toggle.py
 
 Every scratch command works in a temp root and refuses the real system root.
@@ -15,7 +15,7 @@ import unittest
 REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SSOT = os.path.join(REPO, "usr/share/mios/mios.toml")
 REF = os.path.join(REPO, "tools/mios-unit-ref.py")
-GEN = os.path.join(REPO, "automation/33b-generate-units.sh")
+GEN = os.path.join(REPO, "automation/32-generate-units.sh")
 REAL_BIN = next((p for p in ("/usr/bin/mios-unit-gen",) if os.access(p, os.X_OK)), None)
 
 STUB = """#!/bin/sh
@@ -54,7 +54,7 @@ def run_gen(tmp, root, fail=False, bin_path=None):
     dest = os.path.join(tmp, "dest")
     stub = os.path.join(tmp, "mios-unit-gen")
     log = os.path.join(tmp, "stub.log")
-    # 33b runs the binary under `env -i`, so the stub cannot read STUB_LOG/STUB_FAIL/REF
+    # Phase 32 runs the binary under `env -i`, so the stub cannot read STUB_LOG/STUB_FAIL/REF
     # from its environment: bake them into the stub text instead.
     head = "#!/bin/sh\nSTUB_LOG='%s'\nREF='%s'\n" % (log, REF)
     if fail:

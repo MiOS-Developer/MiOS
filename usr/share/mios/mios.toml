@@ -16,7 +16,7 @@ codemode_require_sandbox = true # code_mode refuses to run (degrade closed) unle
 use_rust_mcp_runner = false # flip after tools/native/mios-mcp-runner is installed on every node; golden in tests/test-task-1677
 use_rust_argval = true # mios_argval enum gate: compiled mios_argval_native when importable, else the Python body (degrade-open)
 use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
-use_rust_unit_gen = true # false: automation/33b-generate-units.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
+use_rust_unit_gen = true # false: automation/32-generate-units.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
 use_rust_tune = true # `mios tune --dry-run|--apply` is served by `miosd tune`; the interactive flow stays in tune-performance.sh
 # task_2183 strangler-fig ratchet (check_migration_ratchet): non-shim bash under automation/ and
 # usr/libexec/mios/ may only fall; cargo #[test]/proptest!/trycmd cases may only rise. Lower the first
@@ -26331,8 +26331,8 @@ list = [
   { ordinal = "28", name = "kdump-config", script = "28-kdump-config.sh", fatal = false, apply_class = "universal" },
   { ordinal = "30", name = "dns-config", script = "30-dns-config.sh", fatal = true, apply_class = "universal", access = true },
   { ordinal = "31", name = "subuid-alloc", script = "31-subuid-alloc.sh", fatal = true, apply_class = "universal", access = true },
+  { ordinal = "32", name = "generate-units", script = "32-generate-units.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "33", name = "generate-quadlets", script = "33-generate-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
-  { ordinal = "33b", name = "generate-units", script = "33b-generate-units.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "34", name = "render-quadlets", script = "34-render-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "35", name = "render-ports", script = "35-render-ports.sh", fatal = true, apply_class = "universal", renders = true },
   { ordinal = "36", name = "ceph-k3s", script = "36-ceph-k3s.sh", fatal = false, apply_class = "universal" },
@@ -27612,7 +27612,7 @@ ratchet_headroom_lines_pct = 1
 max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)
 max_ps_lines      = 36286  # no new PowerShell-as-program (Law 14)
-max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
+max_automation_phases = 78  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 max_libexec_verbs     = 338  # verbs only; 8 verbs folded into subdirs (task_1008); retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
 # the deepest directory chain, measured on the tracked tree. Exact ceilings; they only come down.

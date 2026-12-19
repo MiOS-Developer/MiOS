@@ -25,15 +25,15 @@ def scratch_root():
 
 class Wiring(unittest.TestCase):
     def test_build_script_exists_and_runs_generator(self):
-        p = os.path.join(ROOT, "automation/33b-generate-units.sh")
-        self.assertTrue(os.access(p, os.X_OK), "33b-generate-units.sh missing or not executable")
-        s = read("automation/33b-generate-units.sh")
+        p = os.path.join(ROOT, "automation/32-generate-units.sh")
+        self.assertTrue(os.access(p, os.X_OK), "32-generate-units.sh missing or not executable")
+        s = read("automation/32-generate-units.sh")
         self.assertIn("--write", s)
         self.assertIn("env -i", s)
 
     def test_phase_registered_in_ssot(self):
         self.assertRegex(read("usr/share/mios/mios.toml"),
-                         r'ordinal = "33b", name = "generate-units", script = "33b-generate-units\.sh"')
+                         r'ordinal = "32", name = "generate-units", script = "32-generate-units\.sh"')
 
     def test_gate_defined_once_and_in_main_once(self):
         s = read("automation/98-drift-checks.sh")
@@ -81,7 +81,7 @@ class Behaviour(unittest.TestCase):
         with open(unit, "a") as f:
             f.write("\n# hand edit\n")
         env = dict(CLEAN, MIOS_UNIT_GEN_ROOT=d, MIOS_UNIT_GEN_BIN=BIN)
-        r = subprocess.run(["bash", os.path.join(ROOT, "automation/33b-generate-units.sh")],
+        r = subprocess.run(["bash", os.path.join(ROOT, "automation/32-generate-units.sh")],
                            env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("hand edit", open(unit).read())
