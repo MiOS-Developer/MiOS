@@ -76,6 +76,10 @@ LABEL org.opencontainers.image.description="MiOS is a user defined, customisable
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.source="https://github.com/mios-dev/MiOS"
 LABEL org.opencontainers.image.version="v${MIOS_VERSION}"
+# The MiOS source commit (Justfile: git rev-parse HEAD). Unset, the label is empty rather than the
+# base image's own revision, which would otherwise be inherited and misread as MiOS's.
+ARG MIOS_SOURCE_REVISION=
+LABEL org.opencontainers.image.revision="${MIOS_SOURCE_REVISION}"
 LABEL containers.bootc="1"
 LABEL ostree.bootable="1"
 
