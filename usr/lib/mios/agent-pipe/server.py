@@ -4642,7 +4642,9 @@ from mios_chat import chat_router, responses_api, chat_completions   # noqa: E40
 # other Blades -- streams their reasoning to the Thinking pane, then streams the tool
 # model live. Bounds are the native loop's SSOT council knobs ([dispatch]).
 from mios_native_loop import (COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKENS, COUNCIL_SETTLE_S,   # noqa: E402
-                              COUNCIL_THINKING_MAX_TOKENS)
+                              COUNCIL_THINKING_MAX_TOKENS, COUNCIL_QUIET_S, COUNCIL_TALK_MAX_S)
+
+
 def _council_read_tools() -> list:
     """The catalogue's read-only verbs as OpenAI tools, for every lane that thinks along."""
     from mios_pipe.routing import toolcatalogue as _toolcat
@@ -4661,6 +4663,7 @@ sys.modules["mios_fanout"].configure_tools_council(
     tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),
     timeout_s=COUNCIL_REVIEW_TIMEOUT_S, max_tokens=COUNCIL_REVIEW_MAX_TOKENS, settle_s=COUNCIL_SETTLE_S,
     thinking_max_tokens=COUNCIL_THINKING_MAX_TOKENS,
+    quiet_s=COUNCIL_QUIET_S, talk_max_s=COUNCIL_TALK_MAX_S,
     read_tools=(_council_read_tools if _dispatch_num("MIOS_DISPATCH_COUNCIL_TOOLS", "council_tools", False,
                 cast=lambda value: str(value).lower() in ("1", "true")) else None),
     beside=_dispatch_num("MIOS_DISPATCH_COUNCIL_BESIDE_ANSWER", "council_beside_answer", False,

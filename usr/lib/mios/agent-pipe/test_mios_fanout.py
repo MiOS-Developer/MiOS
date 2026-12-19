@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import time
 import sys
 import types
 
@@ -337,6 +338,92 @@ def t_tools_council_partial():
     check("tools-council: a node cut off mid-stream contributes its partial text, marked",
           "slow but useful" in dict(out).get("node:b550-cpu", "")
           and "partial" in dict(out).get("node:b550-cpu", ""), str(out))
+
+def t_tools_council_closes_every_member_after_slow_setup():
+    """Finding the members takes time (their /models checks). The council still closes each one itself:
+    the answering node is done, the silent one fails with its reason, and none is left open for the
+    caller to mark incomplete."""
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:local-cpu":
+            await asyncio.sleep(30)                       # never answers
+        await q.put(("SF", name, "fact."))
+        return name, "fact."
+    tc_setup(stream, live={"node:b550-cpu", "node:local-cpu"}, timeout_s=0.6)
+    live = f._TC["live"]
+    async def slow_live():
+        await asyncio.sleep(0.3)                          # membership checks eat into the budget
+        return await live()
+    f._TC["live"] = slow_live
+    settle = f._TC["settle_s"]
+    f._TC["settle_s"] = 0.15                              # [dispatch].council_settle_s: room to close after the budget
+    events = []
+    async def collect(event):
+        events.append(event)
+    try:
+        out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], emit_event=collect))
+    finally:
+        f._TC["live"], f._TC["settle_s"] = live, settle
+    last = {}
+    for event in events:
+        last[event.get("agent")] = event.get("kind")
+    check("tools-council: slow setup still closes every member (done / error), none left open",
+          last == {"node:b550-cpu": "done", "node:local-cpu": "error"}, str(last))
+    check("tools-council: slow setup keeps the answering node's finding", dict(out).get("node:b550-cpu") == "fact.", str(out))
+
+def t_tools_council_never_cuts_a_member_that_is_still_talking():
+    """Past the council window a member that keeps saying words thinks on to the end; a silent one closes at
+    the window ([dispatch].council_quiet_s / council_talk_max_s)."""
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        if name == "node:local-cpu":
+            await asyncio.sleep(30)                       # never answers
+        words = ["a", "long", "thought", "to", "its", "end."]
+        for word in words:
+            await q.put(("SF", name, {"kind": "reasoning", "text": word + " "}))
+            await asyncio.sleep(0.1)                      # 0.6 s of talking: past the 0.3 s window
+        await q.put(("SF", name, {"kind": "content", "text": "fact."}))
+        return name, "fact."
+    tc_setup(stream, live={"node:b550-cpu", "node:local-cpu"}, timeout_s=0.3)
+    saved = {k: f._TC[k] for k in ("settle_s", "quiet_s", "talk_max_s")}
+    f._TC.update(settle_s=0.1, quiet_s=0.25, talk_max_s=5.0)
+    events = []
+    async def collect(event):
+        events.append(event)
+    try:
+        out = asyncio.run(f.tools_council([{"role": "user", "content": "q"}], emit_event=collect))
+    finally:
+        f._TC.update(saved)
+    said = "".join(e.get("text") or "" for e in events
+                   if e.get("agent") == "node:b550-cpu" and e.get("kind") == "reasoning")
+    last = {}
+    for event in events:
+        last[event.get("agent")] = event.get("kind")
+    check("tools-council: a member still talking past the window thinks to the end",
+          said == "a long thought to its end. ", repr(said))
+    check("tools-council: the talking member is done, the silent one closed at the window",
+          last == {"node:b550-cpu": "done", "node:local-cpu": "error"}, str(last))
+    check("tools-council: the talking member's finding is kept", dict(out).get("node:b550-cpu") == "fact.", str(out))
+
+def t_tools_council_talking_stops_at_talk_max():
+    """[dispatch].council_talk_max_s still bounds a member that never stops talking."""
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        while True:
+            await q.put(("SF", name, {"kind": "reasoning", "text": "more "}))
+            await asyncio.sleep(0.05)
+    tc_setup(stream, live={"node:b550-cpu"}, timeout_s=0.2)
+    saved = {k: f._TC[k] for k in ("settle_s", "quiet_s", "talk_max_s")}
+    f._TC.update(settle_s=0.1, quiet_s=0.25, talk_max_s=0.6)
+    events = []
+    async def collect(event):
+        events.append(event)
+    t0 = time.monotonic()
+    try:
+        asyncio.run(f.tools_council([{"role": "user", "content": "q"}], emit_event=collect))
+    finally:
+        f._TC.update(saved)
+    took = time.monotonic() - t0
+    last = [e.get("kind") for e in events if e.get("agent") == "node:b550-cpu"][-1:]
+    check("tools-council: an endless talker stops at council_talk_max_s and is closed",
+          0.5 <= took < 1.5 and last == ["error"], f"took={took:.2f} last={last}")
 
 def t_tools_council_complete():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
@@ -1064,6 +1151,9 @@ def main():
     t_tools_council_stream()
     t_tools_council_ends_with_last_answer()
     t_tools_council_partial()
+    t_tools_council_closes_every_member_after_slow_setup()
+    t_tools_council_never_cuts_a_member_that_is_still_talking()
+    t_tools_council_talking_stops_at_talk_max()
     t_tools_council_complete()
     t_tools_council_followup_and_selfheal()
     t_tools_council_parallel_gpu_sticky_and_guards()

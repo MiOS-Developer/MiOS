@@ -3781,6 +3781,8 @@ fields = [
   { key = "dispatch.council_thinking_max_tokens", label = "Thinking room per machine that thinks along (tokens)", text = "On top of its reply, so its thinking is not cut off.", min = 0 },
   { key = "dispatch.council_max", label = "Processors that think along", text = "How many per question. 0: all of all machines.", min = 0 },
   { key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
+  { key = "dispatch.council_quiet_s", label = "A lane still talking keeps thinking (seconds of silence that end it)", text = "No window cuts off a lane that said a word this recently.", min = 0 },
+  { key = "dispatch.council_talk_max_s", label = "Longest a lane may keep thinking (seconds)", min = 0 },
   { key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
   { key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
   { key = "dispatch.answer_handoff_s", label = "Hand the answer to a faster machine after (seconds)", text = "When the machine writing it has said no word by then and another one has.", min = 0 },
@@ -6378,6 +6380,8 @@ council_thinking_max_tokens = 1024   # room for a lane's thinking on top of coun
 council_tools               = true   # every lane that thinks along may call the catalogue's read-only verbs, shown in its thinking; only the answer may change anything
 # The fastest lane writes the answer at once; the other lanes of all machines think along.
 council_settle_s       = 30.0   # so long they may still finish their thinking when the answer is complete (the answer is already shown)
+council_quiet_s        = 20.0   # a lane that said a word this recently is still thinking: no window, settle or deadline cuts it off
+council_talk_max_s     = 600.0  # the longest any lane may keep thinking, from the question on
 council_additions      = true   # add what the answer lacks, when the other lanes know it
 council_beside_answer  = true   # also the other lanes of the machine that writes the answer (operator, Dec 19: every lane of every machine infers each question); on an RTX 3060 Ti they made it 1.5 to 2.5 times slower, so the answer moves to another machine after answer_handoff_s
 answer_first_word_s    = 90.0   # a lane that says no word this long after the question (a model that never loads) gives way to the next

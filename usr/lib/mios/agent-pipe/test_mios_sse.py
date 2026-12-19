@@ -699,7 +699,7 @@ def t_stage_callback_deadlines_reap_only_owned_work():
         closed.clear();outer=asyncio.Queue(maxsize=1)
         with mock.patch.object(fanout,"_AGENT_REGISTRY",{"node:x":cfg}),mock.patch.dict(fanout._TC,{
                 "enabled":True,"live":live,"client":client,"stream":engine,"tool_backend":None,
-                "binding":None,"timeout_s":.5,"max_tokens":8}):
+                "binding":None,"timeout_s":.5,"settle_s":.1,"max_tokens":8}):
             assert await asyncio.wait_for(fanout.tools_council([{"role":"user","content":"q"}],emit_event=outer.put),.75)==[]
         assert closed.is_set()
         closed.clear();outer=asyncio.Queue(maxsize=1)
@@ -710,7 +710,7 @@ def t_stage_callback_deadlines_reap_only_owned_work():
         registry={"node:x":cfg,"node:done":{**cfg,"endpoint":"https://completed.invalid/v1"}}
         with mock.patch.object(fanout,"_AGENT_REGISTRY",registry),mock.patch.dict(fanout._TC,{
                 "enabled":True,"live":live_two,"client":client,"stream":complete_or_wait,"tool_backend":None,
-                "binding":None,"timeout_s":.5,"max_tokens":8}):
+                "binding":None,"timeout_s":.5,"settle_s":.1,"max_tokens":8}):
             notes=await asyncio.wait_for(fanout.tools_council([{"role":"user","content":"q"}],emit_event=outer.put),.75)
         assert dict(notes)=={"node:done":"Completed finding before the deadline."} and closed.is_set()
     for mode in ("stall","done","error"):asyncio.run(refine_case(mode))
