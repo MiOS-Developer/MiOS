@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """task_1625: `miosd packages list|enabled` parity with the packages.sh awk helpers.
 
-Static checks always run. The differential check runs when a built miosd is
+The static checks moved to tests/test-build-pipeline.py (section task_1625).
+The differential check runs when a built miosd is
 found (MIOSD_BIN, or the lane target dir); it enumerates EVERY [packages.*]
 section of usr/share/mios/mios.toml plus synthetic edge cases through both
 resolvers (MIOS_PACKAGES_NATIVE=0 = awk, =1 = binary).
 """
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -21,7 +21,6 @@ except ImportError:  # pragma: no cover
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG_SH = ROOT / "automation/lib/packages.sh"
-MAIN_RS = ROOT / "src/mios-rs/miosd/src/main.rs"
 VENDOR = ROOT / "usr/share/mios/mios.toml"
 
 
@@ -55,28 +54,6 @@ def batch(sections, toml, native, binary, home):
         sec, rc, en, pk = line.split("|", 3)
         out[sec] = (int(rc), sorted(set(pk.split())), int(en))
     return out
-
-
-class Static(unittest.TestCase):
-    def test_subcommand_present(self):
-        src = MAIN_RS.read_text()
-        self.assertIn("Packages {", src)
-        self.assertIn("fn run_packages(", src)
-        self.assertIn("requires_sections", src)
-
-    def test_shell_calls_binary_with_awk_fallback(self):
-        sh = PKG_SH.read_text()
-        self.assertIn("_miosd_packages list", sh)
-        self.assertIn("_miosd_packages enabled", sh)
-        self.assertIn("MIOS_PACKAGES_NATIVE", sh)
-        # awk helpers stay as the fallback, and dnf stays shell
-        self.assertIn("_get_pkgs_from_single_toml", sh)
-        self.assertIn("_dnf_retry_exec", sh)
-
-    def test_negative_unknown_action_is_rejected(self):
-        # the shell must not treat a usage error (rc 2/64) as a native answer
-        sh = PKG_SH.read_text()
-        self.assertRegex(sh, re.compile(r"0\|1\|12\|13\) return 0"))
 
 
 @unittest.skipUnless(find_bin() and tomllib, "built miosd not available")
