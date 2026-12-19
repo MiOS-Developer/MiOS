@@ -22247,6 +22247,10 @@ Wants = "network-online.target"
 # [workspace].repos checkouts. ExecCondition (`miosd ide allowed`) skips it for any other account
 # and on a role without [blade.requires].mios-ide; the cgroup bounds keep the AI lanes serving.
 [containers.mios-ide.Container]
+# code-server runs as the container's first process and never reaps its orphans: every git and
+# tmux server its agents leave behind stays a zombie until the IDE hits its process limit. An
+# init process reaps them.
+RunInit = "true"
 ContainerName = "mios-ide"
 Image = "${MIOS_IDE_IMAGE}"
 Pull = "never"

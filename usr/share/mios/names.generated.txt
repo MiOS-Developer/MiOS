@@ -14832,6 +14832,7 @@ containers.mios-radosgw.Unit.ConditionVirtualization  MIOS_CONTAINERS_MIOS_RADOS
 containers.mios-radosgw.Unit.Description  MIOS_CONTAINERS_MIOS_RADOSGW_UNIT_DESCRIPTION
 containers.mios-radosgw.Unit.Documentation  MIOS_CONTAINERS_MIOS_RADOSGW_UNIT_DOCUMENTATION
 containers.mios-radosgw.Unit.Wants  MIOS_CONTAINERS_MIOS_RADOSGW_UNIT_WANTS
+containers.mios-ide.Container.RunInit  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_RUNINIT
 containers.mios-ide.Container.ContainerName  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_CONTAINERNAME
 containers.mios-ide.Container.Image  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_IMAGE
 containers.mios-ide.Container.Pull  MIOS_CONTAINERS_MIOS_IDE_CONTAINER_PULL
