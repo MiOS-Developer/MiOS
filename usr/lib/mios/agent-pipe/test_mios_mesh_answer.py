@@ -206,7 +206,7 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
 class ThinkingRoomTests(unittest.IsolatedAsyncioTestCase):
     """A lane that thinks gets room for its thinking on top of its reply, so the thinking is not cut off."""
 
-    async def asked(self, template):
+    async def asked(self, template, read_tools=None):
         with open(pathlib.Path(__file__).resolve().parents[4] / "usr/share/mios/mios.toml", "rb") as handle:
             dispatch = tomllib.load(handle)["dispatch"]
         bodies = []
@@ -225,10 +225,12 @@ class ThinkingRoomTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(fanout, "_AGENT_REGISTRY", registry), mock.patch.dict(fanout._TC, {
                 "enabled": True, "live": live, "stream": stream, "client": client, "tool_backend": None,
                 "binding": None, "beside": True, "max_tokens": dispatch["council_review_max_tokens"],
-                "thinking_max_tokens": dispatch["council_thinking_max_tokens"], "timeout_s": 5}):
+                "thinking_max_tokens": dispatch["council_thinking_max_tokens"], "timeout_s": 5,
+                "read_tools": read_tools}):
             async def sink(_event):
                 return None
             await fanout.tools_council([{"role": "user", "content": "q"}], emit_event=sink)
+        self.body = bodies[0]
         return bodies[0]["max_tokens"], dispatch
 
     async def test_thinking_has_room_of_its_own(self):
@@ -239,6 +241,20 @@ class ThinkingRoomTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_lane_that_does_not_think_gets_its_reply_budget(self):
         tokens, dispatch = await self.asked({"enable_thinking": False})
         self.assertEqual(dispatch["council_review_max_tokens"], tokens)
+
+
+    async def test_every_lane_may_look_things_up_but_not_change_them(self):
+        lookup = {"type": "function", "function": {"name": "web_search", "parameters": {"type": "object"}}}
+        await self.asked({}, read_tools=lambda: [lookup])
+        self.assertEqual(([lookup], "auto", True),
+                         (self.body["tools"], self.body["tool_choice"], self.body["_keep_thinking"]))
+        await self.asked({})
+        self.assertEqual("none", self.body["tool_choice"])
+        self.assertNotIn("tools", self.body)
+
+    def test_lanes_look_things_up_by_default(self):
+        with open(pathlib.Path(__file__).resolve().parents[4] / "usr/share/mios/mios.toml", "rb") as handle:
+            self.assertIs(True, tomllib.load(handle)["dispatch"]["council_tools"])
 
 
 class CouncilLaneTests(unittest.IsolatedAsyncioTestCase):

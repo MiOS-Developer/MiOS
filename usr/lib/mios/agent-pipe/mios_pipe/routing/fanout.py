@@ -299,7 +299,7 @@ async def _pick_fanout_agents(primary_name: str,
 _TC: dict = {"enabled": True, "live": None, "stream": None, "client": None,
              "tool_backend": None, "inner": None, "loop": None, "sse": None,
              "wrap": None, "inject_identity": None, "prune": None, "tool_ctx": None,
-             "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96, "thinking_max_tokens": 0,
+             "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96, "thinking_max_tokens": 0, "read_tools": None,
              "beside": True}
 
 from mios_pipe.routing.fanout_guards import (  # noqa: E402 -- re-exported
@@ -334,6 +334,18 @@ def _tc_binding(cfg: dict) -> tuple[str, str]:
     if callable(_TC["binding"]):
         return _TC["binding"](cfg, None)
     return str(cfg.get("endpoint") or ""), str(cfg.get("model") or "")
+
+
+def _tc_read_tools() -> list:
+    """The read-only tools every thinking lane may call ([dispatch].council_tools); none when off."""
+    source = _TC.get("read_tools")
+    if not callable(source):
+        return []
+    try:
+        return [tool for tool in (source() or []) if isinstance(tool, dict)]
+    except Exception as e:  # noqa: BLE001 -- degrade-open: the lanes think without tools
+        log.warning("tools-council: read tools unavailable: %s", type(e).__name__)
+        return []
 
 
 def _tools_council_members(live: set, exclude_targets: set) -> list:
@@ -487,10 +499,14 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                 model=value.get("model"), finish_reason=value.get("finish_reason"))
 
     tasks = []
+    read_tools = _tc_read_tools()
     for name, cfg in members:
         payload = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _tc_sys}]
                 + history, "max_tokens": limit, "stream": True, "tool_choice": "none",
                 "store": False, "chat_template_kwargs": dict(cfg.get("chat_template_kwargs") or {})}
+        if read_tools:
+            # Every lane may look things up; only the lane that writes the answer may change anything.
+            payload.update(tools=read_tools, tool_choice="auto", _keep_thinking=True)
         if emit_event is not None:
             payload = visible_thinking_payload(payload, model_config=cfg, caller_template=caller_template)
         if (payload.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:

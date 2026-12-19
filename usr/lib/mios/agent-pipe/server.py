@@ -4643,6 +4643,14 @@ from mios_chat import chat_router, responses_api, chat_completions   # noqa: E40
 # model live. Bounds are the native loop's SSOT council knobs ([dispatch]).
 from mios_native_loop import (COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKENS, COUNCIL_SETTLE_S,   # noqa: E402
                               COUNCIL_THINKING_MAX_TOKENS)
+def _council_read_tools() -> list:
+    """The catalogue's read-only verbs as OpenAI tools, for every lane that thinks along."""
+    from mios_pipe.routing import toolcatalogue as _toolcat
+    reads = {verb: row for verb, row in (_VERB_CATALOG or {}).items()
+             if isinstance(row, dict) and row.get("permission") == "read" and not row.get("hidden")}
+    return _toolcat.catalogue_tools(reads, _verb_to_openai_tool)
+
+
 sys.modules["mios_fanout"].configure_tools_council(
     enabled=COUNCIL_DEFAULT, live=_live_agent_names, stream=_call_agent_stream,
     client=_get_client, tool_backend=_pick_tool_backend, inner=_client_tools_complete,
@@ -4653,6 +4661,8 @@ sys.modules["mios_fanout"].configure_tools_council(
     tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),
     timeout_s=COUNCIL_REVIEW_TIMEOUT_S, max_tokens=COUNCIL_REVIEW_MAX_TOKENS, settle_s=COUNCIL_SETTLE_S,
     thinking_max_tokens=COUNCIL_THINKING_MAX_TOKENS,
+    read_tools=(_council_read_tools if _dispatch_num("MIOS_DISPATCH_COUNCIL_TOOLS", "council_tools", False,
+                cast=lambda value: str(value).lower() in ("1", "true")) else None),
     beside=_dispatch_num("MIOS_DISPATCH_COUNCIL_BESIDE_ANSWER", "council_beside_answer", False,
                          cast=lambda value: str(value).lower() in ("1", "true")))
 sys.modules["mios_chat"]._client_tools_complete = sys.modules["mios_fanout"].tools_council_complete

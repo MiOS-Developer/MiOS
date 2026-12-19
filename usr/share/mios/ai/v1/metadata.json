@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4309,
-  "total_hints": 4303,
+  "total_files_scanned": 5514,
+  "total_metadata_entries": 4311,
+  "total_hints": 4305,
   "total_functions_indexed": 3535,
   "total_related_links": 9503,
   "entries": [
@@ -44925,6 +44925,24 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/containers.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/containers/systemd/mios-agent-bridge.container",
+      "hint": "MiOS mios-agent-bridge container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/containers/systemd/mios-llm-igpu.container",
+      "hint": "MiOS mios-llm-igpu container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },

@@ -905,6 +905,7 @@
     "_conv_key_var",
     "_cosine",
     "_council_mode_var",
+    "_council_read_tools",
     "_council_role_lens",
     "_critic_refine_agent",
     "_cua_extract_png",
@@ -1530,6 +1531,6 @@
   ],
   "counts": {
     "routes": 136,
-    "provided": 1389
+    "provided": 1390
   }
 }
