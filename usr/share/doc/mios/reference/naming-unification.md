@@ -81,7 +81,7 @@ Registry total: 14236 keys.
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 186 | `MIOS_SECURITY_` |
+| `security` | 189 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |

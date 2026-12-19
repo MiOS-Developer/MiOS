@@ -4876,6 +4876,21 @@ def check_unit_security() -> int:
         return 1
     return 0
 
+def _upstream_units(root: str) -> set:
+    """Units a package or systemd ships, not this tree: the one list both unit checkers read.
+
+    [units."<name>"].external = true marks an upstream unit whose enablement MiOS decides;
+    [drift.units_verify].external_units names the upstream units MiOS units only order against.
+    """
+    import os, tomllib
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        doc = tomllib.load(fh)
+    names = set(doc.get("drift", {}).get("units_verify", {}).get("external_units", []))
+    for name, unit in doc.get("units", {}).items():
+        if isinstance(unit, dict) and unit.get("external") is True:
+            names.add(name)
+    return names
+
 def check_preset_roster_complete() -> int:
     import os, sys
 
@@ -4915,35 +4930,7 @@ def check_preset_roster_complete() -> int:
                     violations.append(f"Undeclared Quadlet unit: {unit_name} (from {f}) has no enable/disable decision in {os.path.relpath(preset_path, root).replace(os.sep, '/')}")
 
     # Axis 1: every enable/disable target in preset must resolve to a real unit or known upstream unit
-    known_upstream = {
-        "chronyd.service", "sshd.service", "NetworkManager.service", "auditd.service",
-        # rasdaemon (packages.utils) records machine-check and EDAC events.
-        "rasdaemon.service",
-        "nftables.service", "redis.service", "usbguard.service", "crowdsec.service",
-        "crowdsec-firewall-bouncer.service", "fapolicyd.service", "firewalld.service",
-        "cockpit.socket", "libvirtd.service", "libvirtd.socket", "libvirtd-ro.socket",
-        "libvirtd-admin.socket", "virtnetworkd.service", "virtnetworkd.socket",
-        "virtnodedevd.service", "virtnodedevd.socket", "virtnwfilterd.socket",
-        "virtproxyd.socket", "virtqemud.service", "virtqemud.socket",
-        "virtsecretd.socket", "virtstoraged.service", "virtstoraged.socket",
-        "libvirt-guests.service", "gdm.service", "k3s.service", "k3s-agent.service",
-        "corosync.service", "pacemaker.service", "ceph-mon@.service", "ceph-osd@.service",
-        "tailscaled.service", "smb.service", "nmb.service", "nfs-server.service",
-        "rpcbind.service", "osbuild-composer.service", "osbuild-worker@1.service",
-        "multipathd.service", "cloud-init.service", "cloud-init-local.service",
-        "cloud-config.service", "cloud-final.service", "qemu-guest-agent.service",
-        "bootc-fetch-apply-updates.timer", "rpm-ostreed-automatic.timer",
-        "systemd-remount-fs.service", "waydroid-container.service", "podman.socket",
-        "podman-auto-update.timer", "user@1000.service", "atd.service", "crond.service",
-        "avahi-daemon.service", "bootloader-update.service", "gnome-remote-desktop.service",
-        "greenboot-grub2-set-counter.service", "greenboot-grub2-set-success.service",
-        "greenboot-healthcheck.service", "greenboot-rpm-ostree-grub2-check-fallback.service",
-        "greenboot-status.service", "nut-server.service", "nut-monitor.service",
-        "nvidia-cdi-refresh.path", "nvidia-cdi-refresh.service", "nvidia-persistenced.service",
-        "pmcd.service", "pmlogger.service", "pmproxy.service", "redboot-auto-reboot.service",
-        "systemd-confext.service", "systemd-resolved.service", "systemd-sysext.service",
-        "uupd.timer"
-    }
+    known_upstream = _upstream_units(root)
 
     for unit, action in sorted(decisions.items()):
         unit_path = os.path.join(systemd_dir, unit)
@@ -4991,35 +4978,21 @@ def check_unit_dependency_closure() -> int:
                 base = f[:-6]
                 known_units.add(f'{base}-image.service')
 
-    well_known = {
-        'multi-user.target', 'network-online.target', 'network.target', 'default.target',
-        'sockets.target', 'timers.target', 'syslog.target', 'local-fs.target', 'remote-fs.target',
-        'basic.target', 'graphical.target', 'rescue.target', 'emergency.target', 'shutdown.target',
-        'reboot.target', 'poweroff.target', 'podman.socket', 'podman.service', 'dbus.service',
-        'dbus.socket', 'docker.service', 'docker.socket', 'containerd.service', 'systemd-journald.service',
-        'systemd-resolved.service', 'systemd-networkd.service', 'time-sync.target', 'network-pre.target',
-        'tailscaled.service', 'avahi-daemon.service', 'chronyd.service', 'firewalld.service',
-        'nftables.service', 'sshd.service', 'sshd.socket', 'gdm.service', 'console-login-helper-messages.service',
-        'nvidia-cdi-refresh.service', 'podman-restart.service', 'hermes-agent.service',
-        'display-manager.service', 'akmods.service', 'pcsd.service', 'corosync.service',
-        'pacemaker.service', 'k3s-agent.service', 'cryptsetup.target', 'redis.service',
-        'sysinit.target', 'greenboot-healthcheck.service', 'ostree-remount.service',
-        'ostree-prepare-root.service', 'waydroid-container.service', 'wslg-x11.service',
-        'wslg-wayland.service', 'ceph.target', 'slices.target', 'graphical-session.target',
-        # Fedora greetd owns greetd.service; preserve greeter ordering without
-        # treating arbitrary display-manager service names as external units.
-        'greetd.service',
-        # Fedora systemd owns getty-pre.target and modprobe@.service. Only the
-        # cdc_acm instance used by ventulusd is registered, not every modprobe name.
-        'getty-pre.target', 'modprobe@cdc_acm.service',
-        # systemd's own swap.target orders after every swap device;
-        # rasdaemon.service ships with the rasdaemon package (packages.utils).
-        'swap.target', 'rasdaemon.service',
-    }
-    known_units.update(well_known)
+    known_units.update(_upstream_units(root))
+
+    def template_of(u):
+        # name@instance.suffix and name@%i.suffix are instances of the template name@.suffix.
+        name, at, rest = u.partition('@')
+        if not at or '.' not in rest: return None
+        return f"{name}@.{rest.rsplit('.', 1)[1]}"
+
+    tree_templates = {u for u in os.listdir(systemd_dir) if '@.' in u} if os.path.isdir(systemd_dir) else set()
 
     def is_valid_unit(u):
         if u in known_units: return True
+        # Only a template this tree ships resolves its instances; an upstream
+        # instance is registered by its exact name.
+        if template_of(u) in tree_templates: return True
         if u.endswith(('.mount', '.slice', '.swap')): return True
         if u.startswith(('systemd-', 'libvirtd', 'virt', 'cockpit', 'k3s-')): return True
         return False
