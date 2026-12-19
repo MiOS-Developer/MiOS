@@ -5806,6 +5806,36 @@ unused_key = "nothing reads this"
     local entry
     entry="$(python3 -c 'import sys,tomllib; print((tomllib.load(open(sys.argv[1],"rb"))["ssot_tables"]["unconsumed"] or [""])[0])' "$toml")"
     [[ -n "$entry" ]] || _nist_fail "[ssot_tables].unconsumed is empty -- the padding and drop arms have no subject"
+    # THE PROSE AND SUB-TABLE ARMS (task_945), on a REGISTERED table: a false
+    # credit here tells the operator to drop a live debt entry. Each decoy really
+    # parses the SSOT, so only the shape under test decides the verdict.
+    local credited="entry \`${entry}\` has a consumer now"
+    _nist_plant() {
+        printf '#!/usr/bin/env python3\nimport tomllib\nd = tomllib.load(open("usr/share/mios/mios.toml", "rb"))\nr = d["ssot_tables"]\n%b' "$1" > "$decoy"
+        git -C "$ROOT" add -N -- "$decoy" >/dev/null 2>&1
+    }
+    _nist_unplant() { git -C "$ROOT" rm --cached -q -- "$decoy" >/dev/null 2>&1; rm -f "$decoy"; }
+    # Control first: a real read off the parse MUST retire the entry, or the
+    # two arms below would pass on a decoy the corpus never saw.
+    _nist_plant "y = d[\"${entry}\"]\n"
+    if ! _nist_names "$credited"; then
+        _nist_unplant
+        _nist_fail "check_no_inert_ssot_tables did not credit a real read of [$entry] -- the prose and sub-table arms have no control"
+    fi
+    _nist_unplant
+    _nist_plant "# example: d.get(\"${entry}\") or d[\"${entry}\"] or _toml_section(\"${entry}\")\ndef f():\n    \"\"\"Reads d[\"${entry}\"] and d.get(\"${entry}\").\"\"\"\n    return 0\n"
+    if _nist_names "$credited"; then
+        _nist_unplant
+        _nist_fail "check_no_inert_ssot_tables credited [$entry] from a comment and a docstring -- prose is not a consumer (task_945)"
+    fi
+    _nist_unplant
+    _nist_plant "lg = d[\"logging\"]\ny = lg.get(\"${entry}\")\nz = d[\"logging\"][\"${entry}\"]\nw = d.get(\"logging\", {}).get(\"${entry}\")\n"
+    if _nist_names "$credited"; then
+        _nist_unplant
+        _nist_fail "check_no_inert_ssot_tables credited top-level [$entry] from a read of [logging].$entry (task_945)"
+    fi
+    _nist_unplant
+    unset -f _nist_plant _nist_unplant
     python3 - "$toml" "$entry" <<'PYEOF'
 import re, sys
 p, entry = sys.argv[1], sys.argv[2]
