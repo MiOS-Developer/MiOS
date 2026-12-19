@@ -67,10 +67,10 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 |---|---|
 | pending | 1801 |
 | in_progress | 78 |
-| completed | 1940 |
+| completed | 1942 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3864 |
+| total | 3866 |
 
 48 record(s) carry at least one override.
 
@@ -2758,7 +2758,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_275` task_275: MiOS-Metal is the BOX, and most of what it is meant to be is unbuilt -- in_progress · P0 · size XL
-- `task_276` task_276: one architecture, two documents, two names, both shipped -- pending · owner mios-metal-doc-dedup · P1 · size S
+- `task_276` task_276: one architecture, two documents, two names, both shipped -- completed · owner mios-metal-doc-dedup · P1 · size S
 - `task_277` task_3261: every capability a MiOS-Metal is defined by is single-node or absent -- completed · P0 · size XL
 - `task_278` task_278: the fleet had no declared size, so nothing could see a one-node-only config -- completed · P1 · size M
 - `task_279` task_279: "offload" means SHED, and the live mesh is not installed -- in_progress · P0 · size L
@@ -4616,6 +4616,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3839` HW-01: one SSOT deployment role key gates hardware services baked into core -- pending · owner mios-launcher-pane-tags · P1 · size M
 - `task_3840` SIZE-01: measure core and set a shrink-only size ceiling -- pending · P2 · size S
 - `task_3845` BOOT-01: bring mios-bootstrap and -dev-loop in step with the one-core-image change -- pending · P1 · size M
+- `task_3865` IDE-01: the IDE container's PID 1 does not reap orphans, so defunct processes fill the process limit -- pending · P0 · size S
 
 ## gates
 
@@ -4624,6 +4625,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3836` REG-MAIN-02: check_projection_registry and check_projection_coverage are red on main -- pending · owner mios-inert-table-gate · P1 · size M
 - `task_3841` REG-MAIN-03: standing drift gates are red on unmutated main, so their negatives prove nothing -- pending · owner mios-metal-doc-dedup · P0 · size L
 - `task_3842` NEG-01: dead and padded negatives in tests/drift-gate-negatives.sh -- pending · P1 · size M
+- `task_3866` LAW-17: law 17 names an enforcer that does not exist -- pending · P1 · size S
 
 ## input
 
@@ -5014,6 +5016,6 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · owner mios-expired-password · P1 · size L
 - `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
 - `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · owner mios-launcher-pane-tags · P1 · size M
-- `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- pending · owner mios-metal-doc-dedup · P1 · size S
+- `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- completed · owner mios-metal-doc-dedup · P1 · size S
 - `task_3834` Build the full MiOS image FROM the core image: a delta run of only the phases full adds -- pending · P1 · size L
 - `task_3835` Delete the empty [profiles.dev] alias one release after core became the devcontainer image -- pending · P3 · size S
