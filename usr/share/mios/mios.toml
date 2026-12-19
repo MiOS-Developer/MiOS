@@ -19984,7 +19984,7 @@ git_commit = "@"
 # corresponding C:\MiOS\usr\share\mios on Windows.
 # ----------------------------------------------------------------------------
 [branding]
-logo_ascii          = "fastfetch/mios.txt"
+logo_ascii          = "branding/mios.txt"
 logo_image          = "branding/mios-logo.png"
 icon_ico            = "branding/mios.ico"
 fastfetch_config    = "fastfetch/config.jsonc"

@@ -603,6 +603,12 @@ for site_packages in "${VENV_DIR}/lib/"python*/site-packages; do
 done
 shopt -u nullglob
 
+# The banner credit comes from the active skin (mios: [mios].developer), not upstream's author.
+_CREDIT_PATCH="${BASH_SOURCE[0]%/*}/support/hermes-banner-credit-patch.py"
+if [[ -f "${VENV_ROOT}/hermes_cli/banner.py" && -f "$_CREDIT_PATCH" ]]; then
+    python3 "$_CREDIT_PATCH" "$VENV_ROOT" 2>&1 | tail -2 || mios_warn "Banner credit patch failed on $VENV_ROOT"
+fi
+
 OPENCODE_VERSION="${MIOS_OPENCODE_VERSION:-latest}"
 OPENCODE_INSTALL_URL="${MIOS_OPENCODE_INSTALL_URL:-https://opencode.ai/install}"
 OPENCODE_BIN="${MIOS_OPENCODE_BIN:-/usr/lib/mios/agents/opencode/bin/opencode}"
