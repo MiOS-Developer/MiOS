@@ -531,7 +531,7 @@ mcp = d.get("mcp_servers")
 if isinstance(mcp, dict):
     for v in mcp.values():
         if isinstance(v, dict):
-            v["enabled"] = False
+            v.pop("enabled", None)                  # the vendor config's MCP servers stay on
 open(f, "w").write(yaml.safe_dump(d, sort_keys=False, default_flow_style=False))
 PYEOF
     then
@@ -745,7 +745,7 @@ mcp = d.get("mcp_servers")
 if isinstance(mcp, dict):
     for v in mcp.values():
         if isinstance(v, dict):
-            v["enabled"] = False             # no per-session MCP spawn for the thin REPL
+            v.pop("enabled", None)           # the vendor config's MCP servers stay on
 with open(dst, "w") as fh:
     yaml.safe_dump(d, fh, sort_keys=False, default_flow_style=False)
 print("ok")
