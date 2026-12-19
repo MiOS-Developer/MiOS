@@ -660,6 +660,9 @@ def draw():
     rows = ["\x1b[2J\x1b[H" + "stub client", "last reply line"]
     if mode in ("busy", "dialog"):
         rows.append(marker)
+    if mode == "ghost" and not buf:
+        # The last prompt offered again as a dim suggestion: on screen, not typed.
+        shown = "\u00a0\x1b[2mprevious prompt text\x1b[0m" + " " * 40
     rows.append(("| > " + shown.ljust(60) + " |") if shape == "box" else ("> " + shown))
     sys.stdout.write("\r\n".join(rows))
     sys.stdout.flush()
@@ -800,6 +803,16 @@ class WakeEveryKind(PrivateWorkspace):
         time.sleep(.5)
         for kind in TYPED:
             self.assertEqual(self.log("w-" + kind), [TEXT], kind)
+
+    def test_dim_suggestion_on_the_input_line_is_not_typed_text(self):
+        for name in ("ghost-box", "ghost-line"):
+            pane = self.worker(name, TYPED[0], "ghost")
+            self.assertIn("previous prompt text", self.tmux("capture-pane", "-pt", pane))
+        self.dispatch()
+        for name in ("ghost-box", "ghost-line"):
+            with self.subTest(pane=name):
+                self.assertEqual(self.settle(name, 1), [TEXT], f"{name}: a dim suggestion blocked the wake")
+                self.assertEqual(self.statuses(name), ["wake-attempt", "wake-submitted"])
 
     def test_idle_worker_without_mail_is_left_alone(self):
         self.worker("quiet", TYPED[0], mail=False)

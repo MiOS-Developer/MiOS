@@ -860,15 +860,37 @@ def wake_owner(pane, head_pane, is_head):
     return ("mode" if fields[2] != "0" else ""), int(fields[6])
 
 
+def wake_capture(pane):
+    """The pane as (all text, typed text): a client's dim suggestion is on screen but was not typed."""
+    full, typed, dim = [], [], False
+    for part in re.split(r"(\x1b\[[0-9;:]*[A-Za-z])", tm("capture-pane", "-ept", pane)):
+        if not part.startswith("\x1b["):
+            part = part.replace("\u00a0", " ")
+            full.append(part)
+            # Line breaks always count, so a dim run cannot join two lines.
+            typed.append(part if not dim else "\n" * part.count("\n"))
+        elif part.endswith("m"):
+            codes = [c for c in re.split("[;:]", part[2:-1])] or [""]
+            i = 0
+            while i < len(codes):
+                if codes[i] in ("38", "48", "58"):
+                    # An extended colour carries its own numbers; a 2 there is not "dim".
+                    i += {"5": 3, "2": 5}.get(codes[i + 1] if i + 1 < len(codes) else "", 1)
+                    continue
+                dim = True if codes[i] == "2" else False if codes[i] in ("", "0", "22") else dim
+                i += 1
+    return "".join(full), "".join(typed)
+
+
 def wake_lines(screen):
     return [line for line in screen.splitlines() if line.strip()][-8:]
 
 
-def wake_blocker(screen):
+def wake_blocker(screen, typed):
     """Why nothing may be typed: a running turn or open question, or no single empty input line."""
     if any(marker in " ".join(screen.lower().split()) for marker in BUSY_MARKERS):
         return "busy"
-    empty = [line for line in wake_lines(screen) if any(p.search(line) for p in IDLE_PROMPT)]
+    empty = [line for line in wake_lines(typed) if any(p.search(line) for p in IDLE_PROMPT)]
     return "" if len(empty) == 1 else "input-not-empty"
 
 
@@ -886,7 +908,7 @@ def typed_wake(pane, head_pane, is_head, text, event):
         reason, width = wake_owner(pane, head_pane, is_head)
         if not reason and width <= len(text) + 8:
             reason = "narrow"
-        return reason or wake_blocker(tm("capture-pane", "-pt", pane))
+        return reason or wake_blocker(*wake_capture(pane))
     reason = blocked()
     if reason:
         return "wake-skipped", reason
@@ -898,14 +920,14 @@ def typed_wake(pane, head_pane, is_head, text, event):
     tm("send-keys", "-t", pane, "-l", text)
     for _ in range(8):
         time.sleep(.15)
-        screen = tm("capture-pane", "-pt", pane)
-        if wake_typed(screen, text):
+        screen, typed = wake_capture(pane)
+        if wake_typed(typed, text):
             # Enter submits only our own witnessed line in a pane that is still ours.
-            if wake_owner(pane, head_pane, is_head)[0] or not wake_typed(tm("capture-pane", "-pt", pane), text):
+            if wake_owner(pane, head_pane, is_head)[0] or not wake_typed(wake_capture(pane)[1], text):
                 break
             tm("send-keys", "-t", pane, "Enter")
             return "wake-submitted", ""
-        if wake_blocker(screen):
+        if wake_blocker(screen, typed):
             break
     return "wake-unverified", "input-changed"
 
