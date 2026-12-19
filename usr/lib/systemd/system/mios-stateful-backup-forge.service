@@ -1,0 +1,21 @@
+# AI-hint: Sends a snapshot of the forge state directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.forge]); writes nothing on a node with no other Blade.
+# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml
+
+[Unit]
+Description=MiOS off-Blade backup of forge state
+Documentation=file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/mios/userenv.sh
+EnvironmentFile=-/etc/mios/install.env
+ExecStart=/usr/bin/miosd stateful-backup backup forge
+ExecStart=/usr/bin/miosd stateful-backup prune forge
+User=root
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

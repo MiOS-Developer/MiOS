@@ -1,0 +1,14 @@
+# AI-hint: Schedules the off-Blade backup of forge state at [k3s.stateful.forge].backup_schedule.
+# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.service, usr/share/mios/mios.toml
+
+[Unit]
+Description=Scheduled off-Blade backup of forge state
+Documentation=file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
