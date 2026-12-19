@@ -2471,6 +2471,61 @@ test_negative_coverage() {
     log "Test_negative_coverage negative test passed"
 }
 
+# task_3813: every plant must make check_tailnet_publishers NAME what it planted.
+test_tailnet_publishers() {
+    log "Testing check_tailnet_publishers"
+    local toml="${ROOT}/usr/share/mios/mios.toml" tbak; tbak="$(mktemp)"; cp -p "$toml" "$tbak"
+    # The name, its workload manifest and the generated folder are the SSOT's, never restated.
+    local name manifest gen
+    read -r name manifest < <(python3 -c '
+import sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb"))
+(name, rec), = d["k3s"]["tailscale_operator"]["services"].items()
+print(name, d["k3s"]["manifests"]["output_dir"] + "/" + rec["workload"] + ".yaml")' "$toml")
+    gen="${ROOT}/usr/share/mios/k3s/generated/tailscale"
+    [[ -n "$name" && -f "${ROOT}/${manifest}" && -d "$gen" ]] || { rm -f "$tbak"; die "test_tailnet_publishers: no operator record, rendered workload or generated folder -- the plants have no subject"; }
+    local planted="${gen}/mios-tailscale-negtest.yaml" moved="${ROOT}/${manifest}.negtest"
+    _tp_restore() { cp -p "$tbak" "$toml"; rm -f "$planted"; [[ ! -e "$moved" ]] || mv "$moved" "${ROOT}/${manifest}"; }
+    _tp_fail() { _tp_restore; rm -f "$tbak"; unset -f _tp_restore _tp_fail _tp_set _tp_expect; die "$1"; }
+    # _tp_set TABLE VALUE: the one `enabled` key of [TABLE].
+    _tp_set() {
+        python3 - "$toml" "$1" "$2" <<'PYEOF' || _tp_fail "could not set [$1].enabled -- the plant would prove nothing"
+import re, sys
+p, table, value = sys.argv[1:]
+s = open(p).read()
+head = re.search(r"(?m)^\[%s\]\n" % re.escape(table), s)
+assert head, "table missing"
+nxt = re.search(r"(?m)^\[", s[head.end():])
+end = head.end() + (nxt.start() if nxt else len(s) - head.end())
+body, n = re.subn(r"(?m)^enabled(\s*)=\s*\w+", r"enabled\1= " + value, s[head.end():end])
+assert n == 1, "expected one enabled key"
+open(p, "w").write(s[:head.end()] + body + s[end:])
+PYEOF
+    }
+    _tp_expect() {
+        if _neg_gate check_tailnet_publishers; then _tp_fail "check_tailnet_publishers passed despite $2"; fi
+        case "$_NEG_GATE_OUT" in *"$1"*) : ;; *) _tp_fail "check_tailnet_publishers failed on $2 without naming it (wanted: $1): $_NEG_GATE_OUT" ;; esac
+        _tp_restore
+    }
+    _neg_gate check_tailnet_publishers || _tp_fail "check_tailnet_publishers is red before the probe: $_NEG_GATE_OUT"
+    # Both publishers: the operator record on while per-node serve still is.
+    _tp_set "k3s.tailscale_operator.services.${name}" true
+    _tp_expect "svc:${name}: more than one publisher" "a name published by per-node serve and by the operator"
+    # Neither: per-node serve off with no operator record on.
+    _tp_set "tailscale.services.${name}" false
+    _tp_expect "svc:${name}: no publisher" "a shared name nobody publishes"
+    # The operator takes a name whose workload has no rendered manifest.
+    _tp_set k3s.tailscale_operator true; _tp_set "k3s.tailscale_operator.services.${name}" true; _tp_set "tailscale.services.${name}" false
+    mv "${ROOT}/${manifest}" "$moved"
+    _tp_expect "has no rendered manifest" "an operator record with no rendered workload"
+    # A manifest in the folder k3s reads that the SSOT does not render.
+    printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: negtest\n' > "$planted"
+    _tp_expect "mios-tailscale-negtest.yaml differs from the vendor tier" "a hand-written front-door manifest"
+    rm -f "$tbak"; unset -f _tp_restore _tp_fail _tp_set _tp_expect
+    _neg_gate check_tailnet_publishers || die "check_tailnet_publishers failed after restoration: $_NEG_GATE_OUT"
+    log "check_tailnet_publishers negative test passed"
+}
+
 test_guacamole_consistency() {
     log "Testing check_guacamole_consistency"
     local desktop_file="${ROOT}/usr/share/applications/mios-svc-guacamole.desktop"
@@ -7643,6 +7698,7 @@ _run_test test_leaked_fixtures
     _run_test test_vllm_name_canonical
     _run_test test_pipe_extraction_parity
     _run_test test_guacamole_consistency
+    _run_test test_tailnet_publishers
     _run_test test_cephfs_ssot
     _run_test test_v2v_import_ssot
     _run_test test_no_hardcode_version
