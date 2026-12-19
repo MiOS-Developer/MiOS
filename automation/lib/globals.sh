@@ -567,6 +567,9 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_HARDWARE_MAX_RADIOS:=1}"
 : "${MIOS_BLADE_HARDWARE_MIN_AP_CAPABLE:=0}"
 : "${MIOS_BLADE_HARDWARE_MIN_INTERFACES:=1}"
+: "${MIOS_BLADE_HARDWARE_ROLES_MIOS_HOSTAPD:=radio}"
+: "${MIOS_BLADE_HARDWARE_ROLES_MIOS_MESH_COORDINATOR:=mesh-coordinator}"
+: "${MIOS_BLADE_HARDWARE_ROLES_MIOS_WAN_GATEWAY:=wan-gateway}"
 [ -n "${MIOS_BLADE_HEADLESS_LINUX_CONSOLE_TTY+x}" ] || MIOS_BLADE_HEADLESS_LINUX_CONSOLE_TTY='tty{vt}'
 [ -n "${MIOS_BLADE_HEADLESS_LINUX_CONSOLE_UNIT+x}" ] || MIOS_BLADE_HEADLESS_LINUX_CONSOLE_UNIT='getty@tty{vt}.service'
 : "${MIOS_BLADE_HEADLESS_LINUX_CONSOLE_VT_REF:=desktop.greeter.vt}"
@@ -626,6 +629,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_HEADLESS_WSL_POWERSHELL_REF:=paths.powershell_exe}"
 : "${MIOS_BLADE_MESH_BLOCKS_BOOT:=false}"
 : "${MIOS_BLADE_MESH_FEDERATE:=native}"
+: "${MIOS_BLADE_NODE_KIND:=node}"
 : "${MIOS_BLADE_NODE_KINDS_BLADE:=bare metal: owns the hardware, hosts the guest image}"
 : "${MIOS_BLADE_NODE_KINDS_EDGE:=stand-alone machine that owns its own disks and settings}"
 : "${MIOS_BLADE_NODE_KINDS_NODE:=hosted MiOS guest: no NIC, no radio, no TPM, no boot chain}"

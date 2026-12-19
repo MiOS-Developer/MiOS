@@ -23745,6 +23745,11 @@ metal.gpu.assignments        = { mios-guest = ["discrete"] }
 [blade]
 type = "hybrid"
 
+# What this machine is: a key of [blade.node_kinds]. "node" is the hosted default and
+# starts no unit of [blade.hardware_roles]. A bare-metal install sets "blade" or "edge"
+# in /etc/mios/mios.toml. Reader: role-apply. Gate: tools/check-plane-boundary.py.
+node_kind = "node"
+
 # Capabilities NO archetype grants. Legal only through the FEATURES escape hatch
 # (/etc/mios/role.conf, or mios.features= on the cmdline); each must be named by a
 # unit in [blade.any_of] or [blade.requires]. seat-floor: a seat keeps the CPU-only
@@ -23992,6 +23997,14 @@ quorum_external_arbiter = false             # no qdevice, no qnetd
 blade-or-edge-only = ["mios-ceph", "mios-radosgw", "mios-pgvector", "mios-pgvector-backup", "mios-forge", "mios-login-db", "mios-agent-share", "mios-registry"]
 universal-per-blade = ["mios-hostapd", "mios-mdns-mesh"]
 singleton-across-blades = ["mios-wan-gateway", "mios-mesh-coordinator"]
+
+# unit = role: the hardware-facing units. Each gets a generated drop-in and starts only
+# where role-apply wrote /etc/mios/node.d/bare-metal ([blade].node_kind on bare metal).
+# The unit must stand in [blade.shape_services] under the shape that holds its role.
+[blade.hardware_roles]
+mios-hostapd          = "radio"             # task_929
+mios-wan-gateway      = "wan-gateway"       # task_931
+mios-mesh-coordinator = "mesh-coordinator"  # task_931
 
 # An archetype expands to the capabilities its blade activates. An archetype
 # with NO capabilities is a SEAT: it runs the UX and consumes remote addresses.
@@ -33679,6 +33692,21 @@ WantedBy = 'mios-firstboot.target'
 [units."mios-llm-heavy.service.d/50-blade-gpu-serving.conf".Unit]
 comment = "# AI-hint: GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n# Gates this unit under systemd using the /etc/mios/blade.d/gpu-serving marker."
 ConditionPathExists = '/etc/mios/blade.d/gpu-serving'
+
+[units."mios-hostapd.service.d/50-blade-hardware-role.conf".Unit]
+comment = "# AI-hint: GENERATED hardware-role drop-in for mios-hostapd (role radio). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins."
+ConditionPathExists = '/etc/mios/node.d/bare-metal'
+ConditionVirtualization = 'no'
+
+[units."mios-mesh-coordinator.service.d/50-blade-hardware-role.conf".Unit]
+comment = "# AI-hint: GENERATED hardware-role drop-in for mios-mesh-coordinator (role mesh-coordinator). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins."
+ConditionPathExists = '/etc/mios/node.d/bare-metal'
+ConditionVirtualization = 'no'
+
+[units."mios-wan-gateway.service.d/50-blade-hardware-role.conf".Unit]
+comment = "# AI-hint: GENERATED hardware-role drop-in for mios-wan-gateway (role wan-gateway). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins."
+ConditionPathExists = '/etc/mios/node.d/bare-metal'
+ConditionVirtualization = 'no'
 
 [units."mios-log-archiver.service".Unit]
 comment = "# AI-hint: Systemd service for structured parquet log archival and vector indexing from systemd journald.\n# AI-related: /usr/libexec/mios/telemetry/log_archiver.py, mios-log-archiver.timer, mios-pgvector.service, multi-user.target\n\n"

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5517,
+  "total_metadata_entries": 4313,
+  "total_hints": 4307,
   "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_related_links": 9500,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13075,6 +13075,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ps5-kernel-modules.py",
+      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
+      "related": [
+        "usr/libexec/mios/ps5/mios-ps5",
+        "Containerfile.ps5"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-pstore-crash.py",
       "hint": "Automated unit test suite for pstore ramoops kernel crash buffer manager and extractor (task_734).",
       "related": [],
@@ -17019,7 +17031,7 @@
       "hint": "gate for the Blade/guest plane boundary (task_3162). Every capability an archetype grants has a declared role shape; a guest-plane archetype never grants a Blade-plane capability.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary]",
+      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary] [blade.hardware_roles]",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -18720,6 +18732,19 @@
         "bounded",
         "portal_mounted"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/atlas.rs",
+      "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
+      "related": [
+        "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+        "usr/share/mios/mios.toml [atlas] [layers]",
+        "tools/native/mios-gen/src/atlas.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -32949,6 +32974,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-hostapd.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-hostapd (role radio). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-hybrid.target",
       "hint": "Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, k3s worker nodes, and Ceph OSD services as the primary system state for hybrid-role nodes.",
       "related": [],
@@ -33193,6 +33227,15 @@
         "network-online.target",
         "multi-user.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-mesh-coordinator.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-mesh-coordinator (role mesh-coordinator). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -34281,6 +34324,15 @@
         "network.target",
         "multi-user.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-wan-gateway.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-wan-gateway (role wan-gateway). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -49205,8 +49257,11 @@
     },
     {
       "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
-      "related": [],
+      "hint": "MiOS Unified Mesh & Models Atlas. Every fact on this page comes from the JSON block",
+      "related": [
+        "tools/native/mios-gen/src/atlas.rs",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",

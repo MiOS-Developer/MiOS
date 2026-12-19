@@ -207,6 +207,24 @@ fn capability_projection_preserves_selectors_tolerations_and_and_rules() {
 }
 
 #[test]
+fn hardware_role_units_get_both_start_conditions_on_the_unit_itself() {
+    let out = render_blade_dropins("[blade.hardware_roles]\nmios-hostapd = \"radio\"\n").unwrap();
+    let dropin = &out["usr/lib/systemd/system/mios-hostapd.service.d/50-blade-hardware-role.conf"];
+    assert!(dropin.contains("[Unit]\nConditionPathExists=/etc/mios/node.d/bare-metal\nConditionVirtualization=no\n"));
+    // The marker is not a capability: nothing lands under the capability markers.
+    assert!(!dropin.contains("/etc/mios/blade.d/"));
+    assert_eq!(render_blade_dropins("[blade.requires]\nx = \"controller\"\n").unwrap().keys()
+        .filter(|k| k.contains("hardware-role")).count(), 0);
+    for input in [
+        "[blade.hardware_roles]\nx = [\"radio\", \"wan-gateway\"]",
+        "[blade.hardware_roles]\nx = []",
+        "[blade.hardware_roles]\n\"../x\" = \"radio\"",
+    ] {
+        assert!(render_blade_dropins(input).is_err(), "accepted {input:?}");
+    }
+}
+
+#[test]
 fn capability_projection_rejects_paths_and_non_string_values() {
     for input in [
         "[blade.requires]\nx = [42]",

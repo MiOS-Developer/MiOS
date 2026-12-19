@@ -7317,6 +7317,10 @@ test_blade_dropins() (
     export MIOS_NATIVE_BIN_DIR="${gen%/*}"
     local t="usr/share/mios/mios.toml" d="usr/share/mios/dropins"
     _neg_scratch_copy "$s" "$t" "$d" || die "check_blade_dropins: a source it reads is missing from the tree"
+    local h  # the per-unit drop-ins of [blade.hardware_roles] belong to the same projection
+    for h in "${ROOT}"/usr/lib/systemd/system/*.service.d/50-blade-hardware-role.conf; do
+        _neg_scratch_copy "$s" "${h#"${ROOT}/"}" || die "check_blade_dropins: no hardware-role drop-in in the tree"
+    done
     _neg_scratch_gate "$s" check_blade_dropins \
         || die "check_blade_dropins is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A hand edit to a projected capability drop-in.
@@ -7341,6 +7345,53 @@ test_blade_dropins() (
     cp -p "${ROOT}/${t}" "${s}/${t}"
     _neg_scratch_gate "$s" check_blade_dropins || die "check_blade_dropins failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_blade_dropins negative test passed"
+)
+
+test_plane_boundary() (
+    log "Testing check_plane_boundary"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local t="usr/share/mios/mios.toml" g="tools/check-plane-boundary.py" u="usr/lib/systemd/system/mios-hostapd.service"
+    _neg_scratch_copy "$s" "$t" "$g" "${u}.d" || die "check_plane_boundary: a source it reads is missing from the tree"
+    # The fixture: a hardware-role unit that exists, as tasks 929 and 931 will add one.
+    printf '[Unit]\nDescription=planted access point\n[Service]\nExecStart=/bin/true\n' > "${s}/${u}"
+    _neg_scratch_gate "$s" check_plane_boundary \
+        || die "check_plane_boundary is red on a planted unit that carries its drop-in: ${_NEG_GATE_OUT}"
+    grep -qx 'ConditionPathExists=/etc/mios/node.d/bare-metal' "${s}/${u}.d/50-blade-hardware-role.conf" \
+        && grep -qx 'ConditionVirtualization=no' "${s}/${u}.d/50-blade-hardware-role.conf" \
+        || die "the generated hardware-role drop-in does not carry both start conditions"
+    # (1) The unit without its drop-in.
+    mv "${s}/${u}.d" "${s}/dropin.saved"
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a hardware-role unit with no start condition"
+    grep -qF 'hardware-role unit mios-hostapd (role radio) lacks ConditionPathExists=/etc/mios/node.d/bare-metal' <<<"$_NEG_GATE_OUT" \
+        && grep -qF 'hardware-role unit mios-hostapd (role radio) lacks ConditionVirtualization=no' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming mios-hostapd and both conditions: ${_NEG_GATE_OUT}"
+    mv "${s}/dropin.saved" "${s}/${u}.d"
+    # (2) One of the two conditions dropped.
+    sed -i '/^ConditionVirtualization=no$/d' "${s}/${u}.d/50-blade-hardware-role.conf"
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a hardware-role unit that a VM guest could start"
+    grep -qF 'mios-hostapd (role radio) lacks ConditionVirtualization=no' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming the missing condition: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${u}.d/50-blade-hardware-role.conf" "${s}/${u}.d/50-blade-hardware-role.conf"
+    # (3) A guest archetype that claims a hardware role, by name and through a capability.
+    _neg_scratch_sed "$s" "$t" 's/^(headless +=) \["service-plane"\]$/\1 ["service-plane", "radio"]/'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a guest archetype that claims radio"
+    grep -qF 'guest-plane archetype headless claims hardware role radio' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming the claimed role: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_sed "$s" "$t" '/^\[blade\.requires\]$/a mios-wan-gateway = "service-plane"'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a WAN gateway a guest archetype can start"
+    grep -qF 'guest-plane archetype headless claims hardware role wan-gateway' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming wan-gateway: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (4) The vendor default turned to a bare-metal kind.
+    _neg_scratch_sed "$s" "$t" 's/^node_kind = "node"$/node_kind = "blade"/'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a bare-metal default node kind"
+    grep -qF 'hardware role radio (mios-hostapd) is open to the default node kind blade' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming the default node kind: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_gate "$s" check_plane_boundary || die "check_plane_boundary failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_plane_boundary negative test passed"
 )
 
 test_hummingbird() (
@@ -7732,6 +7783,7 @@ _run_test test_leaked_fixtures
     _run_test test_verb_backends
     _run_test test_kargs_projection
     _run_test test_blade_dropins
+    _run_test test_plane_boundary
     _run_test test_hummingbird
     _run_test test_drift_projection
     _run_test test_drift_build_catalog

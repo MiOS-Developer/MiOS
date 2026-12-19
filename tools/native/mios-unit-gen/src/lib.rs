@@ -648,6 +648,8 @@ pub const REPART_ROOT_CONF: &str = "usr/lib/repart.d/50-root.conf";
 pub const BIB_DISK_YAML: &str = "usr/lib/image-builder/bootc/disk.yaml";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DROPINS: &str = "usr/share/mios/dropins";
+const HARDWARE_ROLE_DROPIN: &str = "50-blade-hardware-role.conf";
+const BARE_METAL_MARKER: &str = "/etc/mios/node.d/bare-metal";
 
 #[derive(Clone, Copy, Debug)]
 pub enum DeploymentKind {
@@ -1230,6 +1232,19 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
             body.push_str(&format!("ConditionPathExists=|/etc/mios/blade.d/{cap}\n"));
         }
         out.insert(format!("{DROPINS}/blade-any-{service}.conf"), body);
+    }
+    // [blade.hardware_roles]: the drop-in sits on the unit itself, so a hardware-facing
+    // unit is gated the day it lands. Both lines are false on a hosted node.
+    for (unit, roles) in blade_cap_table(&doc, "hardware_roles")? {
+        let [role] = roles.as_slice() else {
+            return Err(UnitGenError::GoldenMaster(format!(
+                "blade.hardware_roles.{unit}: expected exactly one role"
+            )));
+        };
+        blade_cap_check("hardware_roles", "unit", &unit)?;
+        out.insert(format!("usr/lib/systemd/system/{unit}.service.d/{HARDWARE_ROLE_DROPIN}"), format!(
+            "# AI-hint: GENERATED hardware-role drop-in for {unit} (role {role}). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\nConditionPathExists={BARE_METAL_MARKER}\nConditionVirtualization=no\n"
+        ));
     }
     // k3s/Pacemaker placement is an AND of node labels; it cannot express the
     // opt-in alternative, so an any_of unit places by its archetype-granted caps.
