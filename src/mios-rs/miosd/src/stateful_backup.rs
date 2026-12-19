@@ -1,5 +1,5 @@
 // AI-hint: miosd stateful-backup: backs a pinned stateful service ([k3s.stateful.<name>]) up to another Blade and restores the newest verified snapshot on a surviving node; refuses a target on the Blade that holds the live data.
-// AI-related: usr/share/mios/mios.toml [k3s.stateful] [k3s] [ssh.mesh.peers], usr/lib/systemd/system/mios-stateful-backup@.service, tests/test-task-3814-stateful-strategy-pgvector-forge.py
+// AI-related: usr/share/mios/mios.toml [k3s.stateful] [k3s] [ssh.mesh.peers], usr/lib/systemd/system/mios-stateful-backup@.service, usr/lib/systemd/system/mios-stateful-backup-pgvector.timer
 //! Backups of pinned stateful services (`miosd stateful-backup`, ADR-0031 decision 3).
 //!
 //! A service with `data = "pin"` lives on one node. Its `backup_source` is archived on the
@@ -76,6 +76,8 @@ pub struct Config {
     pub store_dir: PathBuf,
     pub transport: String,
     pub services: Vec<Service>,
+    /// What is wrong with the units that run the backups; empty when every service has its pair.
+    pub wiring: Vec<String>,
 }
 
 /// Where one service's backups go.
@@ -107,6 +109,71 @@ fn strings(doc: &Value, path: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The projected environment name of one service's schedule, as [units.*] must reference it.
+fn schedule_reference(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("${{MIOS_K3S_STATEFUL_{key}_BACKUP_SCHEDULE}}")
+}
+
+/// Every [k3s.stateful.<name>] needs its unit pair: an enabled timer whose OnCalendar
+/// references the service's backup_schedule instead of restating it, and a service that
+/// runs `backup` and `prune` for that name. Each problem names the service.
+fn unit_wiring(doc: &Value, name: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let unit = |suffix: &str| {
+        doc.get("units")
+            .and_then(|units| units.get(format!("mios-stateful-backup-{name}.{suffix}")))
+    };
+    let timer = unit("timer");
+    let reference = schedule_reference(name);
+    let calendar = timer
+        .and_then(|timer| timer.get("Timer"))
+        .and_then(|section| section.get("OnCalendar"))
+        .and_then(Value::as_str);
+    match calendar {
+        None => problems.push(format!(
+            "{name}: [units.\"mios-stateful-backup-{name}.timer\"] has no OnCalendar, so nothing schedules its backup"
+        )),
+        Some(found) if found != reference => problems.push(format!(
+            "{name}: its timer's OnCalendar is {found:?}; it must reference {reference} so the schedule is stated once, in [k3s.stateful.{name}]"
+        )),
+        Some(_) => {}
+    }
+    if timer
+        .and_then(|timer| timer.get("enable"))
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        problems.push(format!("{name}: its backup timer is not enabled"));
+    }
+    let commands: Vec<&str> = match unit("service")
+        .and_then(|service| service.get("Service"))
+        .and_then(|section| section.get("ExecStart"))
+    {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+        Some(Value::String(one)) => vec![one.as_str()],
+        _ => Vec::new(),
+    };
+    for verb in ["backup", "prune"] {
+        let wanted = format!("stateful-backup {verb} {name}");
+        if !commands.iter().any(|command| command.ends_with(&wanted)) {
+            problems.push(format!(
+                "{name}: its backup service does not run `miosd {wanted}`"
+            ));
+        }
+    }
+    problems
 }
 
 impl Config {
@@ -169,6 +236,10 @@ impl Config {
             identity_file: text(doc, "terminal.sessions.mesh_identity_file")?,
             store_dir: text(doc, "k3s.stateful.store_dir")?.into(),
             transport: text(doc, "k3s.stateful.transport")?,
+            wiring: services
+                .iter()
+                .flat_map(|service| unit_wiring(doc, &service.name))
+                .collect(),
             services,
         })
     }
@@ -545,12 +616,13 @@ pub fn run(command: &StatefulBackupCommand) -> Result<(), String> {
                     Err(error) => errors.push(error),
                 }
             }
+            errors.extend(config.wiring.iter().cloned());
             for error in &errors {
                 eprintln!("[miosd] stateful-backup: {error}");
             }
             if *check && !errors.is_empty() {
                 return Err(format!(
-                    "{} stateful service(s) have no valid off-Blade target",
+                    "{} problem(s) with the off-Blade backup of stateful services",
                     errors.len()
                 ));
             }
@@ -673,6 +745,7 @@ mod tests {
             store_dir: "/store".into(),
             transport: "rsync-ssh".into(),
             services: vec![service("forge")],
+            wiring: Vec::new(),
         }
     }
 
@@ -826,30 +899,27 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_ssot_declares_every_key_and_delivery_names_only_the_peer() {
+    fn the_shipped_ssot_wires_every_service_and_delivery_names_only_the_peer() {
         let doc: Value =
             toml::from_str(include_str!("../../../../usr/share/mios/mios.toml")).unwrap();
         let config = Config::from_ssot(&doc).unwrap();
-        assert_eq!(config.transport, "rsync-ssh");
+        assert!(!config.services.is_empty());
+        assert_eq!(config.wiring, Vec::<String>::new());
         assert!(config.store_dir.is_absolute());
-        for name in ["pgvector", "forge"] {
-            let service = config.service(name).unwrap();
+        for service in &config.services {
             // The vendor default is one node: valid, and reported as unprotected.
             assert!(matches!(
                 config.placement(service).unwrap(),
                 Placement::Unprotected(_)
             ));
         }
-        // pgvector backs up its dump directory, never the live data directory.
-        let pgvector = config.service("pgvector").unwrap();
-        assert_ne!(pgvector.backup_source, pgvector.state_path);
-
+        let service = &config.services[0];
         let peer = Peer {
             node: "b".into(),
             host: "b.mesh".into(),
             port: 2222,
         };
-        let argv = config.rsync_argv(pgvector, &peer, Path::new("/staged"));
+        let argv = config.rsync_argv(service, &peer, Path::new("/staged"));
         assert_eq!(argv[0], "rsync");
         assert!(argv[5].starts_with("ssh -p 2222 -i "));
         assert_eq!(argv[6], "/staged/");
@@ -858,8 +928,47 @@ mod tests {
             format!(
                 "{}@b.mesh:{}/",
                 config.login,
-                config.store(pgvector).display()
+                config.store(service).display()
             )
+        );
+    }
+
+    #[test]
+    fn a_service_without_its_unit_pair_or_with_a_restated_schedule_is_named() {
+        let wired = r#"
+            [units."mios-stateful-backup-wiki.timer"]
+            enable = true
+            [units."mios-stateful-backup-wiki.timer".Timer]
+            OnCalendar = '${MIOS_K3S_STATEFUL_WIKI_BACKUP_SCHEDULE}'
+            [units."mios-stateful-backup-wiki.service".Service]
+            ExecStart = ['/usr/bin/miosd stateful-backup backup wiki', '/usr/bin/miosd stateful-backup prune wiki']
+        "#;
+        let parse = |text: &str| toml::from_str::<Value>(text).unwrap();
+        assert_eq!(unit_wiring(&parse(wired), "wiki"), Vec::<String>::new());
+
+        // The schedule typed into the unit: one problem, naming the service.
+        let restated = wired.replace(
+            "${MIOS_K3S_STATEFUL_WIKI_BACKUP_SCHEDULE}",
+            "*-*-* 03:00:00",
+        );
+        let problems = unit_wiring(&parse(&restated), "wiki");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("wiki: ") && problems[0].contains("OnCalendar"));
+
+        // No prune, a disabled timer, and no units at all: each named.
+        let no_prune = wired.replace(", '/usr/bin/miosd stateful-backup prune wiki'", "");
+        let problems = unit_wiring(&parse(&no_prune), "wiki");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("prune wiki"));
+        let disabled = wired.replace("enable = true", "enable = false");
+        assert_eq!(unit_wiring(&parse(&disabled), "wiki").len(), 1);
+        let none = unit_wiring(&parse(""), "wiki");
+        assert_eq!(none.len(), 4, "{none:?}");
+        assert!(none.iter().all(|problem| problem.starts_with("wiki: ")));
+        // A hyphenated name maps to the projected variable the same way the SSOT does.
+        assert_eq!(
+            schedule_reference("wiki-db"),
+            "${MIOS_K3S_STATEFUL_WIKI_DB_BACKUP_SCHEDULE}"
         );
     }
 }

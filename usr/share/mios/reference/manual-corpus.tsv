@@ -8810,7 +8810,6 @@ src/mios-rs/miosd/src/stateful_backup.rs			1	14	7f1f9171f25e	STAY	local-scoped		
 src/mios-rs/miosd/src/stateful_backup.rs			1	16	8265407facd0	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	12	8da460b142a1	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	5	9a9c5817eede	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/stateful_backup.rs			1	11	9fdf365bbf7c	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	13	a0625258e8f7	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	8	a1bfc006c893	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	12	b3c4344ca0a7	STAY	local-scoped		0				0
@@ -8818,10 +8817,16 @@ src/mios-rs/miosd/src/stateful_backup.rs			1	11	b8459a822bff	STAY	local-scoped		
 src/mios-rs/miosd/src/stateful_backup.rs			1	11	c299dffe8383	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	13	c2ddb640ed12	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	14	cbc693ca2c15	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/stateful_backup.rs			22	262	d668b9cee370	STAY	ai-header		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			1	10	d96842257e20	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			2	29	d995fb37002e	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/stateful_backup.rs			2	25	eb9eb0a17ef2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			1	11	0283105ec7b1	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			22	262	123f195b324a	STAY	ai-header		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			1	12	22f4342c45de	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			1	17	249670f1a254	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			3	37	44eaa06dd255	MIGRATE	midsize-narrative		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			1	14	6abaabbe4f55	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/stateful_backup.rs			1	14	b6e93f67f885	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stream_pair.rs			1	1	0c5a7223f520	STAY	inline-scoped		0				0
 src/mios-rs/miosd/src/stream_pair.rs			1	16	12585c1c0a2d	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/stream_pair.rs			1	11	12ecfbd50669	STAY	local-scoped		0				0
@@ -20380,11 +20385,6 @@ tests/test-task-3811-package-host-venv-services.py			1	13	06514d2caffa	STAY	loca
 tests/test-task-3811-package-host-venv-services.py			1	13	aff9c28d1d61	STAY	local-scoped		0				0
 tests/test-task-3812-k3s-cluster-membership-ssot.py			1	15	4dfe989e9ff2	STAY	local-scoped		0				0
 tests/test-task-3812-k3s-cluster-membership-ssot.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-tests/test-task-3814-stateful-strategy-pgvector-forge.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-tests/test-task-3814-stateful-strategy-pgvector-forge.py			1	11	51d1aebb20bb	STAY	local-scoped		0				0
-tests/test-task-3814-stateful-strategy-pgvector-forge.py			1	18	8c04a0db0201	STAY	local-scoped		0				0
-tests/test-task-3814-stateful-strategy-pgvector-forge.py			1	14	b4440ebe3c80	STAY	local-scoped		0				0
-tests/test-task-3814-stateful-strategy-pgvector-forge.py			6	50	ea9a563b889a	MIGRATE	narrative-rationale		0				0
 tests/test-task-415-unified-host-gpu-driver.py			1	13	10e62b55b406	STAY	local-scoped		0				0
 tests/test-task-415-unified-host-gpu-driver.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-926-policy-arbiter-default.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
