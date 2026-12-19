@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14236 keys.
+Registry total: 14245 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -120,7 +120,7 @@ Registry total: 14236 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 33 | `MIOS_LAWS_` |
+| `laws` | 42 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
