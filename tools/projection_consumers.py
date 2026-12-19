@@ -7,6 +7,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import tomllib
 
 
@@ -63,6 +65,65 @@ def _ini_error(path, unique):
         seen.add((section, key))
         continued = line.endswith("\\")
     return None
+
+
+def _tools():
+    """name -> built binary, as the drift gate resolved them (MIOS_PROJECTION_TOOLS=a=/p|b=/q)."""
+    return dict(e.split("=", 1) for e in os.environ.get("MIOS_PROJECTION_TOOLS", "").split("|") if "=" in e)
+
+
+def _call(root, call, at):
+    """Run one [generation.sync]-shaped call with {root} = `at`: (exit code, last line), or (None, why)."""
+    args = [a.replace("{root}", at) for a in call.get("args", [])]
+    if call.get("script"):
+        argv = [sys.executable, os.path.join(root, call["script"])] + args
+    else:
+        tool = call.get("tool", "")
+        path = _tools().get(tool)
+        if not path:
+            return None, f"tool {tool!r} is not built"
+        argv = [path] + args
+    r = subprocess.run(argv, cwd=at, capture_output=True, text=True, timeout=300)
+    return r.returncode, ((r.stderr or r.stdout).strip().splitlines() or [""])[-1]
+
+
+def _scratch_root(root, rels):
+    """A throwaway root where `rels` can be written without touching the tree: the
+    directories leading to them are real, everything beside them links to the tree."""
+    scratch = tempfile.mkdtemp(prefix="mios-projection-")
+    real = {""}
+    for rel in rels:
+        parts = rel.split("/")[:-1]
+        real.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    for d in sorted(real, key=len):
+        if d:
+            os.mkdir(os.path.join(scratch, d))
+        for e in os.listdir(os.path.join(root, d)):
+            rel = f"{d}/{e}" if d else e
+            if rel not in real and rel not in rels and e != ".git":
+                os.symlink(os.path.join(root, rel), os.path.join(scratch, rel))
+    return scratch
+
+
+def self_checks(root, registry):
+    """Run every row's `self_check` (the generator's own compare mode) and name the row it fails."""
+    findings, ran = [], 0
+    for s in registry.get("surfaces", []):
+        key = f"{s.get('generator', '')}::{s.get('check', '')}"
+        call = s.get("self_check")
+        if not call:
+            if s.get("check") == "check_projection_self_checks":
+                findings.append(f"self-check: row '{key}' names check_projection_self_checks but carries no `self_check`")
+            continue
+        rc, last = _call(root, call, root)
+        ran += 1
+        if rc is None:
+            findings.append(f"self-check: row '{key}' could not run: {last}")
+        elif rc != 0:
+            findings.append(f"self-check: row '{key}' ({s.get('output', '')}) exit {rc}: {last}")
+    if not ran:
+        findings.append("self-check: no registry row carries a `self_check` -- nothing was compared")
+    return findings
 
 
 def _run_one(root, spec, path):
@@ -132,8 +193,14 @@ def _run_one(root, spec, path):
     return None, None
 
 
-def check(root, registry):
-    """Findings (list of str) and notes (skips) for a parsed [laws.projection_registry]."""
+def check(root, registry, untracked=()):
+    """Findings (list of str) and notes (skips) for a parsed [laws.projection_registry].
+
+    `untracked` is the SSOT's list of files the build renders and git ignores. Such a
+    file is rendered afresh into a scratch root by the row's `render` call and the
+    consumer reads that; what happens to lie on disk is never trusted, so a fresh
+    clone and a synced tree get the same verdict.
+    """
     consumers = registry.get("consumers", {})
     exempt = set(registry.get("consumer_exempt", []))
     findings, notes = [], []
@@ -173,6 +240,27 @@ def check(root, registry):
                     )
             continue
         for pat in paths:
+            if pat in untracked:
+                if not s.get("render"):
+                    findings.append(f"consumer: row '{key}' path '{pat}' is rendered and untracked but the row has no `render` call")
+                    continue
+                scratch = _scratch_root(root, [pat])
+                try:
+                    rc, last = _call(root, s["render"], scratch)
+                    fresh = os.path.join(scratch, pat)
+                    if rc is None:
+                        findings.append(f"consumer: row '{key}' could not render '{pat}': {last}")
+                    elif rc != 0 or not os.path.isfile(fresh) or os.path.islink(fresh):
+                        findings.append(f"consumer: row '{key}' render of '{pat}' failed (exit {rc}): {last}")
+                    else:
+                        err, skip = _run_one(scratch, spec, fresh)
+                        if err:
+                            findings.append(f"consumer '{name}' rejected row '{key}' fresh rendering {err}")
+                        if skip:
+                            notes.append(f"consumer '{name}' skipped for row '{key}': {skip}")
+                finally:
+                    shutil.rmtree(scratch, ignore_errors=True)
+                continue
             files = _files(root, pat)
             if not files:
                 findings.append(f"consumer: row '{key}' path '{pat}' matches nothing on disk")
@@ -184,3 +272,24 @@ def check(root, registry):
                     notes.append(f"consumer '{name}' skipped for row '{key}': {skip}")
                     break
     return findings, notes
+
+
+def main(argv):
+    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as f:
+        registry = tomllib.load(f).get("laws", {}).get("projection_registry", {})
+    if argv[1:] == ["tools"]:
+        calls = [s.get(k) for s in registry.get("surfaces", []) for k in ("self_check", "render")]
+        print("\n".join(sorted({c["tool"] for c in calls if c and c.get("tool")})))
+        return 0
+    if argv[1:] == ["self-checks"]:
+        findings = self_checks(root, registry)
+        for f in findings:
+            sys.stderr.write(f"    {f}\n")
+        return 1 if findings else 0
+    sys.stderr.write("usage: projection_consumers.py tools | self-checks\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

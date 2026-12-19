@@ -4305,9 +4305,35 @@ check_wsl_conf_reference() {
     echo "[98-drift-checks]   wsl.conf reference copy current"
 }
 
+# name=path|name=path for every native tool a registry row's `self_check` or `render`
+# call names. A tool that is not built is left out, and the caller reports that row as
+# could-not-run: never a pass.
+_projection_tools() {
+    local t p out=""
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        if [[ "$t" == mios-gen ]]; then p="$(native_bin "$t" "${MIOS_GEN_BIN:-}")" || continue
+        else p="$(native_bin "$t")" || continue; fi
+        out+="${out:+|}$t=$p"
+    done < <(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/projection_consumers.py" tools)
+    printf '%s' "$out"
+}
+
+# One check for every generator nothing else compares: each registry row carrying
+# `self_check` has its generator's own compare mode run against the tree.
+check_projection_self_checks() {
+    _need_python || return 0
+    if MIOS_PROJECTION_TOOLS="$(_projection_tools)" MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/projection_consumers.py" self-checks
+    then
+        echo "[98-drift-checks]   every self-checked projection equals its generator's rendering"
+    else
+        _violation "a projection differs from its generator's own rendering, or its self-check could not run -- re-run bash tools/sync-generated.sh"
+    fi
+}
+
 check_projection_registry() {
     _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py projection-registry
+    if MIOS_PROJECTION_TOOLS="$(_projection_tools)" MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py projection-registry
     then
         echo "[98-drift-checks]   Law 8 SSOT-PROJECTION registry verified clean"
     else
@@ -5355,6 +5381,7 @@ main() {
     check_bash_thin_glue_budget
     check_usr_over_etc
     check_projection_registry
+    check_projection_self_checks
     check_projection_coverage
     check_projector_coverage
     check_db_seed_coverage

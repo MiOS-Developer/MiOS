@@ -2782,6 +2782,20 @@ test_projection_registry() (
     [[ "$_NEG_GATE_OUT" == *"is declared empty but usr/share/mios/k3s-workloads/negtest-empty-set.yaml exists"* ]] || die "Projection registry did not name the file in the empty set: ${_NEG_GATE_OUT}"
     rm -f "$stray"; cp "$bak" "$toml_file"
     _neg_gate check_projection_registry || die "Projection registry failed after the consumer-kind restoration"
+    # A rendered, untracked output is judged on a fresh rendering: the verdict is the same
+    # with the file absent (a fresh clone), and a row that cannot render it is a finding.
+    local ut="${ROOT}/usr/share/mios/pipe-boundaries.manifest.json" ubak=""
+    # Moved, not copied: a copy through a mktemp file would come back with its mode.
+    if [[ -f "$ut" ]]; then ubak="$(mktemp -u)"; mv "$ut" "$ubak"; fi
+    trap 'cp "$bak" "$toml_file"; cp "$wbak" "$wl"; cp "$sbak" "$wsl"; [[ -n "$ubak" && -f "$ubak" ]] && mv "$ubak" "$ut"; rm -f "$bak" "$wbak" "$sbak" "$stray"' EXIT
+    _neg_gate check_projection_registry || die "Projection registry needs the untracked manifest on disk: ${_NEG_GATE_OUT}"
+    [[ -e "$ut" ]] && die "Projection registry rendered the untracked manifest into the tree"
+    sed -i 's|, render = { tool = "mios-gen", args = \["pipe-boundaries", "--root", "{root}"\] }||' "$toml_file"
+    _neg_gate check_projection_registry && die "Projection registry accepted an untracked output with no render call"
+    [[ "$_NEG_GATE_OUT" == *"pipe-boundaries.manifest.json' is rendered and untracked but the row has no \`render\` call"* ]] || die "Projection registry did not name the row with no render call: ${_NEG_GATE_OUT}"
+    cp "$bak" "$toml_file"
+    [[ -n "$ubak" ]] && mv "$ubak" "$ut"
+    _neg_gate check_projection_registry || die "Projection registry failed after the render restoration"
     log "Test_projection_registry negative test passed"
 )
 
@@ -5727,6 +5741,31 @@ test_signature_policy() {
     log "check_signature_policy negative test passed"
 }
 
+test_projection_self_checks() (
+    log "Testing check_projection_self_checks"
+    local rule="${ROOT}/usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"
+    local toml_file="${ROOT}/usr/share/mios/mios.toml"
+    local rbak tbak; rbak="$(mktemp)"; tbak="$(mktemp)"; cp "$rule" "$rbak"; cp "$toml_file" "$tbak"
+    trap 'cp "$rbak" "$rule"; cp "$tbak" "$toml_file"; rm -f "$rbak" "$tbak"' EXIT
+    _neg_gate check_projection_self_checks || die "check_projection_self_checks failed on the unmutated tree: ${_NEG_GATE_OUT}"
+    # A hand edit to a file its generator renders.
+    printf '# hand edit\n' >> "$rule"
+    _neg_gate check_projection_self_checks && die "check_projection_self_checks accepted a hand-edited projection"
+    [[ "$_NEG_GATE_OUT" == *"usb_storage.rs::check_projection_self_checks"*"99-mios-usb-storage-power.rules is stale"* ]] \
+        || die "check_projection_self_checks did not name the row and the stale file: ${_NEG_GATE_OUT}"
+    cp "$rbak" "$rule"
+    # A generator that is not built is a failure to run, never a pass.
+    MIOS_NATIVE_BIN_DIR="$(mktemp -d)" _neg_gate check_projection_self_checks && die "check_projection_self_checks passed with no generator built"
+    [[ "$_NEG_GATE_OUT" == *"could not run: tool 'mios-gen' is not built"* ]] || die "check_projection_self_checks did not say the generator is not built: ${_NEG_GATE_OUT}"
+    # A row that names this check and carries nothing to run.
+    sed -i 's|, self_check = { tool = "mios-gen", args = \["render-usb-storage", "--root", "{root}", "--check"\] }||' "$toml_file"
+    _neg_gate check_projection_self_checks && die "check_projection_self_checks accepted a row with nothing to run"
+    [[ "$_NEG_GATE_OUT" == *"carries no \`self_check\`"* ]] || die "check_projection_self_checks did not name the row with no self_check: ${_NEG_GATE_OUT}"
+    cp "$tbak" "$toml_file"
+    _neg_gate check_projection_self_checks || die "check_projection_self_checks failed after restoration"
+    log "check_projection_self_checks negative test passed"
+)
+
 test_projection_coverage() {
     log "Testing check_projection_coverage"
     _neg_gate check_projection_coverage || die "check_projection_coverage failed on the unmutated tree"
@@ -7807,6 +7846,7 @@ _run_test test_leaked_fixtures
     _run_test test_var_closure
     _run_test test_usr_over_etc
     _run_test test_projection_registry
+    _run_test test_projection_self_checks
     _run_test test_bake_plan_integrity
     _run_test test_bake_ref_parity
     _run_test test_db_seed_coverage

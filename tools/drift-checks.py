@@ -3809,7 +3809,9 @@ def check_projection_registry() -> int:
     # Consumer leg (task_3532): run each row's own validator on its output.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from projection_consumers import check as _consumer_check
-    _found, _notes = _consumer_check(root, data.get("laws", {}).get("projection_registry", {}))
+    _untracked = (data.get("legibility", {}).get("file_budget", {}).get("domains", {})
+                  .get("projections", {}).get("rendered_untracked", []))
+    _found, _notes = _consumer_check(root, data.get("laws", {}).get("projection_registry", {}), _untracked)
     violations.extend(_found)
     for n in _notes:
         sys.stderr.write(f"    note: {n}\n")

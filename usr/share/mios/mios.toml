@@ -4989,8 +4989,17 @@ reason = "Upstream test fixtures verifying integration with external CLI/APIs re
 # writes it, `output` the tracked file(s), `check` the drift check that regenerates and
 # diffs, `consumer` the validator of whatever reads the file. A check that only audits
 # (a verdict, no file) is a drift check and nothing more; it does not belong on this table.
+# Two optional calls, both in the [generation.sync] call shape:
+#   self_check  the generator's own compare mode; check_projection_self_checks runs it
+#               for a row no other drift check compares.
+#   render      for an output on [legibility.file_budget.domains.projections].rendered_untracked:
+#               the consumer reads a fresh rendering made in a scratch root, never the
+#               file that happens to lie on disk; such a path with no `render` is a finding.
 [laws.projection_registry]
 surfaces = [
+  { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
+  { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
+  { generator = "tools/render-mios-workspace-agent.py", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5016,7 +5025,7 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft", consumer = "nft", consumer_paths = ["usr/share/mios/security/egress.nft"] },
   { generator = "tools/native/mios-gen/src/flatpak_overrides.rs", check = "check_flatpak_overrides", output = "var/lib/flatpak/overrides/global" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
-  { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
+  { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", render = { tool = "mios-gen", args = ["pipe-boundaries", "--root", "{root}"] }, consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/repart.d/50-root.conf", consumer = "unit-file", consumer_paths = ["usr/lib/repart.d/50-root.conf"] },
@@ -5181,6 +5190,10 @@ unique = true
 # the row until it names the consumer that reads that file.
 [laws.projection_registry.consumers.empty-set]
 kind = "empty-set"
+
+[laws.projection_registry.consumers.udev-rules]
+kind = "exec"
+argv = ["udevadm", "verify", "--no-style", "{file}"]   # parses one rules file; needs no device, no privilege
 
 [laws.projection_registry.consumers.html-json-block]
 kind = "html-json-block"   # every <script type="application/json"> block, and the JSON of every <script data-ssot> `window.X = ...;` block, parses
