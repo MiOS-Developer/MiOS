@@ -8856,7 +8856,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_COMMENT_1+x}" ] || MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_COMMENT_1='# WSLg env values are stable; pass them so the importer'"'"'s defaults are exact even
 # when this unit'"'"'s own env wasn'"'"'t populated by a login shell.'
 : "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_ENVIRONMENT:=DISPLAY=:0,WAYLAND_DISPLAY=wayland-0,PULSE_SERVER=unix:/mnt/wslg/PulseServer}"
-: "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-wslg-env-import}"
+[ -n "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_EXECSTART+x}" ] || MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_EXECSTART='/bin/sh -c '"'"'/usr/bin/miosd wsl wslg-env || exec /usr/libexec/mios/mios-wslg-env-import'"'"''
 : "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_REMAINAFTEREXIT:=yes}"
 : "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_TYPE:=oneshot}"
 : "${MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_UNIT_AFTER:=basic.target}"
@@ -8995,7 +8995,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # memory and CPU footprint are trivial. Cap them so a runaway can'"'"'t
 # eat the user session.'
 : "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_CPUQUOTA:=10%}"
-: "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/wsl-theme-bridge.sh}"
+[ -n "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_EXECSTART+x}" ] || MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_EXECSTART='/bin/sh -c '"'"'/usr/bin/miosd wsl theme-bridge || exec /usr/libexec/mios/wsl-theme-bridge.sh'"'"''
 : "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_MEMORYMAX:=64M}"
 : "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_RESTART:=on-failure}"
 : "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_SERVICE_RESTARTSEC:=10}"
