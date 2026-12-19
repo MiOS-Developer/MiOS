@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1772 |
+| pending | 1777 |
 | in_progress | 78 |
 | completed | 1940 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3835 |
+| total | 3840 |
 
 48 record(s) carry at least one override.
 
@@ -4608,6 +4608,20 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3701` Fail closed when image signature evidence is unavailable -- completed · owner mios-signature-fail-closed · P0 · size M
 - `task_3756` Triage the hosted main behavioral suite failures independently of the Mon release -- in_progress · owner mios-claude-continuation · P1 · size L
 
+## core-image
+
+### No epic
+
+- `task_3838` REPO-01: move the Windows winget package list to the bootstrap repository -- pending · P3 · size S
+- `task_3839` HW-01: one SSOT deployment role key gates hardware services baked into core -- pending · owner mios-launcher-pane-tags · P1 · size M
+- `task_3840` SIZE-01: measure core and set a shrink-only size ceiling -- pending · P2 · size S
+
+## gates
+
+### No epic
+
+- `task_3836` REG-MAIN-02: check_projection_registry and check_projection_coverage are red on main -- pending · owner mios-inert-table-gate · P1 · size M
+
 ## input
 
 ### No epic
@@ -4632,6 +4646,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3765` Account-sync containment before multiplayer account enablement -- pending · owner mios-tamagotchi-live-coordinator · P0 · size M
+
+## shared-address
+
+### No epic
+
+- `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · P2 · size M
 
 ## terminal
 
@@ -4961,7 +4981,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3736` Serve responsive MiOS-Mon browser play through authenticated localhost -- completed · owner mios-tamagotchi-live-coordinator
 - `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- in_progress · owner codex · P2
 - `task_3828` HA-01: a gate proves every shared svc: name stays available: k3s replicas, pinned with restore, or one instance per Blade -- pending · owner mios-iso-source-gate · P1 · size M
-- `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · P1 · size M
+- `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · owner mios-iso-source-gate · P1 · size M
 - `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · owner mios-expired-password · P1 · size L
 - `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
 - `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · owner mios-launcher-pane-tags · P1 · size M
