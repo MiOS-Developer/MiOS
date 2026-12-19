@@ -5005,7 +5005,7 @@ surfaces = [
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
-  { generator = "tools/native/mios-gen/src/atlas.rs", check = "check_mios_atlas", output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html (its mios-ssot JSON block, from [atlas] and [layers])", consumer = "html-json-block", consumer_paths = ["usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"] },
+  { generator = "tools/native/mios-gen/src/atlas.rs", check = "check_mios_atlas", output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html (its mios-ssot data block, from [atlas] and [layers])", consumer = "html-json-block", consumer_paths = ["usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"] },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_uki_cmdline_projection", output = "usr/lib/kernel/cmdline" },
@@ -5147,7 +5147,7 @@ kind = "parse-json"
 kind = "parse-toml"
 
 [laws.projection_registry.consumers.html-json-block]
-kind = "html-json-block"   # every <script type="application/json"> block of the page parses as JSON
+kind = "html-json-block"   # every <script type="application/json"> block, and the JSON of every <script data-ssot> `window.X = ...;` block, parses
 
 [laws.projection_registry.consumers.containers-policy]
 kind = "json-enum"   # containers-policy.json(5): an unknown requirement type is how insecureAcceptEverything slips past a shape check
@@ -28936,11 +28936,12 @@ aligned = ""
 
 # [atlas] -- the MiOS Unified Mesh & Models Atlas, a self-contained HTML reference page whose
 # every fact is this file. `mios-gen atlas` embeds the tables below as JSON in the page's
-# <script id = block_id> block (no fetch, Law 12) and `--check` fails on drift (Law 8). The page
+# <script id = block_id data-ssot> block (no fetch, Law 12) and `--check` fails on drift (Law 8). The page
 # derives its reference fleet, placement and failover model from that block alone.
 [atlas]
 output   = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"
 block_id = "mios-ssot"
+global   = "MIOS_SSOT"   # the block is `window.<global> = <JSON>;`, a plain script every host runs
 # Dotted SSOT keys embedded verbatim. A key that does not resolve fails the generator.
 sources  = [
   "layers", "variants.entries", "profiles", "image.ref", "image.core_ref", "image.base",
