@@ -18,6 +18,7 @@ API = None
 def configure(data):
     global STATE, JOURNAL, SOCKET, POLL, HEAD_INTERVAL, WORKER_INTERVAL
     global BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE, IDLE_PROMPT, BUSY_MARKERS
+    global WAKE, WAKE_TEXT, WAKE_RETRY, WAKE_ATTEMPTS, UNDELIVERABLE_TEXT, IDLE_EXIT
     workspace = data["mcp"]["tmux"]["workspace"]
     policy = workspace["dispatch"]
     prompts, markers = workspace["feed"]["idle_prompt"], policy["busy_markers"]
@@ -36,6 +37,15 @@ def configure(data):
             or not relative.parts or ".." in relative.parts):
         raise ValueError("invalid workspace socket or relay directory")
     POLL, HEAD_INTERVAL, WORKER_INTERVAL, BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE = values
+    wake, text, report = policy["wake"], policy["wake_text"], policy["undeliverable_text"]
+    limits = [policy[k] for k in ("wake_retry_s", "wake_attempts", "idle_exit_s")]
+    if (not isinstance(wake, dict) or any(v not in ("queue", "type") for v in wake.values())
+            or any(not isinstance(x, str) or not x.strip() or not x.isprintable() for x in (text, report))
+            or text != text.strip() or report.count("{panes}") != 1
+            or any(type(v) is not int or v <= 0 for v in limits)):
+        raise ValueError("invalid [mcp.tmux.workspace.dispatch] wake policy")
+    WAKE, WAKE_TEXT, UNDELIVERABLE_TEXT = dict(wake), text, report
+    WAKE_RETRY, WAKE_ATTEMPTS, IDLE_EXIT = limits
     SOCKET = socket
     STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state") / relative
     JOURNAL = STATE / "workspace-delivery.jsonl"
@@ -838,6 +848,150 @@ def wake_stalled(key, workers, head, state, last, now):
         print("workspace wake deferred", pane, flush=True)
 
 
+def wake_owner(pane, head_pane, is_head):
+    """Why this pane may not be typed into ("" = it is this head's own live pane), and its width."""
+    fmt = ("#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|"
+           "#{@mios-workspace-head}|#{@mios-workspace-worker}|#{pane_width}")
+    fields = tm("display-message", "-pt", pane, fmt).strip().split("|")
+    if len(fields) != 7 or fields[:2] != [pane, "0"] or not fields[6].isdigit():
+        return "not-owned", 0
+    if (fields[3], fields[4]) != ("head", pane) if is_head else (fields[3], fields[5]) != ("worker", head_pane):
+        return "not-owned", 0
+    return ("mode" if fields[2] != "0" else ""), int(fields[6])
+
+
+def wake_capture(pane):
+    """The pane as (all text, typed text): a client's dim suggestion is on screen but was not typed."""
+    full, typed, dim = [], [], False
+    for part in re.split(r"(\x1b\[[0-9;:]*[A-Za-z])", tm("capture-pane", "-ept", pane)):
+        if not part.startswith("\x1b["):
+            part = part.replace("\u00a0", " ")
+            full.append(part)
+            # Line breaks always count, so a dim run cannot join two lines.
+            typed.append(part if not dim else "\n" * part.count("\n"))
+        elif part.endswith("m"):
+            codes = [c for c in re.split("[;:]", part[2:-1])] or [""]
+            i = 0
+            while i < len(codes):
+                if codes[i] in ("38", "48", "58"):
+                    # An extended colour carries its own numbers; a 2 there is not "dim".
+                    i += {"5": 3, "2": 5}.get(codes[i + 1] if i + 1 < len(codes) else "", 1)
+                    continue
+                dim = True if codes[i] == "2" else False if codes[i] in ("", "0", "22") else dim
+                i += 1
+    return "".join(full), "".join(typed)
+
+
+def wake_lines(screen):
+    return [line for line in screen.splitlines() if line.strip()][-8:]
+
+
+def wake_blocker(screen, typed):
+    """Why nothing may be typed: a running turn or open question, or no single empty input line."""
+    if any(marker in " ".join(screen.lower().split()) for marker in BUSY_MARKERS):
+        return "busy"
+    empty = [line for line in wake_lines(typed) if any(p.search(line) for p in IDLE_PROMPT)]
+    return "" if len(empty) == 1 else "input-not-empty"
+
+
+def wake_typed(screen, text):
+    """True only when the one input line holds the prompt plus exactly our text."""
+    lines = wake_lines(screen)
+    ours = [line for line in lines if line.count(text) == 1
+            and any(p.search(line.replace(text, "", 1)) for p in IDLE_PROMPT)]
+    return len(ours) == 1 and not any(p.search(line) for line in lines for p in IDLE_PROMPT)
+
+
+def typed_wake(pane, head_pane, is_head, text, event):
+    """Type the fixed wake into an idle pane of this head. Returns (status, reason)."""
+    def blocked():
+        reason, width = wake_owner(pane, head_pane, is_head)
+        if not reason and width <= len(text) + 8:
+            reason = "narrow"
+        return reason or wake_blocker(*wake_capture(pane))
+    reason = blocked()
+    if reason:
+        return "wake-skipped", reason
+    record(dict(event, status="wake-attempt"))
+    # Witness the pane again: the journal write above is not instantaneous.
+    reason = blocked()
+    if reason:
+        return "wake-skipped", reason
+    tm("send-keys", "-t", pane, "-l", text)
+    for _ in range(8):
+        time.sleep(.15)
+        screen, typed = wake_capture(pane)
+        if wake_typed(typed, text):
+            # Enter submits only our own witnessed line in a pane that is still ours.
+            if wake_owner(pane, head_pane, is_head)[0] or not wake_typed(wake_capture(pane)[1], text):
+                break
+            tm("send-keys", "-t", pane, "Enter")
+            return "wake-submitted", ""
+        if wake_blocker(screen, typed):
+            break
+    return "wake-unverified", "input-changed"
+
+
+def undeliverable(key, workers, last):
+    """Receipt tag and pane of each of this head's workers whose mail cannot be delivered."""
+    found = {}
+    for worker, slot in workers.items():
+        entry = last.get("typed:" + worker)
+        if entry and entry["flagged"]:
+            tag = hashlib.sha256(json.dumps(["undeliverable", key, worker, entry["first"]]).encode()).hexdigest()
+            found[tag] = slot[0]
+    return found
+
+
+def deliver_typed(dest, details, head_pane, is_head, ids, text, interval, last, now, dry):
+    """Wake a recipient that has no queue command. True once the wake was submitted."""
+    pane, kind, _, _, task = details
+    tag = "typed:" + dest
+    entry = last.get(tag)
+    event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids, health=False,
+                 template="typed-wake", method=WAKE.get(kind, "none"))
+    if not ids:
+        if entry and not dry and (entry["count"] or entry["flagged"]):
+            record(dict(event, status="wake-cleared"))
+            if entry["flagged"] and not is_head and not wake_owner(pane, head_pane, False)[0]:
+                tm("set-option", "-pqu", "-t", pane, "@mios-workspace-undeliverable")
+        last.pop(tag, None)
+        return False
+    if dry:
+        print("would wake", pane, len(ids), WAKE.get(kind, "none"))
+        return False
+    entry = last.setdefault(tag, dict(count=0, at=0, first=now, reason="", flagged=False))
+    spent = entry["count"] >= WAKE_ATTEMPTS
+    rested = now - entry["at"] >= WAKE_RETRY
+    reason = ("no-method" if WAKE.get(kind) != "type" else "unanswered" if spent and rested
+              else (entry["reason"] or "unanswered") if rested and now - entry["first"] >= DELIVERABLE else "")
+    if reason and not entry["flagged"]:
+        entry["flagged"] = True
+        record(dict(event, status="undeliverable", reason=reason, attempts=entry["count"]))
+        if not is_head and not wake_owner(pane, head_pane, False)[0]:
+            tm("set-option", "-p", "-t", pane, "@mios-workspace-undeliverable", reason)
+    if WAKE.get(kind) != "type" or spent or not rested or now - last.get(dest, 0) < interval:
+        return False
+    status, reason = typed_wake(pane, head_pane, is_head, text, event)
+    if status == "wake-skipped":
+        if reason != entry["reason"]:
+            record(dict(event, status=status, reason=reason))
+        entry["reason"] = reason
+        return False
+    entry.update(count=entry["count"] + 1, at=now, reason=reason)
+    last[dest] = now
+    record(dict(event, status=status, attempts=entry["count"], **({"reason": reason} if reason else {})))
+    return status == "wake-submitted"
+
+
+def head_alive():
+    try:
+        rows = tm("list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{@mios-agent-role}|#{@mios-workspace-head}")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(row.split("|")[1:] == ["0", "head", row.split("|")[0]] for row in rows.splitlines())
+
+
 def rotation_review(snapshot, workers, ready):
     """Name only acknowledged completions from this sample, in report order."""
     if not snapshot:
@@ -901,7 +1055,21 @@ def dispatch(state, seen, last, dry=False):
             ids = sorted(hashlib.sha256(json.dumps([dest,m["from"],m["message_id"]]).encode()).hexdigest()
                          for m in inbox)
             elapsed = now - last.get(dest, 0)
-            if kind != "codex" or elapsed < (HEAD_INTERVAL if is_head else WORKER_INTERVAL):
+            interval = HEAD_INTERVAL if is_head else WORKER_INTERVAL
+            lost = undeliverable(key, workers, last) if is_head else {}
+            lost = {tag: p for tag, p in lost.items() if tag not in seen}
+            if kind.startswith("headless"):
+                # The stdio adapter reads its own mailbox.
+                continue
+            if WAKE.get(kind) != "queue":
+                try:
+                    text = WAKE_TEXT + (UNDELIVERABLE_TEXT.format(panes=",".join(sorted(lost.values()))) if lost else "")
+                    if deliver_typed(dest, details, head[0], is_head, ids + sorted(lost), text, interval, last, now, dry):
+                        seen.update(lost)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    print("workspace wake deferred", pane, flush=True)
+                continue
+            if elapsed < interval:
                 continue
             due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
             urgent = is_head and any(m["from"] in operators for m in inbox)
@@ -914,6 +1082,7 @@ def dispatch(state, seen, last, dry=False):
                         notices[tag] = f"{p} {check}"
                 if rotation and rotation not in seen:
                     notices[rotation] = "completion review"
+                notices.update((tag, f"{p} undeliverable") for tag, p in lost.items())
                 ids.extend(notices)
             if is_head and isinstance(workers, Roster) and elapsed >= BUSY_INTERVAL:
                 ready = wake_candidates(key, workers, state, now)
@@ -976,7 +1145,7 @@ def dispatch(state, seen, last, dry=False):
                         tm("capture-pane", "-pt", pane), is_head, urgent, elapsed)):
                     continue
                 exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
-                if (exe.name != "codex" or exe.stat().st_uid != 0
+                if (exe.name != kind or exe.stat().st_uid != 0
                         or not exe.is_relative_to("/usr/lib/mios/agent-cli")):
                     continue
                 if is_head and queue_busy(thread):
@@ -1004,6 +1173,7 @@ def main():
     import fcntl
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--self-exit", action="store_true")
     args = parser.parse_args()
     global API
     API = runpy.run_path(str(Path(__file__).resolve().with_name("mios-mcp-server")))
@@ -1014,7 +1184,21 @@ def main():
         raise PermissionError("private relay directory required")
     with (STATE/"workspace-delivery.lock").open("a", newline="\n") as lock:
         if not args.check:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if args.self_exit:
+                    return
+                raise
+        if args.self_exit:
+            # Started by a head's MiOS-MCP server, not by a service manager: keep
+            # a private log and leave when the last head pane has gone. SIGTERM
+            # keeps its default action, so the starting server can stop and reap it.
+            log = os.open(STATE/"workspace-delivery.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            os.dup2(log, 1)
+            os.dup2(log, 2)
+            os.close(log)
+        headed = time.monotonic()
         seen, last = set(), {}
         if JOURNAL.exists():
             with JOURNAL.open() as f:
@@ -1022,6 +1206,14 @@ def main():
                     e = json.loads(line)
                     if e["status"] == "wake-attempt":
                         last["wake:" + e["recipient"]] = e["at"]
+                    typed = "typed:" + e["recipient"]
+                    if e["status"] in ("wake-submitted", "wake-unverified") and e.get("method") == "type":
+                        entry = last.setdefault(typed, dict(count=0, at=0, first=e["at"], reason="", flagged=False))
+                        entry.update(count=entry["count"] + 1, at=e["at"])
+                    elif e["status"] == "undeliverable":
+                        last.setdefault(typed, dict(count=0, at=0, first=e["at"], reason="", flagged=False))["flagged"] = True
+                    elif e["status"] == "wake-cleared":
+                        last.pop(typed, None)
                     if e["status"] == "queued":
                         seen.update(e["receipts"])
                         last[e["recipient"]] = e["at"]
@@ -1043,6 +1235,12 @@ def main():
                 print("workspace check deferred", type(exc).__name__, flush=True)
             if args.check:
                 return
+            if args.self_exit:
+                if head_alive():
+                    headed = time.monotonic()
+                elif time.monotonic() - headed >= IDLE_EXIT:
+                    print("workspace delivery stopped: no live head pane", flush=True)
+                    return
             time.sleep(max(1, POLL - (time.monotonic() - started)))
 
 
