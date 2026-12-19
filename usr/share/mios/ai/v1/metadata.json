@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5515,
+  "total_metadata_entries": 4311,
+  "total_hints": 4305,
   "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_related_links": 9502,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11134,6 +11134,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-launch-agent-pane-tags.py",
+      "hint": "Pane-tag ownership of `mios-mcp-server --launch-agent` (task_01MA5ZRZWSCDR59WRSKDH6Q5D5): a nested launch from a pane that already carries @mios-agent-role must leave that pane's tags alone; the pane's own agent in an untagged pane still sets and clears them.",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-launch-args.py",
       "hint": "A test script for validating the `server._build_dispatch_cmd` logic by iterating through various app launch scenarios to verify that the correct command strings are generated for the agent-pipe.",
       "related": [
@@ -13073,6 +13085,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/test-ps5-kernel-modules.py",
+      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
+      "related": [
+        "usr/libexec/mios/ps5/mios-ps5",
+        "Containerfile.ps5"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/test-pstore-crash.py",
@@ -18720,6 +18744,19 @@
         "bounded",
         "portal_mounted"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/atlas.rs",
+      "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
+      "related": [
+        "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+        "usr/share/mios/mios.toml [atlas] [layers]",
+        "tools/native/mios-gen/src/atlas.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -49205,8 +49242,11 @@
     },
     {
       "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
-      "related": [],
+      "hint": "MiOS Unified Mesh & Models Atlas. Every fact on this page comes from the JSON block",
+      "related": [
+        "tools/native/mios-gen/src/atlas.rs",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
