@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
-  "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_files_scanned": 5518,
+  "total_metadata_entries": 4315,
+  "total_hints": 4309,
+  "total_functions_indexed": 3552,
+  "total_related_links": 9523,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2576,6 +2576,24 @@
       "has_shebang": true
     },
     {
+      "path": "automation/support/hermes-brand-patch.py",
+      "hint": "Patch script that makes Hermes' fixed upstream branding (the banner frame title, the credit after the model name, the compact banner, the \u2695 status-bar and working marks, the upstream logo line) read the active skin's branding, which the mios skin projects from mios.toml; idempotent, and each edit is skipped when upstream moves its anchor.",
+      "related": [
+        "automation/72-hermes-agent.sh",
+        "/usr/libexec/mios/mios-hermes-surface.py",
+        "hermes_cli/banner.py",
+        "cli.py",
+        "usr/libexec/mios/test_mios_hermes_surface.py"
+      ],
+      "functions": [
+        "patch",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "automation/support/hermes-dashboard-shell-patch.py",
       "hint": "An idempotent patch script that modifies hermes_cli/web_server.py to allow the HERMES_PTY_SHELL environment variable to override the default TUI chat with a plain bash shell in the dashboard's /chat tab.",
       "related": [],
@@ -2601,6 +2619,22 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/support.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/support/hermes-mcp-v2-compat-patch.py",
+      "hint": "Makes Hermes' MCP client work with the mcp 2.x library phase 72 installs: mcp 2.x names model fields in snake_case (is_error, input_schema, mime_type) where Hermes reads the 1.x camelCase names, so every MCP tool call failed and every MCP tool lost its parameter schema.",
+      "related": [
+        "automation/72-hermes-agent.sh",
+        "/usr/lib/mios/agents/hermes-agent/tools/mcp_tool.py",
+        "usr/libexec/mios/test_mios_hermes_surface.py"
+      ],
+      "functions": [
+        "patch",
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -13075,6 +13109,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ps5-kernel-modules.py",
+      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
+      "related": [
+        "usr/libexec/mios/ps5/mios-ps5",
+        "Containerfile.ps5"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-pstore-crash.py",
       "hint": "Automated unit test suite for pstore ramoops kernel crash buffer manager and extractor (task_734).",
       "related": [],
@@ -15907,6 +15953,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-task-3812-k3s-cluster-membership-ssot.py",
+      "hint": "task 3812 acceptance for [k3s.cluster] membership: a full fleet forms one etcd cluster, a two-Blade fleet runs one server, a fleet with one ineligible Blade never runs two, and a non-server disk class is refused as a server with and without a roster. Every class and count is read from mios.toml.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/test_mios_k3s_cluster_config.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-task-927-ship-real-evaluation-suites.py",
       "hint": "task_927 -- scored frozen-suite gate: `mios-bench eval` fails on a regression below the recorded baseline; estimators are per-task.",
       "related": [],
@@ -18720,6 +18779,19 @@
         "bounded",
         "portal_mounted"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/atlas.rs",
+      "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
+      "related": [
+        "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+        "usr/share/mios/mios.toml [atlas] [layers]",
+        "tools/native/mios-gen/src/atlas.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -39474,13 +39546,37 @@
       "hint": "Syncs the core hermes-soul.md identity file from system shares to the gateway-service home AND every interactive operator ~/.hermes home, so the agent's persona stays consistent across both the service and the `hermes` CLI REPL while preserving operator-appended runtime context.",
       "related": [
         "/usr/libexec/mios/mios-hermes-soul-sync",
+        "/usr/libexec/mios/mios-hermes-surface.py",
         "/usr/share/mios/ai/hermes-soul.md",
         "mios-hermes",
         "hermes-agent.service"
       ],
       "functions": [
         "log",
+        "surface_one",
         "sync_one"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-hermes-surface.py",
+      "hint": "Projects the MiOS face of a Hermes home from mios.toml: renders skins/mios.yaml (the [branding].logo_ascii art over [branding].tagline as the banner hero, [colors] as the palette, [mios].name with [meta].mios_version as the frame title and the branding, no upstream credit or mark), selects it, and keeps the mios MCP server enabled in config.yaml.",
+      "related": [
+        "/usr/libexec/mios/mios-hermes-firstboot",
+        "/usr/share/mios/mios.toml",
+        "/usr/share/mios/branding/mios.txt",
+        "/usr/share/mios/hermes/config.yaml",
+        "automation/support/hermes-brand-patch.py"
+      ],
+      "functions": [
+        "parse_args",
+        "load_ssot",
+        "render_skin",
+        "apply_config",
+        "project",
+        "main"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -39632,6 +39728,8 @@
         "usr/libexec/mios/test_mios_k3s_cluster_config.py"
       ],
       "functions": [
+        "policy",
+        "voters",
         "cluster_section",
         "node_ip_value",
         "render",
@@ -39657,7 +39755,10 @@
       "functions": [
         "operator_section",
         "frontdoor_names",
+        "publishers",
         "check_one_publisher",
+        "workload_of",
+        "check_workloads",
         "render",
         "write_tree",
         "drift",
@@ -43445,6 +43546,29 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_hermes_surface.py",
+      "hint": "Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the brand patch (frame title, credit, compact banner, status marks), the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.",
+      "related": [
+        "usr/libexec/mios/mios-hermes-surface.py",
+        "automation/support/hermes-brand-patch.py",
+        "automation/support/hermes-mcp-v2-compat-patch.py",
+        "usr/libexec/mios/mios-hermes-firstboot",
+        "usr/libexec/mios/mios-hermes-soul-sync",
+        "usr/share/mios/branding/mios.txt"
+      ],
+      "functions": [
+        "_load",
+        "TestHermesSkin",
+        "TestHermesConfig",
+        "TestBrandPatch",
+        "TestMcpV2Compat",
+        "TestFirstbootKeepsMcpOn"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_k3s_cluster_config.py",
       "hint": "Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, role agent renders an agent-only join drop-in plus the marker that switches k3s-agent.service on and the server units off, standalone removes both, and bad roles, URLs, node IPs or a missing join token are refused.",
       "related": [
@@ -43457,7 +43581,11 @@
       ],
       "functions": [
         "load_projector",
+        "vendor_cluster",
+        "vote",
+        "section",
         "run_cli",
+        "TestRoster",
         "TestRender",
         "TestCli",
         "TestUnitsWired"
@@ -43483,7 +43611,8 @@
         "TestVendorSsot",
         "TestRender",
         "TestOnePublisher",
-        "TestCli"
+        "TestCli",
+        "TestCopiedTree"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -49205,8 +49334,11 @@
     },
     {
       "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
-      "related": [],
+      "hint": "MiOS Unified Mesh & Models Atlas. Every fact on this page comes from the JSON block",
+      "related": [
+        "tools/native/mios-gen/src/atlas.rs",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",

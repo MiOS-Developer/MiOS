@@ -63,15 +63,35 @@ def machines(status: dict, pattern: str, trusted_tags=frozenset()) -> dict[str, 
 
 def lane_templates(config: dict) -> dict[str, tuple[int, dict]]:
     """{lane: (port, node)} from this machine's own [nodes.*]: every MiOS machine serves the same lanes.
+    [tailscale.ai_lanes].nodes names them; empty means every local lane whose port the tailnet firewall
+    opens ([firewall].open_ports), so a lane that other machines cannot reach is never probed.
     A node's model may name another key (${MIOS_MICRO_MODEL}); it is compared with what a peer serves
     and written into the host tier, so it is rendered here exactly as install.env carries it."""
+    names = list(config["tailscale"]["ai_lanes"]["nodes"])
+    reachable = set((config.get("firewall") or {}).get("open_ports") or ())
     lanes = {}
-    for name in config["tailscale"]["ai_lanes"]["nodes"]:
-        node = dict(config["nodes"][name])
-        node["model"] = mios_toml.expand_refs(config, node["model"])
+    for name in names or sorted(config["nodes"]):
+        node = config["nodes"].get(name)
+        if not isinstance(node, dict) or not str(node.get("endpoint") or "") or not node.get("model"):
+            continue
         port = re.search(r":\$\{MIOS_PORTS_(\w+)\}/|:(\d+)/", node["endpoint"])
+        if port is None or not re.match(r"https?://(localhost|127\.0\.0\.1)[:/]", node["endpoint"]):
+            continue
+        if not names and (port[1] or "").lower() not in reachable:
+            continue
+        node = dict(node)
+        node["model"] = mios_toml.expand_refs(config, node["model"])
         lanes[name.removeprefix("local-")] = (int(port[2] or config["ports"][port[1].lower()]), node)
     return lanes
+
+
+def lane_model(template: str, served: list[str]) -> str:
+    """The model a peer's lane answers with: this machine's own for that lane, else the model of a lane that
+    serves exactly one (a machine may run another tier there). A lane serving several models (a proxy with
+    embedders, ids with a "/" that only pass a question on) counts only with this machine's own."""
+    if template in served and "/" not in template:
+        return template
+    return served[0] if len(served) == 1 and "/" not in served[0] else ""
 
 
 def served_models(endpoint: str, timeout: float) -> list[str]:
@@ -90,8 +110,9 @@ def render(config: dict, status: dict, previous: dict, others: set[str], models=
             name, endpoint = f"{machine}-{lane}", f"http://{address}:{port}/v1"
             if endpoint in others:
                 continue
-            if template["model"] in models(endpoint, settings["timeout_s"]):
-                nodes[name] = {"endpoint": endpoint, "model": template["model"], "lane": template["lane"], "api": template["api"],
+            model = lane_model(template["model"], models(endpoint, settings["timeout_s"]))
+            if model:
+                nodes[name] = {"endpoint": endpoint, "model": model, "lane": template["lane"], "api": template["api"],
                                "blade": machine, "sub_lane": name, "role": "research", "health_gate": True}
             elif previous.get(name, {}).get("endpoint") == endpoint:
                 nodes[name] = previous[name]

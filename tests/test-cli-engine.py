@@ -118,6 +118,31 @@ class TestCliChatCompletion(unittest.TestCase):
         self.assertIn("Here is the final answer.", "".join(self.answer))
         self.assertEqual(len(self.requests), 1)
 
+    def test_thinking_of_many_models_prints_in_whole_blocks(self):
+        # Live Dec 19: two machines thinking at once came out mixed word by word under one heading.
+        import contextlib, io, httpx
+        from openai import OpenAI
+        def piece(pid, kind, text=None):
+            delta = {"reasoning_content": text} if text else {}
+            return ("data: " + json.dumps({"id": "f", "object": "chat.completion.chunk", "created": 1,
+                "model": "f", "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                "mios_participant": {"id": pid, "kind": kind, "processor": "CPU", "machine": pid,
+                                     "agent": "node:" + pid + "-cpu"}}) + "\n\n")
+        # agent-pipe's short heading ("[CPU]") does not name the machine; the view does.
+        wire = "".join([piece("a", "reasoning", "\n[CPU] A1 "), piece("b", "reasoning", "\n[CPU] B1 "),
+            piece("a", "reasoning", "A2 "), piece("b", "reasoning", "B2 "), piece("a", "done"),
+            piece("b", "done")]) + self.wire(({"role": "assistant", "content": "Done."}, None), ({}, "stop"))
+        err = io.StringIO()
+        with OpenAI(api_key="x", base_url="http://offline.invalid/v1", http_client=httpx.Client(
+                transport=httpx.MockTransport(lambda r: httpx.Response(200, headers={
+                    "content-type": "text/event-stream"}, text=wire)))) as client:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.cli.chat_streaming(client, [{"role": "user", "content": "q"}], None, None)
+        text = err.getvalue()
+        self.assertIn("[CPU · a · a-cpu] A1 A2 ", text)
+        self.assertIn("[CPU · b · b-cpu] B1 B2 ", text)
+        self.assertEqual(1, text.count("[CPU · a · a-cpu]"))
+
     def test_truncated_and_empty_streams_fail(self):
         for reason, content in ((None, "partial"), ("length", "partial"),
                 ("content_filter", "partial"), ("stop", "")):
