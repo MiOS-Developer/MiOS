@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14241 keys.
+Registry total: 14236 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -100,13 +100,13 @@ Registry total: 14241 keys.
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 24 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 198 | `MIOS_MCP_` |
+| `mcp` | 186 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
 | `network` | 20 | `MIOS_NETWORK_` |
 | `registry` | 6 | `MIOS_REGISTRY_` |
-| `k3s` | 109 | `MIOS_K3S_` |
+| `k3s` | 111 | `MIOS_K3S_` |
 | `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
 | `power` | 4 | `MIOS_POWER_` |
 | `hardware` | 22 | `MIOS_HARDWARE_` |
@@ -265,7 +265,7 @@ Registry total: 14241 keys.
 | `tasks` | 12 | `MIOS_TASKS_` |
 | `hostshim` | 2 | `MIOS_HOSTSHIM_` |
 | `namespace_census` | 1 | `MIOS_NAMESPACE_CENSUS_` |
-| `docs` | 69 | `MIOS_DOCS_` |
+| `docs` | 74 | `MIOS_DOCS_` |
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
 | `ci` | 147 | `MIOS_CI_` |

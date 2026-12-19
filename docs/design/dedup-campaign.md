@@ -20,6 +20,9 @@ The **Full De-duplication Campaign** ("one value, one name, everywhere") enforce
 7. **WS-DEDUP-GUP56 (task_1597..task_1597)**: Floats sidecar refs to `:latest`, records digests in SBOM, and derives minimal namespace.
 8. **WS-DEDUP-SIGNOFF (task_1598..task_1598)**: Permanent enforcement, negative tests, ADR-0015, and campaign signoff.
 
+## Documents (task_276)
+The campaign rule applies to prose as well as values: one canonical document per subject. A `docs/design/*.md` file that shares 60% or more of its lines with a shipped `usr/share/doc/mios/**/*.md` file fails `check_doc_near_duplicates` (`automation/98-drift-checks.sh`, measured by `tests/test-task-276-doc-near-duplicates.py`), naming the pair. The fix is to keep the shipped copy and reduce the design copy to a short pointer, as `docs/design/doc-mios-metal.md` now points at `usr/share/doc/mios/concepts/mios-metal-architecture.md`.
+
 ## Lossless Invariant
 For every change across the campaign:
 1. `mios-env-snapshot | diff env-baseline.txt -` must show **ONLY** deliberate key drops or re-mappings.
