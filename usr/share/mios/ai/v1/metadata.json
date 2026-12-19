@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5513,
+  "total_metadata_entries": 4309,
+  "total_hints": 4303,
   "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_related_links": 9506,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13091,6 +13091,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ps5-kernel-modules.py",
+      "hint": "The PS5 image omits dracut's virtiofs modules when the PS5 kernel has no virtiofs driver.",
+      "related": [
+        "usr/libexec/mios/ps5/mios-ps5",
+        "Containerfile.ps5"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/test-pstore-crash.py",
       "hint": "Automated unit test suite for pstore ramoops kernel crash buffer manager and extractor (task_734).",
       "related": [],
@@ -18736,6 +18748,19 @@
         "bounded",
         "portal_mounted"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/atlas.rs",
+      "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
+      "related": [
+        "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+        "usr/share/mios/mios.toml [atlas] [layers]",
+        "tools/native/mios-gen/src/atlas.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -44897,24 +44922,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/containers/systemd/mios-agent-bridge.container",
-      "hint": "MiOS mios-agent-bridge container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-llm-igpu.container",
-      "hint": "MiOS mios-llm-igpu container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/containers/systemd/users/mios-coderun-sandbox@.container",
       "hint": "A Quadlet-managed systemd user unit defining a podman container for executing untrusted code in a dry-run sandbox, providing a secure, isolated environment for agents to test scripts before host execution.",
       "related": [],
@@ -49221,8 +49228,11 @@
     },
     {
       "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
-      "related": [],
+      "hint": "MiOS Unified Mesh & Models Atlas. Every fact on this page comes from the JSON block",
+      "related": [
+        "tools/native/mios-gen/src/atlas.rs",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
