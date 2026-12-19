@@ -852,7 +852,7 @@ _mios_input MIOS_ROUTING_BOOLEAN_PARAM_KEYWORDS MIOS_BOOLEAN_PARAM_KEYWORDS || {
 : "${MIOS_BRANDING_ICON_ICO:=branding/mios.ico}"
 : "${MIOS_BRANDING_LIVING_WALLPAPER:=true}"
 : "${MIOS_BRANDING_LIVING_WALLPAPER_MODE:=shader}"
-: "${MIOS_BRANDING_LOGO_ASCII:=fastfetch/mios.txt}"
+: "${MIOS_BRANDING_LOGO_ASCII:=branding/mios.txt}"
 : "${MIOS_BRANDING_LOGO_IMAGE:=branding/mios-logo.png}"
 [ -n "${MIOS_BRANDING_OEM_LOGO+x}" ] || MIOS_BRANDING_OEM_LOGO='C:\Windows\Web\MiOS\mios-logo.bmp'
 : "${MIOS_BRANDING_OEM_MANUFACTURER:=MiOS}"

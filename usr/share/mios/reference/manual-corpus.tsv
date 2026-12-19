@@ -1288,12 +1288,12 @@ automation/59-tools.sh			1	5	3a72e096e019	DROP	banner		0				0
 automation/59-tools.sh			1	11	401f46ce982d	STAY	local-scoped		0				0
 automation/59-tools.sh			1	10	43fe13e76c71	STAY	local-scoped		0				0
 automation/59-tools.sh			1	13	4dd79a63eb91	STAY	local-scoped		0				0
+automation/59-tools.sh			4	55	5ba46cc1acba	STAY	midsize-why		0				0
 automation/59-tools.sh			5	69	693e35e0f27e	MIGRATE	narrative-rationale		0				0
 automation/59-tools.sh			1	10	6c7f9f6355e2	STAY	local-scoped		0				0
 automation/59-tools.sh			1	0	725a0d75c35a	DROP	banner		0				0
 automation/59-tools.sh			1	8	78461f37f515	STAY	inline-scoped		0				0
 automation/59-tools.sh			1	14	7eacabf6a7af	STAY	local-scoped		0				0
-automation/59-tools.sh			3	39	85b112411bc7	STAY	midsize-why		0				0
 automation/59-tools.sh			8	85	98ef41ed44a7	MIGRATE	narrative-rationale		0				0
 automation/59-tools.sh			1	4	a2168d6ae35c	DROP	banner		0				0
 automation/59-tools.sh			2	24	aa945b7c911a	STAY	local-scoped		0				0
@@ -1442,12 +1442,14 @@ automation/72-hermes-agent.sh			1	8	b5c286fbc4a4	STAY	inline-scoped		0				0
 automation/72-hermes-agent.sh			4	24	b88f8fe378b7	STAY	ai-header		0				0
 automation/72-hermes-agent.sh			3	33	b99ea90966dc	STAY	midsize-why		0				0
 automation/72-hermes-agent.sh			2	19	bbcb8620ba57	STAY	local-scoped		0				0
+automation/72-hermes-agent.sh			2	34	d0449e231e1f	STAY	midsize-why		0				0
 automation/72-hermes-agent.sh			2	21	d7aba4bd5095	STAY	local-scoped		0				0
 automation/72-hermes-agent.sh			1	1	d7b3a261b719	DROP	banner		0				0
 automation/72-hermes-agent.sh			2	20	d7ff28cdb0b2	STAY	local-scoped		0				0
 automation/72-hermes-agent.sh			1	8	d9ccfe7ad0af	STAY	inline-scoped		0				0
 automation/72-hermes-agent.sh			1	1	dc559573009c	DROP	banner		0				0
 automation/72-hermes-agent.sh			1	3	e28e723b91a6	STAY	inline-scoped		0				0
+automation/72-hermes-agent.sh			1	16	e2cc7c0fa3bc	STAY	local-scoped		0				0
 automation/73-model-prep.sh			3	45	154502015d6a	MIGRATE	midsize-narrative		0				0
 automation/73-model-prep.sh			1	3	19aef8dad626	STAY	local-scoped		0				0
 automation/73-model-prep.sh			2	34	1d911db286e8	STAY	midsize-why		0				0
@@ -2477,6 +2479,10 @@ automation/support/heal-all-services.sh			3	22	99d99695b77d	STAY	ai-header		0			
 automation/support/heal-all-services.sh	1	3	3	38	e129a2b2a65f	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:e129a2b2a65f	38	1
 automation/support/hermes-background-review-tools-patch.py	4	25	21	180	195f18162af7	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:195f18162af7	180	1
 automation/support/hermes-background-review-tools-patch.py			3	28	a3a36eb427b0	STAY	ai-header		0				0
+automation/support/hermes-brand-patch.py			1	11	1d2eb984d90e	STAY	local-scoped		0				0
+automation/support/hermes-brand-patch.py			1	6	76ea5f649ee0	STAY	inline-scoped		0				0
+automation/support/hermes-brand-patch.py			6	53	95823e3d88ea	MIGRATE	narrative-rationale		0				0
+automation/support/hermes-brand-patch.py			4	66	fb3e028d9acb	STAY	ai-header		0				0
 automation/support/hermes-dashboard-shell-patch.py			3	35	86dc7202d0fb	STAY	ai-header		0				0
 automation/support/hermes-dashboard-shell-patch.py	4	19	15	89	89f7c843cfc6	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:89f7c843cfc6	89	1
 automation/support/hermes-dashboard-strip-externals.py	1	3	3	37	b93c52820ca1	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:b93c52820ca1	37	1
@@ -2486,6 +2492,8 @@ automation/support/hermes-discord-reactions-patch.py	1	3	3	34	3e4bfc4da47c	STAY	
 automation/support/hermes-discord-reactions-patch.py			1	3	703259698189	STAY	inline-scoped		0				0
 automation/support/hermes-discord-reactions-patch.py	3	40	37	200	72d662d789d6	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:72d662d789d6	200	1
 automation/support/hermes-discord-reactions-patch.py			3	19	737cf4df2352	STAY	ai-header		0				0
+automation/support/hermes-mcp-v2-compat-patch.py			4	54	751804b5c791	STAY	ai-header		0				0
+automation/support/hermes-mcp-v2-compat-patch.py			4	33	9931670e5e4d	STAY	midsize-why		0				0
 automation/support/mios-vendor-openui.sh			3	22	4fb853737b61	STAY	ai-header		0				0
 automation/support/mios-vendor-openui.sh	1	3	3	29	50c4c4b13d0c	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:50c4c4b13d0c	29	1
 automation/support/probe-owui-knowledge-api2.sh			3	27	12fc478f5255	STAY	ai-header		0				0
@@ -11733,6 +11741,7 @@ tests/test-cli-engine.py			3	18	42348aaac0bd	STAY	ai-header		0				0
 tests/test-cli-engine.py			1	10	4515376d6ff0	STAY	local-scoped		0				0
 tests/test-cli-engine.py			1	10	95f5df5691ff	STAY	local-scoped		0				0
 tests/test-cli-engine.py			1	12	9aa43d4c9f4c	STAY	local-scoped		0				0
+tests/test-cli-engine.py			1	13	ff48fbda1253	STAY	local-scoped		0				0
 tests/test-close-window-force.py			4	49	20c9e1ea5342	STAY	midsize-why		0				0
 tests/test-close-window-force.py			3	42	e917b83d7fff	STAY	ai-header		0				0
 tests/test-cloud-overlay.py			1	12	0016d59080a6	STAY	local-scoped		0				0
@@ -33173,6 +33182,7 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	12	1fee53f400b9	STAY	loc
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	16	240c74fdc66e	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	12	2498f4b88efe	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			2	16	28888a0a11d1	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			4	46	2d05fb06be7b	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py	149	155	7	81	39664e1ba1dd	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/routing.md	mios-src:39664e1ba1dd	81	1
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			4	64	39c80ec0f85d	MIGRATE	narrative-rationale		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	18	3bf71d0b095d	STAY	local-scoped		0				0
@@ -33180,7 +33190,6 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			4	42	4a3fd7c3be21	STAY	mid
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			2	19	50da67cc19bb	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	16	60d2299a45fc	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	7	62627b492139	STAY	inline-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	13	6376c01d69e5	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			2	23	666c1bed7a8a	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	8	667a0442fb1b	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py	115	120	6	62	6c436bf18ced	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/routing.md	mios-src:6c436bf18ced	62	1
@@ -33192,6 +33201,7 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	23	910d9dd326b4	STAY	loc
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	7	97f9ed92c5d0	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	7	9e7edc1535cb	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	9	a17691b4c96b	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			1	18	a32ac86b99fb	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py			2	14	a85b147c9543	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py	295	308	14	113	aaf4f5248bf1	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/routing.md	mios-src:aaf4f5248bf1	113	1
 usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py	228	233	6	68	ac1e2289c664	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/routing.md	mios-src:ac1e2289c664	68	1
@@ -33327,6 +33337,7 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/lanes_resolver.py			1	14	f6473c42bc14	
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes_resolver.py			1	15	fbb8fcffb040	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py			1	4	00d1718fed26	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py			1	8	28d893f9b398	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py			1	17	40cd1a9c7ba4	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py			1	10	434b8dc87fea	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py			1	8	51a564e42a2c	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py			1	15	59e79b0d4fbb	STAY	local-scoped		0				0
@@ -36174,6 +36185,7 @@ usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	7	4c04fcd8b84c	STAY	inline-
 usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	8	54491ddd69fa	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	15	b274df460772	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	21	c80dba2f941c	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	17	cbaff1e510de	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	19	ce3d5945ecbf	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			2	27	d9a35dbb08d4	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_mesh_answer.py			1	12	f4272ef9c000	STAY	local-scoped		0				0
@@ -42211,12 +42223,20 @@ usr/libexec/mios/mios-hermes-init-hook			28	135	0906fcde5232	MIGRATE	narrative-h
 usr/libexec/mios/mios-hermes-init-hook			3	40	3fdc57cab9f5	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:3fdc57cab9f5	40	0
 usr/libexec/mios/mios-hermes-init-hook			1	4	9dac5111210f	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-hermes-init-hook			1	4	d5ae21551a94	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-hermes-soul-sync			4	50	1912e9194cbb	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:1912e9194cbb	50	0
+usr/libexec/mios/mios-hermes-soul-sync			4	52	2646921a86fd	STAY	ai-header		0				0
 usr/libexec/mios/mios-hermes-soul-sync			1	6	2db88f7bffdc	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-hermes-soul-sync			3	29	64576d4b32ef	STAY	midsize-why		0				0
 usr/libexec/mios/mios-hermes-soul-sync			2	17	70c45da3a009	STAY	local-scoped		0				0
+usr/libexec/mios/mios-hermes-soul-sync			2	35	82107f3f2428	STAY	midsize-why		0				0
 usr/libexec/mios/mios-hermes-soul-sync			1	1	838882d1ea01	DROP	banner		0				0
 usr/libexec/mios/mios-hermes-soul-sync			1	1	abb2c7a7f0a4	DROP	banner		0				0
+usr/libexec/mios/mios-hermes-surface.py			1	15	02507b165383	STAY	local-scoped		0				0
+usr/libexec/mios/mios-hermes-surface.py			1	11	2f3131199826	STAY	local-scoped		0				0
+usr/libexec/mios/mios-hermes-surface.py			1	15	46bb295be213	STAY	local-scoped		0				0
+usr/libexec/mios/mios-hermes-surface.py			2	30	5593b79c1890	STAY	midsize-why		0				0
+usr/libexec/mios/mios-hermes-surface.py			1	12	5bc1c7ca08c5	STAY	local-scoped		0				0
+usr/libexec/mios/mios-hermes-surface.py			4	71	8b06d9eac395	STAY	ai-header		0				0
+usr/libexec/mios/mios-hermes-surface.py			1	11	f67b8760372d	STAY	local-scoped		0				0
 usr/libexec/mios/mios-hermes-tail			1	5	313b1d1d28ff	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-hermes-tail			1	4	a58f18cdd944	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-hermes-tail			3	31	cace8df67e70	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:cace8df67e70	31	0
@@ -42670,6 +42690,7 @@ usr/libexec/mios/mios-mcp-server			1	10	e16c5244c124	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	7	e1ee08a86d74	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	12	e1f9c745e5f2	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			3	29	e2ef8c2d1150	STAY	midsize-why		0				0
+usr/libexec/mios/mios-mcp-server			1	21	e48d8c5ddf5c	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	9	e6a958d09869	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			3	33	e730b36d05df	STAY	midsize-why		0				0
 usr/libexec/mios/mios-mcp-server			5	48	e730e5686550	STAY	midsize-why		0				0
@@ -45976,6 +45997,9 @@ usr/libexec/mios/test_mios_firstboot_seeders.py			1	13	c3cd0d1d44bb	STAY	local-s
 usr/libexec/mios/test_mios_firstboot_seeders.py			2	23	c6cae91ecea7	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	13	db7a8d3524c8	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	15	f7ecf453372e	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_hermes_surface.py			1	2	458f7e85be09	STAY	inline-scoped		0				0
+usr/libexec/mios/test_mios_hermes_surface.py			5	50	7ff69c937d39	STAY	midsize-why		0				0
+usr/libexec/mios/test_mios_hermes_surface.py			4	66	bd0c7ab7ab05	STAY	ai-header		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			2	25	115314a05f0f	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			1	14	321154b32fc1	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			2	26	345dcf566255	STAY	midsize-why		0				0
