@@ -528,15 +528,24 @@ def _cteq(left: str, right: str) -> bool:
 async def portal_login_logic(request: Request):
     from urllib.parse import parse_qs
     body = (await request.body()).decode("utf-8", "replace")
-    pw = (parse_qs(body).get("password") or [""])[0]
+    form = parse_qs(body)
+    pw = (form.get("password") or [""])[0]
     wants_json = "application/json" in request.headers.get("accept", "")
+    user = PORTAL_USER
     if PORTAL_REQUIRE_LOGIN and (not PORTAL_PASSWORD or not _cteq(pw, PORTAL_PASSWORD)):
-        if wants_json:
-            return JSONResponse({"error": "incorrect password"}, status_code=401)
-        return RedirectResponse("/login?e=1", status_code=303)
-    token = _portal_make_token(PORTAL_USER)
+        from mios_pipe import auth      # the shared login database: an administrator's own password
+        user = await auth.local_admin_login((form.get("username") or [""])[0] or PORTAL_USER, pw) if pw else ""
+        if user is None:
+            if wants_json:
+                return JSONResponse({"error": "the login database is not answering, try again"}, status_code=503)
+            return RedirectResponse("/login?e=1", status_code=303)
+        if not user:
+            if wants_json:
+                return JSONResponse({"error": "incorrect password"}, status_code=401)
+            return RedirectResponse("/login?e=1", status_code=303)
+    token = _portal_make_token(user)
     if wants_json:
-        return JSONResponse({"token": token, "user": PORTAL_USER, "expires_in": PORTAL_SESSION_TTL})
+        return JSONResponse({"token": token, "user": user, "expires_in": PORTAL_SESSION_TTL})
     resp = RedirectResponse("/", status_code=303)
     resp.set_cookie(PORTAL_COOKIE, token, max_age=PORTAL_SESSION_TTL, httponly=True, samesite="lax", path="/")
     return resp
