@@ -48,13 +48,15 @@ def _run_one(root, spec, path):
             if bad:
                 return "; ".join(bad), None
         elif kind == "html-json-block":
-            # A page that carries its data as <script type="application/json"> blocks: each
-            # must parse, and at least one must be present (the page reads nothing else).
+            # A page that carries its data as <script type="application/json"> blocks or as
+            # <script data-ssot> `window.X = <JSON>;` blocks: each must parse, and at least one
+            # must be present (the page reads nothing else).
             with open(path, encoding="utf-8") as f:
                 html = f.read()
             blocks = re.findall(r'<script type="application/json"[^>]*>(.*?)</script>', html, re.S)
+            blocks += re.findall(r'<script[^>]*\bdata-ssot\b[^>]*>\s*window\.\w+\s*=\s*(.*?);\s*</script>', html, re.S)
             if not blocks:
-                return f"{rel}: no <script type=\"application/json\"> block", None
+                return f"{rel}: no JSON data block (application/json or data-ssot)", None
             for b in blocks:
                 json.loads(b)
         elif kind == "exec":
