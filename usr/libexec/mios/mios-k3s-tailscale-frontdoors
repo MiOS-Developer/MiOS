@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Projects SSOT [k3s.tailscale_operator] into k3s auto-deploy manifests (the Tailscale Kubernetes operator HelmChart, one HA ingress ProxyGroup, one Ingress or LoadBalancer Service per svc: name) under usr/share/mios/k3s-manifests/generated/tailscale/, and refuses a name that per-node `tailscale serve` also publishes (ADR-0031 decision 4: one publisher per name).
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-tailscale-sync, usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py, usr/share/mios/k3s-manifests/generated/tailscale/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
-# AI-functions: operator_section, frontdoor_names, check_one_publisher, render, write_tree, drift, main
+# AI-functions: operator_section, frontdoor_names, publishers, check_one_publisher, workload_of, check_workloads, render, write_tree, drift, main
 """Render [k3s.tailscale_operator] as k3s auto-deploy manifests.
 
 K-class services get their svc:<name> front door from the Tailscale Kubernetes
@@ -24,6 +24,13 @@ so the Podman-hosted k3s (mios-k3s.container) sees it.
   mios-k3s-tailscale-frontdoors            write the tree (default: the vendor generated dir)
   mios-k3s-tailscale-frontdoors --check    exit 1 when the tree differs from a fresh render
   --out DIR                                render somewhere else
+  --root DIR                               read only the vendor tier of the tree at DIR and write
+                                           there: what the [generation.sync] step and the drift
+                                           check use, so the committed set never depends on this host
+
+A published name also needs something to publish: an enabled record must point at a
+[k3s.workloads] record that names it back (tailscale_service), whose manifest is rendered
+under [k3s.manifests].output_dir, in the same namespace and on the same port.
 """
 from __future__ import annotations
 import os  # noqa: E402
@@ -92,6 +99,25 @@ def frontdoor_names(section):
     return out
 
 
+def publishers(doc):
+    """{name: [publisher, ...]} for every shared name: the [tailscale.services] catalogue plus
+    every operator record. "serve" is per-node `tailscale serve`; "operator" is an enabled
+    record, which publishes only while [k3s.tailscale_operator].enabled is true."""
+    section = operator_section(doc)
+    catalogue = ((doc.get("tailscale") or {}).get("services")) or {}
+    records = frontdoor_names(section)
+    out = {}
+    for name in sorted({n for n, e in catalogue.items() if isinstance(e, dict)} | set(records)):
+        who = []
+        node = catalogue.get(name)
+        if isinstance(node, dict) and node.get("enabled") is True:
+            who.append("serve")
+        if name in records:
+            who.append("operator")
+        out[name] = who
+    return out
+
+
 def check_one_publisher(doc):
     """Errors for every svc: name the operator publishes that is not a single-publisher name:
     absent from the [tailscale.services] catalogue, or also enabled for per-node serve."""
@@ -103,8 +129,61 @@ def check_one_publisher(doc):
         if not isinstance(node, dict):
             errors.append(f"svc:{name}: not in the [tailscale.services] catalogue (at most 10 names)")
         elif node.get("enabled") is True:
-            errors.append(f"svc:{name}: published by the operator and by per-node serve "
+            errors.append(f"svc:{name}: more than one publisher: the operator and per-node serve "
                           f"([tailscale.services.{name}].enabled = true); one publisher per name")
+    return errors
+
+
+def workload_of(doc, name, entry):
+    """(workload name, its [k3s.workloads] record) behind an operator record, or (None, None).
+    An Ingress names it; a LoadBalancer Service is matched by the workload's tailscale_service."""
+    workloads = ((doc.get("k3s") or {}).get("workloads")) or {}
+    if "workload" in entry:
+        key = entry.get("workload")
+    else:
+        key = next((w for w, rec in sorted(workloads.items())
+                    if isinstance(rec, dict) and rec.get("tailscale_service") == name), None)
+    rec = workloads.get(key) if isinstance(key, str) else None
+    return (key, rec) if isinstance(rec, dict) else (key, None)
+
+
+def check_workloads(doc, root):
+    """Errors for every operator-published name with no rendered k3s workload behind it (the
+    front door would answer on the tailnet with nothing to route to), and for every record,
+    on or off, that names a namespace other than its workload's."""
+    section = operator_section(doc)
+    k3s = doc.get("k3s") or {}
+    manifests = k3s.get("manifests") or {}
+    out_dir, namespace = manifests.get("output_dir"), manifests.get("namespace")
+    ports = doc.get("ports") or {}
+    errors = []
+    records = section.get("services") or {}
+    for name, entry in sorted(records.items()) if isinstance(records, dict) else ():
+        where = f"[k3s.tailscale_operator.services.{name}]"
+        if isinstance(entry, dict) and entry.get("namespace", namespace) != namespace:
+            errors.append(f"svc:{name}: {where}.namespace is {entry.get('namespace')!r} but workloads are "
+                          f"rendered into [k3s.manifests].namespace = {namespace!r}; a front door reaches "
+                          f"only its own namespace (leave namespace out)")
+    for name, entry in frontdoor_names(section).items():
+        where = f"[k3s.tailscale_operator.services.{name}]"
+        key, rec = workload_of(doc, name, entry)
+        if rec is None:
+            errors.append(f"svc:{name}: {where} points at no [k3s.workloads] record"
+                          + (f" (workload = {key!r})" if key else ""))
+            continue
+        if rec.get("tailscale_service") != name:
+            errors.append(f"svc:{name}: [k3s.workloads.{key}].tailscale_service is "
+                          f"{rec.get('tailscale_service')!r}, not this name")
+        rendered = os.path.join(root, out_dir, f"{key}.yaml") if isinstance(out_dir, str) else ""
+        if not (rendered and os.path.isfile(rendered)):
+            errors.append(f"svc:{name}: workload {key} has no rendered manifest "
+                          f"({out_dir}/{key}.yaml): the name would have no backend")
+        try:
+            if _port(entry, where, ports) != ports.get(rec.get("port_key")):
+                errors.append(f"svc:{name}: {where} port is not [ports].{rec.get('port_key')}, "
+                              f"the port workload {key} serves")
+        except ConfigError as exc:
+            errors.append(f"svc:{name}: {exc}")
     return errors
 
 
@@ -193,7 +272,7 @@ def _proxygroup(section):
     return name, "\n".join(lines) + "\n"
 
 
-def _frontdoor(name, entry, proxygroup, ports):
+def _frontdoor(name, entry, proxygroup, ports, default_namespace):
     where = f"[k3s.tailscale_operator.services.{name}]"
     if not _LABEL.match(name):
         raise ConfigError(f"{where}: a service name is a lowercase DNS label")
@@ -203,7 +282,7 @@ def _frontdoor(name, entry, proxygroup, ports):
     kind = entry.get("kind", "ingress")
     if kind not in _KINDS:
         raise ConfigError(f"{where}.kind must be one of {', '.join(_KINDS)}")
-    namespace = _str(entry, "namespace", where, _LABEL, "default")
+    namespace = _str(entry, "namespace", where, _LABEL, default_namespace)
     port = _port(entry, where, ports)
     annotations = [f"    tailscale.com/proxy-group: {_q(proxygroup)}"]
     if "tags" in entry:
@@ -259,20 +338,22 @@ def _frontdoor(name, entry, proxygroup, ports):
     return "\n".join(head + annotations + body) + "\n"
 
 
-def render(doc):
-    """{filename: text} for this SSOT. Refuses a second publisher for any name."""
+def render(doc, root=None):
+    """{filename: text} for this SSOT. Refuses a second publisher for any name, and a
+    published name with no rendered workload in the tree at `root` (default: this tool's)."""
     section = operator_section(doc)
-    errors = check_one_publisher(doc)
+    errors = check_one_publisher(doc) + check_workloads(doc, root or _repo())
     if errors:
         raise ConfigError("; ".join(errors))
     if section.get("enabled") is not True:
         return {}
     ports = doc.get("ports") or {}
+    namespace = ((doc.get("k3s") or {}).get("manifests") or {}).get("namespace")
     files = {f"{PREFIX}operator.yaml": _helmchart(section)}
     proxygroup, text = _proxygroup(section)
     files[f"{PREFIX}proxygroup.yaml"] = text
     for name, entry in frontdoor_names(section).items():
-        files[f"{PREFIX}svc-{name}.yaml"] = _frontdoor(name, entry, proxygroup, ports)
+        files[f"{PREFIX}svc-{name}.yaml"] = _frontdoor(name, entry, proxygroup, ports, namespace)
     return files
 
 
@@ -318,24 +399,30 @@ def write_tree(files, out_dir):
             os.unlink(os.path.join(out_dir, name))
 
 
-def _default_out():
-    repo = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-    return os.path.join(repo, GENERATED_REL)
+def _repo():
+    return os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+
+
+def _arg(argv, flag):
+    if flag not in argv:
+        return None
+    i = argv.index(flag)
+    if i + 1 >= len(argv):
+        raise ConfigError(f"{flag} needs a directory")
+    return argv[i + 1]
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     check = "--check" in argv
-    out_dir = _default_out()
-    if "--out" in argv:
-        i = argv.index("--out")
-        if i + 1 >= len(argv):
-            print("mios-k3s-tailscale-frontdoors: --out needs a directory", file=sys.stderr)
-            return 2
-        out_dir = argv[i + 1]
     try:
+        root = _arg(argv, "--root")
+        out_dir = _arg(argv, "--out") or os.path.join(root or _repo(), GENERATED_REL)
         import mios_toml
-        files = render(mios_toml.base_view())
+        # --root: the vendor tier of that tree alone, so the committed set never depends on
+        # the host this runs on. Without it: this host's vendor + /etc tiers.
+        doc = mios_toml.vendor_tree(root) if root else mios_toml.base_view()
+        files = render(doc, root)
     except ConfigError as exc:
         print(f"mios-k3s-tailscale-frontdoors: {exc}", file=sys.stderr)
         return 2

@@ -12975,7 +12975,7 @@
     },
     {
       "path": "tests/test-postcheck-kargs.sh",
-      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.",
+      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail. Also the owner-login gate: a locked login passes, a baked password fails, the account is the layered SSOT's, and an unreadable SSOT fails closed.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
