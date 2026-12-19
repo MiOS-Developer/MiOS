@@ -105,7 +105,7 @@ class _MockPortalServer:
                 pw = form.get("password", [""])[0]
                 with state.lock:
                     state.requests.append({"method": "POST", "path": self.path, "password_len": len(pw)})
-                    if self.path != "/login":
+                    if self.path != "/portal/login":
                         self._send_json(404, {"error": "not found"})
                         return
                     if state.server_error_on_login:
@@ -245,6 +245,29 @@ class PortalLoginPopupStaticControls(unittest.TestCase):
         # negative: a private instance in the popup is detected
         self.assertRegex(popup + "\nproperty QtObject p: PortalData {}\n", r"\bPortalData\s*\{")
 
+    def test_login_posts_to_a_route_agent_pipe_serves(self):
+        """The dock's sign-in POST must hit a POST route of the real agent-pipe router, not the GET-only /login page."""
+        portal_py = (ROOT / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py").read_text(encoding="utf-8")
+        posts = set(re.findall(r'@portal_router\.post\("([^"]+)"\)', portal_py))
+        data = strip_qml_comments(PORTAL_DATA_QML.read_text(encoding="utf-8"))
+        path = re.search(r'loginPath:\s*"([^"]+)"', data)
+        self.assertIsNotNone(path, "PortalData names its sign-in route once")
+        self.assertIn(path.group(1), posts)
+        self.assertRegex(data, r'_request\("POST",\s*portal\.loginPath')
+        # negative: the old GET-only page path is not a POST route
+        self.assertNotIn("/login", posts)
+
+    def test_dock_keeps_the_prompt_inside_its_focus_grab(self):
+        """Focusing the prompt must not clear the dock's grab (which closed the drawer and unloaded the prompt)."""
+        side = strip_qml_comments((QML_DIR / "Sidebar.qml").read_text(encoding="utf-8"))
+        grab = re.search(r"HyprlandFocusGrab\s*\{(.*?)\n\s*\}", side, re.S).group(1)
+        self.assertRegex(grab, r"windows:[^\n]*expandedPanel\.loginWindow")
+        self.assertRegex(side, r"keyboardFocus:\s*expanded\s*&&\s*!expandedPanel\.loginWindow")
+        dock = strip_qml_comments(DOCK_QML.read_text(encoding="utf-8"))
+        self.assertRegex(dock, r"loginWindow:\s*loginPopup\.promptWindow")
+        # negative: the old dock-only grab is detected
+        self.assertNotRegex("windows: [dock]", r"windows:[^\n]*expandedPanel\.loginWindow")
+
     def test_sign_in_hints_open_the_popup(self):
         for name in VIEWS:
             text = strip_qml_comments((QML_DIR / name).read_text(encoding="utf-8"))
@@ -344,7 +367,7 @@ class PortalLoginPopupRuntimeControls(unittest.TestCase):
         self.assertIn("RESULT open=false authed=true hasToken=true statsCpu=12 swarmCount=1 err=", said)
         self.assertIn("AFTER_LOGOUT authed=false tokenLen=0", said)
         paths = [r["path"] for r in state.requests]
-        self.assertIn("/login", paths)
+        self.assertIn("/portal/login", paths)
         self.assertIn("/portal/stats", paths)
         self.assertIn("/portal/swarm", paths)
 

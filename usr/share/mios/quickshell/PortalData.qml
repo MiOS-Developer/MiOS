@@ -50,6 +50,9 @@ QtObject {
     }
     Component.onCompleted: if (!exportedPort) portReader.running = true
 
+    // The sign-in route agent-pipe serves for POST (routing/portal.py portal_login: JSON token when Accept is JSON).
+    // GET /login is only the HTML page; a POST there is refused, which left the dock popup unable to sign in.
+    readonly property string loginPath: "/portal/login"
     property string token: ""
     property bool authed: false
     property bool loading: false
@@ -108,7 +111,7 @@ QtObject {
                 const wasAuthed = portal.authed
                 portal.authed = false
                 portal.token = ""
-                if (path === "/login") {
+                if (path === portal.loginPath) {
                     portal.lastError = portal._parseError(xhr.responseText, "Invalid password")
                 } else {
                     portal.lastError = portal._parseError(xhr.responseText, "session expired -- sign in again")
@@ -129,7 +132,7 @@ QtObject {
             }
             try {
                 onOk(JSON.parse(xhr.responseText))
-                if (path !== "/login" && portal.authed) portal.lastError = ""
+                if (path !== portal.loginPath && portal.authed) portal.lastError = ""
             } catch (e) {
                 portal.lastError = "bad JSON from " + path + ": " + e
                 if (onErr) onErr(portal.lastError)
@@ -149,7 +152,7 @@ QtObject {
             portal.loginFailed(portal.lastError)
             return false
         }
-        return _request("POST", "/login", "password=" + encodeURIComponent(value),
+        return _request("POST", portal.loginPath, "password=" + encodeURIComponent(value),
             function (json) {
                 if (json && typeof json.token === "string" && json.token.length > 0) {
                     portal.token = json.token

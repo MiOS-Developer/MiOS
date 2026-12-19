@@ -344,7 +344,9 @@ QS.Scope {
         // "mios-dock-remote" where [desktop.mobile.remote_effects] applies (cheaper hyprglass preset, same look).
         WlrLayershell.namespace: Mobile.layerNamespace("mios-dock", root.screen ? root.screen.name : "")
         WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: expanded ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+        // While the Portal sign-in prompt shows, the prompt holds the keyboard: two exclusive overlay surfaces left the
+        // password field without keys.
+        WlrLayershell.keyboardFocus: expanded && !expandedPanel.loginWindow ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         anchors.bottom: true
         margins.bottom: Math.round(Glass.gap * ui)
         visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0)
@@ -513,7 +515,8 @@ QS.Scope {
         // Clicking any other surface closes the drawer (the morph then runs in reverse). The grab arms
         // once the morph finishes: armed mid-resize it cleared at once and the drawer never opened.
         HyprlandFocusGrab {
-            windows: [dock]
+            // The Portal sign-in prompt is its own surface: inside the grab, so focusing it keeps the drawer (its host) open.
+            windows: expandedPanel.loginWindow ? [dock, expandedPanel.loginWindow] : [dock]
             // While the nested keyboard is up its taps land on another client (stevia): they must not close the dock.
             active: dock.expanded && dock.drawerProgress >= 1 && !oskProc.running
             onCleared: root.shellState.drawerOpen = false
