@@ -3985,7 +3985,8 @@ fn pinned_tag(img: &str) -> Option<&str> {
 type SsotGet<'a> = &'a dyn Fn(&str, &str) -> Result<String, Box<dyn std::error::Error>>;
 
 /// Build args of the code-server bake (the IDE layer, usr/share/mios/ide/Containerfile): the
-/// [image.sidecars].code_server pin and both [theme.edge] px, each a layered-loader read; the
+/// [image.sidecars].code_server pin, both [theme.edge] px and the mounted system root
+/// ([workspace].root/[workspace].primary), each a layered-loader read; the
 /// patcher and the stylesheet come from the `mios=/` build context.
 fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let img = get("image.sidecars", "code_server")?;
@@ -3993,6 +3994,8 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
         .ok_or_else(|| format!("[image.sidecars].code_server '{img}' has no pinned tag"))?;
     let sb = get("theme.edge", "code_server_scrollbar_px")?;
     let pm = get("theme.edge", "code_server_perimeter_px")?;
+    let root = get("workspace", "root")?;
+    let primary = get("workspace", "primary")?;
     Ok(vec![
         "--build-arg".into(),
         format!("MIOS_CODE_SERVER_VERSION={tag}"),
@@ -4000,6 +4003,8 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
         format!("CODE_SERVER_SCROLLBAR_PX={sb}"),
         "--build-arg".into(),
         format!("CODE_SERVER_PERIMETER_PX={pm}"),
+        "--build-arg".into(),
+        format!("MIOS_IDE_SYSTEM_ROOT={root}/{primary}"),
         "--build-context".into(),
         "mios=/".into(),
     ])
@@ -4569,6 +4574,11 @@ fi
         assert!(layer
             .args
             .contains(&format!("MIOS_CODE_SERVER_VERSION={tag}")));
+        assert!(layer.args.contains(&format!(
+            "MIOS_IDE_SYSTEM_ROOT={}/{}",
+            doc["workspace"]["root"].as_str().unwrap(),
+            doc["workspace"]["primary"].as_str().unwrap()
+        )));
         assert!(layer
             .args
             .windows(2)

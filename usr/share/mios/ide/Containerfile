@@ -3,7 +3,7 @@
 
 # miosd build-if-missing ide resolves every argument through mios-toml-get: the
 # [image.sidecars].code_server tag, the devcontainer image ([build.images.devcontainer]
-# tag), [theme.edge] px and [identity].username. None has a default here.
+# tag), [theme.edge] px, [workspace] root/primary and [identity].username. None has a default here.
 ARG MIOS_CODE_SERVER_VERSION
 ARG MIOS_IDE_BASE
 FROM ghcr.io/coder/code-server:${MIOS_CODE_SERVER_VERSION} AS editor
@@ -11,6 +11,7 @@ FROM ${MIOS_IDE_BASE}
 ARG MIOS_CODE_SERVER_VERSION
 ARG CODE_SERVER_SCROLLBAR_PX
 ARG CODE_SERVER_PERIMETER_PX
+ARG MIOS_IDE_SYSTEM_ROOT
 ARG MIOS_IDENTITY_USERNAME
 
 USER 0
@@ -44,6 +45,15 @@ RUN --mount=type=bind,from=editor,source=/usr/lib/code-server,target=/run/mios-i
 
 # The account the devcontainer stage made (UID 1000); the Quadlet runs it as the
 # operator through keep-id either way.
+# /.git of a MiOS image points at the repository a booted machine makes. Here it names nothing, and every git
+# command run at /, also VS Code's own "trust this folder", would fail on it. The machine's repository is the mounted
+# system root: trust it, and let its .git pointer find the same store.
+RUN set -eu; \
+    rm -f /.git; \
+    install -d -m 0755 /var/lib/mios; \
+    ln -sfn "${MIOS_IDE_SYSTEM_ROOT:?}/var/lib/mios/root-git" /var/lib/mios/root-git; \
+    git config --system --add safe.directory "${MIOS_IDE_SYSTEM_ROOT}"
+
 USER ${MIOS_IDENTITY_USERNAME:-1000}
 # mios-ide.container passes only code-server flags and the workspace to open.
 ENTRYPOINT ["/usr/bin/code-server"]
