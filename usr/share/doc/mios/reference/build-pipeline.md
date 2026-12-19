@@ -51,6 +51,7 @@ Two columns below are worth reading carefully:
 | 30 | dns-config | `30-dns-config.sh` | yes | universal |
 | 31 | subuid-alloc | `31-subuid-alloc.sh` | yes | universal |
 | 33 | generate-quadlets | `33-generate-quadlets.sh` | yes | universal |
+| 33b | generate-units | `33b-generate-units.sh` | yes | universal |
 | 34 | render-quadlets | `34-render-quadlets.sh` | yes | universal |
 | 35 | render-ports | `35-render-ports.sh` | yes | universal |
 | 36 | ceph-k3s | `36-ceph-k3s.sh` | no | universal |
@@ -104,7 +105,6 @@ Two columns below are worth reading carefully:
 | 90 | generate-sbom | `90-generate-sbom.sh` | yes | bake-only |
 | 91 | strip-build-toolchain | `91-strip-build-toolchain.sh` | no | bake-only |
 | 92 | export-sbom | `92-export-sbom.sh` | no | bake-only |
-| 93 | composefs-seal | `93-composefs-seal.sh` | no | bake-only |
 | 94 | cleanup | `94-cleanup.sh` | yes | bake-only |
 | 97 | ssot-lint | `97-ssot-lint.sh` | yes | containerfile |
 | 98 | drift-checks | `98-drift-checks.sh` | yes | containerfile |
@@ -129,6 +129,7 @@ join it by editing a doc.
 | `mios-forge.container` | see `[security.privileged_quadlets]` |
 | `mios-forgejo-runner.container` | see `[security.privileged_quadlets]` |
 | `mios-pxe-hub.container` | see `[security.privileged_quadlets]` |
+| `mios-selkies.container` | see `[security.privileged_quadlets]` |
 | `mios-webtools-crawl4ai.container` | see `[security.privileged_quadlets]` |
 | `mios-webtools-firecrawl-api.container` | see `[security.privileged_quadlets]` |
 | `mios-webtools-firecrawl-worker.container` | see `[security.privileged_quadlets]` |

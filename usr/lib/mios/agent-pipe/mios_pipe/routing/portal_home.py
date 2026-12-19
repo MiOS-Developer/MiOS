@@ -108,7 +108,6 @@ def home_config(merged: Json) -> Optional[Json]:
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
             "hosts_show_offline": h["hosts_show_offline"], "pins": portal_person.pins(_strs(h.get("pins"))),
-            "shared_links": _strs(h.get("shared_links")),
             "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True,
             "history_samples": mesh_limits(merged)[1]}
 
@@ -166,7 +165,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     port = ai_mode.get("port")
     vport = _table(kvm, "viewer").get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
-                                          "category_labels", "app_paths", "hosts_show_offline", "pins", "shared_links",
+                                          "category_labels", "app_paths", "hosts_show_offline", "pins",
                                           "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
             "public_host": env_str("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
@@ -503,6 +502,17 @@ def portal_probe_targets(ssot: Json, tailnet: Optional[Json]) -> dict[str, str]:
     return out
 
 
+def service_probe_targets(ssot: Json, tailnet: Optional[Json]) -> dict[str, str]:
+    """{[tailscale.services] name: its shared address} of every name that carries a web page, whichever machine serves it:
+    this machine's own switches say what it offers, not what the mesh does, so each name is asked (links.ts serviceHref)."""
+    suffix = str((tailnet or {}).get("suffix") or "").strip(".")
+    if not suffix:
+        return {}
+    routes = ssot["serve"]["routes"]
+    return {label: f"https://{label}.{suffix}/" for label, s in ssot["services"]["items"].items()
+            if any((routes.get(r) or {}).get("proto") == "https" for r in s["routes"])}
+
+
 def _sessions(value: Any) -> list[Json]:
     return [{"name": _text(s.get("name"), 96), "windows": s["windows"] if type(s.get("windows")) is int else 0,
              "attached": s.get("attached") is True, **({"unavailable": _text(s["unavailable"])} if isinstance(s.get("unavailable"), str) else {})}
@@ -574,7 +584,7 @@ async def _run(argv: list[str], timeout: float) -> tuple[int, bytes]:
     return (proc.returncode if proc.returncode is not None else -1), (out if len(out) <= _MAX_OUT else b"")
 
 
-async def _http_probe(client: httpx.AsyncClient, url: str, models: bool) -> Json:
+async def _http_probe(client: httpx.AsyncClient, url: str, models: bool, plain: bool = True) -> Json:
     t0 = time.monotonic()
     try:
         r = await client.get(url)
@@ -587,7 +597,7 @@ async def _http_probe(client: httpx.AsyncClient, url: str, models: bool) -> Json
                 pass
         return res
     except (httpx.HTTPError, OSError):
-        if url.startswith("https://"):  # tailscale serve proxies plain HTTP; a loopback listener may speak only that
+        if plain and url.startswith("https://"):  # tailscale serve proxies plain HTTP; a loopback listener may speak only that
             return await _http_probe(client, "http://" + url[len("https://"):], models)
         return {"ok": False, "ms": int((time.monotonic() - t0) * 1000)}
 
@@ -641,12 +651,15 @@ async def collect_probes(merged: Json, ssot: Json, timeout: float) -> Json:
         lane_jobs = {k: _http_probe(client, f"http://{host}:{p}/v1/models", True) for k, p in lanes.items()} if loop else {}
         app_jobs = {k: _http_probe(client, f"{s}://{host}:{p}{path}", False) for k, (s, p, path) in apps.items()} if loop else {}
         keys = list(lane_jobs) + list(app_jobs)
-        async def mesh() -> tuple[Optional[Json], Json]:
+        async def mesh() -> tuple[Optional[Json], Json, Json]:
             """The tailnet, then whether each other machine's sign-in page answers; no session goes with the question."""
             rc, out = await _run(["tailscale", "status", "--json"], timeout)
             tailnet = parse_tailnet(out.decode("utf-8", "replace")) if rc == 0 else None
             urls = portal_probe_targets(ssot, tailnet)
-            return tailnet, dict(zip(urls, await asyncio.gather(*(_http_probe(client, u, False) for u in urls.values()))))
+            shared = service_probe_targets(ssot, tailnet)
+            got = await asyncio.gather(*(_http_probe(client, u, False) for u in urls.values()),
+                                       *(_http_probe(client, u, False, plain=False) for u in shared.values()))
+            return tailnet, dict(zip(urls, got)), dict(zip(shared, got[len(urls):]))
 
         results = await asyncio.gather(mesh(),
                                        _run(["systemctl", "show", *(a for p in _UNIT_PROPERTIES for a in ("-p", p)), "--", *units], timeout) if units else _none(),
@@ -655,9 +668,9 @@ async def collect_probes(merged: Json, ssot: Json, timeout: float) -> Json:
                                        _run(["ip", "-j", "-s", "address"], timeout),
                                        asyncio.to_thread(lambda: (system_facts(), volumes(), accounts())), _portal._podman_ps(),
                                        *lane_jobs.values(), *app_jobs.values())
-    (tailnet, portals), (_rc, u_out), sessions, (failed_rc, failed), (_ip_rc, ip_out), (system, disks, people), podman = results[:7]
+    (tailnet, portals, services), (_rc, u_out), sessions, (failed_rc, failed), (_ip_rc, ip_out), (system, disks, people), podman = results[:7]
     probed = dict(zip(keys, results[7:]))
-    return {"host": {**_portal._host_stats(), **system}, "tailnet": tailnet, "portals": portals,
+    return {"host": {**_portal._host_stats(), **system}, "tailnet": tailnet, "portals": portals, "services": services,
             "units": parse_units(u_out.decode("utf-8", "replace")) if u_out else {},
             "failed_units": [line.split()[0][:_MAX_TEXT] for line in failed.decode("utf-8", "replace").splitlines() if line.strip()][:_MAX_LIST] if failed_rc == 0 else None,
             "volumes": disks, "network": parse_interfaces(ip_out), "containers": containers(podman), "accounts": people,

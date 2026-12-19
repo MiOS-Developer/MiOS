@@ -1083,7 +1083,7 @@ class _TmuxBridge:
                 render_env["MIOS_VENDOR_TOML"] = "/usr/share/mios/mios.toml"
             render = await asyncio.to_thread(
                 subprocess.run,
-                [projector, "render-tmux-theme", "--runtime", self.directory.name],
+                [projector, "render-tmux-theme", "--root", "/", "--runtime", self.directory.name],
                 capture_output=True, text=True, timeout=60, env=render_env)
             if render.returncode:
                 detail = (render.stderr or render.stdout or "").strip()

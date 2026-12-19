@@ -246,13 +246,18 @@ function parseUrlTemplate(value        )                                        
   return { scheme: m[1], portKey: m[2].toLowerCase(), path: m[3] || "/" };
 }
 
-function serviceHref(ssot      , routeId        , suffix        , appPath        )         {
+function serviceUp(ssot      , label        , live                        )          {
+  if (live && live[label]) return live[label].ok;
+  return ssot.services.enabled && ssot.services.items[label].enabled;
+}
+
+function serviceHref(ssot      , routeId        , suffix        , appPath        , live                        )         {
   const sfx = bareDns(suffix);
-  if (!ssot.services.enabled || !sfx) return "";
+  if (!sfx) return "";
   const route = ssot.serve.routes[routeId];
   if (!route || route.proto !== "https") return "";
   for (const [label, item] of Object.entries(ssot.services.items)) {
-    if (item.enabled && item.routes.includes(routeId) && bareDns(label + "." + sfx)) {
+    if (item.routes.includes(routeId) && bareDns(label + "." + sfx) && serviceUp(ssot, label, live)) {
       const before = item.routes.slice(0, item.routes.indexOf(routeId)).map((id) => ssot.serve.routes[id]);
       const taken = before.some((r) => r && r.proto === "https" && (r.path || "/") === (route.path || "/"));
       const port = taken ? ssot.ports[route.upstream] : 443;
@@ -263,23 +268,29 @@ function serviceHref(ssot      , routeId        , suffix        , appPath       
   return "";
 }
 
+function ownHost(ctx             )         {
+  const host = bareDns(ctx.requestHost).toLowerCase();
+  const tail = "." + bareDns(ctx.suffix).toLowerCase();
+  const label = tail !== "." && host.endsWith(tail) ? host.slice(0, -tail.length) : "";
+  return label && label in ctx.ssot.services.items && ctx.selfDns ? ctx.selfDns : ctx.requestHost;
+}
+
 function appLinks(ctx             , app                                                                    )         {
   const { ssot } = ctx;
   const port = ssot.ports[app.portKey];
   const out         = [];
+  const shared = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path, ctx.live) : "";
+  if (shared) out.push({ href: shared, via: "service" });
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {
     const pub = hostPart(ssot.public_host);
-    const req = hostPart(ctx.requestHost);
+    const here = ownHost(ctx);
+    const req = hostPart(here);
     if (pub) out.push({ href: "https://" + pub + ":" + port + app.path, via: "public" });
-    else if (req && !isLoopback(ctx.requestHost)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
+    else if (req && !isLoopback(here)) out.push({ href: app.scheme + "://" + req + ":" + port + app.path, via: "host-port" });
     else out.push({ href: app.scheme + "://localhost:" + port + app.path, via: "localhost" });
   }
-  const svc = app.routeId ? serviceHref(ssot, app.routeId, ctx.suffix, app.path) : "";
-  const shared = (ssot.home.shared_links || []).includes(app.portKey);
-  if (svc && shared) out.unshift({ href: svc, via: "service" });
-  else if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
     if (app.portKey === "guacamole_web") out.unshift({ href: "/portal/desktop", via: "desktop" });
@@ -311,6 +322,11 @@ function sshHref(ssot      , dns        , address        , user        )        
   if (!host || isLoopback(host) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return "";
   if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) return "";
   return "ssh://" + encodeURIComponent(user) + "@" + host + ":" + port;
+}
+
+function openTarget(hash        )         {
+  const m = /^#\/open\/([a-z0-9_]{1,64})$/.exec(String(hash || ""));
+  return m ? m[1] : "";
 }
 
 function routeHref(host        , page        , item = "")         {
@@ -350,10 +366,10 @@ function frameHref(portal        , page        , here                           
   return portal + routeHref("", page);
 }
 
-function portalJoinHref(ssot      , suffix        , here                                    )         {
+function portalJoinHref(ssot      , suffix        , here                                    , live                        )         {
   const tail = bareDns(suffix).toLowerCase();
   const svc = ssot.services;
-  if (svc && svc.enabled && svc.items["portal"] && svc.items["portal"].enabled && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
+  if (svc && svc.items["portal"] && serviceUp(ssot, "portal", live) && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
   return here.protocol === "https:" && /^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(here.host) ? "https://" + here.host + "/" : "";
 }
 
@@ -617,6 +633,7 @@ function linkContext(f       )              {
     requestHost: f.request.host,
     requestScheme: f.request.scheme,
     proxyPorts: f.proxy_ports || [],
+    live: f.probes.services,
   };
 }
 
@@ -752,7 +769,8 @@ function appGroups(f       )             {
       prev.scheme = t.scheme;
       prev.path = t.path;
     } else {
-      seeds.set(t.portKey, { portKey: t.portKey, routeId: "", urlKey, scheme: t.scheme, path: t.path });
+      const own = ssot.serve.routes[t.portKey];
+      seeds.set(t.portKey, { portKey: t.portKey, routeId: own && own.proto === "https" ? t.portKey : "", urlKey, scheme: t.scheme, path: t.path });
     }
   }
   const ctx = linkContext(f);
@@ -908,8 +926,12 @@ function buildView(f       , spec                  , here                       
   const groups = appGroups(f);
   const home = f.ssot.home;
   const lanes = laneRows(f);
+  const suffix = f.probes.tailnet ? f.probes.tailnet.suffix : "";
   const published = Object.entries(f.ssot.serve.routes)
-    .map(([id, r]) => ({ label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: serveHref(f.ssot, id, self.dns, "/") }))
+    .map(([id, r]) => {
+      const own = serveHref(f.ssot, id, self.dns, "/");
+      return { label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: own && (serviceHref(f.ssot, id, suffix, "/", f.probes.services) || own) };
+    })
     .filter((r) => r.href);
   return {
     title: home.title || "MiOS",
@@ -933,8 +955,8 @@ function buildView(f       , spec                  , here                       
     published,
     spec,
     ready: true,
-    suffix: bareDns(f.probes.tailnet ? f.probes.tailnet.suffix : ""),
-    join: portalJoinHref(f.ssot, f.probes.tailnet ? f.probes.tailnet.suffix : "", here),
+    suffix: bareDns(suffix),
+    join: portalJoinHref(f.ssot, suffix, here, f.probes.services),
     terminals: terminalView(f, hosts),
     desktops: {
       remote_sessions: f.ssot.remote_sessions,
@@ -1503,8 +1525,8 @@ function renderState(kind                                       , title        ,
 }
 
 const VIA_LABEL                         = {
-  serve: "tailnet HTTPS", public: "public host", "host-port": "host:port", localhost: "localhost",
-  proxy: "via Portal", service: "mesh service", desktop: "Portal desktop",
+  serve: "this machine only", public: "public host", "host-port": "this machine only", localhost: "this machine only",
+  proxy: "via Portal", service: "shared address", desktop: "Portal desktop",
 };
 
 function kv(k        , v         )         {
@@ -4195,6 +4217,11 @@ async function tick(s           )                {
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
     selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
+    const wanted = first ? s.opening : "";
+    s.opening = "";
+    const tile = wanted ? tilesOf(s.view).find((t) => t.id === wanted) : undefined;
+    if (tile && !tile.off) { window.location.replace(tile.primary.href); return; }
+    if (tile) { s.place = { host: "", page: tile.page, item: tile.id }; window.location.hash = routeHref("", tile.page, tile.id); }
     if (first) go(s, s.place, false);
     else { renderChrome(s); renderPage(s); loadFeeds(s); }
     if (foot) foot.textContent = "Updated " + new Date(s.facts.ts * 1000).toLocaleTimeString();
@@ -4223,7 +4250,7 @@ function bootPortalHome()       {
   const s            = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored        ("recent") || [], installPrompt: null,
-    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(),
+    mesh: {}, meshSamples: [], asking: false, feedGenerations: new Map(), opening: openTarget(window.location.hash),
   };
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);

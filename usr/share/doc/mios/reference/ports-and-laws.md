@@ -39,6 +39,7 @@ is the obvious case, since it cannot float.
 | audio | whisper | 8178 |
 | audio | piper | 8179 |
 | bridge | oscontrol | 8950 |
+| bridge | agent_bridge | 8960 |
 | cluster | k3s_api | 8450 |
 | cluster | ceph_dashboard | 8460 |
 | cluster | radosgw | 8470 |
@@ -63,6 +64,7 @@ is the obvious case, since it cannot float.
 | forge | forge_ssh | 8410 |
 | forge | registry | 8420 |
 | forge | registry_internal (pinned) | 5000 |
+| forge | forge_internal (pinned) | 3000 |
 | inference | llm_light | 8500 |
 | inference | cpu_node | 8510 |
 | inference | llm_heavy | 8520 |
@@ -70,6 +72,7 @@ is the obvious case, since it cannot float.
 | inference | llm_igpu | 8540 |
 | inference | rpc_igpu | 8550 |
 | inference | igpu (pinned) | 11436 |
+| inference | finetune_serve (pinned) | 11438 |
 | inference | win_llm_light (pinned) | 11450 |
 | login | login_db_api | 8660 |
 | login | login_db_vote | 8670 |
@@ -96,6 +99,7 @@ is the obvious case, since it cannot float.
 | webtools | searxng | 8800 |
 | webtools | crawl4ai | 8810 |
 | webtools | firecrawl | 8820 |
+| webtools | searxng_internal (pinned) | 8888 |
 | webtools | crawl4ai_internal (pinned) | 11235 |
 | webtools | firecrawl_internal (pinned) | 3002 |
 | webui | open_webui | 8200 |
@@ -118,7 +122,7 @@ so a law's number is stable even as the registry grows.
 |---|---|---|---|
 | 1 | USR-OVER-ETC | both | `98-drift-checks.sh:check_usr_over_etc` |
 | 2 | NO-MKDIR-IN-VAR | both | `98-drift-checks.sh:check_no_mkdir_in_var` |
-| 3 | BOUND-IMAGES | bootc | `99-postcheck.sh:BOUND-IMAGES` |
+| 3 | BOUND-IMAGES | bootc | `99-postcheck.sh:check_bound_images` |
 | 4 | BOOTC-CONTAINER-LINT | bootc | `98-drift-checks.sh:check_lint_is_final` |
 | 5 | UNIFIED-AI-REDIRECTS | both | `99-postcheck.sh:UNIFIED-AI-REDIRECTS` |
 | 6 | UNPRIVILEGED-QUADLETS | bootc | `98-drift-checks.sh:check_quadlet_privilege` |
@@ -131,7 +135,9 @@ so a law's number is stable even as the registry grows.
 | 13 | NATIVE-DROPINS | both | `98-drift-checks.sh:check_resolver_twin_parity` |
 | 14 | TARGET-LANGUAGES | both | `98-drift-checks.sh:check_target_languages,check_agentpipe_mypy` |
 | 15 | DOUBLE-REPO-TRIPLE-CHECK | both | `process:CLAUDE.md/AGENTS.md (both repos); parity via 98-drift-checks.sh checks 22+27` |
-| 16 | ONE-TEMPLATE-PER-TYPE | both | `98-drift-checks.sh:check_template_conformance` |
+| 16 | ONE-TEMPLATE-PER-TYPE | both | `98-drift-checks.sh:check_template_conformance,check_templates_compilation` |
+| 17 | NO-EVAL-ON-AGENT-ARGS | both | `98-drift-checks.sh:check_no_eval_on_args; usr/libexec/mios/test_mios_subprocess_safety.py (candidate; mirrored in mios-bootstrap)` |
+| 18 | THIN-GLUE-BUDGET | both | `98-drift-checks.sh:check_bash_thin_glue_budget` |
 
 <!-- derived from usr/share/mios/mios.toml [laws].laws -->
 <!-- /MIOS-GEN:laws -->

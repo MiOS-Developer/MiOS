@@ -101,10 +101,25 @@ class IdeQuadlet(unittest.TestCase):
         primary = f"{ws['root']}/{ws['primary']}"
         self.assertEqual(exec_[-1], f"{primary}/mios.code-workspace")
         vols = self.q["Container"]["Volume"]
-        self.assertIn(f"/:{primary}:rslave", vols, "the deployed root is the primary workspace folder")
+        system = self.d["ide"]["system_root"].replace("${MIOS_WORKSPACE_ROOT}", ws["root"])
+        self.assertIn(f"/:{system}:ro,rslave", vols, "the deployed root is there to read")
+        self.assertFalse([v for v in vols if v.split(":")[1] == primary],
+                         "the primary is the operator's own checkout: nothing may cover it")
         self.assertIn(f"{home}:{home}", vols)
         self.assertIn(f"{home}/workspaces:{ws['root']}", vols)
         self.assertNotIn("${", QUADLET.read_text().replace(f"${{MIOS_PORTS_CODE_SERVER:-{port}}}", str(port)), "every non-runtime SSOT reference is rendered")
+
+    def test_podman_in_the_ide_is_the_operators_own(self):
+        c, unit = self.q["Container"], self.q["Unit"]
+        sock = f"unix://{self.d['ide']['podman_dir']}/podman.sock"
+        self.assertIn(f"%t/podman:{self.d['ide']['podman_dir']}", c["Volume"], "the socket of the operator's manager")
+        env = " ".join(c["Environment"])
+        self.assertIn(f"CONTAINER_HOST={sock}", env)
+        self.assertIn(f"DOCKER_HOST={sock}", env)
+        for key in ("Wants", "After"):
+            self.assertIn("podman.socket", " ".join(unit[key]).split(), key)
+        self.assertNotIn("/run/podman", "\n".join(c["Volume"]), "never root's podman")
+        self.assertNotIn("privileged", QUADLET.read_text())
 
     def test_cgroup_bounds_and_gates_come_from_the_ssot(self):
         s, ide = self.q["Service"], self.d["ide"]

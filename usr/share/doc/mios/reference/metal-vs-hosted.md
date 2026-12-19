@@ -20,11 +20,11 @@ So "offload all services to hosted MiOS OCI image(s)" means exactly **2 of 8 pla
 
 | Plane | Owner | Can be shed | A Mini runs it | Baked | Wired |
 |---|---|---|---|---|---|
-| `ai` | `either` | yes | by default | n/a — payload, not RPM | `usr/share/containers/systemd/mios-llm-light.container` |
+| `ai` | `either` | yes | by default | n/a — payload, not RPM | **missing** `usr/share/containers/systemd/mios-llm-light.container` |
 | `ha` | `mini` | **no** | **always** | yes — `pacemaker`, `corosync` | `usr/lib/greenboot/check/wanted.d/50-mios-ha-cluster.sh` |
 | `hypervisor` | `mini` | **no** | **always** | yes — `libvirt`, `qemu-kvm` | `usr/lib/sysctl.d/99-mios.conf` |
 | `mesh` | `mini` | **no** | **always** | yes — `avahi`, `nss-mdns` | **nothing declared** |
-| `orchestrator` | `either` | yes | by default | yes — `k3s` | `usr/share/containers/systemd/mios-k3s.container` |
+| `orchestrator` | `either` | yes | by default | yes — `k3s` | **missing** `usr/share/containers/systemd/mios-k3s.container` |
 | `radio` | `mini` | **no** | optional | yes — `hostapd`, `iw`, `wireless-regdb` | **nothing declared** |
 | `router` | `mini` | **no** | **always** | yes — `firewalld`, `dnsmasq` | `usr/lib/sysctl.d/99-mios.conf` |
 | `storage` | `mini` | **no** | **always** | yes — `ceph-common`, `cephadm` | `usr/lib/systemd/system/mios-ceph-bootstrap.service` |
@@ -79,12 +79,12 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 |---|---|---|
 | Image | identical OCI image and tag | identical |
 | Bake | every payload baked, including model weights | identical |
-| Units started | **7** | **83** |
+| Units started | **9** | **84** |
 | Capabilities granted | *(none)* | `agent-browser`, `controller`, `gpu-serving`, `service-plane`, `stream-host` |
-| Capability-gated units it starts | 0 | 76 |
-| Always-on units (`[blade].seat_side`) | 7 | 7 |
-| Local inference lanes | **0** | up to 5 |
-| Greenboot probes | 1 of 4 critical services | 4 of 4 |
+| Capability-gated units it starts | 0 | 75 |
+| Always-on units (`[blade].seat_side`) | 9 | 9 |
+| Local inference lanes | **0** | up to 4 |
+| Greenboot probes | 2 of 4 critical services | 4 of 4 |
 | Addressing | `/etc/mios` overlay repoints the canonical keys | vendor defaults, all `localhost` |
 
 ## What a seat runs, and why each one
@@ -98,19 +98,21 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 | `mios-gdm-remote` | local I/O |
 | `mios-hermes-browser` | local I/O |
 | `mios-hermes-tail` | local I/O |
+| `mios-llm-igpu` | local I/O |
+| `mios-selkies` | local I/O |
 | `mios-ttyd-bash` | local I/O |
 | `mios-ttyd-powershell` | local I/O |
 
 ## What a seat does not run
 
-76 units are capability-gated off. A failed `ConditionPathExists` is a clean skip, not a failure — the unit is *baked and present*, it simply never starts.
+75 units are capability-gated off. A failed `ConditionPathExists` is a clean skip, not a failure — the unit is *baked and present*, it simply never starts.
 
 | Withheld capability | Units it gates off |
 |---|---|
 | `agent-browser, service-plane` | 1 |
 | `controller, service-plane` | 4 |
 | `gpu-serving, service-plane` | 2 |
-| `service-plane` | 68 |
+| `service-plane` | 67 |
 | `service-plane, stream-host` | 1 |
 
 ## Health: what greenboot asks on each
@@ -118,7 +120,7 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 | Critical service | Unit probed | On a seat |
 |---|---|---|
 | `agent-pipe` | `mios-agent-pipe.service` | probed |
-| `llm-light` | `mios-llm-light.service` | skipped (needs `service-plane`) |
+| `llm-light` | `mios-llm-light.service` | probed |
 | `pgvector` | `mios-pgvector.service` | skipped (needs `service-plane`) |
 | `hermes` | `hermes-worker.service` | skipped (needs `service-plane`) |
 
@@ -144,10 +146,7 @@ Exactly what it carries and never loads — derived from `[llamacpp].bake_models
 
 | Baked payload | Source |
 |---|---|
-| `granite-4.1-8b.gguf` | `unsloth/granite-4.1-8b-GGUF:granite-4.1-8b-Q4_K_M.gguf` |
 | `lfm2-700m.gguf` | `LiquidAI/LFM2-700M-GGUF:LFM2-700M-Q8_0.gguf` |
-| `embeddinggemma-300m-qat-q8_0.gguf` | `ggml-org/embeddinggemma-300m-qat-q8_0-GGUF:embeddinggemma-300m-qat-Q8_0.gguf` |
-| `LFM3-1.7B-Q8_0.gguf` | `LiquidAI/LFM3-1.7B-GGUF:LFM3-1.7B-Q8_0.gguf` |
 
 Whether that is right is an operator decision, recorded in ADR-0016 Decision 6, not a defect: giving a seat a micro local lane would trade "offload *all* services" for a degraded-but-alive floor.
 

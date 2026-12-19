@@ -82,7 +82,6 @@ export interface HomeConfig {
   hosts_show_offline: boolean;
   pins?: string[];
   /** [ports] keys whose tailnet-wide service address opens first, before this machine's own. */
-  shared_links?: string[];
   /** Bound on every probe, and on the Overview's question to each other machine's Portal (GET /portal/home/stats). */
   probe_timeout_s?: number;
   /** Overview asks every online MiOS machine's Portal for its quick stats. */
@@ -259,6 +258,8 @@ export interface Facts {
   probes: {
     host: HostStats;
     tailnet: Tailnet | null;
+    /** The [tailscale.services] names at their shared address, asked from this machine. */
+    services?: Record<string, Probe>;
     units: Record<string, UnitState>;
     lanes: Record<string, Probe>;
     apps: Record<string, Probe>;

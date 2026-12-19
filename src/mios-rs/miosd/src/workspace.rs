@@ -35,6 +35,23 @@ pub enum WorkspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Send local changes upstream on a branch of their own, with a draft pull request (`mios sync`)
+    Push {
+        /// What changed: the commit message, the pull request's title and the branch's name
+        message: Vec<String>,
+        /// Only this checkout ([workspace].repos name)
+        #[arg(long)]
+        repo: Option<String>,
+        /// First bring the running system's own edits into the primary checkout
+        #[arg(long, conflicts_with = "repo")]
+        from_system: bool,
+        /// List what would be sent; change nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Open the pull request ready for review instead of as a draft
+        #[arg(long)]
+        ready: bool,
+    },
     /// Write the multi-root code-workspace at [workspace].root/<code_workspace>
     CodeWorkspace {
         /// Print it instead of writing it
@@ -108,6 +125,18 @@ pub struct Plan {
     pub repos: Vec<Repo>,
     pub git: GitPolicy,
     pub overlay: OverlayPlan,
+    pub push: PushPolicy,
+}
+
+/// [workspace.push]: what `mios sync` sends, and to which branch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PushPolicy {
+    pub branch_prefix: String,
+    pub system_trees: Vec<String>,
+    pub system_exclude: Vec<String>,
+    pub exclude: Vec<String>,
+    /// Where the deployed root is: [ide].system_root in the IDE, else /.
+    pub system_roots: Vec<PathBuf>,
 }
 
 fn section<'a>(doc: &'a Value, path: &str) -> Result<&'a toml::Table, String> {
@@ -370,7 +399,37 @@ pub fn plan_from(doc: &Value, lookup: impl Fn(&str) -> Option<String>) -> Result
             ));
         }
     }
+    let at = "workspace.push";
+    let p = section(doc, at)?;
+    let branch_prefix = text(p, at, "branch_prefix")?;
+    if !valid_repo_name(&branch_prefix) || branch_prefix.starts_with(['-', '.']) {
+        return Err(format!(
+            "mios.toml [workspace.push].branch_prefix {branch_prefix:?} cannot start a branch name"
+        ));
+    }
+    let system_trees = texts(p, at, "system_trees")?;
+    // /etc is the host's own (Law 1): its values never travel upstream from a running system.
+    if let Some(bad) = system_trees.iter().find(|t| *t != "usr") {
+        return Err(format!(
+            "mios.toml [workspace.push].system_trees may name only usr, not {bad:?}"
+        ));
+    }
+    let push = PushPolicy {
+        branch_prefix,
+        system_trees,
+        system_exclude: texts(p, at, "system_exclude")?,
+        exclude: texts(p, at, "exclude")?,
+        system_roots: doc
+            .get("ide")
+            .and_then(|i| i.get("system_root"))
+            .and_then(Value::as_str)
+            .into_iter()
+            .chain(["/"])
+            .map(PathBuf::from)
+            .collect(),
+    };
     Ok(Plan {
+        push,
         code_workspace: root.join(&code_workspace),
         root,
         primary,
@@ -767,6 +826,29 @@ pub fn dispatch(action: &WorkspaceCommand, root: Option<&Path>) -> i32 {
                 }
             }
             i32::from(reports.iter().any(|r| r.state == "failed"))
+        }
+        WorkspaceCommand::Push {
+            message,
+            repo,
+            from_system,
+            dry_run,
+            ready,
+        } => {
+            let message = message.join(" ");
+            let req = crate::workspace_push::Request {
+                message: message.trim(),
+                repo: repo.as_deref(),
+                from_system: *from_system,
+                dry_run: *dry_run,
+                ready: *ready,
+            };
+            match crate::workspace_push::push(&plan, &req, &mut |m| println!("[sync] {m}")) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("[sync] {e}");
+                    1
+                }
+            }
         }
         WorkspaceCommand::CodeWorkspace { stdout, check } => {
             if *stdout {
@@ -1616,6 +1698,11 @@ repos = [
 sign_commits = false
 signing_format = "ssh"
 signing_key = ""
+[workspace.push]
+branch_prefix = "mios-"
+system_trees = ["usr"]
+system_exclude = ["usr/lib/systemd"]
+exclude = [".env"]
 [workspace.overlay]
 repo = "MiOS"
 trees = ["usr", "etc"]

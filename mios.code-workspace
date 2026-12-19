@@ -129,9 +129,6 @@
     "terminal.integrated.allowChords": false,
     "terminal.integrated.allowMnemonics": false,
     "terminal.integrated.commandsToSkipShell": [
-      "mios.home",
-      "mios.terminal",
-      "mios.newTerminal",
       "-workbench.action.toggleSidebarVisibility"
     ],
     "npm.autoDetect": "off",

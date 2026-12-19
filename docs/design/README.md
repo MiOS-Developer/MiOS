@@ -21,6 +21,7 @@ gate instead of dropping out of the list.
 | `docs/design/README.md` | Process and architectural design proposals directory notice. |
 | `docs/design/agentic-dev-scaffolding.md` | Researched recommendation for the agent-facing files and formats MiOS needs so autonomous development stays on track: one machine-selectable task queue, honest gates, context tiering, and the... |
 | `docs/design/agy-audit-followups.md` | AGY Work-Audit follow-ups (11 workstreams, 70 findings, verdicts {'needs-refinement': 11}). 1. Fix task_1121: replace globals.sh:101-113 _has_registry_creds if/else with non-clobbering `:... |
+| `docs/design/audits/gate-heredocs-2391.md` | Mutation audit of the drift gate heredocs (task 2391): which checks turn red under a deliberate edit, and the follow-up for the remaining check_* subcommands. |
 | `docs/design/dedup-campaign.md` | Full De-duplication Campaign Tracking & Architecture (task_1591..task_1598). The **Full De-duplication Campaign** ("one value, one name, everywhere") enforces single-sourcing across the entire MiOS... |
 | `docs/design/doc-container-runtime.md` | Redirector pointer to canonical shipped document usr/share/doc/mios/concepts/container-os-runtime.md. |
 | `docs/design/doc-desktop-terminal-interaction.md` | Implemented MiOS desktop, terminal and agent interaction boundaries, derived from SSOT. |
@@ -51,7 +52,7 @@ gate instead of dropping out of the list.
 | `docs/design/w10-live-boot/_design.md` | W10 Design — MiOS-Cat Live-USB-to-AI-Chat (bootc-live-squashfs). Grounded against: `C:\MiOS\docs\agy\impl-mios-cat-live-boot.md` (prior WinPE-stopgap research), `C:\mios-bootstrap\cat\MiOS-Cat.bat`... |
 | `docs/design/w10-live-boot/_landing.md` | W10 — MiOS-Cat Live-Chat: Flash-Tonight Landing Plan. |
 
-<!-- derived from the AI-hint headers of 32 file(s) matching docs/design/*.md -->
+<!-- derived from the AI-hint headers of 33 file(s) matching docs/design/*.md -->
 <!-- /MIOS-GEN:index-strict:docs/design/*.md -->
 
 > Renamed from `docs/agy/`. The old name was an agent's name, and Law 5

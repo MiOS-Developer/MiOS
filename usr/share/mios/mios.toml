@@ -2751,8 +2751,8 @@ nav = [
 ]
 # Services pinned in the sidebar and on Home until a person pins their own ([ports] keys).
 pins = ["open_webui", "forge_http", "code_server"]
-# Services opened at their one tailnet-wide address ([tailscale.services]) and not at this machine's own ([ports] keys).
-shared_links = ["code_server"]
+# Every service opens at its one shared address ([tailscale.services]) while that answers, else at this machine's own, and
+# says which. There is no list to keep: links.ts serviceHref decides it for every page, pin and icon.
 # The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
@@ -22234,8 +22234,8 @@ Wants = "network-online.target"
 # The ONE IDE ([ide]): code-server in the FULL MiOS devcontainer image, ROOTLESS as the operator
 # under the operator's user manager ([quadlets.scope].user): the image's passwordless sudo stays
 # inside the user namespace. keep-id maps the operator's uid onto the image's own account (UID
-# 1000, .devcontainer/Containerfile), so files keep their owner. The deployed root is the primary
-# [workspace] folder (rslave, never relabelled: label separation is off for that host bind, as a
+# 1000, .devcontainer/Containerfile), so files keep their owner. The deployed root is mounted at
+# [ide].system_root (read-only, rslave, never relabelled: label separation is off for that host bind, as a
 # toolbox's is); [paths].var_ide_dir holds the login, the user data and extensions, and the other
 # [workspace].repos checkouts. ExecCondition (`miosd ide allowed`) skips it for any other account
 # and on a role without [blade.requires].mios-ide; the cgroup bounds keep the AI lanes serving.
@@ -22248,7 +22248,7 @@ User = "%U"
 Group = "%G"
 UserNS = "keep-id"
 SecurityLabelDisable = true
-Environment = ["MIOS_IDE=1"]
+Environment = ["MIOS_IDE=1", "CONTAINER_HOST=unix://${MIOS_IDE_PODMAN_DIR}/podman.sock", "DOCKER_HOST=unix://${MIOS_IDE_PODMAN_DIR}/podman.sock"]
 Exec = "--bind-addr ${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER} --config ${MIOS_PATHS_VAR_IDE_DIR}/.config/code-server/config.yaml --user-data-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server --extensions-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server/extensions --disable-telemetry --disable-update-check ${MIOS_IDE_OPEN}"
 HealthCmd = "curl -fsS --max-time 5 http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER}/healthz >/dev/null"
 HealthInterval = "60s"
@@ -22259,7 +22259,8 @@ Label = ["org.opencontainers.image.title=mios-ide"]
 Volume = [
   "${MIOS_PATHS_VAR_IDE_DIR}:${MIOS_PATHS_VAR_IDE_DIR}",
   "${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}",
-  "/:${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}:rslave",
+  "/:${MIOS_IDE_SYSTEM_ROOT}:ro,rslave",
+  "%t/podman:${MIOS_IDE_PODMAN_DIR}",
 ]
 
 [containers.mios-ide.Install]
@@ -22281,11 +22282,11 @@ CPUWeight = "${MIOS_IDE_CPU_WEIGHT}"
 IOWeight = "${MIOS_IDE_IO_WEIGHT}"
 
 [containers.mios-ide.Unit]
-After = "network-online.target"
+After = "network-online.target podman.socket"
 ConditionUser = "!@system"
 Description = "'MiOS' IDE: code-server in the MiOS core devcontainer image (rootless, the operator)"
 Documentation = "file:///usr/share/doc/mios/guides/ide.md"
-Wants = "network-online.target"
+Wants = "network-online.target podman.socket"
 
 [containers.mios-cpu-node.Container]
 # Podman runs HealthCmd inside the container; the server does not reap what that leaves.
@@ -24666,6 +24667,18 @@ sign_commits   = false
 signing_format = "ssh"
 signing_key    = ""
 
+# `mios sync "what changed"` (`miosd workspace push`): a checkout's local changes go to a branch
+# named branch_prefix plus the message, then to a draft pull request; never to the default branch.
+# exclude: paths (a directory covers what is under it) that are never sent. --from-system takes the
+# running system's own edits under system_trees, merged onto the checkout; /etc is this host's and
+# is refused there, and system_exclude are files an installed system renders in place with its own
+# ports. Anything that looks like a credential stops the push.
+[workspace.push]
+branch_prefix  = "mios-"
+system_trees   = ["usr"]
+system_exclude = ["usr/lib/systemd", "usr/share/containers/systemd"]
+exclude        = [".secrets", ".env", "etc/mios/secrets.env", "etc/mios/install.env", "etc/shadow", "etc/gshadow"]
+
 # The repo overlay (`miosd workspace overlay apply|refresh|watch|status|reset`), root
 # inside a container only; a host is never overlaid. Each of trees is mounted over
 # /<tree> as overlayfs: a scratch upper on a tmpfs at state (scratch_size), then the
@@ -24704,8 +24717,8 @@ opaque = ["usr/lib/mios/mios.d"]
 # the operator's rootless user Quadlet mios-ide ([containers.mios-ide]) on loopback
 # [ports].code_server; the tailnet reaches it through [tailscale.serve.routes.code_server].
 # Every Blade, node and MiOS-DEV whose role grants [blade.requires].mios-ide serves it.
-# The workspace is [workspace]: the deployed root is <root>/<primary>, the other repos are
-# checkouts under workspaces_dir, and `open` is the multi-root workspace code-server opens.
+# The workspace is [workspace]: every repo, the primary too, is the operator's own checkout under
+# workspaces_dir, the deployed root is read-only at system_root, and `open` is the multi-root workspace code-server opens.
 # mios-agents keeps the A2O war room (the agent CLIs, tmux, mios-a2o) and serves no editor;
 # its code-server data is imported once, copy-only, from migrate_from.
 # Login: [security.credential_apply] surface code_server -- the operator's mios.html login,
@@ -24721,6 +24734,12 @@ image           = "localhost/mios-ide:latest"
 containerfile   = "/usr/share/mios/ide/Containerfile"
 workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
 open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+# The host's deployed root, read-only beside the checkouts. [workspace].primary is the operator's
+# own checkout, so it can be edited; `mios sync` sends its changes upstream as a pull request.
+system_root     = "/workspaces/system"       # a folder of [workspace].root
+# Where the operator's own podman socket directory (%t/podman) is mounted: rootless podman cannot
+# nest in this container, so its podman drives the operator's.
+podman_dir      = "/run/mios-ide/podman"
 # The SSOT code-server settings and keybindings, relative to the deployed root, the first
 # present wins: the .dotfiles source on a checkout root, its byte copy in the image's skel.
 # Missing keys are merged in at every start; the operator's own values are never replaced.
@@ -27412,7 +27431,7 @@ port_key = "cockpit"
 scheme = "https"
 title = "MiOS Cockpit"
 generic_name = "System Console"
-comment = "Open the Cockpit host web console at https://localhost:{port}/"
+comment = "Open the Cockpit host web console at its shared address"
 icon = "cockpit"
 categories = "System;Network;Settings;"
 keywords = "mios;cockpit;admin;console;system;"
@@ -27422,7 +27441,7 @@ ai_hint = "Desktop entry for the MiOS Cockpit web console, providing a shortcut 
 port_key = "code_server"
 title = "MiOS Code (code-server)"
 generic_name = "VS Code in a Browser"
-comment = "Open code-server at http://localhost:{port}/ in the default browser"
+comment = "Open code-server at its shared address"
 icon = "text-editor-symbolic"
 categories = "Development;IDE;TextEditor;"
 keywords = "mios;code-server;vscode;editor;ide;git;"
@@ -27432,7 +27451,7 @@ ai_hint = "Desktop entry for the code-server web IDE, providing a launcher for a
 port_key = "forge_http"
 title = "MiOS Forge"
 generic_name = "Self-Hosted Git Forge (Forgejo)"
-comment = "Open the local Forgejo git forge at http://localhost:{port}/"
+comment = "Open the local Forgejo git forge at its shared address"
 icon = "text-x-generic-symbolic"
 categories = "Development;RevisionControl;Network;"
 keywords = "mios;forge;forgejo;git;gitea;repo;"
@@ -27442,7 +27461,7 @@ ai_hint = "Desktop entry for the MiOS Forge (Forgejo) service, providing a launc
 port_key = "guacamole_web"   # its page (/guacamole/) is [portal.home.app_paths].guacamole_web, declared once
 title = "MiOS Guacamole"
 generic_name = "Browser Remote Desktop"
-comment = "Open Apache Guacamole at http://localhost:{port}/guacamole/"
+comment = "Open Apache Guacamole at its shared address"
 icon = "preferences-desktop-remote-desktop-symbolic"
 categories = "Network;RemoteAccess;"
 keywords = "mios;guacamole;rdp;vnc;remote;desktop;"

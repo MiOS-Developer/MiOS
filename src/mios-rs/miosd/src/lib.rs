@@ -15,6 +15,7 @@ pub mod rde;
 #[cfg(unix)]
 pub mod wallpaper;
 pub mod workspace;
+pub mod workspace_push;
 pub mod native_generator {
     use std::path::{Path, PathBuf};
     use std::process::Command;

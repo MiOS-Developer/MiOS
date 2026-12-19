@@ -48,11 +48,28 @@ Everything the IDE keeps is under `[paths].var_ide_dir` (tmpfiles.d, the operato
 - `.local/share/code-server/` -- settings, keybindings, snippets, global state and extensions;
 - `[ide].workspaces_dir` -- the `[workspace].repos` checkouts, mounted at `[workspace].root`.
 
-The deployed root is mounted at `<[workspace].root>/<[workspace].primary>`, and code-server
-opens `[ide].open`, the multi-root workspace of all of them. At every start
+Every one of them, `[workspace].primary` included, is the operator's own clone, so files save and git
+works. The deployed root is mounted read-only beside them at `[ide].system_root`. code-server opens
+`[ide].open`, the multi-root workspace of the checkouts. At every start
 `miosd ide prepare` merges the SSOT code-server settings (`.dotfiles/code-server/settings.json`,
 or its byte copy in the image's skel) into the IDE's settings -- only keys the IDE lacks, never
 replacing the operator's -- and clones any missing checkout; a failed clone only warns.
+
+## Sending changes upstream
+In the IDE's terminal, after `gh auth login` once:
+```sh
+mios sync --dry-run                  # what would be sent, for every checkout
+mios sync "Fix the dock sign-in"     # commits to mios-fix-the-dock-sign-in and opens a draft pull request
+mios sync --from-system --dry-run    # edits made on the running system that upstream lacks
+```
+It never pushes to the default branch. `[workspace.push]` sets the branch prefix and the paths that
+are never sent; a line that looks like a credential stops it. `--from-system` merges the system's
+own edits under `/usr` onto the checkout; `/etc` and the rendered units are the host's and stay.
+
+## Podman in the IDE
+Rootless podman cannot nest in the IDE's container, so `podman` and the Containers view drive the
+operator's own podman through its user socket (`podman.socket`, mounted at `[ide].podman_dir`) --
+never root's. Whoever can open the IDE can therefore act as the operator on that host.
 
 ## The login
 

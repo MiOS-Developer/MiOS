@@ -84,7 +84,7 @@ class TestPortalHome(unittest.TestCase):
         unit = merged["units"]["code_server"]
         self.assertIn(unit, [f"{u}.service" for u in merged["quadlets"]["scope"]["user"]])
         home = portal_home.home_config(merged)
-        self.assertEqual(home["shared_links"], ["code_server"])
+        self.assertNotIn("shared_links", home, "no list: every service with a shared address opens there")
         ssot = portal_home.ssot_facts(merged, home)
         self.assertNotIn(unit, ssot["units"].values())
         self.assertIn("code_server", portal_home.app_probe_targets(ssot, ssot["urls"]), "its page is still asked")
@@ -630,6 +630,14 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual((out["refused"], out["sent"]), (0, [["hi", "capital?"]]))
         self.assertEqual(out["back"][0][1], "https://here")
         self.assertEqual([t["role"] for t in out["back"][0][0]["turns"]], ["user", "user", "assistant"])
+
+    def test_service_probe_targets_ask_every_web_name_of_the_tailnet(self):
+        ssot = {"serve": {"routes": {"web": {"proto": "https"}, "raw": {"proto": "tcp"}}},
+                "services": {"enabled": False, "items": {"app": {"enabled": False, "routes": ["raw", "web"]},
+                                                         "tcp": {"enabled": True, "routes": ["raw", "gone"]}}}}
+        self.assertEqual(portal_home.service_probe_targets(ssot, {"suffix": "tail1.ts.net."}), {"app": "https://app.tail1.ts.net/"},
+                         "what another machine serves is asked too, a name without a page never")
+        self.assertEqual(portal_home.service_probe_targets(ssot, None), {})
 
     def test_app_probe_targets_follow_routes_urls_and_hide_apps(self):
         merged = _vendor()

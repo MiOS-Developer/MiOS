@@ -1,5 +1,5 @@
 {
-  "count": 114,
+  "count": 124,
   "data": [
     {
       "description": "Send a sub-task to another registered agent (by peer id or skill) and get its answer back to fold into your own reasoning; you stay in control. Not a final reply. To pass the session: transfer_session_to_agent.",
@@ -450,6 +450,96 @@
       "permission": "read",
       "section": "Window / app launch",
       "sig": "",
+      "tier": "rare"
+    },
+    {
+      "description": "Create an empty versioned file in the semantic filesystem.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_create",
+      "permission": "write",
+      "section": "Memory / semantic filesystem",
+      "sig": "path",
+      "tier": "rare"
+    },
+    {
+      "description": "Ensure the semantic filesystem root exists and return its path.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_mount",
+      "permission": "read",
+      "section": "Memory / semantic filesystem",
+      "sig": "",
+      "tier": "rare"
+    },
+    {
+      "description": "Restore a prior version of a semantic-filesystem file (default: the previous one) as a new version.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_rollback",
+      "permission": "write",
+      "section": "Memory / semantic filesystem",
+      "sig": "path, version?",
+      "tier": "rare"
+    },
+    {
+      "description": "Search semantic-filesystem files BY MEANING (pgvector + nomic-embed; lexical fallback). Returns {path, version, score, snippet}.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_search",
+      "permission": "read",
+      "section": "Memory / semantic filesystem",
+      "sig": "query, top_k=5?",
+      "tier": "rare"
+    },
+    {
+      "description": "Return a file:// URI for a semantic-filesystem file.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_share",
+      "permission": "read",
+      "section": "Memory / semantic filesystem",
+      "sig": "path",
+      "tier": "rare"
+    },
+    {
+      "description": "Record a new durable task (default status backlog) so it survives agent-pipe restarts.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_task_add",
+      "permission": "write",
+      "section": "Memory / semantic filesystem",
+      "sig": "title, status?, notes?, agent?",
+      "tier": "rare"
+    },
+    {
+      "description": "Update a durable task's status and/or notes by id.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_task_set",
+      "permission": "write",
+      "section": "Memory / semantic filesystem",
+      "sig": "id, status?, notes?",
+      "tier": "rare"
+    },
+    {
+      "description": "READ your durable cross-turn task state (backlog | in-progress | done). Call this at the start of a turn to recover your plan; it is never auto-injected into the prompt.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_tasks",
+      "permission": "read",
+      "section": "Memory / semantic filesystem",
+      "sig": "status?, agent?",
+      "tier": "rare"
+    },
+    {
+      "description": "Write content as a NEW version of a semantic-filesystem file; prior versions are kept and the text is embedded for meaning-based search.",
+      "hidden": false,
+      "model_name": "",
+      "name": "lsfs_write",
+      "permission": "write",
+      "section": "Memory / semantic filesystem",
+      "sig": "path, content",
       "tier": "rare"
     },
     {
@@ -973,6 +1063,16 @@
       "section": "Discovery / resolution",
       "sig": "op, target?, content?",
       "tier": "common"
+    },
+    {
+      "description": "Compare the running image digest with the digest recorded from the install media at install time (offline-safe; the registry is never the source). Exit 0 match, 1 mismatch, 2 no record.",
+      "hidden": false,
+      "model_name": "",
+      "name": "verify_install_image",
+      "permission": "read",
+      "section": "System",
+      "sig": "",
+      "tier": "rare"
     },
     {
       "description": "Read-only check that an app/window actually launched. Call with the same name after launch_windows_app or focus_window, before claiming success. It never launches anything.",

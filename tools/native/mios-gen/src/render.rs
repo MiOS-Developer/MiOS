@@ -84,13 +84,18 @@ pub mod render_desktop {
 
     /// `[desktop.launchers]`, each launcher as declared. An app's page under its upstream is
     /// declared once, in `[portal.home.app_paths]` by the app's port key; a launcher that declares
-    /// no path of its own opens that page.
+    /// no path of its own opens that page. A service the mesh shares ([tailscale.services]) opens
+    /// through the Portal, which knows its shared address; any other stays on this machine.
     pub fn launchers_of(parsed: &Value) -> BTreeMap<String, Value> {
         let app_paths = parsed
             .get("portal")
             .and_then(|p| p.get("home"))
             .and_then(|h| h.get("app_paths"))
             .and_then(Value::as_table);
+        let portal = parsed
+            .get("ports")
+            .and_then(|p| p.get("agent_pipe"))
+            .and_then(Value::as_integer);
         let mut launchers = BTreeMap::new();
         for (k, v) in parsed
             .get("desktop")
@@ -110,10 +115,41 @@ pub mod render_desktop {
                 if let (false, Some(page)) = (t.contains_key("path"), page) {
                     t.insert("path".into(), page);
                 }
+                let shared = t
+                    .get("port_key")
+                    .and_then(Value::as_str)
+                    .filter(|key| !t.contains_key("exec_cmd") && shared_app(parsed, key));
+                if let (Some(key), Some(port)) = (shared, portal) {
+                    let cmd = format!("xdg-open \"http://localhost:{port}/#/open/{key}\"");
+                    t.insert("exec_cmd".into(), Value::String(cmd));
+                }
             }
             launchers.insert(k.clone(), v);
         }
         launchers
+    }
+
+    /// Whether a [tailscale.services] name carries the app on this [ports] key.
+    fn shared_app(parsed: &Value, port_key: &str) -> bool {
+        let Some(tailscale) = parsed.get("tailscale") else {
+            return false;
+        };
+        let routes = tailscale.get("serve").and_then(|s| s.get("routes"));
+        tailscale
+            .get("services")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, svc)| svc.get("routes").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|id| {
+                routes
+                    .and_then(|r| r.get(id))
+                    .and_then(|r| r.get("upstream"))
+                    .and_then(Value::as_str)
+                    == Some(port_key)
+            })
     }
 
     /// A MIME type as the shared-mime-info spec spells it: `media/subtype`, token characters only.
@@ -679,6 +715,38 @@ pub mod render_desktop {
             assert_eq!(exec("guac").as_deref(), Some("Exec=xdg-open http://localhost:8090/guacamole/"));
             assert_eq!(exec("own").as_deref(), Some("Exec=xdg-open http://localhost:8090/own/"));
             assert_eq!(exec("root").as_deref(), Some("Exec=xdg-open http://localhost:9/"));
+        }
+
+        #[test]
+        fn a_launcher_of_a_shared_service_opens_through_the_portal() {
+            let doc: toml::Value = toml::from_str(
+                r#"
+                [ports]
+                agent_pipe = 8700
+                [tailscale.services.code]
+                enabled = false
+                routes = ["code_route"]
+                [tailscale.serve.routes.code_route]
+                upstream = "code"
+                [desktop.launchers.code]
+                port_key = "code"
+                [desktop.launchers.local]
+                port_key = "local"
+                "#,
+            )
+            .unwrap_or_else(|e| unreachable!("fixture parses: {e}"));
+            let l = launchers_of(&doc);
+            let ports = BTreeMap::from([("code".to_string(), 8900), ("local".to_string(), 9)]);
+            let code = render_launcher("code", &l["code"], &ports);
+            assert!(
+                code.contains("\nExec=xdg-open \"http://localhost:8700/#/open/code\"\n"),
+                "{code}"
+            );
+            let local = render_launcher("local", &l["local"], &ports);
+            assert!(
+                local.contains("\nExec=xdg-open http://localhost:9/\n"),
+                "{local}"
+            );
         }
 
         #[test]
