@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1801 |
+| pending | 1802 |
 | in_progress | 78 |
 | completed | 1942 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3866 |
+| total | 3867 |
 
 48 record(s) carry at least one override.
 
@@ -4626,6 +4626,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3841` REG-MAIN-03: standing drift gates are red on unmutated main, so their negatives prove nothing -- pending · owner mios-metal-doc-dedup · P0 · size L
 - `task_3842` NEG-01: dead and padded negatives in tests/drift-gate-negatives.sh -- pending · P1 · size M
 - `task_3866` LAW-17: law 17 names an enforcer that does not exist -- pending · P1 · size S
+- `task_3867` GEN-01: generated count rows make every open PR conflict with main -- pending · P1 · size M
 
 ## input
 
