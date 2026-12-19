@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, role agent renders an agent-only join drop-in plus the marker that switches k3s-agent.service on and the server units off, standalone removes both, and bad roles, URLs, node IPs or a missing join token are refused.
 # AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service
-# AI-functions: load_projector, run_cli, TestRender, TestCli, TestUnitsWired
+# AI-functions: load_projector, vendor_cluster, vote, section, run_cli, TestRoster, TestRender, TestCli, TestUnitsWired
 """WHEN a Blade's [k3s.cluster] names a role THE SYSTEM SHALL render the k3s
 config drop-in that inits or joins the one embedded-etcd cluster (ADR-0031), and
 SHALL refuse a role or address it cannot render instead of starting a second
@@ -43,22 +43,109 @@ def load_projector():
 P = load_projector()
 
 
+def vendor_cluster():
+    import tomllib
+    with open(os.path.join(ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+        return tomllib.load(fh)["k3s"]["cluster"]
+
+
+C = vendor_cluster()
+FULL = C["servers"]                                   # a full etcd membership
+BAD = sorted(set(C["storage_classes"]) - set(C["server_storage"]))  # classes that cannot hold etcd
+INIT, SERVER = P.SERVER_ROLES
+AGENT = next(r for r in P.ROLES if r and r not in P.SERVER_ROLES)
+
+
+def vote(machines, agents=(), storage=None):
+    return P.voters(machines, list(agents), storage or {}, tuple(C["server_storage"]), C["unlisted_storage"], FULL)
+
+
+def section(machines, local, role, agents=(), storage=None):
+    cluster = dict(C, role=role, storage=storage or {})
+    return P.cluster_section({"k3s": dict(machines=machines, agents=list(agents), machine_name=local, cluster=cluster)})
+
+
 class TestRoster(unittest.TestCase):
+    fleet = [f"blade{i}" for i in range(FULL)]
+
+    def test_full_fleet_forms_one_cluster(self):
+        self.assertEqual(vote(self.fleet), self.fleet)
+        self.assertEqual(vote(self.fleet + ["extra"]), self.fleet, "the membership never exceeds [k3s.cluster].servers")
+
+    def test_never_two_voters(self):
+        """Every fleet shape up to twice a full membership: an odd count, never two."""
+        for size in range(1, 2 * FULL + 1):
+            machines = [f"m{i}" for i in range(size)]
+            for down in range(size):
+                with self.subTest(machines=size, ineligible=down):
+                    got = vote(machines, storage={m: BAD[0] for m in machines[:down]})
+                    self.assertEqual(len(got) % 2, 1, f"{size} machines, {down} ineligible ran {got}")
+                    self.assertNotEqual(len(got), 2)
+                    self.assertEqual(got, machines[down:][:len(got)], "the choice is roster order")
+
+    def test_one_ineligible_of_a_full_fleet_runs_one_server(self):
+        first, *rest = self.fleet
+        for storage, agents in (({first: BAD[0]}, ()), ({}, (first,))):
+            with self.subTest(storage=storage, agents=agents):
+                self.assertEqual(vote(self.fleet, agents, storage), rest[:1],
+                                 f"{FULL} machines with one ineligible must run ONE server, not {FULL - 1}")
+        # the machine that would have been the second voter is an agent, and refused as a server
+        self.assertEqual(section(self.fleet, rest[1], "", storage={first: BAD[0]})["role"], AGENT)
+        with self.assertRaisesRegex(P.ConfigError, rf"fleet of {FULL} machines runs 1 server"):
+            section(self.fleet, rest[1], SERVER, storage={first: BAD[0]})
+        self.assertEqual(section(self.fleet, rest[0], INIT, storage={first: BAD[0]})["role"], INIT)
+
+    def test_two_eligible_run_one_server(self):
+        self.assertEqual(vote(["a", "b"]), ["a"])
+        self.assertEqual(section(["a", "b"], "b", "")["role"], AGENT)
+
     def test_agents_do_not_vote(self):
-        machines = ["primary", "wsl", "cloud"]
-        self.assertEqual(P.voters(machines, ["wsl"]), ["primary", "cloud"])
-        cfg = dict(machines=machines, agents=["wsl"], machine_name="wsl")
-        self.assertEqual(P.cluster_section({"k3s": cfg})["role"], "agent")
+        machines = self.fleet + ["wsl"]
+        self.assertEqual(vote(machines, ["wsl"]), self.fleet)
+        self.assertEqual(section(machines, "wsl", "", ["wsl"])["role"], AGENT)
         with self.assertRaises(P.ConfigError):
-            P.cluster_section({"k3s": dict(cfg, cluster={"role": "server"})})
-        self.assertEqual(P.cluster_section({"k3s": dict(cfg, machine_name="cloud", cluster={"role": "server"})})["role"], "server")
+            section(machines, "wsl", SERVER, ["wsl"])
+        self.assertEqual(section(machines, self.fleet[1], SERVER, ["wsl"])["role"], SERVER)
 
     def test_refuse_invalid_rosters(self):
-        for machines, agents in [(["a"], ["a"]), (["a"], ["b"]), (["a","b","c"], ["b","c"]), (["a","a"], []), (["a"], "a")]:
-            with self.assertRaises(P.ConfigError):
-                P.voters(machines, agents)
-        self.assertEqual(P.voters(["a","b"], []), ["a"])
-        self.assertEqual(P.voters(["a","b","c","d"], ["b"]), ["a","c","d"])
+        for machines, agents in [(["a"], ["a"]), (["a"], ["b"]), (["a", "a"], []), (["a"], "a")]:
+            with self.subTest(machines=machines, agents=agents), self.assertRaises(P.ConfigError):
+                vote(machines, agents)
+        with self.assertRaises(P.ConfigError):
+            vote(["a", "b"], storage={"a": BAD[0], "b": BAD[0]})
+        with self.assertRaises(P.ConfigError):
+            section(["a", "b"], "a", INIT, storage={"stranger": C["server_storage"][0]})
+
+    def test_non_server_class_refused_with_a_roster(self):
+        for cls in BAD:
+            with self.subTest(cls=cls), self.assertRaisesRegex(P.ConfigError, rf"b \({cls}\) refused as a server"):
+                section(["a", "b"], "b", SERVER, storage={"b": cls})
+
+    def test_non_server_class_refused_without_a_roster(self):
+        """The vendor default has machines = []: the refusal must not depend on a roster."""
+        for cls in BAD:
+            for role in P.SERVER_ROLES:
+                with self.subTest(cls=cls, role=role), self.assertRaisesRegex(P.ConfigError, rf"b \({cls}\) refused as a server"):
+                    section([], "b", role, storage={"b": cls})
+            self.assertEqual(section([], "b", AGENT, storage={"b": cls})["role"], AGENT)
+        ok = C["server_storage"][0]
+        self.assertEqual(section([], "b", SERVER, storage={"b": ok})["role"], SERVER)
+        self.assertEqual(section([], "", INIT)["role"], INIT, "no classes declared: the unlisted class applies")
+
+    def test_unknown_host_class_fails_closed(self):
+        with self.assertRaisesRegex(P.ConfigError, r"\[k3s\]\.machine_name is not set"):
+            section([], "", SERVER, storage={"b": BAD[0]})
+
+    def test_policy_is_required_and_odd(self):
+        for key, value in (("servers", FULL + 1), ("servers", 0), ("unlisted_storage", "tape"),
+                           ("server_storage", C["server_storage"] + ["tape"]), ("storage_classes", [])):
+            with self.subTest(key=key, value=value), self.assertRaises(P.ConfigError):
+                P.cluster_section({"k3s": {"cluster": dict(C, **{key: value})}})
+        for key in ("servers", "storage_classes", "server_storage", "unlisted_storage"):
+            with self.subTest(missing=key), self.assertRaises(P.ConfigError):
+                P.cluster_section({"k3s": {"cluster": {k: v for k, v in C.items() if k != key}}})
+        with self.assertRaises(P.ConfigError):
+            section(["a"], "a", INIT, storage={"a": "tape"})
 
 
 def run_cli(host_toml, config_dir, *args):
