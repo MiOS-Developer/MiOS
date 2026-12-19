@@ -5860,9 +5860,9 @@ PY
         cp "$bak" "$toml"
     }
     _pi_plant '"cleanup", "ssot-lint"' '"cleanup", "devloop-planted-phase", "ssot-lint"' "devloop-planted-phase"
-    _pi_plant 'all     = true' 'all     = true
-extends = ["devloop-planted-profile"]' "devloop-planted-profile"
-    _pi_plant 'all     = true' 'all     = true
+    # The full profile is the one table whose key is spelled `extends = ["core"]` (the alias aligns its keys).
+    _pi_plant 'extends = ["core"]' 'extends = ["core", "devloop-planted-profile"]' "devloop-planted-profile"
+    _pi_plant 'extends = ["core"]' 'extends = ["core"]
 floor   = true' "more than one profile declares floor"
     _pi_plant '[profiles.full]' '[profiles.devloop-planted-partial]
 package_sections = ["devcontainer"]
@@ -5874,10 +5874,12 @@ package_sections = ["devcontainer"]
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-for old, new in (('[profiles.core]\n', '[packages.devloop-planted-section]\nenable = false\npkgs = ["devloop-planted-pkg"]\n\n[profiles.core]\n'),
-                 ('package_sections = ["repos", "base",', 'package_sections = ["devloop-planted-section", "repos", "base",')):
-    assert s.count(old) == 1, old
-    s = s.replace(old, new)
+old, new = '[profiles.core]\n', '[packages.devloop-planted-section]\nenable = false\npkgs = ["devloop-planted-pkg"]\n\n[profiles.core]\n'
+assert s.count(old) == 1, old
+s = s.replace(old, new)
+# The floor's own section list: the first one after its header.
+at = s.index('package_sections = [', s.index('[profiles.core]\n')) + len('package_sections = [')
+s = s[:at] + '"devloop-planted-section", ' + s[at:]
 open(p, "w", encoding="utf-8").write(s)
 PY
     if _neg_gate check_profile_integrity; then cp "$bak" "$toml"; rm -f "$bak"; die "check_profile_integrity passed with devloop-planted-pkg planted"; fi

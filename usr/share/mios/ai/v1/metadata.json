@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
+  "total_files_scanned": 5513,
+  "total_metadata_entries": 4309,
+  "total_hints": 4303,
   "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_related_links": 9499,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -67,7 +67,7 @@
     },
     {
       "path": ".devcontainer/Containerfile",
-      "hint": "The MiOS devcontainer is the MiOS image plus account and container wiring.",
+      "hint": "The MiOS devcontainer is the MiOS core image plus account and container wiring.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -9393,6 +9393,22 @@
         "usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py",
         "usr/libexec/mios/prompt/pruning.py",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-core-is-devcontainer.py",
+      "hint": "Proves the one-core-image shape from mios.toml alone: [profiles] puts every package section and phase in exactly one of the floor profile, [profiles.full.adds] (desktop, apps, users), the extras and the non-image sections, the full profile is the floor plus those additions and nothing else, and the devcontainer, every devcontainer.json and the Codespace take the core image reference with no literal of their own. `--plant NAME` applies one defect in memory and exits 1 naming it.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        ".devcontainer/Containerfile",
+        ".devcontainer/devcontainer.json",
+        ".devcontainer/codespaces/devcontainer.json",
+        "tools/ci-suites.py",
+        "src/mios-rs/mios-gate/src/profiles.rs"
       ],
       "functions": [],
       "doc": null,
