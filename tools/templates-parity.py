@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Cross-repo parity gate (Law 15): [templates.*] keys and usr/share/mios/templates/ bytes must match mios-bootstrap, or be declared in [templates_parity].
-# AI-related: /usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/test-task-1907-cross-repo-parity-gate.py, mios-bootstrap
+# AI-related: /usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/test-drift-gate.py, mios-bootstrap
 """Compare the template surface of this checkout with a mios-bootstrap checkout.
 
 usage: templates-parity.py [--root DIR] [--sibling DIR]

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5512,
-  "total_metadata_entries": 4308,
-  "total_hints": 4302,
-  "total_functions_indexed": 3525,
-  "total_related_links": 9493,
+  "total_files_scanned": 5487,
+  "total_metadata_entries": 4304,
+  "total_hints": 4298,
+  "total_functions_indexed": 3519,
+  "total_related_links": 9488,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9851,6 +9851,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-drift-gate.py",
+      "hint": "The drift-gate suite: planted-violation and contract cases for 98-drift-checks.sh checks that have no other negative test, one section per originating task; new cases for a drift check extend this file rather than adding a tests/test-task-* file.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "tools/drift-checks.py",
+        "tests/drift-gate-negatives.sh",
+        "usr/share/mios/mios.toml [ci.tiers]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-drift-reconciler.py",
       "hint": "Unit tests for MiOS configuration drift auditor and 3-way overlay reconciler.",
       "related": [],
@@ -14194,19 +14208,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-task-1712-pin-audit-python-third.py",
-      "hint": "task_1712 -- 90-generate-sbom.sh freezes the agent venv into a pinned constraints.lock + CycloneDX components; SSOT [sbom.python] names the imports that need a manifest entry.",
-      "related": [
-        "automation/90-generate-sbom.sh",
-        "usr/share/mios/mios.toml",
-        "usr/lib/mios/agent-pipe/requirements.txt"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-task-1715-replace-sourcefileloader-dynamic-import.py",
       "hint": "Task 1715 test: the three tools import siblings via the mios_tools package, with no SourceFileLoader/spec_from_loader, and the wrappers still work.",
       "related": [
@@ -14279,15 +14280,6 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-1747-replace-run-tests-py.py",
-      "hint": "task_1747 - run_tests.py is a pytest shim with coverage XML, coverage floor and a drift-gate check.",
-      "related": [],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -14520,15 +14512,6 @@
       "related": [
         "tools/native/mios-template-conform/src/diag.rs"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-1907-cross-repo-parity-gate.py",
-      "hint": "Task 1907 -- templates-parity gate: divergence fails, absent sibling SOFT-skips, declared subsets pass.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -15249,26 +15232,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-task-225-vector-db-ssot-export.py",
-      "hint": "Two-sided unittest suite for the task_225 DB-SSOT export contract -- proves the generated mios.toml projection is deterministic and lossless (positive controls) and that stale, divergent, secret-leaking and injection-bearing inputs are refused or classified (negative controls).",
-      "related": [
-        "usr/lib/mios/mios_db_ssot_export.py",
-        "usr/share/mios/postgres/schema-init.sql",
-        "tests/credential-ssot-checklist.md"
-      ],
-      "functions": [
-        "TestDeterministicExport",
-        "TestLosslessRoundTrip",
-        "TestDriftClassification",
-        "TestSecretRefusal",
-        "TestUnrepresentableValues",
-        "TestRowDecoding"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tests/test-task-2265-implement-blade-workload-mobility.py",
       "hint": "Task 2265 -- reconcile-blade must take its per-table merge rule from [blade.reconcile] and refuse config_kv divergence (exit 3).",
       "related": [
@@ -15734,19 +15697,6 @@
       "path": "tests/test-task-3587-shipped-units-restate-ssot.py",
       "hint": "task_3587 -- mios-agents.service carries no literal lane-B model (it reads [frontier].lane_b_model); mios-cockpit-link.socket's header names no port number.",
       "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-3589-register-unchecked-projections-k3s.py",
-      "hint": "Task 3589 -- the k3s manifests and the wsl.conf reference copy are on the Law 8 projection",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "automation/98-drift-checks.sh",
-        "tools/native/mios-gen/src/k3s.rs"
-      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -23340,7 +23290,7 @@
       "related": [
         "/usr/share/mios/mios.toml",
         "automation/98-drift-checks.sh",
-        "tests/test-task-1907-cross-repo-parity-gate.py",
+        "tests/test-drift-gate.py",
         "mios-bootstrap"
       ],
       "functions": [],
@@ -30479,7 +30429,7 @@
         "usr/libexec/mios/materialize-config-toml.py",
         "usr/libexec/mios/seed-db-config.py",
         "usr/share/mios/postgres/schema-init.sql",
-        "tests/test-task-225-vector-db-ssot-export.py"
+        "tests/test-drift-gate.py"
       ],
       "functions": [
         "decode_rows",
@@ -38612,7 +38562,7 @@
         "usr/libexec/mios/mios-db",
         "usr/lib/mios/mios_db_login.py",
         "automation/98-drift-checks.sh",
-        "tests/test-task-225-vector-db-ssot-export.py"
+        "tests/test-drift-gate.py"
       ],
       "functions": [
         "load_rows",
