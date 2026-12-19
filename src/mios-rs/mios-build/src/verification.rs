@@ -10,7 +10,17 @@ fn document(root: &Path) -> Result<toml::Value, String> {
     super::native_document(root)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Layered SSOT resolutions made on this thread; each test runs on its own.
+    static RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resolves the whole layered SSOT. Callers resolve once and pass the result
+/// down: a resolution per artifact made one runtime check cost one per binary.
 fn config(root: &Path) -> Result<super::NativeConfig, String> {
+    #[cfg(test)]
+    RESOLVES.with(|count| count.set(count.get() + 1));
     super::resolved_native_config(root)
 }
 
@@ -145,12 +155,24 @@ pub fn verify_windows_pe(data: &[u8], allowed: &[String]) -> Result<(), String> 
 }
 
 pub fn artifact_check(root: &Path, path: &Path, platform: &str, arch: &str) -> Result<(), String> {
-    let config = config(root)?;
+    artifact_check_with(&config(root)?, path, platform, arch)
+}
+
+/// Checks one artifact against an already resolved catalog.
+fn artifact_check_with(
+    config: &super::NativeConfig,
+    path: &Path,
+    platform: &str,
+    arch: &str,
+) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("artifact {}: {e}", path.display()))?;
     match platform {
-        "linux" => super::verify_static_elf(&data, arch, super::linux_target(&config, arch)?.pie),
+        "linux" => super::verify_static_elf(&data, arch, super::linux_target(config, arch)?.pie),
         "windows" => {
-            let policy = config.windows.ok_or("SSOT has no [build.native.windows]")?;
+            let policy = config
+                .windows
+                .as_ref()
+                .ok_or("SSOT has no [build.native.windows]")?;
             if arch != "x86_64"
                 || !matches!(
                     policy.target.as_str(),
@@ -471,7 +493,7 @@ pub fn runtime_check(
             } else {
                 binary.clone()
             });
-            artifact_check(root, &path, platform, arch)
+            artifact_check_with(&config, &path, platform, arch)
                 .map_err(|e| format!("installed native {binary}: {e}"))?;
             if platform == "linux" && bin_dir.is_none() {
                 let mut aliases = category.compat_dirs.clone();
@@ -754,6 +776,37 @@ mod tests {
         assert!(paths
             .iter()
             .all(|p| p.starts_with("./bin/") || p.starts_with("./libexec/mios/")));
+    }
+
+    fn resolves(check: impl FnOnce()) -> usize {
+        let before = super::RESOLVES.with(|count| count.get());
+        check();
+        super::RESOLVES.with(|count| count.get()) - before
+    }
+
+    /// A runtime check resolved the SSOT again for every artifact, so the alias
+    /// test below made several hundred resolutions and ran for five minutes.
+    #[cfg(unix)]
+    #[test]
+    fn runtime_check_resolves_the_ssot_once_however_many_artifacts_it_checks() {
+        // The first artifact is absent: the old code had already resolved twice.
+        let empty = fixture();
+        assert_eq!(
+            resolves(|| assert!(runtime_check(empty.path(), "linux", "x86_64", None).is_err())),
+            1
+        );
+        let root = overlay_fixture();
+        let mut checked = 0;
+        assert_eq!(
+            resolves(|| checked = runtime_check(root.path(), "linux", "x86_64", None).unwrap()),
+            1
+        );
+        assert!(checked > 1, "one artifact cannot show a per-artifact cost");
+        let artifact = root.path().join("usr/bin/mios-toml-get");
+        assert_eq!(
+            resolves(|| artifact_check(root.path(), &artifact, "linux", "x86_64").unwrap()),
+            1
+        );
     }
 
     #[cfg(unix)]

@@ -16822,6 +16822,11 @@ docs.sanitize.redact_patterns  MIOS_DOCS_SANITIZE_REDACT_PATTERNS
 docs.sanitize.redact_with  MIOS_DOCS_SANITIZE_REDACT_WITH
 docs.sanitize.path_rewrites  MIOS_DOCS_SANITIZE_PATH_REWRITES
 docs.boilerplate.what-mios-is  MIOS_DOCS_BOILERPLATE_WHAT_MIOS_IS
+docs.near_duplicates.threshold_percent  MIOS_DOCS_NEAR_DUPLICATES_THRESHOLD_PERCENT
+docs.near_duplicates.min_lines  MIOS_DOCS_NEAR_DUPLICATES_MIN_LINES
+docs.near_duplicates.sources  MIOS_DOCS_NEAR_DUPLICATES_SOURCES
+docs.near_duplicates.canonical  MIOS_DOCS_NEAR_DUPLICATES_CANONICAL
+docs.near_duplicates.allow  MIOS_DOCS_NEAR_DUPLICATES_ALLOW
 docs.signals.why  MIOS_DOCS_SIGNALS_WHY
 docs.signals.narrative  MIOS_DOCS_SIGNALS_NARRATIVE
 docs.signals.fact  MIOS_DOCS_SIGNALS_FACT

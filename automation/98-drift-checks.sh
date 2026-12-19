@@ -5232,6 +5232,7 @@ main() {
     check_port_fallbacks
     check_node_pool
     check_metal_vs_hosted
+    check_mios_atlas
     check_unit_projection
     check_ssot_consumer_keys
     check_spec_coverage
@@ -5267,6 +5268,7 @@ main() {
     check_ports_category_schema
     check_globals_generated
     check_ci_suite_coverage
+    check_doc_near_duplicates
     check_manpages
     check_rust_test_coverage
     check_rust_categories
@@ -6085,6 +6087,14 @@ check_ci_suite_coverage() {
     echo "[98-drift-checks]   every tracked CI suite is registered or exempt"
 }
 
+# --- no docs/design document is a near-copy of a shipped usr/share/doc/mios document (task_276) ---
+check_doc_near_duplicates() {
+    echo "[98-drift-checks] no docs/design document is a near-copy of a shipped usr/share/doc/mios document"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 tests/test-task-276-doc-near-duplicates.py --check --root "$ROOT" 2>&1)" || { _violations_from "check_doc_near_duplicates: " "$out"; return; }
+    echo "[98-drift-checks]   every design document and shipped document pair is distinct"
+}
+
 # --- every tracked file is present and readable, so no corpus-scanning gate drops one in silence ---
 check_tracked_readable() {
     echo "[98-drift-checks] every tracked file is present and readable, so no corpus-scanning gate drops one in silence"
@@ -6172,6 +6182,12 @@ check_metal_vs_hosted() {
     echo "[98-drift-checks]   check_metal_vs_hosted"
     local bin out; bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
     out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$bin" metal-vs-hosted --root "$ROOT" --check 2>&1)" || { _violations_from "check_metal_vs_hosted: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+check_mios_atlas() {
+    echo "[98-drift-checks]   check_mios_atlas"
+    local bin out; bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
+    out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$bin" atlas --root "$ROOT" --check 2>&1)" || { _violations_from "check_mios_atlas: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 check_node_pool() { _run_py_check check_node_pool "tools/check-ssot.py node-pool" ""; }
