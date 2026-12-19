@@ -5157,6 +5157,8 @@ src/mios-rs/mios-gate/src/stubs.rs			3	34	ac66ae49da25	STAY	midsize-why		0				0
 src/mios-rs/mios-gate/src/stubs.rs			2	29	b3d3f9119196	STAY	ai-header		0				0
 src/mios-rs/mios-gate/src/stubs.rs			7	63	bfa8fae20d7e	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/src.md	mios-src:2634a62df573	63	0
 src/mios-rs/mios-gate/src/version_literals.rs			2	17	10346242341f	STAY	local-scoped		0				0
+src/mios-rs/mios-gate/src/version_literals.rs			1	14	13a04626b1e1	STAY	local-scoped		0				0
+src/mios-rs/mios-gate/src/version_literals.rs			6	63	15cb9d5f5d31	MIGRATE	narrative-rationale		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			3	35	29ed1b482199	STAY	midsize-why		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			1	1	4b227777d4dd	DROP	banner		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			1	1	4e07408562be	DROP	banner		0				0
@@ -5169,7 +5171,9 @@ src/mios-rs/mios-gate/src/version_literals.rs			2	14	8b8ac34ec57e	STAY	local-sco
 src/mios-rs/mios-gate/src/version_literals.rs			3	29	8f79ade5423e	STAY	midsize-why		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			1	14	a1b109201d3f	STAY	local-scoped		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			3	34	a9583bdb59dd	STAY	midsize-why		0				0
+src/mios-rs/mios-gate/src/version_literals.rs			1	16	ae877c31ffde	STAY	local-scoped		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			12	116	b61695626b31	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/src.md	mios-src:b61695626b31	116	0
+src/mios-rs/mios-gate/src/version_literals.rs			2	26	b65ebc3bb80d	STAY	midsize-why		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			1	8	b67417b060d6	STAY	local-scoped		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			3	37	ccbcb6d1128c	STAY	midsize-why		0				0
 src/mios-rs/mios-gate/src/version_literals.rs			1	1	d4735e3a265e	DROP	banner		0				0
