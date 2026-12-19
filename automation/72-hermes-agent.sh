@@ -603,10 +603,10 @@ for site_packages in "${VENV_DIR}/lib/"python*/site-packages; do
 done
 shopt -u nullglob
 
-# The banner credit comes from the active skin (mios: [mios].developer), not upstream's author.
-_CREDIT_PATCH="${BASH_SOURCE[0]%/*}/support/hermes-banner-credit-patch.py"
-if [[ -f "${VENV_ROOT}/hermes_cli/banner.py" && -f "$_CREDIT_PATCH" ]]; then
-    python3 "$_CREDIT_PATCH" "$VENV_ROOT" 2>&1 | tail -2 || mios_warn "Banner credit patch failed on $VENV_ROOT"
+# Hermes' frame title, credit, compact banner and status marks come from the active skin (mios: mios.toml).
+_BRAND_PATCH="${BASH_SOURCE[0]%/*}/support/hermes-brand-patch.py"
+if [[ -f "${VENV_ROOT}/hermes_cli/banner.py" && -f "$_BRAND_PATCH" ]]; then
+    python3 "$_BRAND_PATCH" "$VENV_ROOT" 2>&1 | tail -3 || mios_warn "Brand patch failed on $VENV_ROOT"
 fi
 
 # The venv carries mcp 2.x (snake_case fields); Hermes' MCP client reads the 1.x camelCase names, so

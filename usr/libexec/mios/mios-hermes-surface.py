@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Projects the MiOS face of a Hermes home from mios.toml: renders skins/mios.yaml (the [branding].logo_ascii art as the banner hero, [colors] as the palette, [mios].name and .developer as the branding and credit), selects it, and keeps the mios MCP server enabled in config.yaml.
-# AI-related: /usr/libexec/mios/mios-hermes-firstboot, /usr/share/mios/mios.toml, /usr/share/mios/branding/mios.txt, /usr/share/mios/hermes/config.yaml, automation/support/hermes-banner-credit-patch.py
+# AI-hint: Projects the MiOS face of a Hermes home from mios.toml: renders skins/mios.yaml (the [branding].logo_ascii art over [branding].tagline as the banner hero, [colors] as the palette, [mios].name with [meta].mios_version as the frame title and the branding, no upstream credit or mark), selects it, and keeps the mios MCP server enabled in config.yaml.
+# AI-related: /usr/libexec/mios/mios-hermes-firstboot, /usr/share/mios/mios.toml, /usr/share/mios/branding/mios.txt, /usr/share/mios/hermes/config.yaml, automation/support/hermes-brand-patch.py
 # AI-functions: parse_args, load_ssot, render_skin, apply_config, project, main
 
 import argparse
@@ -58,20 +58,23 @@ def render_skin(ssot, share):
         art.pop()
     if not art:
         raise ValueError(f"[branding].logo_ascii {branding['logo_ascii']} holds no art")
-    name, credit = identity["name"], identity["developer"]
+    name, tagline = identity["name"], branding["tagline"]
+    title = f"{name} {ssot['meta']['mios_version']}".strip()
+    # One caption: the art, then the tagline. The name heads the frame (with the version) and the
+    # model line; nothing prints above the panel and nothing follows the model name.
     hero = (f"[bold {palette['banner_title']}]" + _markup("\n".join(art)) + "[/]\n\n"
-            + f"[bold {palette['banner_accent']}]{_markup(name)}[/]")
+            + f"[{palette['banner_accent']}]{_markup(tagline)}[/]")
     return {
         "name": SKIN,
         "description": f"{name}: generated from mios.toml by mios-hermes-surface",
         "colors": palette,
-        # The hero carries the art; the wide line above the panel is the tagline, not a second copy.
-        "banner_logo": f"[bold {palette['banner_title']}]{_markup(name)}[/] [{palette['banner_dim']}]{_markup(branding['tagline'])}[/]",
+        "banner_logo": " ",
         "banner_hero": hero,
         "branding": {
             "agent_name": name, "welcome": name, "goodbye": f"{name} session closed.",
             "response_label": f" {name} ", "prompt_symbol": ">", "help_header": f"{name} commands",
-            "credit": credit,
+            "title": title, "compact_title": f"{name} - {tagline}", "compact_tiny": name,
+            "credit": "", "status_mark": "", "working_mark": "*",
         },
     }
 
