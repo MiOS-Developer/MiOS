@@ -47,6 +47,15 @@ class ShadowFromSsot(unittest.TestCase):
         p, _ = render(TOML.read_text().replace(SHADOW_KEYS[1], 'alpha_active = "9"'))
         self.assertNotEqual(p.returncode, 0)
 
+    def test_tint_keys_stay_out_of_hyprland_config(self):
+        # session.lua hands every key under [desktop.hyprland.config] to Hyprland, which
+        # rejects unknown ones ("unknown config key 'decoration.shadow.rgb'").
+        import tomllib
+        data = tomllib.loads(TOML.read_text())
+        shadow = data["desktop"]["hyprland"]["config"]["decoration"]["shadow"]
+        self.assertFalse({"rgb", "alpha_active", "alpha_inactive"} & set(shadow))
+        self.assertEqual(set(data["desktop"]["hyprland"]["shadow_tint"]), {"rgb", "alpha_active", "alpha_inactive"})
+
     def test_negative_control_detector(self):
         self.assertIsNotNone(re.search(r"rgba\([0-9A-Fa-f]{6,8}\)", "col.shadow = rgba(0A0A0A99)"))
         self.assertIsNone(re.search(r"rgba\([0-9A-Fa-f]{6,8}\)", "col.shadow = rgba({self.shadow['rgb']})"))
