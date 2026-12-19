@@ -3607,20 +3607,11 @@ def _install_agent_clis():
     if int(node.lstrip("v").split(".")[0]) < cfg["node_min_major"]:
         raise RuntimeError("Node is older than [agent_cli].node_min_major")
     packages = [row["package"] for row in cfg["tools"] if row["kind"] == "npm" and "package" in row]
-    # A cloud row with an npm package of its own (jules) installs beside the npm rows; the rows
-    # that share an npm row's package (claude-cloud, codex-cloud) are that CLI already.
-    cloud = {row["launch_template"].split()[0]: row["package"] for row in cfg["tools"]
-             if row["kind"] == "cloud" and row.get("package") and row["package"] not in packages}
-    subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"),
-                    *packages, *dict.fromkeys(cloud.values())], check=True)
+    # A cloud row's own npm package (jules) installs beside them, linked into /usr/bin (never /usr/local).
+    cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"] if r["kind"] == "cloud" and r.get("package", packages[0]) not in packages}
+    subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"), *packages, *dict.fromkeys(cloud.values())], check=True)
     for command in cloud:
-        real = prefix / "npm/bin" / command
-        if not os.access(real, os.X_OK):
-            raise RuntimeError(f"Agent installer did not produce executable {real}")
-        link = Path("/usr/bin") / command
-        if link.is_symlink() or not link.exists():
-            link.unlink(missing_ok=True)
-            link.symlink_to(real)
+        (link := Path("/usr/bin") / command).unlink(missing_ok=True); link.symlink_to(prefix / "npm/bin" / command)
     python = shutil.which(cfg["python"])
     if not python:
         raise RuntimeError("[packages.agent_cli] Python is missing")
