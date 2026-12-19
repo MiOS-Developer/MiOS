@@ -4136,6 +4136,67 @@ check_remote_projections() {
     echo "[98-drift-checks]   streaming firewalld services current; the transport map and the Guacamole catalog resolve"
 }
 
+# One publisher per shared tailnet name (ADR-0031 decision 4, task_3813): per-node serve
+# ([tailscale.services.<name>].enabled) or the operator's ProxyGroup, never both and never
+# neither; an operator record needs a rendered k3s workload behind it; and the committed
+# front-door manifests are exactly what the vendor tier renders (nothing while the operator is off).
+check_tailnet_publishers() {
+    echo "[98-drift-checks] every shared tailnet name has exactly one publisher"
+    local out rc=0
+    out=$(env -u MIOS_VENDOR_TOML -u MIOS_VENDOR_TOML_D -u MIOS_TOML "$PYTHON" - "$ROOT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, os, sys
+root = sys.argv[1]
+sys.argv = sys.argv[:1]
+path = os.path.join(root, "usr/libexec/mios/mios-k3s-tailscale-frontdoors")
+loader = importlib.machinery.SourceFileLoader("k3s_tailscale_frontdoors", path)
+fd = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(fd)
+sys.path.insert(0, os.path.join(root, "usr/lib/mios"))
+import mios_toml
+doc = mios_toml.vendor_tree(root)
+bad = []
+try:
+    operator_on = fd.operator_section(doc).get("enabled") is True
+    table = fd.publishers(doc)
+    if not table:
+        bad.append("[tailscale.services] declares no shared name: the check would pass over an empty set")
+    for name, who in table.items():
+        if len(who) > 1:
+            bad.append(f"svc:{name}: more than one publisher: per-node serve ([tailscale.services.{name}].enabled) "
+                       f"and the operator ([k3s.tailscale_operator.services.{name}].enabled); turn one off")
+        elif not who:
+            bad.append(f"svc:{name}: no publisher: per-node serve is off and no operator record is on")
+        elif who == ["operator"] and not operator_on:
+            bad.append(f"svc:{name}: no publisher: its operator record is on but [k3s.tailscale_operator].enabled is false")
+    bad += [e for e in fd.check_one_publisher(doc) if "more than one publisher" not in e]
+    bad += fd.check_workloads(doc, root)
+    files = {} if bad else fd.render(doc, root)
+except fd.ConfigError as exc:
+    print(f"[k3s.tailscale_operator] does not render: {exc}")
+    sys.exit(1)
+if not bad:
+    out_dir = os.path.join(root, fd.GENERATED_REL)
+    for name in fd.drift(files, out_dir):
+        bad.append(f"{fd.GENERATED_REL}/{name} differs from the vendor tier's rendering "
+                   f"(regenerate: mios-k3s-tailscale-frontdoors --root .)")
+    # k3s applies every manifest it finds, whatever its name.
+    for dirpath, _dirs, names in os.walk(out_dir):
+        for name in sorted(names):
+            rel = os.path.relpath(os.path.join(dirpath, name), out_dir)
+            if name.endswith((".yaml", ".yml", ".json")) and rel not in files:
+                bad.append(f"{fd.GENERATED_REL}/{rel} is not rendered from [k3s.tailscale_operator]: "
+                           f"k3s would apply it")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYEOF
+    ) || rc=$?
+    if (( rc )); then
+        _violations_from "check_tailnet_publishers: " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   one publisher per name; front-door manifests equal their SSOT rendering"
+}
+
 # [k3s.workloads.*] (Law 8): the committed usr/share/mios/k3s-workloads/*.yaml are what `mios-gen k3s` renders
 # from the SSOT alone; --check regenerates in memory and fails on a stale, missing or orphaned file.
 check_k3s_manifests() {
@@ -4147,6 +4208,89 @@ check_k3s_manifests() {
         return
     fi
     echo "[98-drift-checks]   k3s manifests current"
+}
+
+# [k3s.cluster] membership (task_3812): the vendor tier renders, and the projector's own rules --
+# driven by the SSOT's classes and server count -- never yield an even etcd membership and
+# refuse a server role on a non-server disk class with and without a [k3s].machines roster.
+check_k3s_cluster() {
+    echo "[98-drift-checks] [k3s.cluster] membership rules hold for every fleet shape"
+    local out rc=0
+    out=$(MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" MIOS_VENDOR_TOML_D=/nonexistent \
+          MIOS_HOST_TOML=/nonexistent MIOS_HOST_TOML_D=/nonexistent \
+          "$PYTHON" - "$ROOT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, os, sys
+root = sys.argv[1]
+sys.argv = sys.argv[:1]
+path = os.path.join(root, "usr/libexec/mios/mios-k3s-cluster-config")
+loader = importlib.machinery.SourceFileLoader("k3s_cluster_config", path)
+cc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(cc)
+sys.path.insert(0, os.path.join(root, "usr/lib/mios"))
+import mios_toml
+doc = mios_toml.base_view()
+bad = []
+try:
+    cc.render(cc.cluster_section(doc), (doc.get("k3s") or {}).get("node_ip", ""))
+    k3s = doc["k3s"]
+    c = k3s["cluster"]
+    classes, allowed, unlisted, full = cc.policy(c)
+except (cc.ConfigError, KeyError) as exc:
+    print(f"usr/share/mios/mios.toml [k3s.cluster] does not render: {exc}")
+    sys.exit(1)
+if k3s.get("machines") or k3s.get("machine_name") or c.get("storage") or c.get("role"):
+    bad.append("the vendor tier names a machine, a role or a disk: [k3s] membership is set per host in /etc/mios/mios.toml")
+weak = sorted(set(classes) - set(allowed))
+if not weak:
+    bad.append("[k3s.cluster].storage_classes holds no class outside server_storage: nothing is ever refused as a server")
+if full < 3:
+    bad.append(f"[k3s.cluster].servers = {full}: fewer than three servers is not an etcd cluster")
+
+def section(machines, local, role, storage):
+    cluster = dict(c, role=role, storage=storage)
+    return cc.cluster_section({"k3s": dict(machines=machines, agents=[], machine_name=local, cluster=cluster)})
+
+def refused(what, *args):
+    try:
+        section(*args)
+    except cc.ConfigError as exc:
+        return str(exc)
+    bad.append(what)
+    return ""
+
+# The rule is the projector's own quorum(); what the gate adds is the properties it must
+# have, for the SSOT's fleet size and the next odd one up (a rule that holds at one size
+# only is how the gate and the code disagreed before).
+for servers in (full, full + 2):
+    for size in range(1, 2 * servers + 1):
+        machines = [f"m{i}" for i in range(size)]
+        for down in range(size):
+            got = cc.voters(machines, [], {m: weak[0] for m in machines[:down]} if weak else {}, allowed, unlisted, servers)
+            eligible = size - down
+            want = cc.quorum(eligible, servers)
+            top = min(eligible, servers)
+            if len(got) != want or want % 2 == 0 or want > top or want + 2 <= top:
+                bad.append(f"a fleet of {size} machines with {down} ineligible ({eligible} eligible), sized for {servers} "
+                           f"servers, runs {len(got)} ({', '.join(got)}); the rule is the largest odd count "
+                           f"<= {top}: an odd count, never two")
+for cls in weak:
+    for role in cc.SERVER_ROLES:
+        for machines, shape in ((["a", "b"], "with a roster"), ([], "without a roster")):
+            msg = refused(f"a {cls} machine was accepted as {role} {shape}", machines, "b", role, {"b": cls})
+            if msg and f"b ({cls}) refused as a server" not in msg:
+                bad.append(f"a {cls} machine as {role} {shape} was refused without naming it: {msg}")
+if weak:
+    refused("a server role was accepted while [k3s.cluster.storage] has entries and [k3s].machine_name is empty",
+            [], "", cc.SERVER_ROLES[-1], {"b": weak[0]})
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYEOF
+    ) || rc=$?
+    if (( rc )); then
+        _violations_from "check_k3s_cluster: " "$out"
+        return
+    fi
+    echo "[98-drift-checks]   one odd etcd membership per fleet shape; non-server disk classes refused as servers"
 }
 
 # [generation.sync] wsl.reference (Law 8): usr/lib/wsl.conf is a byte copy of etc/wsl.conf.
@@ -5196,8 +5340,10 @@ main() {
     check_btop_theme
     check_fastfetch
     check_guacamole_consistency
+    check_tailnet_publishers
     check_remote_projections
     check_k3s_manifests
+    check_k3s_cluster
     check_wsl_conf_reference
     check_no_inert_ssot_tables
     check_profile_integrity
@@ -5269,6 +5415,7 @@ main() {
     check_ports_category_schema
     check_globals_generated
     check_ci_suite_coverage
+    check_doc_near_duplicates
     check_manpages
     check_rust_test_coverage
     check_rust_categories
@@ -6085,6 +6232,14 @@ check_ci_suite_coverage() {
     _need_python || return 0
     local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/ci-suites.py --check 2>&1)" || { _violations_from "check_ci_suite_coverage: " "$out"; return; }
     echo "[98-drift-checks]   every tracked CI suite is registered or exempt"
+}
+
+# --- no docs/design document is a near-copy of a shipped usr/share/doc/mios document (task_276) ---
+check_doc_near_duplicates() {
+    echo "[98-drift-checks] no docs/design document is a near-copy of a shipped usr/share/doc/mios document"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && python3 tests/test-task-276-doc-near-duplicates.py --check --root "$ROOT" 2>&1)" || { _violations_from "check_doc_near_duplicates: " "$out"; return; }
+    echo "[98-drift-checks]   every design document and shipped document pair is distinct"
 }
 
 # --- every tracked file is present and readable, so no corpus-scanning gate drops one in silence ---
