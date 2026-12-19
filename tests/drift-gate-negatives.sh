@@ -6399,8 +6399,23 @@ test_pod_quadlets() {
     cp "$bak" "$toml"; rm -f "$bak"
     grep -q "Law 11" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets accepted a planted password: ${_NEG_GATE_OUT}"
     _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring the SSOT: ${_NEG_GATE_OUT}"
-    MIOS_ADGUARD_UID=0 _neg_gate check_pod_quadlets && die "check_pod_quadlets passed with planted MIOS_ADGUARD_UID=0"
-    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring MIOS_ADGUARD_UID: ${_NEG_GATE_OUT}"
+    # A root container off the privileged roster (Law 6). Planted in the SSOT: the gate clears its
+    # environment, so an exported MIOS_ADGUARD_UID=0 no longer reaches the generator.
+    bak="$(mktemp)"; cp "$toml" "$bak"
+    printf '\n[containers.planted.Container]\nImage = "alpine"\nUser = "0"\nGroup = "0"\n' >> "$toml"
+    _neg_gate check_pod_quadlets && { cp "$bak" "$toml"; rm -f "$bak"; die "check_pod_quadlets passed with a root container off the roster"; }
+    cp "$bak" "$toml"; rm -f "$bak"
+    grep -q "Law 6" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets did not name Law 6 for a root container: ${_NEG_GATE_OUT}"
+    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring the SSOT: ${_NEG_GATE_OUT}"
+
+    # A rendered unit that is neither tracked nor git-ignored: every sync leaves it as untracked debris.
+    local gi="${ROOT}/.gitignore" name; name="$(basename "$f")"
+    bak="$(mktemp)"; cp "$gi" "$bak"
+    grep -vxF "/usr/share/containers/systemd/${name}" "$bak" > "$gi"
+    _neg_gate check_pod_quadlets && { cp "$bak" "$gi"; rm -f "$bak"; die "check_pod_quadlets passed with ${name} neither tracked nor git-ignored"; }
+    cp "$bak" "$gi"; rm -f "$bak"
+    grep -q "neither tracked nor git-ignored.*${name}" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets did not name ${name}: ${_NEG_GATE_OUT}"
+    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring .gitignore: ${_NEG_GATE_OUT}"
     log "check_pod_quadlets negative test passed"
 }
 
