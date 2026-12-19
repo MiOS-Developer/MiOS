@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14229 keys.
+Registry total: 14251 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -216,7 +216,7 @@ Registry total: 14229 keys.
 | `vfio` | 8 | `MIOS_VFIO_` |
 | `cockpit` | 3 | `MIOS_COCKPIT_` |
 | `headscale` | 5 | `MIOS_HEADSCALE_` |
-| `tailscale` | 204 | `MIOS_TAILSCALE_` |
+| `tailscale` | 226 | `MIOS_TAILSCALE_` |
 | `greenboot` | 13 | `MIOS_GREENBOOT_` |
 | `aliases` | 2 | `MIOS_ALIASES_` |
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |

@@ -6228,6 +6228,30 @@ test_canonical_bools() {
     log "check_canonical_bools negative test passed"
 }
 
+test_shared_address_ha() {
+    log "Testing check_shared_address_ha"
+    local toml="${ROOT}/usr/share/mios/mios.toml"
+    local backup="${toml}.neg-bak"
+    _neg_gate check_shared_address_ha || die "check_shared_address_ha is red on the clean tree, so the plant below would prove nothing: ${_NEG_GATE_OUT}"
+    cp -p "$toml" "$backup"
+    _sah_restore() { cp -p "$backup" "$toml"; rm -f "$backup"; }
+
+    # Take the mode away from one shared name. The name is whatever the table lists first:
+    # no service name is written here.
+    local line name
+    line="$(awk '/^\[tailscale\.availability\.names\]/ { f = 1; next } f && /^[a-z0-9-]+[ \t]*=/ { print NR; exit } /^\[/ { f = 0 }' "$toml")"
+    [[ -n "$line" ]] || { _sah_restore; die "check_shared_address_ha: [tailscale.availability.names] lists no name to plant on"; }
+    name="$(sed -n "${line}s/[ \t]*=.*//p" "$toml")"
+    sed -i "${line}d" "$toml"
+    _neg_gate check_shared_address_ha && { _sah_restore; die "check_shared_address_ha passed with svc:${name} declaring no availability mode"; }
+    [[ "$_NEG_GATE_OUT" == *"svc:${name} declares no availability mode"* ]] \
+        || { _sah_restore; die "check_shared_address_ha did not name the uncovered svc:${name}: ${_NEG_GATE_OUT}"; }
+
+    _sah_restore
+    _neg_gate check_shared_address_ha || die "check_shared_address_ha failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_shared_address_ha negative test passed"
+}
+
 # Campaign 1 batch 2: generated surfaces with no negative test (Law 8).
 
 test_gate_index() {
@@ -7687,6 +7711,7 @@ _run_test test_leaked_fixtures
     _run_test test_retired_models
     _run_test test_etc_duplicates
     _run_test test_canonical_bools
+    _run_test test_shared_address_ha
     _run_test test_gate_index
     _run_test test_pod_quadlets
     _run_test test_egress_firewall

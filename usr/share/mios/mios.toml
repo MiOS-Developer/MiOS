@@ -18026,6 +18026,63 @@ enabled = true
 routes  = ["rdp_gnome"]
 data    = "per-host"
 
+# [tailscale.availability] -- how each shared name above stays available when a machine goes away.
+# Gate: `mios-gate shared-address-ha` (check_shared_address_ha) fails naming any [tailscale.services]
+# name without a mode here, a mode whose record is missing, and a pending list that is not exact.
+#
+# [tailscale.availability.modes.<mode>] says what a mode needs, so the gate restates none of it:
+#   record                the table that must hold a record for the name;
+#   no_record             a table that must hold none;
+#   name_key              the record field that names the shared name ("" or absent: the record's key);
+#   replicas_key / replicas_above   the record's replica count, and the dotted key it must exceed;
+#   delivered_data        the [tailscale.services.<name>].data values under which the mode is what
+#                         really answers; any other value means the name is still served another way;
+#   delivered_record_keys record fields that must be non-empty as well before the mode counts as delivered.
+#
+# `pending` is shrink-only: exactly the names whose mode is declared but not delivered. Today every
+# name is data = "per-host" (each machine serves its own copy), so every k3s and pinned name is
+# pending. The gate refuses an entry that is delivered, and an undelivered name that is not listed.
+#
+# Open contradictions, recorded as the SSOT has them and not settled here:
+#   code-server, ttyd -- k3s records in [k3s.workloads], but docs/design/doc-k3s-fleet-conversion.md
+#                        section 1 keeps the IDE and the host terminals on each Blade;
+#   ai, agent-share   -- that design moves them to k3s, but no [k3s.workloads] record exists, so
+#                        one instance per Blade is what keeps them available today.
+[tailscale.availability]
+pending = ["portal", "forge", "open-webui", "code-server", "ttyd"]
+
+[tailscale.availability.names]
+portal      = "k3s-replicas"
+forge       = "pinned-restore"
+open-webui  = "k3s-replicas"
+code-server = "k3s-replicas"
+guacamole   = "per-blade"
+cockpit     = "per-blade"
+ttyd        = "k3s-replicas"
+ai          = "per-blade"
+agent-share = "per-blade"
+rdp-gnome   = "per-blade"
+
+# Replicas in k3s, spread over nodes: a [k3s.workloads] record with more replicas than a drain must leave.
+[tailscale.availability.modes.k3s-replicas]
+record                = "k3s.workloads"
+name_key              = "tailscale_service"
+replicas_key          = "replicas"
+replicas_above        = "k3s.manifests.pdb_min_available"
+delivered_data        = ["stateless", "replicated"]
+delivered_record_keys = ["image_key"]
+
+# One node holds the data and a drain restores it from a backup on another: a [k3s.stateful] record.
+[tailscale.availability.modes.pinned-restore]
+record         = "k3s.stateful"
+delivered_data = ["pinned"]
+
+# One instance on every Blade, each with its own copy; never a k3s workload.
+[tailscale.availability.modes.per-blade]
+no_record      = "k3s.workloads"
+name_key       = "tailscale_service"
+delivered_data = ["per-host"]
+
 # Per-vendor enable gate for the [gpu.cdi.<vendor>] wiring above. false here
 # keeps a vendor's CDI spec on disk but stops mios-gpu-passthrough from wiring
 # it into any Quadlet drop-in. A vendor with no flag defaults to enabled.
