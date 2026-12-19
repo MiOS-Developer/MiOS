@@ -271,10 +271,13 @@ if [[ "$(_toml_get agent_cli enabled)" == true ]] && _in_build_profile "agent_cl
         # An image build has no home: /root is a dangling link to /var/roothome until boot, so
         # npm's cache (~/.npm), pip's and node-gyp's fail with ENOTDIR. Give the install a
         # throwaway HOME; its caches leave with it.
-        _ac_home="$(mktemp -d /var/tmp/mios-agent-cli-home.XXXXXX)"
+        # A CLI that fails warns; only a [agent_cli].tools row with required = true fails the build.
+        _ac_home="$(mktemp -d -t mios-agent-cli-home.XXXXXX)"
+        _ac_rc=0
         HOME="$_ac_home" npm_config_cache="$_ac_home/.npm" \
-            "$(_toml_get mcp python)" /usr/libexec/mios/mios-mcp-server --agent-cli --install
+            "$(_toml_get mcp python)" /usr/libexec/mios/mios-mcp-server --agent-cli --install || _ac_rc=$?
         rm -rf -- "$_ac_home"
+        ((_ac_rc == 0)) || exit "$_ac_rc"
     fi
     # node-gyp's compilers are build-only: the ones this step added leave the layer again.
     mapfile -t _ac_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_ac_before" -)
