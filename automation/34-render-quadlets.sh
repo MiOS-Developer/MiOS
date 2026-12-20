@@ -83,6 +83,43 @@ if [[ -f "$_k3s" ]]; then
         exit 1
     fi
 fi
+
+# Check only startup fields these consumers require to be numeric. Other fields
+# may intentionally use late-bound credentials or host-specific firstboot data.
+python3 -I - "$ROOT/usr/share/containers/systemd" <<'PYPORTS'
+import pathlib
+import re
+import shlex
+import sys
+
+directory = pathlib.Path(sys.argv[1])
+for unit in ("mios-piper.container", "mios-open-webui.container"):
+    path = directory / unit
+    if not path.is_file():
+        continue  # the final profile did not select this service
+    try:
+        values = []
+        in_container = False
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                in_container = line == "[Container]"
+            if not in_container:
+                continue
+            if unit == "mios-piper.container" and line.startswith("Exec="):
+                argv = shlex.split(line.removeprefix("Exec="))
+                values.extend(argv[i + 1] for i, arg in enumerate(argv) if arg == "--port")
+            if unit == "mios-open-webui.container" and line.startswith("Environment="):
+                values.extend(
+                    arg.removeprefix("PORT=") for arg in shlex.split(line.removeprefix("Environment="))
+                    if arg.startswith("PORT=")
+                )
+        if (len(values) != 1 or not re.fullmatch("[0-9]{1,5}", values[0])
+                or not 1 <= int(values[0]) <= 65535):
+            raise ValueError
+    except (IndexError, OSError, ValueError):
+        sys.exit(f"{path}: final Quadlet must set exactly one numeric service port (1–65535)")
+PYPORTS
 mios_ok "Quadlet placeholders rendered"
 
 if [ "$_gen_mode" != off ]; then

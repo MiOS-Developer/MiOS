@@ -45,6 +45,10 @@ class DeployedK3s(unittest.TestCase):
                 shutil.copy(ROOT / "automation" / name, scripts / name)
             out = image / "usr/share/containers/systemd"
             out.mkdir(parents=True)
+            system = image / "usr/lib/systemd/system"
+            system.mkdir(parents=True)
+            for name in ("mios-node.service", "mios-opencode-gateway.service"):
+                shutil.copy(UNITS / name, system / name)
             env = dict(PATH=os.environ["PATH"], HOME=tmp, MIOS_ROOT=str(build),
                        MIOS_QUADLET_DEPLOY_ROOT=str(image), MIOS_VENDOR_TOML=str(build / toml),
                        MIOS_UNIT_REF=str(ROOT / "tools/mios-unit-ref.py"),
@@ -52,9 +56,11 @@ class DeployedK3s(unittest.TestCase):
                        MIOS_BUILD_QUADLET_RENDER_GENERATED_MODE="off",
                        QUADLET_UNIT_DIRS=str(out))
 
-            def run(*cmd, ok=True, extra=None):
+            def run(*cmd, ok=True, extra=None, error=None):
                 res = subprocess.run(cmd, env=env | (extra or {}), capture_output=True, text=True, timeout=120)
                 self.assertEqual(res.returncode == 0, ok, (cmd, res.stdout[-500:], res.stderr[-800:]))
+                if error:
+                    self.assertIn(error, res.stderr)
                 return res.stdout
 
             run("mios-unit-gen", "blade-dropins", "--root", build)
@@ -64,11 +70,28 @@ class DeployedK3s(unittest.TestCase):
             unit = out / "mios-k3s.container"
             template = unit.read_text()
             self.assertIn("${MIOS_PORTS_K3S_API:-", template)
-            default = tomllib.loads((build / toml).read_text())["ports"]["k3s_api"]
+            ports = tomllib.loads((build / toml).read_text())["ports"]
+            default = ports["k3s_api"]
+            piper = out / "mios-piper.container"
+            webui = out / "mios-open-webui.container"
+            self.assertIn("${MIOS_PORTS_PIPER", piper.read_text())
+            self.assertIn("${MIOS_PORTS_OPEN_WEBUI_APP", webui.read_text())
             for port in (default, 18450):
                 unit.write_text(template)
                 extra = {} if port == default else {"MIOS_PORTS_K3S_API": str(port)}
                 run("bash", scripts / render, extra=extra)
+                # PS5 journal showed these exact input templates reached the two apps.
+                self.assertIn(f"--port {ports['piper']}", directive(piper.read_text(), "Exec")[0])
+                self.assertNotIn("${MIOS_PORTS_PIPER", piper.read_text())
+                self.assertIn(f"PORT={ports['open_webui_app']}", webui.read_text())
+                self.assertNotIn("${MIOS_PORTS_OPEN_WEBUI_APP", webui.read_text())
+                node = (system / "mios-node.service").read_text()
+                gateway = (system / "mios-opencode-gateway.service").read_text()
+                self.assertIn(f"MIOS_PORTS_NODE={ports['node']}", node)
+                self.assertIn(f"MIOS_AI_ENDPOINT=http://127.0.0.1:{ports['agent_pipe']}/v1", node)
+                self.assertIn(f"MIOS_PORTS_OPENCODE_GATEWAY={ports['opencode_gateway']}", gateway)
+                self.assertIn("MIOS_OPENCODE_HOST=127.0.0.1", gateway)
+                self.assertNotIn("${MIOS_PORTS", node + gateway)
                 dest = image / str(port)
                 dest.mkdir()
                 run("/usr/lib/systemd/system-generators/podman-system-generator", "-no-kmsg-log", dest)
@@ -80,8 +103,21 @@ class DeployedK3s(unittest.TestCase):
                 unit.write_text(template)
                 run("bash", scripts / render, extra={"MIOS_PORTS_K3S_API": invalid}, ok=False)
 
+            # A renderer reporting success is not proof the final profile is usable.
+            unit.write_text(template)
+            run("bash", scripts / render)
+            for path, port, unrendered in (
+                (piper, f"--port {ports['piper']}", "--port ${MIOS_PORTS_PIPER:-8179}"),
+                (webui, f"PORT={ports['open_webui_app']}", "PORT=${MIOS_PORTS_OPEN_WEBUI_APP:-8230}"),
+            ):
+                good = path.read_text()
+                self.assertIn(port, good)
+                path.write_text(good.replace(port, unrendered))
+                run("bash", scripts / render, ok=False, error=f"{path}: final Quadlet",
+                    extra={"MIOS_RENDER_QUADLETS_BIN": shutil.which("true")})
+                path.write_text(good)
+
             # Use the actual fan-out and generated marker conditions in an isolated namespace.
-            system = image / "usr/lib/systemd/system"
             marker = "/etc/rancher/k3s/mios-agent-role"
             caps = "/etc/mios/blade.d/"
             for name, text, required in (
