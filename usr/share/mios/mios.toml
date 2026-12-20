@@ -7339,7 +7339,8 @@ remote_compact = false # Use viewport geometry on SSH; true explicitly forces co
 # Desktop: chat above processes at left; Agents and nested workers at right.
 # Compact: Agents above chat; reserve the right workspace only when it fits.
 resource_min_columns = 60
-resource_min_rows = 8
+# The shipped btop configuration shows the proc box, which needs 16 usable rows.
+resource_min_rows = 16
 resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
 enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages

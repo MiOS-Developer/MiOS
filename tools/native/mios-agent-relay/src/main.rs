@@ -6625,21 +6625,25 @@ mod tmuxos_layout_tests {
         assert!(!workspace_compact(&cfg, 192, 48).unwrap());
         assert!(workspace_compact(&cfg, w, h - 1).unwrap());
         assert!(workspace_compact(&cfg, w - 1, h).unwrap());
-        let workers: Vec<_> = (3..9).map(|n| format!("%{n}")).collect();
-        assert_eq!(
-            workspace_worker_capacity(&cfg, w, h, &workers, false).unwrap(),
-            workers.len()
-        );
-        let layout = workspace_layout(&cfg, w, h, "%0", &workers, Some("%1"), Some("%2")).unwrap();
-        let cells = leaves(&layout);
-        let pane = |id: &str| cells.iter().find(|p| p.0 == id).unwrap();
-        assert!(pane("%0").4 >= cfg["minimum_head_rows"].as_u64().unwrap() as usize);
-        assert!(pane("%1").4 >= cfg["layout"]["monitor_min_rows"].as_u64().unwrap() as usize);
-        assert!(pane("%2").3 >= cfg["resource_min_columns"].as_u64().unwrap() as usize);
-        assert!(pane("%2").4 >= cfg["resource_min_rows"].as_u64().unwrap() as usize);
-        for id in &workers {
-            assert!(pane(id).3 >= cfg["worker_min_columns"].as_u64().unwrap() as usize);
-            assert!(pane(id).4 >= cfg["worker_min_rows"].as_u64().unwrap() as usize);
+        assert_eq!(vendor["btop"]["shown_boxes"].as_str(), Some("proc"));
+        for (w, h) in [(w, h), (166, 41), (192, 48)] {
+            let workers: Vec<_> = (3..9).map(|n| format!("%{n}")).collect();
+            assert_eq!(
+                workspace_worker_capacity(&cfg, w, h, &workers, false).unwrap(),
+                workers.len()
+            );
+            let layout = workspace_layout(&cfg, w, h, "%0", &workers, Some("%1"), Some("%2"))
+                .unwrap();
+            let cells = leaves(&layout);
+            let pane = |id: &str| cells.iter().find(|p| p.0 == id).unwrap();
+            assert!(pane("%0").4 >= cfg["minimum_head_rows"].as_u64().unwrap() as usize);
+            assert!(pane("%1").4 >= cfg["layout"]["monitor_min_rows"].as_u64().unwrap() as usize);
+            assert!(pane("%2").3 >= cfg["resource_min_columns"].as_u64().unwrap() as usize);
+            assert!(pane("%2").4 >= 16, "{w}x{h}: btop process box does not fit");
+            for id in &workers {
+                assert!(pane(id).3 >= cfg["worker_min_columns"].as_u64().unwrap() as usize);
+                assert!(pane(id).4 >= cfg["worker_min_rows"].as_u64().unwrap() as usize);
+            }
         }
     }
 
