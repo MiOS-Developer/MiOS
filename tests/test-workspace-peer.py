@@ -5,6 +5,7 @@ import os
 import sys
 import json
 import hashlib
+import subprocess
 from unittest.mock import patch
 from pathlib import Path
 
@@ -12,6 +13,51 @@ p = runpy.run_path(str(Path(__file__).resolve().parents[1]/"usr/libexec/mios/mio
 
 
 class Peer(unittest.TestCase):
+    def test_remote_resume_requires_authorization_and_same_head_family(self):
+        resolve = p["resolve_remote"]
+        cmd, expected = ["/usr/bin/tailscale", "ssh"], "head-test-01234567"
+        with patch.object(subprocess, "run") as run:
+            run.side_effect = subprocess.CalledProcessError(255, cmd, stderr="private sign-in URL")
+            with self.assertRaisesRegex(RuntimeError, "^native workspace peer authorization or head resolution failed$"):
+                resolve(cmd, expected, True)
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(run.call_args.kwargs["timeout"], 20)
+            run.side_effect = None
+            run.return_value.stdout = "head-other-12345678\n"
+            with self.assertRaisesRegex(RuntimeError, "unexpected peer identity"):
+                resolve(cmd, expected, True)
+            run.return_value.stdout = "head-test-12345678\n"
+            self.assertEqual(resolve(cmd, expected, True), "head-test-12345678")
+
+    def test_native_tailscale_ssh_uses_exact_peer_with_noninteractive_fixed_options(self):
+        command = p["ssh_command"]
+        peer = {"DNSName": "mios-node.tailabcd.ts.net.", "Online": True,
+                "sshHostKeys": ["ssh-ed25519 test-only"]}
+        target = "user@mios-node.tailabcd.ts.net"
+        status = {"Peer": {"nodekey:fixture": peer}}
+        native = command("/usr/bin/tailscale", 22, target, status=status)
+        self.assertEqual(native[:3], ["/usr/bin/tailscale", "ssh", target])
+        self.assertIn("-oBatchMode=yes", native)
+        self.assertIn("-oStrictHostKeyChecking=yes", native)
+        self.assertIn("-oGlobalKnownHostsFile=/dev/null", native)
+        self.assertIn("-oIdentityAgent=none", native)
+        self.assertNotIn("-oUserKnownHostsFile=/dev/null", native)
+        self.assertEqual(native[-3:], p["REMOTE"])
+        legacy = command("/usr/bin/ssh", 8100, target)
+        self.assertEqual(legacy[:3], ["/usr/bin/ssh", "-T", "-oBatchMode=yes"])
+        self.assertEqual(legacy[-6:-3], ["-p", "8100", target])
+        for port, invalid in [(8100, target), (22, "root@" + target.split("@", 1)[1]),
+                              (22, "user@mios-node"), (22, "user@mios-node.tailabcd.ts.net.evil"),
+                              (22, target + " -oStrictHostKeyChecking=no")]:
+            with self.subTest(port=port, invalid=invalid), self.assertRaises(ValueError):
+                command("/usr/bin/tailscale", port, invalid, status=status)
+        for bad in ({}, {"Peer": {"a": peer, "b": peer}},
+                    *({"Peer": {"a": dict(peer, **change)}} for change in (
+                       {"Online": False}, {"sshHostKeys": []}, {"sshHostKeys": "malformed"},
+                       {"ShareeNode": True}, {"Expired": True}, {"DNSName": "other.tailabcd.ts.net."}))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                command("/usr/bin/tailscale", 22, target, status=bad)
+
     def test_routing(self):
         def m(sender, dest, body):
             return {"from":sender,"to":dest,"message":body,"created":42,"message_id":"m"}
