@@ -723,11 +723,10 @@ _configure_authn(
     agent_auth_by_hostport=_AGENT_AUTH_BY_HOSTPORT,
 )
 
-# Law 5/7: :8000 was the RETIRED SurrealDB lane, and this value is pushed into
-# mios_pipe/db.py via _configure_db(db_url=...) -- so the stale literal here
-# OVERRODE db.py's already-correct SSOT resolution. Resolve the same way it does.
-_DB_PORT = env_str("MIOS_PORTS_PGVECTOR", "8600")
-DB_URL = env_str("MIOS_DB_URL", "http://localhost:%s" % _DB_PORT)
+# Law 5/7: resolve DB_URL from the shared SSOT [ports].pgvector helper in
+# mios_pipe/db.py (no retired SurrealDB port or hardcoded port literal).
+from mios_pipe.db import resolve_db_url as _resolve_db_url   # noqa: E402
+DB_URL = _resolve_db_url()
 DB_USER = env_str("MIOS_DB_USER", "root")
 DB_PASS = env_str("MIOS_DB_PASS", "root")
 DB_NS = env_str("MIOS_DB_NS", "mios")

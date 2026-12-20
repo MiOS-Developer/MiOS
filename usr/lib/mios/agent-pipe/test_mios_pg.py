@@ -546,6 +546,45 @@ class TestDbTransport(unittest.TestCase):
         asyncio.run(_db.update("UPDATE t SET a=2"))
         self.assertEqual(len(transport.calls), 2, "a legacy write ran under postgres primary")
 
+    def test_db_url_floats_from_ssot_pgvector_without_retired_surreal_port(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from mios_pipe.errors import MiosConfigError
+
+        # Positive control: no retired SurrealDB localhost:8000 or hardcoded 8600 in db.py.
+        src = Path(_db.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("localhost:8000", src)
+        self.assertNotIn(":8000", src)
+        self.assertNotIn('"8600"', src)
+
+        with patch.dict(os.environ, {}, clear=False):
+            for k in ("MIOS_DB_URL", "MIOS_PORTS_PGVECTOR", "MIOS_PORT_PGVECTOR"):
+                os.environ.pop(k, None)
+            # Positive: follows SSOT [ports].pgvector and stack_id offset.
+            self.assertEqual(_db.resolve_db_url({"pgvector": 9601}), "http://localhost:9601")
+            self.assertEqual(
+                _db.resolve_db_url({"pgvector": 8600, "stack_id": 1}),
+                "http://localhost:18600",
+            )
+            # Positive: ignores unexpanded systemd placeholders and falls through to SSOT.
+            os.environ["MIOS_DB_URL"] = "${MIOS_DB_URL}"
+            os.environ["MIOS_PORTS_PGVECTOR"] = "${MIOS_PORTS_PGVECTOR}"
+            self.assertEqual(_db.resolve_db_url({"pgvector": 9602}), "http://localhost:9602")
+            # Positive: legacy alias, canonical port env, and explicit MIOS_DB_URL precedence.
+            os.environ["MIOS_PORT_PGVECTOR"] = "9610"
+            self.assertEqual(_db.resolve_db_url({"pgvector": 9602}), "http://localhost:9610")
+            os.environ["MIOS_PORTS_PGVECTOR"] = "9620"
+            self.assertEqual(_db.resolve_db_url({"pgvector": 9602}), "http://localhost:9620")
+            os.environ["MIOS_DB_URL"] = "http://db.custom:9630"
+            self.assertEqual(_db.resolve_db_url({"pgvector": 9602}), "http://db.custom:9630")
+
+            # Planted negative control: missing SSOT key with invalid/unset env fails closed.
+            os.environ.pop("MIOS_DB_URL", None)
+            os.environ["MIOS_PORTS_PGVECTOR"] = "99999"
+            os.environ["MIOS_PORT_PGVECTOR"] = "notaport"
+            with self.assertRaises(MiosConfigError):
+                _db.resolve_db_url({})
+
 
 def _run_case(tc):
     _saved = dict(os.environ)
