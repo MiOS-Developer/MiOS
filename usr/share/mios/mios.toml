@@ -4172,7 +4172,8 @@ retry_delay = "10s"  # podman --retry-delay between attempts
 # already-present local image, "fail" stops with a diagnostic.
 on_rate_limit = "use-local"
 
-# K3s advertises this host's address via its explicit --node-ip CLI flag.
+# K3s uses this explicit node-ip in the cluster drop-in (native or Podman);
+# the Podman server Quadlet also projects it as --node-ip.
 # Empty retains upstream detection. Set a node's mesh address in its host
 # overlay; never derive it from the machine building the image. A dual-stack
 # value is one IPv4 and one IPv6 address, separated by a comma.
