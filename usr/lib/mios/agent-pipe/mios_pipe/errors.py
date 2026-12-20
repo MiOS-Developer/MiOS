@@ -64,6 +64,19 @@ def locate_key(text: str, section: str, key: str) -> Optional[Span]:
     return None
 
 
+_SECRET_KEY_TOKENS = (
+    "password", "passwd", "secret", "token", "api_key", "apikey",
+    "auth_pass", "auth_key", "authkey", "private_key", "passphrase",
+    "credential", "cookie",
+)
+
+
+def _is_secret_key(section: str, key: str) -> bool:
+    leaf = (key or "").rsplit(".", 1)[-1].strip().lower()
+    full = f"{section}.{key}".strip(".").lower()
+    return any(tok in leaf or tok in full for tok in _SECRET_KEY_TOKENS)
+
+
 def render_diagnostic(err: MiosConfigError) -> str:
     where = f"[{err.section}].{err.key}" if err.key else f"[{err.section}]"
     out = [f"error: {err.message}", f"  --> {err.path or 'mios.toml'} {where}"]
@@ -73,10 +86,18 @@ def render_diagnostic(err: MiosConfigError) -> str:
         ls = raw.rfind(b"\n", 0, b0) + 1
         le = raw.find(b"\n", b1)
         le = len(raw) if le < 0 else le
-        line = raw[ls:le].decode("utf-8", "replace")
+        if _is_secret_key(err.section, err.key):
+            prefix = raw[ls:b0].decode("utf-8", "replace")
+            suffix = raw[b1:le].decode("utf-8", "replace")
+            masked = '"<redacted>"'
+            line = prefix + masked + suffix
+            col = len(prefix)
+            width = len(masked)
+        else:
+            line = raw[ls:le].decode("utf-8", "replace")
+            col = len(raw[ls:b0].decode("utf-8", "replace"))
+            width = max(1, len(raw[b0:b1].decode("utf-8", "replace")))
         lineno = raw.count(b"\n", 0, ls) + 1
-        col = len(raw[ls:b0].decode("utf-8", "replace"))
-        width = max(1, len(raw[b0:b1].decode("utf-8", "replace")))
         out += [f"  = span: bytes {b0}..{b1}, line {lineno}",
                 f"{lineno:>4} | {line}", "     | " + " " * col + "^" * width]
     if err.help:

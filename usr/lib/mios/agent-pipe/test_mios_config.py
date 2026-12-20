@@ -116,6 +116,116 @@ def t_agent_pipe_port():
             raised = True
         check("agent_pipe_port: missing SSOT key fails closed (no hardcoded 8700)", raised)
 
+
+def t_sentinel_secret_no_leak():
+    """task_2493: a recognizable sentinel credential cannot reach logs, errors, or redacted artifacts."""
+    import logging
+    from mios_pipe.errors import MiosConfigError, locate_key, render_diagnostic
+    from mios_pipe.access import authn
+    from mios_pipe.routing import portal_settings
+
+    sentinel = "MIOS-SENTINEL-CRED-9f3c7a1e"
+
+    class _Capture(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+        def emit(self, record):
+            self.records.append(self.format(record))
+
+    cap = _Capture()
+    root_log = logging.getLogger("mios-agent-pipe")
+    root_log.addHandler(cap)
+    try:
+        # 1) MiosConfigError / render_diagnostic must mask secret values on failure paths.
+        src = (
+            "[portal]\n"
+            f'password = "{sentinel}"\n'
+            "[ai]\n"
+            f"api_key = '{sentinel}'\n"
+            "[colors]\n"
+            'bg = "not-a-hex"\n'
+        )
+        for sec, key in (("portal", "password"), ("ai", "api_key")):
+            err = MiosConfigError(
+                f"invalid [{sec}].{key}", section=sec, key=key,
+                span=locate_key(src, sec, key), source=src, path="mios.toml",
+            )
+            rendered = render_diagnostic(err)
+            check(f"sentinel diagnostic {sec}.{key}: sentinel absent", sentinel not in rendered, rendered)
+            check(f"sentinel diagnostic {sec}.{key}: redacted marker shown", '"<redacted>"' in rendered, rendered)
+
+        # Planted negative control: non-secret diagnostic still shows the offending value.
+        bg_err = MiosConfigError(
+            "malformed color", section="colors", key="bg",
+            span=locate_key(src, "colors", "bg"), source=src, path="mios.toml",
+        )
+        check("sentinel negative control: non-secret diagnostic retains value",
+              '"not-a-hex"' in render_diagnostic(bg_err))
+
+        # 2) redact_secrets + to_toml + portal_settings.masked hide double- and single-quoted sentinels.
+        merged = {
+            "security": {
+                "secret_keys": {
+                    "keys": ["MIOS_PORTAL_PASSWORD", "MIOS_IDENTITY_DEFAULT_PASSWORD"],
+                    "paths": ["identity.default_password", "portal.password", "portal.secret", "auth.luks_passphrase"],
+                }
+            },
+            "identity": {"username": "operator", "default_password": sentinel},
+            "portal": {"password": sentinel, "secret": sentinel},
+            "ai": {"api_key": sentinel},
+            "auth": {"luks_passphrase": sentinel},
+            "ports": {"agent_pipe": 8700},
+        }
+        redacted_toml = c.to_toml(c.redact_secrets(merged))
+        check("sentinel redact_secrets: absent from serialized TOML", sentinel not in redacted_toml)
+        shipped_text = (
+            "[identity]\n"
+            f"default_password = '{sentinel}'\n"
+            "[portal]\n"
+            f'password = "{sentinel}"\n'
+            f"secret = '{sentinel}'\n"
+            "[ai]\n"
+            f"api_key = '{sentinel}'\n"
+        )
+        masked_shipped = portal_settings.masked(shipped_text, merged)
+        check("sentinel portal_settings.masked: double & single quoted secrets masked",
+              sentinel not in masked_shipped and masked_shipped.count(c.REDACTED) == 4,
+              masked_shipped)
+
+        # 3) validate_config + config_field_errors failure paths never echo sentinel to errors or logs.
+        bad_syntax = f'[portal]\npassword = "{sentinel}"\n[broken\n'
+        ok_syn, errs_syn = c.validate_config(bad_syntax, merged)
+        check("sentinel validate_config syntax error: fails without leaking sentinel",
+              (not ok_syn) and all(sentinel not in e for e in errs_syn))
+        bad_types = (
+            "[identity]\n"
+            'mios_user = ""\n'
+            f'default_password = "{sentinel}"\n'
+            "[ports]\n"
+            'agent_pipe = "not-a-port"\n'
+            "[portal]\n"
+            f'password = "{sentinel}"\n'
+        )
+        ok_t, errs_t = c.validate_config(bad_types, merged)
+        fields_t = c.config_field_errors(bad_types, merged)
+        check("sentinel validate_config/field_errors: sentinel absent from all error strings",
+              (not ok_t) and sentinel not in str(errs_t) and sentinel not in str(fields_t))
+
+        # 4) authn inbound check on success & failure paths never logs sentinel.
+        orig_bk = authn._BACKEND_KEY
+        try:
+            authn.configure(backend_key=sentinel)
+            check("sentinel authn: valid token succeeds", authn._check_inbound_principal(sentinel) is not None)
+            check("sentinel authn: wrong token fails", authn._check_inbound_principal(sentinel + "-bad") is None)
+        finally:
+            authn.configure(backend_key=orig_bk)
+
+        log_blob = "\n".join(cap.records)
+        check("sentinel logs: zero occurrences in captured mios-agent-pipe logs", sentinel not in log_blob)
+    finally:
+        root_log.removeHandler(cap)
+
 def main():
     t_import()
     t_toml_section()
@@ -123,6 +233,7 @@ def main():
     t_dispatch_num()
     t_constants()
     t_agent_pipe_port()
+    t_sentinel_secret_no_leak()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
