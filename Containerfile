@@ -177,7 +177,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     python3.13 /tmp/build/usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
     chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
-    CTX=/tmp/build /tmp/build/automation/build.sh; \
+    CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
     rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
     bash /.devcontainer/setup-devcontainer.sh --render-shims; \

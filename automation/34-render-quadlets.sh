@@ -8,7 +8,9 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$_self_dir/.." && pwd)"
+# In an image build the scripts live under /tmp/build while phase 33 writes
+# to the image. Render that same tree, leaving the sync projection reusable.
+ROOT="${MIOS_QUADLET_DEPLOY_ROOT:-$(cd "$_self_dir/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$_self_dir/lib/common.sh"
@@ -70,6 +72,17 @@ if ! "$_renderer" --root "$ROOT"; then
     exit 1
 fi
 
+# A successful scan alone cannot prove the generated server argument is usable.
+_k3s="$ROOT/usr/share/containers/systemd/mios-k3s.container"
+if [[ -f "$_k3s" ]]; then
+    _exec="$(grep '^Exec=' "$_k3s" || true)"
+    if [[ ! "$_exec" =~ ^Exec=server[[:blank:]] || "$_exec" == *'$'* ||
+          ! "$_exec" =~ [[:blank:]]--https-listen-port=([0-9]{1,5})([[:blank:]]|$) ]] ||
+       (( 10#${BASH_REMATCH[1]} < 1 || 10#${BASH_REMATCH[1]} > 65535 )); then
+        mios_err "Invalid or unresolved K3s server Exec in $_k3s"
+        exit 1
+    fi
+fi
 mios_ok "Quadlet placeholders rendered"
 
 if [ "$_gen_mode" != off ]; then
