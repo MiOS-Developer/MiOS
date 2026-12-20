@@ -23256,7 +23256,7 @@ Environment = [
   "POSTGRES_DB=${MIOS_PGVECTOR_DB:-mios}",
   "PGDATA=/var/lib/postgresql/data/pgdata"
 ]
-Exec = "postgres -c port=${MIOS_PORTS_PGVECTOR} -c listen_addresses=${MIOS_PG_BIND_ADDR:-127.0.0.1} -c unix_socket_directories=/run/mios-pgvector/socket,/var/run/postgresql -c hba_file=/run/mios-pgvector/pg_hba.conf -c ident_file=/run/mios-pgvector/pg_ident.conf -c log_connections=authentication -c hnsw.iterative_scan=${MIOS_PGVECTOR_HNSW_ITERATIVE_SCAN:-strict_order} -c hnsw.max_scan_tuples=${MIOS_PGVECTOR_HNSW_MAX_SCAN_TUPLES:-20000} -c hnsw.scan_mem_multiplier=${MIOS_PGVECTOR_HNSW_SCAN_MEM_MULTIPLIER:-1}"
+Exec = "postgres -c port=${MIOS_PORTS_PGVECTOR} -c listen_addresses=${MIOS_PG_BIND_ADDR:-127.0.0.1} -c unix_socket_directories=/run/mios-pgvector/socket,/var/run/postgresql -c hba_file=/run/mios-pgvector/pg_hba.conf -c ident_file=/run/mios-pgvector/pg_ident.conf -c log_connections=authentication -c hnsw.iterative_scan=${MIOS_PGVECTOR_HNSW_ITERATIVE_SCAN} -c hnsw.max_scan_tuples=${MIOS_PGVECTOR_HNSW_MAX_SCAN_TUPLES} -c hnsw.scan_mem_multiplier=${MIOS_PGVECTOR_HNSW_SCAN_MEM_MULTIPLIER}"
 Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
 Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 Label = [
@@ -23283,10 +23283,10 @@ EnvironmentFile = "/etc/mios/install.env"
 ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector"
 ExecReload = [
   "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector",
-  "/usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -v ON_ERROR_STOP=1 -q -f /run/mios-pgvector/roles.sql -c 'SELECT pg_reload_conf()'"
+  "/usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR} -U ${MIOS_PGVECTOR_USER} -d ${MIOS_PGVECTOR_DB} -v ON_ERROR_STOP=1 -q -f /run/mios-pgvector/roles.sql -c 'SELECT pg_reload_conf()'"
 ]
 RuntimeDirectory = "mios-pgvector"
-ExecStartPost = "/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -v ON_ERROR_STOP=0 -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -f /docker-entrypoint-initdb.d/10-mios-schema.sql -f /run/mios-pgvector/roles.sql || true'"
+ExecStartPost = "/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector createdb -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} ${MIOS_PGVECTOR_DB:-mios} 2>/dev/null || true; /usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -v ON_ERROR_STOP=0 -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -f /docker-entrypoint-initdb.d/10-mios-schema.sql -f /run/mios-pgvector/roles.sql || true'"
 Restart = "on-failure"
 RestartSec = "10s"
 TimeoutStartSec = "180s"
