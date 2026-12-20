@@ -14,14 +14,27 @@ user="$(_get services.forge.admin_user)"
 repo="$(_get services.forge.initial_repo)"
 # The Forge's one canonical address is [urls].forge (ADR-0016 Decision 1), read
 # as the resolver renders it into install.env; the helper checks it is loopback.
-forge_url="$(python3 - <<'PYURL'
+_mios_lib=""
+for _cand in "${MIOS_LIB:-}" \
+             "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")/../../lib/mios" 2>/dev/null && pwd || true)" \
+             "/usr/lib/mios"; do
+    if [[ -n "$_cand" && -r "$_cand/mios_toml.py" ]]; then
+        _mios_lib="$_cand"
+        break
+    fi
+done
+forge_url="$(python3 - "$_mios_lib" <<'PYURL'
 import sys
-sys.path.insert(0, "/usr/lib/mios")
-import mios_toml
+_lib = sys.argv[1] if len(sys.argv) > 1 else ""
 try:
+    if not _lib:
+        raise ImportError("mios_toml.py not found")
+    sys.path.insert(0, _lib)
+    import mios_toml
     print(mios_toml.resolved_export("MIOS_URLS_FORGE"))
-except KeyError as exc:
-    sys.exit("[git-root-init] FAILED: " + str(exc))
+except (ImportError, KeyError, ValueError) as exc:
+    msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+    sys.exit(f"[git-root-init] FAILED: {msg}")
 PYURL
 )"
 python3 - "$root" "$store" "$source_dir" "$remote" "$user" "$repo" "$forge_url" <<'PYROOT'
