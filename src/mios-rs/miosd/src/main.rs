@@ -5405,8 +5405,12 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
             .collect()
     };
     let list = |key: &str| -> Vec<String> { split(env(key).unwrap_or_default()) };
-    let digits =
-        |v: &String| !v.is_empty() && v.len() <= 5 && v.bytes().all(|c| c.is_ascii_digit());
+    let valid_port = |v: &String| {
+        !v.is_empty()
+            && v.len() <= 5
+            && v.bytes().all(|c| c.is_ascii_digit())
+            && v.parse::<u16>().is_ok_and(|p| p >= 1)
+    };
     let open_tcp = split(env("MIOS_FIREWALL_OPEN_PORTS").ok_or_else(|| {
         "firewall-ports: MIOS_FIREWALL_OPEN_PORTS is not set: the [firewall] projection is absent \
          (was the mios.toml shell projection loaded?)"
@@ -5435,9 +5439,9 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
                         "firewall-ports: {var} key {key:?} has no [ports] entry ({port_var} is not set)"
                     ))
                 }
-                Some(v) if !digits(&v) => {
+                Some(v) if !valid_port(&v) => {
                     return Err(format!(
-                        "firewall-ports: {var} key {key:?} resolves to non-numeric {port_var}={v:?}"
+                        "firewall-ports: {var} key {key:?} resolves to invalid port {port_var}={v:?} (expected 1..=65535)"
                     ))
                 }
                 Some(v) => v,
@@ -5473,7 +5477,7 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
             ]);
         }
     }
-    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(digits) {
+    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(valid_port) {
         plan.push(vec![
             "--zone=public".to_owned(),
             format!("--add-port={dns}/tcp"),
@@ -5837,6 +5841,118 @@ mod firewall_ports_tests {
                 ]
             ]
         );
+    }
+
+    #[test]
+    fn invalid_tcp_and_udp_port_values_are_rejected() {
+        let bad_ports = [
+            "0", "00000", "65536", "70000", "99999", "100000", "", "81x0", "-1", "+80", " 80",
+        ];
+        for (var, key, port_var) in [
+            ("MIOS_FIREWALL_OPEN_PORTS", "cockpit", "MIOS_PORTS_COCKPIT"),
+            ("MIOS_FIREWALL_OPEN_UDP_PORTS", "node", "MIOS_PORTS_NODE"),
+        ] {
+            for bad in bad_ports {
+                let e = with(port_var, Some(bad)).unwrap_err();
+                assert!(
+                    e.contains(var)
+                        && e.contains(key)
+                        && e.contains(port_var)
+                        && e.contains(&format!("{bad:?}")),
+                    "expected error naming {var}, {key}, {port_var}, {bad:?}; got: {e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_ports_reject_before_invoking_backend_shim() {
+        for (port_var, bad) in [
+            ("MIOS_PORTS_COCKPIT", "0"),
+            ("MIOS_PORTS_COCKPIT", "65536"),
+            ("MIOS_PORTS_COCKPIT", "abc"),
+            ("MIOS_PORTS_NODE", "0"),
+            ("MIOS_PORTS_NODE", "65536"),
+            ("MIOS_PORTS_NODE", "abc"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = shim(dir.path(), "ssh samba", 0);
+            let mut env = fixture_env();
+            env.insert(port_var.to_owned(), bad.to_owned());
+            let err = run_firewall_ports_with(&bin, &|k: &str| env.get(k).cloned()).unwrap_err();
+            assert!(err.to_string().contains(port_var), "{err}");
+            assert!(
+                !dir.path().join("log").exists(),
+                "backend shim must not be invoked when {port_var}={bad:?} is invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_valid_ports_1_and_65535_are_accepted_for_tcp_and_udp() {
+        let mut pairs: Vec<(&str, &str)> = FIXTURE
+            .iter()
+            .copied()
+            .filter(|(k, _)| {
+                !matches!(
+                    *k,
+                    "MIOS_PORTS_SSH" | "MIOS_PORTS_COCKPIT" | "MIOS_PORTS_NODE"
+                )
+            })
+            .collect();
+        pairs.extend([
+            ("MIOS_PORTS_SSH", "1"),
+            ("MIOS_PORTS_COCKPIT", "65535"),
+            ("MIOS_PORTS_NODE", "1"),
+        ]);
+        let p = plan(&pairs);
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=1/tcp".to_owned(),
+        ]));
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=65535/tcp".to_owned(),
+        ]));
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=1/udp".to_owned(),
+        ]));
+
+        let p_udp_max = with("MIOS_PORTS_NODE", Some("65535")).expect("65535/udp valid");
+        assert!(p_udp_max.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=65535/udp".to_owned(),
+        ]));
+    }
+
+    #[test]
+    fn adguard_dns_rejects_invalid_ports_and_accepts_boundaries() {
+        for bad in [
+            "0", "00000", "65536", "99999", "", "abc", "-1", "+53", " 53",
+        ] {
+            let p = with("MIOS_PORTS_ADGUARD_DNS", Some(bad)).expect("adguard dns filter");
+            let emitted = p.iter().any(|a| {
+                a.iter().any(|x| x == "--zone=public")
+                    && a.iter().any(|x| x.starts_with("--add-port="))
+            });
+            assert!(
+                !emitted,
+                "invalid MIOS_PORTS_ADGUARD_DNS={bad:?} must not emit zone port rule: {p:?}"
+            );
+        }
+
+        for good in ["1", "65535"] {
+            let p = with("MIOS_PORTS_ADGUARD_DNS", Some(good)).expect("valid adguard boundary");
+            assert!(p.contains(&vec![
+                "--zone=public".to_owned(),
+                format!("--add-port={good}/tcp"),
+            ]));
+            assert!(p.contains(&vec![
+                "--zone=public".to_owned(),
+                format!("--add-port={good}/udp"),
+            ]));
+        }
     }
 }
 
