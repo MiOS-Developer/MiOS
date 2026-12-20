@@ -30,6 +30,7 @@ REQUIRED_QMLS=(
     "Notifications.qml"
     "NotifModel.qml"
     "PortalData.qml"
+    "PortalLoginPopup.qml"
     "Theme.qml"
 )
 
@@ -53,6 +54,37 @@ if grep -q "ShellRoot" "$CONFIG_QML" && \
 else
     _fail "Config.qml missing core shell surface instantiations"
 fi
+
+# 2a. Portal login flow: one PortalData instance feeds the primary-output popup,
+# credentials are submitted through login(), and authenticated data is rendered.
+LOGIN_QML="$QML_DIR/PortalLoginPopup.qml"
+portal_login_component_contract() {
+    local file="$1"
+    grep -Fq 'echoMode: TextInput.Password' "$file" && \
+        grep -Fq 'portalData.login(password)' "$file" && \
+        grep -Fq 'popup.portalData.stats' "$file" && \
+        grep -Fq 'popup.portalData.swarmNodes' "$file" && \
+        ! grep -Eq 'FileView|setText|write' "$file"
+}
+if portal_login_component_contract "$LOGIN_QML" && \
+   grep -Fq 'property QtObject portalData: MiOS.PortalData {}' "$CONFIG_QML" && \
+   grep -Fq 'MiOS.PortalLoginPopup {' "$CONFIG_QML" && \
+   grep -Fq 'portalData: shellRoot.portalData' "$CONFIG_QML" && \
+   grep -Fq 'primaryOutput: modelData === QS.Quickshell.screens[0]' "$CONFIG_QML"; then
+    _pass "Portal login popup calls PortalData.login and displays authenticated stats and swarm data"
+else
+    _fail "Portal login popup is not wired to the shared PortalData session"
+fi
+
+# Negative control: a popup that never calls login() must fail the same contract.
+LOGIN_NEGATIVE="$(mktemp)"
+sed 's/portalData\.login(password)/portalData.refresh()/' "$LOGIN_QML" > "$LOGIN_NEGATIVE"
+if portal_login_component_contract "$LOGIN_NEGATIVE"; then
+    _fail "Portal login contract accepted a popup with its login call removed"
+else
+    _pass "Portal login contract rejects a popup without PortalData.login"
+fi
+rm -f "$LOGIN_NEGATIVE"
 
 # 3. Theme.qml SSOT & FileView bridge
 echo "[test-quickshell-shell] Test 3: SSOT Theme bridge in Theme.qml"
