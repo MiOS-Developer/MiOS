@@ -52,6 +52,32 @@ _violation() {
     VIOLATIONS=$((VIOLATIONS + 1))
     return 1
 }
+
+# A top-level check must either report a violation through _violation or return
+# zero. Capture its output so an otherwise silent non-zero return cannot leave
+# the aggregate VIOLATIONS counter at zero and look like a pass.
+_run_check() {
+    local __name="$1" __before="$VIOLATIONS" __stdout __stderr __rc
+    __stdout="$(mktemp)" || { _violation "$__name could not create a stdout capture" || :; return 0; }
+    __stderr="$(mktemp)" || {
+        rm -f "$__stdout"
+        _violation "$__name could not create a stderr capture" || :
+        return 0
+    }
+    "$__name" >"$__stdout" 2>"$__stderr"
+    __rc=$?
+    cat "$__stdout"
+    cat "$__stderr" >&2
+    if (( __rc != 0 && VIOLATIONS == __before )); then
+        if grep -q '[^[:space:]]' "$__stdout" || grep -q '[^[:space:]]' "$__stderr"; then
+            _violation "$__name exited with status $__rc without recording a gate violation" || :
+        else
+            _violation "$__name exited with status $__rc and no diagnostic" || :
+        fi
+    fi
+    rm -f "$__stdout" "$__stderr"
+    return 0
+}
 _fail() { _violation "$@"; }
 
 _subject_present() {
@@ -5108,7 +5134,7 @@ main() {
             # Same errexit-off posture as the full run, so a check reports every
             # violation instead of dying at the first failing command.
             set +e
-            "$1"
+            _run_check "$1"
             _skip_summary
             set -e
             if [[ "$VIOLATIONS" -eq 0 ]]; then
@@ -5124,317 +5150,317 @@ main() {
     set +e
     _RO_BEFORE="$(_tracked_tree)" || _RO_BEFORE=""
 
-    check_gate_registry
-    check_dead_lane
-    check_retired_models
-    check_structured
-    check_hint_coverage
+    _run_check check_gate_registry
+    _run_check check_dead_lane
+    _run_check check_retired_models
+    _run_check check_structured
+    _run_check check_hint_coverage
 
-    check_module_boundary
-    check_rbac_tiers
-    check_agent_schema
-    check_ai_manifest
-    check_package_registry
-    check_cli_sql_safety
-    check_module_test_coverage
-    check_raw_toml_readers
-    check_capability_manifest
-    check_surface_parity
-    check_no_hardcode
-    check_no_hardcode_version
-    check_no_curl_pipe_sh
-    check_fetch_recorded
-    check_pod_quadlets
-    check_generated_templates
-    check_k3s_workloads
-    check_egress_firewall
-    check_rpm_gpgcheck
-    check_blade_dropins
-    check_fapolicyd_integrity
-    check_fapolicyd_native_trust
-    check_unwired_modules
-    check_cephfs_ssot
-    check_converge_ssot
-    check_hummingbird
-    check_container_ports
-    check_internal_ports_distinct
-    check_bootstrap_sync
-    check_templates_parity
-    check_cross_repo_equivalence
-    check_agent_pipe_budgets
-    check_no_bare_port_literals
-    check_unit_port_float
-    check_dotfiles_projection
-    check_dotfiles_registry_schema
-    check_edge_generators
-    check_edge_status
-    check_verb_backends
-    check_userenv_parity
-    check_globals_ports
-    check_globals_image_parity
-    check_ps_env_parity
-    check_tool_safe_floor
-    check_dag_integrity
-    check_names_registry
-    check_drift_projection
-    check_config_history
-    check_drift_build_catalog
-    check_canonical_bools
-    check_etc_duplicates
-    check_no_mkdir_in_var
-    check_quadlet_privilege
-    check_unit_security
-    check_units_verify
-    check_preset_roster_complete
-    check_var_closure
-    check_lint_is_final
-    check_firstboot_degrade_open
-    check_exec_start_resolves
-    check_vendor_urls
-    check_resolver_twin_parity
-    check_ci_workflow_parity
-    check_resolver_twin_equivalence
-    check_resolver_differential_proptest
-    check_langx_shim_retirement
-    check_template_conformance
-    check_doc_metric_derivation
-    check_template_registry
-    check_kargs_projection
-    check_greenboot_enablement
-    check_greenboot
-    check_chrony_projection
-    check_nut_projection
-    check_fluff_tokens
-    check_coordination_hygiene
-    check_templates_compilation
-    check_impossible_eol_regressions
-    check_deploy_plane
-    check_version_ssot
-    check_cargo_manifest_generated
-    check_root_toml_subset
-    check_toml_projection
-    check_ratchet_direction
-    check_migration_ratchet
-    check_size_ceiling
-    check_task_store
-    check_task_ids
-    check_toolchain_pin
-    check_ai_config_projection
-    check_artifact_prompt
-    check_ai_artifacts
-    check_render_quadlets
-    check_render_extension_coverage
-    check_bake_plan
-    check_bake_plan_integrity
-    check_bake_ref_defaults
-    check_roadmap_index
-    check_cli_eval_safety
-    check_sbom_metadata
-    check_shellcheck
-    check_target_languages
-    check_static_linkage
-    check_curl_retry
-    check_resolver_ssot_refs
-    check_nested_podman_caps
-    check_bake_budget
-    check_clevis_luks
-    check_metal_vfio
-    check_router_parity
-    check_council_gate_ssot
-    check_containerfile_pinned_clones
-    check_firstboot_tier
-    check_bound_image_store
-    check_rechunk_budget
-    check_namespace_census
-    check_python_lint
-    check_agentpipe_mypy
-    check_agentpipe_coverage
-    check_agentpipe_ruff
-    check_test_hermeticity
-    check_negative_test_coverage
-    check_soft_mode_not_committed
-    check_ssot_lint_equivalence
-    check_gate_index
-    check_oci_archive_path
-    check_replaceme_mount_substitution
-    check_kickstart_shell_syntax
-    check_bib_rootfs_label_policy
-    check_offline_install_invariant
-    check_installer_family_roles
-    check_bib_configs_projection
-    check_repo_partition_label_ssot
-    check_bib_single_config_invariant
-    check_artifact_recipes
-    check_build_artifacts_output_dir
-    check_win11_vm_template_xml
-    check_ipa_enroll_projection
-    check_bootc_install_projection
-    check_uki_cmdline_projection
-    check_composefs_projection
-    check_cockpit_projection
-    check_template_self_conformance
-    check_native_lint
-    check_resolver_shell_equivalence
-    check_resolver_ps_equivalence
-    check_cargo_deny
-    check_ps_redirectors
-    check_powershell_parse
-    check_ps_signatures
-    check_windows_exe_provenance
-    check_unpinned_runtime_fetches
-    check_secret_handling
-    check_os_update_timer_enabled
-    check_wsl_distro_resolution
-    check_adhoc_toml_parsers
-    check_no_adhoc_httpx_client
-    check_install_uninstall_symmetry
-    check_ps_port_fallback_ssot
-    check_github_slug_casing
-    check_ps_encoding_and_bom
-    check_unit_dependency_closure
-    check_docs_ratchet
-    check_header_integrity
-    check_condition_fidelity
-    check_libexec_python_shebangs
-    check_db_ssot_export
-    check_pip_audit
-    check_libexec_build_cruft
-    check_floated_env_backed
-    check_migration_toggles
-    check_legibility_ratchet
-    check_grandfather_ceiling
-    check_no_pending_snapshots
-    check_legacy_archive
-    check_cat_ssot
-    check_no_blocking_in_async
-    check_codemode_no_dynamic_exec
-    check_unit_sandbox_floor
-    check_docs_ratchet_monotone
-    check_comment_lex_equivalence
-    check_no_generated_prose_in_resolvers
-    check_manual_generated
-    check_manual_ledger
-    check_comment_landing
-    check_credential_literals
-    check_protected_refs
-    check_names_registry_equivalence
-    check_redact_coverage
-    check_task_schema
-    check_daemon_governor
-    check_manual_links
-    check_doc_port_scheme
+    _run_check check_module_boundary
+    _run_check check_rbac_tiers
+    _run_check check_agent_schema
+    _run_check check_ai_manifest
+    _run_check check_package_registry
+    _run_check check_cli_sql_safety
+    _run_check check_module_test_coverage
+    _run_check check_raw_toml_readers
+    _run_check check_capability_manifest
+    _run_check check_surface_parity
+    _run_check check_no_hardcode
+    _run_check check_no_hardcode_version
+    _run_check check_no_curl_pipe_sh
+    _run_check check_fetch_recorded
+    _run_check check_pod_quadlets
+    _run_check check_generated_templates
+    _run_check check_k3s_workloads
+    _run_check check_egress_firewall
+    _run_check check_rpm_gpgcheck
+    _run_check check_blade_dropins
+    _run_check check_fapolicyd_integrity
+    _run_check check_fapolicyd_native_trust
+    _run_check check_unwired_modules
+    _run_check check_cephfs_ssot
+    _run_check check_converge_ssot
+    _run_check check_hummingbird
+    _run_check check_container_ports
+    _run_check check_internal_ports_distinct
+    _run_check check_bootstrap_sync
+    _run_check check_templates_parity
+    _run_check check_cross_repo_equivalence
+    _run_check check_agent_pipe_budgets
+    _run_check check_no_bare_port_literals
+    _run_check check_unit_port_float
+    _run_check check_dotfiles_projection
+    _run_check check_dotfiles_registry_schema
+    _run_check check_edge_generators
+    _run_check check_edge_status
+    _run_check check_verb_backends
+    _run_check check_userenv_parity
+    _run_check check_globals_ports
+    _run_check check_globals_image_parity
+    _run_check check_ps_env_parity
+    _run_check check_tool_safe_floor
+    _run_check check_dag_integrity
+    _run_check check_names_registry
+    _run_check check_drift_projection
+    _run_check check_config_history
+    _run_check check_drift_build_catalog
+    _run_check check_canonical_bools
+    _run_check check_etc_duplicates
+    _run_check check_no_mkdir_in_var
+    _run_check check_quadlet_privilege
+    _run_check check_unit_security
+    _run_check check_units_verify
+    _run_check check_preset_roster_complete
+    _run_check check_var_closure
+    _run_check check_lint_is_final
+    _run_check check_firstboot_degrade_open
+    _run_check check_exec_start_resolves
+    _run_check check_vendor_urls
+    _run_check check_resolver_twin_parity
+    _run_check check_ci_workflow_parity
+    _run_check check_resolver_twin_equivalence
+    _run_check check_resolver_differential_proptest
+    _run_check check_langx_shim_retirement
+    _run_check check_template_conformance
+    _run_check check_doc_metric_derivation
+    _run_check check_template_registry
+    _run_check check_kargs_projection
+    _run_check check_greenboot_enablement
+    _run_check check_greenboot
+    _run_check check_chrony_projection
+    _run_check check_nut_projection
+    _run_check check_fluff_tokens
+    _run_check check_coordination_hygiene
+    _run_check check_templates_compilation
+    _run_check check_impossible_eol_regressions
+    _run_check check_deploy_plane
+    _run_check check_version_ssot
+    _run_check check_cargo_manifest_generated
+    _run_check check_root_toml_subset
+    _run_check check_toml_projection
+    _run_check check_ratchet_direction
+    _run_check check_migration_ratchet
+    _run_check check_size_ceiling
+    _run_check check_task_store
+    _run_check check_task_ids
+    _run_check check_toolchain_pin
+    _run_check check_ai_config_projection
+    _run_check check_artifact_prompt
+    _run_check check_ai_artifacts
+    _run_check check_render_quadlets
+    _run_check check_render_extension_coverage
+    _run_check check_bake_plan
+    _run_check check_bake_plan_integrity
+    _run_check check_bake_ref_defaults
+    _run_check check_roadmap_index
+    _run_check check_cli_eval_safety
+    _run_check check_sbom_metadata
+    _run_check check_shellcheck
+    _run_check check_target_languages
+    _run_check check_static_linkage
+    _run_check check_curl_retry
+    _run_check check_resolver_ssot_refs
+    _run_check check_nested_podman_caps
+    _run_check check_bake_budget
+    _run_check check_clevis_luks
+    _run_check check_metal_vfio
+    _run_check check_router_parity
+    _run_check check_council_gate_ssot
+    _run_check check_containerfile_pinned_clones
+    _run_check check_firstboot_tier
+    _run_check check_bound_image_store
+    _run_check check_rechunk_budget
+    _run_check check_namespace_census
+    _run_check check_python_lint
+    _run_check check_agentpipe_mypy
+    _run_check check_agentpipe_coverage
+    _run_check check_agentpipe_ruff
+    _run_check check_test_hermeticity
+    _run_check check_negative_test_coverage
+    _run_check check_soft_mode_not_committed
+    _run_check check_ssot_lint_equivalence
+    _run_check check_gate_index
+    _run_check check_oci_archive_path
+    _run_check check_replaceme_mount_substitution
+    _run_check check_kickstart_shell_syntax
+    _run_check check_bib_rootfs_label_policy
+    _run_check check_offline_install_invariant
+    _run_check check_installer_family_roles
+    _run_check check_bib_configs_projection
+    _run_check check_repo_partition_label_ssot
+    _run_check check_bib_single_config_invariant
+    _run_check check_artifact_recipes
+    _run_check check_build_artifacts_output_dir
+    _run_check check_win11_vm_template_xml
+    _run_check check_ipa_enroll_projection
+    _run_check check_bootc_install_projection
+    _run_check check_uki_cmdline_projection
+    _run_check check_composefs_projection
+    _run_check check_cockpit_projection
+    _run_check check_template_self_conformance
+    _run_check check_native_lint
+    _run_check check_resolver_shell_equivalence
+    _run_check check_resolver_ps_equivalence
+    _run_check check_cargo_deny
+    _run_check check_ps_redirectors
+    _run_check check_powershell_parse
+    _run_check check_ps_signatures
+    _run_check check_windows_exe_provenance
+    _run_check check_unpinned_runtime_fetches
+    _run_check check_secret_handling
+    _run_check check_os_update_timer_enabled
+    _run_check check_wsl_distro_resolution
+    _run_check check_adhoc_toml_parsers
+    _run_check check_no_adhoc_httpx_client
+    _run_check check_install_uninstall_symmetry
+    _run_check check_ps_port_fallback_ssot
+    _run_check check_github_slug_casing
+    _run_check check_ps_encoding_and_bom
+    _run_check check_unit_dependency_closure
+    _run_check check_docs_ratchet
+    _run_check check_header_integrity
+    _run_check check_condition_fidelity
+    _run_check check_libexec_python_shebangs
+    _run_check check_db_ssot_export
+    _run_check check_pip_audit
+    _run_check check_libexec_build_cruft
+    _run_check check_floated_env_backed
+    _run_check check_migration_toggles
+    _run_check check_legibility_ratchet
+    _run_check check_grandfather_ceiling
+    _run_check check_no_pending_snapshots
+    _run_check check_legacy_archive
+    _run_check check_cat_ssot
+    _run_check check_no_blocking_in_async
+    _run_check check_codemode_no_dynamic_exec
+    _run_check check_unit_sandbox_floor
+    _run_check check_docs_ratchet_monotone
+    _run_check check_comment_lex_equivalence
+    _run_check check_no_generated_prose_in_resolvers
+    _run_check check_manual_generated
+    _run_check check_manual_ledger
+    _run_check check_comment_landing
+    _run_check check_credential_literals
+    _run_check check_protected_refs
+    _run_check check_names_registry_equivalence
+    _run_check check_redact_coverage
+    _run_check check_task_schema
+    _run_check check_daemon_governor
+    _run_check check_manual_links
+    _run_check check_doc_port_scheme
 
-    check_chrony_ptp_dropin
-    check_renderer_gate_coverage
-    check_smoke_manifest
-    check_negative_coverage
-    check_verb_templates
-    check_pipe_boundaries
-    check_standardize_docs
-    check_sync_wiki
-    check_vllm_name_canonical
-    check_pipe_extraction_parity
-    check_desktop_launchers
-    check_flatpak_overrides
-    check_tmux_theme
-    check_btop_theme
-    check_fastfetch
-    check_guacamole_consistency
-    check_tailnet_publishers
-    check_remote_projections
-    check_k3s_manifests
-    check_k3s_cluster
-    check_wsl_conf_reference
-    check_no_inert_ssot_tables
-    check_profile_integrity
-    check_doc_refs_resolve
-    check_resolver_differential_parity
-    check_generator_host_parity
-    check_v2v_import_ssot
-    check_law_enforcers
-    check_bash_thin_glue_budget
-    check_usr_over_etc
-    check_projection_registry
-    check_projection_coverage
-    check_projector_coverage
-    check_db_seed_coverage
-    check_verb_stub_backends
-    check_account_column_parity
-    check_module_length
-    check_firstboot_provisioners
-    check_schema_consumers
-    check_tasks_status_parity
-    check_agy_tasks
-    check_mios_toml_integrity
-    check_privileged_quadlets_minimal
-    check_container_names
-    check_service_urls
-    check_ports_bound
-    check_blade_coverage
-    check_blade_karg
-    check_blade_reconcile_schema
-    check_no_tailnet_ip_literal
-    check_role_ssot
-    check_port_fallbacks
-    check_node_pool
-    check_metal_vs_hosted
-    check_mios_atlas
-    check_unit_projection
-    check_ssot_consumer_keys
-    check_spec_coverage
-    check_fleet_safety
-    check_adr_index
-    check_vendored_assets_non_stub
-    check_resolved_env_lossless
-    check_install_env_parity
-    check_no_duplicate_value_key
-    check_namespace_bijection
-    check_pipeline_numbering
-    check_value_aliases
-    check_alias_derivation_parity
+    _run_check check_chrony_ptp_dropin
+    _run_check check_renderer_gate_coverage
+    _run_check check_smoke_manifest
+    _run_check check_negative_coverage
+    _run_check check_verb_templates
+    _run_check check_pipe_boundaries
+    _run_check check_standardize_docs
+    _run_check check_sync_wiki
+    _run_check check_vllm_name_canonical
+    _run_check check_pipe_extraction_parity
+    _run_check check_desktop_launchers
+    _run_check check_flatpak_overrides
+    _run_check check_tmux_theme
+    _run_check check_btop_theme
+    _run_check check_fastfetch
+    _run_check check_guacamole_consistency
+    _run_check check_tailnet_publishers
+    _run_check check_remote_projections
+    _run_check check_k3s_manifests
+    _run_check check_k3s_cluster
+    _run_check check_wsl_conf_reference
+    _run_check check_no_inert_ssot_tables
+    _run_check check_profile_integrity
+    _run_check check_doc_refs_resolve
+    _run_check check_resolver_differential_parity
+    _run_check check_generator_host_parity
+    _run_check check_v2v_import_ssot
+    _run_check check_law_enforcers
+    _run_check check_bash_thin_glue_budget
+    _run_check check_usr_over_etc
+    _run_check check_projection_registry
+    _run_check check_projection_coverage
+    _run_check check_projector_coverage
+    _run_check check_db_seed_coverage
+    _run_check check_verb_stub_backends
+    _run_check check_account_column_parity
+    _run_check check_module_length
+    _run_check check_firstboot_provisioners
+    _run_check check_schema_consumers
+    _run_check check_tasks_status_parity
+    _run_check check_agy_tasks
+    _run_check check_mios_toml_integrity
+    _run_check check_privileged_quadlets_minimal
+    _run_check check_container_names
+    _run_check check_service_urls
+    _run_check check_ports_bound
+    _run_check check_blade_coverage
+    _run_check check_blade_karg
+    _run_check check_blade_reconcile_schema
+    _run_check check_no_tailnet_ip_literal
+    _run_check check_role_ssot
+    _run_check check_port_fallbacks
+    _run_check check_node_pool
+    _run_check check_metal_vs_hosted
+    _run_check check_mios_atlas
+    _run_check check_unit_projection
+    _run_check check_ssot_consumer_keys
+    _run_check check_spec_coverage
+    _run_check check_fleet_safety
+    _run_check check_adr_index
+    _run_check check_vendored_assets_non_stub
+    _run_check check_resolved_env_lossless
+    _run_check check_install_env_parity
+    _run_check check_no_duplicate_value_key
+    _run_check check_namespace_bijection
+    _run_check check_pipeline_numbering
+    _run_check check_value_aliases
+    _run_check check_alias_derivation_parity
 
-    check_no_hardcoded_ssot_literal
-    check_bash_phase_ratchet
-    check_libexec_bash_ratchet
-    check_no_silent_tool_skips
-    check_memory_poisoning_scan
-    check_build_tool_dispatch
-    check_signature_policy
-    check_keybind_collisions
-    check_phase_registry
-    check_bake_containerfile
-    check_phase_apply_class
-    check_drift_stubs
-    check_negatives_are_effective
-    check_pipefail_grep_lint
-    check_skip_list_covered
-    check_ai_manifests_fresh
-    check_ai_metadata_fresh
-    check_sync_copies
-    check_ports_category_schema
-    check_globals_generated
-    check_ci_suite_coverage
-    check_doc_near_duplicates
-    check_manpages
-    check_rust_test_coverage
-    check_rust_categories
-    check_header_comment_syntax
-    check_variant_registry
-    check_deploy_formats
-    check_verify_images
-    check_temp_fixture_cleanup
-    check_negatives_registered
-    check_rust_quality
-    check_registrations
-    check_tracked_readable
-    check_leaked_fixtures
-    check_native_twinless
-    check_portal_product
-    check_hex_literal_leak
-    check_portal_home_bundle
-    check_llms_txt
-    check_native_workspace_gated
-    check_units_generated
+    _run_check check_no_hardcoded_ssot_literal
+    _run_check check_bash_phase_ratchet
+    _run_check check_libexec_bash_ratchet
+    _run_check check_no_silent_tool_skips
+    _run_check check_memory_poisoning_scan
+    _run_check check_build_tool_dispatch
+    _run_check check_signature_policy
+    _run_check check_keybind_collisions
+    _run_check check_phase_registry
+    _run_check check_bake_containerfile
+    _run_check check_phase_apply_class
+    _run_check check_drift_stubs
+    _run_check check_negatives_are_effective
+    _run_check check_pipefail_grep_lint
+    _run_check check_skip_list_covered
+    _run_check check_ai_manifests_fresh
+    _run_check check_ai_metadata_fresh
+    _run_check check_sync_copies
+    _run_check check_ports_category_schema
+    _run_check check_globals_generated
+    _run_check check_ci_suite_coverage
+    _run_check check_doc_near_duplicates
+    _run_check check_manpages
+    _run_check check_rust_test_coverage
+    _run_check check_rust_categories
+    _run_check check_header_comment_syntax
+    _run_check check_variant_registry
+    _run_check check_deploy_formats
+    _run_check check_verify_images
+    _run_check check_temp_fixture_cleanup
+    _run_check check_negatives_registered
+    _run_check check_rust_quality
+    _run_check check_registrations
+    _run_check check_tracked_readable
+    _run_check check_leaked_fixtures
+    _run_check check_native_twinless
+    _run_check check_portal_product
+    _run_check check_hex_literal_leak
+    _run_check check_portal_home_bundle
+    _run_check check_llms_txt
+    _run_check check_native_workspace_gated
+    _run_check check_units_generated
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
