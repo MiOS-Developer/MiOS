@@ -90,6 +90,10 @@ try:
     assert re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)*",d["source_ref"])
     assert re.fullmatch(r"[0-9a-f]{40}",d["source_commit"])
     assert d["patch_sha256"] == sys.argv[2]
+    assert isinstance(d["base_image"],str) and d["base_image"]
+    assert isinstance(d["builder_image"],str) and d["builder_image"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["base_digest"])
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["builder_digest"])
     assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["image_digest"])
     assert d["stdin_password"] == 1
 except (OSError,ValueError,KeyError,TypeError,AssertionError): raise SystemExit(1)
