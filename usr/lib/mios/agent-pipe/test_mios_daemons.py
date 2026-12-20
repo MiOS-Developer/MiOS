@@ -1,6 +1,6 @@
-# AI-hint: stdlib unit test for mios_daemons -- single-iteration behaviour of the
-# AI-related: ./mios_daemons.py
-# AI-functions: (tests)
+# AI-hint: Stdlib unit tests for mios_daemons (single-iteration background loop behaviour).
+# AI-related: usr/lib/mios/agent-pipe/mios_daemons.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Stdlib unit tests for the mios_daemons background loops (no network/DB)."""
 
 import asyncio

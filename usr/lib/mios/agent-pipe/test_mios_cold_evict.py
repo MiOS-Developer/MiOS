@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_cold_evict (CONV-09).
-# AI-related: ./mios_cold_evict.py
+# AI-hint: Stdlib unit tests for mios_cold_evict (CONV-09 cold-eviction lifecycle).
+# AI-related: usr/lib/mios/agent-pipe/mios_cold_evict.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 
 import os
 import sys

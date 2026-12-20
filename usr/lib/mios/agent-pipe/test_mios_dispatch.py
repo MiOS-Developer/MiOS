@@ -1,4 +1,5 @@
-# AI-hint: Offline stdlib-assert test for mios_dispatch (the verb->bash dispatch chokepoint).
+# AI-hint: Offline stdlib unit tests for mios_dispatch (verb-to-bash dispatch chokepoint).
+# AI-related: usr/lib/mios/agent-pipe/mios_dispatch.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Stdlib assert-script gates for mios_dispatch -- run: python test_mios_dispatch.py"""
 import asyncio

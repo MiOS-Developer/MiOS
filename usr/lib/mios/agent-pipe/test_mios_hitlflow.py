@@ -1,5 +1,6 @@
-# AI-hint: Stdlib assert-script for mios_hitlflow (R7 security wave) -- the HITL
-# AI-related: mios_hitlflow.py, mios_hitl.py, mios_secset.py
+# AI-hint: Stdlib unit tests for mios_hitlflow (R7 security wave HITL approval flow).
+# AI-related: usr/lib/mios/agent-pipe/mios_hitlflow.py, usr/lib/mios/agent-pipe/mios_hitl.py, usr/lib/mios/agent-pipe/mios_secset.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 
 import asyncio
 import json

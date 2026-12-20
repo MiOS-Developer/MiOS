@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_ctxpack (WS-A5 priority token-budget packer). Pure stdlib, no server.py/DB/pytest.
+# AI-hint: Stdlib unit tests for mios_ctxpack (WS-A5 priority token-budget packer).
+# AI-related: usr/lib/mios/agent-pipe/mios_ctxpack.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_ctxpack (WS-A5)."""
 

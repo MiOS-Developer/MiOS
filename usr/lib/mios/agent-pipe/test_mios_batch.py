@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_batch (WS-A6 batch coalescing). Stdlib + asyncio, no DB/pytest.
+# AI-hint: Stdlib asyncio unit tests for mios_batch (WS-A6 batch coalescing).
+# AI-related: usr/lib/mios/agent-pipe/mios_batch.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_batch (WS-A6)."""
 

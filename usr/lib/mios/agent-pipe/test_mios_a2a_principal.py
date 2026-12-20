@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_a2a_principal (#60 WS-6 signed A2A delegation principal). Pure stdlib, no ...
+# AI-hint: Stdlib unit tests for mios_a2a_principal (signed A2A delegation principal helpers).
+# AI-related: usr/lib/mios/agent-pipe/mios_a2a_principal.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_a2a_principal (signed A2A delegation principal helpers)."""
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_grounding (refactor R2 leaf extraction of the per-turn ENV-GROUNDING cluster)....
+# AI-hint: Stdlib unit tests for mios_grounding (refactor R2 per-turn env grounding).
+# AI-related: usr/lib/mios/agent-pipe/mios_grounding.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_grounding (refactor R2)."""
 

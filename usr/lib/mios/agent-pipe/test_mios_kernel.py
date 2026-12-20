@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_kernel (WS-A11/WS-3 decomposition Stage 1b: the pure Kernel facade). Pure stdlib ...
+# AI-hint: Stdlib unit tests for mios_kernel (WS-A11/WS-3 Stage 1b kernel facade).
+# AI-related: usr/lib/mios/agent-pipe/mios_kernel.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_kernel (WS-A11/WS-3 Stage 1b)."""
 
