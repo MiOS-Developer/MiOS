@@ -42,11 +42,13 @@ class TestTier1FeatureCoverage(unittest.TestCase):
     """Positive controls verifying Requirement R5 in isolation."""
 
     def test_follow_action_show_translucency_formula(self) -> None:
-        """R5.1: Action::Show emits '0.85 override 0.85 override' for 85% frosted glass translucency."""
-        expected_opacity = "0.85 override 0.85 override"
-        lua_cmd = f"hl.dispatch(hl.dsp.window.set_prop({{prop='opacity', value='{expected_opacity}', window=w}}))"
-        self.assertIn("0.85 override 0.85 override", lua_cmd)
-        self.assertNotIn("value='1 override'", lua_cmd, "Must not force 100% opaque window")
+        """Hyprland set_prop applies each alpha independently."""
+        with open(FOLLOW_RS, encoding="utf-8") as f:
+            code = f.read()
+        for prop in ("opacity", "opacity_inactive", "opacity_fullscreen"):
+            self.assertIn(f'"{prop}"', code)
+        self.assertIn('Action::Show => opacity_lua("0.85")', code)
+        self.assertIn('Action::Hide => opacity_lua("0")', code)
 
     def test_window_rule_no_bar_and_preset(self) -> None:
         """R5.2: Window rule for class shaderglass.exe includes hyprbars:no_bar = true and rounding = 28."""
@@ -147,16 +149,11 @@ class TestTier4RealWorldSessionScenario(unittest.TestCase):
     """Source code, SSOT, and live compositor verification once M3 completes."""
 
     def test_source_code_contract_follow_rs(self) -> None:
-        """Verify follow.rs Action::Show has '0.85 override 0.85 override' once M3 completes."""
-        if not os.path.exists(FOLLOW_RS):
-            self.skipTest(f"{FOLLOW_RS} not found")
-        with open(FOLLOW_RS, "r", encoding="utf-8") as f:
+        """Reject window-rule syntax passed as a set_prop scalar."""
+        with open(FOLLOW_RS, encoding="utf-8") as f:
             code = f.read()
-
-        if "0.85 override 0.85 override" not in code:
-            self.skipTest("M3 pending: follow.rs pending worker_m3 changes")
-
-        self.assertIn("0.85 override 0.85 override", code, "follow.rs must emit '0.85 override 0.85 override'")
+        self.assertNotIn("value='0.85 override 0.85 override'", code)
+        self.assertIn("prop='{prop}_override'", code)
 
     def test_ssot_shadow_offset(self) -> None:
         """Verify shadow offset in mios.toml once M3 completes."""
