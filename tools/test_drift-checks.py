@@ -1685,5 +1685,119 @@ class TestNoResidualPlaceholders(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
 
 
+class TestTreeWalkEnumerationContract(unittest.TestCase):
+    """task_2434: every enumeration in drift-checks.py declares git-index vs filesystem-walk,
+    and walk-based checks consistently skip .git, vendored, build caches, and nested repos."""
+
+    def test_contract_covers_every_enumerating_check_and_matches_implementation(self):
+        src = Path(_MOD_PATH).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        lines = src.splitlines()
+        contract = MOD.ENUMERATION_CONTRACT
+        self.assertTrue(contract, "ENUMERATION_CONTRACT must be non-empty")
+
+        discovered = {}
+        raw_walks = []
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef) or not node.name.startswith("check_"):
+                continue
+            seg = "\n".join(lines[node.lineno - 1:node.end_lineno])
+            if "os.walk(" in seg or ".rglob(" in seg:
+                raw_walks.append(node.name)
+            uses_walk = ("_walk_tree(" in seg) or ("_walk_files(" in seg)
+            uses_git = ("ls-files" in seg) or ("_tracked(" in seg) or ("mios_tracked" in seg)
+            if uses_walk or uses_git:
+                self.assertFalse(
+                    uses_walk and uses_git,
+                    f"{node.name} mixes git-index and filesystem-walk without splitting",
+                )
+                discovered[node.name] = "filesystem-walk" if uses_walk else "git-index"
+
+        self.assertEqual(raw_walks, [], f"checks bypassing _walk_tree: {raw_walks}")
+        self.assertEqual(set(contract.keys()), set(discovered.keys()))
+        for name, (mode, why) in contract.items():
+            self.assertIn(mode, ("git-index", "filesystem-walk"), name)
+            self.assertTrue(why and len(why.strip()) >= 15, f"{name}: rationale too terse")
+            self.assertEqual(mode, discovered[name], f"{name}: declared {mode} != actual {discovered[name]}")
+
+    def test_untracked_file_seen_only_by_walk_checks_not_git_index_checks(self):
+        with tempfile.TemporaryDirectory(prefix="mios-t2434-untracked-") as td:
+            root = Path(td)
+            subprocess.run(["git", "init", "-q", td], check=True)
+            subprocess.run(["git", "-C", td, "config", "user.email", "t@mios.test"], check=True)
+            subprocess.run(["git", "-C", td, "config", "user.name", "T"], check=True)
+
+            # Tracked clean files (>= 5 Containerfiles to satisfy corpus floor)
+            (root / "ok.sh").write_text("#!/usr/bin/env bash\n# AI-hint: ok\necho ok\n", encoding="utf-8")
+            cfs = [f"Containerfile.ok{i}" for i in range(5)]
+            for cf in cfs:
+                (root / cf).write_text("FROM scratch\n", encoding="utf-8")
+            subprocess.run(["git", "-C", td, "add", "ok.sh", *cfs], check=True)
+            subprocess.run(["git", "-C", td, "commit", "-q", "-m", "init"], check=True)
+
+            # Untracked defective files matching BOTH a git-index check (header-integrity)
+            # and filesystem-walk checks (containerfile-pinned-clones, ps-encoding-and-bom).
+            (root / "untracked_bad.sh").write_text("# AI-hint: stolen line 1\n#!/usr/bin/env bash\n", encoding="utf-8")
+            (root / "Containerfile.untracked").write_text("RUN git clone https://example.com/repo.git\n", encoding="utf-8")
+            (root / "untracked.ps1").write_bytes("Write-Host 'café'\n".encode("utf-8"))  # non-ASCII without UTF-8 BOM
+
+            env = dict(os.environ, MIOS_DRIFT_ROOT=td)
+
+            # git-index check ignores the untracked defective .sh file
+            r_git = subprocess.run([sys.executable, _MOD_PATH, "header-integrity"],
+                                   env=env, capture_output=True, text=True)
+            self.assertEqual(0, r_git.returncode, r_git.stdout + r_git.stderr)
+            self.assertNotIn("untracked_bad.sh", r_git.stdout + r_git.stderr)
+
+            # filesystem-walk checks see the untracked defective files on disk as documented
+            r_cf = subprocess.run([sys.executable, _MOD_PATH, "containerfile-pinned-clones"],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(1, r_cf.returncode, r_cf.stdout + r_cf.stderr)
+            self.assertIn("Containerfile.untracked", r_cf.stdout + r_cf.stderr)
+
+            r_ps = subprocess.run([sys.executable, _MOD_PATH, "ps-encoding-and-bom"],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(1, r_ps.returncode, r_ps.stdout + r_ps.stderr)
+            self.assertIn("untracked.ps1", r_ps.stdout + r_ps.stderr)
+
+    def test_vendored_cache_and_nested_repo_files_are_skipped_consistently(self):
+        with tempfile.TemporaryDirectory(prefix="mios-t2434-skip-") as td:
+            root = Path(td)
+            # Clean tracked-style baseline (>= 5 Containerfiles for corpus floor)
+            for i in range(5):
+                (root / f"Containerfile.ok{i}").write_text("FROM scratch\n", encoding="utf-8")
+            # Plant defective files inside every skipped subtree (vendored toolchain,
+            # cargo/target caches, .devloop, nested git repo) -- walk checks must ignore them.
+            skipped_dirs = [
+                root / "usr/share/mios/vendored/tool",
+                root / ".cargo/registry/src/crate",
+                root / "target/debug",
+                root / ".devloop/scratch",
+                root / "nested-repo",
+            ]
+            for d in skipped_dirs:
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "Containerfile.bad").write_text("RUN git clone https://example.com/x.git\n", encoding="utf-8")
+                (d / "bad.ps1").write_bytes("Write-Host 'café'\n$x -match '^\\[(.+)\\]'\n".encode("utf-8"))
+            (root / "nested-repo/.git").mkdir()
+
+            env = dict(os.environ, MIOS_DRIFT_ROOT=td)
+            for subcmd in ("containerfile-pinned-clones", "ps-encoding-and-bom", "adhoc-toml-parsers"):
+                r = subprocess.run([sys.executable, _MOD_PATH, subcmd],
+                                   env=env, capture_output=True, text=True)
+                self.assertEqual(0, r.returncode, f"{subcmd} failed on skipped dirs: {r.stdout}{r.stderr}")
+
+            # Negative control: placing the exact same defective files in an active
+            # directory immediately turns each walk check RED.
+            active = root / "tools/active"
+            active.mkdir(parents=True)
+            (active / "Containerfile.bad").write_text("RUN git clone https://example.com/x.git\n", encoding="utf-8")
+            (active / "bad.ps1").write_bytes("Write-Host 'café'\n$x -match '^\\[(.+)\\]'\n".encode("utf-8"))
+            for subcmd in ("containerfile-pinned-clones", "ps-encoding-and-bom", "adhoc-toml-parsers"):
+                r = subprocess.run([sys.executable, _MOD_PATH, subcmd],
+                                   env=env, capture_output=True, text=True)
+                self.assertEqual(1, r.returncode, f"{subcmd} failed to flag active defect")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
