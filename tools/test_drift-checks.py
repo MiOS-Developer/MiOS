@@ -1600,5 +1600,90 @@ class TestStructuredCheck(unittest.TestCase):
             self.assertIn(f"{relative} is tracked but missing", result.stderr)
 
 
+class TestNoResidualPlaceholders(unittest.TestCase):
+    """task_2106: check_no_residual_placeholders guards systemd and Quadlet units."""
+
+    def _run_gate(self, root, extra_env=None):
+        env = dict(os.environ, MIOS_DRIFT_ROOT=str(root), MIOS_DRIFT_CHECK_ROOT=str(root))
+        env.pop("MIOS_DEPLOYED_UNITS", None)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", os.path.join(_ROOT, "automation/98-drift-checks.sh"),
+             "check_no_residual_placeholders"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def _fixture(self):
+        d = tempfile.mkdtemp(prefix="mios-t2106-")
+        self.addCleanup(shutil.rmtree, d, True)
+        root = Path(d)
+        (root / "usr/share/mios").mkdir(parents=True)
+        shutil.copy2(os.path.join(_ROOT, "usr/share/mios/mios.toml"), root / "usr/share/mios/mios.toml")
+        (root / "usr/lib").mkdir(parents=True)
+        os.symlink(os.path.join(_ROOT, "usr/lib/mios"), root / "usr/lib/mios")
+        (root / "usr/lib/systemd/system").mkdir(parents=True)
+        (root / "usr/share/containers/systemd").mkdir(parents=True)
+        return root
+
+    def test_real_tree_passes(self):
+        r = self._run_gate(_ROOT)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("no residual un-allowlisted ${MIOS_*} placeholders", r.stdout)
+
+    def test_unallowlisted_placeholder_in_service_fails(self):
+        root = self._fixture()
+        (root / "usr/lib/systemd/system/bad.service").write_text(
+            "[Service]\nEnvironment=PORT=${MIOS_PORT_FOO}\n", encoding="utf-8"
+        )
+        r = self._run_gate(root)
+        self.assertNotEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("MIOS_PORT_FOO", r.stdout + r.stderr)
+
+    def test_default_syntax_on_execstart_fails_when_not_in_ssot(self):
+        root = self._fixture()
+        (root / "usr/lib/systemd/system/bad-exec.service").write_text(
+            "[Service]\nEnvironmentFile=-/run/x.env\nExecStart=/bin/true ${MIOS_PORT_FOO:-8643}\n",
+            encoding="utf-8",
+        )
+        r = self._run_gate(root)
+        self.assertNotEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("MIOS_PORT_FOO", r.stdout + r.stderr)
+
+    def test_residual_placeholder_in_quadlet_fails(self):
+        root = self._fixture()
+        (root / "usr/share/containers/systemd/bad.container").write_text(
+            "[Container]\nPublishPort=127.0.0.1:${MIOS_PORTS_AGENT_PIPE:-8700}:8700\n",
+            encoding="utf-8",
+        )
+        r = self._run_gate(root)
+        self.assertNotEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("bad.container", r.stdout + r.stderr)
+
+    def test_deployed_mode_rejects_even_ssot_placeholder(self):
+        root = self._fixture()
+        (root / "usr/lib/systemd/system/unrendered.service").write_text(
+            "[Service]\nEnvironment=P=${MIOS_PORTS_AGENT_PIPE:-8700}\n", encoding="utf-8"
+        )
+        self.assertEqual(0, self._run_gate(root).returncode)
+        r = self._run_gate(root, {"MIOS_DEPLOYED_UNITS": "1"})
+        self.assertNotEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("deployed unit tree", r.stdout + r.stderr)
+
+    def test_shell_escaped_and_bare_runtime_exec_exemptions_pass(self):
+        root = self._fixture()
+        (root / "usr/lib/systemd/system/ok.service").write_text(
+            "# comment mentioning ${MIOS_PORT_FOO}\n"
+            "[Service]\n"
+            "EnvironmentFile=-/run/ok.env\n"
+            "ExecStart=/bin/sh -c 'echo $${MIOS_PORT_FOO}' ${MIOS_RUNTIME_ONLY}\n",
+            encoding="utf-8",
+        )
+        r = self._run_gate(root)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

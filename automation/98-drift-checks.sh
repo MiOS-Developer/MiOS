@@ -950,6 +950,131 @@ check_container_ports() {
     fi
 }
 
+# --- task_2106: no un-allowlisted residual ${MIOS_*} placeholders in systemd or Quadlet units ---
+check_no_residual_placeholders() {
+    _need_python || return 0
+    local out
+    if out="$(MIOS_RESOLVER_NATIVE=0 python3 - "$ROOT" <<'PYEOF' 2>&1
+import os, re, sys, tomllib
+
+root = sys.argv[1]
+ssot_path = os.path.join(root, "usr/share/mios/mios.toml")
+if not os.path.isfile(ssot_path):
+    print(f"{ssot_path}: missing SSOT")
+    sys.exit(1)
+
+with open(ssot_path, "rb") as fh:
+    data = tomllib.load(fh)
+
+lib_dir = os.path.join(root, "usr/lib/mios")
+if os.path.isdir(lib_dir) and lib_dir not in sys.path:
+    sys.path.insert(0, lib_dir)
+import mios_toml  # noqa: E402
+
+exports = set(mios_toml.emit_exports(mios_toml.derive_ports(data)).keys())
+qr = data.get("build", {}).get("quadlet_render", {})
+render_exts = set(qr.get("extensions") or [])
+rt_directives = set(qr.get("runtime_ref_directives") or [
+    "ExecStart", "ExecStartPre", "ExecStartPost",
+    "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
+])
+gen_marker = qr.get("generated_marker") or "DO NOT EDIT -- regenerate via"
+
+deployed = (
+    os.environ.get("MIOS_DEPLOYED_UNITS") == "1"
+    or os.path.realpath(root) == "/"
+)
+
+# Unescaped ${MIOS_*} (skip systemd $$ shell escapes like $${MIOS_FOO}).
+tok_re = re.compile(r"(?<!\$)\$\{(MIOS_[A-Za-z0-9_]+)(:-[^}]*)?\}")
+quadlet_dirs = ("usr/share/containers/systemd", "etc/containers/systemd")
+scan_dirs = ("usr/lib/systemd/system", *quadlet_dirs)
+
+violations = []
+scanned = 0
+for rel_dir in scan_dirs:
+    base = os.path.join(root, rel_dir)
+    if not os.path.isdir(base):
+        continue
+    is_quadlet_tree = rel_dir in quadlet_dirs
+    for dp, ds, fs in os.walk(base):
+        ds.sort()
+        for fn in sorted(fs):
+            path = os.path.join(dp, fn)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            scanned += 1
+            if "${MIOS_" not in text:
+                continue
+            lines = text.splitlines()
+            is_generated = any(gen_marker in ln for ln in lines[:5])
+            in_service = False
+            has_service_env = False
+            for ln in lines:
+                s = ln.strip()
+                if s.startswith("[") and s.endswith("]"):
+                    in_service = (s == "[Service]")
+                elif in_service and (s.startswith("Environment=") or s.startswith("EnvironmentFile=")):
+                    has_service_env = True
+
+            ext = os.path.splitext(fn)[1].lstrip(".")
+            rel = os.path.relpath(path, root)
+            in_rt = False
+            for lineno, ln in enumerate(lines, 1):
+                s = ln.strip()
+                if s.startswith(("#", ";")):
+                    continue
+                if not in_rt:
+                    directive = s.split("=", 1)[0].strip() if "=" in s else ""
+                    in_rt = has_service_env and (directive in rt_directives)
+                protected = in_rt
+                if not ln.rstrip().endswith("\\"):
+                    in_rt = False
+                for m in tok_re.finditer(ln):
+                    var = m.group(1)
+                    has_default = m.group(2) is not None
+                    # Bare ${MIOS_*} on [Service] Exec* with Environment=/EnvironmentFile=
+                    # is expanded by systemd at runtime (never :- defaults).
+                    if protected and not has_default:
+                        continue
+                    # In a source checkout (non-deployed), systemd render-source units
+                    # under usr/lib/systemd/system whose extension is rendered by stage 34
+                    # may carry SSOT-exported placeholders.
+                    if (
+                        not deployed
+                        and not is_quadlet_tree
+                        and not is_generated
+                        and ext in render_exts
+                        and var in exports
+                    ):
+                        continue
+                    if deployed:
+                        reason = "unrendered placeholder in deployed unit tree"
+                    elif is_quadlet_tree or is_generated:
+                        reason = "residual placeholder in rendered/generated Quadlet unit"
+                    elif ext not in render_exts:
+                        reason = f"extension .{ext or '<none>'} is not in [build.quadlet_render].extensions"
+                    else:
+                        reason = f"{var} is not exported by the SSOT"
+                    violations.append(f"{rel}:{lineno}: residual placeholder {m.group(0)} ({reason})")
+
+if violations:
+    print("\n".join(violations))
+    sys.exit(1)
+print(f"no residual un-allowlisted ${{MIOS_*}} placeholders ({scanned} unit/Quadlet files checked)")
+PYEOF
+    )"; then
+        echo "[98-drift-checks]   $out"
+    else
+        _violations_from "" "$out"
+    fi
+}
+
 # --- ADR-0012 (floats from the SSOT): no [ports].*_internal equals its published sibling ---
 # The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
 check_internal_ports_distinct() {
@@ -5185,6 +5310,7 @@ main() {
     _run_check check_converge_ssot
     _run_check check_hummingbird
     _run_check check_container_ports
+    _run_check check_no_residual_placeholders
     _run_check check_internal_ports_distinct
     _run_check check_bootstrap_sync
     _run_check check_templates_parity
