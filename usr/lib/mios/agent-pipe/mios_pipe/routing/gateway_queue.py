@@ -71,7 +71,7 @@ class DispatchTool(Tool):
                 recipe_args["os"] = kwargs["os"]
             coro = dispatch_mios_verb("os_recipe", recipe_args)
         elif self.kind == "skill":
-            from mios_skills import execute_skill
+            from mios_pipe.routing.skills import execute_skill
             real = self.name[len("mios_skill__"):]
             coro = execute_skill(real, kwargs)
         else:
