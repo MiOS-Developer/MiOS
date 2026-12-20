@@ -590,7 +590,7 @@ show-user-space:
     @echo "  Data:    ${XDG_DATA_HOME:-$HOME/.local/share}/mios/"
     @echo "  Cache:   ${XDG_CACHE_HOME:-$HOME/.cache}/mios/"
     @echo "  State:   ${XDG_STATE_HOME:-$HOME/.local/state}/mios/"
-    @echo "  Runtime: ${XDG_RUNTIME_DIR:-/run/user/$}/mios/"
+    @echo "  Runtime: ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mios/"
     @echo ""
     @echo "Configuration:"
     @if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/mios/mios.toml" ]; then \
