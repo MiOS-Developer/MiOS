@@ -2811,12 +2811,10 @@ impl Supervisor {
             c.cleanup();
             Some(c)
         };
-        let (set, remove) = wine::env(&self.cfg, token_file.as_deref());
-        let mut cmd = Command::new(&self.cfg.wine.binary);
+        let mut cmd = wine::command(&self.cfg.wine.binary, &self.cfg, token_file.as_deref());
         cmd.arg(tree.dir.join(&self.cfg.exe))
             .args(&self.cfg.launch_args)
             .args(profile_arg.iter())
-            .envs(set)
             .current_dir(wine::prefix_dir(&self.cfg))
             .stdin(Stdio::null());
         if let Some(sf) = &size_file {
@@ -2828,9 +2826,6 @@ impl Supervisor {
         if let Some(rf) = &selected_file {
             cmd.env("MIOS_WINECAP_SELECTED_FILE", rf)
                 .env("MIOS_WINECAP_FRAME_FILE", rf.with_extension("frame"));
-        }
-        for k in remove {
-            cmd.env_remove(k);
         }
         let child = match cmd.spawn() {
             Ok(c) => c,
