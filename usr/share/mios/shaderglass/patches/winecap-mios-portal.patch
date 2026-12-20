@@ -1,5 +1,5 @@
 diff --git a/WineCap/screencast.c b/WineCap/screencast.c
-index 9009415..44c05e1 100644
+index 9009415..05fda41 100644
 --- a/WineCap/screencast.c
 +++ b/WineCap/screencast.c
 @@ -31,6 +31,7 @@ Based on: screencast-portal.c
@@ -141,7 +141,15 @@ index 9009415..44c05e1 100644
  struct
  {
  	GDBusConnection *connection;
-@@ -173,6 +298,12 @@ static void on_start_response_received_cb(GVariant *parameters, void *user_data)
+@@ -61,6 +186,7 @@ struct
+ 	bool cursor;
+ 	PIPEWIRE_CALLBACK_FUNC callback;
+ 	bool error;
++	bool reselect;
+ } sc;
+ 
+ static uint32_t get_available_capture_types()
+@@ -173,6 +299,12 @@ static void on_start_response_received_cb(GVariant *parameters, void *user_data)
  	}
  
  	g_variant_iter_loop(&iter, "(u@a{sv})", &sc.pipewire_node, &stream_properties);
@@ -154,7 +162,7 @@ index 9009415..44c05e1 100644
  	info("Source selected, setting up ScreenCast");
  	open_pipewire_remote();
  }
-@@ -244,22 +375,37 @@ static void select_source()
+@@ -244,22 +376,37 @@ static void select_source()
  {
  	GVariantBuilder builder;
  	uint32_t available_cursor_modes;
@@ -180,7 +188,7 @@ index 9009415..44c05e1 100644
  	else
  		g_variant_builder_add(&builder, "{sv}", "cursor_mode", g_variant_new_uint32(PORTAL_CURSOR_MODE_HIDDEN));
  
-+	if (getenv("MIOS_WINECAP_TOKEN_FILE"))
++	if (!sc.reselect && getenv("MIOS_WINECAP_TOKEN_FILE"))
 +	{
 +		char *restore_token = mios_read_token();
 +		g_variant_builder_add(&builder, "{sv}", "persist_mode", g_variant_new_uint32(2));
@@ -194,11 +202,47 @@ index 9009415..44c05e1 100644
  	g_dbus_proxy_call(sc.screencast_proxy, "SelectSources",
  					  g_variant_new("(oa{sv})", sc.session_handle, &builder), G_DBUS_CALL_FLAGS_NONE, -1,
  					  sc.cancellable, on_source_selected_cb, NULL);
+@@ -423,6 +570,7 @@ void screencast_start(int type, bool cursor, PIPEWIRE_CALLBACK_FUNC callback)
+ 	sc.cursor = cursor;
+ 	sc.callback = callback;
+ 	sc.error = false;
++	sc.reselect = false;
+ 
+ 	g_idle_add(pw_start_proxy, NULL);
+ }
+@@ -444,11 +592,26 @@ void screencast_stop()
+ 		g_clear_pointer(&sc.session_handle, g_free);
+ 	}
+ 
+-	g_idle_add(pw_stop_proxy, NULL);
++	if (g_main_context_is_owner(g_main_context_default()))
++		pipewire_stop();
++	else
++		g_idle_add(pw_stop_proxy, NULL);
+ 	g_cancellable_cancel(sc.cancellable);
+ 	g_clear_object(&sc.cancellable);
+ }
+ 
++/* A native remap needs a new toplevel handle. Never restore a class
++ * token here: use the supervisor's identity-checked one-shot selection. */
++bool screencast_reselect(void)
++{
++	if (!sc.session_handle || !sc.cancellable || !sc.callback)
++		return false;
++	screencast_stop();
++	screencast_start(sc.type, sc.cursor, sc.callback);
++	sc.reselect = true;
++	return true;
++}
++
+ void screencast_destroy()
+ {
+ 	if (sc.main_loop)
 diff --git a/WineCap/WineCap.c b/WineCap/WineCap.c
-index 713470a..ea7c635 100644
+index 713470a..edcc2bc 100644
 --- a/WineCap/WineCap.c
 +++ b/WineCap/WineCap.c
-@@ -17,12 +17,235 @@
+@@ -17,12 +17,269 @@ static int sActive = 0;
  static void *sContext = NULL;
  static int sType = 0;
  
@@ -329,6 +373,33 @@ index 713470a..ea7c635 100644
 +    rename(tmp, path);
 +}
 +
++/* Retire the old source on its own GLib loop. Only acknowledge once
++ * the old callbacks are disconnected and the frame gate is closed. */
++struct mios_renewal {
++    char *ack;
++    unsigned long long seq;
++};
++static void mios_frame(int valid);
++static GMutex mios_capture_lock;
++
++static gboolean mios_recapture(gpointer arg)
++{
++    struct mios_renewal *request = arg;
++    char reply[96];
++    g_mutex_lock(&mios_capture_lock);
++    if (g_atomic_int_get(&sActive) && screencast_reselect()) {
++        mios_frame(0);
++        snprintf(reply, sizeof(reply), "%llu ok recapturing\n", request->seq);
++    } else {
++        snprintf(reply, sizeof(reply), "%llu error no active stream\n", request->seq);
++    }
++    g_mutex_unlock(&mios_capture_lock);
++    mios_write_file(request->ack, reply);
++    g_free(request->ack);
++    g_free(request);
++    return G_SOURCE_REMOVE;
++}
++
 +static __stdcall DWORD mios_command_thread(LPVOID unused)
 +{
 +    const char *path = g_getenv("MIOS_WINECAP_COMMAND_FILE");
@@ -362,6 +433,13 @@ index 713470a..ea7c635 100644
 +        unlink(work);
 +        if (sscanf(line, "%llu %31s", &seq, verb) != 2)
 +            continue;
++        if (!strcmp(verb, "recapture")) {
++            struct mios_renewal *request = g_new(struct mios_renewal, 1);
++            request->ack = g_strdup(ack);
++            request->seq = seq;
++            g_idle_add(mios_recapture, request);
++            continue;
++        }
 +        if (!strcmp(verb, "save"))
 +            id = MIOS_ID_PROCESSING_SETASDEFAULT;
 +        else if (!strcmp(verb, "next"))
@@ -422,11 +500,9 @@ index 713470a..ea7c635 100644
  static void PipeWireCallback(void *data, int width, int height, int pitch)
  {
 -    if (!sActive)
--        return;
--
 +    if (!g_atomic_int_get(&sActive))
-+        return;
-+
+         return;
+ 
 +    if (!data || width <= 0 || height <= 0 || pitch / 4 < width) {
 +        mios_frame(0);
 +        return;
@@ -437,7 +513,7 @@ index 713470a..ea7c635 100644
  }
  
  static __stdcall DWORD ScreenCastThreadFunc(LPVOID ptr)
-@@ -45,19 +268,21 @@
+@@ -45,19 +302,21 @@ CAPTURELIB_API HRESULT WINECAP_CaptureLibInit()
          return E_FAIL;
      }
      info("ScreenCast initialized!");
@@ -461,7 +537,7 @@ index 713470a..ea7c635 100644
  
      if (!sInit)
      {
-@@ -71,9 +296,10 @@
+@@ -71,11 +330,14 @@ CAPTURELIB_API HRESULT WINECAP_CaptureLibStart(UINT type, UINT cursor, CAPTURE_C
  CAPTURELIB_API HRESULT WINECAP_CaptureLibStop()
  {
      info("Stop");
@@ -469,11 +545,15 @@ index 713470a..ea7c635 100644
 +    if (!g_atomic_int_get(&sActive))
          return E_FAIL;
 -    sActive = 0;
++    g_mutex_lock(&mios_capture_lock);
 +    g_atomic_int_set(&sActive, 0);
 +    mios_frame(0);
  
      screencast_stop();
++    g_mutex_unlock(&mios_capture_lock);
      return S_OK;
+ }
+ 
 diff --git a/WineCap/Makefile b/WineCap/Makefile
 index 199fe15..4f9edeb 100644
 --- a/WineCap/Makefile
@@ -492,3 +572,32 @@ index 199fe15..4f9edeb 100644
  	mv WineCap.dll.so WineCap.dll
  
  run: all
+diff --git a/WineCap/screencast.h b/WineCap/screencast.h
+index df41404..2c78945 100644
+--- a/WineCap/screencast.h
++++ b/WineCap/screencast.h
+@@ -10,5 +10,6 @@ GNU General Public License v3.0
+ int screencast_init();
+ void screencast_run();
+ void screencast_start(int type, bool cursor, PIPEWIRE_CALLBACK_FUNC callback);
++bool screencast_reselect(void);
+ void screencast_stop();
+ void screencast_destroy();
+diff --git a/WineCap/pipewire.c b/WineCap/pipewire.c
+index 718ae99..b86f566 100644
+--- a/WineCap/pipewire.c
++++ b/WineCap/pipewire.c
+@@ -294,7 +294,12 @@ void pipewire_stop()
+     pw_stream_destroy(data.stream);
+     data.stream = NULL;
+   }
+-  data.pw_core = NULL;
++  if (data.pw_core)
++  {
++    spa_hook_remove(&data.core_listener);
++    pw_core_disconnect(data.pw_core);
++    data.pw_core = NULL;
++  }
+   if (data.pipewire_fd)
+   {
+     close(data.pipewire_fd);

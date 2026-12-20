@@ -1761,6 +1761,7 @@ impl WindowIdentity {
 #[derive(Debug, PartialEq)]
 enum TargetState {
     Live,
+    Remapped,
     Waiting,
     Gone,
 }
@@ -1784,8 +1785,11 @@ fn observe_target(
         return TargetState::Gone;
     }
     if mapped {
-        *missing = None;
-        TargetState::Live
+        if missing.take().is_some() {
+            TargetState::Remapped
+        } else {
+            TargetState::Live
+        }
     } else {
         missing.get_or_insert(now);
         TargetState::Waiting
@@ -1882,6 +1886,7 @@ struct Pane {
     launched: Instant,
     setup: bool,
     missing_since: Option<Instant>,
+    refreshing_since: Option<Instant>,
     follower: Follower,
     token_file: Option<PathBuf>,
     token_seed: Option<(u64, u64)>,
@@ -2666,7 +2671,9 @@ impl Supervisor {
             ) {
                 Ok(true) => self.panes[i].request = None,
                 Ok(false) => {
-                    if p.launched.elapsed() >= self.cfg.capture.request_ttl {
+                    if p.refreshing_since.unwrap_or(p.launched).elapsed()
+                        >= self.cfg.capture.request_ttl
+                    {
                         self.log(&format!("{}: capture selection did not complete before request expiry; stopping pane", p.target));
                         self.close_pane_with(i, true);
                     }
@@ -2774,6 +2781,7 @@ impl Supervisor {
         let request = if self.cfg.capture.picker == PickerMode::Mios {
             let req = picker::Request {
                 target: target.to_owned(),
+                identity: None,
                 expires_ms: picker::now_ms() + self.cfg.capture.request_ttl.as_millis() as u64,
                 supervisor_pid: std::process::id(),
             };
@@ -2860,6 +2868,7 @@ impl Supervisor {
             launched: Instant::now(),
             setup,
             missing_since: None,
+            refreshing_since: None,
             follower: Follower::new(),
             token_file,
             token_seed,
@@ -3116,6 +3125,37 @@ impl Supervisor {
         self.hypr3d
     }
 
+    // A remapped XWayland window may retain its native identity but lose the
+    // portal stream. Renew only the capture, never the pane or its focus.
+    fn refresh_capture(&mut self, i: usize, now: Instant) -> Result<(), String> {
+        let p = &mut self.panes[i];
+        let id = &p.target_identity;
+        let selected = p.selected_file.as_deref().ok_or("missing selection path")?;
+        if self.cfg.capture.picker != PickerMode::Mios
+            || !id.can_resume()
+            || !selected.with_extension("frame").is_file()
+            || !capture_ready(selected)
+        {
+            return Err("no renewable MiOS stream".into());
+        }
+        let cmd = p.command.as_mut().ok_or("no WineCap command channel")?;
+        // The ACK is sent from the stream thread after retiring the old
+        // PipeWire source and invalidating the frame flag.
+        std::fs::remove_file(selected).map_err(|e| e.to_string())?;
+        let req = picker::Request {
+            target: id.address.clone(),
+            identity: Some((id.pid, id.stable_id.clone())),
+            supervisor_pid: std::process::id(),
+            expires_ms: picker::now_ms() + self.cfg.capture.request_ttl.as_millis() as u64,
+        };
+        p.token_seed = p.token_file.as_deref().and_then(picker::token_generation);
+        p.request = Some(picker::write_request(&runtime_root()?, &req)?);
+        p.refreshing_since = Some(now);
+        cmd.run("recapture", self.cfg.state.save_timeout)?;
+        p.follower.reset();
+        Ok(())
+    }
+
     /// Follow every mapped pane; returns the delay until the next tick.
     fn tick(&mut self) -> Duration {
         let now = Instant::now();
@@ -3186,6 +3226,7 @@ impl Supervisor {
                 continue;
             };
             let p = &mut self.panes[i];
+            let gap = p.missing_since;
             match observe_target(
                 &p.target_identity,
                 target.as_ref(),
@@ -3207,7 +3248,33 @@ impl Supervisor {
                     }
                     continue;
                 }
+                TargetState::Remapped => {
+                    // Preserve launch_next's single outstanding selection.
+                    if self.panes.iter().any(|p| p.request.is_some()) {
+                        let p = &mut self.panes[i];
+                        p.missing_since = gap;
+                        let step = p.follower.wait_hidden(&self.cfg.follow, owned);
+                        if !step.actions.is_empty() {
+                            evals.push(follow::actions_lua(&w, &target_addr, &step.actions));
+                        }
+                        continue;
+                    }
+                    if let Err(e) = self.refresh_capture(i, now) {
+                        self.log(&format!("{target_addr}: recapture failed: {e}"));
+                        self.close_pane_with(i, true);
+                        continue;
+                    }
+                }
                 TargetState::Live => {}
+            }
+            let p = &mut self.panes[i];
+            if let Some(start) = p.refreshing_since {
+                if p.selected_file.as_deref().is_some_and(capture_ready) {
+                    p.refreshing_since = None;
+                } else if now.saturating_duration_since(start) >= self.cfg.capture.request_ttl {
+                    self.close_pane_with(i, true);
+                    continue;
+                }
             }
             if !owned.mapped {
                 p.follower.reset();
@@ -3231,7 +3298,8 @@ impl Supervisor {
                 }
                 None => self.panes[i].layer_sent = 0,
             }
-            let pending = !self.panes[i].setup && self.awaiting_frame(i);
+            let pending = self.panes[i].refreshing_since.is_some()
+                || (!self.panes[i].setup && self.awaiting_frame(i));
             let dragging = self.panes[i].setup && pointer_down;
             self.panes[i].follower.set_dragging(dragging);
             let step = self.panes[i].follower.step(
@@ -3565,7 +3633,12 @@ mod tests {
         assert_eq!(observe_target(&id, None, &mut gap, t), Waiting);
         assert_eq!(
             observe_target(&id, Some(&w), &mut gap, t + Duration::from_secs(1)),
-            Live
+            Remapped
+        );
+        assert_eq!(
+            observe_target(&id, Some(&w), &mut gap, t),
+            Live,
+            "only one renewal"
         );
         assert!(gap.is_none());
         w.mapped = false;
