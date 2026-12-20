@@ -262,6 +262,33 @@ build_image_with_retry "$_forge_image" "/usr/share/mios/forge" \
   --build-arg "PATCH_SHA256=$_forge_patch_sha" --build-arg "BUILD_JOBS=$_forge_jobs" \
   --build-arg "GO_MEMORY_LIMIT=$_forge_go_memory"
 
+# Reject a successful build that did not retain the exact source and patch provenance.
+_forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{.Digest}}')"
+[[ "$_forge_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { log "ERROR: Forge image digest is invalid"; exit 1; }
+_forge_labels="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{json .Labels}}')"
+python3 - "$_forge_labels" "$_forge_ref" "$_forge_commit" "$_forge_patch_sha" <<'PYVERIFYFORGE' || { log "ERROR: Forge image provenance labels mismatch"; exit 1; }
+import json,sys
+l=json.loads(sys.argv[1])
+assert l.get("org.mios.forge.source-ref")==sys.argv[2]
+assert l.get("org.mios.forge.source-commit")==sys.argv[3]
+assert l.get("org.mios.forge.patch-sha256")==sys.argv[4]
+assert l.get("org.mios.forge.stdin-password")=="1"
+PYVERIFYFORGE
+_forge_receipt="${MIOS_FORGE_BUILD_RECEIPT:-/usr/share/mios/artifacts/sbom/forge-build.json}"
+install -d -m 0755 "$(dirname "$_forge_receipt")"
+python3 - "$_forge_receipt" "$_forge_ref" "$_forge_commit" "$_forge_patch_sha" "$_forge_digest" <<'PYRECEIPTFORGE'
+import json,os,sys,tempfile
+path,ref,commit,patch,digest=sys.argv[1:]
+payload={"source_ref":ref,"source_commit":commit,"patch_sha256":patch,"image_digest":digest,"stdin_password":1}
+fd,tmp=tempfile.mkstemp(prefix=".forge-build.",dir=os.path.dirname(path),text=True)
+try:
+    with os.fdopen(fd,"w",encoding="utf-8") as stream:
+        json.dump(payload,stream,sort_keys=True); stream.write("\n"); stream.flush(); os.fsync(stream.fileno())
+    os.chmod(tmp,0o644); os.replace(tmp,path)
+finally:
+    if os.path.exists(tmp): os.unlink(tmp)
+PYRECEIPTFORGE
+
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
 # Validate every local producer output before changing any SBOM or provenance file.
 _sbom_images=("localhost/mios-base:latest" "localhost/mios-sys:latest" "localhost/mios-cuda:latest"
