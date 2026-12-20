@@ -887,6 +887,27 @@ bootc_install() {
     # with --bootloader=none bootc does not make it.
     mount -o remount,rw "$mnt"
     mkdir -p "$mnt/boot/efi"
+
+    local etc host
+    etc="$(etc_of "$mnt")"
+    # Static hostname on the installed root. bootc install does not carry the
+    # image's /etc/hostname (it is machine-specific), so a fresh PS5 came up as
+    # the base image's fallback name and Bluetooth advertised it; set it from
+    # SSOT [ps5].hostname here so the node name is right on first boot.
+    host="$(cfg hostname mios-ps5)"
+    printf '%s\n' "$host" | put "$etc/hostname" 0644
+    # The PS5 is a console: game controllers must pair without a desktop prompt.
+    # Make the adapter auto-powered and pairable by default. [ps5].bt_always_pairable
+    # and [ps5].bt_auto_enable override these in an overlay.
+    put "$etc/bluetooth/main.conf" 0644 <<EOF
+# Written by mios-ps5 bootc_install from SSOT [ps5].bt_*.
+[General]
+AlwaysPairable=$(cfg bt_always_pairable true)
+
+[Policy]
+AutoEnable=$(cfg bt_auto_enable true)
+EOF
+    log "staged hostname '$host' and Bluetooth defaults under $etc"
 }
 
 check_free_disk() {
