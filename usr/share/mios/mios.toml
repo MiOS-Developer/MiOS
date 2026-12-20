@@ -15018,9 +15018,13 @@ remote = "same"                             # every output, local or remote/mobi
 #   now gets a frame that fails. The rest of the 0.56.2 series is upstream in 0.57.2: a window without a live monitor
 #   (a pinned window whose output was removed) is refused by newSession, init() stops a session with no monitor
 #   instead of dereferencing it, the monitor-changed listener survives no monitor, and an inactive session is never kept.
+#   hyprland-surface-decorations.patch: typed layer and surface events for the matching HyprGlass build.
+#   Install this compositor and the plugin together. The new interface also works on ARM64, where the
+#   stock compositor cannot install function hooks. No input or screen-sharing policy is changed.
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch"]
-release_tag = "mios3"
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
+           "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch"]
+release_tag = "mios4"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -15039,7 +15043,8 @@ source_repository = "https://github.com/hyprnux/hyprglass.git"
 build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
 patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiOS: fade_gamma option
-           "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch"]  # MiOS: edge pass over every window + shaped glass for the hyprbars tab
+           "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",  # edge pass over every window and shaped glass for the tab
+           "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch"]  # layer, popup and item passes
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
 [desktop.hyprland.hyprglass.config]
 # Glass pane alpha = fade ^ fade_gamma (MiOS patch). 6 keeps the full-size pane transparent while the
