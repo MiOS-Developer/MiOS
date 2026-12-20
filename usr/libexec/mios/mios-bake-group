@@ -36,13 +36,37 @@ use_hard_links = "true"
 SC
 
 REG_CONF="$SCRATCH/registries.conf"
-cat > "$REG_CONF" <<'RC'
-short-name-mode = "permissive"
-[[registry]]
-location = "docker.io"
-[[registry.mirror]]
-location = "mirror.gcr.io"
-RC
+{
+    printf 'short-name-mode = "permissive"\n'
+    printf '[[registry]]\nlocation = "docker.io"\n'
+    if [[ -n "${MIOS_REGISTRY_MIRROR:-}" ]]; then
+        IFS=',' read -ra _op_mirrors <<< "$MIOS_REGISTRY_MIRROR"
+        for _m in "${_op_mirrors[@]}"; do
+            _m="${_m#"${_m%%[![:space:]]*}"}"
+            _m="${_m%"${_m##*[![:space:]]}"}"
+            [[ -n "$_m" ]] || continue
+            if [[ "$_m" == *"@"* ]]; then
+                echo "ERROR: MIOS_REGISTRY_MIRROR must not embed credentials: $_m" >&2
+                exit 2
+            fi
+            if [[ ! "$_m" =~ ^[A-Za-z0-9.:_/-]+$ ]]; then
+                echo "ERROR: MIOS_REGISTRY_MIRROR has invalid mirror host/path: $_m" >&2
+                exit 2
+            fi
+            printf '[[registry.mirror]]\nlocation = "%s"\n' "$_m"
+        done
+    fi
+    printf '[[registry.mirror]]\nlocation = "mirror.gcr.io"\n'
+} > "$REG_CONF"
+
+_PULL_AUTH_ARGS=()
+if [[ -n "${MIOS_REGISTRY_AUTH_FILE:-}" ]]; then
+    if [[ "$MIOS_REGISTRY_AUTH_FILE" != /* || "$MIOS_REGISTRY_AUTH_FILE" == *$'\n'* || "$MIOS_REGISTRY_AUTH_FILE" == *$'\r'* || "$MIOS_REGISTRY_AUTH_FILE" == *"/../"* || "$MIOS_REGISTRY_AUTH_FILE" == *"/.." ]]; then
+        echo "ERROR: MIOS_REGISTRY_AUTH_FILE must be a clean absolute path" >&2
+        exit 2
+    fi
+    _PULL_AUTH_ARGS=(--authfile "$MIOS_REGISTRY_AUTH_FILE")
+fi
 
 PLAN_DIR="${MIOS_PLAN_DIR:-${ROOT:-}/usr/lib/mios/bake/plan.d}"
 PLAN_FILE=""
@@ -98,7 +122,7 @@ for img in "${IMAGES[@]}"; do
     _pulled=0
     for _try in 1 2 3 4 5; do
         if CONTAINERS_STORAGE_CONF="$CONF" CONTAINERS_REGISTRIES_CONF="$REG_CONF" TMPDIR="$SCRATCH/tmp" \
-             podman --root "$STORE" --runroot "$SCRATCH/run" pull "$src"; then
+             podman --root "$STORE" --runroot "$SCRATCH/run" pull "${_PULL_AUTH_ARGS[@]}" "$src"; then
             [ "$src" = "$img" ] || podman --root "$STORE" --runroot "$SCRATCH/run" tag "$src" "$img"
             _pulled=1; break
         fi
