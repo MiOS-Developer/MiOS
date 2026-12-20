@@ -20,7 +20,7 @@
 # --client terminal: the terminal runs `mios-gen hyprland-greeter --hosted -- FALLBACK_COMMAND...`, which writes
 #   "ready" while tuigreet runs, then "launched" (exit 0) or "exit N".
 # Test overrides (never set by the projected greetd config): MIOS_GREETER_CAGE, MIOS_GREETER_QS, MIOS_GREETER_HOST_CHILD,
-#   MIOS_GREETER_DRY_RUN=1 (power actions only print), MIOS_GREETER_STATE.
+#   MIOS_GREETER_DRY_RUN=1 (power actions only print), MIOS_GREETER_STATE, MIOS_GREETER_SCALE (forces QT_SCALE_FACTOR).
 
 greeter_dir=/usr/share/mios/greeter
 sessions=/usr/share/wayland-sessions:/usr/share/xsessions
@@ -155,6 +155,26 @@ export MIOS_GREETER_DEFAULT_SESSION="$default_session"
 [ -n "$wallpaper" ] && export MIOS_GREETER_WALLPAPER="$wallpaper"
 export QT_QPA_PLATFORM=wayland
 unset DISPLAY
+
+# Scale for the glass (Qt) greeter. An operator override wins ([desktop.greeter].scale,
+# or MIOS_GREETER_SCALE for tests; both unset by default); otherwise derive it from the
+# largest connected output's native height so the login surface is legible on a 4K TV
+# (2160p -> 2x, 1080p -> 1x) without baking a per-machine number. Only Quickshell reads
+# QT_SCALE_FACTOR; cage and the tuigreet fallback ignore it.
+greeter_scale=${MIOS_GREETER_SCALE:-}
+[ -z "$greeter_scale" ] && greeter_scale=$(/usr/bin/mios-toml-get desktop.greeter scale 2>/dev/null || true)
+case "$greeter_scale" in ''|*[!0-9.]*|*.*.*) greeter_scale= ;; esac
+if [ -z "$greeter_scale" ]; then
+    _maxh=0
+    for _st in /sys/class/drm/card[0-9]*-*/status; do
+        [ -r "$_st" ] && [ "$(cat "$_st" 2>/dev/null)" = connected ] || continue
+        _mode=$(head -n 1 "${_st%/status}/modes" 2>/dev/null)
+        _h=${_mode#*x}; _h=${_h%%[!0-9]*}
+        is_uint "$_h" && [ "$_h" -gt "$_maxh" ] && _maxh=$_h
+    done
+    if [ "$_maxh" -ge 2160 ]; then greeter_scale=2; else greeter_scale=1; fi
+fi
+export QT_SCALE_FACTOR="$greeter_scale"
 
 cage_mode=
 [ "$outputs" = last ] && cage_mode="-m last"
