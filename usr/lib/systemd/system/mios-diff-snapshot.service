@@ -1,0 +1,36 @@
+# AI-hint: Pre-shutdown/reboot oneshot service capturing a redacted, bounded configuration and git diff snapshot to /var/lib/mios/snapshots/boot-diffs before poweroff, halt, or reboot without ever blocking shutdown.
+# AI-doc: usr/share/doc/mios/manual/system.md
+# AI-related: usr/libexec/mios/mios-diff-snapshot, usr/lib/systemd/system/mios-pgvector-backup.service
+[Unit]
+Description='MiOS' pre-shutdown configuration and git diff snapshot hook
+Documentation=file:///usr/lib/systemd/system/mios-diff-snapshot.service
+DefaultDependencies=no
+After=local-fs.target
+Before=shutdown.target reboot.target halt.target poweroff.target kexec.target
+Conflicts=umount.target
+ConditionPathIsDirectory=/var/lib/mios
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/mios/install.env
+EnvironmentFile=-/etc/mios/userenv.sh
+Environment=MIOS_DIFF_SNAPSHOT_ENABLE=true
+Environment=MIOS_DIFF_SNAPSHOT_DIR=/var/lib/mios/snapshots/boot-diffs
+Environment=MIOS_DIFF_SNAPSHOT_KEEP=10
+Environment=MIOS_DIFF_SNAPSHOT_MAX_BYTES=1048576
+Environment=MIOS_DIFF_SNAPSHOT_TIMEOUT=15
+TimeoutStartSec=25s
+StateDirectory=mios/snapshots/boot-diffs
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mios
+PrivateTmp=true
+ProtectHome=read-only
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service
+ExecStart=/usr/libexec/mios/mios-diff-snapshot
+
+[Install]
+WantedBy=halt.target reboot.target poweroff.target shutdown.target
