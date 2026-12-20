@@ -16,6 +16,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import tomllib
 import time
 import threading
 from pathlib import Path
@@ -30,7 +31,7 @@ PROFILE_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id",
                  "task_id", "current_task_id", "agent", "state", "blocker", "pane", "relay_status",
                  "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status",
-                 "execution", "headless_status",
+                 "execution", "headless_status", "remote_control",
                  # Adopted external lanes (read-only viewer tiles, never counted as workers).
                  "adopted", "viewer", "counted", "lane_state", "lane_pid", "model", "caption", "log_path")
 RECEIPT_STATES = ("dispatching", "admitted", "bootstrapping", "bootstrap_registered",
@@ -2871,6 +2872,67 @@ def bootstrap(api, argv):
                 ledger.remove_lease(launch_id)
 
 
+def _owner_remote_control_authorized():
+    # This is intentionally not the merged workspace config: a worker account
+    # can write its XDG override or pass MIOS_HOST_TOML to a subprocess.
+    try:
+        fd = os.open("/etc/mios", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parent = os.fstat(fd)
+            if parent.st_uid != 0 or parent.st_mode & 0o022:
+                return False
+            policy_fd = os.open("mios.toml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(policy_fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                        or info.st_mode & 0o022 or info.st_size > 2 * 1024 * 1024):
+                    return False
+                policy = tomllib.load(handle)
+        finally:
+            os.close(fd)
+        return policy["mcp"]["tmux"]["workspace"]["dispatch"].get("remote_control_owner_opt_in") is True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def worker_remote_control(agent, execution, policy, argv, *, probe=None):
+    """Plan only a process-bound, separately owner-authorized native feature."""
+    if policy.get("remote_control_owner_opt_in") is not True:
+        return argv, "owner_opt_in_required"
+    if (agent, execution) != ("agy", "interactive"):
+        return argv, "unsupported"
+    # Native interactive launch is the only mode we support. No provider settings
+    # are overridden; never substitute a daemon or a remote-agent execution mode.
+    if "--remote-control" in argv:
+        return argv, "unexpected_existing_option"
+    if not (probe or _verified_agy_remote_account)(argv[0]):
+        return argv, "signed_in_supported_provider_unverified"
+    return [argv[0], "--remote-control", *argv[1:]], "requested_unverified"
+
+
+def _verified_agy_remote_account(executable):
+    try:
+        resolved = Path(executable).resolve(strict=True)
+        info = resolved.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+        if not any(resolved.is_relative_to(base) for base in (
+                Path("/usr/lib/mios/agent-cli"), Path("/usr/local/lib/mios/agent-cli"))):
+            return False
+        verdict = subprocess.run([str(resolved), "--version"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=5, check=False)
+        if verdict.returncode != 0 or verdict.stdout.strip() != b"1.5.30":
+            return False
+        # Known 1.5.30 contract: --status only checks; zero is signed in.
+        # Suppress output entirely so account identity never enters receipts.
+        auth = subprocess.run([str(resolved), "login", "--status"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5, check=False)
+        return auth.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
 def run_cli(api, argv):
     binding = _find_worker(api)
     if binding is None:
@@ -2883,6 +2945,9 @@ def run_cli(api, argv):
     headless = row.get("execution") == "headless"
     if headless and argv[-3:] != ["app-server","--listen","stdio://"]:
         raise Blocked("invalid_headless_command")
+    argv, remote_control = worker_remote_control(
+        row["agent"], "headless" if headless else "interactive",
+        {"remote_control_owner_opt_in": _owner_remote_control_authorized()}, argv)
     child = subprocess.Popen(argv, **({"stdin":subprocess.PIPE,"stdout":subprocess.PIPE,
                                       "text":True,"bufsize":1} if headless else {}))
     cli_start = {}
@@ -2893,7 +2958,8 @@ def run_cli(api, argv):
         # A very short-lived process still gets the original start/exit lifecycle.
         pass
     try:
-        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid, **cli_start)
+        ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=child.pid,
+                      remote_control=remote_control, **cli_start)
     except Exception:
         # The child is already started: don't replay or kill it on a receipt error.
         print("[mios-worker] cli_start_receipt_unverified", file=sys.stderr)
