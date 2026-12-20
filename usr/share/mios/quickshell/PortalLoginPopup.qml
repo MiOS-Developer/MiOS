@@ -8,14 +8,25 @@ QS.PanelWindow {
     id: popup
     required property var portalData
     required property bool primaryOutput
-    property bool open: true
+    readonly property bool open: primaryOutput && PortalLogin.open
+    onOpenChanged: {
+        if (open) PortalLogin.promptWindow = popup
+        else {
+            if (PortalLogin.promptWindow === popup) PortalLogin.promptWindow = null
+            passwordInput.text = ""
+        }
+    }
+    Connections {
+        target: PortalLogin
+        function onLogoutRequested() { if (popup.primaryOutput) popup.portalData.logout() }
+    }
     readonly property QtObject theme: Glass.theme
 
     anchors.top: true
     anchors.bottom: true
     anchors.left: true
     anchors.right: true
-    visible: primaryOutput
+    visible: open
     color: "transparent"
     exclusiveZone: 0
     exclusionMode: QS.ExclusionMode.Ignore
@@ -115,7 +126,7 @@ QS.PanelWindow {
                         font.pixelSize: popup.theme.fontSize
                         focus: popup.open && !popup.portalData.authed
                         onAccepted: popup.submitLogin()
-                        Keys.onEscapePressed: popup.open = false
+                        Keys.onEscapePressed: PortalLogin.close()
                     }
                 }
 
@@ -207,7 +218,7 @@ QS.PanelWindow {
                             font.pixelSize: popup.theme.fontSize
                         }
                         HoverHandler { id: dismissHover }
-                        TapHandler { onTapped: popup.open = false }
+                        TapHandler { onTapped: PortalLogin.close() }
                     }
                 }
             }
@@ -230,6 +241,6 @@ QS.PanelWindow {
             font.family: popup.theme.fontFamily
             font.pixelSize: popup.theme.fontSize
         }
-        TapHandler { onTapped: popup.open = true }
+        TapHandler { onTapped: PortalLogin.request() }
     }
 }

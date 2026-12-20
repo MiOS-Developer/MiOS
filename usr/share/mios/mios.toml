@@ -13653,6 +13653,8 @@ root_padding_gb = 1
 root_label      = "root"
 root_verity     = true
 [deployment]
+# The edge and mobile classes cap wallpaper and glass rates, including gaming and unlocked modes.
+device_class = "desktop"
 # BIB-supported types: ami, anaconda-iso, bootc-installer, gce, iso,
 # ova, pxe-tar-xz, qcow2, raw, vhd, vmdk. Names below map directly
 # (target_vhd → vhd, etc.) per the resolver's `target_<bib_type>`
@@ -15022,6 +15024,7 @@ release_tag = "mios3"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
+layer_blur_fallback = false # use built-in layer blur when compositor hooks are unavailable
 enabled = true
 version = "0.9.0"
 hyprland_version = "0.57.2"
@@ -30049,6 +30052,7 @@ pkgs = ["meson", "ninja-build", "gcc", "git", "pkgconf-pkg-config", "pixman-deve
         "zlib-ng-compat-devel", "pam-devel"]
 
 [theme.wallpaper]
+edge_mobile_fps = 15  # allowed cap 15..30, effective only for deployment.device_class edge or mobile
 html_path = "/usr/share/mios/branding/living-wallpaper.html"
 windows_html_path = "C:/Windows/Web/MiOS/living-wallpaper.html"
 # Linux renderer: "native" = the living wallpaper drawn by two GPU shaders (Host.qml, no Chromium, same look and

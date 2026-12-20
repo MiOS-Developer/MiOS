@@ -40,6 +40,27 @@ def _expire(path):
     os.utime(path, (old, old))
 
 
+class MonitorLauncher(unittest.TestCase):
+    def test_only_unsupported_native_options_select_textual(self):
+        probe = types.SimpleNamespace(stdout='{"observation_command":["probe"],"observation_request":{"config":{}}}')
+        for status, expected in ((0, 0), (64, None), (1, 1)):
+            with (
+                self.subTest(status=status),
+                patch.object(sys, "argv", ["mios-mon.py", "--monitor"]),
+                patch.dict(os.environ, {"TMUX_PANE": "%17", "MIOS_COMPACT": "0", "MIOS_DASH_SERVICES": "0"}),
+                patch.object(sys.stdout, "isatty", return_value=True),
+                patch.object(monitor, "TEXTUAL_AVAILABLE", True),
+                patch.object(monitor, "monitor_config", return_value={}),
+                patch.object(monitor.os, "access", return_value=True),
+                patch.object(monitor.subprocess, "run", return_value=probe),
+                patch.object(monitor, "run_workspace_monitor", return_value=status) as native,
+                patch.object(monitor, "_run_monitor_app", return_value=None) as fallback,
+            ):
+                self.assertEqual(monitor.main(), expected)
+                native.assert_awaited_once()
+                self.assertEqual(fallback.call_count, int(status == 64))
+
+
 class WorkspaceTurns(unittest.TestCase):
     def test_shared_turn_takes_precedence_over_local_pane(self):
         row = dict(agent_id="worker", online=True, workspace_role="worker",

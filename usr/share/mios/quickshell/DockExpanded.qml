@@ -29,6 +29,7 @@ FocusScope {
     required property QtObject theme
     required property var dockRoot          // Sidebar.qml scope: launch(), applications, screen, shellState
     property bool open: false
+    readonly property var keyboardTarget: search.activeFocus ? search : null
     property bool oskShown: false
     signal oskToggled()
     signal closeRequested()
@@ -41,7 +42,7 @@ FocusScope {
     readonly property var paneItem: portalPaneLoader.item        // the live Services/Swarm view, if one is showing
     readonly property int paneFocusIndex: paneRow.activeFocus ? paneRow.currentIndex : -1
     readonly property QtObject portalData: PortalSession.portal   // the shell's single Portal client, shared by every output
-    readonly property var loginWindow: loginPopup.promptWindow    // the Portal sign-in prompt while it shows, else null
+    readonly property var loginWindow: PortalLogin.promptWindow    // the Portal sign-in prompt while it shows, else null
     property var selectedWindow: null
     property string status: ""
     property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
@@ -365,7 +366,6 @@ FocusScope {
                 }
             }
         }
-        PortalLoginPopup { id: loginPopup; portal: portalData; hostActive: ex.open; screen: ex.dockRoot ? ex.dockRoot.screen : null }
         Loader {
             id: portalPaneLoader
             width: parent.width

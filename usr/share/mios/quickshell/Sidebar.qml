@@ -27,6 +27,7 @@ QS.Scope {
     id: root
     required property var screen
     required property QtObject shellState
+    property real viewportHeight: 0
     property real viewportWidth: 0 // optional native nested output width
     property QtObject theme: Theme {}
     property QtObject reveal: null
@@ -221,6 +222,7 @@ QS.Scope {
         next.osk[outputName] = !!on
         dockState = next
         stateFile.setText(JSON.stringify(next, null, 1) + "\n")
+        if (root.mobile) return
         if (on) {
             oskUnfoldTimer.restart()
         } else {
@@ -247,7 +249,7 @@ QS.Scope {
     // panel: the dock's width, osk height_px tall, its bottom edge on the dock bar. Collapsing the dock stops it.
     Process {
         id: oskProc
-        running: DockConfig.oskEnabled && root.oskWanted && dock.expanded && dock.drawerProgress >= 1
+        running: !root.mobile && DockConfig.oskEnabled && root.oskWanted && dock.expanded && dock.drawerProgress >= 1
         command: [DockConfig.backend, "dock", "osk",
                   "--width", String(Math.max(1, Math.round(dock.width || 800))),
                   "--height", String(Math.max(1, Math.round((DockConfig.oskHeight || 220) * (dock.ui || 1)))),
@@ -284,7 +286,26 @@ QS.Scope {
         // compositor left unscaled.
         readonly property real ui: screen ? Mobile.uiScale(screen.name) : 1
         readonly property real screenW: (root.viewportWidth > 0 ? root.viewportWidth : screen.width) / ui
-        readonly property real screenH: screen.height / ui
+        readonly property real screenH: (root.viewportHeight > 0 ? root.viewportHeight : screen.height) / ui
+        // A mobile seat keeps the keyboard outside the drawer and below the current tile.
+        // Use the compositor verdict, including nested and remote monitors, not an app allowlist.
+        readonly property bool keyboardSeat: root.mobile && DockConfig.oskEnabled && !root.fullscreen
+                && root.hyprMonitor && (!Hyprland.focusedMonitor || Hyprland.focusedMonitor.name === root.outputName)
+        readonly property bool hasTile: keyboardSeat && Hyprland.toplevels.values.some(t => {
+            const o = t.lastIpcObject
+            const ws = root.hyprMonitor.activeWorkspace
+            return o && ws && o.monitor === root.hyprMonitor.id && o.workspace && o.workspace.id === ws.id
+                && !o.hidden && !o.floating && o.mapped !== false
+        })
+        readonly property int keyboardHeight: hasTile && root.oskWanted
+                ? Math.max(0, Math.min(DockConfig.oskHeight, Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) / 2))) : 0
+        readonly property real compactHeight: theme.dockHeight + keyboardHeight
+        readonly property real tileWidth: {
+            const usual = theme.dockHeight - Glass.gap
+            if (!root.mobile) return usual
+            const count = 1 + (keyboardSeat ? 1 : 0) + dockApps.length + minimizedTiles.length
+            return Math.max(Glass.control, Math.min(usual, Math.floor((screenW - 3 * Glass.gap) / count - Glass.gap)))
+        }
         property int hoveredAppIndex: -1
         property int hoveredMinIndex: -1
         readonly property real hoverMagScale: 1.15
@@ -352,27 +373,27 @@ QS.Scope {
         visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0)
         // Expanding keeps the bar's width ([desktop.dock].expand_min_width_px floor) and grows the panel upward from the
         // bar to DockConfig.expandedHeight (an SSOT fraction of the output, clamped, never past the top bar).
-        readonly property real barWidth: Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
+        readonly property real barWidth: keyboardHeight > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
         readonly property real expandedWidth: Math.min(screenW - 2 * Glass.gap, Math.max(barWidth, DockConfig.expandMinWidth))
         readonly property real expandedHeight: DockConfig.expandedHeight(screenH, theme.topHeight + 4 * Glass.gap)
         implicitWidth: Math.round(ui * (barWidth + (expandedWidth - barWidth) * drawerProgress))
-        implicitHeight: Math.round(ui * (theme.dockHeight + (expandedHeight - theme.dockHeight) * drawerProgress))
+        implicitHeight: Math.round(ui * (compactHeight + Math.max(0, expandedHeight - compactHeight) * drawerProgress))
         // Windows sit above the dock; the drawer morph overlays them (the zone never grows, so nothing reflows).
         // Auto-hide reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
         // EdgeReveal's reserved-rows guard re-asserts the zone (reserveNudge, reserveRebuild) when the compositor lost it.
-        exclusiveZone: zoneFor(root.autohide || !visible || root.fullscreen, theme.dockHeight, Glass.gap, ui)
+        exclusiveZone: zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)
                        + (reserveNudge > 0 && !(root.autohide || !visible || root.fullscreen) ? reserveNudge : 0)
         function zoneFor(none, h, margin, scale) { return none ? 0 : Math.round((h + margin) * scale) }
         property int reserveNudge: 0
         property bool reserveRebuild: false
         // What the compositor then reserves on the bottom edge (the zone plus margins.bottom), from the current inputs.
         function reserveExpectedNow() {
-            const z = zoneFor(root.autohide || !visible || root.fullscreen, theme.dockHeight, Glass.gap, ui)
+            const z = zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)
             return z > 0 ? z + Math.round(Glass.gap * ui) : 0
         }
         function reserveDiag() {
             return { zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible, nudge: reserveNudge,
-                     fullscreen: root.fullscreen, autohide: root.autohide, ui: ui, height: theme.dockHeight, margin: Glass.gap }
+                     fullscreen: root.fullscreen, autohide: root.autohide, ui: ui, height: compactHeight, margin: Glass.gap }
         }
         function nudgeReserve() { reserveNudge = 1; reserveNudgeBack.restart() }
         function recreateReserve() { reserveRebuild = true; Qt.callLater(() => { dock.reserveRebuild = false }) }
@@ -544,7 +565,7 @@ QS.Scope {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.bottom: tiles.top
+                    anchors.bottom: mobileKeys.top
                     anchors.leftMargin: Glass.gap
                     anchors.rightMargin: Glass.gap
                     anchors.topMargin: Glass.gap
@@ -554,9 +575,20 @@ QS.Scope {
                     dockRoot: root
                     open: dock.expanded && dock.drawerProgress >= 1
                     focus: dock.expanded
-                    oskShown: root.oskWanted
+                    oskShown: root.oskWanted && !dock.keyboardHeight
                     onOskToggled: root.setOskWanted(!root.oskWanted)
                     onCloseRequested: root.shellState.drawerOpen = false
+                }
+
+                VirtualKeyboard {
+                    id: mobileKeys
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: tiles.top
+                    height: dock.keyboardHeight
+                    visible: height > 0
+                    theme: dock.theme
+                    targetInput: dock.expanded ? expandedPanel.keyboardTarget : null
                 }
 
                 Row {
@@ -567,7 +599,7 @@ QS.Scope {
                     spacing: Glass.gap
 
                     Item {
-                        width: dock.theme.dockHeight - Glass.gap
+                        width: dock.tileWidth
                         height: dock.theme.dockHeight
                         GlassSurface {
                             anchors.fill: parent
@@ -591,6 +623,22 @@ QS.Scope {
                             onClicked: root.shellState.toggleDrawer()
                         }
                     }
+                    Item {
+                        visible: dock.keyboardSeat
+                        width: dock.tileWidth
+                        height: dock.theme.dockHeight
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\u{f030c}"
+                            font.family: dock.theme.fontFamily
+                            font.pixelSize: Math.min(parent.width, dock.theme.appIcon)
+                            color: root.oskWanted ? dock.theme.cursor : dock.theme.fg
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: root.setOskWanted(!root.oskWanted)
+                        }
+                    }
                     ModelProvision {
                         theme: dock.theme
                     }
@@ -606,7 +654,7 @@ QS.Scope {
                             readonly property var allWindows: root.windowsForEntry(modelData)
                             readonly property bool isPinnedTile: DockLamp.isPinned(modelData, dock.theme.dockPinned)
                             readonly property bool isStarredTile: DockLamp.isStarred(modelData)
-                            width: dock.theme.dockHeight - Glass.gap
+                            width: dock.tileWidth
                             height: dock.theme.dockHeight
                             scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
                             Behavior on scale {
@@ -623,7 +671,7 @@ QS.Scope {
                             }
                             Image {
                                 anchors.centerIn: parent
-                                width: dock.theme.appIcon
+                                width: Math.min(dock.tileWidth, dock.theme.appIcon)
                                 height: width
                                 source: QS.Quickshell.iconPath(modelData.icon, true)
                                 fillMode: Image.PreserveAspectFit
@@ -808,7 +856,7 @@ QS.Scope {
                             readonly property string iconName: entry && entry.icon ? entry.icon : (modelData.appId || "")
                             readonly property string iconSource: iconName ? QS.Quickshell.iconPath(iconName, true) : ""
                             readonly property var tileWindows: root.windowsForMinTile(modelData)
-                            width: dock.theme.dockHeight - Glass.gap
+                            width: dock.tileWidth
                             height: dock.theme.dockHeight
                             scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
                             Behavior on scale {
@@ -827,7 +875,7 @@ QS.Scope {
                                 id: minIcon
                                 visible: minTile.iconSource !== "" && status === Image.Ready
                                 anchors.centerIn: parent
-                                width: dock.theme.appIcon
+                                width: Math.min(dock.tileWidth, dock.theme.appIcon)
                                 height: width
                                 opacity: 0.85
                                 source: minTile.iconSource

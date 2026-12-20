@@ -381,6 +381,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}

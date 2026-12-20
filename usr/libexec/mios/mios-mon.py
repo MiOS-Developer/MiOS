@@ -1378,7 +1378,12 @@ if TEXTUAL_AVAILABLE:
         def action_tab_build(self): self._activate_tab("tab-tasks" if self.desktop_panel else "tab-build")
         def action_tab_flash(self): self._activate_tab("tab-input" if self.desktop_panel else "tab-flash")
         def action_tab_ai(self): self._activate_tab("tab-agents")
-        def action_tab_clients(self): self._activate_tab("tab-agents" if self.desktop_panel else "tab-clients")
+        def action_tab_clients(self):
+            if self.desktop_panel:
+                return self._activate_tab("tab-agents")
+            if self._current_active_tab() != "tab-clients":
+                self._activate_tab("tab-clients")
+            self.query_one(ClientView).refresh_installations(_monitor_request)
         def action_tab_agents(self): self._activate_tab("tab-global" if self.desktop_panel else "tab-agents")
 
         def cycle_view(self, step):
@@ -2915,6 +2920,14 @@ async def run_workspace_monitor(request, binary, system=False, tab=None):
     return await child.wait()
 
 
+def _monitor_request():
+    """Read the server's executable checks without starting a CLI or observation stream."""
+    cmd = [monitor_config().get("mcp", {}).get("python", "python3"), "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
+    if IS_WINDOWS:
+        cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "python3", *cmd[1:]]
+    return json.loads(subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True).stdout)
+
+
 def _run_monitor_app(**kwargs):
     # Textual installs process-wide handlers in the driver constructor. Restore
     # the caller's handlers even when run/initialization fails, before another
@@ -3008,12 +3021,7 @@ def main():
         sys.stdin = sys.__stdin__ = open(0, "r", encoding="utf-8", closefd=False)
     else:
         try:
-            data = monitor_config()
-            cmd = [data.get("mcp", {}).get("python", "python3"), "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
-            if IS_WINDOWS:
-                cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "python3", "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True)
-            request = json.loads(result.stdout)
+            request = _monitor_request()
         except Exception:
             try:
                 data = monitor_config()
@@ -3033,10 +3041,10 @@ def main():
             and request.get("observation_command") and request.get("observation_request")):
         try:
             rc = asyncio.run(run_workspace_monitor(request, native, system, native_tab))
-            if rc == 0:
-                return
-            print(f"MiOS native monitor exited ({rc})", file=sys.stderr)
-            return
+            if rc != 64:  # Older mios-controls rejects --workspace-monitor with EX_USAGE. Use Textual then.
+                if rc:
+                    print(f"MiOS native monitor exited ({rc})", file=sys.stderr)
+                return rc
         except (OSError, ImportError, ValueError, KeyError):
             pass  # Keep the existing terminal frontend usable on mixed-version installs.
     while True:

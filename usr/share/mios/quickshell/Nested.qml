@@ -92,6 +92,7 @@ QS.ShellRoot {
             readonly property var nativeMonitor: Hyprland.monitorFor(modelData)
             readonly property var nativeGeometry: nativeMonitor ? nativeMonitor.lastIpcObject : null
             readonly property real viewportWidth: nativeGeometry ? nativeGeometry.width / nativeGeometry.scale : modelData.width
+            readonly property real viewportHeight: nativeGeometry ? nativeGeometry.height / nativeGeometry.scale : modelData.height
             onViewportWidthChanged: Qt.callLater(() => {
                 nestedBar.nudgeReserve()
                 nestedDock.dockWindow.nudgeReserve()
@@ -106,7 +107,7 @@ QS.ShellRoot {
             // shown only when MIOS_NESTED_TOPBAR_ITEMS lists app_menu (topbarShown), like the desktop shell's Config.qml.
             MiOS.AppMenu { screen: modelData; shellState: state; reveal: reveal }
             MiOS.PanelWindow { id: nestedBar; viewportWidth: outputScope.viewportWidth; screen: modelData; shellState: state; reveal: reveal }
-            MiOS.Sidebar { id: nestedDock; viewportWidth: outputScope.viewportWidth; screen: modelData; shellState: state; reveal: reveal }
+            MiOS.Sidebar { id: nestedDock; viewportHeight: outputScope.viewportHeight; viewportWidth: outputScope.viewportWidth; screen: modelData; shellState: state; reveal: reveal }
             MiOS.Search { screen: modelData; outputName: modelData.name; shellState: state }
         }
     }

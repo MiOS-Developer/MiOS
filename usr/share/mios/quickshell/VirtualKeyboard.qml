@@ -291,12 +291,12 @@ Item {
         signal clicked()
 
         readonly property real baseWidth: {
-            const totalFlex = 13.0
-            const availW = parent.width - (parent.children.length - 1) * (Glass.inset / 2)
-            return (availW / totalFlex) * flex
+            const keys = Array.from(parent.children).filter(k => typeof k.flex === "number" && k.visible)
+            const units = keys.reduce((total, k) => total + k.flex, 0)
+            return Math.floor(Math.max(0, parent.width - (keys.length - 1) * parent.spacing) * flex / Math.max(1, units))
         }
 
-        width: Math.max(22, Math.round(baseWidth))
+        width: baseWidth
         height: parent.height
         radius: Glass.cornerFor(height)
 
@@ -314,6 +314,10 @@ Item {
             text: btn.text
             color: btn.active ? btn.accentColor : theme.fg
             font.family: theme.fontFamily
+            width: Math.max(1, btn.width - 2)
+            horizontalAlignment: Text.AlignHCenter
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 7
             font.pixelSize: Math.max(10, Math.min(14, Math.round(btn.height * 0.42)))
             font.bold: btn.isModifier || btn.active
         }

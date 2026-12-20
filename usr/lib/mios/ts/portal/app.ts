@@ -128,6 +128,23 @@ function setMode(boot: Boot, given = ""): void {
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f as HTMLIFrameElement));
 }
 
+/** Iframes get their own layout viewport. Fit the parent too when a phone keyboard
+ * reduces only the top-level visual viewport. Leave pinch zoom and the regular
+ * dynamic/standalone CSS sizes intact. */
+function fitSessionFrames(): void {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
+  const root = document.documentElement;
+  const reduced = vv.height < window.innerHeight;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  else root.style.removeProperty("--mh-viewport");
+  root.toggleAttribute("data-visual-fit", reduced);
+  const active = document.activeElement;
+  if (reduced && active instanceof HTMLIFrameElement && active.closest(".mh-frame")) {
+    active.scrollIntoView({ block: "nearest" });
+  }
+}
+
 /** Another machine's page in the frame takes the colors chosen here. */
 function tellPeer(f: HTMLIFrameElement): void {
   if (f.src) f.contentWindow?.postMessage({ mios: "mode", mode: document.documentElement.getAttribute("data-theme") }, new URL(f.src).origin);
@@ -840,7 +857,10 @@ function wire(s: HomeState): void {
   });
   // In a frame the scheme is the outer page's, which says what it wants itself.
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
+  window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  fitSessionFrames();
   window.addEventListener("resize", () => {
+    fitSessionFrames();
     const main = q("#mh-main");
     if (main && !isPhone(s)) main.inert = false;
   });

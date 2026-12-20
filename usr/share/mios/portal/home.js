@@ -1316,6 +1316,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
@@ -3515,6 +3518,20 @@ function setMode(boot      , given = "")       {
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f                     ));
 }
 
+function fitSessionFrames()       {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
+  const root = document.documentElement;
+  const reduced = vv.height < window.innerHeight;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  else root.style.removeProperty("--mh-viewport");
+  root.toggleAttribute("data-visual-fit", reduced);
+  const active = document.activeElement;
+  if (reduced && active instanceof HTMLIFrameElement && active.closest(".mh-frame")) {
+    active.scrollIntoView({ block: "nearest" });
+  }
+}
+
 function tellPeer(f                   )       {
   if (f.src) f.contentWindow?.postMessage({ mios: "mode", mode: document.documentElement.getAttribute("data-theme") }, new URL(f.src).origin);
 }
@@ -4200,7 +4217,10 @@ function wire(s           )       {
     if (e.key === "Enter" && (e.target           ).getAttribute("data-act") === "nav-filter") q(".mh-nav a")?.click();
   });
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
+  window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  fitSessionFrames();
   window.addEventListener("resize", () => {
+    fitSessionFrames();
     const main = q("#mh-main");
     if (main && !isPhone(s)) main.inert = false;
   });

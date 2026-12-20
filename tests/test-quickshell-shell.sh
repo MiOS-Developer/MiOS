@@ -67,7 +67,7 @@ portal_login_component_contract() {
         ! grep -Eq 'FileView|setText|write' "$file"
 }
 if portal_login_component_contract "$LOGIN_QML" && \
-   grep -Fq 'property QtObject portalData: MiOS.PortalData {}' "$CONFIG_QML" && \
+   grep -Fq 'readonly property QtObject portalData: MiOS.PortalSession.portal' "$CONFIG_QML" && \
    grep -Fq 'MiOS.PortalLoginPopup {' "$CONFIG_QML" && \
    grep -Fq 'portalData: shellRoot.portalData' "$CONFIG_QML" && \
    grep -Fq 'primaryOutput: modelData === QS.Quickshell.screens[0]' "$CONFIG_QML"; then

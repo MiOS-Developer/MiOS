@@ -4820,6 +4820,11 @@ end
             .filter(|v| v.get("enabled").and_then(Value::as_bool) == Some(true))
         {
             let path = string(glass, "path")?;
+            // On builds without layer hooks, apply the compositor blur to visible shell pixels.
+            if glass.get("layer_blur_fallback").and_then(Value::as_bool) == Some(true) {
+                out += r#"hl.layer_rule({match={namespace="^mios-(topbar|dock|notifications|search|appmenu|portal-login|sidebar|dock-popup|dock-preview|control-dot|app-menu|power|popup)(-.*)?$"},blur=true,ignore_alpha=0.10})
+"#;
+            }
             out += &format!("mios_section(\"hyprglass\", function()\nhl.plugin.load({path})\nif hl.plugin.hyprglass then\n local hg = hl.plugin.hyprglass\n");
             if let Some(presets) = glass.get("presets").and_then(Value::as_table) {
                 for (name, preset) in presets {

@@ -1,4 +1,4 @@
-# AI-hint: Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.
+# AI-hint: Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, a device keyboard shrinks the canvas while a pinch holds it, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts
 # AI-functions: TestStreamAndConfig, TestOwnerOnly, TestPageScript, TestPhoneBrowser, TestGlassKeyboard, TestStreamPage
 
@@ -344,7 +344,7 @@ class TestPageScript(unittest.TestCase):
             {"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]},
         )
 
-    def test_keyboard_and_pinch_keep_the_canvas(self):
+    def test_device_keyboard_shrinks_canvas_but_pinch_keeps_it(self):
         got = _node(
             "console.log(JSON.stringify(["
             "canvasSize(393,852,393,852,{scale:1,width:393,height:852},0,0),"
@@ -355,7 +355,7 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(got[0], {"w": 393, "h": 852})
         self.assertEqual(
             got[1], {"w": 393, "h": 500}
-        )  # the page then ignores a keyboard-only shrink
+        )  # the stream fits above the device keyboard
         self.assertEqual(got[2], {"w": 393, "h": 852})  # a pinch keeps the last size
         self.assertEqual(got[3], {"w": 393, "h": 852})
 
@@ -475,6 +475,16 @@ class TestPhoneBrowser(unittest.TestCase):
         from mios_pipe.routing import portal_glass
         import mios_toml
         vendor = mios_toml.load_vendor()
+        assets = os.path.join(_LIB, "..", "..", "share", "mios", "portal")
+        for name in ("xterm.js", "addon-fit.js", "xterm.css", "home.js"):
+            shutil.copyfile(os.path.join(assets, name), os.path.join(cls.dir, "portal", name))
+        with open(os.path.join(cls.dir, "term.html"), "w") as f:
+            f.write(portal_proxy.render_terminal_html(8310, "Console", mios_toml.colors(vendor),
+                                                      portal_glass.glass_head(vendor)))
+        from mios_pipe.routing import portal_home
+        home = portal_home.home_config(vendor)
+        with open(os.path.join(cls.dir, "home.html"), "w") as f:
+            f.write(portal_home.shell_html("", "", portal_home.boot_payload(home, "", "phone", vendor)))
         wide = {**portal_app.app_config(vendor), "first_frame_s": 2, "toolbar": "top-center"}
         with open(os.path.join(cls.dir, "wide.html"), "w") as f:
             f.write(portal_app.desktop_html("/guac.html#/client/x?how=draw", wide, mios_toml.colors(vendor), "MiOS desktop",
@@ -496,6 +506,7 @@ class TestPhoneBrowser(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
         cls.httpd.shutdown()
+        cls.httpd.server_close()
         shutil.rmtree(cls.dir, ignore_errors=True)
 
     def _page(self, how):
@@ -509,6 +520,8 @@ class TestPhoneBrowser(unittest.TestCase):
         try:
             page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
             self.assertTrue(page.eval_on_selector("#state", "e=>e.hidden"))
+            page.tap(".mios-osk button[data-k=Hide]")
+            page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height > 660")
             box = page.eval_on_selector(
                 "#stream",
                 "e=>{var r=e.getBoundingClientRect();return [r.left,r.top,r.width,r.height]}",
@@ -527,6 +540,117 @@ class TestPhoneBrowser(unittest.TestCase):
             x, y, iw, ih = taps[0]
             self.assertAlmostEqual(x / iw, 0.5, delta=0.02)
             self.assertAlmostEqual(y / ih, 0.5, delta=0.02)
+        finally:
+            ctx.close()
+
+    def test_device_keyboard_shrinks_and_restores_remote_desktop(self):
+        ctx, page = self._page("draw")
+        try:
+            page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+            page.tap(".mios-osk [data-k=Device]")
+            self.assertTrue(page.evaluate("document.activeElement.id==='kbd'"))
+            self.assertFalse(page.is_visible(".mios-osk"))
+            for height in (475, 664):
+                page.evaluate("""h => {
+                    Object.defineProperty(visualViewport, 'height', {configurable:true, value:h});
+                    visualViewport.dispatchEvent(new Event('resize'));
+                }""", height)
+                page.wait_for_function(
+                    "h => Math.abs(document.querySelector('#stream').getBoundingClientRect().bottom - h)<1.5",
+                    arg=height, timeout=3000)
+        finally:
+            ctx.close()
+
+    def _terminal(self, device, how="term"):
+        ctx = self.browser.new_context(**device)
+        page = ctx.new_page()
+        page.add_init_script("""window.framesSent=[];
+        window.WebSocket=class {
+            constructor(){this.readyState=0;setTimeout(()=>{this.readyState=1;this.onopen()},0)}
+            send(bytes){window.framesSent.push(new TextDecoder().decode(bytes))}
+        }""")
+        page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/{how}.html")
+        return ctx, page
+
+    def test_terminal_keys_resize_grid_and_keep_control_sequences(self):
+        ctx, page = self._terminal(self.pw.devices["iPhone 13"])
+        try:
+            page.wait_for_function("window.framesSent.length", timeout=4000)
+            page.set_default_timeout(3000)
+            self.assertTrue(page.is_visible(".mios-osk"))
+            initial = json.loads(page.evaluate("framesSent[0]"))
+            self.assertGreater(initial["rows"], 1)
+            self.assertLessEqual(page.locator("#term").bounding_box()["height"],
+                                 page.locator(".mios-osk").bounding_box()["y"] + 1)
+            for key in ("a", "Shift", "z", "Ctrl", "c", "Up", "Enter"):
+                page.tap(".mios-osk [data-k=" + key + "]")
+            self.assertEqual(page.evaluate("framesSent.filter(f=>f[0]==='0').map(f=>f.slice(1))"),
+                             ["a", "Z", "\x03", "\x1b[A", "\r"])
+            page.tap(".mios-osk [data-k=Hide]")
+            page.wait_for_function("framesSent.some(f=>f[0]==='1')")
+            self.assertGreater(page.evaluate("JSON.parse(framesSent.at(-1).slice(1)).rows"), initial["rows"])
+            page.touchscreen.tap(70, 160)
+            page.tap(".mios-osk [data-k=Device]")
+            self.assertFalse(page.is_visible(".mios-osk"))
+            self.assertEqual(page.get_attribute(".xterm-helper-textarea", "inputmode"), "text")
+            page.evaluate("""() => {
+                Object.defineProperty(visualViewport,'height',{configurable:true,value:315});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            self.assertLessEqual(page.locator("#term").bounding_box()["height"], 315)
+            self.assertLess(page.evaluate("JSON.parse(framesSent.at(-1).slice(1)).rows"), initial["rows"])
+        finally:
+            ctx.close()
+
+    def test_short_touch_console_keeps_rows_above_keyboard_after_rotation(self):
+        ctx, page = self._terminal(self.pw.devices["iPhone 13"])
+        try:
+            page.wait_for_function("window.framesSent.length", timeout=4000)
+            for width, height in ((780, 360), (640, 200), (360, 780)):
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_function(
+                    "h => Math.abs(document.querySelector('#term').offsetHeight + "
+                    "document.querySelector('.mios-osk').offsetHeight - h) <= 1", arg=height, timeout=3000)
+                keys = page.locator(".mios-osk").bounding_box()
+                self.assertLessEqual(keys["height"], height * self.wide_cfg["osk"]["dvh"][2] / 100 + 1)
+                self.assertGreaterEqual(keys["y"], page.locator("#term").bounding_box()["height"] - 1)
+                self.assertGreater(page.evaluate("JSON.parse(framesSent.at(-1).slice(1)).rows"), 1)
+        finally:
+            ctx.close()
+
+    def test_narrow_mouse_terminal_stays_manual(self):
+        ctx, page = self._terminal({"viewport":{"width":390,"height":664}})
+        try:
+            page.wait_for_function("window.framesSent.length", timeout=4000)
+            self.assertFalse(page.is_visible(".mios-osk"))
+            self.assertEqual(page.locator("#term").bounding_box()["height"], 664)
+        finally:
+            ctx.close()
+
+    def test_framed_session_resizes_with_the_outer_visual_viewport(self):
+        ctx, page = self._terminal(self.pw.devices["iPhone 13"], "home")
+        try:
+            page.wait_for_selector("#mh-main", timeout=4000)
+            page.evaluate("""() => {
+                const main=document.getElementById('mh-main');
+                main.innerHTML='<div class="mh-frame" data-term><iframe src="/term.html"></iframe></div>';
+            }""")
+            frame = page.frame_locator("[data-term] iframe")
+            frame.locator(".xterm-helper-textarea").wait_for(state="attached", timeout=4000)
+            frame.locator(".mios-osk [data-k=Device]").tap(timeout=3000)
+            self.assertFalse(frame.locator(".mios-osk").is_visible())
+            height = page.locator("[data-term] iframe").bounding_box()["height"]
+            for h in (370, 664):
+                page.evaluate("""h => {
+                    Object.defineProperty(visualViewport,'height',{configurable:true,value:h});
+                    visualViewport.dispatchEvent(new Event('resize'));
+                }""", h)
+                box = page.locator("[data-term] iframe").bounding_box()
+                if h == 370:
+                    self.assertLess(box["height"], height)
+                    self.assertLessEqual(box["y"] + box["height"], h)
+                else:
+                    self.assertAlmostEqual(box["height"], height, delta=1)
         finally:
             ctx.close()
 
@@ -551,9 +675,7 @@ class TestPhoneBrowser(unittest.TestCase):
         ctx, page = self._page("draw")
         try:
             page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
-            page.tap("#keys")
-            page.tap("#oskbtn")
-            self.assertTrue(page.is_visible(".mios-osk"))
+            self.assertTrue(page.is_visible(".mios-osk"), "interactive touch sessions show keys by default")
             self.assertEqual(page.get_attribute(".mios-osk", "data-float"), "false", "a phone docks the keyboard")
             self.assertTrue(page.evaluate("document.body.classList.contains('osk-docked')"))
             stream = page.eval_on_selector("#stream", "e=>e.getBoundingClientRect().bottom")
@@ -582,6 +704,7 @@ class TestPhoneBrowser(unittest.TestCase):
         ctx, page = self._wide({"width": 1440, "height": 900})
         try:
             self.assertTrue(page.evaluate("document.body.hasAttribute('data-wide')"))
+            self.assertFalse(page.is_visible(".mios-osk"), "a desktop still opens without keys")
             self.assertFalse(page.is_visible("#morebtn"))
             self.assertTrue(page.is_visible("#filesbtn"), "the rarer buttons sit in the bar")
             look = "e=>{var c=getComputedStyle(e);return [c.backgroundImage,c.boxShadow,c.backdropFilter]}"
@@ -623,6 +746,8 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertLess(left, 40, "top-center applies only to a wide screen")
             page.tap("#morebtn")
             self.assertTrue(page.is_visible("#filesbtn"))
+            page.tap("#keys")
+            self.assertFalse(page.is_visible(".mios-osk"))
             page.tap("#keys")
             page.tap("#oskbtn")
             self.assertEqual(page.get_attribute(".mios-osk", "data-float"), "false")

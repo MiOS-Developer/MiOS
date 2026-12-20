@@ -468,7 +468,17 @@ fn wallpaper_url(data: &toml::Value, windows: bool) -> Result<String, String> {
         .filter(|m| matches!(*m, "dark" | "light"))
         .ok_or("Wallpaper mode must be dark or light")?;
     query.push(format!("mode={mode}"));
-    query.extend(motion_query(config)?);
+    let mut motion = motion_query(config)?;
+    if let Some(cap) = mios_resolver::framerate::visual_rate_cap(data)? {
+        if let Some(rate) = motion.iter_mut().find(|v| v.starts_with("fps=")) {
+            let reference: f64 = rate[4..].parse().map_err(|_| "Invalid wallpaper rate")?;
+            if reference > f64::from(cap) {
+                query.push(format!("ref={reference}"));
+                *rate = format!("fps={cap}");
+            }
+        }
+    }
+    query.extend(motion);
     Ok(format!("{}?{}", file_url(path), query.join("&")))
 }
 

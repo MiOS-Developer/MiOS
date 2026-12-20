@@ -210,10 +210,23 @@ class OnScreenKeyboard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_mobile_dock_reserves_the_keyboard_height(self):
+        base = ROOT / "usr/share/mios/quickshell"
+        for entry in ("Config.qml", "Nested.qml"):
+            self.assertIn("MiOS.Sidebar", (base / entry).read_text())
+        dock = (base / "Sidebar.qml").read_text()
+        self.assertIn("keyboardSeat: root.mobile && DockConfig.oskEnabled", dock)
+        self.assertIn("compactHeight: theme.dockHeight + keyboardHeight", dock)
+        self.assertEqual(dock.count("zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)"), 2)
+        self.assertIn("height: dock.keyboardHeight", dock)
+        self.assertIn("anchors.bottom: tiles.top", dock)
+        self.assertIn("running: !root.mobile && DockConfig.oskEnabled", dock)
+        self.assertIn("oskShown: root.oskWanted && !dock.keyboardHeight", dock)
+
     def test_keys_name_the_active_window(self):
         """The dock around the keyboard takes the keyboard focus, and a key sent to no window goes to the focused surface."""
         dock = (ROOT / "usr/share/mios/quickshell/Sidebar.qml").read_text(encoding="utf-8")
-        self.assertIn("keyboardFocus: expanded ? WlrKeyboardFocus.Exclusive", dock)
+        self.assertIn("keyboardFocus: expanded && !expandedPanel.loginWindow ? WlrKeyboardFocus.Exclusive", dock)
         cases = [
             ("a", "a", {}, "", "a"), ("A", "a", {"shiftActive": True}, "SHIFT", "a"), ("A", "a", {"capsActive": True}, "SHIFT", "a"),
             ("!", "1", {"shiftActive": True}, "SHIFT", "1"), ("@", "@", {"symbolsActive": True}, "SHIFT", "2"),

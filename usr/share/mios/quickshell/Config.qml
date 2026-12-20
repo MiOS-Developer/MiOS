@@ -10,7 +10,7 @@ import "." as MiOS
 
 QS.ShellRoot {
     id: shellRoot
-    property QtObject portalData: MiOS.PortalData {}
+    readonly property QtObject portalData: MiOS.PortalSession.portal
     function inputPath(runtime, name) {
         return runtime && typeof name === "string" && /^[a-z0-9][a-z0-9.-]*\.json$/.test(name)
             ? runtime + "/" + name : ""
