@@ -164,7 +164,63 @@ def t_priority_ssot():
     check("bm25 still positive under injected knobs", s_nob > 0.0, str(s_nob))
     w.configure(bm25_b=0.75)               # restore
 
-def main():
+def t_unconfigured_and_negative_controls():
+    """Unconfigured collaborators, malformed tools, and raising cosine degrade open."""
+    saved = (
+        w._VERB_CATALOG,
+        w._resolve_verb_key,
+        w._cosine,
+        w._verb_embed_fingerprint,
+        w._verb_embed_text,
+        w._VERB_LEXICON,
+    )
+    try:
+        w._VERB_CATALOG = None
+        w._resolve_verb_key = None
+        w._cosine = None
+        w._verb_embed_fingerprint = None
+        w._verb_embed_text = None
+        w._VERB_LEXICON = None
+        check("unconfigured priority -> 2", w._tool_priority(_tool("web_search")) == 2)
+        check("unconfigured is_core_tool -> False", w._is_core_tool(_tool("web_search")) is False)
+        asyncio.run(w._ensure_verb_lexicon())
+        check("unconfigured lexicon no-op", w._VERB_LEXICON is None)
+        check("bm25 without lexicon -> 0.0", w._bm25(["web"], "web_search") == 0.0)
+    finally:
+        (
+            w._VERB_CATALOG,
+            w._resolve_verb_key,
+            w._cosine,
+            w._verb_embed_fingerprint,
+            w._verb_embed_text,
+            w._VERB_LEXICON,
+        ) = saved
+
+    _configure()
+    bad_tool = {"type": "function", "function": "not-a-dict"}
+    check("malformed function -> empty stable name", w._stable_name(bad_tool) == "")
+    check("malformed function priority -> 2", w._tool_priority(bad_tool) == 2)
+    check("malformed function is_core -> False", w._is_core_tool(bad_tool) is False)
+
+    w.configure(priority_fallback_scores=[])
+    check("empty fallback score list -> 0.0", w._priority_fallback_score(_tool("web_search")) == 0.0)
+    w.configure(priority_fallback_scores=[0.55, 0.45, 0.30, 0.25, 0.15])
+
+    A, B, C = _tool("a"), _tool("b"), _tool("c")
+    scored = [(0.90, A, [1.0, 0.0]), (0.88, B, [1.0, 0.0]), (0.85, C, [0.0, 1.0])]
+    keyfn = lambda t: t["function"]["name"]
+    check("fuse negative n -> []", w._fuse_then_diversify(scored, [], -3, keyfn) == [])
+
+    def _boom(_a, _b):
+        raise RuntimeError("injected cosine failure")
+
+    w.configure(cosine=_boom)
+    degraded = w._fuse_then_diversify(scored, w._tok("search"), 2, keyfn)
+    check("fuse raising cosine degrades open to cosine top-n", degraded == [A, B],
+          str([o["function"]["name"] for o in degraded]))
+    _configure()
+
+def main() -> int:
     t_tok()
     t_bm25_lexicon()
     t_rank_positions()
@@ -172,8 +228,9 @@ def main():
     t_fuse_mmr()
     t_priority()
     t_priority_ssot()
+    t_unconfigured_and_negative_controls()
     print("\n" + ("ok" if _fails == 0 else f"{_fails} FAIL"))
-    sys.exit(1 if _fails else 0)
+    return 1 if _fails else 0
 
 
 
@@ -241,6 +298,15 @@ def _run_extra_list_dir():
 
 
 
+class TestMiosWorkerTools(unittest.TestCase):
+    def test_worker_tools_assert_suite(self):
+        global _fails
+        before = _fails
+        rc = main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(_fails, before)
+
+
 def _run_all_folded_worker_tools_suites():
     rc = _run_extra_list_dir()
     if rc not in (None, 0):
@@ -248,5 +314,6 @@ def _run_all_folded_worker_tools_suites():
         sys.exit(f"Folded test suite failed: exit code {rc}")
 
 if __name__ == "__main__":
-    main()
+    _rc_main = main()
     _run_all_folded_worker_tools_suites()
+    sys.exit(_rc_main)

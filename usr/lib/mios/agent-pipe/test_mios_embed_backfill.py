@@ -39,6 +39,8 @@ def t_select_sql():
           params["ver"] == "v2" and params["lim"] == 100)
     _, p2 = bf.select_candidates_sql("agent_memory", "v2", limit=0)
     check("select: limit floored to >=1", p2["lim"] == 1)
+    _, p3 = bf.select_candidates_sql("agent_memory", "v2", limit=-10)
+    check("select: negative limit floored to >=1", p3["lim"] == 1)
 
 def t_stamp_sql():
     sql = bf.stamp_version_sql("knowledge")
@@ -57,19 +59,38 @@ def t_batches():
           [item for batch in bounded for item in batch] == list(range(125)))
     check("batch: empty -> []", bf.plan_batches([], 5) == [])
     check("batch: size floored to >=1", len(bf.plan_batches([1, 2, 3], 0)) == 3)
+    check("batch: negative size floored to >=1", len(bf.plan_batches([1, 2, 3], -5)) == 3)
     check("batch: single batch when small", bf.plan_batches([1, 2], 50) == [[1, 2]])
+
+def t_validate_embedding():
+    check("validate: exact 768 finite -> True",
+          bf.validate_embedding([0.1] * bf.EMBEDDING_DIMENSIONS) is True)
+    check("validate: 767-d under-dimension -> False",
+          bf.validate_embedding([0.1] * (bf.EMBEDDING_DIMENSIONS - 1)) is False)
+    check("validate: 769-d over-dimension -> False",
+          bf.validate_embedding([0.1] * (bf.EMBEDDING_DIMENSIONS + 1)) is False)
+    check("validate: empty vector -> False",
+          bf.validate_embedding([]) is False)
+    check("validate: NaN in 768-d -> False",
+          bf.validate_embedding([float("nan")] + [0.1] * (bf.EMBEDDING_DIMENSIONS - 1)) is False)
+    check("validate: Inf in 768-d -> False",
+          bf.validate_embedding([float("inf")] + [0.1] * (bf.EMBEDDING_DIMENSIONS - 1)) is False)
 
 def t_summary():
     s = bf.summarize(125, 50)
     check("summary: candidate count", s["candidates"] == 125)
     check("summary: batch count (ceil)", s["batches"] == 3, f"{s}")
     check("summary: zero candidates -> 0 batches", bf.summarize(0, 50)["batches"] == 0)
+    neg = bf.summarize(-3, 0)
+    check("summary: negative candidates/zero batch floored",
+          neg == {"candidates": 0, "batch_size": 1, "batches": 0}, f"{neg}")
 
 def main() -> int:
     t_needs_reembed()
     t_select_sql()
     t_stamp_sql()
     t_batches()
+    t_validate_embedding()
     t_summary()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
@@ -314,6 +335,100 @@ class TestMiosEmbedBackfill(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(client.get.call_args.args[0].endswith("/v1/models"))
         client.post.assert_not_awaited()
         mock_execute.assert_not_awaited()
+
+    @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
+    @patch("httpx.AsyncClient")
+    async def test_run_backfill_caps_oversized_fetch_and_floors_zero_batch_bound(self, mock_client_cls, mock_execute):
+        client = _ready_client(mock_client_cls)
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"embedding": [0.25] * 768}
+        client.post.return_value = response
+        rows = [{"id": i, "description": f"oversized batch row {i}"} for i in range(5)]
+
+        async def execute_side_effect(sql, params=None, fetch=False, **kwargs):
+            if fetch:
+                return rows  # deliberately exceed batch_limit to prove hard Python cap
+            return True
+
+        mock_execute.side_effect = execute_side_effect
+        with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True), \
+                patch.object(eb, "BACKFILL_BATCH_SIZE", 2):
+            result = await eb.run_backfill("synthetic-v1")
+        self.assertEqual(result, {"threat_events": 2})
+        self.assertIn("LIMIT 2", mock_execute.await_args_list[0].args[0])
+        self.assertEqual(client.post.await_count, 2)
+
+        mock_execute.reset_mock()
+        client.post.reset_mock()
+        with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True), \
+                patch.object(eb, "BACKFILL_BATCH_SIZE", 0):
+            result_floor = await eb.run_backfill("synthetic-v1")
+        self.assertEqual(result_floor, {"threat_events": 1})
+        self.assertIn("LIMIT 1", mock_execute.await_args_list[0].args[0])
+        self.assertEqual(client.post.await_count, 1)
+
+    @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
+    @patch("httpx.AsyncClient")
+    async def test_overdimension_and_nonfinite_rejected_and_aborts_after_threshold(self, mock_client_cls, mock_execute):
+        client = _ready_client(mock_client_cls)
+        bad_vecs = [
+            [0.5] * 769,
+            [float("nan")] + [0.5] * 767,
+            [float("inf")] + [0.5] * 767,
+        ]
+        for bad_vec in bad_vecs:
+            mock_execute.reset_mock()
+            client.post.reset_mock()
+            response = MagicMock()
+            response.status_code = 200
+            response.json.return_value = {"embedding": bad_vec}
+            client.post.return_value = response
+            mock_execute.side_effect = lambda sql, params=None, **kwargs: (
+                [{"id": 92, "description": "bad vec row"}] if kwargs.get("fetch") else True
+            )
+            with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True):
+                result = await eb.run_backfill("synthetic-v1")
+            self.assertEqual(result, {"threat_events": 0})
+            self.assertEqual(mock_execute.await_count, 1, "invalid vector must never be written")
+
+        # MAX_CONSECUTIVE_FAILURES dimension mismatches abort cleanly before exhausting remaining rows
+        mock_execute.reset_mock()
+        client.post.reset_mock()
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"embedding": [0.5] * 769}
+        client.post.return_value = response
+        many_rows = [{"id": i, "description": f"row {i}"} for i in range(eb.MAX_CONSECUTIVE_FAILURES + 3)]
+        mock_execute.side_effect = lambda sql, params=None, **kwargs: many_rows if kwargs.get("fetch") else True
+        with patch.dict(eb.PK_MAP, {"threat_events": "id"}, clear=True):
+            result = await eb.run_backfill("synthetic-v1")
+        self.assertEqual(result, {"threat_events": 0})
+        self.assertEqual(client.post.await_count, eb.MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(mock_execute.await_count, 1)
+
+    @patch("mios_pipe.memory.pg.execute", new_callable=AsyncMock)
+    @patch("httpx.AsyncClient")
+    async def test_composite_pk_and_malformed_session_meta(self, mock_client_cls, mock_execute):
+        self.assertEqual(
+            eb.get_text_projection("session", {"title": "T", "meta": "[1, 2]"}),
+            "Session Title: T\nPrompt:",
+        )
+        client = _ready_client(mock_client_cls)
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"embedding": [0.1] * 768}
+        client.post.return_value = response
+        pref_row = {"account_id": "u1", "layer": "user", "key": "theme", "value": "dark"}
+        mock_execute.side_effect = lambda sql, params=None, **kwargs: [pref_row] if kwargs.get("fetch") else True
+        with patch.dict(eb.PK_MAP, {"account_preference": ("account_id", "layer", "key")}, clear=True):
+            result = await eb.run_backfill("synthetic-v1")
+        self.assertEqual(result, {"account_preference": 1})
+        update_sql, update_params = mock_execute.await_args_list[1].args[:2]
+        self.assertIn("WHERE account_id = %(account_id)s AND layer = %(layer)s AND key = %(key)s", update_sql)
+        self.assertEqual(update_params["account_id"], "u1")
+        self.assertEqual(update_params["layer"], "user")
+        self.assertEqual(update_params["key"], "theme")
 
 
 def _run_extra_backfill():
