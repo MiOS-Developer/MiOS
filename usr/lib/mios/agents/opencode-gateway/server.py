@@ -11,7 +11,9 @@ opencode can be dispatched as a first-class /v1 council peer (like Hermes at
 :8720), without teaching agent-pipe a bespoke protocol.
 
 Endpoints:
-  GET  /v1/models            → advertise the single opencode model id
+  GET  /healthz              → gateway process liveness (no backend probe)
+  GET  /readyz               → configured local model is advertised upstream
+  GET  /v1/models            → advertise the gateway model only when ready
   POST /v1/chat/completions  → run opencode, return an OpenAI chat.completion
                                (or an SSE delta stream when stream=true)
 
@@ -40,7 +42,9 @@ import time
 import uuid
 import subprocess
 
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 HOST = os.environ.get("MIOS_OPENCODE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MIOS_PORTS_OPENCODE_GATEWAY", "8780"))
@@ -75,6 +79,46 @@ def _selector(model: str) -> str:
     if selected != canonical:
         raise ValueError("opencode model selector is not configured")
     return canonical
+
+def _backend_ready() -> bool:
+    """Check the selected local model's catalogue, not inference completion."""
+    try:
+        # Use the deployment's actual CLI config instead of a second copy of its
+        # port. Never follow redirects, use a proxy, or forward request headers.
+        with open(OPENCODE_CONFIG, encoding="utf-8") as config:
+            options = json.load(config)["provider"][OPENCODE_PROVIDER]["options"]
+        base_url = options["baseURL"]
+        if not isinstance(base_url, str):
+            return False
+        endpoint = urlsplit(base_url)
+        if (endpoint.scheme != "http"
+                or endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}
+                or endpoint.port in {None, 0, PORT}
+                or endpoint.username is not None
+                or endpoint.query or endpoint.fragment
+                or endpoint.path.rstrip("/") != "/v1"):
+            return False
+        host = "127.0.0.1" if endpoint.hostname == "localhost" else endpoint.hostname
+        conn = HTTPConnection(host, endpoint.port, timeout=0.75)
+        try:
+            conn.request("GET", "/v1/models", headers={"Accept": "application/json"})
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    return False
+                body = response.read(65537)
+        finally:
+            conn.close()
+        if len(body) > 65536:
+            return False
+        data = json.loads(body)["data"]
+        model_id = _selector(OPENCODE_MODEL).split("/", 1)[1]
+        return isinstance(data, list) and any(
+            isinstance(model, dict) and model.get("id") == model_id
+            for model in data
+        )
+    except (OSError, ValueError, KeyError, TypeError, HTTPException):
+        return False
+
 
 def _flatten_messages(messages):
     """Collapse an OpenAI messages array into a single opencode `run` prompt.
@@ -207,14 +251,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_GET(self):
-        if self.path.rstrip("/") == "/v1/models":
+        path = self.path.rstrip("/")
+        if path in ("/readyz", "/v1/models") and not _backend_ready():
+            self._send(503, {"error": {"message": "Configured local model is not ready"}})
+        elif path == "/readyz":
+            self._send(200, {"status": "ready"})
+        elif path == "/v1/models":
             self._send(200, {
                 "object": "list",
                 "data": [
                     {"id": ADVERTISED_MODEL, "object": "model", "owned_by": "mios"}
                 ],
             })
-        elif self.path.rstrip("/") in ("/health", "/healthz"):
+        elif path in ("/health", "/healthz"):
             self._send(200, {"status": "ok", "model": ADVERTISED_MODEL})
         else:
             self._send(404, {"error": {"message": "not found"}})
