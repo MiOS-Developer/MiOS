@@ -118,6 +118,37 @@ mios_postcheck_unit_execs() {
     [[ -n "$miosd" ]] || die "Unit exec gate: native miosd is missing"
     "$miosd" unit-exec-check --root "$root" || die "Unit exec gate: an enabled unit names a program the image does not carry"
 }
+
+# Publish-only gate for the artifacts generated during bake. 90-generate-sbom
+# intentionally degrades open so local and non-publish bakes can continue; the
+# image must carry complete, non-empty provenance before it is pushed.
+mios_postcheck_sbom_publish() {
+    local root="${1:-/}" dir f have_cyclonedx=0 have_spdx=0 name
+    if [[ "${PUBLISH:-false}" != "true" ]]; then
+        mios_skip "PUBLISH=${PUBLISH:-unset} -- SBOM publish gate"
+        return 0
+    fi
+
+    dir="${root%/}/usr/share/mios/artifacts/sbom"
+    [[ -d "$dir" ]] || die "SBOM publish gate: artifact directory missing: $dir"
+    for f in "$dir"/*.cyclonedx.json; do
+        [[ -s "$f" ]] && have_cyclonedx=1
+    done
+    [[ "$have_cyclonedx" == "1" ]] \
+        || die "SBOM publish gate: missing or empty CycloneDX JSON in $dir"
+    for f in "$dir"/*.spdx.txt; do
+        [[ -s "$f" ]] && have_spdx=1
+    done
+    [[ "$have_spdx" == "1" ]] \
+        || die "SBOM publish gate: missing or empty SPDX tag-value SBOM in $dir"
+
+    for name in binaries.tsv bound-images.tsv models.tsv; do
+        [[ -s "$dir/$name" ]] \
+            || die "SBOM publish gate: missing or empty $dir/$name"
+    done
+    mios_ok "SBOM publish gate: non-empty CycloneDX, SPDX and three TSVs are present"
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 mios_step "'MiOS' build-time validation"
@@ -174,6 +205,8 @@ mios_ok "No packit COPR repo; \$releasever pinned to the base release"
 
 mios_log "Validate enabled units can exec their programs"
 mios_postcheck_unit_execs /
+
+mios_postcheck_sbom_publish /
 
 mios_log "Verify critical system binaries"
 CRITICAL_TOOLS=(podman bootc cockpit-bridge rpm-ostree)
