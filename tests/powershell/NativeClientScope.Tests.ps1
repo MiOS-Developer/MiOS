@@ -6,7 +6,7 @@ BeforeAll {
     $tokens = $null; $errors = $null
     $script:setupAst = [Management.Automation.Language.Parser]::ParseInput($script:setupText, [ref]$tokens, [ref]$errors)
     if ($errors.Count) { throw 'Invalid production client setup source' }
-    foreach ($name in @('Assert-MiosScopeArguments', 'Test-MiosMachineAction', 'Resolve-MiosNativeProfilePath', 'Set-MiosNativeEnvironment')) {
+    foreach ($name in @('Assert-MiosScopeArguments', 'Test-MiosMachineAction', 'Resolve-MiosNativeProfilePath', 'Get-MiosAliasReparseData', 'Test-MiosPowerShellAliasTarget', 'Resolve-MiosNativeEngine', 'Set-MiosNativeEnvironment')) {
         $function = $script:setupAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }.GetNewClosure(), $true)
         if (-not $function) { throw "Production function missing: $name" }
         . ([scriptblock]::Create($function.Extent.Text))
@@ -30,6 +30,54 @@ BeforeAll {
             }
             ($conditions -join ' | ')
         }
+    }
+}
+
+Describe 'Native PowerShell engine selection' {
+    BeforeEach {
+        $script:storeEngine = 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe'
+        $script:storePackage = @{ PackageFamilyName = 'Microsoft.PowerShell_8wekyb3d8bbwe'; InstallLocation = $TestDrive }
+        $script:current = Join-Path $TestDrive 'pwsh.exe'
+        $null = New-Item -ItemType File -Path $script:current -Force
+        $script:previousLocal = $env:LOCALAPPDATA
+        $env:LOCALAPPDATA = $TestDrive
+    }
+    AfterEach { $env:LOCALAPPDATA = $script:previousLocal }
+
+    It 'uses only the stable user alias when its AppExecLink targets the registered PowerShell' {
+        Mock Get-MiosAliasReparseData {
+            # DWORD followed by the UTF-16 family, application id and executable.
+            $fields = @($script:storePackage.PackageFamilyName, 'App', $script:current, '') -join [char]0
+            $bytes = [byte[]](3, 0, 0, 0) + [Text.Encoding]::Unicode.GetBytes($fields)
+            'Tag : 0x8000001b'
+            for ($i = 0; $i -lt $bytes.Length; $i += 16) {
+                '{0:x4}:  {1}  ................' -f $i, ([BitConverter]::ToString($bytes, $i, [Math]::Min(16, $bytes.Length - $i)).Replace('-', ' '))
+            }
+        }
+        Resolve-MiosNativeEngine User $script:storeEngine $script:storePackage | Should -BeExactly (Join-Path $TestDrive 'Microsoft\WindowsApps\pwsh.exe')
+        $dump = Get-MiosAliasReparseData 'ignored'
+        Test-MiosPowerShellAliasTarget $dump 'other.exe' | Should -BeFalse
+        Test-MiosPowerShellAliasTarget ($dump -replace '0x8000001b','0xa000000c') $script:current | Should -BeFalse
+    }
+
+    It 'falls back to the current package when the alias is missing or unverifiable' {
+        Mock Get-MiosAliasReparseData { }
+        Resolve-MiosNativeEngine User $script:storeEngine $script:storePackage | Should -BeExactly $script:current
+        Test-MiosPowerShellAliasTarget @('Tag : 0x8000001b','0000:  03 00 00 00  ') $script:current | Should -BeFalse
+    }
+
+    It 'keeps machine, standalone and custom selections away from the per-user alias' {
+        Mock Get-MiosAliasReparseData { throw 'unexpected alias lookup' }
+        Resolve-MiosNativeEngine Machine $script:storeEngine $script:storePackage | Should -BeExactly $script:storeEngine
+        foreach ($path in @('C:\Program Files\PowerShell\7\pwsh.exe', 'C:\tools\pwsh.exe', 'C:\WindowsApps\Other_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe')) {
+            Resolve-MiosNativeEngine User $path $script:storePackage | Should -BeExactly $path
+        }
+        Should -Invoke Get-MiosAliasReparseData -Times 0 -Exactly
+    }
+
+    It 'resolves both the fresh install engine and the saved runtime binding before projection' {
+        $script:setupText | Should -Match '\$engine = Resolve-MiosNativeEngine \$Scope \(Join-Path \$pwshPackage.InstallLocation'
+        $script:setupText | Should -Match '(?s)\$binding.engine = Resolve-MiosNativeEngine \$Scope \$binding.engine.*?Save-MiosJson \$installedBinding.*?\$enginePath = if \(\$RuntimeOnly\)'
     }
 }
 
