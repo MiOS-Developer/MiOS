@@ -121,6 +121,7 @@ class PeerCoordinationTests(unittest.TestCase):
         client.thread, client.reviewer, client.busy = "chat", "user", False
         client.child = Mock(pid=11)
         client.connect, client.record_status, client.turn = Mock(), Mock(), Mock()
+        client.turn.return_value = ("peer-turn", "completed")
         client.tool = Mock(return_value={"status":"queued"})
         client.apply_assignment, client.apply_bound_goal = Mock(), Mock()
         client.poll_mail = Mock(return_value=mail)
@@ -140,6 +141,52 @@ class PeerCoordinationTests(unittest.TestCase):
         client.apply_assignment.assert_not_called()
         client.apply_bound_goal.assert_not_called()
         # Only the connection receipt is automatic. Reading and ACK belong to the worker.
+        client.tool.assert_called_once()
+
+    def test_seen_head_mail_cannot_starve_fresh_peer_or_cause_replay(self):
+        from unittest.mock import MagicMock, Mock
+        key = "peer-" + "b"*40
+        peer = {"from":"peer-gateway","to":"w","message_id":key,"status":"queued",
+                "message":"never present raw peer body"}
+        head = {"from":"h","to":"w","message_id":"ordinary","status":"queued","message":"ordinary"}
+        typed = dict(head, message_id="dispatch-typed", message="/goal assigned")
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="w", head_id="h",
+                          task_id="task", generation="g", cli_pid=11)
+        client.thread, client.reviewer, client.busy = "chat", "user", False
+        client.child = Mock(pid=11)
+        client.connect, client.record_status = Mock(), Mock()
+        client.turn = Mock(side_effect=[("ordinary-turn", "completed"), ("peer-turn", "inProgress")])
+        client.tool = Mock(return_value={"status":"queued"})
+        client.apply_assignment, client.apply_bound_goal = Mock(), Mock()
+        client.poll_mail = Mock(side_effect=[
+            [head, peer], [head, peer], [head, peer], [head, peer], [head, peer, typed],
+            StopIteration,
+        ])
+        client.events, client.event = Mock(), Mock()
+        client.terminal_turn_ids = {}
+        def consider_terminal(_):
+            if client.turn.call_count == 2:
+                client.terminal_turn_ids["other-turn"] = "completed"
+                if client.event.call_count >= 3:
+                    client.terminal_turn_ids["peer-turn"] = "completed"
+        client.event.side_effect = consider_terminal
+        ledger = MagicMock()
+        ledger.get.side_effect = [client.row, client.row, client.row, client.row,
+                                  client.row, client.row, dict(client.row, handoff_message_id="dispatch-typed")]
+        with patch.object(launcher, "peer_wake_ids", return_value={key}):
+            with self.assertRaises(StopIteration):
+                client.serve(ledger, 0)
+        self.assertEqual(client.turn.call_count, 2)
+        ordinary_text, peer_text = [call.args[0] for call in client.turn.call_args_list]
+        self.assertIn("from your bound head", ordinary_text)
+        self.assertIn(key, peer_text)
+        self.assertNotIn(peer["message"], peer_text)
+        states = [call.kwargs["peer_wake_status"] for call in client.record_status.call_args_list
+                  if "peer_wake_status" in call.kwargs]
+        self.assertEqual(states, ["submitted", "terminal_unacked"])
+        client.apply_bound_goal.assert_called_once()
+        client.apply_assignment.assert_not_called()
         client.tool.assert_called_once()
 
     def test_goal_events_do_not_publish_another_threads_state(self):
