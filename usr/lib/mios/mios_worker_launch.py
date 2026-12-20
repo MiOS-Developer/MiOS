@@ -2092,6 +2092,52 @@ def _fleet_control(api, ctx, name, args):
 
 
 
+def _fleet_retired_receipts(ctx, receipts, relay_dir):
+    """Exclude proven-dead previous-generation processes from capacity only.
+
+    Keep each receipt and its scope reserved for recovery. Never rewrite the
+    ledger or treat a missing witness alone as proof that a worker exited.
+    """
+    old = [r for r in receipts if r.get("state") == "cli_started"
+           and r.get("execution") == "headless" and r.get("generation")
+           and r["generation"] != ctx.get("generation")
+           and r.get("socket") == ctx.get("socket") and r.get("socket")]
+    if not old:
+        return set()
+    try:
+        pane_ids = _tmux(ctx["ui"], "list-panes", "-a", "-F",
+                         "#{@mios-worker-launch-id}").splitlines()
+        agents = json.loads((relay_dir / "state.json").read_text())["agents"]
+        if not isinstance(agents, dict):
+            return set()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return set()
+
+    def exited(pid):
+        if type(pid) is not int or pid < 1:
+            return False
+        try:
+            os.stat(f"/proc/{pid}")
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    retired = set()
+    for row in old:
+        peer = agents.get(row["worker_id"], {})
+        if not isinstance(peer, dict):
+            continue
+        expiry = peer.get("expires", 0)
+        if type(expiry) not in (int, float) or expiry > time.time():
+            continue
+        if (row["launch_id"] not in pane_ids and exited(row.get("cli_pid"))
+                and exited(row.get("bootstrap_pid"))):
+            retired.add(row["launch_id"])
+    return retired
+
+
 def _fleet_workflow(api, ctx, args=None):
     """Read-only until the current authenticated head explicitly starts this run."""
     reserved = args and (args["request_id"].startswith("fleet-r-") or args["worker_id"].startswith("fleet-w-"))
@@ -2129,13 +2175,21 @@ def _fleet_workflow(api, ctx, args=None):
         # dispatching, uncertain, failed, or exited launches as new requests.
         ledger = _ledger(api)
         assignments = {t["worker_id"]: t for t in plan["assignments"]}
+        receipts = []
         with ledger.locked():
             for path in ledger.root.glob("*.json"):
                 row = ledger._read(path.stem)
                 if row and row["worker_id"] in assignments:
                     if args and row["worker_id"] == args["worker_id"]:
                         raise Blocked("fleet_assignment_already_reserved")
-                    assignments[row["worker_id"]]["receipt"] = public(row)
+                    receipts.append(row)
+        retired = _fleet_retired_receipts(ctx, receipts, ledger.root.parent)
+        for row in receipts:
+            view = public(row)
+            if row["launch_id"] in retired:
+                view.update(state="exited", headless_status="exited",
+                            blocker="retired_generation_processes_exited")
+            assignments[row["worker_id"]]["receipt"] = view
         plan = _fleet_window(plan, manifest, _fleet_registry_state(_fleet_registry(ctx)))
         if args and not any(a["task_id"] == args["task_id"] for a in plan["assignments"]):
             raise Blocked("fleet_task_unavailable")
