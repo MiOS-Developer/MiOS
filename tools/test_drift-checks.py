@@ -1284,6 +1284,66 @@ class TestDocsRatchetCeilings(unittest.TestCase):
                         self.assertIn(f"[docs].{key} is absent", result.stdout)
 
 
+class TestRatchetCeilingsPresent(unittest.TestCase):
+    EXPECTED = (
+        ("legibility", ("max_tracked_files", "max_tracked_mb", "max_shell_lines", "max_ps_lines",
+                        "max_tooling_python_lines", "max_libexec_verbs", "max_top_level_entries",
+                        "max_directories", "max_tree_depth", "max_automation_phases",
+                        "max_bootstrap_files")),
+        ("docs", ("max_unmigrated_narrative", "max_overlong_hints", "max_stale_refs",
+                  "max_undocumented_components", "max_stub_verb_pages", "max_retired_code_exemptions")),
+        ("docs.harvest", ("max_files", "max_words")),
+        ("resolver", ("max_key_divergence", "max_value_divergence")),
+        ("testing.negative_coverage_exempt", ("max_exempt",)),
+        ("langx", ("libexec_bash_ceiling",)),
+        ("ci", ("max_unclaimed_suites", "max_tool_skips", "max_exempt_suites")),
+        ("tests", ("max_leaked_fixtures", "max_failure_path_leaks",
+                    "max_checks_without_negative")),
+    )
+
+    @staticmethod
+    def _fixture(missing=None, include_rust_floor=True):
+        missing = missing or set()
+        lines = []
+        for section, keys in MOD._RATCHET_CEILINGS:
+            lines.append(f"[{section}]")
+            lines.extend(f"{key} = 0" for key in keys if (section, key) not in missing)
+            lines.append("")
+        lines.extend(("[testing.rust_coverage.crates.fixture]",
+                      *(["floor = 1"] if include_rust_floor else []), ""))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _run(toml):
+        with tempfile.TemporaryDirectory(prefix="mios-ratchet-ceilings-") as directory:
+            config = Path(directory) / "usr/share/mios/mios.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(toml, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-B", _MOD_PATH, "ratchet-ceilings-present"],
+                env=dict(os.environ, MIOS_DRIFT_ROOT=directory),
+                capture_output=True, text=True,
+            )
+        return result
+
+    def test_all_registered_ceilings_pass_and_each_missing_key_fails_by_name(self):
+        self.assertEqual(self.EXPECTED, MOD._RATCHET_CEILINGS)
+        complete = self._run(self._fixture())
+        self.assertEqual(0, complete.returncode, complete.stdout + complete.stderr)
+
+        keys = [(section, key) for section, names in self.EXPECTED for key in names]
+        rust_floor = ("testing.rust_coverage.crates.fixture", "floor")
+        keys.append(rust_floor)
+        for key in keys:
+            with self.subTest(missing=key):
+                if key == rust_floor:
+                    result = self._run(self._fixture(include_rust_floor=False))
+                else:
+                    result = self._run(self._fixture(missing={key}))
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn(f"[{key[0]}].{key[1]}", result.stdout + result.stderr)
+
+
 def _native(name):
     """The mios-gen this tree builds (the newest of release and debug), else the installed one."""
     exe = ".exe" if sys.platform == "win32" else ""
