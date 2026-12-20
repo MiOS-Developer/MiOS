@@ -1,0 +1,27 @@
+#!/bin/sh
+# AI-hint: ExecCondition gate for the MiOS desktop surfaces (mios-shell.service, mios-portal-home.service). Waits for the Hyprland IPC to answer before the unit starts, so a session that is slow to bring the compositor up (observed on the PS5, where theme projection holds Hyprland off the IPC for tens of seconds) does not make systemd evaluate a one-shot condition too early and skip the HUD for the whole session. Exits 0 the moment hyprctl answers; exits non-zero after the SSOT wait budget so the unit is skipped cleanly, with no Restart thrash, exactly as the one-shot `hyprctl -q version` check it replaces.
+# AI-related: usr/share/mios/mios.toml [user_units."mios-shell.service"] [user_units."mios-portal-home.service"] [desktop.resume].open_timeout_s, /usr/bin/hyprctl, /usr/bin/mios-toml-get
+set -u
+
+hyprctl="${MIOS_HYPRCTL:-/usr/bin/hyprctl}"
+toml_get="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
+
+# Wait budget in seconds. Reuse the session-readiness budget the resume manager
+# already honours ([desktop.resume].open_timeout_s) rather than introduce a
+# second SSOT knob for the same "how long the session gets to come up" question.
+budget="$("$toml_get" desktop.resume open_timeout_s 2>/dev/null || true)"
+case "$budget" in
+    '' | *[!0-9]*)
+        # SSOT unreadable or non-numeric: fall back to the original one-shot
+        # probe so this gate can never behave worse than the check it replaces.
+        exec "$hyprctl" -q version
+        ;;
+esac
+
+i=0
+while [ "$i" -lt "$budget" ]; do
+    "$hyprctl" -q version && exit 0
+    sleep 1
+    i=$((i + 1))
+done
+exit 1

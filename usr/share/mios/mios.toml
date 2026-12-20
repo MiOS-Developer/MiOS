@@ -30215,7 +30215,7 @@ After = "graphical-session.target mios-shell.service"
 Requisite = "graphical-session.target"
 [user_units."mios-portal-home.service".Service]
 Type = "oneshot"
-ExecCondition = "/usr/bin/hyprctl -q version"
+ExecCondition = "/usr/libexec/mios/mios-await-compositor"
 ExecStart = "/usr/bin/mios-portal --login"
 TimeoutStartSec = 30
 [user_units."mios-portal-home.service".Install]
@@ -30266,7 +30266,10 @@ Requisite = "graphical-session.target"
 Type = "exec"
 # A session that ends without its shutdown hook leaves mios-desktop.target running: without a compositor the shell
 # aborts, and systemd would start it again every two seconds. Skipped here, it starts with the next session.
-ExecCondition = "/usr/bin/hyprctl -q version"
+# mios-await-compositor waits for the Hyprland IPC up to [desktop.resume].open_timeout_s before gating, so a
+# slow session start does not skip the shell for good; it still exits non-zero (clean skip, no thrash) if the
+# compositor never answers. See usr/libexec/mios/mios-await-compositor.
+ExecCondition = "/usr/libexec/mios/mios-await-compositor"
 ExecStart = "/usr/bin/quickshell --no-duplicate --path /usr/share/mios/quickshell/Config.qml"
 # The shell launches native apps; a HUD refresh must not signal those clients or their tmux servers.
 KillMode = "process"

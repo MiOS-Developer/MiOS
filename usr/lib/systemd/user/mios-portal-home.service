@@ -8,7 +8,7 @@ Requisite=graphical-session.target
 
 [Service]
 Type=oneshot
-ExecCondition=/usr/bin/hyprctl -q version
+ExecCondition=/usr/libexec/mios/mios-await-compositor
 ExecStart=/usr/bin/mios-portal --login
 TimeoutStartSec=30
 
