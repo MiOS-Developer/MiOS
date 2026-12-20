@@ -33,6 +33,38 @@ renumbered `/dev/dri/cardN` does not matter.
 `mios-gen hyprland-session --hardware-profile dgpu --dry-run` prints `display_devices`, `headless_devices` and the
 `render_node`.
 
+## Android Virtualization Framework and other VirtIO guests
+
+Run the hardware profile in the graphical guest as the session user. The check reads each
+VirtIO render node's negotiated kernel capabilities, reports the Vulkan driver manifests
+and runs a bounded GLX probe when a local display is selected.
+
+```sh
+/usr/libexec/mios/mios-hardware-profile --graphics
+/usr/libexec/mios/mios-hardware-profile --graphics --require-accelerated
+```
+
+The second command exits 1 for software rendering or missing evidence. It checks the
+selected GLX display only. Physical GPU execution on the host and acceleration of other
+APIs or the compositor require independent verification. A Wayland session without
+Xwayland can still report DRM capabilities. An unreadable node or unsupported kernel
+parameter produces an error or null value. A zero capset mask means the guest actually
+returned no capability sets. A render node, host-visible buffers and direct rendering
+can all be present while llvmpipe renders on the CPU.
+
+For Android Terminal, check the installed app's resolved resource using authorized ADB.
+
+```sh
+adb shell cmd overlay lookup --user current com.android.virtualization.terminal com.android.virtualization.terminal:bool/gfxstream_supported
+```
+
+When this returns false, the production app has no selectable gfxstream renderer.
+When the host supports it, check [Android's AVF instructions](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/tags/android-17.0.0_r1/docs/custom_vm.md#hardware-acceleration)
+and the [Terminal renderer selection](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/GraphicsManager.kt#L23-L52).
+After launching an accelerated VM, check for `gfxstream_enabled` in the guest boot arguments,
+`gfxstream-vulkan` in the DRM capability sets and a guest Vulkan ICD. Installing an ICD alone
+cannot create a missing host transport. The report does not alter drivers or start a compositor.
+
 ## Nested sessions: the render node
 
 `[desktop.nested].render_node = "auto"` takes the running profile's `nested_render`. The running profile is the
