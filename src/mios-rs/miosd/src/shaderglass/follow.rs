@@ -416,6 +416,16 @@ impl Follower {
     }
 }
 
+// Unlike a window rule, each set_prop changes one scalar. The pinned
+// click-through pane normally uses the inactive alpha, even on the active workspace.
+fn opacity_lua(value: &str) -> String {
+    ["opacity", "opacity_inactive", "opacity_fullscreen"]
+        .map(|prop| format!(
+            "hl.dispatch(hl.dsp.window.set_prop({{prop='{prop}', value='{value}', window=w}})); hl.dispatch(hl.dsp.window.set_prop({{prop='{prop}_override', value='1', window=w}}))"
+        ))
+        .join("; ")
+}
+
 fn window_ref(address: &str) -> String {
     lua_str(&format!("address:{address}"))
 }
@@ -448,8 +458,8 @@ pub fn actions_lua(address: &str, target_address: &str, actions: &[Action]) -> S
                 "hl.dispatch(hl.dsp.window.move({{workspace={},follow=false,window=w}}))",
                 lua_str(workspace)
             ),
-            Action::Show => "hl.dispatch(hl.dsp.window.set_prop({prop='opacity', value='0.85 override 0.85 override', window=w}))".into(),
-            Action::Hide => "hl.dispatch(hl.dsp.window.set_prop({prop='opacity', value='0 override', window=w}))".into(),
+            Action::Show => opacity_lua("0.85"),
+            Action::Hide => opacity_lua("0"),
             Action::Close => "pcall(function() hl.dispatch(hl.dsp.window.close({window=w})) end)".into(),
         });
     }
@@ -1283,10 +1293,20 @@ mod tests {
             l.contains("hl.dsp.window.move({x=10, y=21, window=w})"),
             "{l}"
         );
-        assert!(
-            l.contains("value='0.85 override 0.85 override'") && l.contains("value='0 override'"),
-            "{l}"
-        );
+        for (action, alpha) in [(Action::Show, "0.85"), (Action::Hide, "0")] {
+            let lua = actions_lua("0xab", "0xcd", &[action]);
+            for prop in ["opacity", "opacity_inactive", "opacity_fullscreen"] {
+                assert!(
+                    lua.contains(&format!("prop='{prop}', value='{alpha}', window=w")),
+                    "{lua}"
+                );
+                assert!(
+                    lua.contains(&format!("prop='{prop}_override', value='1', window=w")),
+                    "{lua}"
+                );
+            }
+            assert!(!lua.contains("focus") && !lua.contains("0xcd"));
+        }
         assert!(
             l.contains("pcall(function() hl.dispatch(hl.dsp.window.close({window=w})) end)"),
             "{l}"
