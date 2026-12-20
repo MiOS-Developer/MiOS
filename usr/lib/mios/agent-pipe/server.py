@@ -16,7 +16,7 @@ import json
 import logging
 import collections.abc
 import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
+from mios_pipe.kernel.config import agent_pipe_port, env_str   # noqa: E402
 
 import random
 import re
@@ -899,7 +899,7 @@ async def lifespan(app):
 
         # Law 5: the legacy hermes port is RETIRED. [ai].endpoint is
         # "http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1" -- mirror that resolution.
-        _pipe_port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+        _pipe_port = str(agent_pipe_port())
         ai_endpoint = env_str(
             "MIOS_AI_ENDPOINT", "http://localhost:%s/v1" % _pipe_port)
         ai_model = env_str("MIOS_AI_MODEL", "granite4.1:8b")
@@ -1299,10 +1299,20 @@ _configure_vram_scheduler(
 
 _OFFLOAD_ENGINES = ("cpu", "igpu", "accelerator")  # local light lanes, off the dGPU
 
-_CPU_LANE_HINTS = tuple(h.strip() for h in env_str(
-    "MIOS_CPU_LANE_HINTS",
-    str(_DISPATCH_TOML.get("cpu_lane_hints", "8458,8450"))).split(",")
-    if h.strip())
+from mios_endpoints import (  # noqa: E402
+    _binding_api,
+    _NO_TOOL_CHOICE_API,
+    _NO_TOOL_CHOICE_HINTS,
+    _endpoint_supports_tool_choice,
+    _PARALLEL_TOOLS_HINTS,
+    _endpoint_supports_parallel_tools,
+    _LLAMACPP_API,
+    _KV_PAGING_HINTS,
+    _CPU_LANE_HINTS,
+    _BATCH_NATIVE_HINTS,
+    _endpoint_is_llamacpp,
+)
+
 _CPU_LANE_MICRO_MODEL = (env_str("MIOS_CPU_LANE_MICRO_MODEL")
                          or str(_DISPATCH_TOML.get("cpu_lane_micro_model", "granite4.1:8b")))  # qwen3:1.7b retired
 
@@ -1314,9 +1324,8 @@ def _cap_cpu_lane_model(ep: str, model: str) -> str:
     return model
 
 def _is_slow_lane_ep(ep: str) -> bool:
-    """True for a CPU/iGPU light-lane endpoint (same _CPU_LANE_HINTS the model-cap
-    uses): local CPU :11435, the remote potato CPU (…:11435) and the Windows iGPU
-    :11436 all match; the dGPU and remote GPU lanes do not."""
+    """True for a CPU/iGPU light-lane endpoint (same SSOT _CPU_LANE_HINTS the
+    model-cap uses): local/remote CPU and iGPU lanes match; dGPU lanes do not."""
     return bool(ep) and any(h and h in ep for h in _CPU_LANE_HINTS)
 
 def _agent_binding(cfg: dict, engine: Optional[str] = None) -> tuple:
@@ -1338,18 +1347,6 @@ def _agent_binding(cfg: dict, engine: Optional[str] = None) -> tuple:
 DISPATCH_OFFLOAD_CPU = str(env_str("MIOS_DISPATCH_OFFLOAD_CPU")
                           or _DISPATCH_TOML.get("offload_cpu", "false")
                           ).strip().lower() in {"1", "true", "yes"}
-
-from mios_endpoints import (  # noqa: E402
-    _binding_api,
-    _NO_TOOL_CHOICE_API,
-    _NO_TOOL_CHOICE_HINTS,
-    _endpoint_supports_tool_choice,
-    _PARALLEL_TOOLS_HINTS,
-    _endpoint_supports_parallel_tools,
-    _LLAMACPP_API,
-    _KV_PAGING_HINTS,
-    _endpoint_is_llamacpp,
-)
 
 KV_PAGING_ENABLE = (
     str(env_str("MIOS_KV_PAGING")
@@ -1390,9 +1387,7 @@ BATCH_ENABLE = (
     .strip().lower() not in {"false", "0", "no", "off", ""})
 BATCH_INTERVAL_S = _dispatch_num("MIOS_BATCH_INTERVAL_S", "batch_interval_s", 0.05, cast=float)
 BATCH_MAX_SIZE = _dispatch_num("MIOS_BATCH_MAX_SIZE", "batch_max_size", 8)
-BATCH_NATIVE_HINTS = [h.strip() for h in str(
-    env_str("MIOS_BATCH_NATIVE_HINTS")
-    or _DISPATCH_TOML.get("batch_native_hints", "")).split(",") if h.strip()]
+BATCH_NATIVE_HINTS = list(_BATCH_NATIVE_HINTS)
 _configure_httpclient(batch_enable=BATCH_ENABLE, batch_interval_s=BATCH_INTERVAL_S,
                       batch_max_size=BATCH_MAX_SIZE, batch_native_hints=BATCH_NATIVE_HINTS)
 SMARTROUTE_ENABLE = str(env_str("MIOS_SMARTROUTE_ENABLE", "")).strip().lower() \

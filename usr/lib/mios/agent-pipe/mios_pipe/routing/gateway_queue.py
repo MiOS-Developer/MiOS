@@ -3,7 +3,7 @@
 
 import asyncio
 import os
-from mios_pipe.kernel.config import env_str
+from mios_pipe.kernel.config import agent_pipe_port, env_str
 import time
 import uuid
 import logging
@@ -295,7 +295,7 @@ class GatewayWorker:
                 res = original_execute(tool_name, arguments)
                 try:
                     output_str = str(res)
-                    _pipe_port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+                    _pipe_port = str(agent_pipe_port())
                     endpoint = env_str(
                         "MIOS_AI_ENDPOINT", f"http://localhost:{_pipe_port}")
                     url = f"{endpoint}/v1/embeddings"

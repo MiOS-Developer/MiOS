@@ -81,12 +81,48 @@ def t_constants():
     check("const: _MICRO_BASE no trailing /v1",
           isinstance(c._MICRO_BASE, str) and not c._MICRO_BASE.endswith("/v1"))
 
+def t_agent_pipe_port():
+    from unittest.mock import patch
+    from mios_pipe.errors import MiosConfigError
+
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("MIOS_PORTS_AGENT_PIPE", None)
+        os.environ.pop("MIOS_PORT_AGENT_PIPE", None)
+        # Positive: resolves from [ports].agent_pipe and applies stack_id offset.
+        check("agent_pipe_port: follows SSOT table",
+              c.agent_pipe_port({"agent_pipe": 9700}) == 9700)
+        check("agent_pipe_port: applies stack_id*10000",
+              c.agent_pipe_port({"agent_pipe": 8700, "stack_id": 1}) == 18700)
+        # Positive: ignores unexpanded systemd '${...}' placeholder and falls back to legacy / SSOT.
+        os.environ["MIOS_PORTS_AGENT_PIPE"] = "${MIOS_PORTS_AGENT_PIPE}"
+        check("agent_pipe_port: ignores unexpanded placeholder -> SSOT",
+              c.agent_pipe_port({"agent_pipe": 9702}) == 9702)
+        os.environ["MIOS_PORT_AGENT_PIPE"] = "9100"
+        check("agent_pipe_port: legacy MIOS_PORT_AGENT_PIPE alias wins over SSOT",
+              c.agent_pipe_port({"agent_pipe": 9702}) == 9100)
+        os.environ["MIOS_PORTS_AGENT_PIPE"] = "8650"
+        check("agent_pipe_port: canonical MIOS_PORTS_AGENT_PIPE beats legacy alias",
+              c.agent_pipe_port({"agent_pipe": 9702}) == 8650)
+
+        # Planted negative controls: out-of-range/garbage env ignored; missing SSOT key fails closed.
+        os.environ["MIOS_PORTS_AGENT_PIPE"] = "99999"
+        os.environ["MIOS_PORT_AGENT_PIPE"] = "notaport"
+        check("agent_pipe_port: rejects out-of-range and non-int env -> SSOT",
+              c.agent_pipe_port({"agent_pipe": 9703}) == 9703)
+        raised = False
+        try:
+            c.agent_pipe_port({})
+        except MiosConfigError:
+            raised = True
+        check("agent_pipe_port: missing SSOT key fails closed (no hardcoded 8700)", raised)
+
 def main():
     t_import()
     t_toml_section()
     t_cfg_num()
     t_dispatch_num()
     t_constants()
+    t_agent_pipe_port()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
