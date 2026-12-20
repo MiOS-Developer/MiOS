@@ -1513,19 +1513,15 @@ if TEXTUAL_AVAILABLE:
                     self.agent_inventory.states["federation"] = "unavailable"
             self.dark = True
             self.console.push_theme(_rich_theme)
-            custom_theme = Theme(
-                name="mios-ssot",
-                primary=SSOT['subtle'],
-                secondary=SSOT['accent'],
-                warning=SSOT['warning'],
-                error=SSOT['error'],
-                success=SSOT['success'],
-                accent=SSOT['accent'],
-                background=SSOT['bg'],
-                surface=SSOT['surface'],
-                panel=SSOT['surface'],
-            )
+            lt = _ds.tokens(scheme="light")
+            custom_theme = Theme(name="mios-ssot", primary=SSOT['subtle'], secondary=SSOT['accent'], warning=SSOT['warning'],
+                                 error=SSOT['error'], success=SSOT['success'], accent=SSOT['accent'],
+                                 background=SSOT['bg'], surface=SSOT['surface'], panel=SSOT['surface'])
+            light_theme = Theme(name="mios-ssot-light", dark=False, primary=lt['subtle'], secondary=lt['accent'], warning=lt['warning'],
+                                error=lt['error'], success=lt['success'], accent=lt['accent'],
+                                background=lt['bg'], surface=lt['panel'], panel=lt['panel'])
             self.register_theme(custom_theme)
+            self.register_theme(light_theme)
             self.theme = "mios-ssot"
 
             if self.client_chooser:
@@ -2627,6 +2623,9 @@ if TEXTUAL_AVAILABLE:
 
         def action_toggle_dark(self) -> None:
             self.dark = not self.dark
+            self.theme = "mios-ssot" if self.dark else "mios-ssot-light"
+            for view in self.query(AgentView):
+                view.set_theme_mode(self.dark)
 
         async def on_unmount(self) -> None:
             self._snapshot_closing = True
