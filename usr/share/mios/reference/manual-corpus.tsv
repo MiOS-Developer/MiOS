@@ -11949,20 +11949,20 @@ tests/test-credential-ssot.py			8	65	17961c93d0b6	MIGRATE	narrative-rationale		0
 tests/test-credential-ssot.py			1	12	181410ca0205	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	7	1982a54a77ce	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	5	1b8fbc26b4bd	STAY	inline-scoped		0				0
-tests/test-credential-ssot.py			2	27	1fa59f75a42d	MIGRATE	fat-inline-narrative	note	0				0
-tests/test-credential-ssot.py			2	26	1fda51747a70	MIGRATE	fat-inline-narrative	note	0				0
+tests/test-credential-ssot.py			2	27	1fa59f75a42d	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/tests.md	mios-src:1fa59f75a42d	27	0
+tests/test-credential-ssot.py			2	26	1fda51747a70	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/tests.md	mios-src:1fda51747a70	26	0
 tests/test-credential-ssot.py			1	9	20a2e1f25b04	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	15	20d3f506c45a	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			3	33	22af6cd9560d	MIGRATE	midsize-narrative		0				0
+tests/test-credential-ssot.py			3	33	22af6cd9560d	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/tests.md	mios-src:22af6cd9560d	33	0
 tests/test-credential-ssot.py			1	9	243fa822e26b	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			3	37	244efd223615	MIGRATE	midsize-narrative		0				0
+tests/test-credential-ssot.py			3	37	244efd223615	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/tests.md	mios-src:244efd223615	37	0
 tests/test-credential-ssot.py			2	23	26227a2e7012	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	3	26c3ecae1b17	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			2	23	272084500905	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	7	27e8aebacfc4	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	8	2984f6cc846c	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	4	2c10519157cb	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			3	37	2d0353f67c0a	MIGRATE	midsize-narrative		0				0
+tests/test-credential-ssot.py			3	37	2d0353f67c0a	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/tests.md	mios-src:2d0353f67c0a	37	0
 tests/test-credential-ssot.py			1	5	2f0a975f1808	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	12	307d19893814	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	14	3084996296a4	STAY	local-scoped		0				0
@@ -11981,7 +11981,7 @@ tests/test-credential-ssot.py			1	12	3be2a676552f	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	6	3f5d5429d960	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	2	4553053ce187	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	5	45766f17bc06	STAY	inline-scoped		0				0
-tests/test-credential-ssot.py			2	27	49877e0bbde0	MIGRATE	fat-inline-narrative	note	0				0
+tests/test-credential-ssot.py			2	27	49877e0bbde0	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/tests.md	mios-src:49877e0bbde0	27	0
 tests/test-credential-ssot.py			1	11	49b0d8426b5f	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	3	4b15b0e026cc	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	6	4d3890f88f6b	STAY	inline-scoped		0				0
@@ -12029,7 +12029,7 @@ tests/test-credential-ssot.py			1	10	9aaec9304245	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	5	9f96edf4dfc0	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	3	a0a01acd1cb7	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			2	24	a30159101c78	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			2	27	a5be5b7dccf2	MIGRATE	fat-inline-narrative	note	0				0
+tests/test-credential-ssot.py			2	27	a5be5b7dccf2	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/tests.md	mios-src:a5be5b7dccf2	27	0
 tests/test-credential-ssot.py			1	16	a77b62be6062	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	14	a787470b4c24	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			2	21	a7cb4dae0725	STAY	local-scoped		0				0
@@ -12064,19 +12064,19 @@ tests/test-credential-ssot.py			1	4	c45bd249476b	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			2	28	c6f5d2bedbbe	STAY	midsize-why		0				0
 tests/test-credential-ssot.py			1	14	c7c7f3787637	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	13	c90c3cdfa3dc	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			3	41	c98608a4b226	MIGRATE	midsize-narrative		0				0
+tests/test-credential-ssot.py			3	41	c98608a4b226	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/tests.md	mios-src:c98608a4b226	41	0
 tests/test-credential-ssot.py			1	7	c9a5e16ca7bb	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	13	ca59fb976c23	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	9	cc8b13387a86	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	15	cfa5e5dafb08	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			2	30	d0722db2dcdb	MIGRATE	fat-inline-narrative	note	0				0
+tests/test-credential-ssot.py			2	30	d0722db2dcdb	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/tests.md	mios-src:d0722db2dcdb	30	0
 tests/test-credential-ssot.py			1	2	d26159835767	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	6	d49a43c13c3b	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	4	d4bff3b9c6fc	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			2	27	d570ccb8e5ea	STAY	midsize-why		0				0
 tests/test-credential-ssot.py			1	1	d64bb71e9791	DROP	banner		0				0
 tests/test-credential-ssot.py			1	5	d790a4f95d77	STAY	inline-scoped		0				0
-tests/test-credential-ssot.py			3	43	db56d0f8d544	MIGRATE	midsize-narrative		0				0
+tests/test-credential-ssot.py			3	43	db56d0f8d544	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/tests.md	mios-src:db56d0f8d544	43	0
 tests/test-credential-ssot.py			1	13	db80efae364a	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	1	dc3cb0394b8f	DROP	banner		0				0
 tests/test-credential-ssot.py			1	11	ddbbf6e59a4c	STAY	local-scoped		0				0
@@ -12089,7 +12089,7 @@ tests/test-credential-ssot.py			2	28	e49c6ab57348	STAY	midsize-why		0				0
 tests/test-credential-ssot.py			1	5	e501134578dd	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	7	e551c9316288	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	12	e647061ca061	STAY	local-scoped		0				0
-tests/test-credential-ssot.py			7	54	e835e95d93c1	MIGRATE	narrative-rationale		0				0
+tests/test-credential-ssot.py			7	54	e835e95d93c1	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tests.md	mios-src:e835e95d93c1	54	0
 tests/test-credential-ssot.py			1	3	ea67e64415b4	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	9	ec364528556b	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	5	ed4d99d3c151	STAY	inline-scoped		0				0
@@ -12097,7 +12097,7 @@ tests/test-credential-ssot.py			2	25	f173ddb5f7b0	STAY	local-scoped		0				0
 tests/test-credential-ssot.py			1	7	f3c59e56c96e	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			2	30	f5f0eeb865fa	STAY	midsize-why		0				0
 tests/test-credential-ssot.py			1	4	f941ea8b2890	STAY	inline-scoped		0				0
-tests/test-credential-ssot.py			3	37	fbabe0328bf6	MIGRATE	midsize-narrative		0				0
+tests/test-credential-ssot.py			3	37	fbabe0328bf6	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/tests.md	mios-src:fbabe0328bf6	37	0
 tests/test-credential-ssot.py			1	3	fbbe79a9f045	STAY	inline-scoped		0				0
 tests/test-credential-ssot.py			1	4	fcd79d949b9f	STAY	inline-scoped		0				0
 tests/test-cua-wayland.py			1	9	04a71127226d	STAY	local-scoped		0				0
@@ -37443,7 +37443,7 @@ usr/lib/mios/mios_comments.py			1	14	f64b0286d46a	STAY	local-scoped		0				0
 usr/lib/mios/mios_comments.py	4	24	20	134	f6c3310f2a36	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/lib.md	mios-src:f6c3310f2a36	134	1
 usr/lib/mios/mios_comments.py			2	21	fb27da959420	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	9	02c11aebab5d	STAY	inline-scoped		0				0
-usr/lib/mios/mios_credentials.py			3	37	03b1023fae0b	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			3	37	03b1023fae0b	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:03b1023fae0b	37	0
 usr/lib/mios/mios_credentials.py			2	31	05896818199c	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			1	10	0632d1b325e1	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	14	072f067a5f6b	STAY	local-scoped		0				0
@@ -37453,7 +37453,7 @@ usr/lib/mios/mios_credentials.py			1	14	0dd366017175	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	8	10a5f3458df8	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			3	40	1223029492d3	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			1	10	12680002438d	STAY	inline-scoped		0				0
-usr/lib/mios/mios_credentials.py			5	35	134dda600874	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			5	35	134dda600874	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:134dda600874	35	0
 usr/lib/mios/mios_credentials.py			1	7	13e7d0b289b2	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			3	36	1845935eac30	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			2	26	189c9c09dba8	STAY	midsize-why		0				0
@@ -37480,27 +37480,27 @@ usr/lib/mios/mios_credentials.py			2	24	4a9d03b1d514	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	26	4d10373b6bfc	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			1	8	4d8907a30fcb	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	4	4e367ca71347	STAY	inline-scoped		0				0
-usr/lib/mios/mios_credentials.py			6	77	4f314cddbff7	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_credentials.py			6	77	4f314cddbff7	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:4f314cddbff7	77	0
 usr/lib/mios/mios_credentials.py			2	26	5268313e19bd	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			1	9	530dea2cb178	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	18	53992959f3f9	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	24	58833a8599ee	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	27	5b24980599ff	STAY	midsize-why		0				0
-usr/lib/mios/mios_credentials.py			3	38	633fb0211d64	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			3	38	633fb0211d64	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:633fb0211d64	38	0
 usr/lib/mios/mios_credentials.py			1	4	63d2883a4c17	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	20	6466a80f9042	STAY	local-scoped		0				0
-usr/lib/mios/mios_credentials.py			6	77	6b916884bcd4	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_credentials.py			6	77	6b916884bcd4	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:6b916884bcd4	77	0
 usr/lib/mios/mios_credentials.py			1	11	6e27610a4629	STAY	inline-scoped		0				0
-usr/lib/mios/mios_credentials.py			3	43	6f5ed8ee0afe	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			3	43	6f5ed8ee0afe	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:6f5ed8ee0afe	43	0
 usr/lib/mios/mios_credentials.py			1	7	73f18319fce9	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	9	753382f2c818	STAY	local-scoped		0				0
-usr/lib/mios/mios_credentials.py			12	152	7574bfe27a9b	MIGRATE	narrative-history		0				0
-usr/lib/mios/mios_credentials.py			5	68	78607db4097f	MIGRATE	narrative-rationale		0				0
+usr/lib/mios/mios_credentials.py			12	152	7574bfe27a9b	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:7574bfe27a9b	152	0
+usr/lib/mios/mios_credentials.py			5	68	78607db4097f	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:78607db4097f	68	0
 usr/lib/mios/mios_credentials.py			2	18	7b3e96583ace	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	29	82625223ceb2	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			1	15	869c53d95a44	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			4	47	86d6836db9fa	STAY	midsize-why		0				0
-usr/lib/mios/mios_credentials.py			8	83	87484719df21	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_credentials.py			8	83	87484719df21	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:87484719df21	83	0
 usr/lib/mios/mios_credentials.py			1	8	89eb635242e6	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	14	8ef50bba278f	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	10	903ccfd05322	STAY	local-scoped		0				0
@@ -37508,8 +37508,8 @@ usr/lib/mios/mios_credentials.py			1	5	93a4fb339143	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	20	93b08c4f557b	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	23	953b600346c2	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	31	973604101b00	STAY	midsize-why		0				0
-usr/lib/mios/mios_credentials.py			6	38	9af96f6b1fbe	MIGRATE	narrative-history		0				0
-usr/lib/mios/mios_credentials.py			33	310	9c2ad4f2a285	MIGRATE	narrative-history	adr-candidate	0				0
+usr/lib/mios/mios_credentials.py			6	38	9af96f6b1fbe	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:9af96f6b1fbe	38	0
+usr/lib/mios/mios_credentials.py			33	310	9c2ad4f2a285	MIGRATE	narrative-history	adr-candidate	0	usr/share/doc/mios/manual/mios.md	mios-src:9c2ad4f2a285	310	0
 usr/lib/mios/mios_credentials.py			1	8	9c961a58fa6c	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	10	a15bfaebb01e	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	23	a21d6a4bb3c9	STAY	local-scoped		0				0
@@ -37526,7 +37526,7 @@ usr/lib/mios/mios_credentials.py			1	15	b73e9f31cbe2	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	8	b740f6bec4c4	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			3	46	b954f5709ecd	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			2	25	babbbfce1994	STAY	local-scoped		0				0
-usr/lib/mios/mios_credentials.py			4	56	bb647df0bf35	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			4	56	bb647df0bf35	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:bb647df0bf35	56	0
 usr/lib/mios/mios_credentials.py			5	31	beab79fe7898	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			2	21	c0c9199dd59a	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	9	c2e4624d8edd	STAY	inline-scoped		0				0
@@ -37552,24 +37552,24 @@ usr/lib/mios/mios_credentials.py			1	8	c6ba469905ab	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	7	ca8a3812fb6f	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	10	cba168457736	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	17	d409b6b3bbe1	STAY	local-scoped		0				0
-usr/lib/mios/mios_credentials.py			4	21	d4d1165618b2	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			4	21	d4d1165618b2	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:d4d1165618b2	21	0
 usr/lib/mios/mios_credentials.py			1	8	d56c22cc8a9b	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			3	45	d9d08326834d	STAY	midsize-why		0				0
-usr/lib/mios/mios_credentials.py			5	29	d9ead147bc89	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			5	29	d9ead147bc89	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:d9ead147bc89	29	0
 usr/lib/mios/mios_credentials.py			2	18	da03bd3fa110	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	9	dbf602cdc699	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			3	65	e066f51cc8a7	STAY	ai-header		0				0
 usr/lib/mios/mios_credentials.py			3	46	e40fa366bac3	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			2	21	e4b8c61021b0	STAY	local-scoped		0				0
 usr/lib/mios/mios_credentials.py			1	10	ea81fa034416	STAY	inline-scoped		0				0
-usr/lib/mios/mios_credentials.py			6	67	eeec19ff8f4b	MIGRATE	narrative-rationale		0				0
+usr/lib/mios/mios_credentials.py			6	67	eeec19ff8f4b	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:eeec19ff8f4b	67	0
 usr/lib/mios/mios_credentials.py			1	10	ef0f958f8572	STAY	inline-scoped		0				0
 usr/lib/mios/mios_credentials.py			2	20	efaac4990521	STAY	local-scoped		0				0
-usr/lib/mios/mios_credentials.py			4	48	f1947782b1bf	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			4	48	f1947782b1bf	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:f1947782b1bf	48	0
 usr/lib/mios/mios_credentials.py			3	43	f4818bb64b82	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			3	30	f928c23c7647	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			3	41	febb83012ebf	STAY	midsize-why		0				0
-usr/lib/mios/mios_credentials.py			4	58	ffb01ec163e9	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_credentials.py			4	58	ffb01ec163e9	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:ffb01ec163e9	58	0
 usr/lib/mios/mios_db_config.py			10	50	244c93c4b94f	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:244c93c4b94f	50	0
 usr/lib/mios/mios_db_config.py			1	14	44d68417282b	STAY	ai-header		0				0
 usr/lib/mios/mios_db_login.py			2	37	3d68e673b8e6	STAY	midsize-why		0				0
@@ -37754,7 +37754,7 @@ usr/lib/mios/mios_theme_bridge.py			1	6	4ef751663558	STAY	local-scoped		0				0
 usr/lib/mios/mios_theme_bridge.py			5	51	c4613623195a	STAY	midsize-why		0				0
 usr/lib/mios/mios_theme_bridge.py			1	16	c52c249a3518	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			2	18	0b9770bd59bc	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			5	61	0d8490036668	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_toml.py			5	61	0d8490036668	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:0d8490036668	61	0
 usr/lib/mios/mios_toml.py			3	43	0ebd6c7e4e71	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			2	30	10c5e1c7f364	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			1	10	111139bb365f	STAY	local-scoped		0				0
@@ -37765,14 +37765,14 @@ usr/lib/mios/mios_toml.py			1	10	19614f39c987	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	16	1a955e8d2588	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			1	8	1d331c6ee29c	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			3	32	21b9cf261b2d	STAY	midsize-why		0				0
-usr/lib/mios/mios_toml.py			12	86	22cbd6ff46d3	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_toml.py			12	86	22cbd6ff46d3	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:22cbd6ff46d3	86	0
 usr/lib/mios/mios_toml.py			1	9	23026f90ca89	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	6	257a4e420b6c	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			5	55	266136aa390d	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			2	24	28379c0a4760	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	13	2a86c52852ab	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			2	21	3206ebcb95c4	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			5	54	37b048bb5e86	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_toml.py			5	54	37b048bb5e86	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:37b048bb5e86	54	0
 usr/lib/mios/mios_toml.py			1	11	390c3348ee95	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			2	21	3b80044c7dde	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			3	33	4179b26ee527	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:4179b26ee527	33	0
@@ -37799,7 +37799,7 @@ usr/lib/mios/mios_toml.py			1	5	762bbdae1e5f	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			1	10	773f423e6c92	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			1	11	7895b6acd8d4	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			3	27	7a2f562f9be9	STAY	midsize-why		0				0
-usr/lib/mios/mios_toml.py			4	77	7e2961b46b95	MIGRATE	narrative-rationale		0				0
+usr/lib/mios/mios_toml.py			4	77	7e2961b46b95	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:7e2961b46b95	77	0
 usr/lib/mios/mios_toml.py			1	9	7edaaca8725f	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			3	24	834037a04d46	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			1	7	853b01c06737	STAY	local-scoped		0				0
@@ -37808,9 +37808,9 @@ usr/lib/mios/mios_toml.py			1	15	88b66b2ccbbc	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			2	24	88e3dbcb782b	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			2	18	8b315fe3c553	STAY	ai-header		0				0
 usr/lib/mios/mios_toml.py			1	11	8e079b43b396	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			7	48	8e502d6dc631	MIGRATE	narrative-rationale		0				0
-usr/lib/mios/mios_toml.py			14	151	910e8a7599c7	MIGRATE	narrative-history		0				0
-usr/lib/mios/mios_toml.py			16	178	9363b294e176	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_toml.py			7	48	8e502d6dc631	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:8e502d6dc631	48	0
+usr/lib/mios/mios_toml.py			14	151	910e8a7599c7	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:910e8a7599c7	151	0
+usr/lib/mios/mios_toml.py			16	178	9363b294e176	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:9363b294e176	178	0
 usr/lib/mios/mios_toml.py			2	34	9594cfa0bda1	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			1	19	97b19968a7fd	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			12	119	982133a0fda5	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:982133a0fda5	119	0
@@ -37818,19 +37818,19 @@ usr/lib/mios/mios_toml.py			3	29	9b8d76bda327	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			1	24	9bc0db6b9362	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	21	9c97c59b12fa	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			4	49	9e9f33087386	STAY	midsize-why		0				0
-usr/lib/mios/mios_toml.py			8	77	a0af01c10533	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_toml.py			8	77	a0af01c10533	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:a0af01c10533	77	0
 usr/lib/mios/mios_toml.py			1	9	a238ccd72602	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	9	aa25420c733f	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			1	15	ac678dfccd0e	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			4	51	ae7609df9d51	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_toml.py			4	51	ae7609df9d51	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:ae7609df9d51	51	0
 usr/lib/mios/mios_toml.py			1	10	af94b7e473b2	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	8	b5943407a4d0	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	9	b90df500866e	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			2	22	bf2f62530591	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			5	52	c0556c45cba1	MIGRATE	midsize-narrative		0				0
+usr/lib/mios/mios_toml.py			5	52	c0556c45cba1	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:c0556c45cba1	52	0
 usr/lib/mios/mios_toml.py			2	22	c12e49ce3341	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	8	c18280c9a255	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			14	127	c1b67802f72d	MIGRATE	narrative-history		0				0
+usr/lib/mios/mios_toml.py			14	127	c1b67802f72d	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:c1b67802f72d	127	0
 usr/lib/mios/mios_toml.py			4	53	c296d6769746	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			1	16	c374e8f1be5e	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	3	c4eab4cecb60	STAY	inline-scoped		0				0
@@ -37841,9 +37841,9 @@ usr/lib/mios/mios_toml.py			1	2	c70b63bd9f07	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			1	11	d02f1c80a7a4	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			1	15	d4784570e52e	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			6	48	d504ff19350f	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:d504ff19350f	48	0
-usr/lib/mios/mios_toml.py			8	100	d5237f0fa197	MIGRATE	narrative-rationale		0				0
+usr/lib/mios/mios_toml.py			8	100	d5237f0fa197	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:d5237f0fa197	100	0
 usr/lib/mios/mios_toml.py			18	145	d55cbc3df935	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:d55cbc3df935	145	0
-usr/lib/mios/mios_toml.py			2	27	da50eea8d1c2	MIGRATE	fat-inline-narrative	note	0				0
+usr/lib/mios/mios_toml.py			2	27	da50eea8d1c2	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:da50eea8d1c2	27	0
 usr/lib/mios/mios_toml.py			3	29	dd37b37b0436	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			2	22	dd819878a9b2	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	9	de5541b6fb2a	STAY	local-scoped		0				0
@@ -37854,7 +37854,7 @@ usr/lib/mios/mios_toml.py			5	51	ed9ca8c2eb42	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			2	25	ef933ce3fb09	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	13	f1d3c0228fc6	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			2	27	f303a0063d8f	STAY	midsize-why		0				0
-usr/lib/mios/mios_toml.py			2	26	f54122625f86	MIGRATE	fat-inline-narrative	note	0				0
+usr/lib/mios/mios_toml.py			2	26	f54122625f86	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:f54122625f86	26	0
 usr/lib/mios/mios_toml.py			3	40	fbd90da2ccf4	STAY	midsize-why		0				0
 usr/lib/mios/mios_tools/__init__.py			2	33	6f8c090a8e0b	STAY	ai-header		0				0
 usr/lib/mios/mios_tools/__init__.py			2	18	b5c2e7209b03	STAY	local-scoped		0				0
@@ -38431,7 +38431,7 @@ usr/lib/systemd/system/mios-controller.target			2	15	94a6aa844e1b	STAY	ai-header
 usr/lib/systemd/system/mios-copy-build-log.service			2	32	f0c3510cf6ed	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-cpu-isolate.service			2	24	ae89f68d888c	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-credential-apply.service			3	40	7d0d15800104	STAY	midsize-why		0				0
-usr/lib/systemd/system/mios-credential-apply.service			8	94	fd690a33ea20	MIGRATE	narrative-history		0				0
+usr/lib/systemd/system/mios-credential-apply.service			8	94	fd690a33ea20	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/system.md	mios-src:fd690a33ea20	94	0
 usr/lib/systemd/system/mios-credential-apply.service			2	49	ff80bf715245	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-credential-apply.timer			2	23	46350ec1b5e2	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-cron-director.service			2	25	4519180734c2	STAY	ai-header		0				0
@@ -41447,7 +41447,7 @@ usr/libexec/mios/mios-credential			1	8	1f6c1f1f92b4	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-credential			2	26	2c50bfb31f39	STAY	midsize-why		0				0
 usr/libexec/mios/mios-credential			3	42	5ad1e47834ae	STAY	ai-header		0				0
 usr/libexec/mios/mios-credential			1	7	677e29a728b8	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-credential			51	471	6ff6fd2b425d	MIGRATE	narrative-history	adr-candidate	0				0
+usr/libexec/mios/mios-credential			51	471	6ff6fd2b425d	MIGRATE	narrative-history	adr-candidate	0	usr/share/doc/mios/manual/mios.md	mios-src:6ff6fd2b425d	471	0
 usr/libexec/mios/mios-credential			1	2	766478cd7bde	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-credential			1	5	8af264043cbf	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-credential			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
@@ -42984,13 +42984,13 @@ usr/libexec/mios/mios-oscap-gate			1	9	9f15e9c76f60	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-oscap-gate			1	9	a66b43405bc4	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-oscap-gate			1	10	c9b248a6690e	STAY	local-scoped		0				0
 usr/libexec/mios/mios-oscontrol-health			4	22	2e8b4dde34bc	STAY	ai-header		0				0
-usr/libexec/mios/mios-owner-password			3	60	0eb099829877	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-owner-password			3	60	0eb099829877	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:0eb099829877	60	0
 usr/libexec/mios/mios-owner-password			1	15	1bdfa6e5a688	STAY	local-scoped		0				0
 usr/libexec/mios/mios-owner-password			1	19	28a1be17efbd	STAY	local-scoped		0				0
 usr/libexec/mios/mios-owner-password			1	15	44d582f88d53	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-owner-password			4	79	48c1fd27c927	STAY	ai-header		0				0
 usr/libexec/mios/mios-owner-password			1	16	74853c0bdf7d	STAY	local-scoped		0				0
-usr/libexec/mios/mios-owner-password			12	152	891b5847fe67	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-owner-password			12	152	891b5847fe67	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:891b5847fe67	152	0
 usr/libexec/mios/mios-owner-password			1	5	8af264043cbf	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-owner-password			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-owner-password			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
@@ -44047,7 +44047,7 @@ usr/libexec/mios/mios-sysview			3	35	32aa94805296	STAY	ai-header		0	usr/share/do
 usr/libexec/mios/mios-sysview			5	57	37cf7c6cbdb8	STAY	midsize-why		0				0
 usr/libexec/mios/mios-sysview			1	11	7d9838977ff1	STAY	local-scoped		0				0
 usr/libexec/mios/mios-sysview			2	20	c4478dc164f3	STAY	local-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			7	76	047b09508f7a	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			7	76	047b09508f7a	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:047b09508f7a	76	0
 usr/libexec/mios/mios-tailscale-sync			1	13	04d725518b9e	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	16	0597fe5451a6	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	13	07dc3cdfa014	STAY	local-scoped		0				0
@@ -44059,21 +44059,21 @@ usr/libexec/mios/mios-tailscale-sync			2	19	1c59eb973639	STAY	local-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			2	32	1c5fe32134d7	STAY	midsize-why		0				0
 usr/libexec/mios/mios-tailscale-sync			2	16	20374a560443	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	25	243bb3e3234e	STAY	local-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			115	1171	328dddb3cad8	MIGRATE	narrative-history	adr-candidate	0				0
+usr/libexec/mios/mios-tailscale-sync			115	1171	328dddb3cad8	MIGRATE	narrative-history	adr-candidate	0	usr/share/doc/mios/manual/mios.md	mios-src:328dddb3cad8	1171	0
 usr/libexec/mios/mios-tailscale-sync			4	52	32901b3842cf	STAY	midsize-why		0				0
 usr/libexec/mios/mios-tailscale-sync			1	1	33a243e5c5cb	DROP	banner		0				0
 usr/libexec/mios/mios-tailscale-sync			1	18	33c607ecee21	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	8	39beea5be78e	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			4	48	3c4ace51b6a6	STAY	midsize-why		0				0
-usr/libexec/mios/mios-tailscale-sync			5	87	3c61147d90c6	MIGRATE	narrative-history		0				0
+usr/libexec/mios/mios-tailscale-sync			5	87	3c61147d90c6	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:3c61147d90c6	87	0
 usr/libexec/mios/mios-tailscale-sync			1	16	3cb7401b2944	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	11	3ea5e4a86e05	STAY	local-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			7	113	3eee5170094e	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			7	113	3eee5170094e	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:3eee5170094e	113	0
 usr/libexec/mios/mios-tailscale-sync			1	15	3ef135eeb1ba	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	8	433c5a6fe6c7	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			4	49	44306f3535c7	STAY	midsize-why		0				0
-usr/libexec/mios/mios-tailscale-sync			5	64	44daba9b2cdc	MIGRATE	narrative-rationale		0				0
-usr/libexec/mios/mios-tailscale-sync			6	69	492b92f788ad	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			5	64	44daba9b2cdc	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:44daba9b2cdc	64	0
+usr/libexec/mios/mios-tailscale-sync			6	69	492b92f788ad	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:492b92f788ad	69	0
 usr/libexec/mios/mios-tailscale-sync			1	9	4ba76c79f7ee	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			3	43	4c2fe608d34a	STAY	midsize-why		0				0
 usr/libexec/mios/mios-tailscale-sync			1	3	4f739671319a	STAY	inline-scoped		0				0
@@ -44083,7 +44083,7 @@ usr/libexec/mios/mios-tailscale-sync			1	3	5198cdcd4ff8	STAY	inline-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			1	11	529c9b00ad73	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	7	52f331cb7b64	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			3	35	53c0c07d8d0e	STAY	midsize-why		0				0
-usr/libexec/mios/mios-tailscale-sync			10	128	541617bf7105	MIGRATE	narrative-history		0				0
+usr/libexec/mios/mios-tailscale-sync			10	128	541617bf7105	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:541617bf7105	128	0
 usr/libexec/mios/mios-tailscale-sync			1	10	55175ee25437	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			3	41	562acd992ed5	STAY	midsize-why		0				0
 usr/libexec/mios/mios-tailscale-sync			4	49	5802c82fcd8b	STAY	midsize-why		0				0
@@ -44093,19 +44093,19 @@ usr/libexec/mios/mios-tailscale-sync			1	5	59ccb0cbe43c	STAY	inline-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			1	5	59ccb0cbe43c	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	13	5d72ac512658	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	19	5dc86e85fa59	STAY	local-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			2	33	5fa50e414444	MIGRATE	fat-inline-narrative	note	0				0
-usr/libexec/mios/mios-tailscale-sync			3	40	60cbfc828514	MIGRATE	midsize-narrative		0				0
-usr/libexec/mios/mios-tailscale-sync			4	63	636021f3ad53	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			2	33	5fa50e414444	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:5fa50e414444	33	0
+usr/libexec/mios/mios-tailscale-sync			3	40	60cbfc828514	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:60cbfc828514	40	0
+usr/libexec/mios/mios-tailscale-sync			4	63	636021f3ad53	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:636021f3ad53	63	0
 usr/libexec/mios/mios-tailscale-sync			1	6	642c9a99fd06	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	17	64d92d8fd821	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	24	6678bab55b86	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	31	672426635c20	STAY	midsize-why		0				0
-usr/libexec/mios/mios-tailscale-sync			6	82	6802f6bddade	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			6	82	6802f6bddade	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:6802f6bddade	82	0
 usr/libexec/mios/mios-tailscale-sync			2	25	6cb7bb6565d5	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	12	6e33dfcf2626	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			3	38	6f462871742a	STAY	midsize-why		0				0
 usr/libexec/mios/mios-tailscale-sync			4	54	731abdd8b697	STAY	midsize-why		0				0
-usr/libexec/mios/mios-tailscale-sync			6	76	733ce06b6478	MIGRATE	narrative-history		0				0
+usr/libexec/mios/mios-tailscale-sync			6	76	733ce06b6478	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:733ce06b6478	76	0
 usr/libexec/mios/mios-tailscale-sync			1	10	75b67098b648	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	13	75c0e3697a49	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	12	7799c7130294	STAY	local-scoped		0				0
@@ -44114,10 +44114,10 @@ usr/libexec/mios/mios-tailscale-sync			2	23	7f7fc1dab040	STAY	local-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			1	18	83a7a38d9137	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	14	89ad708f62d6	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	5	8af264043cbf	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			5	66	8c3e9cc4194d	MIGRATE	narrative-rationale		0				0
-usr/libexec/mios/mios-tailscale-sync			5	78	8d1a0b1a7816	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			5	66	8c3e9cc4194d	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:8c3e9cc4194d	66	0
+usr/libexec/mios/mios-tailscale-sync			5	78	8d1a0b1a7816	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:8d1a0b1a7816	78	0
 usr/libexec/mios/mios-tailscale-sync			1	6	8e4e19decbd1	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			12	142	8e81d5f1bf3a	MIGRATE	narrative-history		0				0
+usr/libexec/mios/mios-tailscale-sync			12	142	8e81d5f1bf3a	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:8e81d5f1bf3a	142	0
 usr/libexec/mios/mios-tailscale-sync			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
@@ -44134,9 +44134,9 @@ usr/libexec/mios/mios-tailscale-sync			3	29	a5cd91794749	STAY	midsize-why		0				
 usr/libexec/mios/mios-tailscale-sync			1	15	a606d62e99c8	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	9	a66b43405bc4	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			3	34	a70f7fbb03e1	STAY	midsize-why		0				0
-usr/libexec/mios/mios-tailscale-sync			6	67	aa3679b77777	MIGRATE	narrative-history		0				0
+usr/libexec/mios/mios-tailscale-sync			6	67	aa3679b77777	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:aa3679b77777	67	0
 usr/libexec/mios/mios-tailscale-sync			1	3	aab00cadf61e	STAY	local-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			4	64	aadc35da7845	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-tailscale-sync			4	64	aadc35da7845	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:aadc35da7845	64	0
 usr/libexec/mios/mios-tailscale-sync			1	11	ae85085e0d9a	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	23	b3b85df7cc1c	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	15	b95bcc6fe0c5	STAY	local-scoped		0				0
@@ -44144,7 +44144,7 @@ usr/libexec/mios/mios-tailscale-sync			1	10	bce5a980be05	STAY	local-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			1	7	c0a6ad3a8325	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	6	c0c074321e46	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	4	c0ef1781f8b1	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-tailscale-sync			3	31	c187356ecf6f	MIGRATE	midsize-narrative		0				0
+usr/libexec/mios/mios-tailscale-sync			3	31	c187356ecf6f	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:c187356ecf6f	31	0
 usr/libexec/mios/mios-tailscale-sync			1	2	c350bdc45a51	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	22	c4e608393b13	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	11	c4e7dac0e410	STAY	inline-scoped		0				0
@@ -44152,7 +44152,7 @@ usr/libexec/mios/mios-tailscale-sync			1	11	c640e9d62054	STAY	local-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			1	6	c64c8f0da3c2	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			3	47	c6f33c824a99	STAY	midsize-why		0				0
 usr/libexec/mios/mios-tailscale-sync			4	109	c76bc6cec236	MIGRATE_HEADER	overlong-hint		0				0
-usr/libexec/mios/mios-tailscale-sync			3	38	cad3fb9462e8	MIGRATE	midsize-narrative		0				0
+usr/libexec/mios/mios-tailscale-sync			3	38	cad3fb9462e8	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:cad3fb9462e8	38	0
 usr/libexec/mios/mios-tailscale-sync			1	11	cde272b9ebb7	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	11	cf802cc3ad1f	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	5	d8c55f3bffc6	STAY	inline-scoped		0				0
@@ -46146,7 +46146,7 @@ usr/libexec/mios/test_mios_subprocess_safety.py			3	27	1125a9b0ae72	STAY	ai-head
 usr/libexec/mios/test_mios_subprocess_safety.py			1	4	3bc1eb594002	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_subprocess_safety.py			1	4	7ca3c00a26fe	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_subprocess_safety.py			1	9	aaab12f3f329	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			2	27	0007cdc3ac2a	MIGRATE	fat-inline-narrative	note	0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			2	27	0007cdc3ac2a	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:0007cdc3ac2a	27	0
 usr/libexec/mios/test_mios_tailscale_sync.py			2	19	04589c553621	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	4	0557f0538323	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	10	06cc179d3914	STAY	local-scoped		0				0
@@ -46165,7 +46165,7 @@ usr/libexec/mios/test_mios_tailscale_sync.py			1	7	1eb601541313	STAY	local-scope
 usr/libexec/mios/test_mios_tailscale_sync.py			1	9	206696b818c6	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			4	55	23c1f8eeb413	STAY	midsize-why		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	10	23fa3c11cc08	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			10	118	241a5aa01680	MIGRATE	narrative-history		0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			10	118	241a5aa01680	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:241a5aa01680	118	0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	11	27358559548c	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	2	288ec414ad5f	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	2	288ec414ad5f	STAY	inline-scoped		0				0
@@ -46179,7 +46179,7 @@ usr/libexec/mios/test_mios_tailscale_sync.py			1	10	34a71742d5fb	STAY	local-scop
 usr/libexec/mios/test_mios_tailscale_sync.py			2	21	35061d507712	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	13	356a3f58b9e8	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	6	36285702ff87	STAY	inline-scoped		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			2	30	45a2045b4cf7	MIGRATE	fat-inline-narrative	note	0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			2	30	45a2045b4cf7	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:45a2045b4cf7	30	0
 usr/libexec/mios/test_mios_tailscale_sync.py			2	19	46d31b7e4517	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	8	4bfb2e217f3f	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			2	20	4da066f6da58	STAY	local-scoped		0				0
@@ -46216,7 +46216,7 @@ usr/libexec/mios/test_mios_tailscale_sync.py			1	5	95797bd82201	STAY	inline-scop
 usr/libexec/mios/test_mios_tailscale_sync.py			1	11	95fc6cd4ea2b	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	11	98d59d050990	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			2	21	997b04ccbf79	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			5	63	99a0b30a2d94	MIGRATE	narrative-history		0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			5	63	99a0b30a2d94	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:99a0b30a2d94	63	0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	9	9f6bceaf7774	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	14	9ffa17d0e3f5	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	3	a03433a224f0	STAY	inline-scoped		0				0
@@ -46227,7 +46227,7 @@ usr/libexec/mios/test_mios_tailscale_sync.py			2	22	a62e2083b832	STAY	local-scop
 usr/libexec/mios/test_mios_tailscale_sync.py			1	9	abb7449d1d3a	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	2	aeb048f825ff	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	11	afe0b0c0bf9e	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			4	55	b50d57e7c47f	MIGRATE	midsize-narrative		0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			4	55	b50d57e7c47f	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/mios.md	mios-src:b50d57e7c47f	55	0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	12	b66835ba89d1	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	6	b97980acea68	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	4	bce61bc7b977	STAY	inline-scoped		0				0
@@ -46242,9 +46242,9 @@ usr/libexec/mios/test_mios_tailscale_sync.py			1	21	cc4c22c24ac3	STAY	local-scop
 usr/libexec/mios/test_mios_tailscale_sync.py			1	16	cd2bc2cb119a	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	5	cef79850cd87	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	5	cef79850cd87	STAY	inline-scoped		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			12	124	d36d695260c8	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			12	124	d36d695260c8	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:d36d695260c8	124	0
 usr/libexec/mios/test_mios_tailscale_sync.py			2	30	d447895c2e92	STAY	midsize-why		0				0
-usr/libexec/mios/test_mios_tailscale_sync.py			2	28	d4e18ac94e9a	MIGRATE	fat-inline-narrative	note	0				0
+usr/libexec/mios/test_mios_tailscale_sync.py			2	28	d4e18ac94e9a	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:d4e18ac94e9a	28	0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	14	d7d2e50a5e2e	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			1	4	d8898f507ec4	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_tailscale_sync.py			2	23	dcb8bd421230	STAY	local-scoped		0				0

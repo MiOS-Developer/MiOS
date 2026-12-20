@@ -1157,3 +1157,16 @@ EAFNOSUPPORT (serial enumeration itself works via static sysfs reads + the
 direct-probe fallback regardless). This still blocks AF_INET/INET6/PACKET.
 
 <!-- mios-src:f576d89fa850 from usr/lib/systemd/system/ventulusd.service:288-293 -->
+
+### No ProtectHome=: the operator's ~/.config/mios/mios.toml IS...
+
+No ProtectHome=: the operator's ~/.config/mios/mios.toml IS the input, and systemd ranks a
+ProtectHome= mount above a ReadWritePaths= entry for the same path, so the inbox merge (which
+drops to the operator's uid before it writes) could never write it. ProtectSystem=strict keeps
+every home read-only except through ReadWritePaths=.
+/run: the Portal's credstore, the inbox, rootful `podman exec`; /var/lib/mios/credential-apply:
+the HMAC ledger; /var/lib/mios/ide: code-server config.yaml (written as its owner);
+/etc: chpasswd (the Linux login) and /etc/mios (secrets.env scrub, the Open WebUI receipt);
+/.git: stripping userinfo from the deployed root's origin URL.
+
+<!-- mios-src:fd690a33ea20 from usr/lib/systemd/system/mios-credential-apply.service:19-26 -->
