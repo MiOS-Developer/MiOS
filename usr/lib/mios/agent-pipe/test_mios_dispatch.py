@@ -1076,7 +1076,112 @@ def test_conductor_exec_scrubs_ambient_secrets_and_closes_fds():
                 pass
 
 
+def test_policy_arbiter_default_dispatch_chokepoint():
+    import mios_policy
+
+    orig_url = mios_dispatch._HITL_ARBITER_URL
+    orig_verdict = mios_dispatch._hitl_arbiter_verdict
+    orig_block = mios_dispatch._hitl_block_reason
+    orig_pdp = mios_dispatch._dispatch_pdp_reason
+    orig_quota = mios_dispatch._dispatch_quota_reason
+    orig_enum = mios_dispatch._validate_enum_args
+    orig_gate = mios_dispatch._hitl_gate
+    orig_bounded = mios_dispatch._dispatch_bounded
+    orig_pending_hash = mios_dispatch._pending_hash
+    orig_record_pending = mios_dispatch._hitl_record_pending
+
+    executed = []
+    async def _run_bounded(tool, args, *, session_id=None):
+        executed.append(tool)
+        return {"success": True, "output": f"ran:{tool}", "exit_code": 0}
+
+    class _StubClient:
+        def __init__(self, body=None, exc=None):
+            self.body = body
+            self.exc = exc
+            self.urls = []
+
+        async def post(self, url, json=None, timeout=None):
+            self.urls.append(url)
+            if self.exc:
+                raise self.exc
+            body = self.body
+            class _Resp:
+                status_code = 200
+                content = b"x"
+                def json(self):
+                    return body
+            return _Resp()
+
+    try:
+        _base_configure()
+        assert mios_policy._HITL_ARBITER_URL.startswith("http://127.0.0.1:"), mios_policy._HITL_ARBITER_URL
+        mios_dispatch._HITL_ARBITER_URL = mios_policy._HITL_ARBITER_URL
+        mios_dispatch._hitl_arbiter_verdict = mios_policy._hitl_arbiter_verdict
+        mios_dispatch._hitl_block_reason = lambda tool, args: None
+        mios_dispatch._dispatch_pdp_reason = lambda tool: None
+        mios_dispatch._dispatch_quota_reason = lambda tool: None
+        mios_dispatch._validate_enum_args = lambda t, a: None
+        mios_dispatch._hitl_gate = _aret_none
+        mios_dispatch._dispatch_bounded = _run_bounded
+        mios_dispatch._pending_hash = lambda tool, args: "h1"
+        mios_dispatch._hitl_record_pending = lambda *a, **k: None
+
+        # 1) Arbiter up + deny gates dangerous verb before execution.
+        deny_client = _StubClient(body={"allow": False, "reason": "arbiter denied"})
+        async def _get_deny(): return deny_client
+        mios_policy.configure(
+            verb_catalog={"powershell_run": {"permission": "interactive"}},
+            get_client=_get_deny,
+        )
+        res_deny = asyncio.run(mios_dispatch.dispatch_mios_verb("powershell_run", {"command": "id"}, session_id="s1"))
+        assert res_deny.get("hitl_blocked") is True and res_deny.get("exit_code") == 126, res_deny
+        assert "arbiter denied" in res_deny.get("stderr", ""), res_deny
+        assert executed == [] and deny_client.urls == [mios_policy._HITL_ARBITER_URL], (executed, deny_client.urls)
+
+        # 2) Arbiter down refuses dangerous verb (fail-closed) and marks degraded.
+        down_client = _StubClient(exc=ConnectionRefusedError("down"))
+        async def _get_down(): return down_client
+        mios_policy.configure(get_client=_get_down)
+        res_down = asyncio.run(mios_dispatch.dispatch_mios_verb("powershell_run", {"command": "id"}, session_id="s1"))
+        assert res_down.get("hitl_blocked") is True and res_down.get("exit_code") == 126, res_down
+        assert "unreachable" in res_down.get("stderr", ""), res_down
+        assert mios_policy.arbiter_degraded()["degraded"] is True
+        assert executed == [], executed
+
+        # 3) Arbiter malformed HTTP 200 refuses dangerous verb (fail-closed).
+        mal_client = _StubClient(body={})
+        async def _get_mal(): return mal_client
+        mios_policy.configure(get_client=_get_mal)
+        res_mal = asyncio.run(mios_dispatch.dispatch_mios_verb("powershell_run", {"command": "id"}, session_id="s1"))
+        assert res_mal.get("hitl_blocked") is True and res_mal.get("exit_code") == 126, res_mal
+        assert "malformed verdict" in res_mal.get("stderr", ""), res_mal
+        assert executed == [], executed
+
+        # 4) Arbiter up + explicit allow executes verb and clears degraded state.
+        allow_client = _StubClient(body={"allow": True})
+        async def _get_allow(): return allow_client
+        mios_policy.configure(get_client=_get_allow)
+        res_ok = asyncio.run(mios_dispatch.dispatch_mios_verb("powershell_run", {"command": "id"}, session_id="s1"))
+        assert res_ok.get("success") is True and executed == ["powershell_run"], (res_ok, executed)
+        assert mios_policy.arbiter_degraded()["degraded"] is False
+        print("[PASS] dispatch_mios_verb consults default policy arbiter and fails closed (task_926)")
+    finally:
+        mios_dispatch._HITL_ARBITER_URL = orig_url
+        mios_dispatch._hitl_arbiter_verdict = orig_verdict
+        mios_dispatch._hitl_block_reason = orig_block
+        mios_dispatch._dispatch_pdp_reason = orig_pdp
+        mios_dispatch._dispatch_quota_reason = orig_quota
+        mios_dispatch._validate_enum_args = orig_enum
+        mios_dispatch._hitl_gate = orig_gate
+        mios_dispatch._dispatch_bounded = orig_bounded
+        mios_dispatch._pending_hash = orig_pending_hash
+        mios_dispatch._hitl_record_pending = orig_record_pending
+        _base_configure()
+
+
 def _run_all_folded_dispatch_suites():
+    test_policy_arbiter_default_dispatch_chokepoint()
     test_socket_unit_loopback_only()
     test_prompt_injection_ssot_defaults()
     test_conductor_exec_scrubs_ambient_secrets_and_closes_fds()
