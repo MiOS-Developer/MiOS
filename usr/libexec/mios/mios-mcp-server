@@ -2067,13 +2067,22 @@ class _TmuxBridge:
         worktree = args.get("worktree")
         worktree_prep = ""
         if worktree is not None:
-            if not isinstance(worktree, str) or "\0" in worktree or not os.path.isabs(worktree):
-                raise ValueError("worktree must be an absolute path")
-            resolved_wt = os.path.realpath(worktree)
-            if not os.path.isdir(resolved_wt):
-                raise ValueError(f"worktree directory does not exist: {worktree}")
-            worktree_prep = f"cd {shlex.quote(resolved_wt)} && "
-            worktree = resolved_wt
+            if task not in ("--version", "-v", "version") and tool_row.get("kind") != "cloud":
+                try:
+                    canon_wt = _verify_deploy_folder(worktree)
+                    _verify_deploy_folder_trust(agent, canon_wt)
+                except (mios_worker_launch.Blocked, ValueError, OSError, subprocess.SubprocessError, tomllib.TOMLDecodeError) as exc:
+                    raise ValueError(f"folder_trust_unverified: {exc}") from exc
+                worktree_prep = f"cd {shlex.quote(canon_wt)} && "
+                worktree = canon_wt
+            else:
+                if not isinstance(worktree, str) or "\0" in worktree or not os.path.isabs(worktree):
+                    raise ValueError("worktree must be an absolute path")
+                resolved_wt = os.path.realpath(worktree)
+                if not os.path.isdir(resolved_wt):
+                    raise ValueError(f"worktree directory does not exist: {worktree}")
+                worktree_prep = f"cd {shlex.quote(resolved_wt)} && "
+                worktree = resolved_wt
         ident_re = r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}"
         parent_agent_id = args.get("parent_agent_id")
         if parent_agent_id is not None and (not isinstance(parent_agent_id, str) or not re.fullmatch(ident_re, parent_agent_id)):
@@ -3758,13 +3767,7 @@ def _monitor_ui_request():
                 for row in data["agent_cli"]["tools"]]}
 
 
-def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict]:
-    """[mcp.tmux.workspace.head]: argv suffix + env that make CLI NAME the workspace head.
-
-    The brief is appended only to a bare interactive launch (no user args), so an
-    explicit `mios agent NAME ARGS` is never rewritten. Every head gets the brief
-    file path and its relay id in the environment, whether or not its CLI takes
-    an initial prompt argument."""
+def _head_env(head: dict) -> dict[str, str]:
     path = head.get("prompt_file", "")
     if not isinstance(path, str) or not path.startswith("/"):
         raise ValueError("[mcp.tmux.workspace.head].prompt_file must be an absolute path")
@@ -3777,11 +3780,13 @@ def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict
     skill_path = head.get("skill_file", "")
     if isinstance(skill_path, str) and skill_path.startswith("/"):
         env["MIOS_WORKSPACE_HEAD_SKILL"] = skill_path
-    template = (head.get("prompt_args") or {}).get(name)
-    if user_args or not template:
-        return [], env
-    if not isinstance(template, list) or not all(isinstance(a, str) for a in template):
-        raise ValueError(f"[mcp.tmux.workspace.head].prompt_args.{name} must be a list of strings")
+    return env
+
+
+def _load_head_brief(head: dict) -> str | None:
+    path = head.get("prompt_file", "")
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("[mcp.tmux.workspace.head].prompt_file must be an absolute path")
     try:
         prompt_path = Path(path)
         brief = prompt_path.read_text(encoding="utf-8").strip()
@@ -3789,7 +3794,7 @@ def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict
         # Never start a head silently without its brief: say so on the pane.
         sys.stderr.write(f"[mios-workspace] warning: head brief {path} unreadable ({exc}); "
                          "the head starts without it\n")
-        return [], env
+        return None
     marker = "<!-- mios:shared-workspace -->"
     if marker in brief:
         if tuple(prompt_path.parent.parts[-4:]) != ("usr", "share", "mios", "ai"):
@@ -3808,10 +3813,614 @@ def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict
             if not workspace:
                 raise ValueError("Empty shared MiOS workspace contract")
             brief = brief.replace(marker, workspace)
+    return brief
+
+
+def _head_brief_args(name: str, head: dict, user_args: list) -> tuple[list, dict]:
+    """[mcp.tmux.workspace.head]: argv suffix + env that make CLI NAME the workspace head.
+
+    The brief is appended only to a bare interactive launch (no user args), so an
+    explicit `mios agent NAME ARGS` is never rewritten. Every head gets the brief
+    file path and its relay id in the environment, whether or not its CLI takes
+    an initial prompt argument."""
+    env = _head_env(head)
+    template = (head.get("prompt_args") or {}).get(name)
+    if user_args or not template:
+        return [], env
+    if not isinstance(template, list) or not all(isinstance(a, str) for a in template):
+        raise ValueError(f"[mcp.tmux.workspace.head].prompt_args.{name} must be a list of strings")
+    brief = _load_head_brief(head)
+    if brief is None:
+        return [], env
     launch = (head.get("launch_args") or {}).get(name, [])
     if not isinstance(launch, list) or not all(isinstance(a, str) and "{prompt}" not in a for a in launch):
         raise ValueError(f"[mcp.tmux.workspace.head].launch_args.{name} must be a list of strings without {{prompt}}")
     return list(launch) + [a.replace("{prompt}", brief) for a in template], env
+
+
+_SLASH_COMMAND_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_:-]*(?:\s|$)")
+
+_CLI_LAUNCH_SPECS = {
+    "agy": {
+        "subcommands": frozenset({
+            "acp", "agent", "agents", "agentview", "changelog", "conversations",
+            "help", "install", "login", "logout", "mcp", "mic-serve", "models",
+            "plugin", "plugins", "remote-control", "server", "update", "usage",
+        }),
+        "value_opts": frozenset({
+            "--add-dir", "--agent", "--conversation", "-r", "--resume", "--effort",
+            "--hub-port", "--input-format", "--json-schema", "--log-file", "--mode",
+            "--model", "--output-format", "--print-timeout", "--project",
+            "-p", "--print", "--prompt", "-i", "--prompt-interactive", "--settings",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset({"-p", "--print", "--prompt"}),
+        "prompt_flag": "-i",
+        "interactive_prompt_flags": frozenset({"-i", "--prompt-interactive"}),
+        "version_short_v": True,
+    },
+    "claude": {
+        "subcommands": frozenset({
+            "agents", "auth", "doctor", "install", "logs", "mcp", "plugin",
+            "plugins", "remote-control", "setup-token", "update",
+        }),
+        "value_opts": frozenset({
+            "--agent", "--agents", "--append-system-prompt", "--append-system-prompt-file",
+            "--autocompact", "--effort", "--fallback-model", "--input-format",
+            "--max-budget-usd", "--max-turns", "--mcp-config", "--model",
+            "--output-format", "--permission-mode", "--permission-prompts",
+            "--plugin-dir", "--remote-control-session-name-prefix",
+            "-r", "--resume", "--session-id", "--settings", "--setting-sources",
+            "--system-prompt", "--system-prompt-file",
+        }),
+        "variadic_opts": frozenset({
+            "--add-dir", "--allowedTools", "--allowed-tools",
+            "--disallowedTools", "--disallowed-tools", "--tools",
+        }),
+        "optional_value_opts": frozenset({"--remote-control"}),
+        "headless_flags": frozenset({"-p", "--print"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": True,
+    },
+    "codex": {
+        "subcommands": frozenset({
+            "agents", "exec", "e", "review", "login", "logout", "mcp", "plugin",
+            "app-server", "remote-control", "completion", "update", "doctor",
+            "sandbox", "debug", "resume", "queue", "archive", "delete",
+            "migrate-rollouts", "migrate-nfs-db", "unarchive", "fork",
+        }),
+        "value_opts": frozenset({
+            "-c", "--config", "-m", "--model", "-p", "--profile",
+            "-a", "--ask-for-approval", "-s", "--sandbox", "-C", "--cd",
+            "--add-dir", "-i", "--image", "--local-provider", "--enable", "--disable",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset(),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": False,
+    },
+    "gemini": {
+        "subcommands": frozenset({
+            "mcp", "extensions", "extension", "skills", "skill",
+            "hooks", "hook", "gemma", "models",
+        }),
+        "value_opts": frozenset({
+            "-m", "--model", "-p", "--prompt", "-i", "--prompt-interactive",
+            "-w", "--worktree", "--approval-mode", "-r", "--resume",
+            "--session-file", "--session-id", "--delete-session",
+            "-o", "--output-format",
+        }),
+        "variadic_opts": frozenset({
+            "--policy", "--admin-policy", "--allowed-mcp-server-names",
+            "--allowed-tools", "-e", "--extensions", "--include-directories",
+        }),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset({"-p", "--prompt"}),
+        "prompt_flag": "-i",
+        "interactive_prompt_flags": frozenset({"-i", "--prompt-interactive"}),
+        "version_short_v": True,
+    },
+    "opencode": {
+        "subcommands": frozenset({
+            "run", "upgrade", "update", "uninstall", "acp", "api",
+            "debug", "auth", "mcp", "plugin", "models",
+        }),
+        "value_opts": frozenset({
+            "--server", "--session", "-s", "--prompt", "-p",
+            "--log-level", "--completions", "-m", "--model",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset(),
+        "prompt_flag": "--prompt",
+        "interactive_prompt_flags": frozenset({"-p", "--prompt"}),
+        "version_short_v": True,
+    },
+    "copilot": {
+        "subcommands": frozenset({
+            "app", "login", "help", "init", "config", "update", "version",
+            "workflow", "sessions", "memories", "plugin", "mcp", "skill",
+            "instruction", "lsp", "sandbox", "completion",
+        }),
+        "value_opts": frozenset({
+            "--add-dir", "--allow-tool", "--deny-tool", "--allow-url", "--deny-url",
+            "--model", "--agent", "-i", "--interactive", "-p", "--prompt",
+            "--resume", "--share", "--max-autopilot-continues", "--config-dir",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset({"-p", "--prompt"}),
+        "prompt_flag": "-i",
+        "interactive_prompt_flags": frozenset({"-i", "--interactive"}),
+        "version_short_v": True,
+    },
+    "vibe": {
+        "subcommands": frozenset({"mcp", "config", "logout", "help"}),
+        "value_opts": frozenset({
+            "--workdir", "--resume", "--session-id", "-p", "--prompt",
+            "--output", "--max-turns", "--max-price", "--max-tokens",
+            "--agent", "--enabled-tools",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset({"-p", "--prompt"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": False,
+    },
+    "zcode": {
+        "subcommands": frozenset({
+            "app-server", "commands", "doctor", "login", "logout",
+            "plugins", "plugin", "skills", "tui", "version",
+        }),
+        "value_opts": frozenset({
+            "-p", "--prompt", "--browser-use", "--surface",
+            "--browser-executable", "--attach", "--cwd", "--force-mcs",
+            "--locale", "--mode", "--resume", "--target",
+        }),
+        "variadic_opts": frozenset({"--disallowed-tools", "--disallowedTools"}),
+        "optional_value_opts": frozenset(),
+        "headless_flags": frozenset({"-p", "--prompt", "--target"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": True,
+    },
+}
+
+_REPEATABLE_LAUNCH_FLAGS = frozenset({
+    "-c", "--config", "--add-dir", "--allow-tool", "--deny-tool",
+    "--allow-url", "--deny-url", "--disable", "--enable",
+})
+
+
+def _is_leading_slash_command(text: str) -> bool:
+    return bool(_SLASH_COMMAND_RE.match(text.lstrip()))
+
+
+def _is_inspection_args(name: str, options: list[str]) -> bool:
+    if {"--help", "-h", "--version", "-V"}.intersection(options):
+        return True
+    if options == ["-v"]:
+        return True
+    spec = _CLI_LAUNCH_SPECS.get(name)
+    return bool(spec and spec["version_short_v"] and "-v" in options)
+
+
+def _format_head_prompt(prompt: str, brief: str) -> str:
+    if _is_leading_slash_command(prompt):
+        return prompt.lstrip() + "\n\n" + brief
+    return brief + "\n\nOperator instruction:\n" + prompt
+
+
+def _dedupe_launch_args(
+    launch: list[str], present_flags: set[str], present_pairs: set[tuple[str, str]], value_opts: frozenset[str]
+) -> list[str]:
+    deduped = []
+    j = 0
+    while j < len(launch):
+        tok = launch[j]
+        if tok.startswith("--") and "=" in tok:
+            flag, val = tok.split("=", 1)
+            skip = (flag, val) in present_pairs if flag in _REPEATABLE_LAUNCH_FLAGS else flag in present_flags
+            if not skip:
+                deduped.append(tok)
+            j += 1
+        elif tok.startswith("-") and tok != "-":
+            takes_val = tok in value_opts and j + 1 < len(launch) and not launch[j + 1].startswith("-")
+            if tok in _REPEATABLE_LAUNCH_FLAGS:
+                skip = takes_val and (tok, launch[j + 1]) in present_pairs
+            else:
+                skip = tok in present_flags
+            if skip:
+                j += 2 if takes_val else 1
+            else:
+                deduped.append(tok)
+                if takes_val:
+                    deduped.append(launch[j + 1])
+                    j += 2
+                else:
+                    j += 1
+        else:
+            deduped.append(tok)
+            j += 1
+    return deduped
+
+
+_VARIADIC_DIR_OPTS = frozenset({"--add-dir", "--include-directories"})
+_VARIADIC_PATH_OPTS = frozenset({"--policy", "--admin-policy"})
+
+
+def _scan_cli_args(name: str, options: list[str]) -> dict:
+    spec = _CLI_LAUNCH_SPECS.get(name)
+    present_flags: set[str] = set()
+    present_pairs: set[tuple[str, str]] = set()
+    explicit_prompt_slots: list[tuple[str, int]] = []
+    positional_prompt_indices: list[int] = []
+    if spec is None:
+        return {
+            "spec": None, "headless": False, "subcommand": None,
+            "present_flags": present_flags, "present_pairs": present_pairs,
+            "explicit_prompt_slots": explicit_prompt_slots,
+            "positional_prompt_indices": positional_prompt_indices,
+        }
+    i = 0
+    while i < len(options):
+        tok = options[i]
+        flag_base = tok.split("=", 1)[0] if tok.startswith("--") and "=" in tok else tok
+        if flag_base in spec["headless_flags"] or (
+            "-p" in spec["headless_flags"] and tok.startswith("-p") and not tok.startswith("--") and len(tok) > 2
+        ):
+            return {
+                "spec": spec, "headless": True, "subcommand": None,
+                "present_flags": present_flags, "present_pairs": present_pairs,
+                "explicit_prompt_slots": explicit_prompt_slots,
+                "positional_prompt_indices": positional_prompt_indices,
+            }
+        if tok.startswith("-") and tok != "-":
+            if tok.startswith("--") and "=" in tok:
+                flag, val = tok.split("=", 1)
+                present_flags.add(flag)
+                present_pairs.add((flag, val))
+                if flag == "--model":
+                    present_flags.add("-m")
+                if flag in spec["interactive_prompt_flags"]:
+                    explicit_prompt_slots.append(("flag_eq", i))
+                i += 1
+            elif tok in spec["optional_value_opts"]:
+                present_flags.add(tok)
+                nxt = options[i + 1] if i + 1 < len(options) else None
+                if nxt is not None and not nxt.startswith("-") and not nxt.startswith("/") and not any(ch.isspace() for ch in nxt):
+                    present_pairs.add((tok, nxt))
+                    i += 2
+                else:
+                    i += 1
+            elif tok in spec["variadic_opts"]:
+                present_flags.add(tok)
+                i += 1
+                consumed = 0
+                while i < len(options):
+                    nxt = options[i]
+                    if tok in _VARIADIC_DIR_OPTS:
+                        is_path = os.path.isdir(nxt)
+                    elif tok in _VARIADIC_PATH_OPTS:
+                        is_path = os.path.exists(nxt)
+                    else:
+                        is_path = False
+                    if nxt.startswith("-") or (_is_leading_slash_command(nxt) and not is_path):
+                        break
+                    if (tok in _VARIADIC_DIR_OPTS or tok in _VARIADIC_PATH_OPTS) and consumed > 0 and not is_path:
+                        break
+                    present_pairs.add((tok, nxt))
+                    consumed += 1
+                    i += 1
+            elif tok in spec["value_opts"]:
+                present_flags.add(tok)
+                if tok == "-m":
+                    present_flags.add("--model")
+                elif tok == "--model":
+                    present_flags.add("-m")
+                if i + 1 < len(options):
+                    present_pairs.add((tok, options[i + 1]))
+                    if tok in spec["interactive_prompt_flags"]:
+                        explicit_prompt_slots.append(("flag_next", i + 1))
+                    i += 2
+                else:
+                    i += 1
+            elif name == "codex" and tok.startswith("-c") and not tok.startswith("--") and len(tok) > 2:
+                present_flags.add("-c")
+                present_pairs.add(("-c", tok[2:]))
+                i += 1
+            else:
+                present_flags.add(tok)
+                i += 1
+        else:
+            if not positional_prompt_indices and not explicit_prompt_slots and tok in spec["subcommands"]:
+                return {
+                    "spec": spec, "headless": False, "subcommand": tok,
+                    "present_flags": present_flags, "present_pairs": present_pairs,
+                    "explicit_prompt_slots": explicit_prompt_slots,
+                    "positional_prompt_indices": positional_prompt_indices,
+                }
+            if name == "opencode" and os.path.isdir(tok):
+                i += 1
+            else:
+                positional_prompt_indices.append(i)
+                i += 1
+    return {
+        "spec": spec, "headless": False, "subcommand": None,
+        "present_flags": present_flags, "present_pairs": present_pairs,
+        "explicit_prompt_slots": explicit_prompt_slots,
+        "positional_prompt_indices": positional_prompt_indices,
+    }
+
+
+def _is_headless_invocation(name: str, user_args: list[str]) -> bool:
+    options = user_args[:user_args.index("--")] if "--" in user_args else list(user_args)
+    scan = _scan_cli_args(name, options)
+    if scan["headless"]:
+        return True
+    if name == "opencode" and scan["subcommand"] == "run":
+        return True
+    if name == "codex" and scan["subcommand"] in {"exec", "e", "app-server", "review"}:
+        return True
+    return False
+
+
+def _verify_deploy_folder(raw_path: str) -> str:
+    if not isinstance(raw_path, str) or not raw_path or "\0" in raw_path or not os.path.isabs(raw_path):
+        raise mios_worker_launch.Blocked("folder_trust_not_canonical")
+    p = Path(raw_path)
+    if ".." in p.parts or p.is_symlink() or os.path.realpath(raw_path) != raw_path:
+        raise mios_worker_launch.Blocked("folder_trust_not_canonical")
+    try:
+        resolved = p.resolve(strict=True)
+        info = os.lstat(raw_path)
+    except OSError:
+        raise mios_worker_launch.Blocked("folder_trust_not_canonical") from None
+    if resolved != p or not stat.S_ISDIR(info.st_mode):
+        raise mios_worker_launch.Blocked("folder_trust_not_canonical")
+    if info.st_uid != os.getuid() or (info.st_mode & 0o022):
+        raise mios_worker_launch.Blocked("folder_trust_unowned")
+    _rev, common_dir = mios_worker_launch.worktree_identity(raw_path)
+    try:
+        c_info = os.lstat(common_dir)
+    except OSError:
+        raise mios_worker_launch.Blocked("worktree_unverified") from None
+    if not stat.S_ISDIR(c_info.st_mode) or c_info.st_uid != os.getuid() or (c_info.st_mode & 0o022):
+        raise mios_worker_launch.Blocked("folder_trust_unowned")
+    verify_clean = getattr(mios_worker_launch, "verify_worktree_clean", None)
+    if callable(verify_clean):
+        if verify_clean(raw_path) is False:
+            raise mios_worker_launch.Blocked("folder_trust_dirty_worktree")
+    else:
+        res = subprocess.run(
+            ["git", "-C", raw_path, "status", "--porcelain", "--untracked-files=normal"],
+            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+            capture_output=True, text=True, timeout=5,
+        )
+        if res.returncode != 0:
+            raise mios_worker_launch.Blocked("worktree_unverified")
+        if res.stdout.strip():
+            raise mios_worker_launch.Blocked("folder_trust_dirty_worktree")
+    return raw_path
+
+
+def _read_safe_trust_file(path: Path) -> str | None:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise mios_worker_launch.Blocked("folder_trust_unverified") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise mios_worker_launch.Blocked("folder_trust_conflicting_settings")
+    if info.st_uid != os.getuid() or (info.st_mode & 0o022):
+        raise mios_worker_launch.Blocked("folder_trust_unowned")
+    return path.read_text(encoding="utf-8")
+
+
+def _is_folder_trusted_fallback(agent: str, canon_wt: str) -> bool:
+    if agent == "opencode":
+        return True
+    home_dir = Path(os.environ.get("HOME") or Path.home())
+    try:
+        if agent == "codex":
+            codex_home = Path(os.environ.get("CODEX_HOME") or home_dir / ".codex")
+            raw = _read_safe_trust_file(codex_home / "config.toml")
+            if raw is None:
+                return False
+            data = tomllib.loads(raw)
+            return ((data.get("projects") or {}).get(canon_wt) or {}).get("trust_level") == "trusted"
+        if agent == "agy":
+            raw = _read_safe_trust_file(home_dir / ".gemini/antigravity-cli/settings.json")
+            if raw is None:
+                return False
+            data = json.loads(raw)
+            trusted = data.get("trustedWorkspaces")
+            return isinstance(trusted, list) and canon_wt in trusted
+        if agent == "claude":
+            claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home_dir)
+            raw = _read_safe_trust_file(claude_dir / ".claude.json")
+            if raw is None:
+                return False
+            data = json.loads(raw)
+            return ((data.get("projects") or {}).get(canon_wt) or {}).get("hasTrustDialogAccepted") is True
+        if agent == "copilot":
+            copilot_home = Path(os.environ.get("COPILOT_HOME") or home_dir / ".copilot")
+            raw = _read_safe_trust_file(copilot_home / "config.json")
+            if raw is None:
+                return False
+            data = json.loads(raw)
+            trusted = data.get("trustedFolders")
+            return isinstance(trusted, list) and canon_wt in trusted
+        if agent == "gemini":
+            raw = _read_safe_trust_file(home_dir / ".gemini/trustedFolders.json")
+            if raw is None:
+                return False
+            data = json.loads(raw)
+            return data.get(canon_wt) == "TRUST_FOLDER"
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return False
+    raise mios_worker_launch.Blocked("folder_trust_unsupported_mechanism")
+
+
+def _verify_deploy_folder_trust(agent: str, canon_wt: str) -> None:
+    is_trusted_fn = getattr(mios_worker_launch, "is_folder_trusted", None)
+    if callable(is_trusted_fn):
+        result = is_trusted_fn(agent, canon_wt)
+        if isinstance(result, tuple):
+            trusted, reason = result
+        else:
+            trusted, reason = bool(result), "folder_trust_unverified"
+    else:
+        trusted = _is_folder_trusted_fallback(agent, canon_wt)
+        reason = "folder_trust_unverified"
+    if not trusted:
+        raise mios_worker_launch.Blocked(reason or "folder_trust_unverified")
+
+
+def _prepare_agent_launch_argv(
+    name: str,
+    row: dict,
+    user_args: list[str],
+    head_cfg: dict,
+    *,
+    is_head: bool,
+    brief_loader=None,
+) -> tuple[list[str], dict[str, str]]:
+    args = list(user_args)
+    env: dict[str, str] = {}
+    if is_head:
+        if "prompt_file" in head_cfg or brief_loader is None:
+            env = _head_env(head_cfg)
+        else:
+            prefix = head_cfg.get("relay_id_prefix", "head-")
+            if not isinstance(prefix, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", prefix):
+                raise ValueError("[mcp.tmux.workspace.head].relay_id_prefix is invalid")
+            host = re.sub(r"[^a-z0-9-]", "-", platform.node().split(".", 1)[0].lower()) or "node"
+            env = {"MIOS_AGENT_ROLE": "head", "MIOS_HEAD_RELAY_ID": prefix + host,
+                   "MIOS_HEAD_ROLE": str(head_cfg.get("role", "orchestrator"))}
+            skill_path = head_cfg.get("skill_file", "")
+            if isinstance(skill_path, str) and skill_path.startswith("/"):
+                env["MIOS_WORKSPACE_HEAD_SKILL"] = skill_path
+
+    if "--" in args:
+        delim = args.index("--")
+        options, tail = args[:delim], args[delim:]
+    else:
+        options, tail = list(args), []
+
+    if _is_inspection_args(name, options):
+        return args, env
+
+    scan = _scan_cli_args(name, options)
+    spec = scan["spec"]
+    if spec is None:
+        if is_head and not args:
+            return _head_brief_args(name, head_cfg, args) if brief_loader is None else ([], env)
+        return args, env
+
+    if scan["headless"] or scan["subcommand"] is not None:
+        return args, env
+
+    present_flags = scan["present_flags"]
+    present_pairs = scan["present_pairs"]
+    explicit_prompt_slots = scan["explicit_prompt_slots"]
+    positional_prompt_indices = scan["positional_prompt_indices"]
+
+    if tail and not positional_prompt_indices and not explicit_prompt_slots:
+        return args, env
+
+    if not is_head:
+        if positional_prompt_indices and not explicit_prompt_slots and spec["prompt_flag"] is not None:
+            prompt_text = " ".join(options[idx] for idx in positional_prompt_indices)
+            first_idx = positional_prompt_indices[0]
+            pos_set = set(positional_prompt_indices)
+            new_options: list[str] = []
+            for idx, tok in enumerate(options):
+                if idx == first_idx:
+                    new_options.extend([spec["prompt_flag"], prompt_text])
+                elif idx not in pos_set:
+                    new_options.append(tok)
+            return new_options + tail, env
+        return args, env
+
+    launch = (head_cfg.get("launch_args") or {}).get(name, [])
+    if not isinstance(launch, list) or not all(isinstance(a, str) and "{prompt}" not in a for a in launch):
+        raise ValueError(f"[mcp.tmux.workspace.head].launch_args.{name} must be a list of strings without {{prompt}}")
+    template = (head_cfg.get("prompt_args") or {}).get(name)
+    if template is not None and (not isinstance(template, list) or not all(isinstance(a, str) for a in template)):
+        raise ValueError(f"[mcp.tmux.workspace.head].prompt_args.{name} must be a list of strings")
+    prompt_prefix: list[str] = []
+    if (
+        (positional_prompt_indices or explicit_prompt_slots)
+        and template
+        and template[-1] == "{prompt}"
+        and template[:-1] not in ([], ["-i"], ["--prompt"])
+    ):
+        prompt_prefix = [a for a in template[:-1] if "{prompt}" not in a]
+    deduped_launch = _dedupe_launch_args([*launch, *prompt_prefix], present_flags, present_pairs, spec["value_opts"])
+    brief = brief_loader(head_cfg) if brief_loader is not None else _load_head_brief(head_cfg)
+    if brief is None:
+        if positional_prompt_indices and not explicit_prompt_slots and spec["prompt_flag"] is not None:
+            prompt_text = " ".join(options[idx] for idx in positional_prompt_indices)
+            first_idx = positional_prompt_indices[0]
+            pos_set = set(positional_prompt_indices)
+            new_options = []
+            for idx, tok in enumerate(options):
+                if idx == first_idx:
+                    new_options.extend([spec["prompt_flag"], prompt_text])
+                elif idx not in pos_set:
+                    new_options.append(tok)
+            return new_options + tail, env
+        return args, env
+
+    if not positional_prompt_indices and not explicit_prompt_slots:
+        if not template:
+            return options + deduped_launch + tail, env
+        rendered_prompt = [a.replace("{prompt}", brief) for a in template]
+        return options + deduped_launch + rendered_prompt + tail, env
+
+    if name == "claude":
+        extra = list(deduped_launch)
+        if "--append-system-prompt" not in present_flags and "--system-prompt" not in present_flags:
+            extra.extend(["--append-system-prompt", brief])
+        if positional_prompt_indices:
+            first_idx = positional_prompt_indices[0]
+            return options[:first_idx] + extra + options[first_idx:] + tail, env
+        return options + extra + tail, env
+
+    if name in {"agy", "codex", "gemini", "opencode", "copilot"}:
+        if explicit_prompt_slots:
+            new_options = list(options)
+            for kind, idx in explicit_prompt_slots:
+                if kind == "flag_next":
+                    new_options[idx] = _format_head_prompt(new_options[idx], brief)
+                else:
+                    flag, val = new_options[idx].split("=", 1)
+                    new_options[idx] = f"{flag}={_format_head_prompt(val, brief)}"
+            return new_options + deduped_launch + tail, env
+        prompt_text = " ".join(options[idx] for idx in positional_prompt_indices)
+        formatted = _format_head_prompt(prompt_text, brief)
+        first_idx = positional_prompt_indices[0]
+        pos_set = set(positional_prompt_indices)
+        new_options = []
+        for idx, tok in enumerate(options):
+            if idx == first_idx:
+                new_options.extend(deduped_launch)
+                if spec["prompt_flag"] is not None:
+                    new_options.extend([spec["prompt_flag"], formatted])
+                else:
+                    new_options.append(formatted)
+            elif idx not in pos_set:
+                new_options.append(tok)
+        return new_options + tail, env
+
+    return options + deduped_launch + tail, env
 
 
 def _run_monitor_ui(mode, *, chooser_only=False):
@@ -4548,7 +5157,7 @@ def main() -> int:
             os.environ.setdefault(key, value)
         launch_args = sys.argv[3:]
         options = launch_args[:launch_args.index("--")] if "--" in launch_args else launch_args
-        inspection = bool({"--help", "-h", "--version"}.intersection(options)) or options == ["-v"]
+        inspection = _is_inspection_args(name, options)
         # A locally installed CLI is not necessarily a local inference client.
         # Native clients keep their own model selection and credentials unless
         # the deployment explicitly opts a harness into the MiOS local route.
@@ -4593,14 +5202,26 @@ def main() -> int:
             subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-p", "-t", ui["pane"],
                             "@mios-agent-kind", name], check=True, timeout=3)
         try:
+            if (
+                not inspection
+                and row.get("kind") != "cloud"
+                and os.environ.get("MIOS_AGENT_ROLE") == "worker"
+                and not os.environ.get("MIOS_WORKER_LAUNCH_ID")
+                and not _is_headless_invocation(name, sys.argv[3:])
+            ):
+                canon_cwd = _verify_deploy_folder(os.getcwd())
+                _verify_deploy_folder_trust(name, canon_cwd)
             if not inspection:
                 _project_agent_clients()
+            is_head = os.environ.get("MIOS_AGENT_ROLE") == "head"
+            head_cfg = {}
             head_args = []
-            if not inspection and os.environ.get("MIOS_AGENT_ROLE") == "head":
+            if not inspection and is_head:
                 merged_cfg = mios_toml.load_merged()
                 head_cfg = merged_cfg["mcp"]["tmux"]["workspace"].get("head", {})
-                head_args, head_env = _head_brief_args(name, head_cfg, sys.argv[3:])
-                os.environ.update(head_env)
+                if row.get("kind") == "cloud":
+                    head_args, head_env = _head_brief_args(name, head_cfg, sys.argv[3:])
+                    os.environ.update(head_env)
                 try:
                     head_wt, head_rev, wt_created = mios_worker_launch.ensure_head_worktree(name, data=merged_cfg)
                     os.chdir(head_wt)
@@ -4641,7 +5262,15 @@ def main() -> int:
                                            f"an update ran as root: sudo chmod 0755 {native}")
                     raise RuntimeError(f"{name} is not installed; run sudo mios agents --install")
                 executable = str(native)
-            argv = [executable, *sys.argv[3:], *head_args]
+            if inspection:
+                final_args = list(sys.argv[3:])
+            else:
+                final_args, head_env = _prepare_agent_launch_argv(
+                    name, row, sys.argv[3:], head_cfg, is_head=is_head
+                )
+                if is_head:
+                    os.environ.update(head_env)
+            argv = [executable, *final_args]
             if not inspection and os.environ.get("MIOS_WORKER_LAUNCH_ID"):
                 return mios_worker_launch.run_cli(globals(), argv)
             return subprocess.call(argv)

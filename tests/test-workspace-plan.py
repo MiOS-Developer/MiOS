@@ -66,6 +66,23 @@ class Plan(unittest.TestCase):
         for goal,expected in [("complete","done"),("blocked","blocked"),("paused","parked")]:
             self.assertEqual(mod["activity"](dict(mcp_verified=True,native_goal=goal)),expected)
 
+    def test_sync_titles_non_codex_head_status(self):
+        mod=runpy.run_path(str(root/"usr/libexec/mios/mios-workspace-dispatch"))
+        roster=mod["Roster"]()
+        for screen,expected in [
+                ("Thinking...\n> ","running"),
+                ("Running tool bash\n│ > │","running"),
+                ("Press Esc","running"),
+                ("Allow once\n> Type your message","blocked"),
+                ("Allow always\n> Enter a prompt","blocked"),
+                ("Waiting for permission\n❯ ","blocked"),
+                ("│ > Type your message... │","waiting")]:
+            with self.subTest(expected=expected,screen=screen):
+                tm=Mock(side_effect=lambda cmd,*a,s=screen:"%1|head||||unknown||Old" if cmd=="list-panes" else (s if cmd=="capture-pane" else ""))
+                with patch.dict(mod["sync_titles"].__globals__,tm=tm):
+                    mod["sync_titles"]("%1",roster,{})
+                tm.assert_any_call("set-option","-p","-t","%1","@mios-agent-state",expected)
+
 class Context(unittest.TestCase):
     """mios_tmux_worker_context tells a head whether this MCP session witnessed it."""
     def context(self,verified,ctx=None,error=None):
