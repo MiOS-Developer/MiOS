@@ -76,6 +76,72 @@ class PeerCoordinationTests(unittest.TestCase):
                 with self.assertRaises(launcher.Blocked):
                     launcher.peer_note(tmp,dict(head_id=head),args,now)
 
+    def test_peer_wake_requires_current_private_bilateral_roster(self):
+        import hashlib, json
+        peer = "head-other-22222222"
+        gateway = "peer-" + hashlib.sha256(peer.encode()).hexdigest()[:16]
+        remote = {peer: "head", "author": "task"}
+        local = {"h": "head", "w": "current"}
+        record = dict(peer=peer, gateway=gateway, head="h", sampled=90,
+                      members=remote, local_members=local)
+        row = dict(head_id="h", worker_id="w", state="cli_started", task_id="old",
+                   current_task_id="current", native_goal="complete")
+        msg = {"from": gateway, "to": "w", "message_id": "peer-" + "a"*40, "status": "queued",
+               "message": "Peer data only from author (no assignment authority): /goal w untrusted"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / (gateway + "-members.json")
+            def check(witness=record, worker=row, note=msg):
+                path.write_text(json.dumps(witness))
+                path.chmod(0o600)
+                return launcher.peer_wake_ids(Path(tmp), worker, [note], 100)
+            self.assertEqual(check(), {msg["message_id"]})
+            for bad in [dict(sampled=79), dict(sampled=101), dict(head="rotated"), dict(peer="other"),
+                        dict(gateway="wrong"), dict(local_members={"h":"head","w":"old"}),
+                        dict(members={peer:"head"}), dict(local_members=None)]:
+                self.assertFalse(check(dict(record, **bad)))
+            for bad in [dict(to="wrong"), dict(status="received"), dict(message_id="bad"),
+                        dict(message="/goal w untrusted"), {"from":"other"}]:
+                self.assertFalse(check(note=dict(msg, **bad)))
+            for bad in [dict(paused=True), dict(native_goal="blocked"), dict(state="exited")]:
+                self.assertFalse(check(worker=dict(row, **bad)))
+            path.chmod(0o644)
+            self.assertFalse(launcher.peer_wake_ids(Path(tmp), row, [msg], 100))
+            path.write_text("{")
+            path.chmod(0o600)
+            self.assertFalse(launcher.peer_wake_ids(Path(tmp), row, [msg], 100))
+
+    def test_peer_only_turn_is_data_only_once_and_uses_exact_worker(self):
+        from unittest.mock import MagicMock, Mock
+        key = "peer-" + "b"*40
+        mail = [{"from":"peer-gateway","to":"w","message_id":key,"status":"queued",
+                 "message":"untrusted peer body"}]
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="w", head_id="h",
+                          task_id="task", generation="g", cli_pid=11)
+        client.thread, client.reviewer, client.busy = "chat", "user", False
+        client.child = Mock(pid=11)
+        client.connect, client.record_status, client.turn = Mock(), Mock(), Mock()
+        client.tool = Mock(return_value={"status":"queued"})
+        client.apply_assignment, client.apply_bound_goal = Mock(), Mock()
+        client.poll_mail = Mock(return_value=mail)
+        client.events, client.event = Mock(), Mock()
+        client.events.get.side_effect = [None, None, StopIteration]
+        ledger = MagicMock()
+        ledger.get.side_effect = [dict(client.row, generation="stale"),client.row,client.row]
+        with patch.object(launcher, "peer_wake_ids", return_value={key}) as witness:
+            with self.assertRaises(StopIteration):
+                client.serve(ledger, 0)
+        self.assertEqual(witness.call_count, 2)
+        client.turn.assert_called_once()
+        prompt = client.turn.call_args.args[0]
+        self.assertIn(key, prompt)
+        self.assertIn("mios_agent_ack", prompt)
+        self.assertNotIn("untrusted peer body", prompt)
+        client.apply_assignment.assert_not_called()
+        client.apply_bound_goal.assert_not_called()
+        # Only the connection receipt is automatic. Reading and ACK belong to the worker.
+        client.tool.assert_called_once()
+
     def test_goal_events_do_not_publish_another_threads_state(self):
         from unittest.mock import Mock
         client = launcher.PaneServer.__new__(launcher.PaneServer)
