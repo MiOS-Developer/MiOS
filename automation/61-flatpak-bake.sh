@@ -84,7 +84,8 @@ _start_oci_authenticator() {
 # setting. Give this build process a writable bind mount of only the user
 # namespace controls; bubblewrap applies the setting in its child namespace.
 # Restore the original mount when this script finishes.
-if findmnt -T /proc/sys/user -n -o VFS-OPTIONS | grep -Eq '(^|,)ro(,|$)'; then
+_proc_user_opts="$(findmnt -T /proc/sys/user -n -o VFS-OPTIONS)"
+if printf '%s\n' "$_proc_user_opts" | grep -Eq '(^|,)ro(,|$)'; then
     mount --bind /proc/sys/user /proc/sys/user
     _user_sysctl_bound=1
     mount -o remount,bind,rw /proc/sys/user
@@ -107,7 +108,9 @@ if [[ -n "$PRESEED" ]]; then
         _r="$(echo "$_r" | xargs)"; [[ "$_r" == *:* ]] || continue
         mios_log "[runtime] Installing ${_r#*:} once from ${_r%%:*}"
         flatpak remote-modify --system --enable -- "${_r%%:*}" 2>/dev/null || true
-        if [[ "$(flatpak remote-list --system --show-disabled --columns=name,url | awk -v r="${_r%%:*}" '$1==r{print $2}')" == oci+* ]]; then
+        _rt_remotes="$(flatpak remote-list --system --show-disabled --columns=name,url)"
+        _rt_url="$(awk -v r="${_r%%:*}" '$1==r{print $2}' <<< "$_rt_remotes")"
+        if [[ "$_rt_url" == oci+* ]]; then
             _start_oci_authenticator
         fi
         flatpak install --system --noninteractive --assumeyes --or-update "${_r%%:*}" "${_r#*:}" ||
@@ -134,7 +137,8 @@ for raw in "${REFS[@]}"; do
             ;;
     esac
 
-    if ! flatpak remote-list --system --show-disabled --columns=name | grep -Fxq -- "$remote"; then
+    _known_remotes="$(flatpak remote-list --system --show-disabled --columns=name)"
+    if ! printf '%s\n' "$_known_remotes" | grep -Fxq -- "$remote"; then
         case "$remote" in
             flathub)
                 flatpak remote-add --system --if-not-exists flathub \
@@ -162,8 +166,8 @@ for raw in "${REFS[@]}"; do
     fi
 
     if [[ -z "$local_flatpak" ]]; then
-        remote_url=$(flatpak remote-list --system --show-disabled --columns=name,url |
-            awk -v remote="$remote" '$1 == remote { print $2 }')
+        _remotes_tbl="$(flatpak remote-list --system --show-disabled --columns=name,url)"
+        remote_url="$(awk -v remote="$remote" '$1 == remote { print $2 }' <<< "$_remotes_tbl")"
         if [[ "$remote_url" == oci+* ]]; then
             _start_oci_authenticator
         fi
