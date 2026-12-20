@@ -1041,9 +1041,45 @@ def test_path_basename_does_not_collide_with_verb_catalog_and_open_url_blocks_un
                 assert out.get("success") is False, (bad, out)
 
 
+def test_conductor_exec_scrubs_ambient_secrets_and_closes_fds():
+    """Task #3418: conductor._run_exec strips ambient secret env vars, redacts stderr, and keeps FD_CLOEXEC."""
+    import os as _os
+    import sys as _sys
+    from unittest.mock import patch as _patch
+    from mios_pipe.routing import conductor as _conductor
+
+    sentinel = "conductor-secret-" + "99887766"
+    r_fd, w_fd = _os.pipe()
+    try:
+        probe = (
+            "import json, os, sys; "
+            f"closed = False\n"
+            f"try:\n os.fstat({r_fd})\n"
+            f"except OSError:\n closed = True\n"
+            f"sys.stderr.write('Authorization: Bearer {sentinel}\\n')\n"
+            "print(json.dumps({'closed': closed, 'has_pw': 'MIOS_PORTAL_PASSWORD' in os.environ, "
+            "'has_gh': 'GH_TOKEN' in os.environ}))"
+        )
+        with _patch.object(_conductor, "_allowed_exec_commands", return_value=frozenset({_sys.executable})), \
+             _patch.dict(_os.environ, {"MIOS_PORTAL_PASSWORD": sentinel, "GH_TOKEN": sentinel}, clear=False):
+            res = asyncio.run(_conductor._run_exec([_sys.executable, "-c", probe], timeout=10.0))
+        assert res["success"] is True, res
+        data = __import__("json").loads(res["output"])
+        assert data["closed"] is True, data
+        assert data["has_pw"] is False and data["has_gh"] is False, data
+        assert sentinel not in res["error"] and "[REDACTED]" in res["error"], res
+    finally:
+        for fd in (r_fd, w_fd):
+            try:
+                _os.close(fd)
+            except OSError:
+                pass
+
+
 def _run_all_folded_dispatch_suites():
     test_socket_unit_loopback_only()
     test_prompt_injection_ssot_defaults()
+    test_conductor_exec_scrubs_ambient_secrets_and_closes_fds()
     rc = _run_extra_dispatch_cmd()
     if rc not in (None, 0):
         import sys

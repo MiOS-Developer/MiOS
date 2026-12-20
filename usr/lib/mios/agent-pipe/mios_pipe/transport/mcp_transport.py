@@ -229,8 +229,12 @@ class _McpStdioClient:
             if self._inited and self._sdk is not None:
                 return self._init_result
             command, args = self.command, list(self.args)
-            child_env = dict(os.environ)
-            child_env.update(_mcp_render_headers(self.env))
+            from mios_pipe.access.sandbox import sanitize_child_env
+            child_env = sanitize_child_env(
+                os.environ,
+                extra=_mcp_render_headers(self.env),
+                scrub_extra=False,
+            )
             if MCP_SANDBOX_ENABLE and os.path.isfile(MCP_SANDBOX_GATEKEEPER):
                 child_env["MIOS_MCP_SANDBOX"] = "true"
                 allowed = _MCP_SANDBOX_CFG.get("write_allowed_paths") or []
