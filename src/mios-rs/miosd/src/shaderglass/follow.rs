@@ -260,6 +260,22 @@ impl Follower {
         Duration::from_secs_f64(1.0 / hz).max(MIN_FRAME)
     }
 
+    /// A target may disappear from clients while its pinned pane stays mapped.
+    pub fn wait_hidden(&mut self, p: &Policy, pane: &Win) -> Step {
+        let hide = pane.mapped && self.shown != Some(false);
+        if !pane.mapped {
+            self.reset();
+        } else {
+            self.last_pane = None;
+            self.shown = Some(false);
+        }
+        Step {
+            actions: if hide { vec![Action::Hide] } else { Vec::new() },
+            next: p.idle,
+            outcome: Outcome::Continue,
+        }
+    }
+
     /// One decision. `suppressed` hides the pane whatever the target does (Hypr3DGlass active).
     pub fn step(
         &mut self,
@@ -302,20 +318,7 @@ impl Follower {
             };
         }
         if !t.mapped {
-            // The pane can remain mapped and pinned during a target unmap.
-            // Hide its last frame without issuing any dispatch on the target.
-            let actions = if self.shown == Some(false) {
-                Vec::new()
-            } else {
-                self.shown = Some(false);
-                vec![Action::Hide]
-            };
-            self.last_pane = None;
-            return Step {
-                actions,
-                next: frame,
-                outcome: Outcome::Continue,
-            };
+            return self.wait_hidden(p, pane);
         }
         let r = t.rect;
         let target_moved = self.last_target.is_some_and(|l| !l.same(&r))
@@ -837,6 +840,40 @@ mod tests {
             now + Duration::from_millis(60),
         );
         assert_eq!(visible.actions, vec![Action::Show]);
+    }
+
+    #[test]
+    fn missing_client_and_pending_frames_cannot_steal_focus_or_show_a_stale_pane() {
+        let mut f = Follower::new();
+        let t = Instant::now();
+        let p = policy();
+        let mut target = win("0x10", 0., 0., 1);
+        let mut pane = win("0x20", 0., 0., 1);
+        pane.pinned = true;
+        let step = f.step(&p, Some(&target), Some(&pane), &mons(1, 0), true, t);
+        assert!(step.actions.contains(&Action::Hide));
+        assert!(!step.actions.contains(&Action::Show));
+        let step = f.step(&p, Some(&target), Some(&pane), &mons(1, 0), false, t);
+        assert!(step.actions.contains(&Action::Show));
+        let hidden = f.wait_hidden(&p, &pane);
+        assert_eq!(hidden.actions, vec![Action::Hide]);
+        assert!(f.wait_hidden(&p, &pane).actions.is_empty());
+        target.rect.x = 50.;
+        let back = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &mons(1, 0),
+            false,
+            t + Duration::from_secs(1),
+        );
+        assert_eq!(back.actions, vec![Action::Place(target.rect), Action::Show]);
+        for actions in [hidden.actions, back.actions] {
+            let lua = actions_lua(&pane.address, &target.address, &actions);
+            assert!(!lua.contains("focus") && !lua.contains(&target.address));
+        }
+        pane.mapped = false;
+        assert!(f.wait_hidden(&p, &pane).actions.is_empty());
     }
 
     #[test]

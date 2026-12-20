@@ -195,10 +195,10 @@ index 9009415..44c05e1 100644
  					  g_variant_new("(oa{sv})", sc.session_handle, &builder), G_DBUS_CALL_FLAGS_NONE, -1,
  					  sc.cancellable, on_source_selected_cb, NULL);
 diff --git a/WineCap/WineCap.c b/WineCap/WineCap.c
-index 713470a..ecc5a42 100644
+index 713470a..ea7c635 100644
 --- a/WineCap/WineCap.c
 +++ b/WineCap/WineCap.c
-@@ -17,11 +17,209 @@ static int sActive = 0;
+@@ -17,12 +17,235 @@
  static void *sContext = NULL;
  static int sType = 0;
  
@@ -399,16 +399,45 @@ index 713470a..ecc5a42 100644
 +    CreateThread(NULL, 0, mios_command_thread, NULL, 0, NULL);
 +}
 +
++/* Portal selection can finish before PipeWire supplies pixels. Report only
++ * transitions, including invalid buffers and Stop. A static image need not
++ * produce a heartbeat. Serialize publication with Stop so late callbacks
++ * cannot make a stopped pane visible again. */
++static GMutex mios_frame_lock;
++static int mios_last_frame = -1;
++
++static void mios_frame(int valid)
++{
++    g_mutex_lock(&mios_frame_lock);
++    valid = valid && g_atomic_int_get(&sActive);
++    if (valid != mios_last_frame) {
++        const char *path = g_getenv("MIOS_WINECAP_FRAME_FILE");
++        if (path && *path)
++            mios_write_file(path, valid ? "1" : "0");
++        mios_last_frame = valid;
++    }
++    g_mutex_unlock(&mios_frame_lock);
++}
++
  static void PipeWireCallback(void *data, int width, int height, int pitch)
  {
-     if (!sActive)
-         return;
- 
+-    if (!sActive)
+-        return;
+-
++    if (!g_atomic_int_get(&sActive))
++        return;
++
++    if (!data || width <= 0 || height <= 0 || pitch / 4 < width) {
++        mios_frame(0);
++        return;
++    }
 +    mios_fit_output(width, height);
      sCallbackFunc(data, width, height, pitch, sContext);
++    mios_frame(1);
  }
  
-@@ -45,6 +243,7 @@ CAPTURELIB_API HRESULT WINECAP_CaptureLibInit()
+ static __stdcall DWORD ScreenCastThreadFunc(LPVOID ptr)
+@@ -45,19 +268,21 @@
          return E_FAIL;
      }
      info("ScreenCast initialized!");
@@ -416,6 +445,35 @@ index 713470a..ecc5a42 100644
      return S_OK;
  }
  
+ CAPTURELIB_API HRESULT WINECAP_CaptureLibStart(UINT type, UINT cursor, CAPTURE_CALLBACK_FUNC callbackFunc, void *context)
+ {
+     info("Start");
+-    if (sActive)
++    if (g_atomic_int_get(&sActive))
+         return E_FAIL;
+ 
+     sCallbackFunc = callbackFunc;
+     sContext = context;
+     sType = type;
+-    sActive = 1;
++    mios_frame(0);
++    g_atomic_int_set(&sActive, 1);
+ 
+     if (!sInit)
+     {
+@@ -71,9 +296,10 @@
+ CAPTURELIB_API HRESULT WINECAP_CaptureLibStop()
+ {
+     info("Stop");
+-    if (!sActive)
++    if (!g_atomic_int_get(&sActive))
+         return E_FAIL;
+-    sActive = 0;
++    g_atomic_int_set(&sActive, 0);
++    mios_frame(0);
+ 
+     screencast_stop();
+     return S_OK;
 diff --git a/WineCap/Makefile b/WineCap/Makefile
 index 199fe15..4f9edeb 100644
 --- a/WineCap/Makefile
