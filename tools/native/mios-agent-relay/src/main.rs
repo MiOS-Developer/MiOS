@@ -1593,14 +1593,17 @@ fn dispatch_relay(
         return Err("invalid agent lease token".into());
     }
     if action == "register" {
-        // Presence expiry is not permission to steal a mailbox. Preserve both
-        // ends of pending messages and every identity the coordinator lease
-        // names; retire only unreferenced dormant identities.
+        // Keep live registrations, fresh unread mail, and every identity the
+        // coordinator lease names. Expired registrations with only mail older
+        // than mailbox_retention_s may be reclaimed on a new registration.
         let protected: std::collections::HashSet<String> = state["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|m| m["status"] == "queued")
+            .filter(|m| {
+                m["status"] == "queued"
+                    && m["created"].as_u64().unwrap_or(0).saturating_add(retention) > now
+            })
             .flat_map(|m| [m["from"].as_str(), m["to"].as_str()])
             .flatten()
             .map(str::to_owned)
@@ -1613,7 +1616,7 @@ fn dispatch_relay(
             .filter(|(other, a)| {
                 other.as_str() != id
                     && !protected.contains(other.as_str())
-                    && a["expires"].as_u64().unwrap_or(0).saturating_add(retention) <= now
+                    && a["expires"].as_u64().unwrap_or(0) <= now
             })
             .map(|(other, _)| other.clone())
             .collect();
@@ -1625,6 +1628,9 @@ fn dispatch_relay(
                 .iter()
                 .any(|other| m["from"] == *other || m["to"] == *other)
         });
+        if !fit_state_budget(state, state_budget(cfg)) {
+            return Err("relay_registry_full: retained relay state exceeds max_state_bytes".into());
+        }
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
             if prior["token_hash"] != digest(token)
@@ -1668,6 +1674,9 @@ fn dispatch_relay(
         metadata["expires"] = json!(now + ttl);
         metadata.as_object_mut().unwrap().remove("closed");
         agents.insert(id.into(), metadata);
+        if !fit_state_budget(state, state_budget(cfg)) {
+            return Err("relay_registry_full: retained relay state exceeds max_state_bytes".into());
+        }
         return Ok(json!({"agent_id":id,"expires":now+ttl}));
     }
     let agent = &state["agents"][id];
@@ -5663,39 +5672,77 @@ mod tests {
         assert_eq!(queued["recipient_online"], false);
         let mut third = request("register", "third");
         assert!(
-            dispatch(&mut state, &third, 300)
+            dispatch(&mut state, &third, 200)
                 .unwrap_err()
                 .contains("full")
         );
         third["config"]["max_agents"] = json!(3);
-        dispatch(&mut state, &third, 300).unwrap();
+        dispatch(&mut state, &third, 200).unwrap();
         assert!(state["agents"]["worker"].is_object());
         let mut imposter = request("register", "worker");
         imposter["token"] = json!("DEVLOOP-PLANTED-IMPERSONATION-00000");
         assert!(
-            dispatch(&mut state, &imposter, 301)
+            dispatch(&mut state, &imposter, 201)
                 .unwrap_err()
                 .contains("another lease")
         );
         imposter["action"] = json!("receive");
         assert!(
-            dispatch(&mut state, &imposter, 301)
+            dispatch(&mut state, &imposter, 201)
                 .unwrap_err()
                 .contains("invalid lease")
         );
-        let inbox = dispatch(&mut state, &request("receive", "worker"), 302).unwrap();
+        let inbox = dispatch(&mut state, &request("receive", "worker"), 202).unwrap();
         assert_eq!(inbox["messages"][0]["message_id"], "offline-task");
         assert_eq!(inbox["messages"][0]["status"], "queued");
         let mut ack = request("ack", "worker");
         ack["message_id"] = json!("offline-task");
         assert_eq!(
-            dispatch(&mut state, &ack, 303).unwrap()["status"],
+            dispatch(&mut state, &ack, 203).unwrap()["status"],
             "received"
         );
         dispatch(&mut state, &third, 600).unwrap();
         assert!(!state["agents"]["worker"].is_object());
         assert!(!state["agents"]["head"].is_object());
         assert!(state["messages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn registration_evicts_expired_stale_mail_but_preserves_fresh_unread_mail() {
+        let mut state = json!({"agents":{},"messages":[]});
+        dispatch(&mut state, &request("register", "head"), 1).unwrap();
+        dispatch(&mut state, &request("register", "worker"), 1).unwrap();
+        let mut send = request("send", "head");
+        send["to"] = json!("worker");
+        send["message"] = json!("unread");
+        send["message_id"] = json!("retention-check");
+        dispatch(&mut state, &send, 2).unwrap();
+        let newcomer = request("register", "newcomer");
+        assert!(dispatch(&mut state, &newcomer, 100).unwrap_err().contains("full"));
+        assert!(state["agents"]["worker"].is_object());
+        assert_eq!(state["messages"].as_array().unwrap().len(), 1);
+
+        state["agents"]["worker"]["expires"] = json!(1);
+        state["agents"]["head"]["expires"] = json!(1);
+        let mut newcomer = newcomer;
+        newcomer["config"]["max_state_bytes"] = json!(2048);
+        assert_eq!(dispatch(&mut state, &newcomer, 300).unwrap()["agent_id"], "newcomer");
+        assert!(!state["agents"]["worker"].is_object());
+        assert!(state["messages"].as_array().unwrap().is_empty());
+        assert!(saved_size(&state) <= state_budget(&newcomer["config"]));
+    }
+
+    #[test]
+    fn registration_refuses_to_exceed_state_budget_after_new_record() {
+        let mut state = json!({"agents":{},"messages":[]});
+        let first = request("register", "head");
+        dispatch(&mut state, &first, 1).unwrap();
+        let budget = saved_size(&state);
+        let mut second = request("register", "worker");
+        second["config"]["max_state_bytes"] = json!(budget);
+        let error = dispatch(&mut state, &second, 2).unwrap_err();
+        assert!(error.contains("relay_registry_full"), "{error}");
+        assert!(saved_size(&state) > budget);
     }
     #[test]
     fn planted_misrouting_and_lease_impersonation_fail() {

@@ -5736,11 +5736,10 @@ _RATCHET_CEILINGS = (
                     "max_tooling_python_lines", "max_libexec_verbs", "max_top_level_entries",
                     "max_directories", "max_tree_depth", "max_automation_phases",
                     "max_bootstrap_files")),
-    ("docs", ("max_unmigrated_narrative", "max_overlong_hints", "max_stale_refs",
-              "max_undocumented_components", "max_retired_code_exemptions")),
-    ("resolver", ("max_key_divergence", "max_value_divergence")),
-    ("testing.negative_coverage_exempt", ("max_exempt",)),
-    ("langx", ("libexec_bash_ceiling",)),
+    ("docs", ("max_unmigrated_narrative", "max_overlong_hints", "max_stale_refs", "max_undocumented_components", "max_stub_verb_pages", "max_retired_code_exemptions")),
+    ("docs.harvest", ("max_files", "max_words")), ("resolver", ("max_key_divergence", "max_value_divergence")),
+    ("testing.negative_coverage_exempt", ("max_exempt",)), ("langx", ("libexec_bash_ceiling",)),
+    ("ci", ("max_unclaimed_suites", "max_tool_skips", "max_exempt_suites")), ("tests", ("max_leaked_fixtures", "max_failure_path_leaks", "max_checks_without_negative")),
 )
 
 

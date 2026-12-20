@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Task 2394: a drift check that fails with no output must yield a named violation."""
 import os, subprocess, sys, tempfile, unittest
+from pathlib import Path
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TOOL = os.path.join(ROOT, "tools", "drift-checks.py")
@@ -18,6 +19,30 @@ def run(body, name="stubcheck"):
         "raise SystemExit(g['_run_checked'](%r))\n"
     ) % (TOOL, name, TOOL, TOOL, TOOL, name, body, name)
     return subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+
+
+def run_shell_gate(body, *, full=False):
+    """Run automation/98's check wrapper against a single scratch function."""
+    with tempfile.TemporaryDirectory() as tmp:
+        script = os.path.join(tmp, "98-drift-checks.sh")
+        source = (Path(ROOT) / "automation/98-drift-checks.sh").read_text(encoding="utf-8")
+        marker = 'main "$@"'
+        if source.count(marker) != 1:
+            raise AssertionError("98-drift-checks.sh must have one main invocation")
+        if full:
+            main = source.index("main() {")
+            list_start = source.index('    set +e\n    _RO_BEFORE="$(_tracked_tree)" || _RO_BEFORE=""', main)
+            list_start = source.index("\n", list_start) + 1
+            list_end = source.index('    _assert_read_only "the gate run', list_start)
+            source = source[:list_start] + "    _run_check check_task_2394_stub\n" + source[list_end:]
+            entry = 'main "$@"\n'
+        else:
+            entry = "main check_task_2394_stub\n"
+        stub = "check_task_2394_stub() {\n" + body + "\n}\n" + entry
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(source.replace(marker, stub, 1))
+        env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=tmp, TMPDIR="/tmp")
+        return subprocess.run(["bash", script], env=env, capture_output=True, text=True)
 
 
 class SilentFailure(unittest.TestCase):
@@ -57,6 +82,36 @@ class SilentFailure(unittest.TestCase):
         r = run("lambda: 0")
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout.strip(), "")
+
+    def test_bash_gate_names_silent_nonzero_check(self):
+        r = run_shell_gate("return 17")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("check_task_2394_stub", r.stdout + r.stderr)
+        self.assertIn("no diagnostic", r.stdout + r.stderr)
+
+    def test_bash_gate_preserves_a_nonzero_check_diagnostic(self):
+        r = run_shell_gate("echo planted-check-diagnostic >&2\nreturn 4")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("planted-check-diagnostic", r.stderr)
+        self.assertIn("check_task_2394_stub", r.stdout + r.stderr)
+
+    def test_bash_gate_accepts_a_silent_zero_check(self):
+        r = run_shell_gate("return 0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_full_drift_gate_routes_registered_checks_through_guard(self):
+        source = Path(ROOT, "automation/98-drift-checks.sh").read_text(encoding="utf-8")
+        main = source.split("main() {", 1)[1].split("\n}\n\ncheck_template_self_conformance() {", 1)[0]
+        self.assertNotRegex(main, r"(?m)^    check_[A-Za-z0-9_]+$")
+        self.assertIn("_run_check check_gate_registry", main)
+        self.assertIn("_run_check check_units_generated", main)
+        self.assertGreaterEqual(main.count("_run_check check_"), 250)
+
+    def test_full_gate_fails_a_silent_nonzero_check(self):
+        r = run_shell_gate("return 23", full=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("check_task_2394_stub", r.stdout + r.stderr)
+        self.assertIn("no diagnostic", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

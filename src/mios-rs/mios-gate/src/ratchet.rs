@@ -165,7 +165,22 @@ fn capacities(ssot: &toml::Value) -> (BTreeMap<String, f64>, Vec<String>) {
 fn resolve_baseline(root: &Path) -> String {
     if let Ok(explicit) = std::env::var("MIOS_RATCHET_BASE") {
         if !explicit.trim().is_empty() {
-            return explicit.trim().to_string();
+            let explicit = explicit.trim();
+            let commitish = format!("{explicit}^{{commit}}");
+            if let Ok(output) = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["rev-parse", "--verify", &commitish])
+                .output()
+            {
+                if output.status.success() {
+                    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !sha.is_empty() {
+                        return sha;
+                    }
+                }
+            }
+            return explicit.to_string();
         }
     }
     for base in ["origin/main", "main", "origin/master", "master"] {
@@ -243,6 +258,79 @@ fn tooling_lines(
     Ok(lines)
 }
 
+fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .output()
+        .map_err(|err| format!("git merge-base --is-ancestor {ancestor} {descendant}: {err}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git merge-base --is-ancestor {ancestor} {descendant}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+fn merge_base(root: &Path, left: &str, right: &str) -> Result<String, String> {
+    let bytes = git_bytes(root, &["merge-base", left, right])?;
+    let value = String::from_utf8(bytes)
+        .map_err(|_| "Git returned a non-UTF-8 merge-base commit".to_string())?;
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("git merge-base {left} {right} returned no commit"));
+    }
+    Ok(value.to_string())
+}
+
+fn tooling_tree_lines(root: &Path, commit: &str, prefixes: &[&str]) -> Result<usize, String> {
+    tooling_lines(
+        git_bytes(root, &["ls-tree", "-r", "-z", "--name-only", commit])?,
+        prefixes,
+        |path| git_bytes(root, &["cat-file", "blob", &format!("{commit}:{path}")]),
+    )
+}
+
+/// Python added by an upstream merge belongs to that base's budget. Find the
+/// first-parent merge chain that imported `baseline` and compare the newest
+/// imported parent with the branch point before that import. A non-merged
+/// target (the normal PR case) contributes no inherited delta.
+fn merged_tooling_growth(root: &Path, baseline: &str, prefixes: &[&str]) -> Result<usize, String> {
+    let output = git_bytes(root, &["rev-list", "--first-parent", "--merges", "HEAD"])?;
+    let merges = String::from_utf8(output)
+        .map_err(|_| "Git returned a non-UTF-8 first-parent merge list".to_string())?;
+    let mut candidates = Vec::new();
+    for merge in merges.lines() {
+        // Merges already contained by the target branch are its own history,
+        // not growth imported by this branch.
+        if is_ancestor(root, merge, baseline)? {
+            continue;
+        }
+        let row = git_bytes(root, &["rev-list", "--parents", "-n", "1", merge])?;
+        let row = String::from_utf8(row)
+            .map_err(|_| "Git returned non-UTF-8 merge parents".to_string())?;
+        let parents: Vec<_> = row.split_whitespace().collect();
+        if parents.len() < 3 {
+            continue;
+        }
+        let (first, imported) = (parents[1], parents[2]);
+        if is_ancestor(root, baseline, first)? || !is_ancestor(root, imported, baseline)? {
+            continue;
+        }
+        candidates.push((first.to_string(), imported.to_string()));
+    }
+    let Some((first, imported)) = candidates.last() else {
+        return Ok(0);
+    };
+    let fork = merge_base(root, first, imported)?;
+    let at_fork = tooling_tree_lines(root, &fork, prefixes)?;
+    let at_import = tooling_tree_lines(root, &candidates[0].1, prefixes)?;
+    Ok(at_import.saturating_sub(at_fork))
+}
+
 fn tooling_growth(
     root: &Path,
     baseline: &str,
@@ -281,15 +369,11 @@ fn tooling_growth(
     }
     // CI can supply an upstream tip that the branch has not merged. Credit
     // only the upstream ancestry actually present in HEAD.
-    let inherited = git_bytes(root, &["merge-base", "HEAD", baseline])?;
-    let inherited = String::from_utf8_lossy(&inherited);
-    let inherited = inherited.trim();
-    let inherited_lines = tooling_lines(
-        git_bytes(root, &["ls-tree", "-r", "-z", "--name-only", inherited])?,
-        &prefixes,
-        |path| git_bytes(root, &["cat-file", "blob", &format!("{inherited}:{path}")]),
-    )?;
-    Ok(Some((current, inherited_lines, limit)))
+    let inherited = merge_base(root, "HEAD", baseline)?;
+    let inherited_lines = tooling_tree_lines(root, &inherited, &prefixes)?;
+    let imported_growth = merged_tooling_growth(root, baseline, &prefixes)?;
+    let adjusted_limit = limit + imported_growth as f64;
+    Ok(Some((current, inherited_lines, adjusted_limit)))
 }
 
 pub fn check(root: &Path) -> Report {
@@ -405,21 +489,24 @@ pub fn check(root: &Path) -> Report {
     let mut tooling_note = String::new();
     if let (Some(cap), Some(legibility)) = (work.get(TOOLING_LINES), work_val.get("legibility")) {
         match tooling_growth(root, &baseline, legibility, *cap) {
-            Ok(Some((current, inherited, limit))) if current > inherited => {
+            Ok(Some((current, inherited, limit)))
+                if current > inherited && current as f64 > limit =>
+            {
                 findings.push(format!(
-                    "{TOOLING_LINES}: {current} tooling Python lines exceed the configured allowance {limit}; \
+                    "{TOOLING_LINES}: {current} tooling Python lines exceed the effective allowance {limit}; \
                      {inherited} lines inherited from the merge base, {growth} added on this branch",
                     growth = current - inherited
                 ));
             }
-            Ok(Some((current, inherited, _))) => {
+            Ok(Some((current, inherited, limit))) => {
                 tooling_note = format!(
-                    ", {current} tooling Python lines within the {inherited} lines inherited from the merge base"
+                    ", {current} tooling Python lines within the effective allowance {limit}; \
+                     {inherited} lines inherited from the merge base"
                 );
             }
             Ok(None) => {}
             Err(why) => {
-                return cannot_run(format!("cannot attribute tooling Python growth: {why}"))
+                return cannot_run(format!("cannot attribute tooling Python growth: {why}"));
             }
         }
     }
