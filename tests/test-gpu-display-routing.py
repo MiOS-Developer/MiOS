@@ -107,6 +107,24 @@ class GuestGraphics(unittest.TestCase):
         self.assertIs(parse("Accelerated: no\nOpenGL renderer string: Mesa")["accelerated"], False)
         self.assertIs(parse("Accelerated: yes\nOpenGL renderer string: AMD Radeon")["accelerated"], True)
 
+    def test_gfxstream_driver_installed_but_guest_has_no_3d_transport(self):
+        # Fedora 45 on ARM64 ships this manifest even when Terminal supplies a 2D-only GPU.
+        icd = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.aarch64.json"
+        node = {"driver": "virtio_gpu", "virtio": {
+            "features_3d": 0, "host_visible": 1, "context_init": 0, "capset_mask": 0, "capsets": [],
+        }}
+        glx = "direct rendering: Yes\nAccelerated: no\nOpenGL renderer string: llvmpipe (LLVM)"
+        probe = self.probe["graphics_report"]
+        with (patch.dict(os.environ, {"DISPLAY": ":0"}),
+              patch.dict(probe.__globals__, {"_render_nodes": lambda: [node], "read_file": lambda _: ""}),
+              patch("glob.glob", side_effect=lambda pattern: [icd] if "gfxstream" in pattern else []),
+              patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, glx))):
+            report = probe()
+        self.assertEqual(report["gfxstream_icd"], [icd])
+        self.assertFalse(report["gfxstream_enabled"])
+        self.assertEqual(report["render_nodes"][0]["virtio"]["capsets"], [])
+        self.assertIs(report["glx"]["accelerated"], False)
+
     def test_only_live_glx_evidence_can_pass_verification(self):
         for value, status in [("yes", 0), ("no", 1), ("unknown", 1)]:
             result = subprocess.CompletedProcess([], 0, f"Accelerated: {value}\nOpenGL renderer string: Example GPU")

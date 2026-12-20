@@ -65,6 +65,37 @@ After launching an accelerated VM, check for `gfxstream_enabled` in the guest bo
 `gfxstream-vulkan` in the DRM capability sets and a guest Vulkan ICD. Installing an ICD alone
 cannot create a missing host transport. The report does not alter drivers or start a compositor.
 
+### Check gfxstream without switching desktops
+
+On a supported host, use Terminal **Settings → Advanced → Graphics Acceleration → GPU-accelerated renderer**.
+The [settings code](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/new2/ui/SettingsScreen.kt#L603-L618)
+offers this option only when the host supports it. The [VM launcher](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/new2/core/VmController.kt#L570-L599)
+requests the Vulkan context at VM creation. Save the session before applying any restart that Terminal requests.
+Keep MiOS Hyprland running as the guest desktop. The Debian helper `enable_gfxstream` starts Weston
+and assumes an unqualified ICD filename, which conflicts with this setup.
+
+Once the guest reports the gfxstream boot marker and Vulkan capset, test the guest driver
+as the session user. Fedora 45 ARM64 Mesa 26.3.2 uses the path below. Check `gfxstream_icd`
+in the report for other releases. [VK_DRIVER_FILES](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md#overriding-the-default-driver-discovery)
+limits driver selection to this command.
+
+```sh
+icd=/usr/share/vulkan/icd.d/gfxstream_vk_icd.aarch64.json
+VK_DRIVER_FILES="$icd" vulkaninfo --summary
+```
+
+Stop if the probe fails, enumerates no device, or reports a CPU renderer. A manifest can
+be installed on a guest with no gfxstream transport. If a usable GPU appears, test an
+OpenGL client through [Mesa Zink](https://docs.mesa3d.org/drivers/zink.html) on the same display.
+
+```sh
+VK_DRIVER_FILES="$icd" MESA_LOADER_DRIVER_OVERRIDE=zink glxinfo -B
+```
+
+These probes leave desktop settings unchanged. Check the named renderer and acceleration
+result. A successful client probe still requires independent confirmation of the compositor
+renderer from the current Hyprland session's Aquamarine log before reporting desktop acceleration.
+
 ## Nested sessions: the render node
 
 `[desktop.nested].render_node = "auto"` takes the running profile's `nested_render`. The running profile is the
