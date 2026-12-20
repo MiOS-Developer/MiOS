@@ -72,14 +72,22 @@ class Peer(unittest.TestCase):
             self.assertEqual(len(local["agents"]), 2)
             self.assertEqual(len(workspace_inventory(result, tmp, 102)["agents"]), 4)
             self.assertFalse(result["workspace_partial"])
+            self.assertEqual(result["workspace_peer_status"], "ready")
             self.assertNotIn("never-export", json.dumps(result))
             self.assertNotIn("/private", json.dumps(result))
             stale = workspace_inventory(result, tmp, 122)
             self.assertTrue(stale["workspace_partial"])
+            self.assertEqual(stale["workspace_peer_status"], "partial")
             self.assertEqual(stale["online_total"], 2)
             self.assertFalse(any(a["agent_id"]=="second" for a in stale["agents"]))
             os.chmod(path, 0o644)
-            self.assertEqual(workspace_inventory(local, tmp, 101), local)
+            missing = workspace_inventory(local, tmp, 101)
+            self.assertEqual(missing["agents"], local["agents"])
+            self.assertEqual(missing["workspace_peer_status"], "unverified")
+            self.assertTrue(missing["workspace_partial"])
+            self.assertEqual(missing["sources"], [{"source": "workspace/peer-link", "kind": "mcp",
+                                                   "state": "unavailable"}])
+            self.assertEqual(workspace_inventory(missing, tmp, 101), missing)
 
 
 if __name__ == "__main__":

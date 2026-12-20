@@ -423,7 +423,12 @@ turn state every five seconds. The MCP observer and monitor use these same
 samples. An expired sample (over 20 seconds) or a missing local head removes
 remote presence and marks coverage partial. Registered relay history remains
 available separately. A running turn is not evidence of a delivered change.
-Only local pane receipts enable pane controls. Workers address a remote
+With no verified peer receipt, global coverage is partial/unverified, not an
+empty or healthy remote roster. Tailnet discovery does not pair workspaces.
+Only local pane receipts enable pane controls. The native head may send
+`@peer <member-id> <message>` to its local `peer-<16 hex>` transport
+recipient (the first 16 hexadecimal characters of SHA-256 of the exact peer
+head ID). Sending directly to a remote member ID is not peer delivery. Workers address a remote
 member through their own head with `@peer <member-id> <message>`. Transport
 acceptance does not prove that the recipient acted on the message.
 

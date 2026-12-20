@@ -2995,7 +2995,8 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                     data = _workspace_inventory(inventory.snapshot(data) if inventory is not None else data)
                 if params.name == "mios_agent_list":
                     merged = _workspace_inventory(data)
-                    data = {**data, **{k: merged[k] for k in ("agents", "workspace_workers", "workspace_total", "workspace_partial") if k in merged}}
+                    data = {**data, **{k: merged[k] for k in ("agents", "workspace_workers", "workspace_total",
+                                                             "workspace_partial", "workspace_peer_status") if k in merged}}
                 return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, separators=(",", ":")))], structuredContent=data)
             except Exception as error:
                 return types.CallToolResult(content=[types.TextContent(type="text", text=str(error))], isError=True)
