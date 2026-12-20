@@ -290,10 +290,29 @@ impl Follower {
             };
         };
         let frame = Self::frame(p, t, mons);
-        if !pane.mapped || !t.mapped {
-            // Never dispatch on an unmapped window (Hyprland 0.56 crashes resizing a window with no layout target).
+        if !pane.mapped {
+            // Never dispatch on an unmapped window (Hyprland 0.56 crashes
+            // resizing a window with no layout target). Restore placement and
+            // visibility when the pane maps again.
+            self.reset();
             return Step {
                 actions: Vec::new(),
+                next: frame,
+                outcome: Outcome::Continue,
+            };
+        }
+        if !t.mapped {
+            // The pane can remain mapped and pinned during a target unmap.
+            // Hide its last frame without issuing any dispatch on the target.
+            let actions = if self.shown == Some(false) {
+                Vec::new()
+            } else {
+                self.shown = Some(false);
+                vec![Action::Hide]
+            };
+            self.last_pane = None;
+            return Step {
+                actions,
                 next: frame,
                 outcome: Outcome::Continue,
             };
@@ -767,6 +786,57 @@ mod tests {
         unmapped.mapped = false;
         let s = f.step(&policy(), Some(&t), Some(&unmapped), &mons(1, 0), false, t0);
         assert!(s.actions.is_empty(), "never dispatch on an unmapped window");
+    }
+
+    #[test]
+    fn a_mapped_overlay_hides_while_its_target_is_unmapped_and_returns_on_remap() {
+        let now = Instant::now();
+        let mut f = Follower::new();
+        let mut target = win("0xt", 0.0, 0.0, 1);
+        target.rect.w = 1920.0;
+        target.rect.h = 1080.0;
+        let mut pane = target.clone();
+        pane.address = "0xp".into();
+        pane.pinned = true;
+        let p = policy();
+        let monitors = mons(1, 0);
+        let initial = f.step(&p, Some(&target), Some(&pane), &monitors, false, now);
+        assert!(initial.actions.contains(&Action::Show));
+
+        target.mapped = false;
+        let hidden = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &monitors,
+            false,
+            now + Duration::from_millis(20),
+        );
+        assert_eq!(hidden.actions, vec![Action::Hide]);
+        assert_eq!(hidden.outcome, Outcome::Continue);
+        let waiting = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &monitors,
+            false,
+            now + Duration::from_millis(40),
+        );
+        assert!(
+            waiting.actions.is_empty(),
+            "do not resend opacity every frame"
+        );
+
+        target.mapped = true;
+        let visible = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &monitors,
+            false,
+            now + Duration::from_millis(60),
+        );
+        assert_eq!(visible.actions, vec![Action::Show]);
     }
 
     #[test]
