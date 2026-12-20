@@ -7356,7 +7356,9 @@ empty_spawn_cell_label = "Agents"
 head_percent = 38
 desktop_head_percent = 38
 desktop_min_columns = 160
-desktop_min_rows = 40
+# tmux window rows exclude its status line: a 160x40 client normally owns a
+# 160x39 workspace. Head, resource and worker pane budgets stay independent.
+desktop_min_rows = 39
 portrait_ratio_percent = 200
 minimum_head_rows = 16
 worker_layout = "balanced"    # adaptive readable worker grid; spiral remains an explicit option
