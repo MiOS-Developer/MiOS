@@ -125,6 +125,43 @@ class GuestGraphics(unittest.TestCase):
         self.assertEqual(report["render_nodes"][0]["virtio"]["capsets"], [])
         self.assertIs(report["glx"]["accelerated"], False)
 
+    def test_gfxstream_requires_boot_capset_and_native_manifest_before_enumerating(self):
+        arch = os.uname().machine
+        icd = f"/usr/share/vulkan/icd.d/gfxstream_vk_icd.{arch}.json"
+        report = {"gfxstream_enabled": False, "render_nodes": [], "gfxstream_icd": [icd]}
+        verify = self.probe["verify_gfxstream"]
+        with patch("subprocess.run") as run:
+            self.assertEqual(verify(report)["reason"], "guest_boot_marker_absent")
+            report["gfxstream_enabled"] = True
+            for caps in ([], None, ["venus", "cross-domain"]):
+                report["render_nodes"] = [{"virtio": {"capsets": caps}}]
+                self.assertEqual(verify(report)["reason"], "gfxstream_capset_unconfirmed")
+            report["render_nodes"] = [{"virtio": {"capsets": ["gfxstream-vulkan"]}}]
+            report["gfxstream_icd"] = []
+            self.assertEqual(verify(report)["reason"], "guest_icd_missing")
+            report["gfxstream_icd"] = [icd]
+            with patch("os.geteuid", return_value=0):
+                self.assertEqual(verify(report)["reason"], "run_as_session_user")
+            run.assert_not_called()
+
+    def test_gfxstream_device_gate_rejects_cpu_and_software(self):
+        icd = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
+        report = {"gfxstream_enabled": True, "render_nodes": [{"virtio": {"capsets": ["gfxstream-vulkan"]}}],
+                  "gfxstream_icd": [icd]}
+        for kind, name, ok in (("CPU", "CPU", False), ("VIRTUAL_GPU", "llvmpipe", False),
+                               ("VIRTUAL_GPU", "Example accelerated device", True)):
+            summary = f"GPU0:\n  deviceType = PHYSICAL_DEVICE_TYPE_{kind}\n  deviceName = {name}\n"
+            with (self.subTest(name=name), patch("os.geteuid", return_value=1000),
+                  patch("os.getuid", return_value=1000),
+                  patch("subprocess.run", return_value=SimpleNamespace(stdout=summary)) as run):
+                self.assertIs(self.probe["verify_gfxstream"](report)["verified"], ok)
+                self.assertEqual(run.call_args.kwargs["env"]["VK_DRIVER_FILES"], icd)
+                self.assertNotIn("DISPLAY", run.call_args.kwargs["env"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 10)
+        with (patch("os.geteuid", return_value=1000), patch("os.getuid", return_value=1000),
+              patch("subprocess.run", side_effect=subprocess.TimeoutExpired("vulkaninfo", 10))):
+            self.assertEqual(self.probe["verify_gfxstream"](report)["reason"], "vulkan_probe_timed_out")
+
     def test_only_live_glx_evidence_can_pass_verification(self):
         for value, status in [("yes", 0), ("no", 1), ("unknown", 1)]:
             result = subprocess.CompletedProcess([], 0, f"Accelerated: {value}\nOpenGL renderer string: Example GPU")

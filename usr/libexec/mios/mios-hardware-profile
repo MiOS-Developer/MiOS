@@ -187,12 +187,15 @@ def _render_nodes(sysfs="/sys/class/drm") -> list:
     return nodes
 
 
+_SOFTWARE_RENDERER = re.compile(r"llvmpipe|lavapipe|softpipe|swrast|swiftshader|software rasterizer", re.I)
+
+
 def _glx_renderer(output: str) -> dict:
     """A direct GLX client can still be using Mesa's software renderer."""
     renderer = re.search(r"^\s*OpenGL renderer string:[ \t]*(.+)$", output, re.MULTILINE)
     name = renderer.group(1).strip() if renderer else ""
     flag = re.search(r"^\s*Accelerated:[ \t]*(yes|no)[ \t]*$", output, re.MULTILINE | re.IGNORECASE)
-    software = re.search(r"llvmpipe|lavapipe|softpipe|swrast|swiftshader|software rasterizer", name, re.I)
+    software = _SOFTWARE_RENDERER.search(name)
     accelerated = None
     if software or (flag and flag.group(1).lower() == "no"):
         accelerated = False
@@ -226,6 +229,56 @@ def graphics_report() -> dict:
         "virtio_icd": sorted(glob.glob("/usr/share/vulkan/icd.d/virtio*.json")),
         "glx": glx,
     }
+
+
+def verify_gfxstream(report: dict) -> dict:
+    """Verify the AVF Vulkan path independently of GLX, without changing a running session."""
+    import subprocess
+
+    def blocked(reason):
+        return {"verified": False, "reason": reason}
+
+    if not report["gfxstream_enabled"]:
+        return blocked("guest_boot_marker_absent")
+    if not any("gfxstream-vulkan" in (node.get("virtio", {}).get("capsets") or [])
+               for node in report["render_nodes"]):
+        return blocked("gfxstream_capset_unconfirmed")
+    manifests = report["gfxstream_icd"]
+    root = "/usr/share/vulkan/icd.d/gfxstream_vk_icd"
+    icd = next((path for path in (f"{root}.{os.uname().machine}.json", f"{root}.json")
+                if path in manifests), None)
+    if not icd:
+        return blocked("guest_icd_missing")
+    # The Vulkan loader ignores driver selection in elevated processes. Never let an unrelated ICD qualify.
+    if os.geteuid() == 0 or os.getuid() != os.geteuid() or os.getgid() != os.getegid():
+        return blocked("run_as_session_user")
+    env = {"VK_DRIVER_FILES": icd, "LC_ALL": "C", "MESA_SHADER_CACHE_DISABLE": "true"}
+    if "XDG_RUNTIME_DIR" in os.environ:
+        env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
+    try:
+        summary = subprocess.run(
+            ["/usr/bin/vulkaninfo", "--summary"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, errors="replace", timeout=10, check=True, env=env,
+        ).stdout
+    except FileNotFoundError:
+        return blocked("vulkaninfo_missing")
+    except subprocess.TimeoutExpired:
+        return blocked("vulkan_probe_timed_out")
+    except (OSError, subprocess.SubprocessError):
+        return blocked("vulkan_enumeration_failed")
+
+    for block in re.split(r"^GPU[0-9]+:\s*$", summary, flags=re.MULTILINE)[1:]:
+        fields = dict(re.findall(r"^\s*(deviceType|deviceName|driverName)[ \t]*=[ \t]*(.+)$",
+                                 block, re.MULTILINE))
+        if fields.get("deviceType", "").strip() not in {
+            "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU", "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
+            "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU",
+        }:
+            continue
+        name = fields.get("deviceName", "").strip()
+        if name and not _SOFTWARE_RENDERER.search(name + " " + fields.get("driverName", "")):
+            return {"verified": True, "icd": icd, "device": name, "device_type": fields["deviceType"].strip()}
+    return blocked("no_non_cpu_vulkan_device")
 
 
 def detect_chassis_and_battery() -> dict:
@@ -425,14 +478,20 @@ def main():
     parser.add_argument("--require-accelerated", action="store_true",
                         help="With --graphics, fail if the active GLX renderer is software or unknown")
 
+    parser.add_argument("--require-gfxstream", action="store_true",
+                        help="With --graphics, require a negotiated AVF gfxstream Vulkan GPU")
     args = parser.parse_args()
-    if args.require_accelerated and not args.graphics:
-        parser.error("--require-accelerated needs --graphics")
+    if (args.require_accelerated or args.require_gfxstream) and not args.graphics:
+        parser.error("graphics verification needs --graphics")
     if args.graphics:
         if args.apply or args.root or args.emulate or args.enroll_test or args.env or args.tier:
             parser.error("--graphics only checks the live guest and cannot apply or emulate profiles")
         report = graphics_report()
+        if args.require_gfxstream:
+            report["gfxstream"] = verify_gfxstream(report)
         print(json.dumps(report, indent=2))
+        if args.require_gfxstream and not report["gfxstream"]["verified"]:
+            sys.exit(1)
         if args.require_accelerated and report["glx"]["accelerated"] is not True:
             sys.exit(1)
         return

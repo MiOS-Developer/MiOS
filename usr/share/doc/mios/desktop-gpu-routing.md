@@ -55,10 +55,19 @@ can all be present while llvmpipe renders on the CPU.
 For Android Terminal, check the installed app's resolved resource using authorized ADB.
 
 ```sh
-adb shell cmd overlay lookup --user current com.android.virtualization.terminal com.android.virtualization.terminal:bool/gfxstream_supported
+adb shell cmd overlay list --user current com.android.virtualization.terminal
+adb shell cmd overlay lookup --user current --verbose com.android.virtualization.terminal com.android.virtualization.terminal:bool/gfxstream_supported
 ```
 
-When this returns false, the production app has no selectable gfxstream renderer.
+The first command lists overlays installed for the current user's Terminal. The second
+reports the effective value and its source. A result of `false` from the default
+Terminal APK with no listed overlay means this production build has no selectable
+hardware renderer. [TerminalConfig](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/bada0795ba1b5a48e4fca423851e3a462ce34514/android/TerminalApp/res/values/overlayable.xml#L17-L24)
+restricts this resource to Android's product, system, or vendor partitions. A
+[product-specific overlay](https://github.com/GrapheneOS/adevtool/blob/5ca02eea130cf43eb0f62e92a60b53ef47e82f88/vendor-skels/google_devices/mustang/overlays/TerminalOverlay/res/values/values.xml#L3)
+is part of a compatible OS release. Only the OS provider can qualify and ship support
+for the device. A release supporting another model does not establish compatibility.
+
 When the host supports it, check [Android's AVF instructions](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/tags/android-17.0.0_r1/docs/custom_vm.md#hardware-acceleration)
 and the [Terminal renderer selection](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/GraphicsManager.kt#L23-L52).
 After launching an accelerated VM, check for `gfxstream_enabled` in the guest boot arguments,
@@ -73,6 +82,20 @@ offers this option only when the host supports it. The [VM launcher](https://git
 requests the Vulkan context at VM creation. Save the session before applying any restart that Terminal requests.
 Keep MiOS Hyprland running as the guest desktop. The Debian helper `enable_gfxstream` starts Weston
 and assumes an unqualified ICD filename, which conflicts with this setup.
+
+Run this check as the guest desktop user after booting the VM.
+
+```sh
+/usr/libexec/mios/mios-hardware-profile --graphics --require-gfxstream
+```
+
+It exits 1 with a reason in `gfxstream.reason` if it cannot confirm the boot
+marker, negotiated capset, guest driver manifest or a non-CPU Vulkan device. It
+only runs `vulkaninfo` when the prerequisites are present. The check selects the
+native Fedora or generic gfxstream manifest for that one process. Elevated callers
+cannot reliably select a Vulkan driver and should run it in the normal user session.
+The optional `--require-accelerated` check additionally verifies the current GLX display.
+Neither result proves the performance or hardware backend of the Android host.
 
 Once the guest reports the gfxstream boot marker and Vulkan capset, test the guest driver
 as the session user. Fedora 45 ARM64 Mesa 26.3.2 uses the path below. Check `gfxstream_icd`
