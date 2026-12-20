@@ -558,6 +558,18 @@ class TestSharedData(_MachineTest):
         os.makedirs(folder)
         m = self.machine({"storage.shared.services": [name] if on_cephfs else [], f"storage.shared.folders.{name}": folder})
         m.folder = folder
+        with open(os.path.join(folder,"forgejo.db"),"wb") as db: db.write(b"pre-existing disposable Forge database")
+        patch=os.path.join(_ROOT,"usr/share/mios/forge/password-stdin.patch")
+        import hashlib
+        with open(patch,"rb") as fh: patch_sha=hashlib.sha256(fh.read()).hexdigest()
+        receipt=os.path.join(m.dir,"forge-build.json")
+        with open(receipt,"w",encoding="utf-8") as fh:
+            json.dump({"source_ref":"v17.0.1","source_commit":"a"*40,"patch_sha256":patch_sha,"image_digest":"sha256:"+"b"*64,"stdin_password":1},fh)
+        podman=os.path.join(m.dir,"bin","forge-podman")
+        with open(podman,"w",encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\n[ "$1 $2" = "image exists" ] && exit 0\ncat <<\'EOF\'\n[{"Digest":"sha256:'+"b"*64+'","Labels":{"org.mios.forge.source-ref":"v17.0.1","org.mios.forge.source-commit":"'+"a"*40+'","org.mios.forge.patch-sha256":"'+patch_sha+'","org.mios.forge.stdin-password":"1"}}]\nEOF\n')
+        os.chmod(podman,0o755)
+        m.env.update({"MIOS_FORGE_BUILD_RECEIPT":receipt,"MIOS_FORGE_PATCH":patch,"MIOS_PODMAN_BIN":podman})
         # mounts: one line per folder that is on CephFS now
         m.write("mount.sh", '#!/usr/bin/env bash\n[[ ! -e "$STUB/no-ceph" ]] && echo "$4" >> "$STUB/mounts"\n', 0o755)
         m.write("umount.sh", '#!/usr/bin/env bash\nsed -i "\\|^$1\\$|d" "$STUB/mounts"\n', 0o755)
@@ -738,6 +750,41 @@ class TestSharedData(_MachineTest):
         guard = units["mios-pgvector-major-upgrade.service"]
         self.assertEqual(guard["Unit"]["Requires"], "mios-shared-data@pgvector.service")
         self.assertNotIn("RemainAfterExit", guard["Service"])
+
+
+class TestForgeAdmission(unittest.TestCase):
+    def test_fail_closed_admission_and_disposable_rollback(self):
+        with tempfile.TemporaryDirectory(prefix="mios-forge-admission-") as root:
+            data=os.path.join(root,"data"); os.makedirs(data)
+            patch=os.path.join(root,"patch")
+            with open(patch,"wb") as fh: fh.write(b"fixture patch\n")
+            import hashlib
+            with open(patch,"rb") as fh: digest=hashlib.sha256(fh.read()).hexdigest()
+            receipt=os.path.join(root,"receipt.json")
+            with open(receipt,"w",encoding="utf-8") as fh: json.dump({"source_ref":"v17.0.1","source_commit":"a"*40,"patch_sha256":digest,"image_digest":"sha256:"+"b"*64,"stdin_password":1},fh)
+            db=os.path.join(data,"forgejo.db")
+            with open(db,"wb") as fh: fh.write(b"pre-existing fixture database")
+            with open(os.path.join(data,".mios-copied"),"w",encoding="utf-8") as fh: fh.write("fixture\n")
+            stub=os.path.join(root,"bin"); os.makedirs(stub)
+            podman=os.path.join(stub,"podman")
+            with open(podman,"w") as f:
+                f.write('#!/bin/sh\n[ "$1 $2" = "image exists" ] && exit 0\ncat <<\'EOF\'\n[{"Digest":"sha256:'+"b"*64+'","Labels":{"org.mios.forge.source-ref":"v17.0.1","org.mios.forge.source-commit":"'+"a"*40+'","org.mios.forge.patch-sha256":"'+digest+'","org.mios.forge.stdin-password":"1"}}]\nEOF\n')
+            os.chmod(podman,0o755)
+            command='source "$1"; DIR="$2"; SHARED=true; admit_forge'
+            env={**os.environ,"PATH":stub+os.pathsep+os.environ["PATH"],"MIOS_FORGE_BUILD_RECEIPT":receipt,"MIOS_FORGE_PATCH":patch}
+            good=subprocess.run(["bash","-c",command,"bash",os.path.join(_ROOT,"usr/libexec/mios/mios-shared-data"),data],env=env,capture_output=True)
+            self.assertEqual(good.returncode,0,good.stderr.decode())
+            with open(podman,encoding="utf-8") as fh: image_stub=fh.read()
+            with open(podman,"w",encoding="utf-8") as fh: fh.write(image_stub.replace(digest,"0"*64))
+            wrong_patch=subprocess.run(["bash","-c",command,"bash",os.path.join(_ROOT,"usr/libexec/mios/mios-shared-data"),data],env=env,capture_output=True)
+            self.assertEqual(wrong_patch.returncode,75,"wrong-patch image must fail closed")
+            with open(podman,"w",encoding="utf-8") as fh: fh.write(image_stub)
+            os.remove(db)
+            empty=subprocess.run(["bash","-c",command,"bash",os.path.join(_ROOT,"usr/libexec/mios/mios-shared-data"),data],env=env,capture_output=True)
+            self.assertEqual(empty.returncode,75)
+            self.assertFalse(os.path.exists(db),"admission must not bootstrap an empty database")
+            self.assertFalse(os.path.exists(os.path.join(data,".mios-writer")),"failed admission must not leave a writer lock")
+            # TemporaryDirectory cleanup is the rollback: no live Forge path is used.
 
 
 if __name__ == "__main__":

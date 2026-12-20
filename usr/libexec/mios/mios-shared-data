@@ -40,6 +40,7 @@ hold() {
         [[ "$(newest)" != cephfs ]] || refuse "the data of $SVC was copied to CephFS: add it to [storage.shared].services, or delete $NEWEST/$SVC to keep the old folder"
         # Switched back: the old folder is under the CephFS one, as it was on the day of the switch.
         if on_ceph "$DIR"; then umount "$DIR" || refuse "$DIR is still in use on CephFS"; fi
+        [[ "$SVC" != forge ]] || admit_forge
         mkdir -p "$NEWEST"; echo local > "$NEWEST/$SVC"
         systemd-notify --ready --status="$SVC keeps its data in $DIR on this machine"
         return 0
@@ -51,6 +52,7 @@ hold() {
         sleep 10
     done
     [[ -s "$DIR/.mios-copied" ]] || refuse "the data of $SVC was never copied: take it out of [storage.shared].services, then run 'mios-shared-data copy $SVC'"
+    [[ "$SVC" != forge ]] || admit_forge
     lock "$DIR"
     rm -f "$NEWEST/$SVC"
     systemd-notify --ready --status="$SVC keeps its data on CephFS; only this machine runs it"
@@ -71,6 +73,45 @@ resume() {
 }
 
 release() { ! on_ceph "$DIR" || timeout 60 umount "$DIR" || log "$DIR stays mounted: it is in use"; }
+
+# A Forge image is admitted only against the locally generated build receipt.
+# The receipt is produced by the bound-image builder and includes the exact
+# source tag, peeled commit, patch digest, and image digest.
+admit_forge() {
+    local image receipt patch_sha db
+    image="${MIOS_FORGE_IMAGE:-localhost/mios-forge:latest}"
+    receipt="${MIOS_FORGE_BUILD_RECEIPT:-/usr/share/mios/artifacts/sbom/forge-build.json}"
+    patch_sha="$(sha256sum "${MIOS_FORGE_PATCH:-/usr/share/mios/forge/password-stdin.patch}" | awk '{print $1}')" || refuse "Forge password patch unavailable"
+    [[ -s "$receipt" && -f "$receipt" && ! -L "$receipt" ]] || refuse "Forge build receipt missing or unsafe"
+    python3 - "$receipt" "$patch_sha" <<'PYRECEIPT' || refuse "Forge build receipt invalid"
+import json,re,sys
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"))
+    assert re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)*",d["source_ref"])
+    assert re.fullmatch(r"[0-9a-f]{40}",d["source_commit"])
+    assert d["patch_sha256"] == sys.argv[2]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["image_digest"])
+    assert d["stdin_password"] == 1
+except (OSError,ValueError,KeyError,TypeError,AssertionError): raise SystemExit(1)
+PYRECEIPT
+    "${MIOS_PODMAN_BIN:-podman}" image exists "$image" || refuse "Forge image missing"
+    python3 - "$image" "$receipt" <<'PYIMAGE' || refuse "Forge image provenance mismatch"
+import json,os,re,subprocess,sys
+try:
+    receipt=json.load(open(sys.argv[2],encoding="utf-8"))
+    out=subprocess.check_output([os.environ.get("MIOS_PODMAN_BIN","podman"),"image","inspect",sys.argv[1]],text=True,stderr=subprocess.DEVNULL)
+    obj=json.loads(out)[0]; labels=obj.get("Labels") or {}
+    assert obj.get("Digest")==receipt["image_digest"]
+    assert labels.get("org.mios.forge.source-ref")==receipt["source_ref"]
+    assert labels.get("org.mios.forge.source-commit")==receipt["source_commit"]
+    assert labels.get("org.mios.forge.patch-sha256")==receipt["patch_sha256"]
+    assert labels.get("org.mios.forge.stdin-password")=="1"
+except (OSError,ValueError,KeyError,IndexError,TypeError,AssertionError,subprocess.CalledProcessError): raise SystemExit(1)
+PYIMAGE
+    db="$DIR/forgejo.db"
+    [[ -d "$DIR" && -f "$db" && ! -L "$db" && -s "$db" ]] || refuse "Forge storage or pre-existing database is not ready"
+    [[ "$SHARED" != true || -s "$DIR/.mios-copied" ]] || refuse "Forge shared storage was not copied"
+}
 
 # "activating" is not stopped: the database already runs then.
 stopped() { [[ "$(systemctl is-active "mios-$SVC.service" || :)" =~ ^(inactive|failed)$ ]]; }
@@ -131,6 +172,7 @@ main() {
         release) release ;;
         resume) resume ;;
         copy) copy "${@:3}" ;;
+        admit-forge) [[ "$SVC" == forge ]] || refuse "admit-forge requires forge"; admit_forge ;;
         *) refuse "usage: mios-shared-data hold|release|resume|copy <service>" ;;
     esac
 }
