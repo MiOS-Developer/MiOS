@@ -59,6 +59,34 @@ in a clean `bootc container lint`. Read it before you open a PR.
 - 8 GB RAM, 250 GB disk on the builder
 - Windows: PowerShell 7+ and WSL2
 
+## Rust development toolchain
+
+The repository pins the shared Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
+Install rustup in the MiOS-DEV Fedora environment (or its WSL2 development
+environment), then install the pinned toolchain and its declared components
+from the repository root:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+rustup toolchain install
+```
+
+Rustup reads `rust-toolchain.toml` from the current directory, including the
+`clippy`, `rustfmt` and `llvm-tools-preview` components. Verify both Cargo
+workspaces from the repository root:
+
+```bash
+(cd src/mios-rs && cargo test --workspace)
+(cd tools/native && cargo test --workspace)
+```
+
+Windows contributors should run these commands in the documented MiOS-DEV
+Fedora/WSL2 environment. A direct Windows GNU-target build also requires
+MinGW binutils with `dlltool.exe` available on `PATH`; without it, that target
+cannot link. The Linux MiOS-DEV environment is the supported canonical
+toolchain for building and testing both workspaces.
+
 ## Building
 
 The deliverable of a build is the OCI image (and, optionally, disk artifacts cut

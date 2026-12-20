@@ -428,10 +428,42 @@ def tfr_main() -> int:
     return 1 if hits else 0
 
 
+def trt_main() -> int:
+    """Keep the documented Rust setup aligned with both checked-in workspaces."""
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    doc = open(os.path.join(root, "CONTRIBUTING.md"), encoding="utf-8").read()
+    toolchain = open(os.path.join(root, "rust-toolchain.toml"), encoding="utf-8").read()
+    required = (
+        "rustup toolchain install",
+        "(cd src/mios-rs && cargo test --workspace)",
+        "(cd tools/native && cargo test --workspace)",
+        "MinGW binutils",
+        "dlltool.exe",
+    )
+    def missing_requirements(text: str) -> list[str]:
+        return [item for item in required if item not in text]
+
+    missing = missing_requirements(doc)
+    components = [name for name in ("clippy", "rustfmt", "llvm-tools-preview") if name not in toolchain]
+    workspaces = [path for path in ("src/mios-rs/Cargo.toml", "tools/native/Cargo.toml")
+                  if not os.path.isfile(os.path.join(root, path))]
+    # Negative control: removing either workspace command must make this contract fail.
+    negative_doc = doc.replace(required[1], "", 1)
+    negative_detected = required[1] in missing_requirements(negative_doc)
+    failures = missing + [f"rust-toolchain.toml lacks {name}" for name in components]
+    failures += [f"missing Cargo workspace {path}" for path in workspaces]
+    if not negative_detected:
+        failures.append("negative control did not detect a removed workspace command")
+    for failure in failures:
+        print(f"[FAIL] Rust development docs: {failure}")
+    print(f"[{'PASS' if not failures else 'FAIL'}] Rust development toolchain docs ({len(required)} documented requirements)")
+    return 1 if failures else 0
+
+
 def main():
     # Every suite runs even when an earlier one fails.
     rc = 0
-    for fn in (tdrm_main, tml_main, tcle_main, thcs_main, tngp_main, trc_main, tfr_main):
+    for fn in (tdrm_main, tml_main, tcle_main, thcs_main, tngp_main, trc_main, tfr_main, trt_main):
         rc |= (fn() or 0)
     return rc
 
