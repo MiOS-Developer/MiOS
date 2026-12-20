@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.
-# AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-guacd.container, usr/share/containers/systemd/mios-guacamole.container, usr/share/containers/systemd/mios-pxe-hub.container
+# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import re
 import sys

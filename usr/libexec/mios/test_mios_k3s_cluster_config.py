@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, role agent renders an agent-only join drop-in plus the marker that switches k3s-agent.service on and the server units off, standalone removes both, and bad roles, URLs, node IPs or a missing join token are refused.
-# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service
+# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service
 # AI-functions: load_projector, vendor_cluster, vote, section, run_cli, TestRoster, TestRender, TestCli, TestUnitsWired
 """WHEN a Blade's [k3s.cluster] names a role THE SYSTEM SHALL render the k3s
 config drop-in that inits or joins the one embedded-etcd cluster (ADR-0031), and

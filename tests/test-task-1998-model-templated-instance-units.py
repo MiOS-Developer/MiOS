@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Guards task_1998: templated `@` units are declared in the SSOT, keep every systemd %-specifier verbatim, and declared instances are enabled by the preset.
-# AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-llm-worker@.container, usr/lib/systemd/system-preset/90-mios.preset
+# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system-preset/90-mios.preset
 """Stdlib unittest: `python3 tests/test-task-1998-model-templated-instance-units.py`."""
 import re
 import tomllib

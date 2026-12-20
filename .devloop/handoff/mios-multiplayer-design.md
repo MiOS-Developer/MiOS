@@ -75,7 +75,7 @@ Q1/Q2/Q5/Q8 are answered: game clients own registration and the unrelated monito
 ### 1.4 Future Mon-World engine: research adoption
 
 This addendum incorporates the operator's Mon-World direction and
-[MON-WORLD-RESEARCH.md](MON-WORLD-RESEARCH.md), read on 2026-11-07.
+`MON-WORLD-RESEARCH.md`, read on 2026-11-07.
 It is future engine work, not a claim of implemented multiplayer or city rendering.
 Current R3, camera, menu/HUD and account-containment gates remain separate.
 

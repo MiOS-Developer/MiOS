@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: gate for the Blade/guest plane boundary (task_3162). Every capability an archetype grants has a declared role shape; a guest-plane archetype never grants a Blade-plane capability.
-# AI-doc: usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary]
+# AI-doc: usr/share/mios/mios.toml
 """Usage: check-plane-boundary.py [path/to/mios.toml]. Exit 0 clean, 1 on violations."""
 import os
 import sys

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Automated two-sided verification test suite for Milestone M4 (WS-SEC 4-Tier Zero-Trust Sandbox Ladder & Tetragon eBPF Enforcement).
-# AI-related: usr/lib/mios/agent-pipe/mios_isolation.py, usr/share/containers/systemd/mios-enforcer.container, usr/libexec/mios/ai/audit_chain.py
+# AI-related: usr/lib/mios/agent-pipe/mios_isolation.py, usr/share/mios/mios.toml, usr/libexec/mios/ai/audit_chain.py
 """Automated Two-Sided Verification Test Suite for Milestone M4 (WS-SEC).
 
 Requirements Verified:
@@ -251,7 +251,7 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
     # =========================================================================
 
     def test_tetragon_enforcer_quadlet_structure(self):
-        """Positive Control: Verify usr/share/containers/systemd/mios-enforcer.container configuration."""
+        """Positive Control: Verify mios-enforcer Quadlet configuration."""
         with open(self.enforcer_path, "r", encoding="utf-8") as f:
             content = f.read()
 

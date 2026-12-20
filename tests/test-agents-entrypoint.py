@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts both halves of the agents/IDE split run what they claim: the mios-agents war-room image's final ENTRYPOINT is the foreground tmux server with an empty CMD and mios-agents.service passes nothing after the image (no code-server flag, no port), while the IDE image's ENTRYPOINT is code-server and the generated mios-ide user Quadlet hands it only code-server flags and the workspace -- so podman never execs a flag (exit 127) in either.
-# AI-related: usr/share/mios/agents/Containerfile, usr/lib/systemd/system/mios-agents.service, usr/share/mios/ide/Containerfile, usr/share/containers/systemd/users/mios-ide.container
+# AI-related: usr/share/mios/agents/Containerfile, usr/lib/systemd/system/mios-agents.service, usr/share/mios/ide/Containerfile, usr/share/mios/mios.toml
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import json
 import re

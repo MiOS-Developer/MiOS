@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Headless Flatpak bake and default-browser tests: MiOS-Portal is the SSOT, resolver and freedesktop default for web content only (gio/xdg-mime over stubbed entries), mailto/PDF keep their handler, the tree ships its Exec, and each plant fails.
-# AI-related: automation/61-flatpak-bake.sh, etc/xdg/mimeapps.list, usr/share/applications/mios-portal.desktop, usr/bin/mios-portal, tools/native/mios-browser/src/main.rs, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-app-type, usr/libexec/mios/mios-launch, usr/libexec/mios/mios-open-url, usr/share/mios/mios.toml
+# AI-related: automation/61-flatpak-bake.sh, etc/xdg/mimeapps.list, usr/share/mios/mios.toml, usr/bin/mios-portal, tools/native/mios-browser/src/main.rs, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-app-type, usr/libexec/mios/mios-launch, usr/libexec/mios/mios-open-url
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"

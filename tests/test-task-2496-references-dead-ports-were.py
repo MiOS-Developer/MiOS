@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task_2496 -- a retired-port reference fails the drift check naming the port and its [ports] replacement, sourced from the SSOT.
-# AI-related: usr/share/mios/mios.toml [docs].retired_port_successors, tools/drift-checks.py check_doc_port_scheme
+# AI-related: usr/share/mios/mios.toml, tools/drift-checks.py
 import contextlib, importlib.util, io, os, re, shutil, sys, tempfile, tomllib, unittest
 from pathlib import Path
 from unittest import mock

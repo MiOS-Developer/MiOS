@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide for the MiOS (Hyprland) desktop on a WSL guest (MiOS-DEV): why the stock WSL kernel cannot run Hyprland, the vkms virtual KMS device MiOS builds for it ([wsl2].kms, [wsl2.kernel]: mode "modules" for the running Microsoft kernel, mode "kernel" for a whole MiOS WSL kernel from the latest tag), the build/install/load/remove verbs, the units that load it and start the headless desktop, how the remote-session rows and the Windows vnc forward follow it, and how to revert. -->
-<!-- AI-related: usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [firewall.windows], tools/native/mios-gen/src/wsl_kernel.rs, tools/native/mios-service-core/src/wsl_kms.rs, tools/native/mios-service-core/src/remote_avail.rs, usr/lib/systemd/system/mios-wsl-kms.service, usr/lib/systemd/user/mios-wsl-desktop.service, build-mios.ps1 (Set-MiosWslKernel, Get-MiosLanExposurePlan), usr/share/doc/mios/remote-desktop.md -->
+<!-- AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, tools/native/mios-service-core/src/wsl_kms.rs, tools/native/mios-service-core/src/remote_avail.rs, usr/lib/systemd/system/mios-wsl-kms.service, usr/lib/systemd/user/mios-wsl-desktop.service, build-mios.ps1, Get-MiosLanExposurePlan), usr/share/doc/mios/remote-desktop.md -->
 
 # The MiOS desktop on MiOS-DEV (vkms)
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided contract tests for the ONE IDE (mios-ide): the [ide] SSOT and its role gate, the generated user Quadlet (rootless keep-id as the operator, loopback bind, the SSOT cgroup bounds, the deployed root as the primary workspace), the tmpfiles home, the tailnet route, the availability row, and the code_server login (the IDE home, a generated login while the operator credential is the published default, the root-only report that never echoes an operator login, user-scope restarts).
-# AI-related: usr/share/mios/mios.toml [ide] [containers.mios-ide], usr/share/containers/systemd/users/mios-ide.container, usr/lib/tmpfiles.d/50-mios.conf, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, src/mios-rs/miosd/src/ide.rs
+# AI-related: usr/share/mios/mios.toml, usr/lib/tmpfiles.d/50-mios.conf, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, src/mios-rs/miosd/src/ide.rs
 # AI-doc: usr/share/doc/mios/guides/ide.md
 import os
 import re

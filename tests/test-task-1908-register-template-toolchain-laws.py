@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Law 16 template toolchain (scaffolder, conformance checker, round-trip compiler) is registered in [laws.projection_registry].surfaces, so check_projection_registry audits it like Law 8; negative cases prove a missing backing check or generator turns the gate red.
-# AI-related: usr/share/mios/mios.toml [laws.projection_registry], tools/drift-checks.py check_projection_registry, automation/98-drift-checks.sh
+# AI-related: usr/share/mios/mios.toml, tools/drift-checks.py, automation/98-drift-checks.sh
 import os, shutil, subprocess, sys, tempfile, tomllib, unittest
 from pathlib import Path
 

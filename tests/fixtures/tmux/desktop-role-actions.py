@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Check real C95 desktop roles, ordinary floating applications and managed-agent guards on disposable servers.
-# AI-related: tests/test-tmux-os.py; tools/native/mios-gen/src/tmux_desktop.rs; tools/native/mios-unit-gen/src/tmux_os.rs
+# AI-related: tests/test-tmux-os.py, tools/native/mios-gen/src/tmux_desktop.rs, tools/native/mios-unit-gen/src/tmux_os.rs
 """Actual C95 private fixture: generated policy, four core roles, app actions.
 
 No native user sessions, PAM, inputd, hardware, network, or credentials are used.

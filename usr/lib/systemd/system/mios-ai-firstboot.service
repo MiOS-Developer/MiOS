@@ -1,5 +1,5 @@
 # AI-hint: Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.
-# AI-related: 72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target
+# AI-related: automation/72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target
 # Completes the build-time AI setup on deployments that didn't bake it (the
 # overlay-provisioned dev VM, WSL imports, etc.). 72-hermes-agent.sh's header
 # explicitly anticipates this: "a firstboot retry can complete it later".

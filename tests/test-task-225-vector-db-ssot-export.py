@@ -1,5 +1,5 @@
 # AI-hint: Two-sided unittest suite for the task_225 DB-SSOT export contract -- proves the generated mios.toml projection is deterministic and lossless (positive controls) and that stale, divergent, secret-leaking and injection-bearing inputs are refused or classified (negative controls).
-# AI-related: usr/lib/mios/mios_db_ssot_export.py, usr/share/mios/postgres/schema-init.sql, tests/credential-ssot-checklist.md
+# AI-related: usr/lib/mios/mios_db_ssot_export.py, usr/share/mios/postgres/schema-init.sql
 # AI-functions: TestDeterministicExport, TestLosslessRoundTrip, TestDriftClassification, TestSecretRefusal, TestUnrepresentableValues, TestRowDecoding
 """Two-sided tests for the V5 DB-SSOT export contract (task_225).
 
