@@ -29088,7 +29088,6 @@ fan                = "on"                                # ps5_control --fan at 
 boost              = "on"                                # ps5_control --boost at boot; set off at shutdown
 clock_floor        = 20261201                            # clock-sync runs only while the date is before this
 clock_url          = "https://fedoraproject.org"         # any HTTPS host; clock-sync reads its Date header
-greeter_vt         = 4                                   # [desktop.greeter].vt for the PS5: TTY1-3 carry boot/log output, so the greeter takes VT 4 (image-build projects it into mios.d and masks the getty there)
 # Network install (make-stick --netinst, root-image, serve): stage-1 joins the hotspot and writes
 # the zstd ext4 root image onto an empty M.2 partition, then grows it to root_size.
 wifi_firmware      = "nxp/pcieuartiw620_combo_v1.bin"    # moal fw_name; make-stick --firmware puts it at <FAT>/lib/
