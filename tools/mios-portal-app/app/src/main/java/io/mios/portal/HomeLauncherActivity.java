@@ -129,7 +129,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     private final Runnable liveGlassRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!resumed || backdropView == null || !backdropView.isLive()) return;
+            if (!canAnimateLauncherWallpaper() || !backdropView.isLive()) return;
             captureBackdropNow();
             uiHandler.postDelayed(this, LIVE_GLASS_INTERVAL_MS);
         }
@@ -389,6 +389,15 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     };
 
     private boolean firstFrameDrawn;
+    private boolean launcherWallpaperAttempted;
+    private static final long WALLPAPER_START_DEFER_MS = 250L;
+    private final android.os.MessageQueue.IdleHandler startLauncherWallpaperWhenIdle = () -> {
+        startLauncherWallpaper();
+        return false;
+    };
+    private final Runnable enqueueLauncherWallpaperWhenIdle = () -> {
+        if (canAnimateLauncherWallpaper()) android.os.Looper.myQueue().addIdleHandler(startLauncherWallpaperWhenIdle);
+    };
     private boolean catalogLoading;
     private boolean catalogRefreshPending = true;
     private final java.util.concurrent.ExecutorService catalogExecutor =
@@ -455,11 +464,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         updateQuickControlState();
         updateDrawerGlowSchedule();
         scheduleBackdropCapture(16);
-        if (backdropView != null) {
-            backdropView.setAnimating(true);
-            uiHandler.removeCallbacks(liveGlassRunnable);
-            uiHandler.postDelayed(liveGlassRunnable, LIVE_GLASS_INTERVAL_MS);
-        }
+        updateLauncherWallpaperSchedule();
         uiHandler.removeCallbacks(delayedWallpaperSync);
         uiHandler.postDelayed(delayedWallpaperSync, 1500);
     }
@@ -470,11 +475,60 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         uiHandler.removeCallbacks(delayedWallpaperSync);
         uiHandler.removeCallbacks(drawerGlowRunnable);
         uiHandler.removeCallbacks(captureRunnable);
-        uiHandler.removeCallbacks(liveGlassRunnable);
-        if (backdropView != null) backdropView.setAnimating(false);
+        updateLauncherWallpaperSchedule();
         captureScheduled = false;
         unregisterDynamicReceivers();
         super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        updateLauncherWallpaperSchedule();
+    }
+
+    private boolean canAnimateLauncherWallpaper() {
+        return backdropView != null && tokens != null && !isFinishing() && !isDestroyed()
+                && LauncherWallpaperPolicy.canAnimate(firstFrameDrawn, resumed, hasWindowFocus(),
+                        tokens.reducedTransparency, Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled());
+    }
+
+    private void updateLauncherWallpaperSchedule() {
+        uiHandler.removeCallbacks(enqueueLauncherWallpaperWhenIdle);
+        android.os.Looper.myQueue().removeIdleHandler(startLauncherWallpaperWhenIdle);
+        uiHandler.removeCallbacks(liveGlassRunnable);
+        if (backdropView == null) return;
+        if (!canAnimateLauncherWallpaper()) {
+            backdropView.setAnimating(false);
+            liveBackdropBmp = null;
+        } else if (!launcherWallpaperAttempted) {
+            // Draw and return the initial static HOME frame before compiling or submitting GPU work.
+            uiHandler.postDelayed(enqueueLauncherWallpaperWhenIdle, WALLPAPER_START_DEFER_MS);
+        } else {
+            resumeLauncherWallpaper();
+        }
+    }
+
+    private void startLauncherWallpaper() {
+        if (launcherWallpaperAttempted || !canAnimateLauncherWallpaper()) return;
+        launcherWallpaperAttempted = true;
+        android.os.Trace.beginSection("MiOS_LauncherWallpaperInit");
+        try {
+            backdropView.setLiveEnabled(true);
+        } finally {
+            android.os.Trace.endSection();
+        }
+        resumeLauncherWallpaper();
+    }
+
+    private void resumeLauncherWallpaper() {
+        if (!backdropView.isLive() || !canAnimateLauncherWallpaper()) {
+            backdropView.setAnimating(false);
+            return;
+        }
+        backdropView.setAnimating(true);
+        uiHandler.postDelayed(liveGlassRunnable, LIVE_GLASS_INTERVAL_MS);
     }
 
     @Override
@@ -494,6 +548,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         rebuildAllAppViews();
         refreshHeaderPill();
         refreshDefaultHomeBanner();
+        updateLauncherWallpaperSchedule();
         scheduleBackdropCapture(32);
     }
 
@@ -508,6 +563,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
 
     @Override
     protected void onDestroy() {
+        android.os.Looper.myQueue().removeIdleHandler(startLauncherWallpaperWhenIdle);
         uiHandler.removeCallbacksAndMessages(null);
         catalogExecutor.shutdownNow();
         unregisterDynamicReceivers();
@@ -768,7 +824,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
 
         backdropLayer = new FrameLayout(this);
         backdropView = new MiOSBackdropView(this, tokens);
-        backdropView.setLiveEnabled(true);
+        backdropView.requireActiveAnimationForLiveWallpaper();
         backdropLayer.addView(backdropView, matchParent());
         backdropLayer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) {
@@ -2417,6 +2473,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         refreshHeaderPill();
         refreshDefaultHomeBanner();
         updateDrawerGlowSchedule();
+        updateLauncherWallpaperSchedule();
         scheduleBackdropCapture(0);
         syncSystemWallpaperAsync(false);
     }
@@ -2429,6 +2486,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         refreshHeaderPill();
         refreshDefaultHomeBanner();
         updateDrawerGlowSchedule();
+        updateLauncherWallpaperSchedule();
         scheduleBackdropCapture(0);
         syncSystemWallpaperAsync(false);
     }

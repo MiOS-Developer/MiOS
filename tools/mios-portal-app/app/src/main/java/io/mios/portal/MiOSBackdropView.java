@@ -29,6 +29,7 @@ public final class MiOSBackdropView extends View {
     private float phase = 0f;
     private Object live; // MiOSLivingWallpaper on API 33+
     private boolean animating = false;
+    private boolean requireAnimatingForLive;
 
     public MiOSBackdropView(Context context, MiOSThemeTokens tokens) {
         super(context);
@@ -52,6 +53,15 @@ public final class MiOSBackdropView extends View {
         applyTokens(tokens);
     }
 
+    /** HOME must not submit new private renderer work while it lacks foreground focus. */
+    public void requireActiveAnimationForLiveWallpaper() {
+        requireAnimatingForLive = true;
+    }
+
+    private boolean canRenderLive() {
+        return isLive() && (!requireAnimatingForLive || animating);
+    }
+
     /** Optional per-host throttle, leaving the existing launcher presentation clock alone. */
     public void setAnimationFrameIntervalMs(long intervalMs) {
         frameIntervalMs = Math.max(0L, intervalMs);
@@ -65,7 +75,7 @@ public final class MiOSBackdropView extends View {
     public void setAnimating(boolean on) {
         if (animating == on) return;
         animating = on;
-        if (on) postInvalidateOnAnimation();
+        if (on || requireAnimatingForLive) postInvalidateOnAnimation();
     }
 
     public void applyTokens(MiOSThemeTokens tokens) {
@@ -92,22 +102,24 @@ public final class MiOSBackdropView extends View {
 
     /** A GPU-only {@code HARDWARE} snapshot of the current living-wallpaper frame for the glass, or null. */
     public Bitmap renderLiveBackdrop(int bw, int bh) {
-        if (!isLive() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
+        if (!canRenderLive() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
         return ((MiOSLivingWallpaper) live).renderHardwareBitmap(bw, bh);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         if (tokens == null) return;
-        if (isLive() && canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (canRenderLive() && canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             MiOSLivingWallpaper wp = (MiOSLivingWallpaper) live;
             boolean drawn;
-            if (frameIntervalMs > 0) android.os.Trace.beginSection("MiOS_BrowserWallpaper");
+            boolean trace = frameIntervalMs > 0 || requireAnimatingForLive;
+            if (trace) android.os.Trace.beginSection(requireAnimatingForLive
+                    ? "MiOS_LauncherWallpaperFrame" : "MiOS_BrowserWallpaper");
             try {
                 drawn = wp.draw(canvas, getWidth(), getHeight(), getResources().getDisplayMetrics().density,
                         frameIntervalMs, animating || frameIntervalMs == 0);
             } finally {
-                if (frameIntervalMs > 0) android.os.Trace.endSection();
+                if (trace) android.os.Trace.endSection();
             }
             if (drawn) {
                 if (animating && isShown()) scheduleLiveFrame();
