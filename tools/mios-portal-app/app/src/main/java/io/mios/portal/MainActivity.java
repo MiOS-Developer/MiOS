@@ -1520,7 +1520,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             webViews.removeAt(evictIdx);
         }
 
-        WebView wv = new WebView(this);
+        WebView wv = new PortalSwipeWebView(this, prefs::getPortalOrigin);
         hardenWebView(wv, tab.id);
         webViews.put(tab.id, wv);
         webContainer.addView(wv, matchParent());
@@ -1618,6 +1618,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (view instanceof PortalSwipeWebView) ((PortalSwipeWebView) view).invalidateSwipeEditor();
                 TabModel.Tab t = tabModel.findById(tabId);
                 if (t == null) return;
                 t.isLoading = true;

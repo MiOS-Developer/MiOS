@@ -1,6 +1,7 @@
 package io.mios.portal;
 
 import android.inputmethodservice.InputMethodService;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.KeyCharacterMap;
@@ -55,9 +56,15 @@ public final class MiOSKeyboardService extends InputMethodService implements MiO
     public void onSwipeWord(String word) {
         // Recheck the active editor before writing: focus can change during a gesture.
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null && !chorded() && allowsSwipe(getCurrentInputEditorInfo())) {
-            ic.commitText(word + " ", 1);
+        EditorInfo editor = getCurrentInputEditorInfo();
+        if (ic == null || chorded() || !allowsSwipe(editor)) return;
+        if (PortalSwipeContract.isOptIn(editor.inputType, editor.imeOptions, editor.packageName, editor.privateImeOptions)) {
+            Bundle data = new Bundle();
+            data.putString(PortalSwipeContract.WORD, word);
+            ic.performPrivateCommand(PortalSwipeContract.COMMIT, data);
+            return; // No raw input fallback if the destination disappeared or rejected the gesture.
         }
+        ic.commitText(word + " ", 1);
     }
 
     private void sendKey(int keyCode, int meta) {

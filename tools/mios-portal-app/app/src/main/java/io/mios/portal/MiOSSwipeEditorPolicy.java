@@ -10,6 +10,7 @@ final class MiOSSwipeEditorPolicy {
     private MiOSSwipeEditorPolicy() {}
 
     static boolean allows(int type, int imeOptions, String packageName, String fieldName, String privateOptions) {
+        if (PortalSwipeContract.isOptIn(type, imeOptions, packageName, privateOptions)) return true;
         if ((type & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT
                 || (type & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
                 || (imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0) return false;
