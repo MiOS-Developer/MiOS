@@ -116,6 +116,9 @@ $Recycle.Bin\**
 /lib/**
 /lib64/**
 /.devcontainer/**
+!/.devcontainer/
+!/.devcontainer/booted/
+!/.devcontainer/booted/devcontainer.json
 
 !/.gitignore
 !/usr/share/mios/keybindings/
