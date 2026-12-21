@@ -723,7 +723,7 @@ def _section_task_1782():
         else:
             if "ruff check" not in m.group(1) or "ruff format --check" not in m.group(1):
                 out.append("drift check lacks lint or format leg")
-        if not re.search(r"^\s+check_agentpipe_ruff$", drift, re.M):
+        if not re.search(r"^\s+(?:_run_check\s+)?check_agentpipe_ruff$", drift, re.M):
             out.append("drift check not registered")
         j = re.search(r"^agent-pipe-check[^\n]*:.*?(?=\n\S|\Z)", just, re.S | re.M)
         if not j or "ruff check" not in j.group(0):
@@ -745,7 +745,7 @@ def _section_task_1782():
 
         def test_negative_unregistered(self):
             d, j = self.read()
-            d = d.replace("\n    check_agentpipe_ruff\n", "\n")
+            d = d.replace("\n    _run_check check_agentpipe_ruff\n", "\n")
             self.assertIn("drift check not registered", wiring(d, j))
 
         def test_negative_no_format_leg(self):
@@ -919,7 +919,7 @@ exempt_patterns = [":8720"]
 
         def test_registered_in_gate_index(self):
             src = open(GATE).read()
-            self.assertIn("\n    check_unit_port_float\n", src)
+            self.assertIn("\n    _run_check check_unit_port_float\n", src)
 
         def test_shipped_mode_declared(self):
             self.assertIn("[security.unit_port_float]", open(os.path.join(ROOT, "usr/share/mios/mios.toml")).read())
@@ -1357,7 +1357,7 @@ MIOS_GITHUB_TOKEN=abc123
         def test_gate_registered(self):
             src = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
             self.assertIn("check_install_env_parity() {", src)
-            self.assertIn("\n    check_install_env_parity\n", src)
+            self.assertIn("\n    _run_check check_install_env_parity\n", src)
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_2072", _section_task_2072())
 
@@ -1385,7 +1385,7 @@ def _section_task_2074():
         def test_registered_in_drift_checks(self):
             s = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
             self.assertIn("check_namespace_bijection() {", s)
-            self.assertRegex(s, r"\n    check_namespace_bijection\n")
+            self.assertRegex(s, r"\n    _run_check check_namespace_bijection\n")
 
         def _with(self, extra=None, drop=None):
             text = open(TOML).read()
@@ -1518,7 +1518,7 @@ def _section_task_2134():
             s = rd("automation/98-drift-checks.sh")
             m = re.search(r"(check_fapolicyd_integrity\(\) \{.*?\n\}\n)", s, re.S)
             self.assertTrue(m)
-            self.assertIn("\n    check_fapolicyd_integrity\n", s)
+            self.assertIn("\n    _run_check check_fapolicyd_integrity\n", s)
             d = tempfile.mkdtemp()
             try:
                 os.makedirs(d + "/usr/lib/fapolicyd"); open(d + "/usr/lib/fapolicyd/fapolicyd.conf", "w").write(conf)
@@ -1870,6 +1870,8 @@ standard library, no database and no network.
         spec = importlib.util.spec_from_file_location(
             "mios_db_ssot_export_under_test", MODULE_PATH)
         module = importlib.util.module_from_spec(spec)
+        # dataclasses resolves annotations through sys.modules[cls.__module__].
+        __import__("sys").modules[spec.name] = module
         spec.loader.exec_module(module)
         return module
 
