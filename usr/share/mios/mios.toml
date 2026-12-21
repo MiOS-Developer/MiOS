@@ -1670,7 +1670,7 @@ ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/python3"
 
 [units."mios-agent-pipe.service".Service]
 Type = "simple"
-Sockets = "mios-agent-pipe.socket"
+Sockets = "mios-agent-pipe.socket mios-ide-web.socket"
 RuntimeDirectoryPreserve = "yes"
 User = "mios-ai"
 Group = "mios-ai"
@@ -5673,7 +5673,7 @@ paths = [
 # block of the login's authorized_keys equal to the operator tier's [auth].existing_ssh_key;
 # ssh_ca keeps [ssh.ca].ca_file equal to the vendor/host [ssh.ca].public_key (or removes it).
 [security.credential_apply]
-surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
 
@@ -18023,15 +18023,13 @@ enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
 
-# The IDE ([ide]) on the host's own MagicDNS name, behind code-server's login (never the published
-# default: the reconciler generates one, `sudo mios ide credentials --show`). svc:code-server
+# The IDE ([ide]) on the host's own MagicDNS name, behind the MiOS sign-in (administrators only). svc:code-server
 # carries it on the shared name, one machine at a time ([tailscale.services].order).
 [tailscale.serve.routes.code_server]
 enabled = true
 path = "/"
 upstream = "code_server"
 require_auth = true
-credential = "code_server"
 
 # Off: the bash terminal is in the Portal, behind its login. (Was [ttyd].tailnet_expose and the retired
 # mios-ttyd-expose.service, whose handler the sync adopts once and then follows this toggle).
@@ -22610,8 +22608,8 @@ Group = "%G"
 UserNS = "keep-id"
 SecurityLabelDisable = true
 Environment = ["MIOS_IDE=1", "CONTAINER_HOST=unix://${MIOS_IDE_PODMAN_DIR}/podman.sock", "DOCKER_HOST=unix://${MIOS_IDE_PODMAN_DIR}/podman.sock"]
-Exec = "--bind-addr ${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER} --config ${MIOS_PATHS_VAR_IDE_DIR}/.config/code-server/config.yaml --user-data-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server --extensions-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server/extensions --disable-telemetry --disable-update-check ${MIOS_IDE_OPEN}"
-HealthCmd = "curl -fsS --max-time 5 http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER}/healthz >/dev/null"
+Exec = "--auth none --socket ${MIOS_IDE_WEB_DIR}/code-server.sock --socket-mode 660 --config ${MIOS_PATHS_VAR_IDE_DIR}/.config/code-server/config.yaml --user-data-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server --extensions-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server/extensions --disable-telemetry --disable-update-check ${MIOS_IDE_OPEN}"
+HealthCmd = "curl -fsS --max-time 5 --unix-socket ${MIOS_IDE_WEB_DIR}/code-server.sock http://ide/healthz >/dev/null"
 HealthInterval = "60s"
 HealthRetries = 3
 HealthStartPeriod = "60s"
@@ -22622,6 +22620,7 @@ Volume = [
   "${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}",
   "/:${MIOS_IDE_SYSTEM_ROOT}:ro,rslave",
   "%t/podman:${MIOS_IDE_PODMAN_DIR}",
+  "${MIOS_IDE_WEB_DIR}:${MIOS_IDE_WEB_DIR}",
   "${MIOS_IDE_HOME_VOLUME}:${MIOS_IDE_HOME}",
 ]
 
@@ -25125,9 +25124,8 @@ opaque = ["usr/lib/mios/mios.d"]
 # workspaces_dir, the deployed root is read-only at system_root, and `open` is the multi-root workspace code-server opens.
 # mios-agents keeps the A2O war room (the agent CLIs, tmux, mios-a2o) and serves no editor;
 # its code-server data is imported once, copy-only, from migrate_from.
-# Login: [security.credential_apply] surface code_server -- the operator's mios.html login,
-# or while that is still the published vendor default a generated one kept 0600 root
-# (`sudo mios ide credentials --show`; nothing prints it by default).
+# Login: the MiOS sign-in, administrators only. The Portal serves [ports].code_server and passes a
+# signed-in request on to web_dir; code-server itself asks for nothing and listens nowhere else.
 # Consumers: src/mios-rs/miosd/src/ide.rs (`miosd ide`, `mios ide`), miosd build-if-missing
 # ide, usr/lib/mios/mios_credentials.py, tools/native/mios-service-core/src/remote_avail.rs.
 # ----------------------------------------------------------------------------
@@ -25144,6 +25142,10 @@ system_root     = "/workspaces/system"       # a folder of [workspace].root
 # Where the operator's own podman socket directory (%t/podman) is mounted: rootless podman cannot
 # nest in this container, so its podman drives the operator's.
 podman_dir      = "/run/mios-ide/podman"
+# code-server's only listener is <web_dir>/code-server.sock (tmpfiles.d: the operator's, group mios-agent-pipe, which only
+# the Portal's process is in). mios-ide-web.socket hands [ports].code_server to the Portal, which asks for the MiOS
+# sign-in of an administrator and passes the request on.
+web_dir         = "/run/mios-ide-web"
 # The account's home in the image ([identity].username, under the image's /var/home) is kept
 # in the named podman volume home_volume, not in the container's own layer: recreating the
 # container (an image update, a Quadlet change) keeps the agents' sign-in, sessions and
@@ -31378,6 +31380,21 @@ Backlog = '128'
 Service = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Install]
+WantedBy = 'sockets.target'
+
+# The IDE's port. A socket of its own: if something else holds the port, only the IDE is missing and not the Portal.
+[units."mios-ide-web.socket".Unit]
+comment = "# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).\n# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/containers/systemd/users/mios-ide.container, /usr/share/mios/mios.toml [ide]"
+Description = "'MiOS' IDE address behind the MiOS sign-in"
+Documentation = 'file:///usr/share/doc/mios/guides/ide.md'
+ConditionPathExists = '/etc/mios/blade.d/service-plane'
+
+[units."mios-ide-web.socket".Socket]
+ListenStream = '${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CODE_SERVER:-8900}'
+Backlog = '128'
+Service = 'mios-agent-pipe.service'
+
+[units."mios-ide-web.socket".Install]
 WantedBy = 'sockets.target'
 
 # The per-person Portal ([desktop.portal.person]): templates, the instance is the person's login.
@@ -37626,6 +37643,9 @@ preset_comment = '''
 [units."mios-agent-pipe.socket"]
 enable = true
 
+[units."mios-ide-web.socket"]
+enable = true
+
 [units."mios-agent-share.service"]
 enable = true
 
@@ -38365,6 +38385,7 @@ order = [
   "mios-attest.service",
   "mios-account-sync.service",
   "mios-agent-pipe.socket",
+  "mios-ide-web.socket",
   "mios-agent-share.service",
   "mios-ai.target",
   "mios-boot-diag.service",

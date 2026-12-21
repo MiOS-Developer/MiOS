@@ -22,7 +22,7 @@ ConditionPathExists=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=simple
-Sockets=mios-agent-pipe.socket
+Sockets=mios-agent-pipe.socket mios-ide-web.socket
 RuntimeDirectoryPreserve=yes
 User=mios-ai
 Group=mios-ai
