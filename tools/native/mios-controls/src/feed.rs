@@ -849,7 +849,7 @@ impl Collector {
             Duration::from_secs(10),
         )?;
         let mut receipt: Value = serde_json::from_str(&out).ok().filter(|_| code == 0)?;
-        let mut snapshot = receipt["result"].take();
+        let mut snapshot = receipt.get_mut("result")?.take();
         if receipt["ok"] != true
             || !["agents", "panes", "messages", "errors"]
                 .iter()
