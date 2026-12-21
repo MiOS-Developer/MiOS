@@ -5436,6 +5436,7 @@ main() {
     _run_check check_value_aliases
     _run_check check_alias_derivation_parity
     _run_check check_shared_address_ha
+    _run_check check_plane_boundary
 
     _run_check check_no_hardcoded_ssot_literal
     _run_check check_bash_phase_ratchet
@@ -6383,6 +6384,7 @@ check_mios_atlas() {
 check_node_pool() { _run_py_check check_node_pool "tools/check-ssot.py node-pool" ""; }
 check_port_fallbacks() { _run_py_check check_port_fallbacks "tools/check-ssot.py port-fallbacks" ""; }
 check_role_ssot() { _run_py_check check_role_ssot "tools/check-ssot.py role-ssot" ""; }
+check_plane_boundary() { _run_py_check check_plane_boundary "tools/check-plane-boundary.py" ""; }
 check_blade_karg() { _run_deployment_projection blade-karg; }
 check_firstboot_provisioners() { _run_py_check check_firstboot_provisioners "tools/check-runtime.py firstboot-provisioners"; }
 check_desktop_launchers() {
