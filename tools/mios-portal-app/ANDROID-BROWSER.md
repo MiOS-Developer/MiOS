@@ -23,6 +23,15 @@ The app drawer stays first and custom Android pins are preserved. Run
 to verify the checked-in layout projection. An operator build may set `-PmiosMeshPortalUrl=https://portal.example/` for an optional
 Mesh Portal preset; reference builds leave it empty. The original first-increment design follows.
 
+## Launcher first frame
+
+HOME draws its static theme before compiling or submitting private GPU wallpaper work.
+The live renderer starts after the first draw and the foreground UI queue becomes idle; it
+does not start, animate, or take its wallpaper snapshots without focus, while paused, or
+with animation disabled. This reduces post-attach HOME work; Android process-start
+timeouts before application attach are separate. Profile the launcher with
+`MiOS_LauncherWallpaperInit` and `MiOS_LauncherWallpaperFrame`.
+
 ## Native living wallpaper
 
 The browser composites the same bundled MiOS living wallpaper as the launcher behind the
