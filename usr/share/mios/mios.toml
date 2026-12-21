@@ -30268,7 +30268,7 @@ enable = ["mios-portal-sessions.timer"]
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path mios-gnome-rfkill.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -30452,6 +30452,32 @@ ExecStart = "/usr/bin/ibus-daemon --panel disable"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-ibus.service".Install]
+WantedBy = "mios-desktop.target"
+
+[user_units."mios-gnome-rfkill.service".Unit]
+comment = "# AI-hint: GNOME Settings needs the packaged session RFKill provider on MiOS Hyprland. Native GNOME owns its own provider; its unit and session activation are unchanged. The stock daemon reads the real device and claims the name itself; do not register a duplicate systemd BusName."
+Description = "MiOS Hyprland GNOME Settings radio support"
+PartOf = "mios-desktop.target"
+Wants = "dbus.socket"
+After = "graphical-session.target dbus.socket org.gnome.SettingsDaemon.Rfkill.service"
+Requisite = "graphical-session.target"
+ConditionEnvironment = "XDG_CURRENT_DESKTOP=Hyprland"
+ConditionFileIsExecutable = "/usr/libexec/gsd-rfkill"
+ConditionPathExists = "/dev/rfkill"
+[user_units."mios-gnome-rfkill.service".Service]
+Slice = "session.slice"
+Type = "exec"
+ExecCondition = [
+  "/usr/bin/test -c /dev/rfkill",
+  "/usr/bin/test -r /dev/rfkill",
+  "/usr/bin/test -w /dev/rfkill",
+  "/usr/bin/bash -o pipefail -c '/usr/bin/busctl --user --timeout=2s call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.gnome.SettingsDaemon.Rfkill | /usr/bin/grep -Fxq \"b false\"'",
+]
+ExecStart = "/usr/libexec/gsd-rfkill"
+NoNewPrivileges = "yes"
+TimeoutStartSec = 5
+TimeoutStopSec = 5
+[user_units."mios-gnome-rfkill.service".Install]
 WantedBy = "mios-desktop.target"
 
 # Float-first window placement daemon (src/mios-rs/miosd/src/placement.rs); tunables in
