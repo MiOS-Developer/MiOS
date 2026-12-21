@@ -69,5 +69,17 @@ class T(unittest.TestCase):
         self.assertEqual(gce["overlay"]["tailscale"]["hostname"], dropin["tailscale"]["hostname"])
 
 
+    def test_gce_node_keeps_its_assigned_mac(self):
+        # A cloud VPC drops frames from any MAC but the one it assigned.
+        with open(SSOT, "rb") as fh:
+            gce = tomllib.load(fh)["deployment"]["cloud"]["gce"]
+        r = self.render("ghcr.io/mios-developer/mios:latest")
+        self.assertEqual(0, r.returncode, r.stderr)
+        text = self.file_text(json.loads(r.stdout), gce["nm_mac_dropin"])
+        self.assertIn("[connection]", text.splitlines())
+        self.assertIn("ethernet.cloned-mac-address=permanent", text.splitlines())
+        # NetworkManager merges /usr/lib and /etc conf.d in one name order: the last one wins.
+        self.assertGreater(os.path.basename(gce["nm_mac_dropin"]), "rand_mac.conf")
+
 if __name__ == "__main__":
     unittest.main()
