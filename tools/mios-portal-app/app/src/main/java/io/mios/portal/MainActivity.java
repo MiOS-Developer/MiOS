@@ -114,6 +114,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView loadingPlaceholderTitle;
     private TextView loadingPlaceholderDetail;
     private ProgressBar loadingPlaceholderSpinner;
+    private TextView loadingPlaceholderRetry;
+    private static final long PORTAL_FIRST_PAINT_WARNING_MS = 20_000L;
+    private WebView firstPaintView;
+    private int firstPaintTabId;
+    private String firstPaintGetUrl;
+    private boolean firstPaintSlow;
 
     // Bottom-bar-only chrome overlay (middleHost + single 56dp floating bottomDockWrap)
     private LinearLayout chromeOverlay;
@@ -471,11 +477,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (!mediaPreview.isOpen()) scheduleBackdropCapture(50);
     }
 
+    private void applyOpaqueWebBackdrop(WebView view, String url) {
+        view.setBackgroundColor(PortalNativeBackdrop.opaqueBackdropColor(
+                url, prefs.getPortalOrigin(), tokens.pageBg));
+    }
+
     private void clearNativeWallpaper(WebView view, boolean removeMarker) {
         if (nativeWallpaperView != view || view == null) return;
         ++nativeWallpaperGeneration;
-        // A top-level navigation must not inherit a transparent Android surface.
-        view.setBackgroundColor(Color.WHITE);
+        // Pending and ordinary pages stay opaque. Preserve a theme-colored surface only on Portal.
+        applyOpaqueWebBackdrop(view, view.getUrl());
         if (removeMarker && !destroyed) {
             String script = PortalNativeBackdrop.markerScript(nativeWallpaperOrigin, false);
             try {
@@ -1026,6 +1037,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             if (t == null) return;
             WebView wv = webViews.get(t.id);
             if (t.isLoading && wv != null) {
+                clearFirstPaintWatch(wv);
                 wv.stopLoading();
                 t.isLoading = false;
                 refreshChrome();
@@ -1118,6 +1130,22 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         loadingPlaceholderCard.addView(loadingPlaceholderDetail,
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         loadingPlaceholderCard.addView(loadingPlaceholderSpinner);
+        loadingPlaceholderRetry = new TextView(this);
+        loadingPlaceholderRetry.setText(R.string.action_retry);
+        loadingPlaceholderRetry.setGravity(Gravity.CENTER);
+        loadingPlaceholderRetry.setFocusable(true);
+        loadingPlaceholderRetry.setOnClickListener(v -> {
+            TabModel.Tab active = tabModel.getActiveTab();
+            if (active == null || !showSlowFirstPaintRetry(active)) return;
+            String originalGetUrl = firstPaintGetUrl;
+            WebView view = firstPaintView;
+            clearFirstPaintWatch(view);
+            view.stopLoading();
+            // Explicitly replay the operator's Portal home GET, never WebView.reload() on a form.
+            navigateTab(active.id, originalGetUrl, false);
+        });
+        loadingPlaceholderRetry.setVisibility(View.GONE);
+        loadingPlaceholderCard.addView(loadingPlaceholderRetry);
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
@@ -1641,6 +1669,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             loadingPlaceholderDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
             loadingPlaceholderDetail.setTextColor(tokens.textSecondary);
             loadingPlaceholderDetail.setPadding(0, pinnedGap * 2, 0, edge);
+            stylePill(loadingPlaceholderRetry, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
             if (loadingPlaceholderSpinner.getIndeterminateDrawable() != null) {
                 loadingPlaceholderSpinner.getIndeterminateDrawable().setColorFilter(
                         tokens.accent, android.graphics.PorterDuff.Mode.SRC_IN);
@@ -1919,6 +1948,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                         tabModel.clearError(active.id);
                         tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
                         prefs.recordHistory(ev.normalizedUrl);
+                        applyOpaqueWebBackdrop(wv, ev.normalizedUrl);
+                        watchFirstPaint(wv, active.id, ev.normalizedUrl);
                         wv.loadUrl(ev.normalizedUrl);
                     } else {
                         recordPolicyBlock(active.id, ev);
@@ -1938,6 +1969,40 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 && active.errorKind == TabModel.ErrorKind.NONE
                 && (webViews.get(active.id) == null || !tabCommitted.get(active.id));
         loadingPlaceholderHost.setVisibility(show ? View.VISIBLE : View.GONE);
+        boolean slow = show && showSlowFirstPaintRetry(active);
+        loadingPlaceholderRetry.setVisibility(slow ? View.VISIBLE : View.GONE);
+        loadingPlaceholderSpinner.setVisibility(slow ? View.GONE : View.VISIBLE);
+        CharSequence detail = getText(slow ? R.string.loading_portal_taking_longer : R.string.loading_engine_detail);
+        if (!TextUtils.equals(loadingPlaceholderDetail.getText(), detail)) loadingPlaceholderDetail.setText(detail);
+    }
+
+    private boolean showSlowFirstPaintRetry(TabModel.Tab active) {
+        return firstPaintSlow && firstPaintView != null && active.id == firstPaintTabId
+                && firstPaintView == webViews.get(active.id)
+                && active.errorKind == TabModel.ErrorKind.NONE && !tabCommitted.get(active.id)
+                && PortalNativeBackdrop.isExactHomeGet(firstPaintGetUrl, active.url, prefs.getPortalOrigin());
+    }
+
+    private final Runnable firstPaintWarning = () -> {
+        firstPaintSlow = true;
+        updateLoadingPlaceholderVisibility(tabModel.getActiveTab());
+    };
+
+    private void clearFirstPaintWatch(WebView view) {
+        if (view == null || firstPaintView != view) return;
+        uiHandler.removeCallbacks(firstPaintWarning);
+        firstPaintView = null;
+        firstPaintGetUrl = null;
+        firstPaintSlow = false;
+    }
+
+    private void watchFirstPaint(WebView view, int tabId, String url) {
+        clearFirstPaintWatch(firstPaintView);
+        if (!PortalNativeBackdrop.isExactHomeGet(url, url, prefs.getPortalOrigin())) return;
+        firstPaintView = view;
+        firstPaintTabId = tabId;
+        firstPaintGetUrl = url;
+        uiHandler.postDelayed(firstPaintWarning, PORTAL_FIRST_PAINT_WARNING_MS);
     }
 
     private WebView ensureWebView(TabModel.Tab tab) {
@@ -1956,6 +2021,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             WebView victim = webViews.valueAt(evictIdx);
             webContainer.removeView(victim);
             clearNativeWallpaper(victim, false);
+            clearFirstPaintWatch(victim);
             victim.destroy();
             webViews.removeAt(evictIdx);
         }
@@ -1994,7 +2060,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         // Isolate cross-origin third-party cookies from the configured Portal session.
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
 
-        wv.setBackgroundColor(Color.WHITE);
+        // Do not flash the stock white WebView blank at launch over an exact Portal destination.
+        TabModel.Tab tab = tabModel.findById(tabId);
+        applyOpaqueWebBackdrop(wv, tab == null ? null : tab.url);
         wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> {
             deferNativeWallpaperWhileInteracting(wv);
             scheduleScrollDockCapture(wv);
@@ -2060,6 +2128,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 if (request == null || request.getUrl() == null) return true;
                 String url = request.getUrl().toString();
                 PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
+                if (request.isForMainFrame() && view == firstPaintView && (!"GET".equals(request.getMethod())
+                        || !PortalNativeBackdrop.isExactHomeGet(firstPaintGetUrl, url, prefs.getPortalOrigin()))) {
+                    clearFirstPaintWatch(view);
+                }
                 if (ev.isAllowed()) {
                     return false;
                 }
@@ -2074,7 +2146,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (view == firstPaintView && !PortalNativeBackdrop.isExactHomeGet(
+                        firstPaintGetUrl, url, prefs.getPortalOrigin())) clearFirstPaintWatch(view);
                 clearNativeWallpaper(view, false);
+                applyOpaqueWebBackdrop(view, url);
                 tabCommitted.put(tabId, false);
                 clearHostedDockGlass(view);
                 if (dockCropView == view) dockCropView = null;
@@ -2096,6 +2171,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
+                clearFirstPaintWatch(view);
                 tabCommitted.put(tabId, true);
                 applyWebSafeAreaInsets(view);
                 syncTabNavigationState(tabId, view, url);
@@ -2104,6 +2180,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                clearFirstPaintWatch(view);
                 tabCommitted.put(tabId, true);
                 TabModel.Tab t = tabModel.findById(tabId);
                 if (t != null) t.isLoading = false;
@@ -2123,6 +2200,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request == null || !request.isForMainFrame()) return;
+                clearFirstPaintWatch(view);
                 String failed = request.getUrl() != null ? request.getUrl().toString() : "";
                 String desc = error != null && error.getDescription() != null
                         ? error.getDescription().toString()
@@ -2153,6 +2231,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 clearNativeWallpaper(view, false);
+                clearFirstPaintWatch(view);
                 webContainer.removeView(view);
                 webViews.remove(tabId);
                 view.destroy();
@@ -2277,12 +2356,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             scheduleBackdropCapture(0);
             return;
         }
+        boolean firstPaint = !tabCommitted.get(tabId);
         tabCommitted.put(tabId, false);
         tabModel.clearError(tabId);
         tabModel.updateCommitted(tabId, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
         prefs.recordHistory(ev.normalizedUrl);
         WebView wv = ensureWebView(tab);
         showActiveTab();
+        clearNativeWallpaper(wv, false);
+        applyOpaqueWebBackdrop(wv, ev.normalizedUrl);
+        clearFirstPaintWatch(wv);
+        if (firstPaint) watchFirstPaint(wv, tabId, ev.normalizedUrl);
         wv.loadUrl(ev.normalizedUrl);
         refreshChrome();
     }
@@ -2566,6 +2650,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 if (victim != null) {
                     webContainer.removeView(victim);
                     clearNativeWallpaper(victim, false);
+                    clearFirstPaintWatch(victim);
                     victim.destroy();
                     webViews.remove(tab.id);
                 }
