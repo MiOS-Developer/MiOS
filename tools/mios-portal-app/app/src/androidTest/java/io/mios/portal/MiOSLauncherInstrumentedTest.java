@@ -86,4 +86,20 @@ public class MiOSLauncherInstrumentedTest {
             });
         }
     }
+    @Test public void launcherPortalKeepsTheSamePhysicalBackdropAndBackRestoresDrawer() {
+        try (ActivityScenario<HomeLauncherActivity> scenario = ActivityScenario.launch(HomeLauncherActivity.class)) {
+            scenario.onActivity(activity -> {
+                MiOSBackdropView backdrop = activity.getBackdropViewForTest();
+                activity.openLauncherPortalForTest();
+                org.junit.Assert.assertTrue(activity.isLauncherPortalOpenForTest());
+                org.junit.Assert.assertSame(backdrop, activity.getBackdropViewForTest());
+                org.junit.Assert.assertTrue(activity.handleBackPressForTest());
+                org.junit.Assert.assertFalse(activity.isLauncherPortalOpenForTest());
+                org.junit.Assert.assertSame(backdrop, activity.getBackdropViewForTest());
+                activity.openDrawerForTest();
+                org.junit.Assert.assertTrue(activity.isDrawerVisibleForTest());
+                activity.closeDrawerForTest();
+            });
+        }
+    }
 }

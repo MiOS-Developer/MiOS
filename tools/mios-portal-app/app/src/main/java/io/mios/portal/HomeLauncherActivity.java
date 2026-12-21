@@ -120,6 +120,10 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     private float swipeStartY = 0f;
     private float swipeStartX = 0f;
     private boolean swipeTracking = false;
+    private LauncherPortalPanel portalPanel;
+    private float portalSwipeX, portalSwipeY;
+    private long portalSwipeStartedAt;
+    private boolean portalSwipeArmed, portalSwipeClosing;
 
     private final Bitmap[] backdropBuffers = new Bitmap[2];
     /** GPU-only HARDWARE snapshot of the living wallpaper for the glass (never recycled while shaders hold it). */
@@ -450,6 +454,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         } else {
             tokens = refreshed;
         }
+        if (portalPanel != null) portalPanel.setHostResumed(true);
         if (firstFrameDrawn) activateLauncher();
     }
 
@@ -472,6 +477,8 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     @Override
     protected void onPause() {
         resumed = false;
+        portalSwipeArmed = false;
+        if (portalPanel != null) portalPanel.setHostResumed(false);
         uiHandler.removeCallbacks(delayedWallpaperSync);
         uiHandler.removeCallbacks(drawerGlowRunnable);
         uiHandler.removeCallbacks(captureRunnable);
@@ -563,6 +570,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
 
     @Override
     protected void onDestroy() {
+        if (portalPanel != null) portalPanel.destroyBrowser();
         android.os.Looper.myQueue().removeIdleHandler(startLauncherWallpaperWhenIdle);
         uiHandler.removeCallbacksAndMessages(null);
         catalogExecutor.shutdownNow();
@@ -641,6 +649,15 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
             hideDrawer();
             return true;
         }
+        if (portalPanel != null && portalPanel.isOpen()) {
+            if (imeVisible) {
+                View focused = getCurrentFocus();
+                if (focused != null) hideKeyboard(focused);
+                return true;
+            }
+            closeLauncherPortal();
+            return true;
+        }
         if (homeSearchInput.getText() != null && homeSearchInput.getText().length() > 0) {
             homeSearchInput.setText("");
             homeSearchInput.clearFocus();
@@ -656,6 +673,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     }
 
     private void resetToRootHome() {
+        closeLauncherPortal();
         hideActionSheet();
         hideQuickControls();
         hideDrawer();
@@ -843,6 +861,9 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(mainColumn, matchParent());
+        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this,
+                this::closeLauncherPortal, this::openUrlInPortal);
+        root.addView(portalPanel, matchParent());
         root.addView(buildDrawerOverlay(), matchParent());
         root.addView(buildQuickOverlay(), matchParent());
         root.addView(buildActionOverlay(), matchParent());
@@ -1401,6 +1422,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         }
 
         backdropView.applyTokens(tokens);
+        if (portalPanel != null) portalPanel.applyTokens(tokens);
         int edge = Math.round(tokens.edgeMarginPx);
         int inset = Math.round(tokens.insetPx);
         int gap = tokens.gapPx;
@@ -1709,6 +1731,8 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                 keyboardOpen = insetBottom > tokens.dp(120f);
             }
             mainColumn.setPadding(insetLeft, insetTop, insetRight, insetBottom);
+            if (portalPanel != null) portalPanel.setSafeInsets(
+                    insetLeft, Math.max(insetTop, cutoutBottomPx), insetRight, insetBottom);
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
                 bottomDockWrap.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
@@ -2278,6 +2302,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     }
 
     private void showDrawer() {
+        closeLauncherPortal();
         hideQuickControls();
         hideActionSheet();
         captureBackdropNow();
@@ -2613,10 +2638,72 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         }
     }
 
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (portalPanel == null || root == null) return super.dispatchTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            portalSwipeArmed = false;
+            portalSwipeClosing = portalPanel.isOpen();
+            View surface = portalSwipeClosing ? portalPanel : homeScroll;
+            android.graphics.Rect area = new android.graphics.Rect();
+            if (!imeVisible && !anyOverlayVisible() && surface.getGlobalVisibleRect(area)
+                    && area.contains((int) event.getRawX(), (int) event.getRawY())) {
+                float density = tokens.density;
+                portalSwipeArmed = LauncherPanelGesture.starts((event.getRawX() - area.left) / density,
+                        area.width() / density, portalSwipeClosing);
+                portalSwipeX = event.getRawX();
+                portalSwipeY = event.getRawY();
+                portalSwipeStartedAt = event.getEventTime();
+            }
+        } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+            portalSwipeArmed = false;
+        } else if (action == MotionEvent.ACTION_UP && portalSwipeArmed) {
+            portalSwipeArmed = false;
+            if (!imeVisible && !anyOverlayVisible() && portalSwipeClosing == portalPanel.isOpen()
+                    && LauncherPanelGesture.moves((event.getRawX() - portalSwipeX) / tokens.density,
+                    (event.getRawY() - portalSwipeY) / tokens.density, portalSwipeClosing,
+                    event.getEventTime() - portalSwipeStartedAt)) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                if (portalSwipeClosing) closeLauncherPortal();
+                else launchPortalBrowser();
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     private void launchPortalBrowser() {
-        Intent portal = new Intent(this, MainActivity.class).setAction(MainActivity.ACTION_OPEN_PORTAL_HOME);
-        portal.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        startActivity(portal);
+        if (portalPanel == null || portalPanel.isOpen()) return;
+        hideDrawer();
+        hideQuickControls();
+        hideActionSheet();
+        hideKeyboard(homeSearchInput);
+        homeSearchInput.clearFocus();
+        portalPanel.animate().cancel();
+        boolean animate = tokens.panelTransitionMs > 0
+                && (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled());
+        portalPanel.setTranslationX(animate ? root.getWidth() : 0f);
+        mainColumn.setVisibility(View.INVISIBLE);
+        portalPanel.showPanel();
+        if (animate) portalPanel.animate().translationX(0f).setDuration(tokens.panelTransitionMs).start();
+    }
+
+    private void closeLauncherPortal() {
+        if (portalPanel == null || !portalPanel.isOpen()) return;
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            hideKeyboard(focused);
+            focused.clearFocus();
+        }
+        portalPanel.animate().cancel();
+        portalPanel.setTranslationX(0f);
+        portalPanel.hidePanel();
+        mainColumn.setVisibility(View.VISIBLE);
+        if (dockPortalBtn != null && !dockPortalBtn.isInTouchMode()) dockPortalBtn.requestFocus();
     }
 
     private void openUrlInPortal(String url) {
@@ -2823,6 +2910,8 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     boolean hasDuplicateClockViewsForTest() { return containsClockOrBatteryText(mainColumn); }
     boolean isDrawerVisibleForTest() { return drawerOverlay.getVisibility() == View.VISIBLE; }
     boolean isQuickControlVisibleForTest() { return quickOverlay.getVisibility() == View.VISIBLE; }
+    boolean isLauncherPortalOpenForTest() { return portalPanel.isOpen(); }
+    void openLauncherPortalForTest() { launchPortalBrowser(); }
     void openDrawerForTest() { showDrawer(); }
     void closeDrawerForTest() { hideDrawer(); }
     void openQuickControlsForTest() { showQuickControls(); }
