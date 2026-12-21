@@ -179,8 +179,8 @@ Win32/Wayland GUIs.
 
 ```
 # 1. Provision the vision GGUF + projector under /models (operator-fetched):
-#      holo1.5-7b.gguf  +  holo1.5-7b-mmproj-q8_0.gguf  (~5.7 GB; H Company Holo1.5-7B,
-#      mradermacher/Holo1.5-7B-GGUF -- or the Holo1.5-3B pair for the 8GB low-end)
+#      holo1.5-7b.gguf  +  holo1.5-7b-mmproj-q8_0.gguf  (~5.5 GB; H Company Holo1.5-7B,
+#      mradermacher/Holo1.5-7B-GGUF, Apache-2.0; Holo1.5-3B is non-commercial only)
 #    (the qwen3-vl:4b served entry in mios-llm-light.yaml is already wired but INERT
 #     until both files exist; the served tag stays "qwen3-vl:4b", backing model is Holo1.5)
 
