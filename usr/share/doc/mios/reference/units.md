@@ -93,7 +93,6 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-gamemode-end.service` | `usr/lib/systemd/system` | MiOS GameMode end (remove offload overlay and restore previously healthy paused services) |
 | `mios-gamemode-start.service` | `usr/lib/systemd/system` | MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay) |
 | `mios-gamemode-watch.service` | `usr/lib/systemd/user` | MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection) |
-| `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
 | `mios-gdm-remote.service` | `usr/lib/systemd/system` | GNOME Display Manager for GNOME remote login only ([remote.gnome]) |
 | `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
 | `mios-gnome-rfkill.service` | `usr/lib/systemd/user` | MiOS Hyprland GNOME Settings radio support |
@@ -318,5 +317,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (310 unit(s)) -->
+<!-- derived from tracked unit files (309 unit(s)) -->
 <!-- /MIOS-GEN:units -->

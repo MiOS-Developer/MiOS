@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 5746,
-  "total_metadata_entries": 4365,
-  "total_hints": 4359,
+  "total_metadata_entries": 4366,
+  "total_hints": 4360,
   "total_functions_indexed": 3572,
-  "total_related_links": 9683,
+  "total_related_links": 9686,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -36129,6 +36129,19 @@
         "usr/share/mios/mios.toml [packages.xbox]",
         "automation/20-hardware.sh",
         "tools/native/mios-inputd/src/linux.rs (xbox_gip_rule_tests)"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/udev/rules.d/72-mios-input-hidraw.rules",
+      "hint": "Keep the session off a controller's raw HID node (hidraw) while mios-inputd owns the pad: Steam Input and SDL read a DualSense there beside the bridge's mios-vctl clone, so every press arrived twice.",
+      "related": [
+        "tools/native/mios-inputd/src/linux.rs (hidraw_claim)",
+        "usr/lib/udev/rules.d/70-mios-input.rules",
+        "keybindings.global.controller.exclusive_grab"
       ],
       "functions": [],
       "doc": null,
