@@ -55,7 +55,7 @@ COPY automation/55-native-build.sh /build/automation/55-native-build.sh
 ARG SOURCE_DATE_EPOCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mios-rustup-downloads,target=/usr/local/rustup/downloads \
-    --mount=type=cache,target=/build/tools/native/target \
+    --mount=type=cache,id=mios-native-target-03827297436c-isolated-v1,target=/build/tools/native/target,sharing=locked \
     cargo fetch --locked --target host-tuple --manifest-path /build/src/mios-rs/Cargo.toml && \
     cargo fetch --locked --target host-tuple --manifest-path /build/tools/native/Cargo.toml && \
     cargo install --locked cargo-auditable && \

@@ -196,7 +196,7 @@ QS.Scope {
         return out
     }
     function launch(entry, iconRect) {
-        if (!entry) return
+        if (!entry || entry.runtimeOnly) return
         const outName = screen ? screen.name : ""
         const isBad = !Array.isArray(iconRect) || iconRect.length !== 4 || (iconRect[0] === 0 && iconRect[1] === 0 && iconRect[2] <= 48 && iconRect[3] <= 48)
         const rect = isBad ? dock.rectForEntry(entry) : iconRect
@@ -315,7 +315,6 @@ QS.Scope {
         }
         property var dockApps: {
             let result = [], ids = new Set()
-            const synthUnpinned = QS.Quickshell.env("MIOS_DOCK_SYNTH_UNPINNED") === "1"
             function add(e) {
                 if (e && !e.noDisplay && !ids.has(e.id)) { ids.add(e.id); result.push(e) }
             }
@@ -325,16 +324,18 @@ QS.Scope {
                 if (!result.some(e => root.owns(e, t))) {
                     const looked = QS.DesktopEntries.heuristicLookup(t.appId)
                     if (looked) add(looked)
-                    else if (t.appId && !root.isToplevelMinimized(t) && (synthUnpinned || /^lamptest\./.test(t.appId))) add({
+                    // Only the existing foreign-toplevel model here: native
+                    // Hyprland lastIpcObject is updated in a Qt property batch.
+                    else if (t.appId && !root.isToplevelMinimized(t)) add({
                         id: t.appId + ".desktop",
                         appId: t.appId,
                         name: t.title || t.appId,
                         genericName: "",
                         keywords: [],
-                        icon: t.appId,
+                        icon: "application-x-executable",
                         startupClass: t.appId,
                         noDisplay: false,
-                        execute: function() {}
+                        runtimeOnly: true
                     })
                 }
             })
@@ -650,8 +651,9 @@ QS.Scope {
                             property var running: root.runningWindow(modelData)
                             property var minimizedWin: root.minimizedWindowFor(modelData)
                             readonly property var allWindows: root.windowsForEntry(modelData)
-                            readonly property bool isPinnedTile: DockLamp.isPinned(modelData, dock.theme.dockPinned)
-                            readonly property bool isStarredTile: DockLamp.isStarred(modelData)
+                            readonly property bool isPinnedTile: !modelData.runtimeOnly && DockLamp.isPinned(modelData, dock.theme.dockPinned)
+                            readonly property bool isStarredTile: !modelData.runtimeOnly && DockLamp.isStarred(modelData)
+                            Accessible.name: modelData.name
                             width: dock.tileWidth
                             height: dock.theme.dockHeight
                             scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0

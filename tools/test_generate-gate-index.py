@@ -34,8 +34,9 @@ check_later() {
     echo "[98-drift-checks] a later multi-line check with its own echo"
 }
 main() {
-    check_described
-    check_one_liner
+    _run_check check_described
+    _run_check check_one_liner
+    echo 'check_quoted'
     check_sub_command
     check_flagged
     check_elided
@@ -73,6 +74,13 @@ class TestDescription(unittest.TestCase):
 
     def _desc(self, name):
         return self.descriptions[name]
+
+    def test_wrapped_and_bare_dispatches_preserve_source_order(self):
+        self.assertEqual(
+            list(self.descriptions),
+            ["check_described", "check_one_liner", "check_sub_command", "check_flagged",
+             "check_elided", "check_later"],
+        )
 
     def test_a_comment_above_the_definition_wins(self):
         self.assertEqual("described neighbour", self._desc("check_described"))

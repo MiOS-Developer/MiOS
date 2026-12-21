@@ -398,7 +398,7 @@ def nr_main() -> int:
     if not body:
         print("could not locate main() in %s -- the dispatch list is the subject" % nr_GATE)
         return 1
-    dispatched = re.findall(r"^\s+(?:_run_check\s+)?(check_[a-z0-9_]+)\s*$", body.group(1), re.M)
+    dispatched = re.findall(r"^[ \t]*(?:_run_check[ \t]+)?(check_[a-z0-9_]+)[ \t]*$", body.group(1), re.M)
     if len(dispatched) < 50:
         print("only %d dispatched checks parsed from main() -- the subject list is wrong"
               % len(dispatched))
