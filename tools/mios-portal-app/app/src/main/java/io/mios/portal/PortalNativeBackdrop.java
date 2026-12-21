@@ -8,6 +8,14 @@ final class PortalNativeBackdrop {
         return !reducedTransparency && PortalSwipeContract.isHomeUrl(url, origin);
     }
 
+    static int opaqueBackdropColor(String url, PortalUriPolicy.Origin origin, int pageColor) {
+        return PortalUriPolicy.evaluate(url, origin).isPortal() ? pageColor | 0xFF000000 : 0xFFFFFFFF;
+    }
+
+    static boolean isExactHomeGet(String original, String current, PortalUriPolicy.Origin origin) {
+        return original != null && original.equals(current) && PortalSwipeContract.isHomeUrl(original, origin);
+    }
+
     static String markerScript(PortalUriPolicy.Origin origin, boolean enable) {
         if (origin == null || !"https".equals(origin.scheme)) return "";
         String originLiteral = "'" + origin.display().replace("\\", "\\\\").replace("'", "\\'") + "'";

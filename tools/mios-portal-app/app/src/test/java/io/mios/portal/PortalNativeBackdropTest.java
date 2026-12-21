@@ -17,6 +17,22 @@ public class PortalNativeBackdropTest {
         assertFalse(PortalNativeBackdrop.allowed("https://portal.test/", null, false));
     }
 
+    @Test public void loadingUsesAnOpaqueThemeOnlyForPortalOrigin() {
+        assertEquals(0xFF2B2B60, PortalNativeBackdrop.opaqueBackdropColor("https://portal.test/", PORTAL, 0xAA2B2B60));
+        assertEquals(0xFF2B2B60, PortalNativeBackdrop.opaqueBackdropColor("https://portal.test/login", PORTAL, 0xAA2B2B60));
+        assertEquals(0xFFFFFFFF, PortalNativeBackdrop.opaqueBackdropColor("https://portal.test:444/", PORTAL, 0xAA2B2B60));
+        assertEquals(0xFFFFFFFF, PortalNativeBackdrop.opaqueBackdropColor(null, PORTAL, 0xAA2B2B60));
+    }
+
+    @Test public void firstPaintRetryOnlyReplaysTheExactTrustedHomeGet() {
+        String home = "https://portal.test/";
+        assertTrue(PortalNativeBackdrop.isExactHomeGet(home, home, PORTAL));
+        assertFalse(PortalNativeBackdrop.isExactHomeGet(home, home + "?redirect=1", PORTAL));
+        assertFalse(PortalNativeBackdrop.isExactHomeGet(home, home + "login", PORTAL));
+        assertFalse(PortalNativeBackdrop.isExactHomeGet(home + "login", home + "login", PORTAL));
+        assertFalse(PortalNativeBackdrop.isExactHomeGet(home, null, PORTAL));
+    }
+
     @Test public void transparencyIsAnExplicitCapabilityAndNeverEnabledForReducedTransparency() {
         assertFalse(PortalNativeBackdrop.allowed("https://portal.test/", PORTAL, true));
         String script = PortalNativeBackdrop.markerScript(PORTAL, true);

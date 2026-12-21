@@ -6,6 +6,7 @@
     <string name="action_mios_home">MiOS Home</string>
     <string name="loading_engine_title">MiOS Portal</string>
     <string name="loading_engine_detail">Starting web engine…</string>
+    <string name="loading_portal_taking_longer">Portal is taking longer than expected. You can retry.</string>
     <string name="address_hint">Enter HTTPS URL</string>
     <string name="new_tab_title">New tab</string>
     <string name="badge_portal">Portal</string>

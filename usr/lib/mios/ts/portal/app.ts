@@ -118,21 +118,40 @@ function setStyle(boot: Boot, px: number): void {
 }
 
 const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+const WALLPAPER_IDLE_GRACE_MS = 250;
+const WALLPAPER_FIRST_DRAW_MS = 4000;
+let wallpaperIdleReady = false;
+let wallpaperDrawTimer = 0;
+const wallpaperFailures = new Set<string>();
+
+/** A narrow desktop window is still desktop. Only mobile browsers get a second, in-page renderer. */
+function mobileWallpaperBrowser(): boolean {
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  const hint = nav.userAgentData?.mobile;
+  return typeof hint === "boolean" ? hint : /\b(?:Android|iPhone|iPad|iPod)\b/i.test(nav.userAgent);
+}
+
+function stopWallpaper(frame: HTMLIFrameElement | null, failed = false): void {
+  if (!frame) return;
+  if (failed) wallpaperFailures.add(frame.getAttribute("src") || "");
+  window.clearTimeout(wallpaperDrawTimer);
+  wallpaperDrawTimer = 0;
+  frame.remove();
+}
 
 function syncWallpaper(boot: Boot): void {
   const root = document.documentElement;
   let frame = q("#mh-living-wallpaper") as HTMLIFrameElement | null;
   const params = boot.wallpaper;
-  if (embedded || document.hidden || root.dataset.miosNativeBackdrop === "true" ||
+  if (!wallpaperIdleReady || embedded || document.hidden || !mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop === "true" ||
       WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
-    frame?.remove();
+    stopWallpaper(frame);
     return;
   }
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
-  const phone = matchMedia("(max-width:" + boot.phone_max_px + "px)").matches;
-  // Reuse the canonical ocean, at the native Linux sim resolution and bounded page workload.
-  query.set("fps", String(Math.min(30, Number(params.fps), phone ? Number(params.mobileFps) : 30)));
+  // Reuse the canonical ocean, at the native Linux sim resolution and bounded mobile workload.
+  query.set("fps", String(Math.min(30, Number(params.fps), Number(params.mobileFps))));
   query.set("dpr", String(Math.min(1, Number(params.dpr))));
   query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
   query.set("intro", "0");
@@ -140,7 +159,8 @@ function syncWallpaper(boot: Boot): void {
   query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
   const src = "/portal/home/wallpaper?" + query.toString();
   if (frame?.getAttribute("src") === src) return;
-  frame?.remove();
+  stopWallpaper(frame);
+  if (wallpaperFailures.has(src)) return;
   frame = document.createElement("iframe");
   frame.id = "mh-living-wallpaper";
   frame.title = "MiOS living wallpaper";
@@ -150,6 +170,10 @@ function syncWallpaper(boot: Boot): void {
   frame.referrerPolicy = "no-referrer";
   frame.setAttribute("src", src);
   document.body.prepend(frame);
+  const pending = frame;
+  wallpaperDrawTimer = window.setTimeout(() => {
+    if (pending.isConnected && !pending.hasAttribute("data-ready")) stopWallpaper(pending, true);
+  }, WALLPAPER_FIRST_DRAW_MS);
 }
 
 function watchWallpaper(boot: Boot): void {
@@ -157,14 +181,26 @@ function watchWallpaper(boot: Boot): void {
   window.addEventListener("message", (event) => {
     const frame = q("#mh-living-wallpaper") as HTMLIFrameElement | null;
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
-    if (event.data?.miosWallpaper === "ready") frame.setAttribute("data-ready", "");
-    if (event.data?.miosWallpaper === "lost") frame.removeAttribute("data-ready");
+    if (event.data?.miosWallpaper === "ready") {
+      window.clearTimeout(wallpaperDrawTimer);
+      wallpaperDrawTimer = 0;
+      frame.setAttribute("data-ready", "");
+    }
+    if (event.data?.miosWallpaper === "lost") stopWallpaper(frame, true);
   });
   const sync = () => syncWallpaper(boot);
   new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
   document.addEventListener("visibilitychange", sync);
-  for (const pref of [...WALLPAPER_PREFS, "(max-width:" + boot.phone_max_px + "px)"])
-    matchMedia(pref).addEventListener?.("change", sync);
+  // Never add an optional subframe to the initial navigation's load barrier.
+  // Native WebView hosts can finish their own presentation handshake first.
+  const queue = () => window.setTimeout(() => {
+    const start = () => { wallpaperIdleReady = true; sync(); };
+    if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 500 });
+    else start();
+  }, WALLPAPER_IDLE_GRACE_MS);
+  if (document.readyState === "complete") queue();
+  else window.addEventListener("load", queue, { once: true });
+  for (const pref of WALLPAPER_PREFS) matchMedia(pref).addEventListener?.("change", sync);
 }
 
 /** Colors: the person's choice, else [theme].mode; "auto" follows the device. */
