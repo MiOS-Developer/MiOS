@@ -1,17 +1,716 @@
 // AI-hint: The mios-mcp-server command line: workspace commands, worker registry commands, agent launch and serving.
 // AI-related: usr/libexec/mios/mios-mcp-server
-#![allow(unused_imports, dead_code)]
-use super::common::*;
-use crate::{arr, obj};
-use mios_runtime::support::{self, Json};
+use super::{
+    agents, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, names, proto,
+    server, trust,
+};
+use crate::obj;
+use mios_runtime::support::Json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    io::{Read, Write},
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
+/// Key and hook commands reach the relay before any configuration is read, so its FHS path stands here.
+const RELAY: &str = "/usr/libexec/mios/mios-agent-relay";
+const HELP: &str = "MiOS MCP server (no arguments starts stdio). Verified head commands:
+--worker-repair ID  Preview or bind an exact corrected head dispatch after a rejected task token.
+--worker-recovery  Verified head only. Print current-task MCP batches and review reasons without sending.
+--worker-next [--brief]  Read tasks.jsonl via mios-task next and list waiting workers, oldest first.
+--worker-refill  Read approved JSON array from stdin. Claim eligible tasks and bind workers.
+--worker-handoff Bind existing claims only. Both accept exactly these string fields:
+launch_id, worker_id, from_task_id, task_id, report_id. Send assignments separately via MCP.";
+const INSTALL_USAGE: &str =
+    "usage: mios-mcp-server [-h] --install-native --source-root SOURCE_ROOT [--root ROOT]";
+/// The tools a workspace agent may call without asking; sorted, as the launch arguments carry them.
+pub const WORKSPACE_AUTO_TOOLS: [&str; 19] = [
+    "linux_desktop_find_element_by_name",
+    "linux_desktop_window_list",
+    "list_installed_apps",
+    "mios_agent_ack",
+    "mios_agent_list",
+    "mios_agent_observe",
+    "mios_agent_receive",
+    "mios_agent_register",
+    "mios_agent_send",
+    "mios_agent_worker_context",
+    "mios_recipe__os_control_health",
+    "mios_recipe__service_status",
+    "mios_tmux_worker_context",
+    "mios_tmux_worker_status",
+    "mios_workspace_slots",
+    "service_status",
+    "sys_env_snapshot",
+    "system_status",
+    "tool_search",
+];
+
 /// Arguments after the program name; the exit status.
-pub fn main(_args: &[String]) -> i32 {
-    unported()
+pub fn main(args: &[String]) -> i32 {
+    run(args).unwrap_or_else(|error| {
+        warn(&format!("mios-mcp-server: {error}"));
+        1
+    })
+}
+
+fn say(text: &str) -> Res<()> {
+    Ok(writeln!(std::io::stdout(), "{text}")?)
+}
+fn warn(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
+/// Become PROGRAM; returns only when it cannot start.
+fn become_program<T>(program: &str, args: &[&str]) -> Res<T> {
+    let error = Command::new(program).args(args).exec();
+    fail(format!("{program}: {error}"))
+}
+
+fn run(args: &[String]) -> Res<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let given = |name: &str| words.contains(&name);
+    match words[..] {
+        ["--workspace-ensure", ref rest @ ..] => hook("ensure", rest),
+        ["--workspace-resize", ref rest @ ..] => hook("resize", rest),
+        ["--workspace-focus" | "--workspace-view", ..] => become_program(RELAY, &words),
+        ["--help" | "-h"] => say(HELP).map(|()| 0),
+        ["--monitor-request"] => {
+            say(&agents::monitor_ui_request()?.dumps(false, true))?;
+            Ok(0)
+        }
+        ["--workspace-menu" | "--desktop-chat"] => {
+            let shell = ["/bin/bash", "--rcfile", "/usr/share/mios/tmux/mios-bashrc"];
+            match agents::run_monitor_ui("clients", words[0] == "--desktop-chat", Some(&shell))? {
+                0 => become_program(shell[0], &shell[1..]),
+                code => Ok(code),
+            }
+        }
+        ["--workspace", ref rest @ ..] => open_workspace(rest),
+        _ if given("--project-agent-clients") => clients::project_agent_clients(None).map(|()| 0),
+        ["--agent-cli", ..] => agents::agent_cli_main(&args[1..]),
+        ["--worker-repair", old] => registry("", dispatch::repair_dispatch(old)),
+        ["--worker-recovery"] => registry("worker_next", dispatch::worker_next(false, true)),
+        ["--worker-next"] => registry("worker_next", dispatch::worker_next(false, false)),
+        ["--worker-next", "--brief"] => registry("worker_next", dispatch::worker_next(true, false)),
+        ["--worker-refill" | "--worker-handoff"] => {
+            let mut raw = String::new();
+            let items = std::io::stdin()
+                .read_to_string(&mut raw)
+                .map_err(Fail::from)
+                .and_then(|_| Ok(Json::parse(&raw)?));
+            match items {
+                Ok(items) => registry(
+                    "handoff",
+                    dispatch::handoff(&items, words[0] == "--worker-refill"),
+                ),
+                refused => registry("main", refused),
+            }
+        }
+        ["--worker-bootstrap", ..] => boot::bootstrap(&args[1..]),
+        ["--launch-agent"] => fail("Usage: mios agent NAME [ARGS...]"),
+        ["--launch-agent", name, ..] => launch(name, args[2..].to_vec()),
+        _ if given("--install-native") => install_native(&words),
+        ["--federation-status"] => {
+            let status = server::federation_status();
+            say(&status.pretty(2, false, true))?;
+            let settled = ["stopped", "ready", "disabled", "system-owned"];
+            let servers = status.list("servers").iter();
+            Ok(i32::from(
+                !servers
+                    .map(|row| row.s("status"))
+                    .all(|s| settled.contains(&s)),
+            ))
+        }
+        _ => serve(&words),
+    }
+}
+
+fn hook(event: &str, rest: &[&str]) -> Res<i32> {
+    let bound = &rest[..rest.len().min(2)];
+    become_program(RELAY, &[&["--workspace-hook", event], bound].concat())
+}
+
+/// Print a registry answer. STAGE names the step for a failure without a blocker; "" lets it end the program.
+fn registry(stage: &str, result: Res<Json>) -> Res<i32> {
+    match result {
+        Ok(answer) => {
+            say(&answer.compact(false, true))?;
+            let refused =
+                matches!(&answer, Json::List(rows) if rows.iter().any(|row| row.has("blocker")));
+            Ok(if refused { 2 } else { 0 })
+        }
+        Err(Fail::Blocked(code)) => {
+            say(&obj! { "blocker" => code }.dumps(false, true))?;
+            Ok(2)
+        }
+        Err(error) if stage.is_empty() => Err(error),
+        Err(error) => {
+            let reason = match error {
+                Fail::Timeout(_) => "TimeoutExpired",
+                _ if stage == "main" => "JSONDecodeError",
+                _ => "ValueError",
+            };
+            let answer = obj! { "blocker" => "worker_registry_or_context_unavailable", "reason" => reason, "stage" => stage };
+            say(&answer.dumps(false, true))?;
+            warn(&format!("mios-mcp-server: {error}"));
+            Ok(2)
+        }
+    }
+}
+
+fn open_workspace(words: &[&str]) -> Res<i32> {
+    let (view, words) = match words {
+        ["--compact", rest @ ..] => ("compact", rest),
+        _ => ("auto", words),
+    };
+    let data = config()?;
+    let (name, rest) = match words {
+        [name, rest @ ..] => (*name, rest),
+        [] => {
+            let head = need(&data, "mcp.tmux.workspace.head_agent")?;
+            (head.as_str().unwrap_or_default(), words)
+        }
+    };
+    let command = if name.is_empty() {
+        let (env, adapter) = server_command();
+        sh_join(&[&env, &adapter, "--workspace-menu"])
+    } else {
+        if !agent_cli_config()?
+            .list("tools")
+            .iter()
+            .any(|row| row.s("name") == name)
+        {
+            return fail("Workspace head is not in the SSOT CLI catalog");
+        }
+        let head = [
+            "/usr/bin/env",
+            "MIOS_AGENT_ROLE=head",
+            "/usr/bin/mios",
+            "agent",
+            name,
+        ];
+        sh_join(&[&head, rest].concat())
+    };
+    let ambient = env("TMUX").unwrap_or_default();
+    let socket = env("MIOS_TMUX_UI_SOCKET")
+        .unwrap_or_else(|| ambient.split(',').next().unwrap_or_default().into());
+    let request = obj! {
+        "socket" => socket,
+        "latch" => format!("mios-workspace-{}", token_hex(8)?),
+        "directory" => std::env::current_dir()?.to_string_lossy().into_owned(),
+        "view" => view,
+        "command" => command,
+        "observer_command" => desk::WORKSPACE_OBSERVER_COMMAND,
+    };
+    desk::workspace_call("open", None, request)?;
+    Ok(0)
+}
+
+fn install_native(words: &[&str]) -> Res<i32> {
+    let usage = |problem: &str| {
+        warn(&format!(
+            "{INSTALL_USAGE}\nmios-mcp-server: error: {problem}"
+        ));
+        Ok(2)
+    };
+    let (mut source, mut root) = (None, "/");
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        let (name, inline) = word
+            .split_once('=')
+            .map_or((*word, None), |(n, v)| (n, Some(v)));
+        match name {
+            "--install-native" if inline.is_none() => {}
+            "-h" | "--help" => return say(INSTALL_USAGE).map(|()| 0),
+            "--source-root" | "--root" => {
+                let next = || {
+                    rest.next()
+                        .copied()
+                        .filter(|v| !v.starts_with('-') || *v == "-")
+                };
+                let Some(value) = inline.or_else(next) else {
+                    return usage(&format!("argument {name}: expected one argument"));
+                };
+                if name == "--root" {
+                    root = value;
+                } else {
+                    source = Some(value);
+                }
+            }
+            _ => return usage(&format!("unrecognized arguments: {word}")),
+        }
+    }
+    let Some(source) = source else {
+        return usage("the following arguments are required: --source-root");
+    };
+    install::install_native(Path::new(source), Path::new(root)).map(|()| 0)
+}
+
+fn set_default(name: &str, value: &str) {
+    if std::env::var_os(name).is_none() {
+        std::env::set_var(name, value);
+    }
+}
+fn set_all(values: Vec<(String, String)>) {
+    for (name, value) in values {
+        std::env::set_var(name, value);
+    }
+}
+/// Remove NAME from this process's environment, so the agent's own shells cannot inherit it.
+fn take_env(name: &str) -> String {
+    let value = std::env::var(name).unwrap_or_default();
+    std::env::remove_var(name);
+    value
+}
+
+/// A model catalog does not prove that the backend answers, so ask for one completion. The reason when it does not.
+fn local_inference_problem() -> Res<Option<&'static str>> {
+    let data = config()?;
+    let budget = match need(&data, "mcp.tmux.timeout_s")? {
+        Json::Int(seconds) if *seconds > 0 => Duration::from_secs(*seconds as u64 + 10),
+        _ => return fail("[mcp.tmux].timeout_s must be a positive integer"),
+    };
+    let mut probe = Command::new("/usr/bin/mios-ai-config");
+    probe.args(["--root", "/", "--probe-inference"]);
+    Ok(match capture(probe, Some(b""), budget) {
+        Ok(done) if done.code == 0 => None,
+        Ok(_) => Some("The selected local inference service is unavailable."),
+        Err(Fail::Timeout(_)) => Some("The local inference check timed out."),
+        Err(_) => Some("Could not run the local inference check."),
+    })
+}
+
+fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
+    let cfg = agent_cli_config()?;
+    let Some(row) = cfg.list("tools").iter().find(|row| row.s("name") == name) else {
+        return fail("Agent is not in the SSOT CLI catalog");
+    };
+    let exports = exports()?;
+    let endpoint = env("MIOS_AI_ENDPOINT")
+        .or_else(|| exports.get("MIOS_AI_ENDPOINT").cloned())
+        .filter(|url| !url.is_empty())
+        .ok_or("SSOT AI endpoint is required")?;
+    let model = exports
+        .get("MIOS_AI_AGENT_MODEL")
+        .ok_or("MIOS_AI_AGENT_MODEL is missing from the SSOT exports")?;
+    set_default("MIOS_AI_ENDPOINT", &endpoint);
+    set_default("MIOS_AI_GATEWAY_MODEL", model);
+    for (key, value) in row.get("env").map_or(&[][..], JsonExt::rows) {
+        set_default(key, value.as_str().unwrap_or_default());
+    }
+    let options = user_args
+        .split(|arg| arg == "--")
+        .next()
+        .unwrap_or_default();
+    let inspection = argv::is_inspection_args(name, options);
+    let cloud = row.s("kind") == "cloud";
+    // A locally installed CLI keeps its own model and credentials unless the deployment opts it into the local route.
+    let mut backend = match row.get("runtime_backend") {
+        None if cloud => "cloud".to_owned(),
+        None => "native".into(),
+        Some(Json::Str(kind)) if matches!(kind.as_str(), "native" | "local" | "cloud") => {
+            kind.clone()
+        }
+        Some(_) => return fail("Agent runtime_backend must be native, local, or cloud"),
+    };
+    let role = std::env::var("MIOS_AGENT_ROLE").unwrap_or_default();
+    if matches!(name, "codex" | "codex-cloud") {
+        let folder = env("CODEX_HOME").map_or_else(|| home().join(".codex"), PathBuf::from);
+        let file = folder.join("config.toml");
+        let settings = if file.is_file() {
+            let text = std::fs::read_to_string(&file)?;
+            text.parse::<toml::Table>()
+                .map_err(|error| format!("{}: {}", file.display(), error.message()))?
+        } else {
+            toml::Table::new()
+        };
+        let provider = settings.get("model_provider").and_then(toml::Value::as_str);
+        (backend, user_args) = argv::codex_launch_policy(name, &user_args, provider, model)?;
+        if name == "codex" && !inspection && matches!(role.as_str(), "worker" | "head") {
+            // Session coordination only: shell, files and other tools stay under the operator's own policy.
+            let approve =
+                |tool| format!("mcp_servers.mios-control.tools.{tool}.approval_mode=\"approve\"");
+            let approved = WORKSPACE_AUTO_TOOLS
+                .iter()
+                .flat_map(|tool| ["-c".into(), approve(tool)]);
+            user_args = approved.chain(user_args).collect();
+        }
+    }
+    if backend != "local" {
+        argv::clear_mios_openai_override(&endpoint);
+    } else {
+        if !inspection {
+            if let Some(problem) = local_inference_problem()? {
+                // Endpoints, probe output and the command line stay out of this message.
+                warn(&format!("{problem} Check MiOS Agent Pipe and its inference backend. Your provider selection is unchanged."));
+                return Ok(69); // EX_UNAVAILABLE
+            }
+        }
+        set_default("OPENAI_BASE_URL", &endpoint);
+        set_default("OPENAI_API_BASE", &endpoint);
+    }
+    let held = take_env(names::HELD_LAUNCH_ENV) == "1";
+    let wrapper_pane = take_env(desk::AGENT_LAUNCH_PANE_ENV);
+    let ui = if inspection {
+        None
+    } else {
+        desk::agent_tmux_context()?
+    };
+    let start = Start {
+        name,
+        row,
+        cfg: &cfg,
+        user_args,
+        inspection,
+        cloud,
+        held,
+        role: &role,
+    };
+    let Some(ui) = ui else {
+        return start.run(None);
+    };
+    let (socket, pane) = (ui.s("socket"), ui.s("pane"));
+    std::env::set_var("MIOS_TMUX_UI_SOCKET", socket);
+    std::env::set_var("MIOS_TMUX_UI_PANE", pane);
+    // A pane with a role belongs to another agent, and a launch from its shell must not retag it. The exception is
+    // this launch's own worker pane: marked with this launch id, or named by the wrapper that tagged it.
+    let marks = "#{@mios-agent-role}|#{@mios-worker-launch-id}";
+    let marks = tmux(socket, &["display-message", "-p", "-t", pane, marks])?;
+    let (pane_role, pane_launch) = marks.trim().split_once('|').unwrap_or((&marks, ""));
+    let own_launch =
+        !pane_launch.is_empty() && env("MIOS_WORKER_LAUNCH_ID").as_deref() == Some(pane_launch);
+    if !pane_role.is_empty() && wrapper_pane != pane && !own_launch {
+        return start.run(None);
+    }
+    // Ctrl-C must not end this process before the tags are cleared.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(libc::SIGINT, interrupted.clone())?;
+    tmux(
+        socket,
+        &["set-option", "-p", "-t", pane, "@mios-agent-kind", name],
+    )?;
+    let result = start.run(Some((&ui, &interrupted)));
+    for tag in names::PANE_TAGS {
+        let _ = tmux(socket, &["set-option", "-pqu", "-t", pane, tag]);
+    }
+    if interrupted.load(Ordering::Relaxed) {
+        return Ok(130);
+    }
+    result
+}
+
+/// One agent launch whose environment and backend are settled.
+struct Start<'a> {
+    name: &'a str,
+    row: &'a Json,
+    cfg: &'a Json,
+    user_args: Vec<String>,
+    inspection: bool,
+    cloud: bool,
+    held: bool,
+    role: &'a str,
+}
+impl Start<'_> {
+    /// TAGGED is the pane context whose tags this launch owns, with its Ctrl-C flag.
+    fn run(self, tagged: Option<(&Json, &AtomicBool)>) -> Res<i32> {
+        let Start {
+            name,
+            row,
+            cfg,
+            user_args,
+            inspection,
+            cloud,
+            held,
+            role,
+        } = self;
+        let launch_id = env("MIOS_WORKER_LAUNCH_ID");
+        if !inspection
+            && !cloud
+            && role == "worker"
+            && launch_id.is_none()
+            && !argv::is_headless_invocation(name, &user_args)
+        {
+            let folder = trust::verify_deploy_folder(&std::env::current_dir()?.to_string_lossy())?;
+            trust::verify_deploy_folder_trust(name, &folder)?;
+        }
+        let is_head = role == "head";
+        let mut head = obj! {};
+        let mut head_args = Vec::new();
+        if !inspection {
+            clients::project_agent_clients(None)?;
+            if is_head {
+                let data = config()?;
+                let workspace = need(&data, "mcp.tmux.workspace")?;
+                head = workspace.get("head").cloned().unwrap_or(head);
+                if cloud {
+                    let (brief, vars) = argv::head_brief_args(name, &head, &user_args)?;
+                    set_all(vars);
+                    head_args = brief;
+                }
+                if let Err(error) = enter_head_worktree(name, &data) {
+                    warn(&format!(
+                        "[mios-workspace] warning: head worktree setup skipped ({error})"
+                    ));
+                }
+                if let Some((ui, _)) = tagged {
+                    let tag = [
+                        "set-option",
+                        "-p",
+                        "-t",
+                        ui.s("pane"),
+                        "@mios-agent-role",
+                        "head",
+                    ];
+                    let _ = tmux(ui.s("socket"), &tag);
+                }
+            }
+        }
+        let program = program(name, cfg, row, cloud)?;
+        let final_args = if cloud {
+            argv::interactive_cloud_args(name, &user_args, &head_args)
+        } else if inspection {
+            user_args
+        } else {
+            let (args, vars) =
+                argv::prepare_agent_launch_argv(name, row, &user_args, &head, is_head)?;
+            if is_head {
+                set_all(vars);
+            }
+            args
+        };
+        if tagged.is_some_and(|(_, interrupted)| interrupted.load(Ordering::Relaxed)) {
+            return Ok(130);
+        }
+        let command = [vec![program], final_args].concat();
+        if !inspection && !cloud && launch_id.is_some() {
+            return boot::run_cli(command, held);
+        }
+        agents::run_agent_cli(command, tagged.map(|(ui, _)| ui))
+    }
+}
+
+fn enter_head_worktree(name: &str, data: &Json) -> Res<()> {
+    let (folder, revision, created) = trust::ensure_head_worktree(name, data)?;
+    std::env::set_current_dir(&folder)?;
+    std::env::set_var("PWD", &folder);
+    std::env::set_var("MIOS_HEAD_WORKTREE", &folder);
+    std::env::set_var("MIOS_HEAD_REVISION", &revision);
+    if created {
+        let short: String = revision.chars().take(8).collect();
+        warn(&format!(
+            "[mios-workspace] created head worktree {folder} ({short})"
+        ));
+    }
+    Ok(())
+}
+
+/// The file that runs catalog ROW.
+fn program(name: &str, cfg: &Json, row: &Json, cloud: bool) -> Res<String> {
+    let prefix = Path::new(cfg.s("linux_prefix"));
+    if cloud {
+        let installed =
+            ["compat/codex-cloud/bin/codex.js", "npm/bin/codex"].map(|file| prefix.join(file));
+        let template = row.s("launch_template").split_whitespace().next();
+        return installed
+            .into_iter()
+            .find(|file| name == "codex-cloud" && executable(file))
+            .or_else(|| which(template?))
+            .or_else(|| which(name))
+            .or_else(|| which(&name.replace("-cloud", "")))
+            .map(|file| file.to_string_lossy().into_owned())
+            .ok_or_else(|| {
+                format!("{name} cloud CLI is not installed or not found on PATH").into()
+            });
+    }
+    let folder = match row.s("kind") {
+        "native" => return install::resolve_native_agent_executable(cfg, row),
+        "npm" => "npm/bin",
+        _ => "bin",
+    };
+    let file = prefix.join(folder).join(name);
+    let shown = file.display();
+    if executable(&file) {
+        return Ok(shown.to_string());
+    }
+    if file.is_file() {
+        // A self-update run as root under umask 077 leaves the file private to root.
+        let mode = file.metadata()?.permissions().mode() & 0o7777;
+        return fail(format!(
+            "{shown} is not executable by this user (mode {mode:o}); an update ran as root: sudo chmod 0755 {shown}"
+        ));
+    }
+    fail(format!(
+        "{name} is not installed; run sudo mios agents --install"
+    ))
+}
+
+/// The values of `NAME VALUE` and `NAME=VALUE`, in order.
+fn values<'a>(words: &'a [&str], name: &'a str) -> impl Iterator<Item = &'a str> {
+    words.iter().enumerate().filter_map(move |(at, word)| {
+        if *word == name {
+            return words.get(at + 1).copied();
+        }
+        word.strip_prefix(name)?.strip_prefix('=')
+    })
+}
+
+fn http_port(words: &[&str], named: Option<String>, data: &Json) -> Res<u16> {
+    let configured = match data.at("ports.mcp") {
+        Some(Json::Int(port)) if *port != 0 => Some(port.to_string()),
+        Some(Json::Str(port)) => Some(port.clone()),
+        _ => None,
+    };
+    let port = [
+        values(words, "--port").last().map(str::to_owned),
+        named,
+        configured,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|port| !port.is_empty())
+    .ok_or("[ports].mcp is missing or invalid")?;
+    port.trim()
+        .parse()
+        .map_err(|_| format!("invalid HTTP port: {port:?}").into())
+}
+
+fn serve(words: &[&str]) -> Res<i32> {
+    for scope in values(words, "--scope") {
+        catalog::add_scope(scope);
+    }
+    let asked = std::env::var("MIOS_MCP_HTTP").unwrap_or_default();
+    let http = words.contains(&"--http")
+        || matches!(asked.trim().to_lowercase().as_str(), "1" | "true" | "yes");
+    server::bind_workspace_stdio(http);
+    let verified = verified_workspace();
+    // Declared before the application, so the delivery child is stopped last.
+    let _delivery = match verified.as_deref() {
+        Some("workspace_head") => Some(desk::start_workspace_delivery()?),
+        _ => None,
+    };
+    // Role projections still pass --tmux-only. Only a verified workspace gets the full catalog despite it.
+    let own_scope = verified.is_some_and(|role| {
+        let scopes = catalog::active_scopes();
+        !scopes.is_empty() && scopes.iter().all(|scope| *scope == role)
+    });
+    let terminal_only = words.contains(&"--tmux-only") && !own_scope;
+    if !terminal_only {
+        catalog::ensure_warm();
+        std::thread::Builder::new()
+            .name("mcp-refresh".into())
+            .spawn(catalog::refresh_loop)?;
+    }
+    let app = server::App::new(terminal_only, http, false)?;
+    let served = if http {
+        serve_http(words, &app)
+    } else {
+        proto::serve_stdio(app.clone())
+    };
+    app.close();
+    served.map(|()| 0)
+}
+
+fn serve_http(words: &[&str], app: &Arc<server::App>) -> Res<()> {
+    let bound = std::env::var("MIOS_MCP_BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let host = values(words, "--host").last().unwrap_or(&bound);
+    let port = http_port(words, env("MIOS_PORTS_MCP"), &*config()?)?;
+    let control = server::App::new(false, true, true)?;
+    let served = http::serve_http(app.clone(), control.clone(), host, port);
+    control.close();
+    served
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_wrong_command_line_is_refused_before_any_work() {
+        for (line, status) in [
+            ("--help", 0),
+            ("--install-native", 2),
+            ("--install-native --root", 2),
+            ("--install-native --source-root --root /x", 2),
+            ("--install-native --source-root /x --rot /x", 2),
+            ("--install-native -h", 0),
+        ] {
+            assert_eq!(run(&words(line)), Ok(status), "{line}");
+        }
+        let usage = "Usage: mios agent NAME [ARGS...]";
+        assert_eq!(run(&words("--launch-agent")), fail(usage));
+        assert_eq!(main(&words("--launch-agent")), 1);
+    }
+
+    #[test]
+    fn registry_answers_end_with_the_status_a_head_reads() {
+        let row = obj! { "launch_id" => "a" };
+        let refused = obj! { "blocker" => "task_not_ready" };
+        for (stage, result, status) in [
+            ("handoff", Ok(Json::List(vec![row.clone()])), Ok(0)),
+            ("handoff", Ok(Json::List(vec![row, refused.clone()])), Ok(2)),
+            ("worker_next", Ok(refused), Ok(0)),
+            ("", blocked("receipt_not_found"), Ok(2)),
+            ("worker_next", fail("no store"), Ok(2)),
+            ("", fail("no store"), fail("no store")),
+        ] {
+            assert_eq!(registry(stage, result), status);
+        }
+    }
+
+    #[test]
+    fn the_last_named_port_wins_over_the_environment_and_the_ssot() {
+        let data = obj! { "ports" => obj! { "mcp" => 8765 } };
+        let line = ["--port", "1", "--http", "--port=2", "--portal=9"];
+        assert_eq!(http_port(&line, Some("3".into()), &data), Ok(2));
+        assert_eq!(http_port(&["--port="], Some(" 3 ".into()), &data), Ok(3));
+        assert_eq!(http_port(&["--port"], None, &data), Ok(8765));
+        let missing = fail("[ports].mcp is missing or invalid");
+        assert_eq!(http_port(&[], None, &obj! {}), missing);
+        assert!(http_port(&["--port", "65536"], None, &data).is_err());
+        let scopes = ["--scope", "a,b", "--scope=c", "--scope"];
+        assert_eq!(values(&scopes, "--scope").collect::<Vec<_>>(), ["a,b", "c"]);
+    }
+
+    #[test]
+    fn the_payload_file_is_found_or_named_with_its_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |path: &str, mode: u32| {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+            file.to_str().unwrap().to_owned()
+        };
+        let cfg = obj! { "linux_prefix" => dir.path().to_str().unwrap() };
+        let npm = obj! { "kind" => "npm" };
+        assert_eq!(
+            program("codex", &cfg, &npm, false).unwrap_err().to_string(),
+            "codex is not installed; run sudo mios agents --install"
+        );
+        let vendor = file("npm/bin/codex", 0o600);
+        assert_eq!(
+            program("codex", &cfg, &npm, false).unwrap_err().to_string(),
+            format!("{vendor} is not executable by this user (mode 600); an update ran as root: sudo chmod 0755 {vendor}")
+        );
+        file("npm/bin/codex", 0o755);
+        assert_eq!(program("codex", &cfg, &npm, false), Ok(vendor.clone()));
+        let cloud = obj! { "kind" => "cloud", "launch_template" => "no-such-cli {task}" };
+        assert_eq!(program("codex-cloud", &cfg, &cloud, true), Ok(vendor));
+        let compat = file("compat/codex-cloud/bin/codex.js", 0o755);
+        assert_eq!(program("codex-cloud", &cfg, &cloud, true), Ok(compat));
+        assert_eq!(
+            program("absent-cloud", &cfg, &cloud, true),
+            fail("absent-cloud cloud CLI is not installed or not found on PATH")
+        );
+    }
 }
