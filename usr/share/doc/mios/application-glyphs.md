@@ -44,7 +44,7 @@ From the repository root, run the shared renderer followed by the Android
 theme renderer if Android uses a changed glyph:
 
     python tools/render-application-glyphs.py
-    python tools/render-android-portal-themes.py
+    python tools/render-android-portal-themes.py --out tools/mios-portal-app/app/src/main/res --no-icons
 
 Run both commands again with --check for drift. For a Portal web change,
 also regenerate the Portal bundles by the normal web build workflow.
