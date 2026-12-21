@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5747,
-  "total_metadata_entries": 4367,
-  "total_hints": 4361,
+  "total_files_scanned": 5754,
+  "total_metadata_entries": 4369,
+  "total_hints": 4363,
   "total_functions_indexed": 3569,
-  "total_related_links": 9688,
+  "total_related_links": 9690,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -18302,6 +18302,15 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-bake-plan/tests/golden/README.md",
+      "hint": "Provenance and intent for the retired Python bake-plan output goldens used by the native parity test.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-bake-plan/tests/golden_parity.rs",
       "hint": "Golden parity test harness for mios-bake-plan (task_2170 / task_000000023S1FPGWA9N9ARF7RX0). Pins byte/JSON output against a committed golden master and the real usr/share/mios/mios.toml [build.bake] contract, with two-sided negative controls for planted [build.bake] divergences.",
       "related": [
@@ -18310,6 +18319,18 @@
         "usr/share/mios/mios.toml",
         "automation/85-bake-plan.sh",
         "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-bake-plan/tests/parity.rs",
+      "hint": "Golden parity fixture for the retired generate-bake-plan.py oracle and native mios-bake-plan.",
+      "related": [
+        "tools/native/mios-bake-plan/src/main.rs",
+        "usr/share/mios/mios.toml [build.bake]"
       ],
       "functions": [],
       "doc": null,
