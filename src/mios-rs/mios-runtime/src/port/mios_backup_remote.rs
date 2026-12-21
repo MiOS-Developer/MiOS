@@ -447,9 +447,14 @@ fn sync(staging: &Path, target: &str, backend: &str) -> Outcome<()> {
     Ok(())
 }
 
+/// Only a target reachable as a local path can be read back.
+fn can_verify(target: &str, backend: &str) -> bool {
+    backend == "local" || !target.contains([':', '@'])
+}
+
 /// Every chunk the stored manifest names must decode to the bytes its digest promises.
 fn verify(target: &str, id: &str, backend: &str) -> Outcome<String> {
-    if backend != "local" && (target.contains(':') || target.contains('@')) {
+    if !can_verify(target, backend) {
         return Err(
             format!("Restore verification unavailable for non-local backend: {backend}").into(),
         );
@@ -515,14 +520,24 @@ fn manifests(dir: &Path) -> Outcome<Vec<PathBuf>> {
     Ok(found.into_iter().map(|row| row.1).collect())
 }
 
-/// The digests the newest manifest lists. One that cannot be read means a full backup.
-fn baseline(dir: &Path) -> Outcome<HashSet<String>> {
-    let newest = manifests(dir)?.into_iter().next();
-    Ok(newest
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-        .and_then(|stored| Some(stored["chunk_index"].as_object()?.keys().cloned().collect()))
+/// The digests in the newest record of a snapshot that reached `target`. A record without the synced_to
+/// mark may come from a dry run or a failed sync, so it is not trusted: the next backup then sends
+/// every chunk, including any that were skipped.
+fn baseline(dir: &Path, target: &str) -> Outcome<HashSet<String>> {
+    let sent_there = |path: PathBuf| {
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let index = stored["chunk_index"].as_object()?;
+        (stored["synced_to"] == target_id(target)).then(|| index.keys().cloned().collect())
+    };
+    Ok(manifests(dir)?
+        .into_iter()
+        .find_map(sent_there)
         .unwrap_or_default())
+}
+
+/// Names a target in a local record without storing credentials its address may carry.
+fn target_id(target: &str) -> String {
+    hash(target.as_bytes())
 }
 
 fn rounded(value: f64, places: usize) -> f64 {
@@ -535,7 +550,7 @@ fn backup(args: &Args) -> Outcome<i32> {
         return Err("the manifest directory is empty".into());
     }
     fs::create_dir_all(dir).map_err(on(dir))?;
-    let known = baseline(dir)?;
+    let known = baseline(dir, &args.dest)?;
     let id = chrono::Utc::now().format("%Y%m%d_%H%M%SZ").to_string();
     let snapshot = snapshot(&args.source, &id, args.chunk_size)?;
     let (reused, wanted): (Vec<_>, Vec<_>) =
@@ -604,8 +619,6 @@ fn publish(
     };
     let duration = rounded(started.elapsed().as_secs_f64(), 3);
 
-    let local = args.manifest_dir.join(&name);
-    fs::write(&local, manifest).map_err(on(&local))?;
     let (verified, message) = if args.verify && !args.dry_run {
         let checked = verify(&args.dest, id, backend);
         check_interrupt()?;
@@ -616,11 +629,21 @@ fn publish(
     } else {
         (true, "Verification skipped".into())
     };
+    // Later backups skip every chunk a record lists, so it is written only once the snapshot is sent.
+    // A failed check of a target that cannot be read back says nothing.
     let mut pruned = 0;
-    if args.retention > 0 {
-        let old = manifests(&args.manifest_dir)?;
-        for path in old.iter().skip(args.retention as usize) {
-            pruned += i64::from(fs::remove_file(path).is_ok());
+    if status == "success" && (verified || !can_verify(&args.dest, backend)) {
+        let mut record = snapshot.manifest.clone();
+        if let Json::Dict(rows) = &mut record {
+            rows.push(("synced_to".into(), Json::Str(target_id(&args.dest))));
+        }
+        let record = record.pretty(2, false, true);
+        write_staged(&args.manifest_dir.join(&name), record.as_bytes())?;
+        if args.retention > 0 {
+            let old = manifests(&args.manifest_dir)?;
+            for path in old.iter().skip(args.retention as usize) {
+                pruned += i64::from(fs::remove_file(path).is_ok());
+            }
         }
     }
 
@@ -770,49 +793,56 @@ mod tests {
     }
 
     #[test]
-    fn chunks_the_newest_manifest_lists_are_not_sent_again() {
+    fn only_a_delivered_snapshot_is_recorded_as_sent() {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).display().to_string();
-        fs::create_dir_all(at("src")).unwrap();
-        fs::create_dir_all(at("m")).unwrap();
+        for name in ["src", "m", "d"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
         fs::write(at("src/a"), "new\n").unwrap();
         let digest = "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c";
-        for (name, seconds, text) in [
-            (
-                "m/manifest_z.json",
-                1,
-                r#"{"chunk_index": {"stale": {}}}"#.to_owned(),
-            ),
-            (
-                "m/manifest_a.json",
-                2,
-                format!(r#"{{"chunk_index": {{"{digest}": {{}}}}}}"#),
-            ),
-        ] {
+        let record = |name: &str, seconds: u64, target: &str| {
+            let mark = target_id(&at(target));
+            let text = format!(r#"{{"chunk_index": {{"{digest}": {{}}}}, "synced_to": "{mark}"}}"#);
             fs::write(at(name), text).unwrap();
             let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
             let file = File::options().write(true).open(at(name)).unwrap();
             file.set_modified(when).unwrap();
-        }
-        let line = format!(
-            "--source {} --manifest-dir {} --dest {} --retention-count 2",
-            at("src"),
-            at("m"),
-            at("d")
-        );
-        let mut args = parse(&words(&line)).unwrap().unwrap();
-        // Nothing is new, so this needs no encoder: only the manifest is sent.
-        assert_eq!(backup(&args).unwrap(), 0);
+        };
+        // A record without the mark, as earlier versions left after a dry run, is not trusted.
+        let unmarked = format!(r#"{{"chunk_index": {{"{digest}": {{}}}}}}"#);
+        fs::write(at("m/manifest_z.json"), unmarked).unwrap();
+        let known = |target: &str| baseline(Path::new(&at("m")), &at(target)).unwrap();
+        assert!(known("d").is_empty());
+        record("m/manifest_a.json", 2, "d");
+        assert!(known("d").contains(digest) && known("other").is_empty());
+
+        // Nothing is new, so these need no encoder: only the manifest is sent.
+        let line = |target: &str| {
+            let (source, records) = (at("src"), at("m"));
+            let target = at(target);
+            format!(
+                "--source {source} --manifest-dir {records} --dest {target} --retention-count 1"
+            )
+        };
+        let mut args = parse(&words(&line("d"))).unwrap().unwrap();
+        let records = || manifests(Path::new(&at("m"))).unwrap().len();
+        args.dry_run = true;
+        assert_eq!((backup(&args).unwrap(), records()), (0, 2));
+        // The chunk never reached this target, which verification reports.
+        (args.dry_run, args.verify) = (false, true);
+        assert_eq!((backup(&args).unwrap(), records()), (1, 2));
+        record("m/manifest_b.json", 3, "src/a/blocked");
+        let blocked = parse(&words(&line("src/a/blocked"))).unwrap().unwrap();
+        assert_eq!((backup(&blocked).unwrap(), records()), (1, 3));
+
+        args.verify = false;
+        fs::remove_file(at("m/manifest_z.json")).unwrap();
+        assert_eq!((backup(&args).unwrap(), records()), (0, 1));
+        assert!(known("d").contains(digest));
         let sent = manifests(Path::new(&at("d"))).unwrap();
-        assert_eq!(fs::read_dir(at("d")).unwrap().count(), 1);
         assert_eq!(sent[0].metadata().unwrap().mode() & 0o777, 0o600);
-        let kept = manifests(Path::new(&at("m"))).unwrap();
-        assert_eq!(kept[0].file_name(), sent[0].file_name());
-        assert_eq!(kept[1..], [PathBuf::from(at("m/manifest_a.json"))]);
-        assert_eq!(fs::read_dir(at("m")).unwrap().count(), 2);
-        // The chunk itself never reached this target, which verification reports.
-        args.verify = true;
-        assert_eq!(backup(&args).unwrap(), 1);
+        assert!(!fs::read_to_string(&sent[0]).unwrap().contains("synced_to"));
     }
 
     #[test]
