@@ -86,6 +86,15 @@
   document.body.style.background = "#000";   // black void behind the canvas (no wallpaper == black desktop)
 
   var canvas = document.getElementById("mios-wp");
+  // Portal keeps its static canvas until this sandboxed, decorative frame has drawn.
+  var portalFrame = qp.get("portal") === "1" && window.parent !== window;
+  var announced = false;
+  function announceDraw() {
+    if (portalFrame && !announced) { announced = true; window.parent.postMessage({miosWallpaper:"ready"}, "*"); }
+  }
+  if (portalFrame) canvas.addEventListener("webglcontextlost", function(){
+    window.parent.postMessage({miosWallpaper:"lost"}, "*");
+  });
 
   // Shared GLSL helpers (value noise + curl flow) — injected into both GL1 and GL2 shaders.
   var NOISE = [
@@ -127,7 +136,12 @@
   }
 
   var DPR_CAP = qnum("dpr", 1.5, 0.25, 8), SIM_SCALE = qnum("sim", 0.6, 0.05, 2);
-  function dpr() { return Math.min(window.devicePixelRatio || 1, DPR_CAP); }
+  function dpr() {
+    var wanted = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+    // The Portal presents at most a 720p raster; CSS scales the ocean to the viewport.
+    if (portalFrame) wanted = Math.min(wanted, Math.sqrt((1280 * 720) / Math.max(1, window.innerWidth * window.innerHeight)));
+    return wanted;
+  }
 
   // ════════════════ PRIMARY: WebGL2 advection-feedback colour-ocean ════════════════
   var gl2 = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "low-power", preserveDrawingBuffer: STEPS > 0 });
@@ -277,6 +291,7 @@
       gl.uniform3fv(gl.getUniformLocation(pres,"u_pal"), pal);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
       readi = 1 - readi;
+      announceDraw();
     }
     function live() { var now = performance.now(); step(T0 + (now - t0) / 1000 * SPEED, introAt(now - t0)); }
     if (STEPS > 0) {   // deterministic: exactly STEPS fixed steps, then freeze + expose the frame
@@ -289,9 +304,10 @@
       requestAnimationFrame(fixed);
       return;
     }
-    function frame() { requestAnimationFrame(frame); var now=performance.now(); if (now-last<minDelta) return; last=now; live(); }
+    function frame() { requestAnimationFrame(frame); if (portalFrame && document.hidden) return; var now=performance.now(); if (now-last<minDelta) return; last=now; live(); }
+    if (portalFrame && !document.hidden) { last=performance.now(); live(); }
     requestAnimationFrame(frame);
-    setInterval(function () { if (performance.now()-last >= 180) { last=performance.now(); live(); } }, 180);
+    if (!portalFrame) setInterval(function () { if (performance.now()-last >= 180) { last=performance.now(); live(); } }, 180);
   }
 
   // ════════════════ FALLBACK: WebGL1 single-pass colour-ocean (full 16 palette) ════════════════
@@ -334,10 +350,11 @@
     window.addEventListener("resize", rs); rs();
     if (!m && window.matchMedia) { var mq=window.matchMedia("(prefers-color-scheme: light)"); var oc=function(e){ darkMode=!e.matches; gl.uniform1f(uD,darkMode?1.0:0.0); document.body.style.background=darkMode?bgHex:fgHex; }; if(mq.addEventListener)mq.addEventListener("change",oc); else if(mq.addListener)mq.addListener(oc); }
     var FPS=FPS_Q, minDelta=1000/FPS, last=0, t0=performance.now();
-    function draw(){ gl.uniform1f(uT,T0+(performance.now()-t0)/1000*SPEED); gl.uniform1f(uIn,introAt(performance.now()-t0)); gl.drawArrays(gl.TRIANGLES,0,6); }
-    function frame(){ requestAnimationFrame(frame); var now=performance.now(); if(now-last<minDelta) return; last=now; draw(); }
+    function draw(){ gl.uniform1f(uT,T0+(performance.now()-t0)/1000*SPEED); gl.uniform1f(uIn,introAt(performance.now()-t0)); gl.drawArrays(gl.TRIANGLES,0,6); announceDraw(); }
+    function frame(){ requestAnimationFrame(frame); if (portalFrame && document.hidden) return; var now=performance.now(); if(now-last<minDelta) return; last=now; draw(); }
+    if (portalFrame && !document.hidden) { last=performance.now(); draw(); }
     requestAnimationFrame(frame);
-    setInterval(function(){ if(performance.now()-last>=180){ last=performance.now(); draw(); } }, 180);
+    if (!portalFrame) setInterval(function(){ if(performance.now()-last>=180){ last=performance.now(); draw(); } }, 180);
   }
 })();
 </script>

@@ -33,6 +33,7 @@ DESKTOPS_OBJECT = "mios.portal.home.desktops"
 _LIB = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 _TREE = os.path.normpath(os.path.join(_LIB, "..", "..", ".."))
 BUNDLE = os.path.join(_TREE, "usr", "share", "mios", "portal", "home.js")
+WALLPAPER = os.path.join(_TREE, "usr", "share", "mios", "branding", "living-wallpaper.html")
 # Fixed safety bounds on what the server reads back, not display choices.
 _MAX_SNAPSHOT, _MAX_OUT, _MAX_LIST, _MAX_TEXT = 1 << 20, 1 << 20, 64, 200
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@%-]{0,252}")
@@ -298,6 +299,50 @@ def glass_tokens(merged: Json) -> Json:
     return out
 
 
+def wallpaper_params(merged: Json) -> Json:
+    """Project only the wallpaper palette/motion query contract, never paths or user data."""
+    branding = _table(merged, "branding")
+    if branding.get("living_wallpaper") is not True or branding.get("living_wallpaper_mode") != "shader":
+        return {}
+    palette = _table(merged, "colors")
+    theme = _table(merged, "theme", "wallpaper")
+    motion = _table(theme, "motion")
+    native = _table(theme, "native")
+    params: Json = {}
+    for slot in range(16):
+        entries = [v for k, v in palette.items() if k.startswith(f"ansi_{slot}_")]
+        if len(entries) != 1 or not isinstance(entries[0], str) or not re.fullmatch(r"#[\dA-Fa-f]{6}", entries[0], re.ASCII):
+            return {}
+        params[f"a{slot}"] = entries[0][1:]
+    for role in ("bg", "fg"):
+        value = palette.get(role)
+        if not isinstance(value, str) or not re.fullmatch(r"#[\dA-Fa-f]{6}", value, re.ASCII):
+            return {}
+        params[role] = value[1:]
+    for key, value, low, high in (
+        ("fps", theme.get("framerate"), 1, 240),
+        ("mobileFps", theme.get("edge_mobile_fps"), 1, 30),
+        ("speed", motion.get("speed"), 0, 10),
+        ("dpr", motion.get("dpr_cap"), 0.25, 8),
+        ("sim", motion.get("sim_scale"), 0.05, 2),
+        ("nativeSim", native.get("sim_scale"), 0.05, 2),
+        ("n", motion.get("emitters"), 1, 24),
+    ):
+        number = _number(value)
+        if number is None or not low <= number <= high:
+            return {}
+        params[key] = number
+    weights = motion.get("weights")
+    if not isinstance(weights, list) or len(weights) != 16:
+        return {}
+    for slot, value in enumerate(weights):
+        number = _number(value)
+        if number is None or not 0 <= number <= 1:
+            return {}
+        params[f"w{slot}"] = number
+    return params
+
+
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
     """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
     glass and the [theme.portal_style] tokens (portal_glass.style_tokens); style_stale ({file, missing}) when the installed
@@ -306,6 +351,7 @@ def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
             "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
             "style": portal_glass.style_tokens(merged or {}),
+            "wallpaper": wallpaper_params(merged or {}),
             **({"style_stale": stale} if (stale := portal_glass.style_health()) else {})}
 
 
@@ -1078,6 +1124,28 @@ async def portal_home_stats(request: Request) -> JSONResponse:
     if facts is None:
         return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404, headers=headers)
     return JSONResponse(quick_stats(facts), headers=headers)
+
+
+@home_router.get("/portal/home/wallpaper")
+async def portal_home_wallpaper(request: Request) -> Response:
+    """Serve only the baked wallpaper renderer, in a sandbox behind the existing Portal session gate."""
+    from mios_pipe.routing import portal as _portal
+    if not _portal._portal_authed(request):
+        return Response("auth required", status_code=401, media_type="text/plain")
+    try:
+        with open(WALLPAPER, "rb") as fh:
+            body = fh.read(_MAX_OUT + 1)
+    except OSError:
+        return Response(status_code=404)
+    if not body or len(body) > _MAX_OUT:
+        return Response(status_code=404)
+    return Response(body, media_type="text/html", headers={
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                   "frame-ancestors 'self'; sandbox allow-scripts; base-uri 'none'; form-action 'none'",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @home_router.get("/portal/home.js")

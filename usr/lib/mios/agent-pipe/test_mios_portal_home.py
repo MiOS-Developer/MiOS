@@ -4,6 +4,7 @@
 
 import asyncio
 import base64
+import copy
 import json
 import math
 import os
@@ -454,6 +455,43 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
         self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
+
+    def test_wallpaper_projects_only_ssot_palette_and_motion(self):
+        merged = _vendor()
+        merged["theme"]["wallpaper"]["html_path"] = "/fixture/never-exposed"
+        params = portal_home.wallpaper_params(merged)
+        self.assertEqual(params["a0"], merged["colors"]["ansi_0_black"][1:])
+        self.assertEqual(params["speed"], merged["theme"]["wallpaper"]["motion"]["speed"])
+        self.assertEqual(params["nativeSim"], merged["theme"]["wallpaper"]["native"]["sim_scale"])
+        self.assertEqual(len([k for k in params if k.startswith("a")]), 16)
+        self.assertEqual(len([k for k in params if k.startswith("w")]), 16)
+        self.assertNotIn("/fixture/never-exposed", json.dumps(params))
+        for disabled in ({"living_wallpaper": False}, {"living_wallpaper_mode": "static"}, {"living_wallpaper_mode": "video"}):
+            current = copy.deepcopy(merged)
+            current["branding"].update(disabled)
+            self.assertEqual(portal_home.wallpaper_params(current), {})
+        merged["colors"]["ansi_0_black"] = "<script>"
+        self.assertEqual(portal_home.wallpaper_params(merged), {})
+
+    def test_wallpaper_is_canonical_credential_gated_sandbox_and_no_store(self):
+        from mios_pipe.routing import portal
+        request = _Req("/portal/home/wallpaper")
+        with mock.patch.object(portal, "_portal_authed", return_value=False):
+            self.assertEqual(_run(portal_home.portal_home_wallpaper(request)).status_code, 401)
+        with mock.patch.object(portal, "_portal_authed", return_value=True):
+            result = _run(portal_home.portal_home_wallpaper(request))
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.body, Path(portal_home.WALLPAPER).read_bytes())
+        self.assertEqual(result.headers["cache-control"], "private, no-store")
+        csp = result.headers["content-security-policy"]
+        self.assertIn("sandbox allow-scripts", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+        self.assertNotIn("allow-same-origin", csp)
+        css = self._css(portal_home.glass_tokens(_vendor()))
+        self.assertIn("--mios-native-backdrop-contract:1", css)
+        self.assertIn(':root[data-mios-native-backdrop="true"] body{background:transparent}', css)
+        self.assertIn("prefers-reduced-transparency:reduce", css)
+        self.assertIn("prefers-reduced-motion:reduce", css)
 
     def test_home_chrome_query_and_dashboard_share_one_material_and_corner(self):
         from mios_pipe.routing import portal_glass
