@@ -1044,11 +1044,11 @@ for rel_dir in scan_dirs:
                         continue
                     # In a source checkout (non-deployed), systemd render-source units
                     # under usr/lib/systemd/system whose extension is rendered by stage 34
-                    # may carry SSOT-exported placeholders.
+                    # may carry SSOT-exported placeholders. So may a Quadlet phase 33 has
+                    # generated here (untracked output) until stage 34 renders it.
                     if (
                         not deployed
-                        and not is_quadlet_tree
-                        and not is_generated
+                        and is_quadlet_tree == is_generated
                         and ext in render_exts
                         and var in exports
                     ):

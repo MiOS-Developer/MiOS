@@ -815,7 +815,7 @@ class TestPortalSmokeBackend(unittest.TestCase):
         ast_path = directory / "runtime.py"
         ast_path.write_text(script)
         config = directory / "mios.toml"
-        config.write_text("[portal]\nrequire_login=true\n[ci]\nsuite_timeout_s=5\n")
+        config.write_text("[portal]\nrequire_login=true\n[ports]\nagent_pipe=8700\n[ci]\nsuite_timeout_s=5\n")
         child = directory / "child.py"
         child.write_text("""import pathlib,sys,urllib.request,urllib.error
 url, marker, status = sys.argv[1:]

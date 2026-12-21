@@ -1662,6 +1662,17 @@ class TestNoResidualPlaceholders(unittest.TestCase):
         self.assertNotEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertIn("bad.container", r.stdout + r.stderr)
 
+    def test_generated_quadlet_awaiting_render_passes_until_deployed(self):
+        root = self._fixture()
+        unit = root / "usr/share/containers/systemd/gen.container"
+        head = "# DO NOT EDIT -- regenerate via miosd\n[Container]\n"
+        unit.write_text(head + "PublishPort=${MIOS_PORTS_AGENT_PIPE:-8700}:8700\n", encoding="utf-8")
+        r = self._run_gate(root)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotEqual(0, self._run_gate(root, {"MIOS_DEPLOYED_UNITS": "1"}).returncode)
+        unit.write_text(head + "PublishPort=${MIOS_PORT_FOO:-1}:1\n", encoding="utf-8")
+        self.assertNotEqual(0, self._run_gate(root).returncode)
+
     def test_deployed_mode_rejects_even_ssot_placeholder(self):
         root = self._fixture()
         (root / "usr/lib/systemd/system/unrendered.service").write_text(
