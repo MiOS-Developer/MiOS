@@ -4,10 +4,26 @@ package io.mios.portal;
 final class LauncherPanelNavigation {
     private String pending;
     private String committed;
+    private String finished;
+    private long generation;
 
-    void begin(String url) { pending = url; }
-    void commit(String url) { committed = url; pending = null; }
-    void reset() { pending = committed = null; }
+    void begin(String url) { pending = url; finished = null; generation++; }
+    void commit(String url) { committed = url; pending = finished = null; generation++; }
+    void reset() { pending = committed = finished = null; generation++; }
+
+    long generation() { return generation; }
+    String finished() { return finished; }
+
+    boolean noteFinished(String candidate, String current) {
+        if (pending == null || !pending.equals(candidate) || !pending.equals(current)) return false;
+        finished = pending;
+        return true;
+    }
+
+    boolean canRevealFinished(long witnessedGeneration, String current, boolean visibleLoading) {
+        return visibleLoading && witnessedGeneration == generation
+                && pending != null && pending.equals(finished) && pending.equals(current);
+    }
 
     boolean shouldReplaceWithError(String failed, String current, boolean visible) {
         if (failed == null || !failed.equals(pending)) return false;

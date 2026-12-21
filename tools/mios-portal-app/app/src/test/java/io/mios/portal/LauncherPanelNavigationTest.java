@@ -55,4 +55,32 @@ public final class LauncherPanelNavigationTest {
         nav.commit(HOME);
         assertFalse(nav.shouldArmDeadline(true, true, true));
     }
+    @Test public void laterExactFinishCanWitnessRenderingAfterEarlyCommitMismatch() {
+        LauncherPanelNavigation nav = new LauncherPanelNavigation();
+        nav.begin(HOME);
+        assertFalse(nav.canCommit(HOME, null)); // getUrl not updated when early callback arrives
+        assertFalse(nav.canRevealFinished(nav.generation(), HOME, true));
+        assertTrue(nav.noteFinished(HOME, HOME));
+        long witness = nav.generation();
+        assertTrue(nav.canRevealFinished(witness, HOME, true));
+        assertFalse(nav.canRevealFinished(witness, HOME, false));
+        nav.commit(HOME);
+        assertFalse(nav.canRevealFinished(witness, HOME, true));
+    }
+
+    @Test public void visualFallbackRejectsWrongOriginPathAndStaleSameUrlGeneration() {
+        LauncherPanelNavigation nav = new LauncherPanelNavigation();
+        nav.begin(HOME);
+        String foreign = "https://other.example/";
+        assertFalse(nav.noteFinished(foreign, foreign));
+        assertFalse(nav.noteFinished(HOME, foreign));
+        assertFalse(nav.noteFinished(DEVICES, HOME));
+        assertTrue(nav.noteFinished(HOME, HOME));
+        long stale = nav.generation();
+        nav.begin(HOME);
+        assertTrue(nav.noteFinished(HOME, HOME));
+        assertFalse(nav.canRevealFinished(stale, HOME, true));
+        assertFalse(nav.canRevealFinished(nav.generation(), foreign, true));
+        assertFalse(nav.canRevealFinished(nav.generation(), DEVICES, true));
+    }
 }

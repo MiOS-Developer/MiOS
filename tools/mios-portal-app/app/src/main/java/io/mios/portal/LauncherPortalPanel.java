@@ -24,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.EnumSet;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -33,6 +34,12 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 final class LauncherPortalPanel extends LinearLayout {
     enum State { IDLE, LOADING, READY, ERROR }
     private enum Failure { ADDRESS, STARTUP, TIMEOUT, NAVIGATION, NETWORK, TLS, HTTP, RENDERER }
+    private enum Start { FIRST, RETRY, ADDRESS_CHANGED }
+    private enum Visual { COMMIT_URL_MISMATCH, COMMIT_PENDING_MISMATCH, FINISH_MISMATCH,
+        FALLBACK_QUEUED, FALLBACK_READY, FALLBACK_UNAVAILABLE }
+    private static final AtomicInteger NEXT_PANEL = new AtomicInteger();
+    private final int panel = NEXT_PANEL.incrementAndGet();
+    private final EnumSet<Visual> loggedVisual = EnumSet.noneOf(Visual.class);
     private final LauncherPanelNavigation navigation = new LauncherPanelNavigation();
     private Failure lastFailure;
     private final EnumSet<Failure> loggedIgnored = EnumSet.noneOf(Failure.class);
@@ -51,6 +58,8 @@ final class LauncherPortalPanel extends LinearLayout {
     private State state = State.IDLE;
     private boolean open, hostResumed, browserResumed;
     private int presentationGeneration;
+    private long visualTicket;
+    private boolean visualCheckQueued;
     private final Runnable ensureContent = this::ensureContent;
     private final Runnable loadTimeout = () -> {
         if (!hasVisiblePendingLoad()) return;
@@ -131,6 +140,7 @@ final class LauncherPortalPanel extends LinearLayout {
     void hidePanel() {
         if (!open) return;
         open = false;
+        invalidateVisualCheck();
         presentationGeneration++;
         removeCallbacks(ensureContent);
         syncLoadDeadline();
@@ -144,7 +154,10 @@ final class LauncherPortalPanel extends LinearLayout {
         syncLoadDeadline();
         syncBrowserLifecycle();
         if (value && open) scheduleContent();
-        if (!value) removeCallbacks(ensureContent);
+        if (!value) {
+            invalidateVisualCheck();
+            removeCallbacks(ensureContent);
+        }
     }
 
     private boolean hasVisiblePendingLoad() {
@@ -181,6 +194,7 @@ final class LauncherPortalPanel extends LinearLayout {
             if (browser != null) updateBackdrop(browser, browser.getUrl());
             return;
         }
+        Start start = homeUrl.isEmpty() ? Start.FIRST : changed ? Start.ADDRESS_CHANGED : Start.RETRY;
         homeUrl = requested.normalizedUrl;
         try {
             if (browser == null) {
@@ -192,14 +206,19 @@ final class LauncherPortalPanel extends LinearLayout {
             }
             if (changed || state == State.IDLE) {
                 presentationGeneration++;
+                invalidateVisualCheck();
                 navigation.reset();
                 navigation.begin(homeUrl);
                 lastFailure = null;
                 loggedIgnored.clear();
+                loggedVisual.clear();
+                Log.i("MiOSLauncherPortal", "panel=" + panel + " start=" + start.name());
                 setState(State.LOADING);
                 browser.setBackgroundColor(tokens.pageBg | 0xff000000);
                 browser.loadUrl(homeUrl); // Retry starts a new explicit GET, never resubmits a form.
                 syncLoadDeadline();
+            } else if (state == State.LOADING) {
+                requestFinishedVisualCheck(browser);
             }
         } catch (RuntimeException unavailable) {
             destroyBrowser();
@@ -210,7 +229,7 @@ final class LauncherPortalPanel extends LinearLayout {
     private void fail(Failure failure) {
         if (state != State.ERROR || lastFailure != failure) {
             // App diagnostic only: no URL, response body, title, cookies or arbitrary error text.
-            Log.i("MiOSLauncherPortal", "reason=" + failure.name() + " state=" + state.name()
+            Log.i("MiOSLauncherPortal", "panel=" + panel + " reason=" + failure.name() + " state=" + state.name()
                     + " visible=" + (open && hostResumed));
         }
         lastFailure = failure;
@@ -228,14 +247,17 @@ final class LauncherPortalPanel extends LinearLayout {
                 open && hostResumed)) {
             fail(failure);
         } else if (loggedIgnored.add(failure)) {
-            Log.i("MiOSLauncherPortal", "ignored=" + failure.name() + " state=" + state.name()
+            Log.i("MiOSLauncherPortal", "panel=" + panel + " ignored=" + failure.name() + " state=" + state.name()
                     + " visible=" + (open && hostResumed));
         }
     }
 
     private void setState(State value) {
         state = value;
-        if (value != State.LOADING) removeCallbacks(loadTimeout);
+        if (value != State.LOADING) {
+            removeCallbacks(loadTimeout);
+            invalidateVisualCheck();
+        }
         if (browser != null) browser.setVisibility(value == State.ERROR ? INVISIBLE : VISIBLE);
         // Keep the renderer visible so it can deliver onPageCommitVisible. Place an opaque
         // loading cover above it to prevent white or stale frames and accidental page taps.
@@ -254,6 +276,50 @@ final class LauncherPortalPanel extends LinearLayout {
     private void refreshStatusCover() {
         statusCover.setBackgroundColor(browser != null ? tokens.pageBg | 0xff000000 : Color.TRANSPARENT);
         statusCover.setVisibility(state == State.READY ? GONE : VISIBLE);
+    }
+
+    private void visualDiagnostic(Visual diagnostic) {
+        if (loggedVisual.add(diagnostic)) {
+            Log.i("MiOSLauncherPortal", "panel=" + panel + " visual=" + diagnostic.name()
+                    + " state=" + state.name() + " visible=" + (open && hostResumed));
+        }
+    }
+
+    private void invalidateVisualCheck() {
+        visualTicket++;
+        visualCheckQueued = false;
+    }
+
+    private void revealCommittedPage(WebView view, String normalized) {
+        navigation.commit(normalized);
+        setState(State.READY);
+        updateBackdrop(view, view.getUrl());
+    }
+
+    private void requestFinishedVisualCheck(WebView view) {
+        if (view != browser || view == null || visualCheckQueued || !view.isAttachedToWindow()) return;
+        final long generation = navigation.generation();
+        if (!navigation.canRevealFinished(generation, normalizedPortal(view.getUrl()), hasVisiblePendingLoad())) return;
+        final long ticket = ++visualTicket;
+        visualCheckQueued = true;
+        try {
+            // Unlike onPageFinished, this witnesses that the WebView can draw the current DOM state.
+            view.postVisualStateCallback(ticket, new WebView.VisualStateCallback() {
+                @Override public void onComplete(long requestId) {
+                    if (view != browser || requestId != ticket || ticket != visualTicket) return;
+                    visualCheckQueued = false;
+                    if (!navigation.canRevealFinished(generation, normalizedPortal(view.getUrl()),
+                            hasVisiblePendingLoad())) return;
+                    String confirmed = navigation.finished();
+                    visualDiagnostic(Visual.FALLBACK_READY);
+                    revealCommittedPage(view, confirmed);
+                }
+            });
+            visualDiagnostic(Visual.FALLBACK_QUEUED);
+        } catch (RuntimeException unavailable) {
+            invalidateVisualCheck();
+            visualDiagnostic(Visual.FALLBACK_UNAVAILABLE);
+        }
     }
 
     private void updateBackdrop(WebView view, String url) {
@@ -326,6 +392,7 @@ final class LauncherPortalPanel extends LinearLayout {
                     if (!navigation.hasCommittedPage() || url.equals(wv.getUrl())) fail(Failure.NAVIGATION);
                     return;
                 }
+                invalidateVisualCheck();
                 navigation.begin(target);
                 wv.setBackgroundColor(tokens.pageBg | 0xff000000);
             }
@@ -335,20 +402,34 @@ final class LauncherPortalPanel extends LinearLayout {
                 PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
                 PortalUriPolicy.Evaluation committed = PortalUriPolicy.evaluate(url, origin);
                 PortalUriPolicy.Evaluation current = PortalUriPolicy.evaluate(wv.getUrl(), origin);
-                if (!committed.isAllowed() || !committed.normalizedUrl.equals(current.normalizedUrl)) return;
+                if (!committed.isAllowed() || !committed.normalizedUrl.equals(current.normalizedUrl)) {
+                    if (state == State.LOADING) visualDiagnostic(Visual.COMMIT_URL_MISMATCH);
+                    return;
+                }
                 if (!committed.isPortal()) {
                     wv.stopLoading();
                     fail(Failure.NAVIGATION);
                     return;
                 }
-                if (!navigation.canCommit(committed.normalizedUrl, current.normalizedUrl)) return;
-                navigation.commit(committed.normalizedUrl);
-                setState(State.READY);
-                updateBackdrop(wv, url);
+                if (!navigation.canCommit(committed.normalizedUrl, current.normalizedUrl)) {
+                    if (state == State.LOADING) visualDiagnostic(Visual.COMMIT_PENDING_MISMATCH);
+                    return;
+                }
+                revealCommittedPage(wv, committed.normalizedUrl);
             }
 
             @Override public void onPageFinished(WebView wv, String url) {
-                if (wv == browser && state == State.READY && url.equals(wv.getUrl())) updateBackdrop(wv, url);
+                if (wv != browser || url == null) return;
+                if (state == State.READY && url.equals(wv.getUrl())) {
+                    updateBackdrop(wv, url);
+                } else if (state == State.LOADING) {
+                    // Same WebView, exact configured HTTPS origin and exact pending/current URL.
+                    if (navigation.noteFinished(normalizedPortal(url), normalizedPortal(wv.getUrl()))) {
+                        requestFinishedVisualCheck(wv);
+                    } else {
+                        visualDiagnostic(Visual.FINISH_MISMATCH);
+                    }
+                }
             }
 
             @Override public void onReceivedError(WebView wv, WebResourceRequest request, WebResourceError error) {
@@ -380,6 +461,7 @@ final class LauncherPortalPanel extends LinearLayout {
     void destroyBrowser() {
         removeCallbacks(loadTimeout);
         removeCallbacks(ensureContent);
+        invalidateVisualCheck();
         if (browser == null) return;
         WebView old = browser;
         browser = null;
