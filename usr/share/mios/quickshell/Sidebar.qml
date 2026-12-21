@@ -251,7 +251,67 @@ QS.Scope {
             interval = DockConfig.oskRepeat[1]
         }
     }
-    onKeyboardShownChanged: if (!keyboardShown) { oskRepeater.stop(); oskHeld = "" }
+    onKeyboardShownChanged: {
+        if (!keyboardShown) { oskRepeater.stop(); oskHeld = "" }
+        if (keyboardShown && root.fieldKeyboard) oskLiftLater.restart()
+        else if (!keyboardShown && root.oskLifts.length) root.oskQuery("restore")
+    }
+    // ---- a floating window under the open keyboard -------------------------------------------------------------------
+    // Tiled windows reflow with the dock's zone; a floating one does not (PS5 canary 2026-12-21: the bottom of a floating
+    // password box sat behind the keyboard). When the text-field keyboard opens, or another field takes it, the focused
+    // floating window on this output is lifted so its bottom clears the keyboard (and shortened only if it cannot fit
+    // under the top bar). When the keyboard closes, each lifted window goes back, unless it was moved or resized since.
+    property var oskLifts: []          // [{address, from: [x, y, w, h], to: [x, y, w, h]}]
+    Timer { id: oskLiftLater; interval: 200; onTriggered: if (dock.keyboardOpen && root.fieldKeyboard) root.oskQuery("lift") }
+    Connections {
+        target: root.oskBridge
+        function onActiveChanged() { if (root.oskBridge.active && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
+    }
+    Process {
+        id: oskWindows
+        property string purpose: ""
+        stdout: StdioCollector { onStreamFinished: root.oskOnWindows(text, oskWindows.purpose) }
+    }
+    function oskQuery(purpose) {
+        if (oskWindows.running || root.viewportHeight > 0) return
+        oskWindows.purpose = purpose
+        oskWindows.command = ["hyprctl", "-j", purpose === "lift" ? "activewindow" : "clients"]
+        oskWindows.running = true
+    }
+    function oskPlace(address, r) {
+        const w = "window = \"address:" + address + "\""
+        Hyprland.dispatch("hl.dsp.window.resize({x = " + r[2] + ", y = " + r[3] + ", exact = true, " + w + "})")
+        Hyprland.dispatch("hl.dsp.window.move({x = " + r[0] + ", y = " + r[1] + ", " + w + "})")
+    }
+    function oskOnWindows(text, purpose) {
+        let data = null
+        try { data = JSON.parse(text) } catch (e) { return }
+        if (purpose === "lift") {
+            const w = data
+            const mon = root.hyprMonitor
+            if (!w || !w.address || !w.floating || w.fullscreen || !mon || w.monitor !== mon.id) return
+            if (!Array.isArray(w.at) || !Array.isArray(w.size)) return
+            const ipc = mon.lastIpcObject || {}
+            const top = root.monY + (Array.isArray(ipc.reserved) ? (ipc.reserved[1] || 0) : 0)
+            const bottom = root.monY + root.screen.height - dock.reserveExpectedNow()
+            if (w.at[1] + w.size[1] <= bottom || bottom <= top) return
+            const h = Math.min(w.size[1], bottom - top)
+            const to = [w.at[0], Math.max(top, bottom - h), w.size[0], h]
+            root.oskLifts = root.oskLifts.filter(l => l.address !== w.address)
+                .concat([{ address: w.address, from: [w.at[0], w.at[1], w.size[0], w.size[1]], to: to }])
+            root.oskPlace(w.address, to)
+        } else if (purpose === "restore") {
+            const clients = Array.isArray(data) ? data : []
+            for (const l of root.oskLifts) {
+                const c = clients.find(x => x.address === l.address)
+                if (!c || !c.floating || !Array.isArray(c.at) || !Array.isArray(c.size)) continue
+                const near = (a, b) => Math.abs(a - b) <= 2
+                if (near(c.at[0], l.to[0]) && near(c.at[1], l.to[1]) && near(c.size[0], l.to[2]) && near(c.size[1], l.to[3]))
+                    root.oskPlace(l.address, l.from)
+            }
+            root.oskLifts = []
+        }
+    }
     Connections {
         target: root.oskBridge
         function onControl(name, pressed) {
