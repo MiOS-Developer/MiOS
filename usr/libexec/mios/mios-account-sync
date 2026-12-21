@@ -57,7 +57,7 @@ FORBIDDEN_USERADD_FLAGS = frozenset({
 
 _VALID_NAME = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _VALID_GROUP = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-_VALID_DISPLAY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9 ._' -]{0,127}$")
+_DISPLAY_FORBIDDEN = frozenset(':,=\\";$`|&<>')    # what useradd(8), /etc/passwd or a shell would misread
 _VALID_PASSWORD_HASH = re.compile(r"^\$[0-9a-z]+\$[A-Za-z0-9./$=,+-]+$")
 
 
@@ -134,7 +134,9 @@ def validate_display(display) -> str | None:
         return None
     if not isinstance(display, str):
         return "non-string display/GECOS"
-    if display.startswith("-") or not _VALID_DISPLAY.fullmatch(display):
+    # A refused person's login is closed, so any printable name (accents included) must pass here.
+    if (display.startswith("-") or len(display) > 128 or not display.isprintable()
+            or _DISPLAY_FORBIDDEN & set(display)):
         return f"unsafe display/GECOS {display!r}"
     return None
 

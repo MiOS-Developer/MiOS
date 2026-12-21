@@ -208,7 +208,9 @@ RUN --network=host --mount=type=cache,target=/var/tmp/mios-bakescratch \
     MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES}" bash /usr/libexec/mios/mios-bake-group heavy
 RUN --network=host --mount=type=cache,target=/var/tmp/mios-bakescratch \
     MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES}" bash /usr/libexec/mios/mios-bake-group extra
-RUN chmod -R a+rX /usr/lib/containers/storage
+# Rootless units read this store. Touch only what is closed to them: a chmod, even to the same
+# mode, copies the file into this layer, so -R would store every baked image a second time.
+RUN find /usr/lib/containers/storage \( -type d ! -perm -055 -o -type f ! -perm -044 \) -exec chmod a+rX {} +
 
 CMD ["/sbin/init"]
 

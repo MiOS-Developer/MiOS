@@ -98,6 +98,12 @@ class AccountSyncContainmentTests(unittest.TestCase):
         self.assertIn(["gpasswd", "-a", "alice", "audio"], cmds)
         self.assertFalse(any(cmd[0] == "gpasswd" and cmd[3] in ("wheel", "docker") for cmd in cmds))
 
+    def test_positive_accented_or_bracketed_name_keeps_its_login(self):
+        """A refused person's existing login is closed, so an ordinary human name must never be refused."""
+        for display in ("Zoë Nuñez", "Sam (work)", "李雷"):
+            with self.subTest(display=display):
+                self.assertIsNone(self.sync.validate_display(display))
+
     def test_positive_admin_gets_login_without_elevated_gpasswd(self):
         p = make_person("admin_u", 2002, admin=True, groups={"wheel", "audio"})
         steps = self.run_plan([p], allowed=["wheel", "docker", "audio"])
