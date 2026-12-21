@@ -2007,6 +2007,15 @@ fn workspace_borders(config: &Value, compact: bool) -> Result<Vec<(&'static str,
     Ok(result)
 }
 
+/// Rows the tmux status line takes from the terminal (`status` = off | on | 2..5).
+fn workspace_status_rows(status: &str) -> usize {
+    match status.trim() {
+        "on" => 1,
+        n => n.parse::<usize>().ok().filter(|n| (2..=5).contains(n)).unwrap_or(0),
+    }
+}
+
+/// `h` is the terminal height in rows (window rows plus status rows).
 fn workspace_compact(config: &Value, w: usize, h: usize) -> Result<bool, String> {
     // Cell capacity is independent of the client transport and aspect ratio.
     // Use the portrait ratio only to classify a viewport that is already compact.
@@ -4070,13 +4079,18 @@ fn workspace(request: &Value) -> Result<Value, String> {
         "-p",
         "-t",
         window,
-        "#{window_width}|#{window_height}",
+        "#{window_width}|#{window_height}|#{status}",
     ])?;
-    let (sw, sh) = size
-        .split_once(['\t', '|'])
-        .unwrap_or((fields[3], fields[4]));
+    let mut parts = size.split(['\t', '|']);
+    let sw = parts.next().filter(|v| !v.is_empty()).unwrap_or(fields[3]);
+    let sh = parts.next().filter(|v| !v.is_empty()).unwrap_or(fields[4]);
     let w = sw.parse::<usize>().map_err(|e| e.to_string())?;
     let h = sh.parse::<usize>().map_err(|e| e.to_string())?;
+    // The desktop thresholds are terminal sizes ([mcp.tmux.workspace]
+    // desktop_min_rows), but the window is the terminal minus the status
+    // line(s): a full-screen 160x40 terminal gives a 160x39 window and fell
+    // back to the compact layout. Classify on the terminal rows.
+    let terminal_h = h + workspace_status_rows(parts.next().unwrap_or(""));
     // The observer pane can exit or be closed by the operator. Every later step
     // joins/breaks it, so a dead id made each window-resized hook fail with
     // "can't find pane". Rebuild it in this head's storage session.
@@ -4526,7 +4540,7 @@ fn workspace(request: &Value) -> Result<Value, String> {
     let forced_compact = view == "compact"
         || (view != "workers" && config["remote_compact"] == true
             && workspace_remote_viewer(socket, fields[0], w)?);
-    let tight = workspace_compact(config, w, h)?
+    let tight = workspace_compact(config, w, terminal_h)?
         || workspace_left_width(config, w)? < workspace_number(config, "resource_min_columns", 20, 200)?
         || h < workspace_number(config, "minimum_head_rows", 3, 40)?
             + workspace_number(config, "resource_min_rows", 3, 40)? + 1;
@@ -6499,6 +6513,33 @@ mod responsive_workspace {
         json!({"head_percent":38,"desktop_head_percent":38,"desktop_min_columns":160,
             "desktop_min_rows":40,"portrait_ratio_percent":200,"minimum_head_rows":16,
             "worker_min_columns":12,"resource_min_columns":60,"resource_min_rows":8,"golden_ratio":(1.0+5.0_f64.sqrt())/2.0})
+    }
+
+    #[test]
+    fn full_screen_desktop_terminal_counts_its_status_line() {
+        // PS5 4K TV at scale 2.5: the terminal is 160x40 and tmux leaves a
+        // 160x39 window under one status line. That terminal is a desktop.
+        let cfg = config();
+        assert_eq!(workspace_status_rows("on"), 1);
+        assert_eq!(workspace_status_rows("off"), 0);
+        assert_eq!(workspace_status_rows("2"), 2);
+        assert_eq!(workspace_status_rows(""), 0);
+        assert_eq!(workspace_status_rows("9"), 0);
+        assert!(workspace_compact(&cfg, 160, 39).unwrap(), "window rows alone stay compact");
+        assert!(!workspace_compact(&cfg, 160, 39 + workspace_status_rows("on")).unwrap());
+        // The other side: one row short of the terminal threshold stays compact.
+        assert!(workspace_compact(&cfg, 160, 38 + workspace_status_rows("on")).unwrap());
+        let workers = vec!["%3".into(), "%4".into(), "%5".into(), "%6".into()];
+        let layout =
+            workspace_layout(&cfg, 160, 39, "%0", &workers, Some("%1"), Some("%2")).unwrap();
+        let order = workspace_layout_order(&layout);
+        assert_eq!(order.len(), 7, "{layout}");
+        // Desktop: chat (%0) above processes (%2) in the left column.
+        let left = workspace_golden(&cfg, 159, false).unwrap();
+        assert!(layout.contains(&format!("{left}x39,0,0[")), "{layout}");
+        let column = &layout[layout.find(&format!("{left}x39,0,0[")).unwrap()..];
+        let column = &column[..column.find(']').unwrap()];
+        assert!(column.contains(",0,0,0,") && column.ends_with(",2"), "{layout}");
     }
 
     #[test]
