@@ -437,4 +437,340 @@ mod tests {
         fs::write(format!("{out}.part"), answer.dumps(true, true)).unwrap();
         fs::rename(format!("{out}.part"), out).unwrap();
     }
+
+    fn run(cmd: &mut Command) -> String {
+        let done = cmd.output().unwrap();
+        assert!(done.status.success(), "{cmd:?}: {}", text(&done.stderr));
+        text(&done.stdout).trim_end().to_owned()
+    }
+    const PROBE: [&str; 5] = [
+        "front::headctx::tests::probe",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+        "--quiet",
+    ];
+
+    /// A private tmux server with a head pane %0 and a worker pane %1, and a stub workspace adapter.
+    struct Desk {
+        root: tempfile::TempDir,
+        asked: std::cell::Cell<u32>,
+    }
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let _ = self.tmux_command().arg("kill-server").output();
+        }
+    }
+    impl Desk {
+        fn new() -> Desk {
+            let root = tempfile::Builder::new().prefix("hc").tempdir().unwrap();
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let desk = Desk {
+                root,
+                asked: Default::default(),
+            };
+            for dir in ["state/worker-launches", "repo/sub", "cli/npm/bin"] {
+                fs::create_dir_all(desk.path(dir)).unwrap();
+            }
+            let private = fs::Permissions::from_mode(0o700);
+            fs::set_permissions(desk.path("state/worker-launches"), private.clone()).unwrap();
+            let relay = desk.path("relay");
+            let body = format!("#!/bin/sh\ncat >/dev/null\ncat {}\n", desk.path("receipt"));
+            fs::write(&relay, body).unwrap();
+            fs::set_permissions(&relay, private.clone()).unwrap();
+            fs::write(desk.path("cli/npm/bin/tool"), "").unwrap();
+            fs::set_permissions(desk.path("cli/npm/bin/tool"), private).unwrap();
+            let toml = format!(
+                r#"
+                [keybindings]
+                socket_name = "mios-human"
+                terminal_session = "ops"
+                [agent_cli]
+                enabled = true
+                linux_prefix = "{}"
+                [mcp]
+                python = "python3"
+                [mcp.agents]
+                enabled = true
+                max_receipts = 4
+                binary = "{relay}"
+                [mcp.tmux]
+                enabled = true
+                [mcp.tmux.workspace.head]
+                prompt_file = "/none"
+                "#,
+                desk.path("cli")
+            );
+            fs::write(desk.path("mios.toml"), toml).unwrap();
+            desk.receipt("g1", true);
+            let git = "git init -q . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t";
+            run(Command::new("sh")
+                .args(["-c", git])
+                .current_dir(desk.path("repo")));
+            let mut start = desk.tmux_command();
+            start.args(["-f", "/dev/null", "new-session", "-d", "-s", "ops"]);
+            run(start.args(["-x", "120", "-y", "40", "sleep 600"]));
+            desk.tmux(&["split-window", "-d", "-t", "%0", "sleep 600"]);
+            desk
+        }
+        fn path(&self, name: &str) -> String {
+            self.root.path().join(name).to_string_lossy().into_owned()
+        }
+        fn receipt(&self, generation: &str, managed: bool) {
+            let result = obj! { "managed" => managed, "head" => "%0", "window" => "@0", "generation" => generation, "visible" => true };
+            let receipt = obj! { "ok" => true, "result" => result };
+            fs::write(self.path("receipt"), receipt.dumps(false, true)).unwrap();
+        }
+        fn tmux_command(&self) -> Command {
+            let mut cmd = Command::new("tmux");
+            cmd.args(["-u", "-S", &self.path("mios-human")]);
+            cmd.env_remove("TMUX").env_remove("TMUX_PANE");
+            cmd
+        }
+        fn tmux(&self, args: &[&str]) -> String {
+            run(self.tmux_command().args(args))
+        }
+        fn tag(&self, pane: &str, name: &str, value: &str) {
+            self.tmux(&["set", "-p", "-t", pane, name, value]);
+        }
+        /// ASK's answer. In a pane, the shell waits for `ready(pid)` and then becomes the probe.
+        fn ask(&self, pane: Option<&str>, dir: &str, ask: Json, ready: impl Fn(i64)) -> Json {
+            self.asked.set(self.asked.get() + 1);
+            let out = self.path(&format!("out{}", self.asked.get()));
+            let exe = std::env::current_exe().unwrap();
+            let mut words = vec!["env".to_owned()];
+            for name in ["MIOS_WORKER_LAUNCH_ID", "MIOS_AGENT_ROLE", "MIOS_TOML_ROOT"] {
+                words.extend(["-u".into(), name.into()]);
+            }
+            let root = self.path("");
+            words.extend([
+                format!("HOME={root}"),
+                format!("XDG_CONFIG_HOME={root}"),
+                format!("MIOS_VENDOR_TOML={root}mios.toml"),
+                format!("MIOS_VENDOR_TOML_D={root}none"),
+                format!("MIOS_HOST_TOML={root}none.toml"),
+                format!("MIOS_AGENT_RELAY_STATE={root}state"),
+                format!("HEADCTX_ASK={}", ask.dumps(false, true)),
+                format!("HEADCTX_OUT={out}"),
+                exe.to_string_lossy().into_owned(),
+            ]);
+            words.extend(PROBE.map(String::from));
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let Some(pane) = pane else {
+                run(Command::new(words[0]).args(&words[1..]));
+                return Json::parse(&fs::read_to_string(out).unwrap()).unwrap();
+            };
+            let line = format!(
+                "until [ -e {out}.go ]; do sleep .02; done; exec {}",
+                sh_join(&words)
+            );
+            let dir = self.path(dir);
+            self.tmux(&["respawn-pane", "-k", "-t", pane, "-c", &dir, &line]);
+            self.tmux(&["set", "-p", "-t", pane, "remain-on-exit", "on"]);
+            let pid = self.tmux(&["display-message", "-p", "-t", pane, "#{pane_pid}"]);
+            ready(pid.parse().unwrap());
+            fs::write(format!("{out}.go"), "").unwrap();
+            let end = Instant::now() + Duration::from_secs(30);
+            while !Path::new(&out).exists() {
+                assert!(Instant::now() < end, "no answer from the pane");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Json::parse(&fs::read_to_string(out).unwrap()).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_head_is_its_tagged_pane_in_a_managed_window_and_an_owned_repository() {
+        let desk = Desk::new();
+        let head = |dir: &str, strict: bool| {
+            let ask = obj! { "do" => "head", "strict" => strict };
+            desk.ask(Some("%0"), dir, ask, |_| ())
+        };
+        assert_eq!(head("repo", true).s("blocked"), "not_workspace_head");
+        desk.tag("%0", "@mios-workspace-head", "%0");
+        desk.tag("%0", "@mios-agent-role", "head");
+        desk.receipt("AB-cdef0123456", true);
+        let answer = head("repo", true);
+        let ctx = answer.get("ok").unwrap();
+        assert!(
+            ctx.s("head_id").starts_with("head-") && ctx.s("head_id").ends_with("-abcdef01"),
+            "{ctx:?}"
+        );
+        assert_eq!(ctx.s("head_worktree"), desk.path("repo"));
+        assert_eq!(
+            (ctx.s("window"), ctx.s("session"), ctx.s("generation")),
+            ("@0", "ops", "AB-cdef0123456")
+        );
+        assert_eq!(
+            head("repo/sub", true).s("blocked"),
+            "worktree_root_required"
+        );
+        let loose = head("repo/sub", false);
+        let ctx = loose.get("ok").unwrap();
+        assert_eq!(ctx.get("head_worktree"), Some(&Json::Null));
+        assert_eq!(ctx.s("worktree_blocker"), "worktree_root_required");
+        desk.receipt("g1", false);
+        assert_eq!(head("repo", true).s("blocked"), "wrong_workspace");
+    }
+
+    #[test]
+    fn a_worker_needs_its_receipt_tags_and_first_process() {
+        let desk = Desk::new();
+        let launch = "a".repeat(64);
+        let store = Ledger::new(Path::new(&desk.path("state/worker-launches")), 4).unwrap();
+        let row = obj! {
+            "launch_id" => launch, "pane" => "%1", "head_pane" => "%0", "socket" => desk.path("mios-human"),
+            "window" => "@0", "session" => "ops", "generation" => "g1", "state" => "cli_started",
+        };
+        let find = |change: Json| {
+            desk.ask(Some("%1"), "repo", obj! { "do" => "find" }, |pid| {
+                let start = ledger::process_identity(pid).unwrap().1;
+                let own = obj! { "bootstrap_pid" => pid, "bootstrap_start" => start };
+                store.write(&row.clone().with(&own).with(&change)).unwrap();
+            })
+        };
+        assert_eq!(find(obj! {}).get("ok"), Some(&Json::Null));
+        let witness = |launch: &str, row: &Json| {
+            let ask = obj! { "do" => "witness", "launch" => launch, "row" => row };
+            desk.ask(Some("%1"), "repo", ask, |_| ())
+        };
+        // Tags that never arrive end the wait.
+        let untagged = witness(&launch, &row);
+        assert_eq!(untagged.s("blocked"), "worker_binding_unverified");
+        desk.tag("%1", "@mios-worker-launch-id", &launch);
+        desk.tag("%1", "@mios-mcp-owner", &launch);
+        assert_eq!(find(obj! {}).s("blocked"), "worker_binding_changed");
+        desk.tag("%1", "@mios-workspace-worker", "%0");
+        let found = find(obj! {});
+        assert_eq!(found.get("ok").unwrap().s("launch_id"), launch, "{found:?}");
+        for (change, code) in [
+            (obj! { "bootstrap_start" => 5 }, "worker_process_changed"),
+            (obj! { "bootstrap_pid" => 5 }, "worker_binding_changed"),
+            (obj! { "window" => "@5" }, "worker_binding_changed"),
+            (obj! { "state" => "exited" }, "worker_not_active"),
+        ] {
+            assert_eq!(find(change).s("blocked"), code);
+        }
+
+        let answer = witness(&launch, &row);
+        let pair = answer.list("ok");
+        assert_eq!((pair[0].s("pane"), pair[1].s("pane")), ("%1", "%0"));
+        let other = witness(&"b".repeat(64), &row);
+        assert_eq!(other.s("blocked"), "worker_binding_unverified");
+        desk.receipt("g2", true);
+        assert_eq!(witness(&launch, &row).s("blocked"), "stale_generation");
+    }
+
+    #[test]
+    fn a_missing_program_or_declared_key_is_named() {
+        let desk = Desk::new();
+        let ask = |what: &str, row: Json| {
+            let ask = obj! { "do" => what, "row" => row };
+            desk.ask(None, "", ask, |_| ())
+        };
+        let tool = ask("executable", obj! { "kind" => "npm", "name" => "tool" });
+        assert_eq!(tool.s("ok"), desk.path("cli/npm/bin/tool"));
+        let tool = ask("executable", obj! { "kind" => "native", "name" => "tool" });
+        assert_eq!(tool.s("blocked"), "harness_not_installed");
+
+        let keys = |keys: Json| {
+            provider_preflight(
+                &obj! { "interactive_auth" => "env-only", "required_credentials" => keys },
+            )
+        };
+        assert_eq!(keys(arr!["PATH"]), Ok("unverified".into()));
+        let missing = keys(arr!["PATH", "HEADCTX_NEVER_SET"]);
+        assert_eq!(missing, Ok("login_required".into()));
+        for bad in [arr![], arr!["path"], arr![1], Json::Null] {
+            assert_eq!(keys(bad), blocked("invalid_provider_auth_policy"));
+        }
+        assert_eq!(provider_preflight(&obj! {}), Ok("unverified".into()));
+        assert_eq!(
+            provider_preflight(&obj! { "interactive_auth" => None::<bool> }),
+            blocked("unsupported_provider_auth_policy")
+        );
+    }
+
+    #[test]
+    fn a_fleet_slot_is_a_live_matching_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Ledger::new(&root.path().join("l"), 5).unwrap();
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let (me, lane) = (i64::from(std::process::id()), i64::from(child.id()));
+        let id = "a".repeat(64);
+        let ui = obj! { "socket" => "/s", "session" => "main", "window" => "@1", "pane" => "%1" };
+        let info = obj! { "owner" => id, "isAlive" => true, "workerHead" => "%1", "slot" => "2", "pid" => me.to_string(), "size" => "40x10" };
+        let start = ledger::process_identity(me).unwrap().1;
+        let mut row = obj! {
+            "launch_id" => id, "generation" => "g", "state" => "cli_started", "pane" => "%2", "head_pane" => "%1",
+            "socket" => "/s", "session" => "main", "window" => "@1", "bootstrap_pid" => me, "bootstrap_start" => start,
+            "cli_pid" => lane, "agent" => "tool", "task_id" => "task", "worker_id" => "worker",
+        };
+        let slot = |row: &Json, info: &Json, generation: &str| {
+            store.write(row).unwrap();
+            native_slot(&store, &ui, "%2", info, &id, generation)
+                .unwrap()
+                .map(|slot| slot.dumps(false, true).replace(&me.to_string(), "PID"))
+        };
+        let common = r#"{"slot": 2, "paneId": "%2", "pid": "PID", "size": "40x10", "dynamic": true, "isAlive": true, "busy": true, "agentKind": "tool", "workerId": "worker", "taskId": "task", "source": "#;
+        assert_eq!(slot(&row, &info, "g"), Some(format!("{common}\"fleet\"}}")));
+        assert_eq!(slot(&row, &info, "new"), None);
+        for change in [
+            obj! { "owner" => "b".repeat(64) },
+            obj! { "isAlive" => false },
+            obj! { "pid" => "8" },
+            obj! { "workerHead" => "%3" },
+            obj! { "slot" => "" },
+        ] {
+            assert_eq!(slot(&row, &info.clone().with(&change), "g"), None);
+        }
+        for change in [
+            obj! { "bootstrap_start" => 1 },
+            obj! { "cli_pid" => 1 },
+            obj! { "adopted" => true },
+        ] {
+            assert_eq!(slot(&row.clone().with(&change), &info, "g"), None);
+        }
+
+        row = row.with(&obj! {
+            "state" => "viewing", "adopted" => true, "viewer_pid" => lane, "lane_pid" => lane,
+            "lane_start" => lane_identity(lane).unwrap(), "caption" => "cap",
+        });
+        let tail = r#""adopted", "viewer": true, "counted": false, "laneState": "running", "caption": "cap"}"#;
+        assert_eq!(slot(&row, &info, "g"), Some(format!("{common}{tail}")));
+        row.put("lane_start", 1);
+        let ended = slot(&row, &info, "g").unwrap();
+        assert!(ended.contains(r#""busy": false"#) && ended.contains(r#""finished""#));
+
+        // A zombie and a freed number are both "not running".
+        child.kill().unwrap();
+        while proc_stat(lane).unwrap().0 != 'Z' {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(lane_identity(lane), blocked("adopt_pid_not_running"));
+        child.wait().unwrap();
+        assert_eq!(lane_identity(4_194_305), blocked("adopt_pid_not_running"));
+        assert!(!lane_running(&row) && !lane_running(&obj! {}));
+    }
+
+    #[test]
+    fn identities_and_window_rules_match_python() {
+        let launch = "ab".repeat(32);
+        assert_eq!(
+            startup_message_id(&launch, "g", false),
+            format!("startup-{}", "ab".repeat(24))
+        );
+        assert_eq!(
+            startup_message_id(&launch, "g", true),
+            "startup-390929a33b2051f392df41e2dd8c92e121dc2f91069db205"
+        );
+        assert_eq!(generation_head_id("h", "A-1!b23456789"), "h-a1b23456");
+        assert_eq!(generation_head_id("h", "--"), "h");
+        let row = obj! { "window" => "@1", "head_pane" => "%3" };
+        let allowed = |window: &str, session: &str| {
+            worker_window_allowed(&obj! { "window" => window, "session" => session }, &row).unwrap()
+        };
+        assert!(allowed("@1", "ops") && allowed("@9", "mios-workspace-3"));
+        assert!(!allowed("@9", "mios-workspace-4") && !allowed("@9", "ops"));
+    }
 }
