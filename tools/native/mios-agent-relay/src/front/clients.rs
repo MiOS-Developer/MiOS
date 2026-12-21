@@ -642,6 +642,29 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_client_gets_its_own_server_table() {
+        let base = tempfile::tempdir().unwrap();
+        let (base, path) = (
+            base.path(),
+            base.path().join("home/.config/opencode/opencode.json"),
+        );
+        let echo = script(&base.join("echo"), "cat");
+        script(
+            &base.join("prefix/npm/bin/opencode"),
+            "echo opencode v2.5.1",
+        );
+        put(
+            &path,
+            r#"{"mcp":{"mios-control":{"old":1},"u":{"type":"local"}}}"#,
+        );
+        run(base, "true", &echo).unwrap();
+        assert_eq!(
+            Json::parse(&read(path)).unwrap(),
+            Json::parse(r#"{"mcp":{"servers":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"type":"local"}},"u":{"type":"local"}}}"#).unwrap()
+        );
+    }
+
+    #[test]
     fn a_file_or_projection_that_does_not_hold_stops_the_launch_unwritten() {
         let base = tempfile::tempdir().unwrap();
         let (base, claude) = (base.path(), base.path().join("home/.claude.json"));
