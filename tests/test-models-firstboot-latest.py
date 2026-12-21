@@ -126,7 +126,7 @@ class FirstbootLatest(unittest.TestCase):
             config.write(f'\n[llamacpp]\nmodels_dir="{served}"\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
         result, labels = self._run_with_selinux()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertTrue((self.state / ".models-firstboot-done").exists(), result.stdout)
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists(), result.stdout)
         self.assertTrue((served / ".ready").exists())
         paths = {row["path"] for row in labels}
         self.assertIn(str(self.models), paths)
@@ -146,7 +146,7 @@ class FirstbootLatest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("planted SELinux label denial", result.stdout)
         self.assertFalse((self.models / ".ready").exists())
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
         self.assertEqual(before, (self.models / "lfm2-700m.gguf").read_bytes())
         self.assertTrue(labels)
 
@@ -165,7 +165,7 @@ class FirstbootLatest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual([], labels)
         self.assertEqual(before, {f.name:(f.read_bytes(),f.stat().st_mtime_ns,f.stat().st_mode) for f in seed.iterdir()})
-        self.assertTrue((self.state / ".models-firstboot-done").exists(), result.stdout)
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists(), result.stdout)
 
     def test_cpu_node_uses_independently_configured_cpu_image(self):
         cpu_image = "registry.example.invalid/inference:cpu-fixture"
@@ -288,7 +288,7 @@ class FirstbootLatest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(state["ranges"][0], "bytes=1024-")
                     self.assertEqual((models / ".ready").exists(), recover)
-                    self.assertEqual((directory / "state/.models-firstboot-done").exists(), recover)
+                    self.assertEqual((directory / "state/.models-firstboot-done-v2").exists(), recover)
                     if recover:
                         self.assertGreaterEqual(state["attempts"], 2)
                         self.assertEqual((models / "lfm2-700m.gguf").read_bytes(), payload)
@@ -334,14 +334,14 @@ class FirstbootLatest(unittest.TestCase):
         self.assertEqual(ledger.stat().st_mode & 0o777, 0o640)
         self.assertEqual(len(ledger.read_text().splitlines()), 2)
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
 
     def test_host_layer_disables_pulls_without_retiring_retries(self):
         (self.t / "host.toml").write_text("[ai]\nfirstboot_pulls=false\n")
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.log.exists())
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
 
     def test_required_light_fleet_is_verified_before_ready(self):
         with self.toml.open("a") as stream:
@@ -363,7 +363,7 @@ class FirstbootLatest(unittest.TestCase):
         self.toml.write_text('[ai]\n[[ai.firstboot_models]]\nname="../escaped"\nsource="https://example.invalid/weight"\n')
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
         self.assertFalse((self.t / "escaped").exists())
         self.assertFalse(self.log.exists())
 
@@ -375,7 +375,7 @@ class FirstbootLatest(unittest.TestCase):
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.models / ".ready").exists())
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
         service = configparser.ConfigParser()
         service.read(ROOT / "usr/lib/systemd/system/mios-models-firstboot.service")
         self.assertFalse(service.getboolean("Service", "RemainAfterExit", fallback=False))
@@ -463,7 +463,7 @@ esac
         self._serve(b"corrupt", "0" * 64)
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
         self.assertFalse((self.models / "lfm2-700m.gguf").exists())
 
     def test_malformed_types_degrade_open_without_readiness(self):
@@ -478,12 +478,12 @@ esac
                 self.toml.write_text(config)
                 self.state.mkdir(exist_ok=True)
                 self.models.mkdir(exist_ok=True)
-                (self.state / ".models-firstboot-done").touch()
+                (self.state / ".models-firstboot-done-v2").touch()
                 (self.models / ".ready").touch()
                 result = self._run()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
-                self.assertFalse((self.state / ".models-firstboot-done").exists())
+                self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
                 self.assertFalse((self.models / ".ready").exists())
 
     def test_concurrent_run_cannot_touch_the_active_download(self):
@@ -501,12 +501,12 @@ esac
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn("already running", second.stdout)
             self.assertEqual(self.log.read_text(), calls_before)
-            self.assertFalse((self.state / ".models-firstboot-done").exists())
+            self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
             barrier.with_suffix(".release").touch()
             out, err = first.communicate(timeout=10)
             self.assertEqual(first.returncode, 0, out + err)
             self.assertEqual((self.models / "lfm2-700m.gguf").read_bytes(), self.weights)
-            self.assertTrue((self.state / ".models-firstboot-done").exists())
+            self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
         finally:
             barrier.with_suffix(".release").touch()
             if first.poll() is None:
@@ -529,7 +529,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.log.exists())
         self.assertEqual(before, {f.name: (f.read_bytes(), f.stat().st_mtime_ns) for f in seed.iterdir()})
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
         self.assertFalse((self.models / "lfm2-700m.gguf").exists())
 
     def test_existing_bake_sbom_is_accepted_without_network(self):
@@ -546,7 +546,7 @@ esac
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.log.exists())
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
         self.assertFalse((self.models / "lfm2-700m.gguf").exists())
 
     def test_baked_seed_cannot_override_a_changed_operator_source(self):
@@ -562,7 +562,7 @@ esac
             config.write(f'\n[llamacpp]\nmodels_dir="{seed}"\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
         self.assertEqual((seed / "lfm2-700m.gguf").read_bytes(), prior)
         self.assertEqual(len(self.log.read_text().splitlines()), 1)  # metadata only, no seed write
 
@@ -583,7 +583,7 @@ esac
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.log.exists())
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
         self.assertFalse((self.models / ".ready").exists())
 
     def test_floating_source_resolves_commit_and_upstream_digest(self):
@@ -596,7 +596,7 @@ esac
         self.assertEqual(rows[0].split("\t")[:4], ["name", "source", "commit", "sha256"])
         name, source, commit, digest, _ = rows[1].split("\t")
         self.assertEqual((name, commit, digest), ("lfm2-700m.gguf", COMMIT, hashlib.sha256(self.weights).hexdigest()))
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
 
     def test_mismatching_weight_is_never_installed(self):
         self._serve(b"poisoned", hashlib.sha256(self.weights).hexdigest())
@@ -606,7 +606,7 @@ esac
         self.assertFalse((self.models / "lfm2-700m.gguf").exists())
         self.assertFalse((self.models / "lfm2-700m.gguf.part").exists())
         self.assertFalse((self.models / "models.tsv").exists())
-        self.assertFalse((self.state / ".models-firstboot-done").exists())
+        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
 
     def test_no_published_digest_means_no_download(self):
         api = self.http / f"huggingface.co/api/models/{REPO}/revision/main__Q__blobs=true"
@@ -663,12 +663,109 @@ esac
             '[[llamacpp.tiers.cpu_node]]\nname = "ram-64g"\nmodel_file = "big.gguf"\nneed_mib = 36859\nmin_ram_mib = 57344\n'
             '[[llamacpp.tiers.heavy]]\nname = "gpu-6g"\nmodel_file = "gpu.gguf"\nneed_mib = 4847\n'
         )
-        r = self._run_patched("mod._host_ram_mib = lambda: 30720\nmod._host_vram_mib = lambda _p=None: 0")
+        r = self._run_patched("mod._host_ram_mib = lambda: 30720\nmod._heavy_gpu = lambda _c: None")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.models / "small.gguf").is_file())
         self.assertFalse((self.models / "big.gguf").exists())
         self.assertFalse((self.models / "gpu.gguf").exists())
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
+
+    def _drm(self, vram_mib, gtt_mib, driver="amdgpu"):
+        """A sysfs tree with a display-only card and one GPU that has a render node."""
+        drm = self.t / "sys/class/drm"
+        for n, pci, drv, render in ((0, "0000:01:00.0", "simpledrm", None), (1, "0000:7a:00.0", driver, "renderD128")):
+            device = self.t / "sys/devices" / pci
+            device.mkdir(parents=True)
+            (self.t / "sys/drivers" / drv).mkdir(parents=True)
+            (device / "driver").symlink_to(self.t / "sys/drivers" / drv)
+            for node in filter(None, (f"card{n}", render)):
+                (drm / node).mkdir(parents=True)
+                (drm / node / "device").symlink_to(device)
+        (device / "mem_info_vram_total").write_text(f"{vram_mib << 20}\n")
+        (device / "mem_info_gtt_total").write_text(f"{gtt_mib << 20}\n")
+        return drm
+
+    def _fetched_from_vendor_tiers(self, ram_mib, drm=None, nvidia_mib=None, pin="", engine="auto"):
+        """The GGUFs a host fetches when the list holds just the vendor heavy rows' files."""
+        with (ROOT / "usr/share/mios/mios.toml").open("rb") as stream:
+            vendor = tomllib.load(stream)
+        llama = vendor["llamacpp"]
+        names = {r["model_file"] for r in llama["tiers"]["heavy"]}
+        self.assertLessEqual(names, {m["name"] for m in vendor["ai"]["firstboot_models"]})
+        lines = [f'[ai]\nheavy_engine = "{engine}"\nfirstboot_min_free_gib = 0']
+        for name in sorted(names):
+            self._serve_named("org/m", name, b"x", hashlib.sha256(b"x").hexdigest())
+            lines.append(f'[[ai.firstboot_models]]\nname = "{name}"\nsha256 = "{hashlib.sha256(b"x").hexdigest()}"\n'
+                         f'source = "https://huggingface.co/org/m/resolve/{COMMIT}/{name}"')
+        keep = ("vram_reserve_mib", "apu_gpu_ram_fraction", "apu_max_vram_mib")
+        lines.append("[llamacpp.tier_policy]\n" + "\n".join(f"{k} = {llama['tier_policy'][k]}" for k in keep))
+        lines.append('[llamacpp.tier_lanes.heavy]\nengines = { llamacpp = "cuda", llamacpp-vulkan = "vulkan", auto = "detect" }')
+        lines.append(f'[llamacpp.tier_pin]\nheavy = "{pin}"')
+        for row in llama["tiers"]["heavy"]:
+            lines.append("[[llamacpp.tiers.heavy]]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in row.items()))
+        self.toml.write_text("\n".join(lines) + "\n")
+        shutil.rmtree(self.models, ignore_errors=True)
+        r = self._run_patched(f"mod._host_ram_mib = lambda: {ram_mib}\n"
+                              f"mod._nvidia_vram_mib = lambda _p: {nvidia_mib}\n"
+                              f"mod.DRM_DIR = mod.pathlib.Path({str(drm or self.t / 'absent')!r})")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists(), r.stdout)
+        return {p.name for p in self.models.glob("*.gguf")}
+
+    Q4, Q8, OSS = "Qwen3.5-4B-Q4_K_M.gguf", "Qwen3.5-4B-Q8_0.gguf", "gpt-oss-20b-MXFP4.gguf"
+    MUSE4, MUSE8 = "Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "Muse-Glimmer-1.5-30B-Q8_0.gguf"
+
+    def test_heavy_ggufs_follow_the_dgpu_budget(self):
+        for vram, want in ((None, set()), (2048, {self.Q4}), (6144, {self.Q4}), (8192, {self.Q4}),
+                           (12282, {self.Q4, self.Q8}), (16380, {self.Q4, self.Q8, self.OSS}),
+                           (24564, {self.Q4, self.Q8, self.OSS, self.MUSE4}),
+                           (32607, {self.Q4, self.Q8, self.OSS, self.MUSE4, self.MUSE8})):
+            with self.subTest(vram=vram):
+                self.assertEqual(want, self._fetched_from_vendor_tiers(32100, nvidia_mib=vram))
+
+    def test_an_apu_fetches_by_vram_plus_gtt_and_its_ram_share(self):
+        # The 14G console Blade: 1 GiB carve-out, 6965 MiB GTT, budget 0.40 x 13931 = 5572.
+        ps5 = self._drm(1024, 6965)
+        self.assertEqual({self.Q4}, self._fetched_from_vendor_tiers(13931, ps5))
+        # Below every row: still the first row's GGUF, the picker's fallback.
+        self.assertEqual({self.Q4}, self._fetched_from_vendor_tiers(4096, ps5))
+        # An engine pinned to the other GPU kind has no GPU here.
+        self.assertEqual(set(), self._fetched_from_vendor_tiers(13931, ps5, engine="llamacpp"))
+
+    def test_an_apu_never_fetches_a_discrete_only_gguf_unless_pinned(self):
+        big = self._drm(512, 64250)
+        self.assertEqual({self.Q4, self.Q8, self.OSS}, self._fetched_from_vendor_tiers(128500, big))
+        self.assertEqual({self.Q4, self.Q8, self.OSS, self.MUSE4},
+                         self._fetched_from_vendor_tiers(128500, big, pin="gpu-24g-dense"))
+
+    def test_an_amdgpu_dgpu_uses_its_vram_and_an_ineligible_driver_none(self):
+        self.assertEqual({self.Q4, self.Q8, self.OSS, self.MUSE4},
+                         self._fetched_from_vendor_tiers(32100, self._drm(24560, 16000)))
+        shutil.rmtree(self.t / "sys")
+        self.assertEqual(set(), self._fetched_from_vendor_tiers(32100, self._drm(24560, 16000, driver="nouveau")))
+
+    def test_every_shard_follows_its_sets_first_shard(self):
+        sha = hashlib.sha256(b"x").hexdigest()
+        shards = [f"big-0000{n}-of-00003.gguf" for n in (1, 2, 3)]
+        config = "[ai]\nfirstboot_min_free_gib = 0\n"
+        for name in [*shards, "loose-00002-of-00002.gguf"]:
+            self._serve_named("org/m", name, b"x", sha)
+            config += (f'[[ai.firstboot_models]]\nname = "{name}"\nsha256 = "{sha}"\n'
+                       f'source = "https://huggingface.co/org/m/resolve/{COMMIT}/{name}"\n')
+        config += f'[[llamacpp.tiers.cpu_node]]\nname = "a"\nmodel_file = "{shards[0]}"\nneed_mib = 40000\n'
+        self.toml.write_text(config)
+        # A set no tier row names stays ungated, like any other GGUF.
+        for ram, want in ((16000, set()), (64000, set(shards))):
+            r = self._run_patched(f"mod._host_ram_mib = lambda: {ram}\nmod._heavy_gpu = lambda _c: None")
+            self.assertEqual(want | {"loose-00002-of-00002.gguf"}, {p.name for p in self.models.glob("*.gguf")}, r.stdout)
+
+    def test_nvidia_vram_is_the_first_answering_tools_largest_card(self):
+        for name, body in (("dead", "exit 9"), ("ok", "printf '8192\\n24564\\n'"), ("later", "echo 99999")):
+            (self.t / name).write_text(f"#!/bin/sh\n{body}\n")
+            (self.t / name).chmod(0o755)
+        tools = [str(self.t / n) for n in ("absent", "dead", "ok", "later")]
+        r = self._run_patched(f"print('vram', mod._nvidia_vram_mib({{'nvidia_smi': {tools!r}}}))")
+        self.assertIn("vram 24564\n", r.stdout)
 
     def test_disk_free_space_floor_skips_optional_model_and_writes_sentinel(self):
         small = b"GGUF-small"
@@ -684,7 +781,7 @@ esac
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.models / "small.gguf").is_file())
         self.assertFalse((self.models / "huge.gguf").exists())
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
 
     def test_disk_free_space_never_skips_already_verified_optional_model(self):
         small = b"GGUF-small"
@@ -698,7 +795,7 @@ esac
         r = self._run_patched("mod._free_bytes = lambda _d: 1 * (1024 ** 3)")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.models / "small.gguf").is_file())
-        self.assertTrue((self.state / ".models-firstboot-done").exists())
+        self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
 
 
 if __name__ == "__main__":
