@@ -203,6 +203,8 @@ with mock.patch.object(server, "_agent_cli_config", return_value={"tools": [row]
      mock.patch.object(server.mios_toml, "load_merged", return_value=merged), \
      mock.patch.object(server, "_project_agent_clients"), \
      mock.patch.object(server, "_resolve_native_agent_executable", return_value=stub), \
+     mock.patch.object(server, "_verify_deploy_folder", side_effect=lambda p: p), \
+     mock.patch.object(server, "_verify_deploy_folder_trust"), \
      mock.patch.object(sys, "argv", ["server", "--launch-agent", agent]):
     sys.exit(server.main())
 '''
