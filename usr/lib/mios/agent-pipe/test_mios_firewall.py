@@ -1,4 +1,5 @@
-# AI-hint: Standalone stdlib assert-script for mios_firewall (the provenance-taint + Semantic Firewall plane).
+# AI-hint: Stdlib unit tests for mios_firewall (provenance-taint and semantic firewall).
+# AI-related: usr/lib/mios/agent-pipe/mios_firewall.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Assert-script gate for mios_firewall. Run: ``python test_mios_firewall.py``.
 

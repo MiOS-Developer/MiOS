@@ -16,3 +16,6 @@ User=root
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=yes
+
+# No WantedBy: started only by mios-pgvector-copy.timer (WantedBy=timers.target); never enabled on its own.
+[Install]

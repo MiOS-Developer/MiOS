@@ -99,10 +99,20 @@ mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
 host="$(rustc -vV | sed -n 's/^host: //p')"
 [[ -n "$host" ]] || { echo '[55-native-build] Rust host target unavailable' >&2; exit 1; }
-# This temporary compiler-host management binary is not a shipped artifact.
-# The native engine builds, lints and verifies every shipped static binary.
+bootstrap_target="${MIOS_NATIVE_BOOTSTRAP_TARGET:-$host}"
+if [[ "$bootstrap_target" != "$host" ]]; then
+    [[ "$bootstrap_target" =~ ^(x86_64|aarch64)-unknown-linux-musl$ ]] || {
+        echo "[55-native-build] Unsupported static Linux bootstrap target: $bootstrap_target" >&2
+        exit 1
+    }
+    command -v rustup >/dev/null 2>&1 || {
+        echo '[55-native-build] rustup is required for a non-host static bootstrap target' >&2
+        exit 1
+    }
+    (cd "$ROOT_DIR/src/mios-rs" && rustup target add "$bootstrap_target")
+fi
 (cd "$ROOT_DIR/src/mios-rs" && RUSTFLAGS='' CARGO_ENCODED_RUSTFLAGS='' \
-    cargo build --release --locked -p miosd --target "$host" --target-dir "$target_dir")
+    cargo build --release --locked -p miosd --target "$bootstrap_target" --target-dir "$target_dir")
 # Fedora's rustup RPM installs rustup-init, not the rustup proxy. Keep the
 # bootstrap compiler on its existing PATH; initialize proxies only after it
 # has produced the management binary. That binary selects the SSOT channel.
@@ -112,5 +122,5 @@ if ! command -v rustup >/dev/null 2>&1; then
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     command -v rustup >/dev/null 2>&1 || { echo '[55-native-build] Rustup initialization did not provide its proxy.' >&2; exit 1; }
 fi
-exec "$target_dir/$host/release/miosd" native-build --root "$ROOT_DIR" \
+exec "$target_dir/$bootstrap_target/release/miosd" native-build --root "$ROOT_DIR" \
     --target-dir "$target_dir" --install-root "$prefix"

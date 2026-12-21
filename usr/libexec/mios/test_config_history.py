@@ -44,6 +44,26 @@ def test_redacted_not_restored():
     p = ch.plan_rollback(ev)
     assert not p["actions"] and p["skipped"] == [("security", "token")]
 
+
+def test_sentinel_secret_never_leaks_in_rollback_plan_or_cli_output():
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    sentinel = "MIOS-SENTINEL-HIST-7b2e4d9a"
+    events = [
+        _ev(1, "portal.password", ch.REDACTED, sentinel),
+        _ev(2, "ports.web", 80, 8080),
+        _ev(3, "auth.token", f"MIOS_TOKEN={ch.REDACTED}", sentinel),
+    ]
+    plan = ch.plan_rollback(events)
+    assert ("portal", "password") in plan["skipped"] and ("auth", "token") in plan["skipped"]
+    assert ("ports", "web") in plan["actions"]
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        for (scope, key), (op, _v) in sorted(plan["actions"].items()):
+            print(f"  {op} {scope}.{key}")
+    combined = repr(plan) + out.getvalue() + err.getvalue()
+    assert sentinel not in combined, combined
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

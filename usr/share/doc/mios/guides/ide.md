@@ -14,7 +14,7 @@ MiOS repository at once. It is configured in `mios.toml [ide]`.
 | code-server | the `[image.sidecars].code_server` pin with both `[theme.edge]` workbench bake patches: kept from the base when it is that release and verifies, else laid in from the pinned upstream release and patched; the build fails if the patches do not verify |
 | Unit | the user Quadlet `mios-ide` (`[containers.mios-ide]`, `[quadlets.scope].user`), in the operator's user manager (the operator lingers, so it starts at boot) |
 | Who and where | `miosd ide allowed` (its ExecCondition): `[ide].enabled`, the operator's own account (`[identity].username`), and the capability `[blade.requires].mios-ide` names (`service-plane`: every Blade and node archetype except a seat, and MiOS-DEV) |
-| Network | `[network].loopback:[ports].code_server` only; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
+| Network | a private socket in `[ide].web_dir` only. The Portal's process serves `[network].loopback:[ports].code_server` (`mios-ide-web.socket`), asks for the MiOS sign-in and passes the request on; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
 | Privilege | rootless, `UserNS=keep-id`: the image's passwordless sudo is root of the operator's user namespace, never of the host |
 | cgroup | `[ide].memory_high`, `memory_max`, `cpu_weight`, `io_weight` and the IDE service's `CPUQuota` keep the AI lanes and cluster services responsive |
 
@@ -44,7 +44,6 @@ naming the ref.
 
 Everything the IDE keeps is under `[paths].var_ide_dir` (tmpfiles.d, the operator's):
 
-- `.config/code-server/config.yaml` -- the login (written by `mios-credential apply code_server`);
 - `.local/share/code-server/` -- settings, keybindings, snippets, global state and extensions;
 - `[ide].workspaces_dir` -- the `[workspace].repos` checkouts, mounted at `[workspace].root`.
 
@@ -73,17 +72,13 @@ never root's. Whoever can open the IDE can therefore act as the operator on that
 
 ## The login
 
-The `code_server` credential surface writes code-server's argon2 `hashed-password`. It is the
-operator's mios.html login; while that is still the published vendor default, the IDE gets a
-login generated once and kept 0600 root instead. Nothing prints it by default:
+The IDE is behind the MiOS sign-in: the same account as on the Portal, administrators only, because
+whoever opens the IDE acts as the operator. Signing out, or losing the administrator role, closes an
+open IDE within seconds. An address asks once per browser, since the sign-in belongs to one address.
 
-```sh
-sudo mios ide credentials          # the login name and where the secret comes from
-sudo mios ide credentials --show   # also prints a GENERATED login (never the operator's own)
-```
-
-`miosd ide prepare` refuses to start code-server until the login is applied, so code-server never
-writes a plaintext password of its own.
+code-server asks for nothing itself and listens on no port. Its socket is in `[ide].web_dir`, the
+operator's directory with the group `mios-agent-pipe`, which only the Portal's process is in.
+`miosd ide prepare` refuses to start code-server while that directory is open to anyone else.
 
 ## mios-agents
 

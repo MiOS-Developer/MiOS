@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic proof that Open WebUI's MiOS tools reach the desktop only through agent-pipe /v1/dispatch for the signed-in person: no launcher socket, no mount, every call a catalogue verb, the app's name passed as the model gave it.
-# AI-related: usr/share/mios/owui/tools/mios_verbs.py, usr/share/mios/openwebui/tools/mios_computer_use.py, usr/share/containers/systemd/mios-open-webui.container, usr/share/mios/mios.toml [containers.mios-open-webui] [verbs.open_app], usr/libexec/mios/mios-owui-install-tools, usr/lib/mios/agent-pipe/mios_dispatch.py
+# AI-related: usr/share/mios/owui/tools/mios_verbs.py, usr/share/mios/openwebui/tools/mios_computer_use.py, usr/share/mios/mios.toml, usr/libexec/mios/mios-owui-install-tools, usr/lib/mios/agent-pipe/mios_dispatch.py
 """WHEN Open WebUI's model calls a MiOS tool THE SYSTEM SHALL send it to agent-pipe /v1/dispatch on the host,
 named for Open WebUI's signed-in person, and never open a unix socket in the container.
 

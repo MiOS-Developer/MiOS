@@ -1,5 +1,5 @@
-<!-- AI-hint: Unify the codebase to language-per-domain (Rust/Go for resilient native tooling — build driver, drift-runner, the verb dispatcher that removes the eval surface; Bun/TS for the Portal/configurator; Python stays for the AI plane; TOML SSOT; YAML pipelines; Markdown docs) with bash demoted to thin glue; PLUS a global compiled-template system (one template per file type + `mios new <type>` scaffolder + a conformance drift-check) that formalizes/extends the AI-hint convention so an agent learns MiOS formatting from a few files. Proposes Law 14 ONE-TEMPLATE-PER-TYPE (registry row + enforcement PLANNED, operator-gated). Read before writing a new tool, choosing a language, or adding a file type. -->
-<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (5042 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-theme-render, C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
+<!-- AI-hint: Unify the codebase to language-per-domain: Rust miosd is the native authority for system verbs and dotfiles projection (the Python projector is a migration fallback selected by [migration].use_rust_projector/[migration].rust_surfaces); Python stays for the AI plane; Bun/TS for the Portal; TOML SSOT, YAML pipelines, Markdown docs, and bash as thin glue. Also defines one compiled template per file type + `mios new <type>` + conformance checks. Read before choosing a language or adding a file type. -->
+<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, src/mios-rs/miosd/src/dotfiles/, /usr/libexec/mios/miosd, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (5042 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-dotfiles-render (Python transition backend), C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws] [migration], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
 ---
 adr: 0011
 title: Unified languages & compiled file-patterns — language-per-domain + one-template-per-type
@@ -30,8 +30,8 @@ those corrected numbers, not the older reports', are used throughout.
 ## Context
 
 The estate is honest and already well-instrumented — 100% AI-hint coverage in
-`mios_pipe/`, clean secrets (`mios-hardcode-lint`, Law 7), a working Law-8 projector
-(`usr/libexec/mios/mios-theme-render`), and 44 drift-gates — but it carries three
+`mios_pipe/`, clean secrets (`mios-hardcode-lint`, Law 7), the Rust `miosd` dotfiles
+projector with a migration-gated Python compatibility backend, and 44 drift-gates — but it carries three
 compounding structural debts, and the language inventory itself is a debt.
 
 Re-measured ground truth (the older reports and the operator brief carried drift):
@@ -48,17 +48,18 @@ Re-measured ground truth (the older reports and the operator brief carried drift
   `C:\mios-bootstrap\mios.toml`). `VERSION` = **0.3.0** and the SSOT `mios_version`
   = **0.3.0**, but the root `C:\MiOS\mios.toml` says **0.2.4** — the version drift
   is real and current, compounded by **37× hardcoded `v0.2.4`** in script headers.
-- There is **zero authored `.rs`/`.go`**, but a **4th compiled language is already
-  in-tree and unaccounted: C#/.NET at `C:\MiOS\src\mios-launch.cs`** — and
-  `C:\MiOS\src\` is therefore **already occupied**.
+- The original survey had **zero authored `.rs`/`.go`**; the Rust workspace and
+  `miosd` have since landed, including the authoritative dotfiles dispatcher and
+  projector (task_2043). A **4th compiled language is still unaccounted: C#/.NET
+  at `C:\MiOS\src\mios-launch.cs`** — and `C:\MiOS\src\` remains **occupied**.
 
 The orchestration/validation *logic* (the build driver, the 44-check drift file,
 ~150 verb scripts, the resolver twin `mios_toml.py` ⇄ `userenv.sh`) is trapped in
 fragile bash/batch: `shellcheck` exists only as `# shellcheck source=` comments
 (no CI lint job), 23 runtime verbs have no `set -e`, and **9 verbs `eval` on
-agent-derived args** (an injection surface). The AI-hint header + `mios-theme-render`
-projector *prove* the pattern but enforce it piecemeal (the header check validates
-the header, never the body structure). The debt map (TD-1..TD-8) is captured as the
+agent-derived args** (an injection surface). The AI-hint header + the original
+Python theme projector *proved* the pattern but enforced it piecemeal (the header
+check validates the header, never the body structure). The debt map (TD-1..TD-8) is captured as the
 WS-DEBT register.
 
 ## Decision
@@ -99,8 +100,12 @@ Adopt a **language-per-domain contract** with bash demoted to thin glue, plus a
    `build|drift|verb|resolve|render|cat|scaffold|fmt`), baked once in an early
    cached Containerfile stage and `COPY`'d to `/usr/libexec/mios/miosd`, invoked by
    **thin RUNs** — so the immutable-image contract holds. **Law 8 is strengthened,
-   not bypassed:** `miosd render`/`drift`/`fmt` are all the same regenerate-and-diff
-   gate contract `mios-theme-render check` already uses, deterministic and offline.
+   not bypassed:** `miosd render`/`drift`/`fmt` and `miosd dotfiles` are the
+   authoritative regenerate-and-diff/projector contracts. For dotfiles,
+   `[migration].use_rust_projector` selects miosd for every surface;
+   `[migration].rust_surfaces` selects named surface-only calls while the global
+   toggle is false. The shipped transition defaults are `false` and `[]`. The
+   legacy Python renderer is a byte-parity fallback, not the authority.
 
 3. **A compiled file-pattern system — one template per file type (~15 types).**
    A template = the shared AI-hint header block (produced by the *same* engine,
@@ -199,10 +204,11 @@ Positive:
 Costs / honest status:
 - Adds a cached Rust build stage and a steeper toolchain curve (bounded — a small
   crate set, built once, cached).
-- **PROPOSED, nothing landed:** the language contract, the `miosd` binary, the
-  template system, Law 14, and every migration step are all planned (WS-LANG,
-  WS-TEMPLATE, WS-DEBT). The AI plane and the 66 OS-touching steps are deliberately
-  unchanged.
+- The Rust workspace and `miosd` are landed; task_2043 assigns the dotfiles
+  projection contract to miosd with `[migration]` toggles for byte-parity cutover.
+  The broader language contract, template system, Law 14, and remaining ports are
+  still planned (WS-LANG, WS-TEMPLATE, WS-DEBT). The AI plane and the 66 OS-touching
+  steps are deliberately unchanged.
 - The `[laws]` edit for Law 14 and its enforcement check await operator confirmation.
 
 ## Implementation
@@ -222,9 +228,11 @@ Costs / honest status:
   `tools/compile-templates.py` golden tests; `check_template_conformance`
   (`automation/98-drift-checks.sh`, soft→hard ratchet); the candidate Law-14 `[laws]`
   row + enforcement, operator-gated (task_249).
-- Reference impls kept: `usr/libexec/mios/mios-theme-render` (the clean Law-8
-  projector the render/drift crates copy); `usr/libexec/mios/mios-ai-tag` (the
-  header machinery the templates reuse).
+- Reference implementation: `src/mios-rs/miosd/src/dotfiles/` is the authoritative
+  Rust Law-8 projector; `usr/libexec/mios/mios-dotfiles-render` remains the Python
+  compatibility implementation behind the migration toggles. The theme-era
+  `mios-theme-render` is legacy compatibility, not the dotfiles authority.
+  `usr/libexec/mios/mios-ai-tag` remains the header machinery the templates reuse.
 
 ## References
 
@@ -238,7 +246,7 @@ Costs / honest status:
   `usr/share/mios/mios.toml` (32,000 ln) vs `C:\MiOS\mios.toml`/`C:\mios-bootstrap\mios.toml`
   (~1.4k ln, root=0.2.4), `C:\MiOS\src\mios-launch.cs` (C#).
 - Pattern seeds: `usr/libexec/mios/mios-ai-tag` (header machinery),
-  `usr/libexec/mios/mios-theme-render` (Law-8 projector),
+  `src/mios-rs/miosd/src/dotfiles/` (authoritative Law-8 projector),
   `usr/lib/mios/mios_toml.py` + `tools/lib/userenv.sh` (the resolver twin to collapse).
 - Code-gen precedents: cookiecutter, copier, plop/hygen, cargo-generate, yeoman.
 - MiOS Laws 7/8/9 (+ proposed 14): `usr/share/mios/mios.toml [laws]`, enforced by

@@ -116,6 +116,9 @@ $Recycle.Bin\**
 /lib/**
 /lib64/**
 /.devcontainer/**
+!/.devcontainer/
+!/.devcontainer/booted/
+!/.devcontainer/booted/devcontainer.json
 
 !/.gitignore
 !/usr/share/mios/keybindings/
@@ -917,6 +920,7 @@ usr/lib/udev/rules.d/*
 !/usr/lib/udev/rules.d/99-mios-*.rules
 !/usr/lib/udev/rules.d/62-mios-vgem-mutter.rules
 !/usr/lib/udev/rules.d/71-mios-xbox-gip.rules
+!/usr/lib/udev/rules.d/72-mios-input-hidraw.rules
 
 !/var/
 /var/*
@@ -1500,6 +1504,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/mios/dropins/pcs-location-rules.pcs
 /usr/share/containers/systemd/bootc-image-builder.image
 /usr/share/containers/systemd/mios-adguard.container
+/usr/share/containers/systemd/mios-agent-bridge.container
 /usr/share/containers/systemd/mios-ai.pod
 /usr/share/containers/systemd/mios-cpu-node.container
 /usr/share/containers/systemd/mios-enforcer.container
@@ -1511,6 +1516,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/containers/systemd/mios-k3s.container
 /usr/share/containers/systemd/mios-llm-heavy.container
 /usr/share/containers/systemd/mios-llm-heavy.image
+/usr/share/containers/systemd/mios-llm-igpu.container
 /usr/share/containers/systemd/mios-llm-light.container
 /usr/share/containers/systemd/mios-llm-worker@.container
 /usr/share/containers/systemd/mios-login-db.container

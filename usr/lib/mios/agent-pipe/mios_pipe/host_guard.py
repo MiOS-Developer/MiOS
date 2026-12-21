@@ -1,5 +1,5 @@
 # AI-hint: DNS-rebinding guard for agent-pipe: refuse a Host or Origin outside the SSOT allowlist (task_3562).
-# AI-doc: usr/share/mios/mios.toml [security] host_guard*
+# AI-doc: usr/share/mios/mios.toml
 # AI-related: mios_pipe/auth.py (peercred_auth_mw), mios_pipe/kernel/config.py (_toml_section)
 """Reject a request whose Host or Origin names a machine this one does not answer to.
 

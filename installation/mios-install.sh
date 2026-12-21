@@ -1290,7 +1290,7 @@ apply_user_profile() {
     if [[ -n "${GH_TOKEN:-}" ]]; then
         sudo -u "${LINUX_USER}" mkdir -p "${home}/.config/git"
         sudo -u "${LINUX_USER}" git config --file "${home}/.config/git/config" credential.helper store
-        echo "https://${LINUX_USER}:${GH_TOKEN}@github.com" > "${home}/.git-credentials"
+        (umask 077; printf 'https://%s:%s@github.com\n' "${LINUX_USER}" "${GH_TOKEN}" > "${home}/.git-credentials")
         chmod 0600 "${home}/.git-credentials"
         chown "${LINUX_USER}:${LINUX_USER}" "${home}/.git-credentials"
         log_ok "GitHub credential helper configured"

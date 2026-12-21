@@ -1,5 +1,5 @@
 // AI-hint: insta snapshots of the rendered Quadlet set (task_2169); a stripped @sha256 pin or drifted Exec line is a reviewable .snap diff.
-// AI-related: usr/share/mios/mios.toml [build.quadlet_render].snapshot_dir, automation/98-drift-checks.sh check_pod_quadlets
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
 //
 // Review a diff with `cargo insta review`; accept with `cargo insta accept`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

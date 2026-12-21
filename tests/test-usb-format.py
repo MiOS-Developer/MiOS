@@ -654,17 +654,43 @@ class TestFieldKickstartLoader(unittest.TestCase):
 
     def stage_repo(self, repo_mp, data_mp):
         """installation/stage-mios-repo.sh onto mounted volumes; returns the rendered GRUB menu."""
+        r, _, menu_path = self.stage_outputs(repo_mp, data_mp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(menu_path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def stage_outputs(self, repo_mp, data_mp, root=None):
+        """Run the one menu renderer; return its result and both staged menu paths."""
+        source_root = root or _ROOT
         build = os.path.join(self.tmp, "build")
-        with open(os.path.join(_ROOT, "VERSION"), encoding="utf-8") as fh:
+        with open(os.path.join(source_root, "VERSION"), encoding="utf-8") as fh:
             version = fh.read().strip()
         for rel in (f"oci-archive/mios-{version}.tar", "iso/MiOS.iso"):
             os.makedirs(os.path.dirname(os.path.join(build, rel)), exist_ok=True)
             open(os.path.join(build, rel), "w").close()
-        env = dict(self.env, MIOS_REPO_MP=repo_mp, MIOS_DATA_MP=data_mp, MIOS_BUILD_DIR=build, MIOS_STAGE_REPOS="0")
+        env = dict(self.env, MIOS_ROOT=source_root, MIOS_REPO_MP=repo_mp, MIOS_DATA_MP=data_mp,
+                   MIOS_BUILD_DIR=build, MIOS_STAGE_REPOS="0")
         r = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env, check=False)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        with open(os.path.join(data_mp, "ventoy", "ventoy_grub.cfg"), encoding="utf-8") as fh:
-            return fh.read()
+        return (r, os.path.join(repo_mp, "ventoy", "mios-loopback.cfg"),
+                os.path.join(data_mp, "ventoy", "ventoy_grub.cfg"))
+
+    def scratch_menu_root(self, include_template=True, repo_label=None):
+        root = os.path.join(self.tmp, "menu-source-" + ("with-template" if include_template else "missing-template"))
+        os.makedirs(os.path.join(root, "usr/share/mios/ventoy"), exist_ok=True)
+        shutil.copyfile(SSOT, os.path.join(root, "usr/share/mios/mios.toml"))
+        shutil.copyfile(os.path.join(_ROOT, "VERSION"), os.path.join(root, "VERSION"))
+        shutil.copyfile(OCI_KS, os.path.join(root, "usr/share/mios/ventoy/mios-oci-install.ks"))
+        if include_template:
+            os.makedirs(os.path.join(root, "field"), exist_ok=True)
+            shutil.copyfile(os.path.join(_ROOT, "field/loopback.cfg"), os.path.join(root, "field/loopback.cfg"))
+        if repo_label:
+            with open(os.path.join(root, "usr/share/mios/mios.toml"), encoding="utf-8") as fh:
+                text = fh.read()
+            old = 'label              = "MiOS-Repo"'
+            self.assertEqual(text.count(old), 1)
+            with open(os.path.join(root, "usr/share/mios/mios.toml"), "w", encoding="utf-8") as fh:
+                fh.write(text.replace(old, f'label              = "{repo_label}"', 1))
+        return root
 
     def resolve(self, menu, volumes):
         """The kernel's inst.ks= and the file it names, from the OCI-archive menuentry, where
@@ -708,6 +734,41 @@ class TestFieldKickstartLoader(unittest.TestCase):
         vol = os.path.join(self.tmp, "ventoy-vol")
         menu = self.stage_repo(os.path.join(vol, repo_label), vol)
         self.assert_resolves(menu, {"Ventoy": vol}, f"hd:LABEL=Ventoy:/{repo_label}/ventoy/mios-oci-install.ks")
+
+    def test_single_template_stages_both_menus_byte_identically(self):
+        repo_label, data_label = self.labels()
+        repo, data = os.path.join(self.tmp, "byte-repo"), os.path.join(self.tmp, "byte-data")
+        result, repo_menu, data_menu = self.stage_outputs(repo, data)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        template = open(os.path.join(_ROOT, "field/loopback.cfg"), "rb").read()
+        expected = template.replace(b"@@REPO_LABEL@@", repo_label.encode()).replace(b"@@DATA_LABEL@@", data_label.encode())
+        self.assertEqual(open(repo_menu, "rb").read(), expected)
+        self.assertEqual(open(data_menu, "rb").read(), expected)
+        self.assertFalse(os.path.exists(os.path.join(_ROOT, "cat/loopback.cfg")))
+        self.assertIn('local tmpl="$ROOT/field/loopback.cfg"', open(STAGE_SH, encoding="utf-8").read())
+
+    def test_changed_ssot_repo_label_changes_both_rendered_menus(self):
+        old_label, data_label = self.labels()
+        new_label = "MiOS-Repo-Changed"
+        root = self.scratch_menu_root(repo_label=new_label)
+        repo, data = os.path.join(self.tmp, "changed-repo"), os.path.join(self.tmp, "changed-data")
+        result, repo_menu, data_menu = self.stage_outputs(repo, data, root=root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        template = open(os.path.join(root, "field/loopback.cfg"), "rb").read()
+        expected = template.replace(b"@@REPO_LABEL@@", new_label.encode()).replace(b"@@DATA_LABEL@@", data_label.encode())
+        repo_bytes, data_bytes = open(repo_menu, "rb").read(), open(data_menu, "rb").read()
+        self.assertEqual(repo_bytes, expected)
+        self.assertEqual(data_bytes, expected)
+        self.assertNotEqual(repo_bytes, template.replace(b"@@REPO_LABEL@@", old_label.encode()).replace(b"@@DATA_LABEL@@", data_label.encode()))
+
+    def test_missing_single_template_fails_instead_of_using_an_inline_twin(self):
+        root = self.scratch_menu_root(include_template=False)
+        repo, data = os.path.join(self.tmp, "missing-repo"), os.path.join(self.tmp, "missing-data")
+        result, repo_menu, data_menu = self.stage_outputs(repo, data, root=root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Template", result.stderr)
+        self.assertIn("field/loopback.cfg", result.stderr)
+        self.assertFalse(os.path.exists(data_menu))
 
     def test_one_drive_staged_by_the_bootstrap_stager(self):
         repo_label, _ = self.labels()

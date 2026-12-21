@@ -124,6 +124,22 @@ def previews_capture_safe_and_flat(ref=None):
     return p
 
 
+def foreign_compact_fallback_stays_out_of_native_property_batch(ref=None):
+    dock = read(f"{QS}/Sidebar.qml", ref)
+    popup = read(f"{QS}/DockPopup.qml", ref)
+    start = dock.find("property var dockApps:")
+    model = dock[start:dock.find("readonly property var minimizedTiles:", start)]
+    errors = []
+    if not all(t in model for t in ("ToplevelManager.toplevels.values", "t.appId && !root.isToplevelMinimized",
+                                    "runtimeOnly: true", "if (looked) add(looked)")) or "MIOS_DOCK_SYNTH_UNPINNED" in model:
+        errors.append("missing always-on runtime tile for unknown foreign toplevels")
+    if "Hyprland.toplevels.values" in model or "windowInfo(" in model or "execute: function" in model:
+        errors.append("compact fallback adds a native property dependency or a synthetic launcher")
+    if "menuEntry && menuEntry.runtimeOnly ?" not in popup or "!modelData.runtimeOnly && DockLamp.isPinned" not in dock:
+        errors.append("runtime-only app can be pinned without a desktop entry")
+    return errors
+
+
 def labels_fit_and_tooltip(ref=None):
     ex = read(f"{QS}/DockExpanded.qml", ref)
     if not ex:
@@ -435,7 +451,7 @@ console.log(JSON.stringify({query,off,output:valid.output}));
 
 
 CONTRACTS = [grows_upward_at_bar_width, config_fallbacks_match_ssot, configurator_has_every_scalar, previews_capture_safe_and_flat,
-             labels_fit_and_tooltip, remote_item_in_topbar_not_dock, osk_toggle_user_tier, shell_input_state_and_focus, dock_capture_feedback_and_keyboard, shell_input_attachment_lifecycle, native_room_capture_feedback]
+             foreign_compact_fallback_stays_out_of_native_property_batch, labels_fit_and_tooltip, remote_item_in_topbar_not_dock, osk_toggle_user_tier, shell_input_state_and_focus, dock_capture_feedback_and_keyboard, shell_input_attachment_lifecycle, native_room_capture_feedback]
 
 
 class Positive(unittest.TestCase):

@@ -32,7 +32,9 @@ TOML = ("[ai_tag]\nmax_unconforming = 0\n"
 def tree(base, unit_text, grandfather=False):
     root = os.path.join(base, "fx")
     for rel, src in (("usr/lib/mios/mios_toml.py", None), ("usr/libexec/mios/mios-ai-tag", None),
-                     ("usr/lib/mios/mios_tools/__init__.py", None), ("usr/lib/mios/mios_tools/ai_tag.py", None)):
+                     ("usr/lib/mios/mios_tools/__init__.py", None), ("usr/lib/mios/mios_tools/ai_tag.py", None),
+                     # mios_toml.py reads this table when it is imported
+                     ("usr/share/mios/reference/alias-derivation.tsv", None)):
         dst = os.path.join(root, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(os.path.join(REPO, rel), dst)

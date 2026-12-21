@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_crl (WS-A10 cert/token revocation list). Pure stdlib, no server.py/DB/pytest/network.
+# AI-hint: Stdlib unit tests for mios_crl (WS-A10 token and certificate revocation list).
+# AI-related: usr/lib/mios/agent-pipe/mios_crl.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_crl (WS-A10 token/cert revocation list)."""
 

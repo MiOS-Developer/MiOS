@@ -545,7 +545,22 @@ check_surface_parity() {
 check_pod_quadlets() {
     local nb; nb="$(native_bin mios-gen || true)"
     if [[ -n "$nb" ]]; then
-        if "$nb" pod-quadlets --root "$ROOT" --check; then
+        # Rendered Quadlets are build outputs (.gitignore, M9 F1 block): each one is tracked or
+        # git-ignored. One that is neither shows up as untracked after every sync, gets deleted
+        # as debris, and this check then reports it as drift.
+        if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            local rel p loose=""
+            while IFS= read -r rel; do
+                [[ -n "$rel" ]] || continue
+                p="usr/share/containers/systemd/$rel"
+                git -C "$ROOT" ls-files --error-unmatch -- "$p" >/dev/null 2>&1 && continue
+                git -C "$ROOT" check-ignore -q -- "$p" 2>/dev/null && continue
+                loose+=" $p"
+            done < <(env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --list 2>/dev/null)
+            [[ -z "$loose" ]] || _violation "check_pod_quadlets: rendered Quadlet(s) neither tracked nor git-ignored; add each to the M9 F1 block of .gitignore:$loose"
+        fi
+        # env -i: MIOS_* values exported by the calling shell must not bake into the comparison.
+        if env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --check; then
             echo "[98-drift-checks]   Quadlet units in sync with mios.toml SSOT"
             return 0
         else
@@ -600,18 +615,20 @@ PY
 }
 
 check_k3s_workloads() {
-    # The k3s projection (usr/share/mios/k3s-workloads) renders image, port and listen args from the same
-    # mios.toml the pod Quadlets come from; a pod/port change without `mios-gen k3s` leaves it stale. SOFT-skip
-    # without a native mios-gen (off-Linux, or before the catalog is installed).
-    local nb; nb="$(native_bin mios-gen || true)"
+    # `mios-gen k3s --check` holds the pods to the k3s projection: every [pods.*] member is the container of a
+    # [k3s.workloads] record (same image) or is declared in [k3s.pod_projection.not_projected], and the generated
+    # ledger of every member's image and ports is current, so a pod member, image or port changed without
+    # `mios-gen k3s` fails here naming the pod and member. SOFT-skip without a native mios-gen (off-Linux, or
+    # before the catalog is installed); podman is not needed: nothing is read from a running pod.
+    local nb out; nb="$(native_bin mios-gen || true)"
     if [[ -z "$nb" ]]; then
         echo "[98-drift-checks]   k3s workload projection check skipped (no native mios-gen)"
         return 0
     fi
-    if "$nb" k3s --root "$ROOT" --check >/dev/null 2>&1; then
-        echo "[98-drift-checks]   k3s workload manifests in sync with mios.toml SSOT"
+    if out="$("$nb" k3s --root "$ROOT" --check 2>&1)"; then
+        echo "[98-drift-checks]   every [pods.*] member is a k3s workload or declared not projected, and the k3s projection matches mios.toml"
     else
-        _violation "k3s workload manifests (usr/share/mios/k3s-workloads) STALE vs mios.toml ([pods.*]/[containers.*]/[ports]/[k3s.workloads.*]) -- regenerating Quadlets REQUIRES re-running: mios-gen k3s"
+        _violations_from "check_k3s_workloads: " "${out//; /$'\n'}"
     fi
 }
 
@@ -950,6 +967,131 @@ check_container_ports() {
     fi
 }
 
+# --- task_2106: no un-allowlisted residual ${MIOS_*} placeholders in systemd or Quadlet units ---
+check_no_residual_placeholders() {
+    _need_python || return 0
+    local out
+    if out="$(MIOS_RESOLVER_NATIVE=0 python3 - "$ROOT" <<'PYEOF' 2>&1
+import os, re, sys, tomllib
+
+root = sys.argv[1]
+ssot_path = os.path.join(root, "usr/share/mios/mios.toml")
+if not os.path.isfile(ssot_path):
+    print(f"{ssot_path}: missing SSOT")
+    sys.exit(1)
+
+with open(ssot_path, "rb") as fh:
+    data = tomllib.load(fh)
+
+lib_dir = os.path.join(root, "usr/lib/mios")
+if os.path.isdir(lib_dir) and lib_dir not in sys.path:
+    sys.path.insert(0, lib_dir)
+import mios_toml  # noqa: E402
+
+exports = set(mios_toml.emit_exports(mios_toml.derive_ports(data)).keys())
+qr = data.get("build", {}).get("quadlet_render", {})
+render_exts = set(qr.get("extensions") or [])
+rt_directives = set(qr.get("runtime_ref_directives") or [
+    "ExecStart", "ExecStartPre", "ExecStartPost",
+    "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
+])
+gen_marker = qr.get("generated_marker") or "DO NOT EDIT -- regenerate via"
+
+deployed = (
+    os.environ.get("MIOS_DEPLOYED_UNITS") == "1"
+    or os.path.realpath(root) == "/"
+)
+
+# Unescaped ${MIOS_*} (skip systemd $$ shell escapes like $${MIOS_FOO}).
+tok_re = re.compile(r"(?<!\$)\$\{(MIOS_[A-Za-z0-9_]+)(:-[^}]*)?\}")
+quadlet_dirs = ("usr/share/containers/systemd", "etc/containers/systemd")
+scan_dirs = ("usr/lib/systemd/system", *quadlet_dirs)
+
+violations = []
+scanned = 0
+for rel_dir in scan_dirs:
+    base = os.path.join(root, rel_dir)
+    if not os.path.isdir(base):
+        continue
+    is_quadlet_tree = rel_dir in quadlet_dirs
+    for dp, ds, fs in os.walk(base):
+        ds.sort()
+        for fn in sorted(fs):
+            path = os.path.join(dp, fn)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            scanned += 1
+            if "${MIOS_" not in text:
+                continue
+            lines = text.splitlines()
+            is_generated = any(gen_marker in ln for ln in lines[:5])
+            in_service = False
+            has_service_env = False
+            for ln in lines:
+                s = ln.strip()
+                if s.startswith("[") and s.endswith("]"):
+                    in_service = (s == "[Service]")
+                elif in_service and (s.startswith("Environment=") or s.startswith("EnvironmentFile=")):
+                    has_service_env = True
+
+            ext = os.path.splitext(fn)[1].lstrip(".")
+            rel = os.path.relpath(path, root)
+            in_rt = False
+            for lineno, ln in enumerate(lines, 1):
+                s = ln.strip()
+                if s.startswith(("#", ";")):
+                    continue
+                if not in_rt:
+                    directive = s.split("=", 1)[0].strip() if "=" in s else ""
+                    in_rt = has_service_env and (directive in rt_directives)
+                protected = in_rt
+                if not ln.rstrip().endswith("\\"):
+                    in_rt = False
+                for m in tok_re.finditer(ln):
+                    var = m.group(1)
+                    has_default = m.group(2) is not None
+                    # Bare ${MIOS_*} on [Service] Exec* with Environment=/EnvironmentFile=
+                    # is expanded by systemd at runtime (never :- defaults).
+                    if protected and not has_default:
+                        continue
+                    # In a source checkout (non-deployed), systemd render-source units
+                    # under usr/lib/systemd/system whose extension is rendered by stage 34
+                    # may carry SSOT-exported placeholders. So may a Quadlet phase 33 has
+                    # generated here (untracked output) until stage 34 renders it.
+                    if (
+                        not deployed
+                        and is_quadlet_tree == is_generated
+                        and ext in render_exts
+                        and var in exports
+                    ):
+                        continue
+                    if deployed:
+                        reason = "unrendered placeholder in deployed unit tree"
+                    elif is_quadlet_tree or is_generated:
+                        reason = "residual placeholder in rendered/generated Quadlet unit"
+                    elif ext not in render_exts:
+                        reason = f"extension .{ext or '<none>'} is not in [build.quadlet_render].extensions"
+                    else:
+                        reason = f"{var} is not exported by the SSOT"
+                    violations.append(f"{rel}:{lineno}: residual placeholder {m.group(0)} ({reason})")
+
+if violations:
+    print("\n".join(violations))
+    sys.exit(1)
+print(f"no residual un-allowlisted ${{MIOS_*}} placeholders ({scanned} unit/Quadlet files checked)")
+PYEOF
+    )"; then
+        echo "[98-drift-checks]   $out"
+    else
+        _violations_from "" "$out"
+    fi
+}
+
 # --- ADR-0012 (floats from the SSOT): no [ports].*_internal equals its published sibling ---
 # The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
 check_internal_ports_distinct() {
@@ -1000,6 +1142,7 @@ check_no_bare_port_literals() {
     echo "[98-drift-checks]   ${out}"
 }
 
+# --- validate the dotfiles registry schema and default values ---
 check_dotfiles_registry_schema() {
     # task 2037: the [dotfiles.registry.*] invariants fail at build time, not first run.
     local bin; bin="$(native_bin miosd "${MIOS_MIOSD_BIN:-}")" || {
@@ -2630,6 +2773,7 @@ check_portal_product() {
 }
 
 # Hex-literal-leak (task_2036): no [colors] palette #RRGGBB outside theme templates/fixtures/[security.hex_literal_allowlist].
+# --- forbid unmanaged palette hex literals outside theme sources and allowlists ---
 check_hex_literal_leak() {
     _need_python || return 0
     local out
@@ -4867,7 +5011,7 @@ check_native_twinless() {
         return; }
     local ids; ids="$("$bin" drift-check --list 2>&1 | sed -nE 's/^[[:space:]]*[0-9]+\.[[:space:]]+(check_[a-z0-9_]+)[[:space:]].*/\1/p')"
     [[ -n "$ids" ]] || { _violation "miosd drift-check --list named no Check -- an empty registry is not a pass"; return; }
-    local twins; twins="$(sed -n '/^main() {/,/^}/p' "$_self_dir/$(basename "$_self")" | sed -nE 's/^[[:space:]]+(check_[a-z0-9_]+)[[:space:]]*$/\1/p')"
+    local twins; twins="$(sed -n '/^main() {/,/^}/p' "$_self_dir/$(basename "$_self")" | sed -nE 's/^[[:space:]]+(_run_check[[:space:]]+)?(check_[a-z0-9_]+)[[:space:]]*$/\2/p')"
     local id out ran=0 twinned=0
     for id in $ids; do
         if grep -qxF -- "$id" <<<"$twins"; then twinned=$((twinned + 1)); continue; fi
@@ -5183,6 +5327,7 @@ main() {
     _run_check check_converge_ssot
     _run_check check_hummingbird
     _run_check check_container_ports
+    _run_check check_no_residual_placeholders
     _run_check check_internal_ports_distinct
     _run_check check_bootstrap_sync
     _run_check check_templates_parity
@@ -5418,6 +5563,8 @@ main() {
     _run_check check_pipeline_numbering
     _run_check check_value_aliases
     _run_check check_alias_derivation_parity
+    _run_check check_shared_address_ha
+    _run_check check_plane_boundary
 
     _run_check check_no_hardcoded_ssot_literal
     _run_check check_bash_phase_ratchet
@@ -5461,6 +5608,7 @@ main() {
     _run_check check_llms_txt
     _run_check check_native_workspace_gated
     _run_check check_units_generated
+    _run_check check_no_new_task_tests
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
@@ -6267,6 +6415,33 @@ check_doc_near_duplicates() {
     echo "[98-drift-checks]   every design document and shipped document pair is distinct"
 }
 
+# --- no new per-task test file: tests/test-task-* only shrinks, toward one suite per domain ---
+check_no_new_task_tests() {
+    echo "[98-drift-checks] tests/test-task-* files do not exceed [tests].max_task_test_files"
+    local toml="$ROOT/usr/share/mios/mios.toml" max files n over newest
+    max="$(awk '/^\[tests\]/{m=1;next} /^\[/{m=0} m&&/^max_task_test_files[ ]*=/{print $3}' "$toml" 2>/dev/null)"
+    if [[ ! "$max" =~ ^[0-9]+$ ]]; then
+        _violation "[tests].max_task_test_files is missing or not a non-negative integer in mios.toml, so nothing bounds tests/test-task-* files"
+        return
+    fi
+    # Tracked and untracked alike: a file that is not yet staged is still a new file.
+    if ! files="$(cd "$ROOT" && { git ls-files -- 'tests/test-task-*' && git ls-files --others -- 'tests/test-task-*'; } 2>&1)"; then
+        _violation "could not list tests/test-task-* with git ls-files: ${files:-no message}"
+        return
+    fi
+    files="$(sort -u <<<"$files" | while IFS= read -r f; do [[ -n "$f" && -e "$ROOT/$f" ]] && printf '%s\n' "$f"; done)"
+    n=0; [[ -n "$files" ]] && n="$(wc -l <<<"$files")"
+    if (( n > max )); then
+        over=$(( n - max ))
+        # Name the newcomers: untracked files first, then the most recently added tracked ones.
+        newest="$(cd "$ROOT" && { git ls-files --others -- 'tests/test-task-*'; git log --diff-filter=A --name-only --format= -n 40 -- 'tests/test-task-*'; } 2>/dev/null \
+            | awk 'NF && !seen[$0]++' | head -n "$over" | paste -sd' ' -)"
+        _violation "$n tests/test-task-* files exceed [tests].max_task_test_files=$max -- add the cases to the suite for their domain (for a drift check: tests/test-drift-gate.py) instead of a new per-task file: ${newest:-newest files unknown}"
+        return
+    fi
+    echo "[98-drift-checks]   $n tests/test-task-* files <= $max"
+}
+
 # --- every tracked file is present and readable, so no corpus-scanning gate drops one in silence ---
 check_tracked_readable() {
     echo "[98-drift-checks] every tracked file is present and readable, so no corpus-scanning gate drops one in silence"
@@ -6312,7 +6487,7 @@ check_adr_index() {
     echo "[98-drift-checks]   $out"
 }
 
-# --- every SQL table declared in schema-init.sql has a reader or a writer, or a registered reason ---
+# --- no tracked backup, retry-test or Python bytecode files under usr/libexec/mios ---
 check_libexec_build_cruft() {
     echo "[98-drift-checks] no tracked *.bak, *.retrytest* or __pycache__ under usr/libexec/mios"
     local hits; hits="$(git -C "$ROOT" ls-files -- usr/libexec/mios 2>/dev/null \
@@ -6365,6 +6540,7 @@ check_mios_atlas() {
 check_node_pool() { _run_py_check check_node_pool "tools/check-ssot.py node-pool" ""; }
 check_port_fallbacks() { _run_py_check check_port_fallbacks "tools/check-ssot.py port-fallbacks" ""; }
 check_role_ssot() { _run_py_check check_role_ssot "tools/check-ssot.py role-ssot" ""; }
+check_plane_boundary() { _run_py_check check_plane_boundary "tools/check-plane-boundary.py" ""; }
 check_blade_karg() { _run_deployment_projection blade-karg; }
 check_firstboot_provisioners() { _run_py_check check_firstboot_provisioners "tools/check-runtime.py firstboot-provisioners"; }
 check_desktop_launchers() {
@@ -6424,6 +6600,21 @@ check_no_inert_ssot_tables() {
         echo "[98-drift-checks]   every mios.toml SSOT table has an access-shaped consumer or sits in the shrink-only [ssot_tables] register"
     else
         _violations_from "" "$out"
+    fi
+}
+
+# --- every shared svc: name declares how it stays available ([tailscale.availability]) ---
+check_shared_address_ha() {
+    local bin; bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_shared_address_ha could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    local out
+    if out="$("$bin" shared-address-ha --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   ${out}"
+    else
+        _violations_from "check_shared_address_ha: " "$out"
     fi
 }
 
@@ -6496,7 +6687,7 @@ check_blade_reconcile_schema() {
 }
 
 # Law 15 mirror: mios.toml [bootstrap.sync]. Authority is mios.git.
-# --- bootstrap repository sync: shared files in MiOS-bootstrap match main repository SSOT ---
+# --- check templates resolve the same placeholders and defaults from the system SSOT ---
 check_templates_parity() {
     _need_python || return 0
     local out; out="$(python3 "$ROOT/tools/templates-parity.py" --root "$ROOT" 2>&1)" || {

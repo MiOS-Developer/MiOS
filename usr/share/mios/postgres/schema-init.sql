@@ -1499,6 +1499,56 @@ CREATE TABLE IF NOT EXISTS manifest_leaf (
 CREATE INDEX IF NOT EXISTS manifest_leaf_emb_hnsw
     ON manifest_leaf USING hnsw (emb vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 
+-- ── PostgreSQL LISTEN/NOTIFY reactive event bus (task_3220) ──────────────────
+-- Emits compact, secret-free JSON metadata (table, op, id, status, ts) on row
+-- mutations so background daemons wake reactively without HTTP polling loops.
+-- Payload intentionally omits args, notes, title, passport, and any secret fields.
+CREATE OR REPLACE FUNCTION mios_notify_table_change() RETURNS TRIGGER AS $$
+DECLARE
+    target_channel text;
+    row_id         text;
+    row_status     text;
+    payload        text;
+BEGIN
+    target_channel := COALESCE(NULLIF(TG_ARGV[0], ''), 'mios_agent_events');
+    IF (TG_OP = 'DELETE') THEN
+        row_id     := OLD.id::text;
+        row_status := OLD.status::text;
+    ELSE
+        row_id     := NEW.id::text;
+        row_status := NEW.status::text;
+    END IF;
+
+    payload := json_build_object(
+        'table',  TG_TABLE_NAME,
+        'op',     TG_OP,
+        'id',     row_id,
+        'status', row_status,
+        'ts',     to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+    )::text;
+
+    PERFORM pg_notify(target_channel, payload);
+    IF target_channel <> 'mios_agent_events' THEN
+        PERFORM pg_notify('mios_agent_events', payload);
+    END IF;
+
+    IF (TG_OP = 'DELETE') THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS mios_tasks_notify_trigger ON tasks;
+CREATE TRIGGER mios_tasks_notify_trigger
+    AFTER INSERT OR UPDATE OR DELETE ON tasks
+    FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change('mios_tasks_changed');
+
+DROP TRIGGER IF EXISTS mios_pending_action_notify_trigger ON pending_action;
+CREATE TRIGGER mios_pending_action_notify_trigger
+    AFTER INSERT OR UPDATE OR DELETE ON pending_action
+    FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change('mios_pending_action_changed');
+
 -- ===== Consumer manifest (task_941) =====
 -- One line per table that code really reads or writes: `-- consumer: <table> <file>`.
 -- tools/check-testhygiene.py schema-consumers verifies each named tracked file addresses

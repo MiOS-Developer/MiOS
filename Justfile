@@ -90,6 +90,11 @@ preflight:
         "$bin" build --root .; \
     fi
 
+# Release-only admission; does not run the build or modify the checkout.
+[positional-arguments]
+release-prep evidence +hosts:
+    @python3 ./tools/check-release-readiness.py "$@"
+
 check-build-urls:
     @./tools/check-build-urls.sh
 
@@ -317,7 +322,7 @@ build: preflight flight-status
     _rpm_secret=""; if [ "${MIOS_BUILD_RPM_SIGNING:-required}" != skip ] || [ -n "${MIOS_RPM_SIGNING_KEY_FILE:-}" ]; then \
         _rpm_secret="--secret $(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
+    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
         --build-arg MIOS_SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" --cap-add all --device /dev/fuse \
         $_gh_secret \
         $_rpm_secret $_mod_secret \
@@ -351,6 +356,7 @@ build-core:
 ps5: build
     _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get ps5 "$1"; }; \
     podman build --retry 5 --retry-delay 3s --network=host \
+        --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
         --build-arg BASE_IMAGE={{LOCAL}} \
         --build-arg KERNEL_IMAGE="$(_get kernel_image)" \
         --build-arg STAGE1_BUILDER="$(_get stage1_builder)" \
@@ -378,7 +384,7 @@ build-logged: artifact
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
+    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
         --build-arg MIOS_SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" \
         $_gh_secret \
         --secret "$_rpm_mount" $_mod_secret \
@@ -403,7 +409,7 @@ build-verbose: artifact
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
     _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
+    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
         --build-arg MIOS_SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" \
         $_gh_secret \
         --secret "$_rpm_mount" $_mod_secret \

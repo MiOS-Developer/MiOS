@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_dci (refactor R6 DCI extraction). Pure stdlib, no server.py/DB/httpx-network/pytest.
+# AI-hint: Stdlib unit tests for mios_dci (refactor R6 DCI extraction).
+# AI-related: usr/lib/mios/agent-pipe/mios_dci.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_dci (refactor R6)."""
 

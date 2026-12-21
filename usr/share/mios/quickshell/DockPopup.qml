@@ -195,7 +195,7 @@ QS.Scope {
         hidePreviewImmediate()
         menuEntry = opts.entry || null
         const rawId = String(opts.appId || (opts.entry ? (opts.entry.id || opts.entry.appId) : "") || "")
-        menuAppId = DockLamp.canonAppId(rawId)
+        menuAppId = menuEntry && menuEntry.runtimeOnly ? "" : DockLamp.canonAppId(rawId)
         menuTitle = String(opts.title || (opts.entry ? opts.entry.name : "") || menuAppId || "Application")
         menuIcon = String(opts.icon || (opts.entry ? opts.entry.icon : "") || menuAppId)
         menuWindows = Array.isArray(opts.windows) ? opts.windows : []

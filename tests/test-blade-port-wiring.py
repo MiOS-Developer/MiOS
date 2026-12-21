@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.
-# AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-guacd.container, usr/share/containers/systemd/mios-guacamole.container, usr/share/containers/systemd/mios-pxe-hub.container
+# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service
 # AI-doc: usr/share/doc/mios/manual/tests.md
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import sys
 import tomllib
 import xml.etree.ElementTree as ET
@@ -16,6 +20,126 @@ UNITS = ROOT / "usr/lib/systemd/system"
 
 def directive(text: str, key: str) -> list[str]:
     return [m.group(1).strip() for m in re.finditer(rf"^{key}=(.*)$", text, re.M)]
+
+
+class DeployedK3s(unittest.TestCase):
+    """Exercise the split build context and image root without starting any unit."""
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and all(shutil.which(x) for x in
+                         ("miosd", "mios-gen", "mios-unit-gen", "mios-render-quadlets", "systemd-analyze"))
+                         and Path("/usr/lib/systemd/system-generators/podman-system-generator").is_file(),
+                         "requires MiOS-DEV native tools and Quadlet")
+    def test_image_argv_and_roles(self):
+        self.assertIn("MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh", (ROOT / "Containerfile").read_text())
+        with tempfile.TemporaryDirectory(prefix="mios-k3s-bake-") as tmp:
+            build, image = Path(tmp, "build"), Path(tmp, "image")
+            toml = Path("usr/share/mios/mios.toml")
+            for base in (build, image):
+                (base / toml).parent.mkdir(parents=True)
+                shutil.copy(ROOT / toml, base / toml)
+            shutil.copytree(ROOT / "usr/lib/sysusers.d", build / "usr/lib/sysusers.d")
+            scripts = build / "automation"
+            shutil.copytree(ROOT / "automation/lib", scripts / "lib")
+            generate, render, fanout = ("33-generate-quadlets.sh", "34-render-quadlets.sh", "48-mios-dropin-fanout.sh")
+            for name in (generate, render, fanout):
+                shutil.copy(ROOT / "automation" / name, scripts / name)
+            out = image / "usr/share/containers/systemd"
+            out.mkdir(parents=True)
+            system = image / "usr/lib/systemd/system"
+            system.mkdir(parents=True)
+            for name in ("mios-node.service", "mios-opencode-gateway.service"):
+                shutil.copy(UNITS / name, system / name)
+            env = dict(PATH=os.environ["PATH"], HOME=tmp, MIOS_ROOT=str(build),
+                       MIOS_QUADLET_DEPLOY_ROOT=str(image), MIOS_VENDOR_TOML=str(build / toml),
+                       MIOS_UNIT_REF=str(ROOT / "tools/mios-unit-ref.py"),
+                       MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE=tmp,
+                       MIOS_BUILD_QUADLET_RENDER_GENERATED_MODE="off",
+                       QUADLET_UNIT_DIRS=str(out))
+
+            def run(*cmd, ok=True, extra=None, error=None):
+                res = subprocess.run(cmd, env=env | (extra or {}), capture_output=True, text=True, timeout=120)
+                self.assertEqual(res.returncode == 0, ok, (cmd, res.stdout[-500:], res.stderr[-800:]))
+                if error:
+                    self.assertIn(error, res.stderr)
+                return res.stdout
+
+            run("mios-unit-gen", "blade-dropins", "--root", build)
+            shutil.copytree(build / "usr/share/mios/dropins", image / "usr/share/mios/dropins")
+            run("bash", scripts / generate)
+            run("bash", scripts / fanout)
+            unit = out / "mios-k3s.container"
+            template = unit.read_text()
+            self.assertIn("${MIOS_PORTS_K3S_API:-", template)
+            ports = tomllib.loads((build / toml).read_text())["ports"]
+            default = ports["k3s_api"]
+            piper = out / "mios-piper.container"
+            webui = out / "mios-open-webui.container"
+            self.assertIn("${MIOS_PORTS_PIPER", piper.read_text())
+            self.assertIn("${MIOS_PORTS_OPEN_WEBUI_APP", webui.read_text())
+            for port in (default, 18450):
+                unit.write_text(template)
+                extra = {} if port == default else {"MIOS_PORTS_K3S_API": str(port)}
+                run("bash", scripts / render, extra=extra)
+                # PS5 journal showed these exact input templates reached the two apps.
+                self.assertIn(f"--port {ports['piper']}", directive(piper.read_text(), "Exec")[0])
+                self.assertNotIn("${MIOS_PORTS_PIPER", piper.read_text())
+                self.assertIn(f"PORT={ports['open_webui_app']}", webui.read_text())
+                self.assertNotIn("${MIOS_PORTS_OPEN_WEBUI_APP", webui.read_text())
+                node = (system / "mios-node.service").read_text()
+                gateway = (system / "mios-opencode-gateway.service").read_text()
+                self.assertIn(f"MIOS_PORTS_NODE={ports['node']}", node)
+                self.assertIn(f"MIOS_AI_ENDPOINT=http://127.0.0.1:{ports['agent_pipe']}/v1", node)
+                self.assertIn(f"MIOS_PORTS_OPENCODE_GATEWAY={ports['opencode_gateway']}", gateway)
+                self.assertIn("MIOS_OPENCODE_HOST=127.0.0.1", gateway)
+                self.assertNotIn("${MIOS_PORTS", node + gateway)
+                dest = image / str(port)
+                dest.mkdir()
+                run("/usr/lib/systemd/system-generators/podman-system-generator", "-no-kmsg-log", dest)
+                service = (dest / "mios-k3s.service").read_text()
+                argv = directive(service, "ExecStart")[0].split()
+                self.assertEqual([x for x in argv if x.startswith("--https-listen-port")],
+                                 [f"--https-listen-port={port}"])
+            for invalid in ("0", "65536", "${UNRESOLVED}", "not-a-number"):
+                unit.write_text(template)
+                run("bash", scripts / render, extra={"MIOS_PORTS_K3S_API": invalid}, ok=False)
+
+            # A renderer reporting success is not proof the final profile is usable.
+            unit.write_text(template)
+            run("bash", scripts / render)
+            for path, port, unrendered in (
+                (piper, f"--port {ports['piper']}", "--port ${MIOS_PORTS_PIPER:-8179}"),
+                (webui, f"PORT={ports['open_webui_app']}", "PORT=${MIOS_PORTS_OPEN_WEBUI_APP:-8230}"),
+            ):
+                good = path.read_text()
+                self.assertIn(port, good)
+                path.write_text(good.replace(port, unrendered))
+                run("bash", scripts / render, ok=False, error=f"{path}: final Quadlet",
+                    extra={"MIOS_RENDER_QUADLETS_BIN": shutil.which("true")})
+                path.write_text(good)
+
+            # Use the actual fan-out and generated marker conditions in an isolated namespace.
+            marker = "/etc/rancher/k3s/mios-agent-role"
+            caps = "/etc/mios/blade.d/"
+            for name, text, required in (
+                ("mios-k3s", service, {caps + "controller", caps + "service-plane", "!" + marker}),
+                ("k3s", (UNITS / "k3s.service").read_text(), {caps + "service-plane", "!" + marker}),
+                ("k3s-agent", (UNITS / "k3s-agent.service").read_text(), {caps + "service-plane", marker}),
+            ):
+                paths = directive(text, "ConditionPathExists")
+                for drop in (system / (name + ".service.d")).glob("50-blade-*.conf"):
+                    paths += directive(drop.read_text(), "ConditionPathExists")
+                self.assertEqual(set(paths), required)
+                for role, files in (("seat", []), ("agent", [caps + "service-plane", marker]),
+                                    ("server", [caps + "service-plane", caps + "controller"]),
+                                    ("hybrid-agent", [caps + "service-plane", caps + "controller", marker])):
+                    base = image / role
+                    for path in files:
+                        target = base / path.lstrip("/")
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.touch()
+                    conditions = ["ConditionPathExists=" + p.replace("/etc/", str(base) + "/etc/") for p in paths]
+                    allowed = role == "server" if name != "k3s-agent" else role in ("agent", "hybrid-agent")
+                    run("systemd-analyze", "condition", *conditions, ok=allowed)
 
 
 class BladePortWiring(unittest.TestCase):
@@ -56,8 +180,10 @@ class BladePortWiring(unittest.TestCase):
         self.assertIn("/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z", volumes)
         self.assertEqual([v for v in volumes if "server/manifests" in v], [])
         # An older K3s file in /etc still mounts this folder there.
-        shipped = {p.name for p in (ROOT / "usr/share/mios/k3s-manifests").iterdir()}
-        self.assertEqual(shipped, {"README.md"})
+        manifests = ROOT / "usr/share/mios/k3s-manifests"
+        shipped = {p.relative_to(manifests).as_posix() for p in manifests.rglob("*")
+                   if p.is_file() or p.is_symlink()}
+        self.assertEqual(shipped, {"README.md", "generated/tailscale/README.md"})
         native = self.units["k3s.service"]["Unit"]
         self.assertEqual(native["Conflicts"], "mios-k3s.service")
         self.assertIn("mios-k3s.service", native["After"].split())  # one stops before the other starts

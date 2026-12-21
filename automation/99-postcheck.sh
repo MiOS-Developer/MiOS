@@ -742,6 +742,25 @@ if [[ -d "$_lbi_dir" ]]; then
 fi
 fi
 
+if [[ -x /usr/libexec/mios/mios-render-quadlets && -d /usr/share/containers/systemd ]]; then
+    mios_log "Validate QUADLET-RENDERED: image units carry no unbaked placeholders"
+    _rq_out="$(env -i PATH="$PATH" HOME="${HOME:-/root}" /usr/libexec/mios/mios-render-quadlets --root / --check 2>&1)" \
+        || { printf '%s\n' "$_rq_out" >&2; die "QUADLET-RENDERED: mios-render-quadlets --root / --check failed"; }
+    if ! printf '%s\n' "$_rq_out" | grep -q '(0 would change at bake)'; then
+        printf '%s\n' "$_rq_out" >&2
+        die "QUADLET-RENDERED: unrendered placeholders remain on / (34-render-quadlets.sh must target / during image bake)"
+    fi
+    mios_ok "QUADLET-RENDERED: 0 unrendered units on /"
+fi
+
+if [[ -f /usr/lib/systemd/system/mios-secret-init.service ]] && command -v systemctl >/dev/null 2>&1; then
+    if grep -qsE '^[[:space:]]*enable[[:space:]]+mios-secret-init\.service' /usr/lib/systemd/system-preset/90-mios.preset; then
+        _si_state="$(systemctl --root=/ is-enabled mios-secret-init.service 2>/dev/null || true)"
+        [[ "$_si_state" == "enabled" ]] || die "PRESET-ENABLE: mios-secret-init.service is '${_si_state}' despite 90-mios.preset enable"
+        mios_ok "PRESET-ENABLE: mios-secret-init.service is enabled"
+    fi
+fi
+
 mios_ok "Validation successful"
 exit 0
 

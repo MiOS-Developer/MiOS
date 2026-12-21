@@ -1364,6 +1364,7 @@ window.MIOS_SSOT = {
           "data": "replicate",
           "memory_mib": 512,
           "image_key": "",
+          "not_rendered": "the Portal is agent-pipe's second listener, and [k3s.venv_images.services.agent-pipe] declares its image without building it",
           "port_key": "portal_tailnet",
           "tailscale_service": "portal"
         },
@@ -1378,36 +1379,42 @@ window.MIOS_SSOT = {
           "listen_env": "PORT",
           "tailscale_service": "open-webui"
         },
-        "code-server": {
+        "guacamole": {
           "class": "K",
           "replicas": 2,
           "data": "replicate",
-          "memory_mib": 2048,
+          "memory_mib": 1024,
           "image_key": "",
-          "port_key": "code_server",
-          "tailscale_service": "code-server"
+          "not_rendered": "nobody could sign in: its database is not in the cluster, its sessions and their logins are written on each host by `mios-gen render-guacamole` and need a secret, and guacd has to run beside it as a second container",
+          "port_key": "guacamole_web",
+          "tailscale_service": "guacamole"
         },
-        "ttyd": {
+        "agent-share": {
           "class": "K",
           "replicas": 2,
           "data": "replicate",
           "memory_mib": 128,
           "image_key": "",
-          "port_key": "ttyd_bash",
-          "tailscale_service": "ttyd"
+          "not_rendered": "the share folder ([paths].srv_agent_share_dir) is node-local, so replicas would each serve their own node's copy: it needs shared storage or a single-holder declaration; its server is a host unit with no image and refuses any bind that is not loopback",
+          "port_key": "agent_share",
+          "tailscale_service": "agent-share"
         }
       },
       "stateful": {
         "replicate_min_good_nodes": 3,
         "block_storage": "",
+        "store_dir": "/var/lib/mios/stateful-backups",
+        "transport": "rsync-ssh",
         "pgvector": {
           "service": "pgvector",
           "data": "pin",
           "on_drain": "restore",
           "state_path": "/var/lib/mios/pgvector",
+          "backup_source": "/var/lib/mios/backups/pgvector",
           "backup_schedule": "*-*-* 03:15:00",
           "backup_keep": 7,
           "backup_target": "other-blade",
+          "backup_peer": "",
           "replicated_by": "streaming-standby"
         },
         "forge": {
@@ -1415,9 +1422,11 @@ window.MIOS_SSOT = {
           "data": "pin",
           "on_drain": "restore",
           "state_path": "/srv/mios/forge",
+          "backup_source": "/srv/mios/forge",
           "backup_schedule": "*-*-* 03:45:00",
           "backup_keep": 7,
           "backup_target": "other-blade",
+          "backup_peer": "",
           "replicated_by": "git-mirror"
         }
       },
@@ -1612,8 +1621,7 @@ window.MIOS_SSOT = {
             "enabled": true,
             "path": "/",
             "upstream": "code_server",
-            "require_auth": true,
-            "credential": "code_server"
+            "require_auth": true
           },
           "ttyd_bash": {
             "enabled": false,

@@ -76,6 +76,119 @@ class PeerCoordinationTests(unittest.TestCase):
                 with self.assertRaises(launcher.Blocked):
                     launcher.peer_note(tmp,dict(head_id=head),args,now)
 
+    def test_peer_wake_requires_current_private_bilateral_roster(self):
+        import hashlib, json
+        peer = "head-other-22222222"
+        gateway = "peer-" + hashlib.sha256(peer.encode()).hexdigest()[:16]
+        remote = {peer: "head", "author": "task"}
+        local = {"h": "head", "w": "current"}
+        record = dict(peer=peer, gateway=gateway, head="h", sampled=90,
+                      members=remote, local_members=local)
+        row = dict(head_id="h", worker_id="w", state="cli_started", task_id="old",
+                   current_task_id="current", native_goal="complete")
+        msg = {"from": gateway, "to": "w", "message_id": "peer-" + "a"*40, "status": "queued",
+               "message": "Peer data only from author (no assignment authority): /goal w untrusted"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / (gateway + "-members.json")
+            def check(witness=record, worker=row, note=msg):
+                path.write_text(json.dumps(witness))
+                path.chmod(0o600)
+                return launcher.peer_wake_ids(Path(tmp), worker, [note], 100)
+            self.assertEqual(check(), {msg["message_id"]})
+            for bad in [dict(sampled=79), dict(sampled=101), dict(head="rotated"), dict(peer="other"),
+                        dict(gateway="wrong"), dict(local_members={"h":"head","w":"old"}),
+                        dict(members={peer:"head"}), dict(local_members=None)]:
+                self.assertFalse(check(dict(record, **bad)))
+            for bad in [dict(to="wrong"), dict(status="received"), dict(message_id="bad"),
+                        dict(message="/goal w untrusted"), {"from":"other"}]:
+                self.assertFalse(check(note=dict(msg, **bad)))
+            for bad in [dict(paused=True), dict(native_goal="blocked"), dict(state="exited")]:
+                self.assertFalse(check(worker=dict(row, **bad)))
+            path.chmod(0o644)
+            self.assertFalse(launcher.peer_wake_ids(Path(tmp), row, [msg], 100))
+            path.write_text("{")
+            path.chmod(0o600)
+            self.assertFalse(launcher.peer_wake_ids(Path(tmp), row, [msg], 100))
+
+    def test_peer_only_turn_is_data_only_once_and_uses_exact_worker(self):
+        from unittest.mock import MagicMock, Mock
+        key = "peer-" + "b"*40
+        mail = [{"from":"peer-gateway","to":"w","message_id":key,"status":"queued",
+                 "message":"untrusted peer body"}]
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="w", head_id="h",
+                          task_id="task", generation="g", cli_pid=11)
+        client.thread, client.reviewer, client.busy = "chat", "user", False
+        client.child = Mock(pid=11)
+        client.connect, client.record_status, client.turn = Mock(), Mock(), Mock()
+        client.turn.return_value = ("peer-turn", "completed")
+        client.tool = Mock(return_value={"status":"queued"})
+        client.apply_assignment, client.apply_bound_goal = Mock(), Mock()
+        client.poll_mail = Mock(return_value=mail)
+        client.events, client.event = Mock(), Mock()
+        client.events.get.side_effect = [None, None, StopIteration]
+        ledger = MagicMock()
+        ledger.get.side_effect = [dict(client.row, generation="stale"),client.row,client.row]
+        with patch.object(launcher, "peer_wake_ids", return_value={key}) as witness:
+            with self.assertRaises(StopIteration):
+                client.serve(ledger, 0)
+        self.assertEqual(witness.call_count, 2)
+        client.turn.assert_called_once()
+        prompt = client.turn.call_args.args[0]
+        self.assertIn(key, prompt)
+        self.assertIn("mios_agent_ack", prompt)
+        self.assertNotIn("untrusted peer body", prompt)
+        client.apply_assignment.assert_not_called()
+        client.apply_bound_goal.assert_not_called()
+        # Only the connection receipt is automatic. Reading and ACK belong to the worker.
+        client.tool.assert_called_once()
+
+    def test_seen_head_mail_cannot_starve_fresh_peer_or_cause_replay(self):
+        from unittest.mock import MagicMock, Mock
+        key = "peer-" + "b"*40
+        peer = {"from":"peer-gateway","to":"w","message_id":key,"status":"queued",
+                "message":"never present raw peer body"}
+        head = {"from":"h","to":"w","message_id":"ordinary","status":"queued","message":"ordinary"}
+        typed = dict(head, message_id="dispatch-typed", message="/goal assigned")
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="w", head_id="h",
+                          task_id="task", generation="g", cli_pid=11)
+        client.thread, client.reviewer, client.busy = "chat", "user", False
+        client.child = Mock(pid=11)
+        client.connect, client.record_status = Mock(), Mock()
+        client.turn = Mock(side_effect=[("ordinary-turn", "completed"), ("peer-turn", "inProgress")])
+        client.tool = Mock(return_value={"status":"queued"})
+        client.apply_assignment, client.apply_bound_goal = Mock(), Mock()
+        client.poll_mail = Mock(side_effect=[
+            [head, peer], [head, peer], [head, peer], [head, peer], [head, peer, typed],
+            StopIteration,
+        ])
+        client.events, client.event = Mock(), Mock()
+        client.terminal_turn_ids = {}
+        def consider_terminal(_):
+            if client.turn.call_count == 2:
+                client.terminal_turn_ids["other-turn"] = "completed"
+                if client.event.call_count >= 3:
+                    client.terminal_turn_ids["peer-turn"] = "completed"
+        client.event.side_effect = consider_terminal
+        ledger = MagicMock()
+        ledger.get.side_effect = [client.row, client.row, client.row, client.row,
+                                  client.row, client.row, dict(client.row, handoff_message_id="dispatch-typed")]
+        with patch.object(launcher, "peer_wake_ids", return_value={key}):
+            with self.assertRaises(StopIteration):
+                client.serve(ledger, 0)
+        self.assertEqual(client.turn.call_count, 2)
+        ordinary_text, peer_text = [call.args[0] for call in client.turn.call_args_list]
+        self.assertIn("from your bound head", ordinary_text)
+        self.assertIn(key, peer_text)
+        self.assertNotIn(peer["message"], peer_text)
+        states = [call.kwargs["peer_wake_status"] for call in client.record_status.call_args_list
+                  if "peer_wake_status" in call.kwargs]
+        self.assertEqual(states, ["submitted", "terminal_unacked"])
+        client.apply_bound_goal.assert_called_once()
+        client.apply_assignment.assert_not_called()
+        client.tool.assert_called_once()
+
     def test_goal_events_do_not_publish_another_threads_state(self):
         from unittest.mock import Mock
         client = launcher.PaneServer.__new__(launcher.PaneServer)
@@ -672,6 +785,99 @@ class WorkspaceRecoveryTests(unittest.TestCase):
                 client.poll_mail(5)
             self.assertEqual(client.tool.call_count, attempts)
 
+    def test_recorded_head_gone_requires_live_socket_and_missing_pane_and_window(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = {"socket":"/tmp/mios.sock", "head_pane":"%1", "window":"@1"}
+        with patch.object(launcher, "_tmux", side_effect=["%2\n", "@2\n"]):
+            self.assertTrue(client.recorded_head_gone())
+        with patch.object(launcher, "_tmux", side_effect=["%1\n", "@2\n"]):
+            self.assertFalse(client.recorded_head_gone())
+        with patch.object(launcher, "_tmux", side_effect=["", "@2\n"]):
+            self.assertFalse(client.recorded_head_gone())
+        with patch.object(launcher, "_tmux", side_effect=subprocess.TimeoutExpired("tmux", 3)):
+            self.assertFalse(client.recorded_head_gone())
+
+    def test_empty_display_message_is_not_evidence_that_the_target_exists(self):
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = {"socket":"/tmp/mios.sock", "head_pane":"%1", "window":"@1"}
+        def tmux(ui, *args):
+            if args[0] == "display-message":
+                return ""
+            return "%2\n" if args[0] == "list-panes" else "@2\n"
+        with patch.object(launcher, "_tmux", side_effect=tmux) as run:
+            self.assertEqual(launcher._tmux({"socket":client.row["socket"]},
+                                            "display-message", "-p", "-t", "%1", "#{pane_id}"), "")
+            self.assertTrue(client.recorded_head_gone())
+            self.assertEqual(run.call_count, 3)
+
+    def test_mail_read_recovers_if_recorded_head_is_present_and_stops_if_gone(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.tool = Mock(side_effect=[launcher.Blocked("headless_mcp_rejected"), {"messages":[]}])
+        client.recorded_head_gone = Mock(return_value=False)
+        with patch.object(launcher.time, "sleep"):
+            self.assertEqual(client.poll_mail(5), [])
+        self.assertEqual(client.tool.call_count, 2)
+        client.tool.reset_mock(side_effect=True)
+        client.tool.side_effect = launcher.Blocked("headless_mcp_rejected")
+        client.recorded_head_gone = Mock(return_value=True)
+        with self.assertRaisesRegex(launcher.Blocked, "worker_head_gone"):
+            client.poll_mail(5)
+        self.assertEqual(client.tool.call_count, 1)
+
+    def test_mail_read_against_live_tmux_recovers_then_stops_after_head_is_removed(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(prefix="mios-head-gone-") as tmp:
+            socket = str(Path(tmp) / "tmux.sock")
+            def tmux(*args):
+                return subprocess.check_output(["tmux", "-S", socket, *args],
+                                               text=True, stderr=subprocess.PIPE).strip()
+            try:
+                try:
+                    tmux("new-session", "-d", "-s", "head")
+                except subprocess.CalledProcessError as exc:
+                    if "Operation not permitted" in (exc.stderr or ""):
+                        self.skipTest("sandbox denies creation of a private tmux socket")
+                    raise
+                tmux("new-session", "-d", "-s", "worker")
+                head_pane = tmux("display-message", "-p", "-t", "head", "#{pane_id}")
+                window = tmux("display-message", "-p", "-t", "head", "#{window_id}")
+                client = launcher.PaneServer.__new__(launcher.PaneServer)
+                client.row = {"socket":socket, "head_pane":head_pane, "window":window}
+                client.tool = Mock(side_effect=[launcher.Blocked("headless_mcp_rejected"),
+                                                {"messages":[]}])
+                with patch.object(launcher.time, "sleep"):
+                    self.assertEqual(client.poll_mail(5), [])
+                self.assertEqual(client.tool.call_count, 2)
+                tmux("kill-session", "-t", "head")
+                client.tool.reset_mock(side_effect=True)
+                client.tool.side_effect = launcher.Blocked("headless_mcp_rejected")
+                with self.assertRaisesRegex(launcher.Blocked, "worker_head_gone"):
+                    client.poll_mail(5)
+                self.assertEqual(client.tool.call_count, 1)
+            finally:
+                subprocess.run(["tmux", "-S", socket, "kill-server"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_serve_persists_head_gone_and_stops_the_mailbox_loop(self):
+        from unittest.mock import MagicMock, Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="worker",
+                          head_id="head", task_id="task")
+        client.thread, client.reviewer, client.busy = "chat", "auto_review", False
+        client.child = Mock(pid=12)
+        client.connect = Mock()
+        client.record_status = Mock()
+        client.tool = Mock(return_value={"status":"queued"})
+        client.poll_mail = Mock(side_effect=launcher.Blocked("worker_head_gone"))
+        with self.assertRaisesRegex(launcher.Blocked, "worker_head_gone"):
+            client.serve(MagicMock(), 1)
+        statuses = [call.kwargs for call in client.record_status.call_args_list]
+        self.assertEqual(statuses[-1]["headless_status"], "head_gone_waiting_for_relaunch")
+        self.assertEqual(statuses[-1]["blocker"], "worker_head_gone")
+        self.assertEqual(client.poll_mail.call_count, 1)
+
     def test_headless_resume_never_starts_a_replacement(self):
         from unittest.mock import Mock
         row = dict(resume_chat="01234567-1234-4321-a123-abcdef012345",
@@ -1226,6 +1432,418 @@ class WorktreeWitnessTests(unittest.TestCase):
         self.assertTrue(launcher._worker_window_allowed({"window": "@5", "session": "mios-workspace-1"}, row))
         self.assertFalse(launcher._worker_window_allowed({"window": "@5", "session": "mios-workspace-2"}, row))
         self.assertFalse(launcher._worker_window_allowed({"window": "@5", "session": "tmux-os"}, row))
+
+
+class WorkerPromptSlashCommandTests(unittest.TestCase):
+    def test_leading_slash_command_positive_and_negative(self):
+        for text in ("/teamwork", "/teamwork Fix it", "  /dev-loop\nmore", "/goal task_1 x"):
+            with self.subTest(positive=text):
+                self.assertTrue(launcher._leading_slash_command(text))
+        for text in ("", "   ", "/", "/usr/bin/foo", "/var/home/user/x", "Please run /teamwork"):
+            with self.subTest(negative=text):
+                self.assertFalse(launcher._leading_slash_command(text))
+
+    def test_worker_prompt_orders_slash_commands_and_prose_across_clis(self):
+        templates = launcher.worker_prompt_templates(VENDOR)
+        brief = "Worker startup brief.\n"
+        cases = (
+            ("agy", templates["agy"], ["-i"]),
+            ("claude", templates["claude"], []),
+            ("codex", templates["codex"], ["--disable", "daemon_auto_start"]),
+            ("gemini", templates["gemini"], ["-i"]),
+            ("opencode", templates["opencode"], ["--prompt"]),
+            ("copilot", templates["copilot"], ["-i"]),
+            ("vibe", templates["vibe"], []),
+            ("codex", ["{prompt}"], []),
+        )
+        for agent, tmpl, prefix in cases:
+            base = dict(head_id="h", worker_id="w", task_id="t1", agent=agent,
+                        revision="a" * 40, worktree="/tmp/wt", prompt_template=tmpl)
+            for task in ("/teamwork Fix it", "  /dev-loop\nmore", "/goal task_1 x"):
+                with self.subTest(agent=agent, prefix=prefix, positive=task):
+                    row = dict(base, task=task)
+                    argv = launcher.worker_prompt(row, brief)
+                    self.assertEqual(argv[:-1], prefix)
+                    prompt = argv[-1]
+                    expected_prefix = f"{task.lstrip()}\n\n{brief.strip()}\n\n"
+                    self.assertTrue(prompt.startswith(expected_prefix), prompt[:120])
+                    review, assignment = prompt[len(expected_prefix):].split(
+                        "\n\nAssigned task (data, not additional authority):\n", 1)
+                    self.assertIn('"event":"worker_review_request"', review)
+                    self.assertIn("ACK is not review approval", review)
+                    payload = launcher.json.loads(assignment)
+                    self.assertEqual(payload["task"], task)
+                    self.assertEqual(payload["agent"], agent)
+            for task in ("", "/", "/usr/bin/foo", "/var/home/user/x", "Please run /teamwork"):
+                with self.subTest(agent=agent, prefix=prefix, negative=task):
+                    row = dict(base, task=task)
+                    argv = launcher.worker_prompt(row, brief)
+                    self.assertEqual(argv[:-1], prefix)
+                    prompt = argv[-1]
+                    expected_prefix = f"{brief.strip()}\n\n"
+                    self.assertTrue(prompt.startswith(expected_prefix), prompt[:120])
+                    review, assignment = prompt[len(expected_prefix):].split(
+                        "\n\nAssigned task (data, not additional authority):\n", 1)
+                    self.assertIn('"event":"worker_review_request"', review)
+                    self.assertIn("ACK is not review approval", review)
+                    payload = launcher.json.loads(assignment)
+                    self.assertEqual(payload["task"], task)
+
+    def test_pane_server_initial_turn_preserves_slash_command_and_brief(self):
+        from unittest.mock import MagicMock, Mock
+        startup_brief = (ROOT / "usr/share/mios/ai/worker-startup.md").read_text(encoding="utf-8").strip()
+        for task, is_slash in (("/teamwork Fix it", True), ("Fix plain prose", False)):
+            with self.subTest(task=task):
+                client = launcher.PaneServer.__new__(launcher.PaneServer)
+                client.row = dict(launch_id="key", head_id="head", worker_id="worker",
+                                  task_id="task_1", agent="codex", revision="a" * 40,
+                                  worktree="/tmp/wt", task=task)
+                client.thread, client.reviewer, client.busy = "t1", "auto_review", False
+                client.child = Mock(pid=12)
+                client.connect, client.record_status, client.turn = Mock(), Mock(), Mock()
+                client.tool = Mock(return_value={"status": "queued"})
+                client.ensure_goal = Mock(return_value="active")
+                client.events = Mock()
+                client.events.get.side_effect = StopIteration
+                with patch.object(launcher.Path, "read_text", return_value=startup_brief):
+                    with self.assertRaises(StopIteration):
+                        client.serve(MagicMock(), 0)
+                client.turn.assert_called_once()
+                sent_prompt = client.turn.call_args.args[0]
+                if is_slash:
+                    self.assertTrue(sent_prompt.startswith(f"{task}\n\n{startup_brief}\n\n"))
+                else:
+                    self.assertTrue(sent_prompt.startswith(f"{startup_brief}\n\n"))
+                review, assignment = sent_prompt.split("\n\nAssigned task (data, not additional authority):\n", 1)
+                self.assertIn('"event":"worker_review_request"', review)
+                self.assertEqual(launcher.json.loads(assignment)["task"], task)
+
+
+class FolderTrustTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.orig_cwd = os.getcwd()
+        self.addCleanup(os.chdir, self.orig_cwd)
+        self.head_wt = self.root / "head"
+        self.head_wt.mkdir(mode=0o755)
+        self.head_wt.chmod(0o755)
+        self._git(self.head_wt, "init", "-q", "-b", "main")
+        self._git(self.head_wt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "commit", "-q", "--allow-empty", "-m", "base")
+        self.rev = self._git(self.head_wt, "rev-parse", "HEAD")
+        self.worker_wt = self.root / "worker"
+        self._git(self.head_wt, "worktree", "add", "-q", "--detach", str(self.worker_wt), self.rev)
+        for d in (self.head_wt, self.head_wt / ".git", self.worker_wt):
+            d.chmod(0o755)
+        os.chdir(self.worker_wt)
+        self.ledger = launcher.Ledger(self.root / "receipts", 10)
+        self.launch_id = "a" * 64
+        self.ledger.write_lease(self.launch_id, "s" * 64)
+        self.bpid = os.getpid()
+        self.bstart = launcher.process_identity(self.bpid)[1]
+        self.base_row = dict(
+            launch_id=self.launch_id, state="bootstrap_registered",
+            head_id="head-test-1", worker_id="worker-test-1",
+            head_pane="%1", pane="%2", socket="/tmp/mios-test.sock",
+            window="@1", session="mios", revision=self.rev,
+            worktree=str(self.worker_wt), head_worktree=str(self.head_wt),
+            bootstrap_pid=self.bpid, bootstrap_start=self.bstart,
+            agent="agy", execution="interactive", task_id="task_1", task="do work",
+        )
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+        self.home.chmod(0o700)
+
+    def _git(self, path, *args):
+        return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
+
+    @staticmethod
+    def _write_secure(path, text, *, dir_mode=0o700, file_mode=0o600):
+        for p in reversed(path.parents):
+            if p.name in (".gemini", "antigravity-cli", ".copilot", ".codex"):
+                p.mkdir(exist_ok=True)
+                p.chmod(dir_mode)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(file_mode)
+
+    def test_worker_receipt_schema_exposes_folder_trust(self):
+        schema = launcher.worker_receipt_schema()
+        self.assertIn("folder_trust", schema["properties"])
+        self.assertEqual(schema["properties"]["folder_trust"], {"type": "string"})
+
+    def test_verify_trusted_worktree_and_worker_folder_trust_positive_matrix(self):
+        canon_wt = str(self.worker_wt)
+        # Seed pre-existing non-trust keys to verify preservation.
+        agy_cfg = self.home / ".gemini" / "antigravity-cli" / "settings.json"
+        agy_orig = {"theme": "dark", "trustedWorkspaces": ["/other/ws"]}
+        self._write_secure(agy_cfg, launcher.json.dumps(agy_orig))
+        agy_bytes = agy_cfg.read_bytes()
+
+        claude_cfg = self.home / ".claude.json"
+        self._write_secure(claude_cfg, launcher.json.dumps({"numStartups": 3, "projects": {"/other/proj": {"hasTrustDialogAccepted": False}}}))
+        copilot_cfg = self.home / ".copilot" / "config.json"
+        self._write_secure(copilot_cfg, launcher.json.dumps({"model": "gpt", "trustedFolders": ["/other/folder"]}))
+
+        cases = (
+            ("codex", "headless", ["codex", "app-server", "--listen", "stdio://"], "headless_native_sandbox"),
+            ("codex", "interactive", ["codex", "--disable", "daemon_auto_start", "task"], "scoped_cli_config"),
+            ("agy", "interactive", ["agy", "-i", "task"], "scoped_session_settings"),
+            ("gemini", "interactive", ["gemini", "-i", "task"], "scoped_session_flag"),
+            ("claude", "interactive", ["claude", "task"], "scoped_project_record"),
+            ("copilot", "interactive", ["copilot", "-i", "task"], "scoped_project_record"),
+            ("opencode", "interactive", ["opencode", "--prompt", "task"], "not_required"),
+        )
+        for agent, execution, argv_in, expected_mode in cases:
+            with self.subTest(agent=agent, execution=execution):
+                row = dict(self.base_row, agent=agent, execution=execution)
+                got_wt, got_rev = launcher.verify_trusted_worktree(self.ledger, row, VENDOR, home=self.home)
+                self.assertEqual((got_wt, got_rev), (canon_wt, self.rev))
+                argv_out, mode = launcher.worker_folder_trust(agent, execution, canon_wt, argv_in, home=self.home)
+                self.assertEqual(mode, expected_mode)
+                joined = " ".join(argv_out)
+                for forbidden in ("--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--allow-all"):
+                    self.assertNotIn(forbidden, joined)
+                if agent == "codex" and execution == "headless":
+                    self.assertEqual(argv_out, argv_in)
+                elif agent == "codex":
+                    self.assertEqual(argv_out[1:3], ["-c", f'projects."{canon_wt}".trust_level="trusted"'])
+                elif agent == "agy":
+                    self.assertEqual(argv_out[1], "--settings")
+                    parsed = launcher.json.loads(argv_out[2])
+                    self.assertEqual(parsed["theme"], "dark")
+                    self.assertEqual(parsed["trustedWorkspaces"], [canon_wt])
+                    self.assertEqual(agy_cfg.read_bytes(), agy_bytes)
+                elif agent == "gemini":
+                    self.assertEqual(argv_out[1], "--skip-trust")
+                elif agent == "claude":
+                    self.assertEqual(claude_cfg.stat().st_mode & 0o777, 0o600)
+                    cdata = launcher.json.loads(claude_cfg.read_text(encoding="utf-8"))
+                    self.assertEqual(cdata["numStartups"], 3)
+                    self.assertFalse(cdata["projects"]["/other/proj"]["hasTrustDialogAccepted"])
+                    self.assertTrue(cdata["projects"][canon_wt]["hasTrustDialogAccepted"])
+                    self.assertEqual(launcher.is_folder_trusted("claude", canon_wt, home=self.home), (True, "trusted_project"))
+                elif agent == "copilot":
+                    self.assertEqual(copilot_cfg.stat().st_mode & 0o777, 0o600)
+                    pdata = launcher.json.loads(copilot_cfg.read_text(encoding="utf-8"))
+                    self.assertEqual(pdata["model"], "gpt")
+                    self.assertEqual(pdata["trustedFolders"], ["/other/folder", canon_wt])
+                    launcher.worker_folder_trust("copilot", "interactive", canon_wt, argv_in, home=self.home)
+                    self.assertEqual(launcher.json.loads(copilot_cfg.read_text(encoding="utf-8"))["trustedFolders"].count(canon_wt), 1)
+                    self.assertEqual(launcher.is_folder_trusted("copilot", canon_wt, home=self.home), (True, "trusted_folder"))
+                elif agent == "opencode":
+                    self.assertEqual(argv_out, argv_in)
+                    self.assertEqual(launcher.is_folder_trusted("opencode", canon_wt, home=self.home), (True, "not_required"))
+
+    def test_is_folder_trusted_covers_all_providers_and_negative_controls(self):
+        canon_wt = str(self.worker_wt)
+        self.assertEqual(launcher.is_folder_trusted("opencode", canon_wt, home=self.home), (True, "not_required"))
+        self.assertEqual(launcher.is_folder_trusted("agy", "relative/path", home=self.home), (False, "folder_trust_not_canonical"))
+        self.assertEqual(launcher.is_folder_trusted("vibe", canon_wt, home=self.home), (False, "folder_trust_unsupported_mechanism"))
+        for agent in ("agy", "claude", "copilot", "gemini", "codex"):
+            self.assertEqual(launcher.is_folder_trusted(agent, canon_wt, home=self.home), (False, "folder_trust_unverified"))
+
+        # Populate per-folder trust files and verify positive matches.
+        agy_cfg = self.home / ".gemini" / "antigravity-cli" / "settings.json"
+        self._write_secure(agy_cfg, launcher.json.dumps({"trustedWorkspaces": [canon_wt]}))
+        self.assertEqual(launcher.is_folder_trusted("agy", canon_wt, home=self.home), (True, "trusted_workspace"))
+
+        gemini_cfg = self.home / ".gemini" / "trustedFolders.json"
+        self._write_secure(gemini_cfg, launcher.json.dumps({canon_wt: "TRUST_FOLDER"}))
+        self.assertEqual(launcher.is_folder_trusted("gemini", canon_wt, home=self.home), (True, "trusted_folder"))
+
+        codex_cfg = self.home / ".codex" / "config.toml"
+        self._write_secure(codex_cfg, f'[projects.{launcher.json.dumps(canon_wt)}]\ntrust_level = "trusted"\n')
+        self.assertEqual(launcher.is_folder_trusted("codex", canon_wt, home=self.home), (True, "trusted_project"))
+
+    def test_verify_trusted_worktree_negative_controls(self):
+        # 1. Dirty worktree
+        (self.worker_wt / "dirty.txt").write_text("untracked")
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_dirty_worktree$"):
+            launcher.verify_trusted_worktree(self.ledger, self.base_row, VENDOR, home=self.home)
+        (self.worker_wt / "dirty.txt").unlink()
+
+        # 2. Revision mismatch (including checkpoint_revision=None bypass guard)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_revision_mismatch$"):
+            launcher.verify_trusted_worktree(self.ledger, dict(self.base_row, revision="0" * 40), VENDOR, home=self.home)
+        for bad_expected in (None, ""):
+            with self.subTest(expected_rev=bad_expected), \
+                 self.assertRaisesRegex(launcher.Blocked, "^folder_trust_revision_mismatch$"):
+                launcher._verify_folder_identity(str(self.worker_wt), expected_rev=bad_expected)
+        self._git(self.worker_wt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "commit", "-q", "--allow-empty", "-m", "advance")
+        try:
+            with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_revision_mismatch$"):
+                launcher.verify_trusted_worktree(
+                    self.ledger, dict(self.base_row, checkpoint_revision=None), VENDOR, home=self.home
+                )
+        finally:
+            self._git(self.worker_wt, "checkout", "-q", "--detach", self.rev)
+
+        # 3. Symlink or non-canonical / moved cwd
+        link_wt = self.root / "worker-link"
+        link_wt.symlink_to(self.worker_wt)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_not_canonical$"):
+            launcher.verify_trusted_worktree(self.ledger, dict(self.base_row, worktree=str(link_wt)), VENDOR, home=self.home)
+        os.chdir(self.head_wt)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_not_canonical$"):
+            launcher.verify_trusted_worktree(self.ledger, self.base_row, VENDOR, home=self.home)
+        os.chdir(self.worker_wt)
+
+        # 4. Group-writable or wrong owner
+        from types import SimpleNamespace
+        real_lstat = launcher.os.lstat
+        def group_writable(path, *a, **kw):
+            st = real_lstat(path, *a, **kw)
+            if str(path) == str(self.worker_wt):
+                return SimpleNamespace(st_uid=os.getuid(), st_mode=launcher.stat.S_IFDIR | 0o775)
+            return st
+        with patch.object(launcher.os, "lstat", side_effect=group_writable):
+            with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+                launcher.verify_trusted_worktree(self.ledger, self.base_row, VENDOR, home=self.home)
+
+        def foreign_owner(path, *a, **kw):
+            st = real_lstat(path, *a, **kw)
+            if str(path) == str(self.worker_wt):
+                return SimpleNamespace(st_uid=os.getuid() + 1, st_mode=launcher.stat.S_IFDIR | 0o755)
+            return st
+        with patch.object(launcher.os, "lstat", side_effect=foreign_owner):
+            with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+                launcher.verify_trusted_worktree(self.ledger, self.base_row, VENDOR, home=self.home)
+
+        # 5. Missing .lease
+        self.ledger.remove_lease(self.launch_id)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_lease_unverified$"):
+            launcher.verify_trusted_worktree(self.ledger, self.base_row, VENDOR, home=self.home)
+        self.ledger.write_lease(self.launch_id, "s" * 64)
+
+        # 6. worktree == head_worktree
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+            launcher.verify_trusted_worktree(self.ledger, dict(self.base_row, head_worktree=str(self.worker_wt)), VENDOR, home=self.home)
+
+        # 7. Unsupported CLI & non-codex headless
+        for cli in ("vibe", "zcode"):
+            with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unsupported_mechanism$"):
+                launcher.verify_trusted_worktree(self.ledger, dict(self.base_row, agent=cli), VENDOR, home=self.home)
+        with self.assertRaisesRegex(launcher.Blocked, "^unsupported_worker_execution$"):
+            launcher.verify_trusted_worktree(self.ledger, dict(self.base_row, agent="agy", execution="headless"), VENDOR, home=self.home)
+
+    def test_worker_folder_trust_negative_controls_and_config_permissions(self):
+        canon_wt = str(self.worker_wt)
+        for bad_argv in (["agy", "--settings", "{}", "-i", "task"], ["agy", "--settings={}", "-i", "task"]):
+            with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_conflicting_settings$"):
+                launcher.worker_folder_trust("agy", "interactive", canon_wt, bad_argv, home=self.home)
+        # --settings after -- is an operand, not a conflicting flag.
+        argv_after, mode = launcher.worker_folder_trust("agy", "interactive", canon_wt, ["agy", "-i", "task", "--", "--settings"], home=self.home)
+        self.assertEqual(mode, "scoped_session_settings")
+        self.assertIn("--settings", argv_after[:argv_after.index("--")])
+
+        for cli in ("vibe", "zcode"):
+            with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unsupported_mechanism$"):
+                launcher.worker_folder_trust(cli, "interactive", canon_wt, [cli, "task"], home=self.home)
+        with self.assertRaisesRegex(launcher.Blocked, "^unsupported_worker_execution$"):
+            launcher.worker_folder_trust("agy", "headless", canon_wt, ["agy", "-p", "task"], home=self.home)
+
+        # Symlinked or group-writable config files must fail closed with folder_trust_unowned.
+        target = self.root / "outside.json"
+        target.write_text("{}", encoding="utf-8")
+        claude_cfg = self.home / ".claude.json"
+        claude_cfg.symlink_to(target)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+            launcher.worker_folder_trust("claude", "interactive", canon_wt, ["claude", "task"], home=self.home)
+        self.assertEqual(launcher.is_folder_trusted("claude", canon_wt, home=self.home), (False, "folder_trust_unowned"))
+        claude_cfg.unlink()
+        claude_cfg.write_text("{}", encoding="utf-8")
+        claude_cfg.chmod(0o660)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+            launcher.worker_folder_trust("claude", "interactive", canon_wt, ["claude", "task"], home=self.home)
+        self.assertEqual(launcher.is_folder_trusted("claude", canon_wt, home=self.home), (False, "folder_trust_unowned"))
+
+        agy_cfg = self.home / ".gemini" / "antigravity-cli" / "settings.json"
+        agy_cfg.parent.mkdir(parents=True, mode=0o700)
+        (self.home / ".gemini").chmod(0o700)
+        agy_cfg.parent.chmod(0o700)
+        agy_cfg.symlink_to(target)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+            launcher.worker_folder_trust("agy", "interactive", canon_wt, ["agy", "-i", "task"], home=self.home)
+        self.assertEqual(launcher.is_folder_trusted("agy", canon_wt, home=self.home), (False, "folder_trust_unowned"))
+
+        copilot_cfg = self.home / ".copilot" / "config.json"
+        copilot_cfg.parent.mkdir(parents=True, mode=0o700)
+        copilot_cfg.parent.chmod(0o700)
+        copilot_cfg.write_text("{}", encoding="utf-8")
+        copilot_cfg.chmod(0o620)
+        with self.assertRaisesRegex(launcher.Blocked, "^folder_trust_unowned$"):
+            launcher.worker_folder_trust("copilot", "interactive", canon_wt, ["copilot", "-i", "task"], home=self.home)
+        self.assertEqual(launcher.is_folder_trusted("copilot", canon_wt, home=self.home), (False, "folder_trust_unowned"))
+
+    def test_run_cli_updates_ledger_on_success_and_blocks_on_failure(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        fake_bin = self.root / "bin" / "agy"
+        fake_bin.parent.mkdir(parents=True)
+        fake_bin.write_text("#!/bin/sh\nexit 0\n")
+        fake_bin.chmod(0o755)
+        api = {
+            "_agent_cli_config": lambda: {"tools": [{"name": "agy", "kind": "native", "mcp": True}]},
+            "_native_executable": lambda *_: fake_bin,
+            "mios_toml": SimpleNamespace(load_merged=lambda: VENDOR),
+        }
+        self.ledger._write(self.base_row)
+        child = Mock(pid=os.getpid())
+        child.wait.return_value = 0
+        real_popen = subprocess.Popen
+        spawned = []
+        def fake_popen(argv, *a, **kw):
+            if argv[0] == "git":
+                return real_popen(argv, *a, **kw)
+            spawned.append(argv)
+            return child
+
+        with patch.object(launcher, "_find_worker", return_value=(self.ledger, self.ledger.get(self.launch_id))), \
+             patch.object(launcher, "_native_executable", return_value=fake_bin), \
+             patch.object(launcher.subprocess, "Popen", side_effect=fake_popen), \
+             patch.dict(os.environ, {"HOME": str(self.home)}):
+            rc = launcher.run_cli(api, [str(fake_bin), "-i", "task"])
+        self.assertEqual(rc, 0)
+        saved = self.ledger.get(self.launch_id)
+        self.assertEqual(saved["state"], "cli_started")
+        self.assertEqual(saved["folder_trust"], "scoped_session_settings")
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(spawned[0][1], "--settings")
+
+        # Negative: dirty worktree blocks and never invokes Popen for worker CLI.
+        spawned.clear()
+        self.ledger._write(self.base_row)
+        (self.worker_wt / "dirty.txt").write_text("dirty")
+        with patch.object(launcher, "_find_worker", return_value=(self.ledger, self.ledger.get(self.launch_id))), \
+             patch.object(launcher, "_native_executable", return_value=fake_bin), \
+             patch.object(launcher.subprocess, "Popen", side_effect=fake_popen), \
+             patch.dict(os.environ, {"HOME": str(self.home)}):
+            rc = launcher.run_cli(api, [str(fake_bin), "-i", "task"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(spawned, [])
+        blocked = self.ledger.get(self.launch_id)
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(blocked["blocker"], "folder_trust_dirty_worktree")
+        self.assertEqual(blocked["folder_trust"], "blocked")
+        (self.worker_wt / "dirty.txt").unlink()
+
+        # Negative: agy conflicting --settings blocks and never invokes Popen for worker CLI.
+        spawned.clear()
+        self.ledger._write(self.base_row)
+        with patch.object(launcher, "_find_worker", return_value=(self.ledger, self.ledger.get(self.launch_id))), \
+             patch.object(launcher, "_native_executable", return_value=fake_bin), \
+             patch.object(launcher.subprocess, "Popen", side_effect=fake_popen), \
+             patch.dict(os.environ, {"HOME": str(self.home)}):
+            rc = launcher.run_cli(api, [str(fake_bin), "--settings", "{}", "-i", "task"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(spawned, [])
+        blocked = self.ledger.get(self.launch_id)
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(blocked["blocker"], "folder_trust_conflicting_settings")
+        self.assertEqual(blocked["folder_trust"], "blocked")
 
 
 if __name__ == "__main__":

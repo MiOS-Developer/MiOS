@@ -994,7 +994,35 @@ class TestAllowlistAndSpecialExemptions(unittest.TestCase):
 
 
 # ============================================================================
-# 7. Systemd Unit Directive Scoping & Date Isolation
+# 7. Retired SurrealDB endpoint removal
+# ============================================================================
+
+class TestAgentPipeDatabaseUrl(unittest.TestCase):
+    """The retired SurrealDB listener must not return in the agent-pipe DB client."""
+
+    def test_db_py_passes_and_a_reintroduced_8000_literal_fails(self):
+        db_py = os.path.join(
+            _ROOT, "usr", "lib", "mios", "agent-pipe", "mios_pipe", "db.py")
+        with tempfile.TemporaryDirectory(prefix="mios-surreal-retire-") as root:
+            bad = os.path.join(root, "db.py")
+            shutil.copyfile(db_py, bad)
+            for lint in (run_oracle, run_rust_binary):
+                clean = lint([root])
+                self.assertEqual(clean.returncode, 0,
+                                 f"{lint.__name__} rejected db.py: {clean.stderr}")
+
+            with open(bad, "w", encoding="utf-8") as fh:
+                legacy_url = "http://localhost:" + "8000"
+                fh.write("DB_URL = " + repr(legacy_url) + "\n")
+            for lint in (run_oracle, run_rust_binary):
+                result = lint([root])
+                self.assertEqual(result.returncode, 1,
+                                 f"{lint.__name__} missed the retired endpoint")
+                self.assertIn("HARDCODED-PORT/IP", result.stderr)
+
+
+# ============================================================================
+# 8. Systemd Unit Directive Scoping & Date Isolation
 # ============================================================================
 
 class TestSystemdUnitScanning(unittest.TestCase):
@@ -1147,6 +1175,7 @@ def main() -> int:
     suite.addTests(loader.loadTestsFromTestCase(TestHeaderCrashRisks))
     suite.addTests(loader.loadTestsFromTestCase(TestPortAndIpHardcodes))
     suite.addTests(loader.loadTestsFromTestCase(TestAllowlistAndSpecialExemptions))
+    suite.addTests(loader.loadTestsFromTestCase(TestAgentPipeDatabaseUrl))
     suite.addTests(loader.loadTestsFromTestCase(TestSystemdUnitScanning))
     suite.addTests(loader.loadTestsFromTestCase(TestTwoSidedParityControls))
 

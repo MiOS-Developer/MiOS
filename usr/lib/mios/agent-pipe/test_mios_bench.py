@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_bench (agentic-capability benchmark scoring core). Pure stdlib, no server.py/DB/pytest.
+# AI-hint: Stdlib unit tests for mios_bench (pass@k, pass^k, and CLASSic benchmark scoring).
+# AI-related: usr/lib/mios/agent-pipe/mios_bench.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_bench (pass@k / pass^k / CLASSic scoring)."""
 

@@ -3,8 +3,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
+import math
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional, Protocol, TypeVar, cast
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+import mios_pg as _mios_pg
+from mios_pipe.kernel.config import env_str
 
 RowKey = TypeVar("RowKey")
 Row = Mapping[str, Any]
@@ -15,6 +25,22 @@ BACKFILL_BATCH_SIZE = 500
 
 class PgClient(Protocol):
     async def execute(self, sql: str, params: Any = None, *, fetch: bool = False) -> Any: ...
+
+
+_pg: PgClient = cast(PgClient, _mios_pg)
+
+log = logging.getLogger("mios-agent-pipe")
+
+MAX_CONSECUTIVE_FAILURES = 5
+DEFAULT_RUN_BUDGET_S = 90.0
+
+
+def validate_embedding(
+    vec: Sequence[float],
+    expected_dim: int = EMBEDDING_DIMENSIONS,
+) -> bool:
+    """True iff `vec` has exact expected dimension and all finite numeric entries."""
+    return len(vec) == expected_dim and all(math.isfinite(x) for x in vec)
 
 def needs_reembed(has_emb: bool, row_version: Optional[str],
                   current_version: str) -> bool:
@@ -68,23 +94,6 @@ def summarize(candidate_count: int, batch_size: int = 50) -> dict[str, int]:
         "batch_size": bs,
         "batches": (n + bs - 1) // bs,
     }
-
-import json
-import logging
-import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
-import time
-import asyncio
-from urllib.parse import urlsplit, urlunsplit
-import httpx
-import mios_pg as _mios_pg
-
-_pg: PgClient = cast(PgClient, _mios_pg)
-
-log = logging.getLogger("mios-agent-pipe")
-
-MAX_CONSECUTIVE_FAILURES = 5
-DEFAULT_RUN_BUDGET_S = 90.0
 
 PK_MAP: dict[str, PrimaryKey] = {
     "skill": "id",
@@ -171,12 +180,13 @@ def get_text_projection(table: str, row: Row) -> Optional[str]:
         summary = row.get("summary") or ""
         return f"Event: {act_type}\nSummary: {summary}".strip() or None
     elif table == "session":
-        meta = row.get("meta") or {}
-        if isinstance(meta, str):
+        meta_raw: Any = row.get("meta") or {}
+        if isinstance(meta_raw, str):
             try:
-                meta = json.loads(meta)
+                meta_raw = json.loads(meta_raw)
             except Exception:
-                meta = {}
+                meta_raw = {}
+        meta: Mapping[str, Any] = meta_raw if isinstance(meta_raw, Mapping) else {}
         title = row.get("title") or meta.get("title") or ""
         first_prompt = row.get("first_prompt") or meta.get("first_prompt") or meta.get("first_user_text") or ""
         return f"Session Title: {title}\nPrompt: {first_prompt}".strip() or None
@@ -197,7 +207,8 @@ def get_text_projection(table: str, row: Row) -> Optional[str]:
         desc = row.get("description") or ""
         return f"Feature: {name}\nDescription: {desc}".strip() or None
     elif table == "threat_events":
-        return (row.get("description") or "").strip() or None
+        desc = str(row.get("description") or "").strip()
+        return desc or None
     elif table == "system_logs":
         # Byte-identical to what usr/libexec/mios/log/mios-log-streamer embeds at
         # insert time: `f"[{unit}] {message}"`. A backfilled row and a streamed
@@ -227,11 +238,11 @@ async def embed_text_with_retry(
                 timeout=10.0
             )
             if r.status_code == 200:
-                data = r.json()
-                v = data.get("embedding")
-                if v is None:
+                data: Any = r.json()
+                v: Any = data.get("embedding") if isinstance(data, Mapping) else None
+                if v is None and isinstance(data, Mapping):
                     _d = data.get("data")
-                    if isinstance(_d, list) and _d:
+                    if isinstance(_d, list) and _d and isinstance(_d[0], Mapping):
                         v = _d[0].get("embedding")
                 if isinstance(v, list) and v:
                     return [float(x) for x in v]
@@ -302,14 +313,15 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict[str, int]:
                 cat = _load_verb_catalog()
                 if cat:
                     ts_configure(verb_catalog=cat)
-                table_ver = _verb_embed_fingerprint()
+                table_ver = str(_verb_embed_fingerprint())
             except Exception as e_fp:
                 log.debug("Failed to get verb catalog fingerprint: %s", e_fp)
 
+        batch_limit = max(1, int(BACKFILL_BATCH_SIZE))
         select_query = (
             f"SELECT {cols} FROM {table} "
             f"WHERE emb IS NULL OR (emb_version IS DISTINCT FROM %(ver)s) "
-            f"ORDER BY {order_col} LIMIT {BACKFILL_BATCH_SIZE}"
+            f"ORDER BY {order_col} LIMIT {batch_limit}"
         )
         try:
             rows = await _pg.execute(select_query, {"ver": table_ver}, fetch=True)
@@ -323,7 +335,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict[str, int]:
 
         embedded_count = 0
         async with httpx.AsyncClient() as client:
-            for row in rows:
+            for row in list(rows)[:batch_limit]:
                 if budget_s > 0 and (time.monotonic() - started) >= budget_s:
                     log.info("Embedding backfill time budget (%.1fs) reached; exiting cleanly until next run.", budget_s)
                     results[table] = embedded_count
@@ -343,9 +355,9 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict[str, int]:
                         results[table] = embedded_count
                         return results
                     continue
-                if len(vec) != EMBEDDING_DIMENSIONS:
+                if not validate_embedding(vec):
                     log.warning(
-                        "Rejecting embedding for %s row %s: expected %d dimensions, got %d",
+                        "Rejecting embedding for %s row %s: expected %d finite dimensions, got %d",
                         table, pk_val, EMBEDDING_DIMENSIONS, len(vec))
                     consecutive_failures += 1
                     if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
@@ -355,7 +367,7 @@ async def run_backfill(current_version: str = "nomic-768-v1") -> dict[str, int]:
                     continue
                 consecutive_failures = 0
 
-                where_clause = f"WHERE {pk} = %(id)s" if isinstance(pk, str) else f"WHERE " + " AND ".join(f"{k} = %({k})s" for k in pk)
+                where_clause = f"WHERE {pk} = %(id)s" if isinstance(pk, str) else "WHERE " + " AND ".join(f"{k} = %({k})s" for k in pk)
                 update_query = (
                     f"UPDATE {table} "
                     f"SET emb = %(emb)s::vector, emb_model = %(model)s, emb_version = %(ver)s "

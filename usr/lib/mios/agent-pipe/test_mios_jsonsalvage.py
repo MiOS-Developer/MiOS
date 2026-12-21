@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_jsonsalvage.loads_lenient (lenient JSON-grammar salvage for small-model outp...
+# AI-hint: Stdlib unit tests for mios_jsonsalvage.loads_lenient (lenient JSON salvage).
+# AI-related: usr/lib/mios/agent-pipe/mios_jsonsalvage.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_jsonsalvage.loads_lenient (lenient JSON salvage)."""
 

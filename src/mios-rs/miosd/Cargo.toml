@@ -28,6 +28,7 @@ miette.workspace = true
 mios-unit-gen = { path = "../../../tools/native/mios-unit-gen" }
 # The headless-Blade toggle core, shared with mios-launch (`miosd headless`).
 mios-service-core = { path = "../../../tools/native/mios-service-core" }
+# The daemon makes no HTTPS requests; keep zbus's optional transports off so the static musl binary has no OpenSSL/native-tls backend.
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 x11rb = "0.14.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }

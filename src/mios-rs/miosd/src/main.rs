@@ -43,6 +43,7 @@ mod ide;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
+mod stateful_backup;
 mod render_small;
 #[cfg(target_os = "linux")]
 mod vfio;
@@ -586,6 +587,11 @@ enum Commands {
     /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
     #[cfg(target_os = "linux")]
     RenderCdi(render_cdi::RenderCdiArgs),
+    /// Off-Blade backup and restore of pinned stateful services ([k3s.stateful])
+    StatefulBackup {
+        #[command(subcommand)]
+        action: stateful_backup::StatefulBackupCommand,
+    },
     /// Float-first window placement on Hyprland ([desktop.hyprland.placement])
     #[cfg(target_os = "linux")]
     Placement {
@@ -2485,6 +2491,12 @@ async fn main() {
                     eprintln!("[miosd] Windows build: {error}");
                     std::process::exit(1);
                 }
+            }
+        }
+        Commands::StatefulBackup { action } => {
+            if let Err(error) = stateful_backup::run(action) {
+                eprintln!("[miosd] stateful-backup: {error}");
+                std::process::exit(1);
             }
         }
         #[cfg(target_os = "linux")]

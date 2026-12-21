@@ -140,6 +140,9 @@ jobs:
       - name: Drift-gate tier
         run: bash ./tests/run-suites.sh gate
 
+      - name: Drift-gate negative self-tests
+        run: bash ./tests/drift-gate-negatives.sh
+
       - name: Resolve the image tag
         id: tag
         run: |

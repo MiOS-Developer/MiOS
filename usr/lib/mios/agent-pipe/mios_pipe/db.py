@@ -5,16 +5,58 @@ from __future__ import annotations
 
 import httpx
 import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
+import re
+from mios_pipe.errors import MiosConfigError
+from mios_pipe.kernel.config import _toml_section, env_str   # noqa: E402
 import time
 from typing import Optional
+
+_UNEXPANDED_ENV = re.compile(r"^\$\{[^}]+\}$")
+
+
+def _effective_env(key: str) -> str:
+    val = env_str(key).strip()
+    if not val or _UNEXPANDED_ENV.fullmatch(val):
+        return ""
+    return val
+
+
+def resolve_db_url(ports: Optional[dict] = None) -> str:
+    """Resolve DB_URL from MIOS_DB_URL else the SSOT [ports].pgvector lane.
+    Never falls back to the retired SurrealDB port or a hardcoded literal."""
+    override = _effective_env("MIOS_DB_URL")
+    if override:
+        return override
+    for name in ("MIOS_PORTS_PGVECTOR", "MIOS_PORT_PGVECTOR"):
+        raw = _effective_env(name)
+        if raw:
+            try:
+                p = int(raw)
+                if 1 <= p <= 65535:
+                    return f"http://localhost:{p}"
+            except ValueError:
+                pass
+    tbl = _toml_section("ports") if ports is None else (ports or {})
+    raw_port = tbl.get("pgvector")
+    if isinstance(raw_port, int) and not isinstance(raw_port, bool):
+        stack = tbl.get("stack_id", 0)
+        if not isinstance(stack, int) or isinstance(stack, bool) or stack < 0:
+            stack = 0
+        resolved = raw_port + stack * 10000
+        if 1 <= resolved <= 65535:
+            return f"http://localhost:{resolved}"
+    raise MiosConfigError(
+        "ports.pgvector is missing or not a valid TCP port",
+        section="ports", key="pgvector",
+        help="set [ports].pgvector in mios.toml or export MIOS_PORTS_PGVECTOR / MIOS_DB_URL",
+    )
+
 
 _PG_PRIMARY = False
 _mios_pg = None
 DB_NS = "mios"
 DB_DB = "mios"
-_pg_port = env_str("MIOS_PORTS_PGVECTOR", "8600")
-DB_URL = env_str("MIOS_DB_URL", f"http://localhost:{_pg_port}")
+DB_URL = resolve_db_url()
 _DB_AUTH = ""
 
 _DB_CLIENT: Optional[httpx.AsyncClient] = None

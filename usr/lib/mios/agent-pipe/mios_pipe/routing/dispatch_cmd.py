@@ -63,7 +63,13 @@ def _sandbox_wrap_cmd(tool: str, cmd: str,
         uid = os.getuid() if hasattr(os, "getuid") else 1000
         runtime_dir = f"/run/user/{uid}/session-{sess_id}"
         try:
-            subprocess.run(["systemd-run", "--user", "--scope", "-p", f"RuntimeDirectory=session-{sess_id}", "true"], capture_output=True, check=False)
+            subprocess.run(
+                ["systemd-run", "--user", "--scope", "-p", f"RuntimeDirectory=session-{sess_id}", "true"],
+                capture_output=True,
+                check=False,
+                close_fds=True,
+                env=mios_sandbox.sanitize_child_env(os.environ),
+            )
         except Exception:
             try:
                 os.makedirs(runtime_dir, exist_ok=True)

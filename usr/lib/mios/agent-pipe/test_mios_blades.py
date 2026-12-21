@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_blades (V4/V5 blade topology + AI-related: ./mios_blades.py, ./mios_config.py, ./...
+# AI-hint: Stdlib unit tests for mios_blades (V4/V5 blade topology and admission capacity).
+# AI-related: usr/lib/mios/agent-pipe/mios_blades.py, usr/lib/mios/agent-pipe/mios_config.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_blades (V4 blade model + V5 per-blade admission capacity)."""
 

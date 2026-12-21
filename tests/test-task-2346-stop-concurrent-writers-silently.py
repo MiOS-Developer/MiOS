@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2346 -- a rewrite that drops a gate registration is refused at commit time, naming the check.
-# AI-related: tools/check-registrations.py, .githooks/pre-commit, automation/98-drift-checks.sh
+# AI-related: tools/check-registrations.py, automation/98-drift-checks.sh
 """Run: python3 tests/test-task-2346-stop-concurrent-writers-silently.py"""
 import os
 import re

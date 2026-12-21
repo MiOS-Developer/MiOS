@@ -1,3 +1,5 @@
+<!-- AI-hint: Inventory of the MiOS terminal surfaces and how each aligns with the shared TUI design tokens in mios_tui_design.py (glyph mode, title bars, selectors).
+     AI-related: usr/lib/mios/mios_tui_design.py -->
 # MiOS TUI design alignment (#3823)
 
 Shared tokens: `usr/lib/mios/mios_tui_design.py` (`mode()` = nerd | unicode | ascii via `MIOS_TUI_GLYPHS`, `TERM`, locale, `MIOS_NERD_FONT=1`).

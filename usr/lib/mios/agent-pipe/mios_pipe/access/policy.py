@@ -212,20 +212,31 @@ async def _hitl_arbiter_verdict(tool: str, args: Dict[str, Any]) -> Optional[str
             json={"verb": tool, "tier": vperm, "args": args},
             timeout=5.0)
         if r.status_code == 200:
-            v = r.json() if r.content else {}
-            if isinstance(v, dict) and not v.get("allow", True):
+            v = r.json() if r.content else None
+            if isinstance(v, dict) and isinstance(v.get("allow"), bool):
                 _arbiter_mark(True)
-                reason = str(v.get("reason") or f"'{tool}' denied by the policy arbiter.")
-                log.info("HITL arbiter: DENY %s (tier=%s): %s",
-                         tool, vperm, reason)
+                if not v["allow"]:
+                    reason = str(v.get("reason") or f"'{tool}' denied by the policy arbiter.")
+                    log.info("HITL arbiter: DENY %s (tier=%s): %s",
+                             tool, vperm, reason)
+                    _emit_arbiter_audit_event(
+                        "arbiter_deny",
+                        f"HITL arbiter DENY {tool} (tier={vperm}): {reason}",
+                        {"verb": tool, "tier": vperm, "args": args, "reason": reason},
+                    )
+                    return reason
+                return None  # explicit allow=true -> proceed
+            _arbiter_mark(False, "malformed verdict")
+            if _ARBITER_FAIL_CLOSED:
+                reason = (f"'{tool}' blocked: policy arbiter returned malformed verdict "
+                          f"(fail-closed).")
                 _emit_arbiter_audit_event(
-                    "arbiter_deny",
-                    f"HITL arbiter DENY {tool} (tier={vperm}): {reason}",
-                    {"verb": tool, "tier": vperm, "args": args, "reason": reason},
+                    "arbiter_block",
+                    f"HITL arbiter malformed verdict block for {tool}",
+                    {"verb": tool, "tier": vperm, "args": args},
                 )
                 return reason
-            _arbiter_mark(True)
-            return None  # explicit allow (or no verdict field) -> proceed
+            return None
         _arbiter_mark(False, f"HTTP {r.status_code}")
         if _ARBITER_FAIL_CLOSED:
             reason = (f"'{tool}' blocked: policy arbiter returned HTTP {r.status_code} "

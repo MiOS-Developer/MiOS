@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: A bare-metal `device` host is offered tmux-os over the terminal transport: the entry AND the transport both list the role (miosd offers a row only when both do), a role in neither list is refused, and the generated projections (globals.sh, globals.ps1, env-baseline.txt, configurator mios.html) agree with mios.toml for the transports and entries tables.
-# AI-related: usr/share/mios/mios.toml [[remote.sessions.transports]] [[remote.sessions.entries]], src/mios-rs/miosd/src/remote_sessions.rs (Catalogue::offered), automation/lib/globals.sh, automation/lib/globals.ps1, usr/share/mios/reference/env-baseline.txt, usr/share/mios/configurator/mios.html
+# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/remote_sessions.rs, automation/lib/globals.sh, automation/lib/globals.ps1, usr/share/mios/reference/env-baseline.txt, usr/share/mios/configurator/mios.html
 import re, sys, tomllib
 from pathlib import Path
 

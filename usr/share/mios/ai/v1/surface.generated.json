@@ -35,6 +35,7 @@
     "GET /portal/home.json -> portal_home_facts",
     "GET /portal/home/desktops -> portal_home_desktops",
     "GET /portal/home/stats -> portal_home_stats",
+    "GET /portal/home/wallpaper -> portal_home_wallpaper",
     "GET /portal/icon-192.png -> portal_icon_192",
     "GET /portal/icon-512.png -> portal_icon_512",
     "GET /portal/icon-maskable.svg -> portal_icon_maskable",
@@ -542,6 +543,7 @@
     "_BACKEND_HOSTPORT",
     "_BACKEND_IS_LIGHT",
     "_BACKEND_KEY",
+    "_BATCH_NATIVE_HINTS",
     "_BLADE_POOL",
     "_BROWSER_ACTION_ALT",
     "_BROWSER_ACTION_VERBS",
@@ -576,7 +578,6 @@
     "_DAEMON_DIAGNOSE_MODEL",
     "_DATA_URI_RE",
     "_DB_AUTH",
-    "_DB_PORT",
     "_DCI_ACTS",
     "_DCI_ACT_NAMES",
     "_DCI_ACT_SCHEMA",
@@ -1216,6 +1217,7 @@
     "_rescue_tool_calls",
     "_resident_cached",
     "_resolve_autonomous_priority",
+    "_resolve_db_url",
     "_resolve_failover_chain",
     "_resolve_media_url_from_html",
     "_resolve_verb_key",
@@ -1358,6 +1360,7 @@
     "a2a_skill_directory",
     "a2a_skills_list",
     "agent_passport",
+    "agent_pipe_port",
     "agntcy_manifest_v1",
     "agntcy_manifest_wellknown",
     "annotations",
@@ -1532,7 +1535,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 136,
-    "provided": 1392
+    "routes": 137,
+    "provided": 1394
   }
 }

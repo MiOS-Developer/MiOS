@@ -68,9 +68,11 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-desktop-session@.service` | `usr/lib/systemd/user` | MiOS desktop without a screen for remote connections (%i) |
 | `mios-desktop.target` | `usr/lib/systemd/system` | MiOS' Desktop Role |
 | `mios-desktop.target` | `usr/lib/systemd/user` | MiOS graphical user session |
+| `mios-diff-snapshot.service` | `usr/lib/systemd/system` | MiOS' pre-shutdown configuration and git diff snapshot hook |
 | `mios-displays-setup.service` | `usr/lib/systemd/user` | MiOS first-logon display setup (guided Displays app, once per user) |
 | `mios-doc-distill.service` | `usr/lib/systemd/system` | MiOS' daily comment-to-manual distillation |
 | `mios-doc-distill.timer` | `usr/lib/systemd/system` | MiOS' daily documentation distillation schedule |
+| `mios-edge-vm-tuning.service` | `usr/lib/systemd/system` | MiOS low-memory and zram VM tuning for <= 6.5 GiB guests |
 | `mios-embed-backfill.service` | `usr/lib/systemd/system` | MiOS' Embedding Backfill Worker |
 | `mios-embed-backfill.timer` | `usr/lib/systemd/system` | MiOS' Embedding Backfill Timer |
 | `mios-endpoint.target` | `usr/lib/systemd/system` | MiOS' Endpoint Role |
@@ -88,9 +90,12 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-forgejo-runner.container` | `usr/share/containers/systemd` | MiOS' Forgejo Runner (self-hosted CI for /=git working tree) |
 | `mios-framerate.service` | `usr/lib/systemd/user` | MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates) |
 | `mios-freeipa-enroll.service` | `usr/lib/systemd/system` | MiOS' FreeIPA Zero-Touch Enrollment |
-| `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
+| `mios-gamemode-end.service` | `usr/lib/systemd/system` | MiOS GameMode end (remove offload overlay and restore previously healthy paused services) |
+| `mios-gamemode-start.service` | `usr/lib/systemd/system` | MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay) |
+| `mios-gamemode-watch.service` | `usr/lib/systemd/user` | MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection) |
 | `mios-gdm-remote.service` | `usr/lib/systemd/system` | GNOME Display Manager for GNOME remote login only ([remote.gnome]) |
 | `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
+| `mios-gnome-rfkill.service` | `usr/lib/systemd/user` | MiOS Hyprland GNOME Settings radio support |
 | `mios-gpu-amd.service` | `usr/lib/systemd/system` | MiOS' AMD GPU container plumbing (ROCm/KFD + DRI) |
 | `mios-gpu-detect.service` | `usr/lib/systemd/system` | MiOS' GPU Environment Detection |
 | `mios-gpu-intel.service` | `usr/lib/systemd/system` | MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu) |
@@ -116,6 +121,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
+| `mios-ide-web.socket` | `usr/lib/systemd/system` | MiOS' IDE address behind the MiOS sign-in |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-cluster-config.service` | `usr/lib/systemd/system` | MiOS' K3s cluster role projection ([k3s.cluster]) |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
@@ -234,6 +240,10 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-ssh-host-cert.service` | `usr/lib/systemd/system` | MiOS' SSH host certificate enrollment and renewal |
 | `mios-ssh-host-cert.timer` | `usr/lib/systemd/system` | MiOS' SSH host certificate renewal schedule |
 | `mios-ssh-mesh-identity.service` | `usr/lib/systemd/system` | MiOS' mesh SSH identity and Guacamole SSH key provisioning |
+| `mios-stateful-backup-forge.service` | `usr/lib/systemd/system` | MiOS off-Blade backup of forge state |
+| `mios-stateful-backup-forge.timer` | `usr/lib/systemd/system` | Scheduled off-Blade backup of forge state |
+| `mios-stateful-backup-pgvector.service` | `usr/lib/systemd/system` | MiOS off-Blade backup of pgvector state |
+| `mios-stateful-backup-pgvector.timer` | `usr/lib/systemd/system` | Scheduled off-Blade backup of pgvector state |
 | `mios-status-agents.service` | `usr/lib/systemd/user` | MiOS agent relay observation for the Portal status view |
 | `mios-steam-bridge.service` | `usr/lib/systemd/user` | MiOS Steam Notification Bridge |
 | `mios-storage-link.service` | `usr/lib/systemd/system` | MiOS' USB storage link check |
@@ -307,5 +317,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (299 unit(s)) -->
+<!-- derived from tracked unit files (309 unit(s)) -->
 <!-- /MIOS-GEN:units -->

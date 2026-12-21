@@ -68,7 +68,7 @@ fn camera_extension(source: &str) -> Result<Option<String>, String> {
             "    Echo(EchoServerMessage),",
             r#"    Echo(EchoServerMessage),
     /// Run a connection-local extension and write its resulting SVC messages.
-    DvcAction(Box<dyn FnOnce(&mut dvc::DrdynvcServer) -> PduResult<Vec<ironrdp_svc::SvcMessage>> + Send>),"#,
+    DvcAction(Box<dyn FnOnce(&mut dvc::DrdynvcServer) -> ironrdp_pdu::PduResult<Vec<ironrdp_svc::SvcMessage>> + Send>),"#,
         ),
         (
             "            Self::Echo(..) => f.write_str(\"Echo(..)\"),",
@@ -85,19 +85,20 @@ fn camera_extension(source: &str) -> Result<Option<String>, String> {
         (
             "                ServerEvent::Echo(msg) => match msg {",
             r#"                ServerEvent::DvcAction(action) => {
+                    // Upstream keeps the active stage on `conn.stage` and encodes DRDYNVC
+                    // through `encode_drdynvc` (IronRDP 919a238 and later).
                     let messages = {
-                        let Some(drdynvc) = conn.static_channels.get_by_type_mut::<dvc::DrdynvcServer>()
-                            .and_then(|svc| svc.channel_processor_downcast_mut::<dvc::DrdynvcServer>()) else { continue; };
+                        let Some(drdynvc) = conn.stage.get_svc_processor_mut::<dvc::DrdynvcServer>() else { continue; };
                         match action(drdynvc) {
                             Ok(messages) => messages,
                             Err(error) => { warn!(?error, "Dynamic channel extension failed"); continue; }
                         }
                     };
                     if messages.is_empty() { continue; }
-                    let channel_id = conn.get_channel_id_by_type::<dvc::DrdynvcServer>()
-                        .ok_or_else(|| ServerError::channel("DRDYNVC channel not found"))?;
-                    let data = server_encode_svc_messages(messages, channel_id, user_channel_id)
-                        .map_err(ServerError::encode)?;
+                    if conn.stage.get_channel_id_by_type::<dvc::DrdynvcServer>().is_none() {
+                        return Err(ServerError::channel("DRDYNVC channel not found"));
+                    }
+                    let data = encode_drdynvc(&conn.stage, messages)?;
                     writer.write_all(&data).await.map_err(|e| ServerError::io("write_all", e))?;
                 }
                 ServerEvent::Echo(msg) => match msg {"#,

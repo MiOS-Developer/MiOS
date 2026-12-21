@@ -633,7 +633,13 @@ server socket. The daemon:
   matching quirks).
 
 Each physical controller has its own chord state, so two controllers can never form one
-chord. Force feedback and hidraw forwarding are not implemented.
+chord. A game's rumble on the clone plays on the grabbed pad (up to
+`clone_ff_effects_max` effects). The pad's raw HID node (hidraw) is not forwarded: while
+the bridge owns pads (`exclusive_grab`), udev keeps the session off a pad's hidraw node
+(`72-mios-input-hidraw.rules`, decided by `mios-inputd hidraw-claim`), so Steam Input and
+SDL read the pad only through its clone instead of twice. That holds for nodes created
+after the rule is installed: replug the pad, or run
+`udevadm trigger --action=change --subsystem-match=hidraw` once.
 
 `serve` never starts a second pad owner:
 - It exits 0 when the SSOT disables the bridge (`enabled = false` or
@@ -643,7 +649,8 @@ chord. Force feedback and hidraw forwarding are not implemented.
 - On a bridge error it exits non-zero, and systemd restarts it under the unit's start
   limit (`StartLimitIntervalSec=60`, `StartLimitBurst=5`).
 - `recovery_argv` is retired: `check` rejects it if a tier plants it. The legacy
-  `mios-gamepad-hypr3d` daemon has no `[Install]` section, and the bridge `Conflicts=` it.
+  `mios-gamepad-hypr3d` daemon has no unit; run by hand, the bridge refuses to share
+  pads with it.
 
 The kernel releases grabs when a descriptor closes, including after the process is
 killed. See the kernel's [event protocol](https://docs.kernel.org/input/event-codes.html)

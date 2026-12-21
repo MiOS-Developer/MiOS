@@ -1,5 +1,5 @@
 // AI-hint: One [units.*].roles source for both the role .target Wants= and the role->unit map role-apply reads.
-// AI-related: usr/libexec/mios/role-apply, usr/share/mios/mios.toml [units.*].roles [blade.archetypes], usr/share/mios/role-units.json
+// AI-related: usr/libexec/mios/role-apply, usr/share/mios/mios.toml, usr/share/mios/role-units.json
 // AI-functions: role_members, with_derived_wants, render_role_units
 //! `[units."<unit>"].roles = ["desktop", ...]` names the blade archetypes a unit belongs to.
 //! `mios-<role>.target` gets those units merged into its `Wants=` (explicit ones stay, first),

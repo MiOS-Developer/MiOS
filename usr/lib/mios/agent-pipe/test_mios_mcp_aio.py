@@ -943,6 +943,28 @@ class TestAgentProjection(unittest.TestCase):
         for vendor_name in ("claude", "codex", "gemini", "openai", "anthropic", "copilot", "antigravity"):
             self.assertNotIn(vendor_name, text)
 
+    def test_head_brief_args_compatible_with_prepare_agent_launch_argv(self):
+        """_head_brief_args stays intact while _prepare_agent_launch_argv extends head/slash launch."""
+        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+        head = vendor["mcp"]["tmux"]["workspace"]["head"]
+        brief_path = ROOT / head["prompt_file"].lstrip("/")
+        brief = brief_path.read_text(encoding="utf-8").strip()
+        local = dict(head, prompt_file=str(brief_path))
+        tools = {row["name"]: row for row in vendor["agent_cli"]["tools"]}
+        for name in ("agy", "claude", "codex", "gemini", "opencode", "copilot"):
+            legacy_args, legacy_env = relay._head_brief_args(name, local, [])
+            prep_args, prep_env = relay._prepare_agent_launch_argv(name, tools[name], [], local, is_head=True)
+            self.assertEqual(prep_args, legacy_args)
+            self.assertEqual(prep_env, legacy_env)
+            self.assertEqual(relay._head_brief_args(name, local, ["--help"])[0], [])
+            self.assertEqual(relay._prepare_agent_launch_argv(name, tools[name], ["--help"], local, is_head=True)[0], ["--help"])
+        agy_rc, agy_env = relay._prepare_agent_launch_argv("agy", tools["agy"], ["--remote-control"], local, is_head=True)
+        self.assertEqual(agy_env["MIOS_AGENT_ROLE"], "head")
+        self.assertEqual(agy_rc, ["--remote-control", "-i", brief])
+        agy_tw, _ = relay._prepare_agent_launch_argv("agy", tools["agy"], ["/teamwork Fix it"], local, is_head=True)
+        self.assertEqual(agy_tw[0], "-i")
+        self.assertTrue(agy_tw[1].startswith(f"/teamwork Fix it\n\n{brief}"))
+
 
 class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

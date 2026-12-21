@@ -3,7 +3,7 @@
 # AI-related: src/mios-rs/mios-gate/src/inert_tables.rs, usr/share/mios/mios.toml
 """Runs `mios-gate no-inert-ssot-tables` over small throwaway git repos.
 
-Binary: built from this worktree (CARGO_TARGET_DIR, default /var/tmp/mios-lane-x570-t945/target); missing binary fails.
+Binary: built from this worktree (CARGO_TARGET_DIR, default /var/tmp/mios-inert-table-gate/target); missing binary fails.
 Run: python3 tests/test-task-945-inert-tables.py
 """
 import os, shutil, subprocess, tempfile, unittest
@@ -30,7 +30,7 @@ def gate_bin():
     """Build mios-gate from THIS worktree; never fall back to an installed one."""
     if _BUILT:
         return _BUILT[0]
-    target = os.environ.get("CARGO_TARGET_DIR", "/var/tmp/mios-lane-x570-t945/target")
+    target = os.environ.get("CARGO_TARGET_DIR", "/var/tmp/mios-inert-table-gate/target")
     env = dict(os.environ, CARGO_TARGET_DIR=target, CARGO_BUILD_JOBS="4",
                PATH=TOOLCHAIN + os.pathsep + os.environ.get("PATH", ""))
     p = subprocess.run(["cargo", "build", "-q", "-p", "mios-gate"],
@@ -91,6 +91,19 @@ class InertTables(unittest.TestCase):
         with Plant({"usr/libexec/r.py": body}) as d:
             rc, out = run_gate(d)
         self.assertEqual(rc, 0, "[alpha].beta must not credit top-level [beta]: " + out)
+
+    def test_name_bound_from_subtable_does_not_credit_toplevel(self):
+        body = REAL + 'a = d["alpha"]\ny = a.get("beta")\nb = d.get("alpha", {})\nz = b["beta"]\n'
+        with Plant({"usr/libexec/r.py": body}) as d:
+            rc, out = run_gate(d)
+        self.assertEqual(rc, 0, "a name bound from [alpha] must not credit top-level [beta]: " + out)
+
+    def test_parse_passed_as_argument_still_credits(self):  # negative control
+        body = REAL + 'def use(cfg):\n    return cfg.get("beta")\n\nuse(d)\n'
+        with Plant({"usr/libexec/r.py": body}) as d:
+            rc, out = run_gate(d)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("`beta` has a consumer now", out)
 
     def test_real_tree_clean(self):
         rc, out = run_gate(ROOT)

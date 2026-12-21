@@ -15,6 +15,34 @@ def load_server():
     loader.exec_module(mod)
     return mod
 
+class RetiredFleet(unittest.TestCase):
+    def test_both_processes_gone_and_no_owner(self):
+        ctx = dict(generation="new", socket="/socket", ui={})
+        row = dict(state="cli_started", generation="old", execution="headless",
+                   worker_id="w", launch_id="a"*64, cli_pid=40000001,
+                   bootstrap_pid=40000002, socket="/socket")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(w, "_tmux", return_value="") as pane:
+            root = Path(tmp)
+            state = root / "state.json"
+            state.write_text('{"agents":{}}')
+            def inspect(**changes):
+                return w._fleet_retired_receipts(ctx, [dict(row, **changes)], root)
+            self.assertEqual(inspect(), {row["launch_id"]})
+            self.assertEqual(row["state"], "cli_started")
+            for change in (dict(generation="new"), dict(cli_pid=os.getpid()),
+                           dict(bootstrap_pid=os.getpid()), dict(cli_pid=None),
+                           dict(state="dispatching"), dict(execution="interactive"),
+                           dict(socket="/other")):
+                self.assertFalse(inspect(**change))
+            pane.return_value = row["launch_id"]
+            self.assertFalse(inspect())
+            pane.return_value = ""
+            state.write_text(json.dumps({"agents":{"w":{"expires":time.time()+300}}}))
+            self.assertFalse(inspect())
+            state.write_text("broken")
+            self.assertFalse(inspect())
+
+
 class Plan(unittest.TestCase):
     def test_only_verified_head(self):
         with self.assertRaises(w.Blocked):
@@ -65,6 +93,23 @@ class Plan(unittest.TestCase):
         tm.assert_any_call("set-option","-p","-t","%2","@mios-agent-state","waiting")
         for goal,expected in [("complete","done"),("blocked","blocked"),("paused","parked")]:
             self.assertEqual(mod["activity"](dict(mcp_verified=True,native_goal=goal)),expected)
+
+    def test_sync_titles_non_codex_head_status(self):
+        mod=runpy.run_path(str(root/"usr/libexec/mios/mios-workspace-dispatch"))
+        roster=mod["Roster"]()
+        for screen,expected in [
+                ("Thinking...\n> ","running"),
+                ("Running tool bash\n│ > │","running"),
+                ("Press Esc","running"),
+                ("Allow once\n> Type your message","blocked"),
+                ("Allow always\n> Enter a prompt","blocked"),
+                ("Waiting for permission\n❯ ","blocked"),
+                ("│ > Type your message... │","waiting")]:
+            with self.subTest(expected=expected,screen=screen):
+                tm=Mock(side_effect=lambda cmd,*a,s=screen:"%1|head||||unknown||Old" if cmd=="list-panes" else (s if cmd=="capture-pane" else ""))
+                with patch.dict(mod["sync_titles"].__globals__,tm=tm):
+                    mod["sync_titles"]("%1",roster,{})
+                tm.assert_any_call("set-option","-p","-t","%1","@mios-agent-state",expected)
 
 class Context(unittest.TestCase):
     """mios_tmux_worker_context tells a head whether this MCP session witnessed it."""
