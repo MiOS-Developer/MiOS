@@ -107,7 +107,6 @@ fn owned_bridge_helper() {
             rediscover: false,
             greeter: false,
             nested,
-            greeter: false,
         },
     )
     .unwrap();
