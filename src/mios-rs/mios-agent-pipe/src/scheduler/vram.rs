@@ -1,79 +1,304 @@
-// AI-hint: Tracks which models are loaded and in use on each endpoint, checks host load and graphics memory against their limits, and puts idle heavy engines to sleep.
+// AI-hint: Checks host load, kernel pressure and graphics memory against their limits, counts the calls in flight on each model, and puts idle heavy engines to sleep.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/scheduler/vram.py, src/mios-rs/mios-agent-pipe/src/vram_scheduler.rs, src/mios-rs/mios-agent-pipe/src/scheduler/blades.rs, src/mios-rs/mios-agent-pipe/src/psi.rs
-use crate::app::App;
+use super::blades::{self, Capacity};
+use crate::{
+    app::{App, Part},
+    http,
+    kernel::config::{dispatch_num, env_set, env_str, toml_section},
+    psi::PsiSampler,
+    py,
+    routing::agentreg::{agent_lane, AgentRegistry},
+    vram_scheduler::{setting, DispatchKnobs},
+};
 use futures_util::future::BoxFuture;
-use serde_json::Value;
-use std::sync::Arc;
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
+    time::Duration,
+};
 
-/// One call in flight on a model, from `model_active`. Dropping it takes back the count and the reserved memory.
+/// What the host and its graphics memory may be filled to, and whether heavy engines may sleep.
+struct Limits {
+    vram_budget_mb: i64,
+    load_ceil: f64,
+    mem_pct: f64,
+    /// Judge each endpoint by the limits of the machine it is on.
+    multiblade: bool,
+    sleep: bool,
+    sleep_level: i64,
+}
+
+impl Part for Limits {
+    fn build(app: &App) -> Self {
+        let whole = |key: &str, default: i64| {
+            let Some(text) = env_set(app, key) else {
+                return default;
+            };
+            py::int(&Value::String(text)).unwrap_or_else(|| {
+                crate::warning!("{key} is not a number; using {default}");
+                default
+            })
+        };
+        let cpus = std::thread::available_parallelism().map_or(4, |cpus| cpus.get());
+        let admission = toml_section(app, "admission");
+        let multiblade = setting(
+            app,
+            &admission,
+            "MIOS_MULTIBLADE_ENABLE",
+            "multiblade_enable",
+            "false",
+        );
+        Limits {
+            vram_budget_mb: whole("MIOS_VRAM_BUDGET_MB", 23000),
+            load_ceil: dispatch_num(
+                app,
+                "MIOS_ADMIT_LOAD_CEIL",
+                "admit_load_ceil",
+                (cpus.max(2) * 2) as f64,
+            ),
+            mem_pct: dispatch_num(app, "MIOS_ADMIT_MEM_PCT", "admit_mem_pct", 92.0),
+            multiblade: matches!(
+                multiblade.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes"
+            ),
+            sleep: matches!(
+                env_str(app, "MIOS_VLLM_SLEEP_MODE", "false")
+                    .to_lowercase()
+                    .as_str(),
+                "true" | "1" | "yes"
+            ),
+            sleep_level: whole("MIOS_VLLM_SLEEP_LEVEL", 1),
+        }
+    }
+}
+
+/// Which machine each agent's endpoint is on, and what each machine can hold.
+struct Topology(RwLock<Arc<Blades>>);
+
+struct Blades {
+    local: String,
+    pool: HashMap<String, Capacity>,
+    endpoints: HashMap<String, String>,
+}
+
+impl Blades {
+    fn of(app: &App, registry: &Value) -> Self {
+        let limits = app.part::<Limits>();
+        let local = blades::local_blade_name(app);
+        Blades {
+            pool: blades::load_blade_pool(
+                app,
+                &local,
+                limits.vram_budget_mb,
+                Some(limits.load_ceil),
+            ),
+            endpoints: blades::endpoint_blade_map(registry, &local),
+            local,
+        }
+    }
+
+    fn registered(app: &App) -> Arc<Self> {
+        let agents = app.part::<AgentRegistry>().all();
+        Arc::new(Self::of(app, &Value::Object((*agents).clone())))
+    }
+}
+
+impl Part for Topology {
+    fn build(app: &App) -> Self {
+        Topology(RwLock::new(Blades::registered(app)))
+    }
+}
+
+fn topology(app: &App) -> Arc<Blades> {
+    let held = app.part::<Topology>();
+    let now = held.0.read().unwrap_or_else(PoisonError::into_inner);
+    now.clone()
+}
+
+/// Work out again which machine each registered agent is on. Call it after the agent registry changes. Blocking.
+pub fn rebuild_blade_topology(app: &Arc<App>) {
+    let now = Blades::registered(app);
+    let held = app.part::<Topology>();
+    *held.0.write().unwrap_or_else(PoisonError::into_inner) = now;
+}
+
+/// The calls in flight by endpoint and model, and the endpoints whose engine was put to sleep.
+#[derive(Default)]
+struct Engines(Mutex<EngineState>);
+
+#[derive(Default)]
+struct EngineState {
+    active: HashMap<(String, String), usize>,
+    asleep: HashSet<String>,
+}
+
+impl Part for Engines {
+    fn build(_: &App) -> Self {
+        Self::default()
+    }
+}
+
+impl Engines {
+    fn lock(&self) -> MutexGuard<'_, EngineState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One call in flight on a model, from `model_active`. Dropping it takes back the count.
 #[must_use]
 pub struct ActiveModel {
-    app: Arc<App>,
-    ep: String,
-    model: String,
-    est_mb: i64,
+    engines: Arc<Engines>,
+    /// None when the endpoint or the model is empty.
+    counted: Option<(String, String)>,
 }
 
 impl Drop for ActiveModel {
     fn drop(&mut self) {
-        todo!("port")
+        let Some(key) = self.counted.take() else {
+            return;
+        };
+        let mut state = self.engines.lock();
+        if let Some(calls) = state.active.get_mut(&key) {
+            *calls -= 1;
+            if *calls == 0 {
+                state.active.remove(&key);
+            }
+        }
     }
 }
 
 /// Python's `_model_active(ep, model, 1, est_mb)`; the matching `-1` call is the drop of the result.
-/// Wakes a sleeping engine first. An empty `ep` or `model` counts nothing.
+/// Wakes a sleeping engine first. An empty `ep` or `model` counts nothing. The estimate reserves
+/// nothing: no check reads what the Python reserves here.
 pub fn model_active<'a>(
     app: &'a Arc<App>,
     ep: &'a str,
     model: &'a str,
-    est_mb: i64,
+    _est_mb: i64,
 ) -> BoxFuture<'a, ActiveModel> {
-    Box::pin(async move { todo!("port") })
+    Box::pin(async move {
+        let engines = app.part::<Engines>();
+        if ep.is_empty() || model.is_empty() {
+            return ActiveModel {
+                engines,
+                counted: None,
+            };
+        }
+        let asleep = engines.lock().asleep.contains(ep);
+        if asleep && post(&format!("{}/wake_up", engine_root(ep))).await {
+            engines.lock().asleep.remove(ep);
+        }
+        let key = (ep.to_owned(), norm_model_tag(model));
+        *engines.lock().active.entry(key.clone()).or_default() += 1;
+        ActiveModel {
+            engines,
+            counted: Some(key),
+        }
+    })
 }
 
-/// The host's load and memory, at most a second old, with the kernel's pressure readings under `psi`.
+/// Free the graphics memory of the engine at `ep` by putting it to sleep, its weights moved to main memory;
+/// true when it now sleeps. Never while a call is in flight, nor unless MIOS_VLLM_SLEEP_MODE is on.
+pub fn sleep_idle_engine<'a>(app: &'a Arc<App>, ep: &'a str) -> BoxFuture<'a, bool> {
+    Box::pin(async move {
+        let limits = app.part::<Limits>();
+        let engines = app.part::<Engines>();
+        if !limits.sleep || ep.is_empty() {
+            return false;
+        }
+        {
+            let state = engines.lock();
+            if state.asleep.contains(ep) || state.active.keys().any(|(at, _)| at == ep) {
+                return false;
+            }
+        }
+        let level = limits.sleep_level;
+        let slept = post(&format!("{}/sleep?level={level}", engine_root(ep))).await;
+        if slept {
+            engines.lock().asleep.insert(ep.to_owned());
+        }
+        slept
+    })
+}
+
+/// The engine serves /sleep and /wake_up beside /v1, not under it.
+fn engine_root(ep: &str) -> &str {
+    let ep = ep.trim_end_matches('/');
+    ep.strip_suffix("/v1").unwrap_or(ep)
+}
+
+async fn post(url: &str) -> bool {
+    let request = http::Request::new("POST", url)
+        // Not sent by itself for an empty body, and some servers refuse a POST without it.
+        .header("Content-Length", "0")
+        .timeout(30.0)
+        .redirects(true);
+    // The request alone would allow the time once to connect and once more to answer.
+    tokio::time::timeout(Duration::from_secs(30), request.send())
+        .await
+        .is_ok_and(|sent| sent.is_ok_and(|answer| answer.ok()))
+}
+
+/// The kernel's pressure readings under `psi`. The Python meant to give load and memory too, but its
+/// cache asks itself for them, so they are always missing. Adding `routing::portal::host_stats` here
+/// would bring the load and memory limits below into force.
 pub fn host_stats_cached(app: &Arc<App>) -> Value {
-    todo!("port")
+    json!({"psi": app.part::<PsiSampler>().get_metrics_dict()})
+}
+
+/// Whether the load or memory in `stats` is over its limit; a missing reading is not.
+fn over_limit(stats: &Value, load_ceil: f64, mem_pct: f64) -> bool {
+    let load = py::float(&stats["load"][0]).unwrap_or(0.0);
+    let memory = py::float(&stats["mem_used_pct"]).unwrap_or(0.0);
+    load > load_ceil || memory > mem_pct
 }
 
 /// Whether load or memory is over its admission limit, or the kernel reports critical pressure.
 pub fn over_global_ceiling(app: &Arc<App>) -> bool {
-    todo!("port")
+    let limits = app.part::<Limits>();
+    app.part::<PsiSampler>().is_critical()
+        || over_limit(&host_stats_cached(app), limits.load_ceil, limits.mem_pct)
 }
 
-/// `over_global_ceiling` with the limit of the endpoint's own machine; false for another machine.
-pub fn over_blade_ceiling(app: &Arc<App>, ep: &str) -> bool {
-    todo!("port")
+/// The load and memory limits of the endpoint's own machine; false for another machine. Unlike
+/// `over_global_ceiling` it does not look at pressure.
+fn over_blade_ceiling(app: &Arc<App>, ep: &str) -> bool {
+    let limits = app.part::<Limits>();
+    let blades = topology(app);
+    let blade = blades::blade_for_endpoint(&blades.endpoints, ep, &blades.local);
+    let load_ceil = blades.pool.get(&blade).and_then(|blade| blade.load_ceil);
+    blade == blades.local
+        && over_limit(
+            &host_stats_cached(app),
+            load_ceil.unwrap_or(limits.load_ceil),
+            limits.mem_pct,
+        )
+}
+
+/// Whether a call to `ep` should wait for the host to become less busy.
+pub fn over_ceiling(app: &Arc<App>, ep: &str) -> bool {
+    if app.part::<Limits>().multiblade {
+        over_blade_ceiling(app, ep)
+    } else {
+        over_global_ceiling(app)
+    }
 }
 
 /// The graphics memory (MB) a model may be loaded into on `ep`.
 pub fn blade_vram_budget(app: &Arc<App>, ep: &str) -> i64 {
-    todo!("port")
+    let limits = app.part::<Limits>();
+    if !limits.multiblade {
+        return limits.vram_budget_mb;
+    }
+    let blades = topology(app);
+    let blade = blades::blade_for_endpoint(&blades.endpoints, ep, &blades.local);
+    blades::blade_vram_budget(&blades.pool, &blade, limits.vram_budget_mb)
 }
 
-/// Whether `model` is loaded on `ep`; true for an empty model.
-pub fn is_warm<'a>(app: &'a Arc<App>, ep: &'a str, model: &'a str) -> BoxFuture<'a, bool> {
-    Box::pin(async move { todo!("port") })
-}
-
-/// The models loaded on `ep`, each `{name, size_vram}` in bytes, at most 1.5 seconds old.
-pub fn resident_cached<'a>(app: &'a Arc<App>, ep: &'a str) -> BoxFuture<'a, Vec<Value>> {
-    Box::pin(async move { todo!("port") })
-}
-
-/// Free memory on `ep` from models nobody uses; true when some was freed.
-pub fn reclaim_idle_vram<'a>(
-    app: &'a Arc<App>,
-    ep: &'a str,
-    want_model: &'a str,
-    need_mb: i64,
-) -> BoxFuture<'a, bool> {
-    Box::pin(async move { todo!("port") })
-}
-
-/// Unload models that need not stay when a turn starts with too little free graphics memory.
-pub fn vram_checkpoint<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
-    Box::pin(async move { todo!("port") })
+/// Does nothing: it would unload models at the start of a turn, but no lane reports which it holds.
+pub fn vram_checkpoint<'a>(_app: &'a Arc<App>) -> BoxFuture<'a, ()> {
+    Box::pin(async {})
 }
 
 /// A model name with `:latest` when it has no tag.
@@ -88,10 +313,135 @@ pub fn norm_model_tag(name: &str) -> String {
 
 /// The priority of an agent's lane, lower for an agent that only does research.
 pub fn dispatch_priority(app: &Arc<App>, cfg: &Value) -> f64 {
-    todo!("port")
+    let knobs = app.part::<DispatchKnobs>();
+    let lane = agent_lane(app, cfg).to_lowercase();
+    let base = [lane.as_str(), "_default"]
+        .iter()
+        .find_map(|lane| knobs.lane_priority.get(*lane))
+        .copied()
+        .unwrap_or(5.0);
+    if py::truthy(&cfg["research_only"]) {
+        (base - 2.0).max(1.0)
+    } else {
+        base
+    }
 }
 
-/// Work out again which machine each registered agent is on. Call it after the agent registry changes. Blocking.
-pub fn rebuild_blade_topology(app: &Arc<App>) {
-    todo!("port")
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Give `app` this agent registry in place of the configured one.
+    pub(crate) fn agents(app: &Arc<App>, registry: Value) {
+        let blades = Blades::of(app, &registry);
+        assert!(app.preset(Topology(RwLock::new(Arc::new(blades)))));
+    }
+
+    /// An engine that answers every request with `status`: its /v1 endpoint and the paths asked for.
+    pub(crate) async fn engine(status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = format!("http://{}/v1", listener.local_addr().unwrap());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                    head.push(stream.read_u8().await.unwrap());
+                }
+                let line = String::from_utf8(head).unwrap();
+                let words: Vec<_> = line.split(' ').take(2).collect();
+                seen.lock().unwrap().push(words.join(" "));
+                let answer = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        (ep, calls)
+    }
+
+    fn sleepy() -> Arc<App> {
+        App::for_test("", &[("MIOS_VLLM_SLEEP_MODE", "true")])
+    }
+
+    #[tokio::test]
+    async fn an_idle_engine_sleeps_and_the_next_call_wakes_it() {
+        let (ep, calls) = engine(200).await;
+        let app = sleepy();
+        let busy = model_active(&app, &ep, "m", 0).await;
+        let more = model_active(&app, &ep, "m:latest", 0).await;
+        drop(busy);
+        assert!(!sleep_idle_engine(&app, &ep).await);
+        drop(more);
+        assert!(app.part::<Engines>().lock().active.is_empty());
+        assert!(calls.lock().unwrap().is_empty());
+
+        assert!(sleep_idle_engine(&app, &ep).await);
+        assert!(!sleep_idle_engine(&app, &ep).await);
+        drop(model_active(&app, &ep, "", 0).await);
+        drop(model_active(&app, &ep, "m", 0).await);
+        drop(model_active(&app, &ep, "m", 0).await);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["POST /sleep?level=1", "POST /wake_up"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_sleep_is_not_remembered_and_the_default_is_never_to_sleep() {
+        let (ep, calls) = engine(500).await;
+        let app = sleepy();
+        assert!(!sleep_idle_engine(&app, &ep).await);
+        drop(model_active(&app, &ep, "m", 0).await);
+        assert_eq!(*calls.lock().unwrap(), ["POST /sleep?level=1"]);
+        assert!(!sleep_idle_engine(&App::for_test("", &[]), &ep).await);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn memory_budget_follows_the_machine_only_when_told_to() {
+        let toml = "[identity]\nhostname = 'ws'\n[blades]\nfar = {vram_budget_mb = 8000}\n\
+                    [admission]\nmultiblade_enable = ";
+        for (switch, budget) in [("true", 8000), ("false", 24000)] {
+            let app = App::for_test(
+                &format!("{toml}{switch}"),
+                &[("MIOS_VRAM_BUDGET_MB", "24000")],
+            );
+            agents(
+                &app,
+                json!({"node:a": {"endpoint": "http://h:1/v1", "blade": "far"}}),
+            );
+            assert_eq!(blade_vram_budget(&app, "http://h:1/v1"), budget);
+            assert_eq!(blade_vram_budget(&app, "http://h:2/v1"), 24000);
+        }
+    }
+
+    #[test]
+    fn a_limit_is_passed_only_by_a_reading_above_it() {
+        for (stats, over) in [
+            (json!({"load": ["9.5", "1", "1"], "mem_used_pct": 92}), true),
+            (
+                json!({"load": ["8.0", "9", "9"], "mem_used_pct": 92}),
+                false,
+            ),
+            (json!({"mem_used_pct": 93}), true),
+            (json!({"psi": {}}), false),
+        ] {
+            assert_eq!(over_limit(&stats, 8.0, 92.0), over);
+        }
+    }
+
+    #[test]
+    fn priority_follows_the_lane() {
+        let app = App::for_test("", &[]);
+        for (cfg, priority) in [
+            (json!({"lane": "GPU"}), 8.0),
+            (json!({"lane": "mobile", "research_only": true}), 1.0),
+            (json!({"lane": "cpu", "research_only": 1}), 5.0),
+        ] {
+            assert_eq!(dispatch_priority(&app, &cfg), priority);
+        }
+    }
 }
