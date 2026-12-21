@@ -543,6 +543,11 @@ k3s.cluster.token_file  MIOS_K3S_CLUSTER_TOKEN_FILE
 k3s.cluster.flannel_iface  MIOS_K3S_CLUSTER_FLANNEL_IFACE
 k3s.cluster.tls_san  MIOS_K3S_CLUSTER_TLS_SAN
 k3s.cluster.etcd_snapshot_retention  MIOS_K3S_CLUSTER_ETCD_SNAPSHOT_RETENTION
+k3s.cluster.etcd_heartbeat_ms  MIOS_K3S_CLUSTER_ETCD_HEARTBEAT_MS
+k3s.cluster.etcd_election_ms  MIOS_K3S_CLUSTER_ETCD_ELECTION_MS
+k3s.cluster.lease_duration_s  MIOS_K3S_CLUSTER_LEASE_DURATION_S
+k3s.cluster.lease_renew_s  MIOS_K3S_CLUSTER_LEASE_RENEW_S
+k3s.cluster.lease_retry_s  MIOS_K3S_CLUSTER_LEASE_RETRY_S
 k3s.cluster.storage_classes  MIOS_K3S_CLUSTER_STORAGE_CLASSES
 k3s.cluster.server_storage  MIOS_K3S_CLUSTER_SERVER_STORAGE
 k3s.cluster.unlisted_storage  MIOS_K3S_CLUSTER_UNLISTED_STORAGE

@@ -7361,9 +7361,11 @@ src/mios-rs/miosd/src/main.rs			1	10	1738bf710f72	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	11	181a47208b4d	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	8	186f4cba653b	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	7	189ccd2afb35	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/main.rs			1	12	18b381ef00f8	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	10	18b50af27640	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	16	19d45d96cbbb	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	9	1a60080f0de6	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/main.rs			3	40	1a8049fcdccb	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/main.rs			1	15	1b6b73fe3a14	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	4	1ce76b3e3fa6	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	8	1f354b748c1f	STAY	local-scoped		0				0
@@ -43075,11 +43077,13 @@ usr/libexec/mios/mios-k3s-agent-guard			2	22	e617d8dc9c72	STAY	local-scoped		0		
 usr/libexec/mios/mios-k3s-agent-guard			3	18	f236aac41c7d	STAY	ai-header		0				0
 usr/libexec/mios/mios-k3s-agent-guard			1	10	f24734101f48	STAY	local-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			1	13	08636e7a22eb	STAY	local-scoped		0				0
+usr/libexec/mios/mios-k3s-cluster-config			1	10	0ac77904e76b	STAY	local-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			1	15	32584000d073	STAY	local-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			20	193	356c6d9907bd	MIGRATE	narrative-rationale		0				0
 usr/libexec/mios/mios-k3s-cluster-config			1	7	46f4e82ac444	STAY	local-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			2	25	50983b802006	STAY	local-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			2	28	6ad68deb8277	STAY	midsize-why		0				0
+usr/libexec/mios/mios-k3s-cluster-config			3	46	740209324cab	STAY	midsize-why		0				0
 usr/libexec/mios/mios-k3s-cluster-config			1	5	8af264043cbf	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			1	11	8cc348711904	STAY	local-scoped		0				0
 usr/libexec/mios/mios-k3s-cluster-config			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
@@ -46860,7 +46864,9 @@ usr/libexec/mios/test_mios_k3s_cluster_config.py			1	13	3aa5741846db	STAY	local-
 usr/libexec/mios/test_mios_k3s_cluster_config.py			1	4	594314f3f3aa	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			1	14	803f028ef4c4	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			1	17	834d7f8b9504	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_k3s_cluster_config.py			1	2	b4262cf2968d	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			1	5	b7e330d5cbee	STAY	inline-scoped		0				0
+usr/libexec/mios/test_mios_k3s_cluster_config.py			1	2	bcc2b50566fe	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py			12	100	e1a441977f76	MIGRATE	narrative-history		0				0
 usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py			1	7	07184384dd6e	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py			1	14	36ec692f535f	STAY	local-scoped		0				0
@@ -53687,6 +53693,7 @@ usr/share/mios/mios.toml			1	7	da4efd46c63f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	40	da4f2ff33961	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	29	da5a5710a603	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	da759bd87444	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			4	60	da7c2a9e0053	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	11	da7d0c379be8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	2	da888821c84e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	1	da88c92afac3	STAY	local-scoped		0				0
