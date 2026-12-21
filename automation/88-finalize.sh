@@ -7,6 +7,24 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
+# Record the profile this bake IS as MIOS_PROFILES_DEFAULT in os-release file $1:
+# mios-gate image-equivalence reads it back from /usr/lib/mios/version and
+# /usr/lib/os-release and refuses an image whose records disagree with the
+# asserted profile (task_3465). Replaces an existing line, never duplicates it.
+# tests/test_image_equivalence_wiring.py sources this.
+mios_finalize_record_profile() {
+    local osr="$1" profile="$2"
+    [[ "$profile" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Profile record: invalid profile name '${profile}'"
+    [[ -f "$osr" ]] || die "Profile record: ${osr} is missing"
+    if grep -q '^MIOS_PROFILES_DEFAULT=' "$osr"; then
+        sed -i "s|^MIOS_PROFILES_DEFAULT=.*|MIOS_PROFILES_DEFAULT=${profile}|" "$osr"
+    else
+        printf 'MIOS_PROFILES_DEFAULT=%s\n' "$profile" >> "$osr"
+    fi
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 # Apply both managers offline in the image. System presets never enable the
 # operator's launcher broker or desktop user units; ignoring this left Day-0
 # tools without their broker socket even though the user preset said enabled.
@@ -35,13 +53,14 @@ if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
 else
     MIOS_BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 fi
-cat > ${MIOS_USR_DIR}/version <<EOF
+_resolved_profile="${BUILD_PROFILE:-${MIOS_PROFILES_DEFAULT:-full}}"
+cat > "${MIOS_USR_DIR}/version" <<EOF
 MIOS_VERSION=${MIOS_VERSION}
 MIOS_BASE=ucore-hci-stable-nvidia
 MIOS_BUILT=${MIOS_BUILT}
-MIOS_PROFILES_DEFAULT=${BUILD_PROFILE:-${MIOS_PROFILES_DEFAULT:-full}}
+MIOS_PROFILES_DEFAULT=${_resolved_profile}
 EOF
-ln -sf ${MIOS_USR_DIR}/version ${MIOS_USR_DIR}/mios-version
+ln -sf "${MIOS_USR_DIR}/version" "${MIOS_USR_DIR}/mios-version"
 
 OSR=/usr/lib/os-release
 
@@ -66,5 +85,6 @@ fi
 # two cases where it projects nothing. Asserting the projection on the strength
 # of the exit code is what made the old miosd leg unfalsifiable.
 "$_miosd" finalize-osrelease --path "$OSR" --version "$MIOS_VERSION"
+mios_finalize_record_profile "$OSR" "$_resolved_profile"
 
 mios_ok "Finalized"

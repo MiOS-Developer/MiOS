@@ -149,6 +149,51 @@ mios_postcheck_sbom_publish() {
     mios_ok "SBOM publish gate: non-empty CycloneDX, SPDX and three TSVs are present"
 }
 
+# Gate: assert the image carries every component [testing.smoke_components]
+# declares for its recorded profile via the native mios-gate binary (task_3465).
+# The record is required: 88-finalize writes it, and an environment default
+# would let an image with no record pass as whatever profile the build assumed.
+# tests/test_image_equivalence_wiring.py sources this.
+mios_postcheck_image_equivalence() {
+    local root="${1:-/}" gate="" c rec line recorded=""
+    if [[ -n "${POSTCHECK_GATE_BIN:-}" ]]; then
+        [[ -x "$POSTCHECK_GATE_BIN" ]] && gate="$POSTCHECK_GATE_BIN"
+    else
+        for c in "${root%/}/usr/libexec/mios/mios-gate" \
+                 /usr/libexec/mios/mios-gate \
+                 "${root%/}/usr/bin/mios-gate" \
+                 /usr/bin/mios-gate; do
+            if [[ -n "$c" && -x "$c" ]]; then gate="$c"; break; fi
+        done
+    fi
+    [[ -n "$gate" ]] || die "Image equivalence gate: native mios-gate binary is missing"
+
+    for rec in "${root%/}/usr/lib/mios/version" "${root%/}/usr/lib/os-release"; do
+        [[ -r "$rec" ]] || continue
+        while IFS= read -r line; do
+            case "$line" in
+                MIOS_PROFILES_DEFAULT=*)
+                    recorded="${line#MIOS_PROFILES_DEFAULT=}"
+                    recorded="${recorded%\"}"
+                    recorded="${recorded#\"}"
+                    recorded="${recorded%\'}"
+                    recorded="${recorded#\'}"
+                    break
+                    ;;
+            esac
+        done <"$rec"
+        [[ -n "$recorded" ]] && break
+    done
+    [[ -n "$recorded" ]] || die "Image equivalence gate: MIOS_PROFILES_DEFAULT is not recorded under ${root}"
+
+    local -a gate_args=( image-equivalence --root "$root" --profile "$recorded" )
+    if [[ "$root" != "/" ]]; then
+        gate_args+=( --allow-tree-only )
+    fi
+    "$gate" "${gate_args[@]}" || die "Image equivalence gate failed for profile '${recorded}' under ${root}"
+    mios_ok "Image equivalence verified for profile '${recorded}'"
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 mios_step "'MiOS' build-time validation"
@@ -216,6 +261,9 @@ for tool in "${CRITICAL_TOOLS[@]}"; do
     fi
     mios_ok "$tool present"
 done
+
+mios_log "Verify image equivalence against SSOT profile manifest"
+mios_postcheck_image_equivalence /
 
 mios_log "Check NVIDIA Container Toolkit version"
 if command -v nvidia-ctk >/dev/null 2>&1; then
