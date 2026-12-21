@@ -5255,6 +5255,7 @@ deployment.cloud.gce.auth_file  MIOS_DEPLOYMENT_CLOUD_GCE_AUTH_FILE
 deployment.cloud.gce.rebase_stamp  MIOS_DEPLOYMENT_CLOUD_GCE_REBASE_STAMP
 deployment.cloud.gce.image_ref_pattern  MIOS_DEPLOYMENT_CLOUD_GCE_IMAGE_REF_PATTERN
 deployment.cloud.gce.dropin  MIOS_DEPLOYMENT_CLOUD_GCE_DROPIN
+deployment.cloud.gce.nm_mac_dropin  MIOS_DEPLOYMENT_CLOUD_GCE_NM_MAC_DROPIN
 deployment.cloud.gce.overlay.tailscale.mode  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_MODE
 deployment.cloud.gce.overlay.tailscale.hostname  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_HOSTNAME
 deployment.cloud.gce.overlay.tailscale.accept_dns  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_ACCEPT_DNS

@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14492 keys.
+Registry total: 14493 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -195,7 +195,7 @@ Registry total: 14492 keys.
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
-| `deployment` | 61 | `MIOS_DEPLOYMENT_` |
+| `deployment` | 62 | `MIOS_DEPLOYMENT_` |
 | `hwcaps` | 3 | `MIOS_HWCAPS_` |
 | `packages` | 143 | `MIOS_PACKAGES_` |
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |

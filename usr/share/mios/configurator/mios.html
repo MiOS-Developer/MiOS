@@ -7766,6 +7766,7 @@ auth_file = "/etc/ostree/auth.json"
 rebase_stamp = "/etc/mios-cloud/rebased"
 image_ref_pattern = "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$"
 dropin = "/etc/mios/mios.d/55-cloud-gce.toml"
+nm_mac_dropin = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
 [deployment.cloud.gce.overlay.tailscale]
 mode = "kernel"
 hostname = "mios-cloud-gce"

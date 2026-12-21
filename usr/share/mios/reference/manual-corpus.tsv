@@ -20632,8 +20632,10 @@ tests/test-task-3579-opt-booted-devcontainer-profile.py			1	1	09f04951af4c	STAY	
 tests/test-task-3579-opt-booted-devcontainer-profile.py			1	9	7130feba32f2	STAY	local-scoped		0				0
 tests/test-task-3579-opt-booted-devcontainer-profile.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-3579-opt-booted-devcontainer-profile.py			1	10	d5432c9f91bc	STAY	local-scoped		0				0
+tests/test-task-3580-gce-runs-mios-natively.py			1	14	91b031139c7f	STAY	local-scoped		0				0
 tests/test-task-3580-gce-runs-mios-natively.py			2	25	a7e84e184969	STAY	local-scoped		0				0
 tests/test-task-3580-gce-runs-mios-natively.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
+tests/test-task-3580-gce-runs-mios-natively.py			1	13	d1e0143783d6	STAY	local-scoped		0				0
 tests/test-task-3580-gce-runs-mios-natively.py			1	13	d48d3f09a585	STAY	local-scoped		0				0
 tests/test-task-3581-keep-podman-machine-over.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-3581-keep-podman-machine-over.py			1	13	dc9d20c0fe44	STAY	local-scoped		0				0
@@ -52672,6 +52674,7 @@ usr/share/mios/mios.toml			1	12	ac57dd324b83	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	ac5d34cfc1a6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	39	ac694a014fc6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	ac697e2d798c	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			3	49	ac736441cecd	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	5	ac75840e0812	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	ac79fd2373b2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	26	ac7a591b2716	STAY	midsize-why		0				0
