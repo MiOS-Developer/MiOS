@@ -451,9 +451,10 @@ def contract_defect2_virtual_keyboard_osk(ref: str = None) -> list[str]:
     if not vk:
         problems.append("VirtualKeyboard.qml does not exist")
     else:
+        layout = read(f"{QS}/KeyboardLayout.qml", ref) if "KeyboardLayout {" in vk else vk
         # Check for Phosh-styled terminal/navigation header keys
         for key in ["Esc", "Tab", "Ctrl", "Alt", "Super", "←", "↑", "↓", "→", "|", "/", "-"]:
-            if f'text: "{key}"' not in vk and f'"{key}"' not in vk:
+            if f'text: "{key}"' not in layout and f'"{key}"' not in layout:
                 problems.append(f"VirtualKeyboard.qml missing header key '{key}'")
         # Check for dispatch logic: direct targetInput text insertion + send_shortcut to the active window
         if "dispatchChar" not in vk or "sendHyprShortcut" not in vk:

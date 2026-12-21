@@ -193,7 +193,8 @@ class OnScreenKeyboard(unittest.TestCase):
     """The on-screen keyboard types into other applications; the shell's own functions run here under node."""
 
     def functions(self, *names: str) -> str:
-        text = (ROOT / "usr/share/mios/quickshell/VirtualKeyboard.qml").read_text(encoding="utf-8")
+        qs = ROOT / "usr/share/mios/quickshell"
+        text = "\n".join((qs / name).read_text(encoding="utf-8") for name in ("VirtualKeyboard.qml", "KeyboardLayout.qml"))
         out = []
         for name in names:
             found = re.search(rf"^    function {name}\(.*?^    \}}$", text, re.S | re.M)
@@ -238,7 +239,8 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
 
     def test_compact_layout_and_touch_menus(self):
         shell = ROOT / "usr/share/mios"
-        keys = (shell / "quickshell/VirtualKeyboard.qml").read_text()
+        self.assertIn("KeyboardLayout {", (shell / "quickshell/VirtualKeyboard.qml").read_text())
+        keys = (shell / "quickshell/KeyboardLayout.qml").read_text()
         host = (shell / "portal/Host.qml").read_text()
         self.assertIn("MultiPointTouchArea {", keys)
         self.assertIn("onCanceled: points => keyboardRoot.endContacts(points, true)", keys)
