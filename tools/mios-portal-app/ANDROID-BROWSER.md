@@ -8,7 +8,20 @@ This is the Android-first [mobile browser roadmap](../../TASKS.md#ws-portal). Th
 
 A Pixel user should be able to open their private Portal, visit another HTTPS site in a second tab, and return to the original session without losing their place.
 
-The current [MainActivity](app/src/main/java/io/mios/portal/MainActivity.java) creates one full-screen WebView, saves its state and handles Back. The app ships a placeholder URL, a generic icon and a fixed dark system-bar color. It has no native address field, tab switcher or Android test suite.
+The Android app has a native [launcher](app/src/main/java/io/mios/portal/HomeLauncherActivity.java),
+[tabbed browser](app/src/main/java/io/mios/portal/MainActivity.java), and a separately enabled
+[MiOS input method](app/src/main/java/io/mios/portal/MiOSKeyboardService.java).
+The launcher status island uses the supported [desktop.topbar] defaults and reserves space
+for a centered camera cutout. Its Android notification and power controls open system settings;
+it does not claim desktop-only session or telemetry capabilities.
+
+The default dock projects [theme.shell].dock_pinned in order. Portal uses the shared MiOS mark,
+Terminal opens the Android Linux Terminal if installed, MiOS AI opens the configured Portal's Chat
+page, and the Files and Software seats adapt to the Android file manager and Manage apps.
+The app drawer stays first and custom Android pins are preserved. Run
+`python tools/render-android-portal-themes.py --check --no-icons --out tools/mios-portal-app/app/src/main/res`
+to verify the checked-in layout projection. An operator build may set `-PmiosMeshPortalUrl=https://portal.example/` for an optional
+Mesh Portal preset; reference builds leave it empty. The original first-increment design follows.
 
 ## Implementation plan
 
@@ -38,3 +51,19 @@ After restoring the wrapper, run `./gradlew :app:assembleDebug :app:lintDebug :a
 - Reach the configured Portal over the private network. Test sign-in, a second HTTPS tab, independent history, close, return, logout and relaunch. Verify the other origin receives no Portal credentials.
 - Exercise a web terminal and a remote desktop in both orientations. Show and hide the keyboard. The active content must resize above it, accept input and regain its previous size.
 - Test offline recovery, an invalid certificate and a lookalike origin. Save redacted captures, test results and crash logs with the source revision. Track any unsupported flow explicitly.
+
+
+## Android local media preview
+
+Open **Tools → Camera and microphone**. The Portal dock stays visible. Start the camera and
+microphone separately. First-time Android permission approval does not auto-start the device:
+tap **Start** again. Changing lenses stops capture and requires a new Start. The mic level is
+computed from in-memory mono samples; there is no recording, upload or WebView device grant.
+Leaving the screen, using the browser navigation, losing foreground focus, or closing the
+preview closes the camera and stops the local microphone. Real Preview and mic levels depend
+on device permissions and system privacy controls.
+
+This is local capture only. Screen sharing requires a separate per-session Android
+[MediaProjection](https://developer.android.com/media/grow/media-projection) flow. Feeding a Linux
+or Discord session also requires a separately approved receiver and data path; the existing
+Guacamole microphone indicator does not expose the app-local mic or camera as a remote device.

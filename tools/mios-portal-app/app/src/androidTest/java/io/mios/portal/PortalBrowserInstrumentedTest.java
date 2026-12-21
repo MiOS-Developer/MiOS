@@ -10,6 +10,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
@@ -21,6 +22,46 @@ import static org.junit.Assert.assertTrue;
  */
 @RunWith(AndroidJUnit4.class)
 public class PortalBrowserInstrumentedTest {
+
+    @Test
+    public void mediaAndBrowserShareOneDockWithDetailsCollapsedOnEntry() {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            scenario.onActivity(activity -> {
+                ViewGroup browser = activity.getDockRowForTest();
+                ViewGroup camera = activity.getMediaDockRowForTest();
+                assertSame(activity.getBottomDockForTest(), browser.getParent());
+                assertSame(browser.getParent(), camera.getParent());
+                assertEquals(View.VISIBLE, browser.getVisibility());
+                assertEquals(View.GONE, camera.getVisibility());
+                assertFalse(activity.isOmniboxVisibleForTest());
+                activity.openMediaForTest();
+                assertEquals(View.GONE, browser.getVisibility());
+                assertEquals(View.VISIBLE, camera.getVisibility());
+                assertEquals(5, camera.getChildCount());
+                for (int i = 0; i < camera.getChildCount(); i++) {
+                    assertTrue(camera.getChildAt(i) instanceof android.widget.ImageButton);
+                    android.widget.ImageButton button = (android.widget.ImageButton) camera.getChildAt(i);
+                    assertTrue(button.getDrawable().getIntrinsicWidth() >= activity.getResources()
+                            .getDisplayMetrics().density * 23f);
+                    assertTrue(button.getContentDescription().length() > 0);
+                }
+                View frame = camera.getChildAt(2);
+                assertEquals(activity.getString(R.string.portal_media_use_full_frame), frame.getContentDescription());
+                frame.performClick();
+                assertEquals(activity.getString(R.string.portal_media_use_fill), frame.getContentDescription());
+                frame.performClick();
+                assertEquals(activity.getString(R.string.portal_media_use_full_frame), frame.getContentDescription());
+                assertEquals(activity.getString(R.string.portal_media_show_controls),
+                        camera.getChildAt(3).getContentDescription());
+                camera.getChildAt(3).performClick();
+                assertEquals(activity.getString(R.string.portal_media_hide_controls),
+                        camera.getChildAt(3).getContentDescription());
+                camera.getChildAt(4).performClick();
+                assertEquals(View.GONE, camera.getVisibility());
+                assertEquals(View.VISIBLE, browser.getVisibility());
+            });
+        }
+    }
 
     @Test
     public void blocksCleartextAndUnsafeSchemesWithErrorUi() {
@@ -75,12 +116,12 @@ public class PortalBrowserInstrumentedTest {
                 ViewGroup chrome = activity.getChromeOverlayForTest();
                 assertEquals(2, chrome.getChildCount());
 
-                // Verify ONE single 56dp floating bottom dock row with all 6 controls fitting without overflow
+                // Verify one desktop-token dock with compact browsing controls
                 View bottomDock = activity.getBottomDockForTest();
                 assertTrue(bottomDock.getBackground() instanceof MiOSGlassLayerDrawable);
                 assertEquals(dark.dockHeightPx, bottomDock.getHeight());
                 ViewGroup dockRow = activity.getDockRowForTest();
-                assertEquals(6, dockRow.getChildCount());
+                assertEquals(4, dockRow.getChildCount());
                 for (int i = 0; i < dockRow.getChildCount(); i++) {
                     View child = dockRow.getChildAt(i);
                     assertTrue("dock child " + i + " clipped", child.getRight() <= dockRow.getWidth());

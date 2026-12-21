@@ -81,4 +81,30 @@ public class TabModelTest {
         assertEquals(1, restored.count());
         assertEquals(HOME, restored.getActiveTab().url);
     }
+    @Test
+    public void launcherHomeSelectsExactHomeAndLeavesNodeAndOtherPathsIntact() {
+        TabModel tabs = new TabModel();
+        TabModel.Tab shared = tabs.createTab("https://portal.example/", "Shared", true);
+        TabModel.Tab node = tabs.createTab("https://node.example/", "Node", true);
+        TabModel.Tab deep = tabs.createTab("https://portal.example/?mode=ai", "Chat", true);
+        assertEquals(shared.id, tabs.openHomeTab("https://PORTAL.example", "New tab").id);
+        assertEquals(shared.id, tabs.getActiveTabId());
+        assertEquals(3, tabs.count());
+        assertEquals("https://node.example/", tabs.findById(node.id).url);
+        assertEquals("https://portal.example/?mode=ai", tabs.findById(deep.id).url);
+    }
+
+    @Test
+    public void launcherHomeCreatesNewTabAndNeverRewritesWhenFull() {
+        TabModel tabs = new TabModel();
+        TabModel.Tab node = tabs.createTab("https://node.example/", "Node", true);
+        TabModel.Tab home = tabs.openHomeTab("https://portal.example/", "Home");
+        assertEquals("https://portal.example/", home.url);
+        assertEquals("https://node.example/", tabs.findById(node.id).url);
+        while (tabs.count() < TabModel.MAX_TABS) tabs.createTab("https://other.example/", "Other", true);
+        int current = tabs.getActiveTabId();
+        assertNull(tabs.openHomeTab("https://different.example/", "Home"));
+        assertNull(tabs.openHomeTab("http://node.example/", "Home"));
+        assertEquals(current, tabs.getActiveTabId());
+    }
 }

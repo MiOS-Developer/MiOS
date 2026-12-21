@@ -20,10 +20,61 @@ resolve_glass = gen["resolve_glass"]
 glass_frost = gen["glass_frost"]
 
 
+def test_application_action_vectors_match_canonical_paths():
+    import json
+    spec = json.loads((ROOT / "usr/share/mios/theme/application-glyphs.json").read_text(encoding="utf-8"))
+    android = "{http://schemas.android.com/apk/res/android}"
+    vectors = gen["render_action_glyphs"](ROOT)
+    assert len(vectors) == 15
+    for path, content in vectors.items():
+        name = Path(path).stem.removeprefix("portal_glyph_").replace("_", "-")
+        doc = ET.fromstring(content)
+        assert doc.attrib[android + "width"] == "24dp"
+        assert doc.attrib[android + "height"] == "24dp"
+        assert (doc.attrib.get(android + "autoMirrored") == "true") == (name in {"back", "forward"})
+        assert [entry.attrib[android + "pathData"] for entry in doc] == spec["glyphs"][name]
+        assert all(entry.attrib[android + "strokeWidth"] == str(spec["strokeWidth"]) for entry in doc)
+
+
 class AndroidPortalThemes(unittest.TestCase):
+    def test_application_action_vectors_are_a_lossless_projection(self):
+        test_application_action_vectors_match_canonical_paths()
+
     @classmethod
     def setUpClass(cls):
         cls.data = resolver.vendor_tree(str(ROOT))
+
+    def test_launcher_layout_projects_desktop_preferences_in_order(self):
+        data = copy.deepcopy(self.data)
+        top = data["desktop"]["topbar"]
+        shell = data["theme"]["shell"]
+        top["visibility"]["network"] = True
+        top["visibility"]["date"] = False
+        top["clock_24h"] = False
+        shell["dock_pinned"] = ["mios-ai", "mios-portal", "mios-terminal"]
+        xml = ET.fromstring(render_all(data, include_icons=False)["values/mios_launcher_layout_generated.xml"])
+        self.assertEqual(xml.find("bool[@name='mios_launcher_show_network']").text, "true")
+        self.assertEqual(xml.find("bool[@name='mios_launcher_show_date']").text, "false")
+        self.assertEqual(xml.find("bool[@name='mios_launcher_clock_24h']").text, "false")
+        self.assertEqual([x.text for x in xml.findall("string-array/item")], shell["dock_pinned"])
+
+    def test_keyboard_uses_shell_fill_and_selection_in_both_modes(self):
+        data = copy.deepcopy(self.data)
+        shell = data["theme"]["shell"]
+        shell["fill_opacity_pct"] = 31
+        shell["selection_opacity_pct"] = 47
+        shell["glass_states"]["focused_pct"] = 80
+        data["theme"]["acrylic"] = False
+        files = render_all(data, include_icons=False)
+        for mode, qualifier in (("light", "values"), ("dark", "values-night")):
+            glass = ET.fromstring(files[f"{qualifier}/mios_glass_generated.xml"])
+            colors = ET.fromstring(files[f"{qualifier}/mios_theme_generated.xml"])
+            self.assertEqual(glass.find("integer[@name='mios_keyboard_panel_pct']").text, "31")
+            self.assertEqual(glass.find("integer[@name='mios_keyboard_selection_pct']").text, "47")
+            self.assertEqual(glass.find("item[@name='mios_glass_fill_pct']").text, "80")
+            self.assertEqual(glass.find("bool[@name='mios_keyboard_acrylic']").text, "false")
+            self.assertEqual(colors.find("color[@name='mios_keyboard_bg']").text,
+                             resolve_palette(data, mode)["bg"])
 
     def test_frost_formula_matches_desktop_portal(self):
         # 4 * 0.25 * sqrt(2) == 1.4142 (matches portal_home.glass_frost)

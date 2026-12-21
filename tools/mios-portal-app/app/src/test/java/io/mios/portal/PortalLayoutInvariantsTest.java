@@ -29,6 +29,24 @@ public class PortalLayoutInvariantsTest {
     }
 
     @Test
+    public void launcherColdStartNeverScansPackagesOrCapturesGlassBeforeFirstDraw() throws IOException {
+        Path activity = resolveAppRoot().resolve("src/main/java/io/mios/portal/HomeLauncherActivity.java");
+        String src = new String(Files.readAllBytes(activity), StandardCharsets.UTF_8);
+        int create = src.indexOf("protected void onCreate(");
+        int resume = src.indexOf("protected void onResume(", create);
+        String cold = src.substring(create, resume);
+        assertTrue(cold.indexOf("buildUi();") < cold.indexOf("addOnDrawListener"));
+        assertTrue(cold.contains("if (resumed && !isDestroyed()) activateLauncher();"));
+        assertFalse(cold.contains("reloadCatalogAndViews();"));
+        assertFalse(cold.contains("scheduleBackdropCapture("));
+        int load = src.indexOf("private void reloadCatalogAndViews()");
+        String scan = src.substring(load, src.indexOf("private void applyLauncherCatalog", load));
+        assertTrue(scan.contains("!firstFrameDrawn"));
+        assertTrue(scan.indexOf("catalogExecutor.execute") < scan.indexOf("launcherApps.getActivityList"));
+        assertTrue(scan.contains("if (isDestroyed()) return;"));
+    }
+
+    @Test
     public void mainActivityIsSingleRowBottomDockAndEdgeToEdge() throws IOException {
         Path mainActivity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
         String src = new String(Files.readAllBytes(mainActivity), StandardCharsets.UTF_8);
@@ -54,5 +72,31 @@ public class PortalLayoutInvariantsTest {
                 bdSrc.contains("* 6f"));
         assertTrue("MiOSBackdropView must scale frostSigmaPx cleanly with density",
                 bdSrc.contains("tokens.frostSigmaPx * tokens.density"));
+    }
+
+    @Test
+    public void floatingSheetsUseTheCurrentKeyboardStateInTheSameInsetsPass() throws IOException {
+        Path activity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
+        String src = new String(Files.readAllBytes(activity), StandardCharsets.UTF_8);
+        int listener = src.indexOf("root.setOnApplyWindowInsetsListener");
+        int end = src.indexOf("private void applyOverlayInsets()", listener);
+        assertTrue("Expected one root window-insets listener", listener >= 0 && end > listener);
+        String insetsPass = src.substring(listener, end);
+        int state = insetsPass.indexOf("imeVisible = keyboardOpen;");
+        int sheets = insetsPass.indexOf("applyOverlayInsets();");
+        assertTrue("Update keyboard visibility before calculating floating-sheet clearance",
+                state >= 0 && sheets > state);
+    }
+
+    @Test
+    public void backdropCaptureIsBoundedWhileResumedAndRestoresCanvas() throws IOException {
+        Path activity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
+        String src = new String(Files.readAllBytes(activity), StandardCharsets.UTF_8);
+        int pause = src.indexOf("protected void onPause()");
+        int next = src.indexOf("protected void onNewIntent", pause);
+        assertTrue(src.substring(pause, next).contains("captureScheduled = false;"));
+        assertTrue(src.contains("if (!resumed || tokens == null || tokens.reducedTransparency || captureScheduled)"));
+        assertTrue(src.contains("Math.max(delayMs, spacing)"));
+        assertTrue(src.contains("} finally {") && src.contains("backCanvas.restoreToCount(checkpoint);"));
     }
 }

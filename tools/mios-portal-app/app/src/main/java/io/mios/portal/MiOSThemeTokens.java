@@ -16,6 +16,10 @@ public final class MiOSThemeTokens {
     public final float density;
 
     public final int pageBg;
+    public final int keyboardBg;
+    public final int keyboardPanelPct;
+    public final int keyboardSelectionPct;
+    public final boolean keyboardAcrylic;
     public final int systemBarBg;
     public final int surfaceTint;
     public final int surfaceSolid;
@@ -137,6 +141,10 @@ public final class MiOSThemeTokens {
         this.isDark = res.getBoolean(R.bool.mios_is_dark_theme);
 
         this.pageBg = res.getColor(R.color.mios_page_bg, null);
+        this.keyboardBg = res.getColor(R.color.mios_keyboard_bg, null);
+        this.keyboardPanelPct = res.getInteger(R.integer.mios_keyboard_panel_pct);
+        this.keyboardSelectionPct = res.getInteger(R.integer.mios_keyboard_selection_pct);
+        this.keyboardAcrylic = res.getBoolean(R.bool.mios_keyboard_acrylic);
         this.systemBarBg = res.getColor(R.color.mios_system_bar_bg, null);
         this.surfaceTint = res.getColor(R.color.mios_surface_tint, null);
         this.surfaceSolid = res.getColor(R.color.mios_surface_solid, null);

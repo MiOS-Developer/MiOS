@@ -126,4 +126,12 @@ public class PortalUriPolicyTest {
         assertNull(PortalUriPolicy.parsePortalOrigin("https://host:99999/"));
         assertNotNull(PortalUriPolicy.parsePortalOrigin("https://mios.example.ts.net:8443/"));
     }
+    @Test
+    public void validatedBuildPresetSeedsFreshHomeButInvalidPresetFallsBack() {
+        String fallback = "https://mios.your-tailnet.ts.net/";
+        assertEquals("https://portal.example/", PortalUriPolicy.resolveDefaultHome("https://PORTAL.example", fallback));
+        assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("", fallback));
+        assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("http://portal.example/", fallback));
+        assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("https://user@portal.example/", fallback));
+    }
 }

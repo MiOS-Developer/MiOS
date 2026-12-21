@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import math
 from pathlib import Path
 import re
@@ -220,6 +221,11 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
     out["inactive_opacity"] = round(_clamp(pick_num((decoration.get("inactive_opacity"),), 0.93), 0.0, 1.0), 4)
     out["dim_strength"] = round(_clamp(pick_num((decoration.get("dim_strength"),), 0.05), 0.0, 1.0), 4)
     out["fill_pct"] = pick_int((states.get("focused_pct"), shell.get("fill_opacity_pct")), 22)
+    # KeyboardLayout.qml uses the shell panel fill, not the Portal's focused
+    # surface override/contrast boost. The shared palette supplies its colors.
+    out["keyboard_panel_pct"] = pick_int((shell.get("fill_opacity_pct"),), 22)
+    out["keyboard_selection_pct"] = pick_int((shell.get("selection_opacity_pct"),), 65)
+    out["keyboard_acrylic"] = _table(data, "theme").get("acrylic") is not False
     out["outline_pct"] = pick_int((shell.get("outline_opacity_pct"),), 14)
     out["page_pct"] = pick_int((web.get("page_opacity_pct"),), 62)
     out["hover_pct"] = pick_int((pstyle.get("hover_mix_pct"), shell.get("hover_opacity_pct")), 9)
@@ -371,6 +377,7 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
 
     return {
         "mios_page_bg": c_page,
+        "mios_keyboard_bg": bg,
         "mios_system_bar_bg": bar_bg,
         "mios_surface_tint": c_tint,
         "mios_surface_solid": solid,
@@ -514,6 +521,9 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
         f'    <item name="mios_tint_alpha" format="float" type="dimen">{_fmt_float(glass["tint_alpha"])}</item>',
         f'    <item name="mios_glass_fill_pct" format="integer" type="integer">{glass["fill_pct"]}</item>',
         f'    <item name="mios_glass_outline_pct" format="integer" type="integer">{glass["outline_pct"]}</item>',
+        f'    <integer name="mios_keyboard_panel_pct">{glass["keyboard_panel_pct"]}</integer>',
+        f'    <integer name="mios_keyboard_selection_pct">{glass["keyboard_selection_pct"]}</integer>',
+        f'    <bool name="mios_keyboard_acrylic">{"true" if glass["keyboard_acrylic"] else "false"}</bool>',
         f'    <bool name="mios_is_dark_theme">{"true" if mode == "dark" else "false"}</bool>',
         "</resources>",
     ])
@@ -589,6 +599,66 @@ def render_icons(root: Path) -> dict[str, bytes]:
     return out
 
 
+def render_launcher_layout(data: dict[str, Any]) -> bytes:
+    """Project desktop status-island defaults and pinned-app order to Android."""
+    top = _table(data, "desktop", "topbar")
+    visible = _table(top, "visibility")
+    pinned = _table(data, "theme", "shell").get("dock_pinned", [])
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             '<!-- Generated from desktop.topbar and theme.shell.dock_pinned. -->',
+             '<resources>']
+    for key in ("network", "batteries", "clock", "date", "notifications", "power"):
+        lines.append(f'    <bool name="mios_launcher_show_{key}">{str(visible.get(key) is True).lower()}</bool>')
+    for key in ("clock_24h", "show_seconds"):
+        lines.append(f'    <bool name="mios_launcher_{key}">{str(top.get(key) is True).lower()}</bool>')
+    lines.append(f'    <string name="mios_launcher_date_format" translatable="false">{escape(str(top.get("date_format", "ddd d MMM")).replace("ddd", "EEE"))}</string>')
+    lines.append('    <string-array name="mios_launcher_desktop_dock" translatable="false">')
+    lines.extend(f'        <item>{escape(app)}</item>' for app in pinned if isinstance(app, str))
+    lines.extend(('    </string-array>', '</resources>', ''))
+    return "\n".join(lines).encode("utf-8")
+
+
+_PORTAL_ACTION_GLYPHS = (
+    "camera", "camera-off", "switch-lens", "mic", "mic-off", "fill", "frame", "settings", "close",
+    "back", "forward", "reload", "stop", "menu", "tabs",
+)
+
+
+def render_action_glyphs(root: Path) -> dict[str, bytes]:
+    source = root / "usr/share/mios/theme/application-glyphs.json"
+    spec = json.loads(source.read_text(encoding="utf-8"))
+    box = spec.get("viewBox")
+    stroke = spec.get("strokeWidth")
+    glyphs = spec.get("glyphs")
+    if (spec.get("version") != 1 or not isinstance(box, list) or len(box) != 4 or box[:2] != [0, 0]
+            or any(type(x) not in (int, float) or not math.isfinite(x) or x <= 0 for x in box[2:])
+            or type(stroke) not in (int, float) or not math.isfinite(stroke) or stroke <= 0
+            or not isinstance(glyphs, dict)):
+        raise ValueError(f"{source}: unsupported glyph schema")
+    width, height = box[2:]
+    result: dict[str, bytes] = {}
+    for name in _PORTAL_ACTION_GLYPHS:
+        paths = glyphs.get(name)
+        if not isinstance(paths, list) or not paths or any(
+                not isinstance(path, str) or not re.fullmatch(r"[MLHVCAZmlhvcaz0-9.,+ -]+", path) for path in paths):
+            raise ValueError(f"{source}: missing or invalid glyph {name}")
+        lines = ['<?xml version="1.0" encoding="utf-8"?>',
+                 '<!-- Generated from usr/share/mios/theme/application-glyphs.json. -->',
+                 '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
+                 f'    android:width="{width:g}dp" android:height="{height:g}dp"',
+                 f'    android:viewportWidth="{width:g}" android:viewportHeight="{height:g}"'
+                 + (' android:autoMirrored="true">' if name in {"back", "forward"} else ">")]
+        lines.extend(
+            f'    <path android:pathData="{path}" android:fillColor="@android:color/transparent" '
+            f'android:strokeColor="@android:color/white" android:strokeWidth="{stroke:g}" '
+            'android:strokeLineCap="round" android:strokeLineJoin="round"/>'
+            for path in paths
+        )
+        lines.extend(("</vector>", ""))
+        result[f'drawable/portal_glyph_{name.replace("-", "_")}.xml'] = "\n".join(lines).encode("utf-8")
+    return result
+
+
 def render_all(data: dict[str, Any], root: Path | None = None, include_icons: bool = True) -> dict[str, bytes]:
     icon_bg = mios_toml.section(data, "colors").get("bg", "#363450")
     if not isinstance(icon_bg, str) or not _HEX6.fullmatch(icon_bg):
@@ -605,8 +675,12 @@ def render_all(data: dict[str, Any], root: Path | None = None, include_icons: bo
         files[f"{qual}/mios_glass_generated.xml"] = _render_glass_xml(glass, mode).encode("utf-8")
     files["values/mios_brand_generated.xml"] = _render_brand_xml(data).encode("utf-8")
 
-    if include_icons and root is not None:
-        files.update(render_icons(root))
+    files["values/mios_launcher_layout_generated.xml"] = render_launcher_layout(data)
+
+    if root is not None:
+        files.update(render_action_glyphs(root))
+        if include_icons:
+            files.update(render_icons(root))
     return files
 
 

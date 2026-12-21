@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MiOS Keyboard: the shared MiOS dock/login OSK (usr/share/mios/quickshell/KeyboardLayout.qml) as an Android IME. -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:isDefault="false"
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:imeSubtypeLocale="en_US"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/mios_keyboard_label" />
+</input-method>

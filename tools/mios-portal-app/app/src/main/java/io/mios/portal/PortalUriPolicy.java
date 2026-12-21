@@ -220,6 +220,12 @@ public final class PortalUriPolicy {
     }
 
     /** Parse a configured Portal home URL into an Origin, or null if invalid/non-HTTPS. */
+    /** Use the validated operator build preset only as the default for a fresh profile. */
+    static String resolveDefaultHome(String packagedPreset, String fallback) {
+        Evaluation preset = evaluate(packagedPreset, null);
+        return preset.isAllowed() ? preset.normalizedUrl : fallback;
+    }
+
     public static Origin parsePortalOrigin(String portalUrl) {
         Evaluation ev = evaluate(portalUrl, null);
         return ev.isAllowed() ? ev.origin : null;

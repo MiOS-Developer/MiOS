@@ -71,5 +71,8 @@
     <item name="mios_tint_alpha" format="float" type="dimen">0</item>
     <item name="mios_glass_fill_pct" format="integer" type="integer">22</item>
     <item name="mios_glass_outline_pct" format="integer" type="integer">14</item>
+    <integer name="mios_keyboard_panel_pct">22</integer>
+    <integer name="mios_keyboard_selection_pct">65</integer>
+    <bool name="mios_keyboard_acrylic">true</bool>
     <bool name="mios_is_dark_theme">false</bool>
 </resources>
