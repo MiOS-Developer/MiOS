@@ -4321,6 +4321,15 @@ token_file              = "/etc/rancher/k3s/cluster-token"
 flannel_iface           = "tailscale0"
 tls_san                 = []
 etcd_snapshot_retention = 14
+# Timings for voters that talk over the tailnet (servers only; 0 = k3s defaults). etcd's
+# defaults (100 ms heartbeat, 1 s election) and the 15 s controller/scheduler leases lose the
+# leader on one slow fsync or a relayed hop, and k3s then exits on every voter at once.
+# election must be >= 5x heartbeat; lease > renew > retry. Same values as [shared_login.vote].
+etcd_heartbeat_ms       = 500
+etcd_election_ms        = 5000
+lease_duration_s        = 60
+lease_renew_s           = 40
+lease_retry_s           = 10
 # Servers hold etcd, so only the server_storage disk classes may be one. [k3s.cluster.storage]
 # maps a machine name to one of storage_classes; an unlisted machine is taken as
 # unlisted_storage. A machine outside server_storage is an agent, and a server role set on it
