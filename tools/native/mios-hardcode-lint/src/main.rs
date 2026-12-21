@@ -1029,7 +1029,7 @@ fn scan(roots: &[String]) -> Result<ScanOutput, String> {
     Ok((violations, scanned))
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let roots: Vec<String> = args[1..]
         .iter()
