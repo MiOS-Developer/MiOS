@@ -2,11 +2,14 @@ package io.mios.portal;
 
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 
@@ -18,7 +21,7 @@ public final class BrowserChromeIcons {
 
     public enum Kind {
         BACK, FORWARD, HOME, RELOAD, STOP, CLOSE, PLUS, SETTINGS,
-        LOCK, GLOBE, WARNING, ERROR, TABS
+        LOCK, GLOBE, WARNING, ERROR, TABS, TOOLS
     }
 
     private BrowserChromeIcons() {
@@ -30,6 +33,96 @@ public final class BrowserChromeIcons {
 
     public static Drawable tabCount(int count, int color) {
         return new IconDrawable(Kind.TABS, color, count);
+    }
+
+    public static AgentGlowRingDrawable agentGlowRing(MiOSThemeTokens tokens, float cornerRadiusPx) {
+        return new AgentGlowRingDrawable(tokens, cornerRadiusPx);
+    }
+
+    /**
+     * SSOT {@code [nanokvm.ai_mode].agent_glow} perimeter ring: renders the 3-stop palette
+     * ({@code cursor}, {@code ansi_12_bright_blue}, {@code accent}) at {@code paused_alpha_pct} (45%)
+     * when idle or 100% animated sweep when AI Mode / Tools is active.
+     */
+    public static final class AgentGlowRingDrawable extends Drawable {
+        private final MiOSThemeTokens tokens;
+        private final float cornerRadiusPx;
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+        private final Matrix matrix = new Matrix();
+        private SweepGradient gradient;
+        private int lastW = -1;
+        private int lastH = -1;
+        private boolean active = false;
+        private float angleDeg = 0f;
+
+        AgentGlowRingDrawable(MiOSThemeTokens tokens, float cornerRadiusPx) {
+            this.tokens = tokens;
+            this.cornerRadiusPx = cornerRadiusPx;
+            ringPaint.setStyle(Paint.Style.STROKE);
+        }
+
+        public void setActive(boolean active) {
+            if (this.active != active) {
+                this.active = active;
+                invalidateSelf();
+            }
+        }
+
+        public void setAngleDeg(float angleDeg) {
+            this.angleDeg = angleDeg;
+            invalidateSelf();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (!tokens.agentGlowEnabled) return;
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            float strokeW = Math.max(tokens.hairlinePx * 1.5f, tokens.dp(1.5f));
+            float inset = strokeW * 0.5f + tokens.dp(1f);
+            box.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+            if (box.width() <= strokeW || box.height() <= strokeW) return;
+
+            ringPaint.setStrokeWidth(strokeW);
+            float alpha = active ? 1.0f : Math.max(0.05f, Math.min(1.0f, tokens.agentGlowPausedAlphaPct / 100f));
+            ringPaint.setAlpha(Math.round(alpha * 255f));
+
+            if (tokens.reducedTransparency) {
+                ringPaint.setShader(null);
+                ringPaint.setColor(tokens.agentGlow0);
+            } else {
+                if (gradient == null || lastW != b.width() || lastH != b.height()) {
+                    lastW = b.width();
+                    lastH = b.height();
+                    int[] colors = {tokens.agentGlow0, tokens.agentGlow1, tokens.agentGlow2, tokens.agentGlow0};
+                    gradient = new SweepGradient(b.exactCenterX(), b.exactCenterY(), colors, null);
+                }
+                matrix.setRotate(angleDeg, b.exactCenterX(), b.exactCenterY());
+                gradient.setLocalMatrix(matrix);
+                ringPaint.setShader(gradient);
+            }
+            float r = Math.min(cornerRadiusPx, Math.min(box.width(), box.height()) * 0.5f);
+            canvas.drawRoundRect(box, r, r, ringPaint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            ringPaint.setAlpha(alpha);
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            ringPaint.setColorFilter(colorFilter);
+            invalidateSelf();
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
     private static final class IconDrawable extends Drawable {
@@ -151,6 +244,19 @@ public final class BrowserChromeIcons {
                     fill.setTextSize(r * (label.length() > 1 ? 0.78f : 0.94f));
                     Paint.FontMetrics fm = fill.getFontMetrics();
                     canvas.drawText(label, cx, cy - (fm.ascent + fm.descent) / 2f, fill);
+                    break;
+                case TOOLS:
+                    float cell = r * 0.48f;
+                    float gap = r * 0.24f;
+                    float cr = cell * 0.36f;
+                    box.set(cx - gap - cell, cy - gap - cell, cx - gap, cy - gap);
+                    canvas.drawRoundRect(box, cr, cr, stroke);
+                    box.set(cx + gap, cy - gap - cell, cx + gap + cell, cy - gap);
+                    canvas.drawRoundRect(box, cr, cr, stroke);
+                    box.set(cx - gap - cell, cy + gap, cx - gap, cy + gap + cell);
+                    canvas.drawRoundRect(box, cr, cr, stroke);
+                    box.set(cx + gap, cy + gap, cx + gap + cell, cy + gap + cell);
+                    canvas.drawRoundRect(box, cr, cr, stroke);
                     break;
             }
         }

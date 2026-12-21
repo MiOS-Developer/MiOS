@@ -5,6 +5,8 @@
     <item name="mios_glass_saturation" format="float" type="dimen">1</item>
     <item name="mios_glass_brightness" format="float" type="dimen">1</item>
     <item name="mios_glass_contrast" format="float" type="dimen">1</item>
+    <item name="mios_adaptive_dim" format="float" type="dimen">0.1</item>
+    <item name="mios_tint_alpha" format="float" type="dimen">0.08</item>
     <item name="mios_glass_fill_pct" format="integer" type="integer">22</item>
     <item name="mios_glass_outline_pct" format="integer" type="integer">14</item>
     <bool name="mios_is_dark_theme">true</bool>

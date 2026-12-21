@@ -1,5 +1,6 @@
 package io.mios.portal;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -25,12 +26,15 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
+import android.webkit.WebHistoryItem;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -50,15 +54,19 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import java.util.List;
+
 /**
- * Multi-tab native Android WebView browser for the MiOS Portal with full SSOT-driven
- * day/night theming and live-pixel desktop {@code hyprglass} floating crystal chrome.
+ * Multi-tab native Android WebView browser for the MiOS Portal matching the MiOS Desktop Portal
+ * browser architecture with 100% edge-to-edge canvas and bottom-bar-only floating crystal controls:
  *
- * Layout mirrors the live MiOS desktop (B550 / NanoKVM):
- * - Full-bleed edge-to-edge living wallpaper + WebView layer behind all chrome.
- * - Floating crystal capsule address pill at top (API 33+ AGSL RuntimeShader port of
- *   {@code hyprglass-mios-glass.patch} refracting real blurred pixels behind it).
- * - Compact centered floating capsule dock at bottom with 44dp touch targets.
+ * - Full-bleed 100% edge-to-edge top-to-bottom living wallpaper + WebView behind system bars & cutout.
+ * - ONE single 56dp ({@code mios_dock_height}) floating glass bottom dock ({@code edge_margin_px = 8dp},
+ *   {@code inset_px = 6dp}, concentric {@code cornerRadius = 28dp}) hosting Back, Forward, clickable
+ *   Address/Origin pill (+ Security badge + Reload/Stop), Tabs, Tools, and Settings in one clean row.
+ * - Floating MiOS glass panes ({@code panel_transition_ms = 220ms}, {@code panel_pinned_gap_px = 2dp},
+ *   {@code gap_px = 16dp}) for Address/Omnibox, Tabs, Tools (Portal Home, AI Chat, Bookmarks, History),
+ *   and Settings, powered by the desktop-matched two-pass AGSL {@link MiOSHyprGlassShader}.
  * - Zero JS bridge, zero embedded credentials, strict HTTPS exact-origin validation.
  */
 public class MainActivity extends Activity implements MiOSGlassLayerDrawable.BackdropProvider {
@@ -79,14 +87,21 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private MiOSBackdropView backdropView;
     private FrameLayout webContainer;
 
+    // Bottom-bar-only chrome overlay (middleHost + single 56dp floating bottomDockWrap)
     private LinearLayout chromeOverlay;
-    private LinearLayout topBar;
-    private LinearLayout addressPill;
+    private FrameLayout bottomDockWrap;
+    private FrameLayout bottomDock;
+    private LinearLayout dockRow;
+    private LinearLayout omniboxPill;
     private ImageView securityIcon;
-    private EditText addressField;
-    private TextView originBadge;
+    private TextView omniboxLabel;
     private ImageButton reloadStopBtn;
     private ProgressBar progressBar;
+    private ImageButton backBtn;
+    private ImageButton forwardBtn;
+    private ImageButton tabsBtn;
+    private ImageButton toolsBtn;
+    private ImageButton settingsBtn;
 
     private LinearLayout errorOverlay;
     private LinearLayout errorCard;
@@ -98,14 +113,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView editAddrBtn;
     private TextView errorHomeBtn;
 
-    private FrameLayout bottomDockWrap;
-    private LinearLayout bottomDock;
-    private ImageButton backBtn;
-    private ImageButton forwardBtn;
-    private ImageButton homeBtn;
-    private ImageButton tabsBtn;
-    private ImageButton settingsBtn;
+    // Floating Glass Omnibox / Address Pane
+    private FrameLayout omniboxOverlay;
+    private LinearLayout omniboxCard;
+    private TextView omniboxPaneTitle;
+    private TextView originBadge;
+    private EditText addressField;
+    private TextView omniboxHomeBtn;
+    private TextView omniboxCancelBtn;
+    private TextView omniboxGoBtn;
 
+    // Floating Glass Tabs Pane
     private FrameLayout tabSwitcherOverlay;
     private LinearLayout tabSwitcherCard;
     private LinearLayout tabListContainer;
@@ -113,6 +131,20 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView tabNewBtn;
     private TextView tabDoneBtn;
 
+    // Floating Glass Tools Pane (Portal Home, AI Chat, Bookmarks, History)
+    private FrameLayout toolsOverlay;
+    private LinearLayout toolsCard;
+    private TextView toolsTitle;
+    private TextView toolsDoneBtn;
+    private TextView toolsHomeBtn;
+    private TextView toolsAiChatBtn;
+    private TextView toolsBookmarkToggleBtn;
+    private TextView toolsBookmarksHeading;
+    private LinearLayout toolsBookmarksContainer;
+    private TextView toolsHistoryHeading;
+    private LinearLayout toolsHistoryContainer;
+
+    // Floating Glass Settings Pane
     private FrameLayout settingsOverlay;
     private LinearLayout settingsCard;
     private EditText settingsUrlInput;
@@ -128,8 +160,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private float backdropPhase = 0f;
     private boolean resumed = false;
 
-    private boolean addressEditing = false;
     private boolean imeVisible = false;
+    private boolean aiModeActive = false;
+    private BrowserChromeIcons.AgentGlowRingDrawable toolsGlowDrawable;
     private int insetTop = 0;
     private int insetBottom = 0;
     private int insetLeft = 0;
@@ -147,6 +180,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             if (!resumed || tokens == null || tokens.reducedTransparency) return;
             backdropPhase += 0.08f;
             backdropView.setPhase(backdropPhase);
+            if (toolsGlowDrawable != null && (aiModeActive || toolsOverlay.getVisibility() == View.VISIBLE)) {
+                toolsGlowDrawable.setAngleDeg((backdropPhase * 45f) % 360f);
+            }
             scheduleBackdropCapture(0);
             uiHandler.postDelayed(this, 120);
         }
@@ -195,8 +231,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     protected void onResume() {
         super.onResume();
         resumed = true;
+        updateLivingPulseSchedule();
+    }
+
+    private void updateLivingPulseSchedule() {
         uiHandler.removeCallbacks(livingPulseRunnable);
-        if (!tokens.reducedTransparency) {
+        if (resumed && tokens != null && !tokens.reducedTransparency) {
             uiHandler.postDelayed(livingPulseRunnable, 120);
         }
     }
@@ -224,6 +264,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         refreshChrome();
         if (tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
             rebuildTabSwitcherList();
+        }
+        if (toolsOverlay.getVisibility() == View.VISIBLE) {
+            rebuildToolsPane();
         }
         scheduleBackdropCapture(60);
     }
@@ -321,13 +364,18 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             // Safe fallback if a hardware layer rejects software canvas capture.
         }
 
-        if (addressPill != null) addressPill.invalidate();
         if (bottomDock != null) bottomDock.invalidate();
         if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
             errorCard.invalidate();
         }
+        if (omniboxOverlay != null && omniboxOverlay.getVisibility() == View.VISIBLE) {
+            omniboxCard.invalidate();
+        }
         if (tabSwitcherOverlay != null && tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
             tabSwitcherCard.invalidate();
+        }
+        if (toolsOverlay != null && toolsOverlay.getVisibility() == View.VISIBLE) {
+            toolsCard.invalidate();
         }
         if (settingsOverlay != null && settingsOverlay.getVisibility() == View.VISIBLE) {
             settingsCard.invalidate();
@@ -351,12 +399,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             hideSettings();
             return true;
         }
+        if (toolsOverlay.getVisibility() == View.VISIBLE) {
+            hideTools();
+            return true;
+        }
         if (tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
             hideTabSwitcher();
             return true;
         }
-        if (addressEditing) {
-            exitAddressEdit(false);
+        if (omniboxOverlay.getVisibility() == View.VISIBLE) {
+            hideOmnibox();
             return true;
         }
         TabModel.Tab active = tabModel.getActiveTab();
@@ -386,8 +438,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             target = tabModel.getActiveTab();
         }
         if (target == null) return false;
-        hideTabSwitcher();
-        hideSettings();
+        hideAllPanes(null);
         navigateTab(target.id, raw, false);
         return true;
     }
@@ -396,7 +447,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         root = new FrameLayout(this);
         root.setFitsSystemWindows(false);
 
-        // Full-bleed layer behind all floating desktop-style glass chrome
+        // 100% edge-to-edge top-to-bottom living wallpaper + WebView layer behind system bars & cutout
         backdropLayer = new FrameLayout(this);
         backdropView = new MiOSBackdropView(this, tokens);
         webContainer = new FrameLayout(this);
@@ -409,87 +460,20 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         });
         root.addView(backdropLayer, matchParent());
 
-        // Floating glass chrome overlay spanning full screen over the live backdropLayer
+        // Bottom-bar-ONLY chrome overlay (no top bar, no stacked bottom rows)
         chromeOverlay = new LinearLayout(this);
         chromeOverlay.setOrientation(LinearLayout.VERTICAL);
 
-        topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-
-        addressPill = new LinearLayout(this);
-        addressPill.setOrientation(LinearLayout.HORIZONTAL);
-        addressPill.setGravity(Gravity.CENTER_VERTICAL);
-
-        securityIcon = new ImageView(this);
-        securityIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        securityIcon.setContentDescription(getString(R.string.badge_https));
-
-        addressField = new EditText(this);
-        addressField.setSingleLine(true);
-        addressField.setBackgroundColor(Color.TRANSPARENT);
-        addressField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        addressField.setImeOptions(EditorInfo.IME_ACTION_GO);
-        addressField.setHint(R.string.address_hint);
-        addressField.setEllipsize(TextUtils.TruncateAt.END);
-        addressField.setSelectAllOnFocus(true);
-        addressField.setOnFocusChangeListener((v, hasFocus) -> {
-            if (hasFocus) {
-                enterAddressEdit();
-            } else if (addressEditing) {
-                exitAddressEdit(false);
-            }
-        });
-        addressField.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_GO
-                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                submitAddress();
-                return true;
-            }
-            return false;
-        });
-
-        originBadge = new TextView(this);
-        originBadge.setSingleLine(true);
-        originBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        originBadge.setGravity(Gravity.CENTER);
-
-        reloadStopBtn = makeIconButton(getString(R.string.action_reload), v -> {
-            TabModel.Tab t = tabModel.getActiveTab();
-            if (t == null) return;
-            WebView wv = webViews.get(t.id);
-            if (t.isLoading && wv != null) {
-                wv.stopLoading();
-                t.isLoading = false;
-                refreshChrome();
-            } else if (t.errorKind != TabModel.ErrorKind.NONE) {
-                retryActiveTab();
-            } else if (wv != null) {
-                wv.reload();
-            }
-        });
-
-        addressPill.addView(securityIcon);
-        addressPill.addView(addressField, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        addressPill.addView(originBadge);
-        addressPill.addView(reloadStopBtn);
-
-        topBar.addView(addressPill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progressBar.setMax(100);
-        progressBar.setVisibility(View.INVISIBLE);
-
-        // Transparent middle spacer lets touches pass directly through to the full-bleed WebView
         FrameLayout middleHost = new FrameLayout(this);
         middleHost.addView(buildErrorOverlay(), matchParent());
 
-        // Compact centered floating crystal capsule dock (mirrors live B550 dock!)
+        // Single 56dp floating crystal bottom dock matching MiOS Desktop Shell / Portal specs
         bottomDockWrap = new FrameLayout(this);
-        bottomDock = new LinearLayout(this);
-        bottomDock.setOrientation(LinearLayout.HORIZONTAL);
-        bottomDock.setGravity(Gravity.CENTER);
+        bottomDock = new FrameLayout(this);
+
+        dockRow = new LinearLayout(this);
+        dockRow.setOrientation(LinearLayout.HORIZONTAL);
+        dockRow.setGravity(Gravity.CENTER_VERTICAL);
 
         backBtn = makeIconButton(getString(R.string.action_back), v -> {
             TabModel.Tab t = tabModel.getActiveTab();
@@ -511,32 +495,95 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 refreshChrome();
             }
         });
-        homeBtn = makeIconButton(getString(R.string.action_home), v -> {
+
+        // Compact clickable Address/Origin + Security + Reload/Stop pill inside the 56dp dock
+        omniboxPill = new LinearLayout(this);
+        omniboxPill.setOrientation(LinearLayout.HORIZONTAL);
+        omniboxPill.setGravity(Gravity.CENTER_VERTICAL);
+        omniboxPill.setClickable(true);
+        omniboxPill.setFocusable(true);
+        omniboxPill.setOnClickListener(v -> showOmnibox());
+
+        securityIcon = new ImageView(this);
+        securityIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        securityIcon.setContentDescription(getString(R.string.badge_https));
+
+        omniboxLabel = new TextView(this);
+        omniboxLabel.setSingleLine(true);
+        omniboxLabel.setEllipsize(TextUtils.TruncateAt.END);
+        omniboxLabel.setGravity(Gravity.CENTER_VERTICAL);
+        omniboxLabel.setHint(R.string.address_hint);
+
+        reloadStopBtn = makeIconButton(getString(R.string.action_reload), v -> {
             TabModel.Tab t = tabModel.getActiveTab();
-            if (t != null) {
-                navigateTab(t.id, prefs.getPortalHomeUrl(), false);
+            if (t == null) return;
+            WebView wv = webViews.get(t.id);
+            if (t.isLoading && wv != null) {
+                wv.stopLoading();
+                t.isLoading = false;
+                refreshChrome();
+            } else if (t.errorKind != TabModel.ErrorKind.NONE) {
+                retryActiveTab();
+            } else if (wv != null) {
+                wv.reload();
             }
         });
-        tabsBtn = makeIconButton(getString(R.string.action_tabs), v -> showTabSwitcher());
-        settingsBtn = makeIconButton(getString(R.string.action_settings), v -> showSettings());
 
-        bottomDock.addView(backBtn);
-        bottomDock.addView(forwardBtn);
-        bottomDock.addView(homeBtn);
-        bottomDock.addView(tabsBtn);
-        bottomDock.addView(settingsBtn);
+        omniboxPill.addView(securityIcon);
+        omniboxPill.addView(omniboxLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        omniboxPill.addView(reloadStopBtn);
+
+        tabsBtn = makeIconButton(getString(R.string.action_tabs), v -> {
+            if (tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
+                hideTabSwitcher();
+            } else {
+                showTabSwitcher();
+            }
+        });
+        toolsBtn = makeIconButton(getString(R.string.action_tools), v -> {
+            if (toolsOverlay.getVisibility() == View.VISIBLE) {
+                hideTools();
+            } else {
+                showTools();
+            }
+        });
+        settingsBtn = makeIconButton(getString(R.string.action_settings), v -> {
+            if (settingsOverlay.getVisibility() == View.VISIBLE) {
+                hideSettings();
+            } else {
+                showSettings();
+            }
+        });
+
+        dockRow.addView(backBtn);
+        dockRow.addView(forwardBtn);
+        dockRow.addView(omniboxPill);
+        dockRow.addView(tabsBtn);
+        dockRow.addView(toolsBtn);
+        dockRow.addView(settingsBtn);
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setVisibility(View.GONE);
+
+        bottomDock.addView(dockRow, matchParent());
+        FrameLayout.LayoutParams progLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(tokens.focusWidthPx)), Gravity.BOTTOM);
+        progLp.setMarginStart(Math.round(tokens.cornerRadiusSmPx));
+        progLp.setMarginEnd(Math.round(tokens.cornerRadiusSmPx));
+        bottomDock.addView(progressBar, progLp);
 
         FrameLayout.LayoutParams dockWrapLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL);
+                ViewGroup.LayoutParams.MATCH_PARENT, tokens.dockHeightPx, Gravity.CENTER_HORIZONTAL);
         bottomDockWrap.addView(bottomDock, dockWrapLp);
 
-        chromeOverlay.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        chromeOverlay.addView(progressBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tokens.dp(2f)));
         chromeOverlay.addView(middleHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         chromeOverlay.addView(bottomDockWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(chromeOverlay, matchParent());
+        root.addView(buildOmniboxOverlay(), matchParent());
         root.addView(buildTabSwitcherOverlay(), matchParent());
+        root.addView(buildToolsOverlay(), matchParent());
         root.addView(buildSettingsOverlay(), matchParent());
         setContentView(root);
     }
@@ -570,10 +617,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         actions.setGravity(Gravity.CENTER);
 
         retryBtn = makePillButton(getString(R.string.action_retry), v -> retryActiveTab());
-        editAddrBtn = makePillButton(getString(R.string.action_edit_address), v -> {
-            addressField.requestFocus();
-            showKeyboard(addressField);
-        });
+        editAddrBtn = makePillButton(getString(R.string.action_edit_address), v -> showOmnibox());
         errorHomeBtn = makePillButton(getString(R.string.action_home), v -> {
             TabModel.Tab t = tabModel.getActiveTab();
             if (t != null) navigateTab(t.id, prefs.getPortalHomeUrl(), false);
@@ -591,6 +635,74 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         errorOverlay.addView(errorCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return errorOverlay;
+    }
+
+    private FrameLayout buildOmniboxOverlay() {
+        omniboxOverlay = new FrameLayout(this);
+        omniboxOverlay.setVisibility(View.GONE);
+        omniboxOverlay.setClickable(true);
+        omniboxOverlay.setOnClickListener(v -> hideOmnibox());
+
+        omniboxCard = new LinearLayout(this);
+        omniboxCard.setOrientation(LinearLayout.VERTICAL);
+        omniboxCard.setClickable(true);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        omniboxPaneTitle = new TextView(this);
+        omniboxPaneTitle.setText(R.string.omnibox_title);
+        omniboxPaneTitle.setTypeface(Typeface.DEFAULT_BOLD);
+
+        originBadge = new TextView(this);
+        originBadge.setSingleLine(true);
+        originBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        originBadge.setGravity(Gravity.CENTER);
+
+        header.addView(omniboxPaneTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(originBadge);
+
+        addressField = new EditText(this);
+        addressField.setSingleLine(true);
+        addressField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        addressField.setImeOptions(EditorInfo.IME_ACTION_GO);
+        addressField.setHint(R.string.address_hint);
+        addressField.setSelectAllOnFocus(true);
+        addressField.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_GO
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                submitAddress();
+                return true;
+            }
+            return false;
+        });
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+
+        omniboxHomeBtn = makePillButton(getString(R.string.action_home), v -> {
+            hideOmnibox();
+            TabModel.Tab t = tabModel.getActiveTab();
+            if (t != null) navigateTab(t.id, prefs.getPortalHomeUrl(), false);
+        });
+        omniboxCancelBtn = makePillButton(getString(R.string.action_cancel), v -> hideOmnibox());
+        omniboxGoBtn = makePillButton(getString(R.string.action_go), v -> submitAddress());
+
+        actions.addView(omniboxHomeBtn);
+        actions.addView(omniboxCancelBtn);
+        actions.addView(omniboxGoBtn);
+
+        omniboxCard.addView(header);
+        omniboxCard.addView(addressField);
+        omniboxCard.addView(actions);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        omniboxOverlay.addView(omniboxCard, lp);
+        return omniboxOverlay;
     }
 
     private FrameLayout buildTabSwitcherOverlay() {
@@ -634,6 +746,92 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         tabSwitcherOverlay.addView(tabSwitcherCard, lp);
         return tabSwitcherOverlay;
+    }
+
+    private FrameLayout buildToolsOverlay() {
+        toolsOverlay = new FrameLayout(this);
+        toolsOverlay.setVisibility(View.GONE);
+        toolsOverlay.setClickable(true);
+        toolsOverlay.setOnClickListener(v -> hideTools());
+
+        toolsCard = new LinearLayout(this);
+        toolsCard.setOrientation(LinearLayout.VERTICAL);
+        toolsCard.setClickable(true);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        toolsTitle = new TextView(this);
+        toolsTitle.setText(R.string.tools_title);
+        toolsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        toolsDoneBtn = makePillButton(getString(R.string.action_done), v -> hideTools());
+
+        header.addView(toolsTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(toolsDoneBtn);
+
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow.setGravity(Gravity.CENTER);
+        toolsHomeBtn = makePillButton(getString(R.string.action_home), v -> {
+            hideTools();
+            aiModeActive = false;
+            updateAgentGlowState();
+            TabModel.Tab t = tabModel.getActiveTab();
+            if (t != null) navigateTab(t.id, prefs.getPortalHomeUrl(), false);
+        });
+        toolsAiChatBtn = makePillButton(getString(R.string.tools_ai_chat), v -> {
+            hideTools();
+            aiModeActive = true;
+            updateAgentGlowState();
+            TabModel.Tab t = tabModel.getActiveTab();
+            if (t != null) {
+                String aiUrl = prefs.getPortalHomeUrl().replaceFirst("/+$", "") + "/?mode=ai";
+                navigateTab(t.id, aiUrl, false);
+            }
+        });
+        quickRow.addView(toolsHomeBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        quickRow.addView(toolsAiChatBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        toolsBookmarkToggleBtn = makePillButton(getString(R.string.tools_bookmark_add), v -> {
+            TabModel.Tab active = tabModel.getActiveTab();
+            if (active != null && !active.url.isEmpty()) {
+                prefs.toggleBookmark(active.url);
+                rebuildToolsPane();
+            }
+        });
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        toolsBookmarksHeading = new TextView(this);
+        toolsBookmarksHeading.setText(R.string.tools_bookmarks_label);
+        toolsBookmarksHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        toolsBookmarksContainer = new LinearLayout(this);
+        toolsBookmarksContainer.setOrientation(LinearLayout.VERTICAL);
+
+        toolsHistoryHeading = new TextView(this);
+        toolsHistoryHeading.setText(R.string.tools_history_label);
+        toolsHistoryHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        toolsHistoryContainer = new LinearLayout(this);
+        toolsHistoryContainer.setOrientation(LinearLayout.VERTICAL);
+
+        body.addView(toolsBookmarksHeading);
+        body.addView(toolsBookmarksContainer);
+        body.addView(toolsHistoryHeading);
+        body.addView(toolsHistoryContainer);
+        scroll.addView(body, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        toolsCard.addView(header);
+        toolsCard.addView(quickRow);
+        toolsCard.addView(toolsBookmarkToggleBtn);
+        toolsCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        toolsOverlay.addView(toolsCard, lp);
+        return toolsOverlay;
     }
 
     private FrameLayout buildSettingsOverlay() {
@@ -684,11 +882,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         glassLabel.setTag("settings_label");
         reducedTransparencySwitch = new Switch(this);
         reducedTransparencySwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            prefs.setReducedTransparency(isChecked);
-            tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), isChecked);
-            applyThemeAndGlass();
-            refreshChrome();
-            scheduleBackdropCapture(0);
+            applyReducedTransparency(isChecked);
         });
         glassRow.addView(glassLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         glassRow.addView(reducedTransparencySwitch);
@@ -697,6 +891,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             CookieManager.getInstance().removeAllCookies(null);
             CookieManager.getInstance().flush();
             WebStorage.getInstance().deleteAllData();
+            prefs.clearBookmarks();
+            prefs.clearHistory();
             for (int i = 0; i < webViews.size(); i++) {
                 WebView wv = webViews.valueAt(i);
                 if (wv != null) {
@@ -729,7 +925,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         settingsCard.addView(footer);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         settingsOverlay.addView(settingsCard, lp);
         return settingsOverlay;
     }
@@ -760,121 +956,185 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 }
                 window.getDecorView().setSystemUiVisibility(flags);
             }
-            applyWindowBlur(tabSwitcherOverlay.getVisibility() == View.VISIBLE
-                    || settingsOverlay.getVisibility() == View.VISIBLE);
+            applyWindowBlur(anyPaneVisible());
         }
 
         backdropView.applyTokens(tokens);
         int edge = Math.round(tokens.edgeMarginPx);
         int inset = Math.round(tokens.insetPx);
+        int gap = tokens.gapPx;
+        int pinnedGap = Math.round(tokens.panelPinnedGapPx);
+        int focusPx = Math.round(tokens.focusWidthPx);
         int touch = tokens.touchTargetPx;
-        float capsuleRadius = tokens.dp(999f);
+        int controlW = tokens.controlHeightPx; // 38dp SSOT control width so 5 buttons + omnibox fit cleanly in 412dp
+        int padVert = Math.round((tokens.fieldHeightPx - tokens.compactHeightPx * 0.6f) * 0.5f);
+        float scrimAlpha = tokens.shellScrimPct / 100f;
 
-        topBar.setPadding(edge, inset, edge, tokens.dp(4f));
-        addressPill.setBackground(new MiOSGlassLayerDrawable(
-                addressPill, root, tokens, MiOSGlassDrawable.Variant.STANDARD, capsuleRadius, this));
-        addressPill.setPadding(tokens.dp(6f), tokens.dp(2f), tokens.dp(4f), tokens.dp(2f));
-        addressPill.setMinimumHeight(Math.max(touch, tokens.fieldHeightPx));
+        // Single 56dp floating glass bottom dock (edge_margin_px = 8dp, inset_px = 6dp, corner = 28dp)
+        bottomDockWrap.setPadding(edge, pinnedGap * 2, edge, edge);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int maxDockW = tokens.topWidthPx; // 640dp [theme.shell].top_width_px
+        FrameLayout.LayoutParams dockLp = (FrameLayout.LayoutParams) bottomDock.getLayoutParams();
+        dockLp.width = screenW > maxDockW + edge * 2 ? maxDockW : ViewGroup.LayoutParams.MATCH_PARENT;
+        dockLp.height = tokens.dockHeightPx;
+        dockLp.gravity = Gravity.CENTER_HORIZONTAL;
+        bottomDock.setLayoutParams(dockLp);
+        bottomDock.setBackground(new MiOSGlassLayerDrawable(
+                bottomDock, root, tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusPx, this));
+        bottomDock.setPadding(inset, 0, inset, 0);
 
-        ViewGroup.LayoutParams secLp = securityIcon.getLayoutParams();
-        secLp.width = tokens.dp(36f);
-        secLp.height = tokens.dp(36f);
+        // Concentric inner pill radius = 28dp - 6dp = 22dp (mios_corner_radius_sm)
+        omniboxPill.setBackground(new MiOSGlassDrawable(
+                tokens, MiOSGlassDrawable.Variant.SUBTLE, tokens.cornerRadiusSmPx, false));
+        omniboxPill.setPadding(pinnedGap * 2, 0, pinnedGap, 0);
+        LinearLayout.LayoutParams omniLp = new LinearLayout.LayoutParams(0, tokens.fieldHeightPx, 1f);
+        omniLp.setMarginStart(pinnedGap);
+        omniLp.setMarginEnd(pinnedGap);
+        omniboxPill.setLayoutParams(omniLp);
+
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(tokens.topHeightPx, tokens.fieldHeightPx);
         securityIcon.setLayoutParams(secLp);
+        securityIcon.setPadding(inset, padVert, pinnedGap, padVert);
 
-        addressField.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
-        addressField.setTextColor(tokens.textPrimary);
-        addressField.setHintTextColor(tokens.textSecondary);
-        addressField.setMinimumHeight(tokens.fieldHeightPx);
-        addressField.setPadding(tokens.dp(4f), 0, tokens.dp(6f), 0);
-
-        originBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
-        originBadge.setPadding(tokens.dp(8f), tokens.dp(3f), tokens.dp(8f), tokens.dp(3f));
+        omniboxLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+        omniboxLabel.setTextColor(tokens.textPrimary);
+        omniboxLabel.setHintTextColor(tokens.textSecondary);
+        omniboxLabel.setPadding(pinnedGap, 0, pinnedGap, 0);
 
         progressBar.getProgressDrawable().setColorFilter(
                 tokens.accent, android.graphics.PorterDuff.Mode.SRC_IN);
 
-        // Compact centered floating crystal capsule dock matching live B550 desktop!
-        bottomDockWrap.setPadding(edge, tokens.dp(4f), edge, edge);
-        bottomDock.setBackground(new MiOSGlassLayerDrawable(
-                bottomDock, root, tokens, MiOSGlassDrawable.Variant.STANDARD, capsuleRadius, this));
-        bottomDock.setPadding(tokens.dp(8f), tokens.dp(2f), tokens.dp(8f), tokens.dp(2f));
-        bottomDock.setMinimumHeight(touch + tokens.dp(4f));
-
-        for (ImageButton btn : new ImageButton[]{reloadStopBtn, backBtn, forwardBtn, homeBtn, tabsBtn, settingsBtn}) {
-            btn.setMinimumWidth(touch);
+        int iconPadX = Math.max(inset, (controlW - Math.round(tokens.portalRadiusPx)) / 2);
+        int iconPadY = Math.max(inset, (touch - Math.round(tokens.portalRadiusPx)) / 2);
+        for (ImageButton btn : new ImageButton[]{backBtn, forwardBtn, tabsBtn, toolsBtn, settingsBtn}) {
+            btn.setMinimumWidth(controlW);
             btn.setMinimumHeight(touch);
             btn.setBackgroundColor(Color.TRANSPARENT);
-            if (btn != reloadStopBtn) {
-                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(touch + tokens.dp(6f), touch);
-                blp.setMarginStart(tokens.dp(2f));
-                blp.setMarginEnd(tokens.dp(2f));
-                btn.setLayoutParams(blp);
-            }
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(controlW, touch);
+            btn.setLayoutParams(blp);
+            btn.setPadding(iconPadX, iconPadY, iconPadX, iconPadY);
         }
+        toolsGlowDrawable = BrowserChromeIcons.agentGlowRing(tokens, tokens.cornerRadiusSmPx);
+        toolsBtn.setBackground(toolsGlowDrawable);
+        updateAgentGlowState();
+        int reloadW = tokens.rowHeightPx; // 36dp [theme.portal_style].row_px
+        int reloadPadX = Math.max(inset, (reloadW - Math.round(tokens.portalRadiusPx)) / 2);
+        reloadStopBtn.setMinimumWidth(reloadW);
+        reloadStopBtn.setMinimumHeight(tokens.fieldHeightPx);
+        reloadStopBtn.setBackgroundColor(Color.TRANSPARENT);
+        reloadStopBtn.setLayoutParams(new LinearLayout.LayoutParams(reloadW, tokens.fieldHeightPx));
+        reloadStopBtn.setPadding(reloadPadX, padVert, reloadPadX, padVert);
+
         backBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.BACK, tokens.textPrimary));
         forwardBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.FORWARD, tokens.textPrimary));
-        homeBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.HOME, tokens.textPrimary));
+        toolsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.TOOLS, tokens.textPrimary));
         settingsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.SETTINGS, tokens.textPrimary));
 
         // Recoverable live-glass error card
-        errorOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, 0.55f));
-        errorOverlay.setPadding(tokens.gapPx, tokens.gapPx, tokens.gapPx, tokens.gapPx);
+        errorOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, scrimAlpha));
+        errorOverlay.setPadding(gap, gap, gap, gap);
         errorCard.setBackground(new MiOSGlassLayerDrawable(
                 errorCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
-        errorCard.setPadding(tokens.dp(22f), tokens.dp(22f), tokens.dp(22f), tokens.dp(20f));
-        LinearLayout.LayoutParams errIconLp = new LinearLayout.LayoutParams(tokens.dp(48f), tokens.dp(48f));
-        errIconLp.bottomMargin = tokens.dp(12f);
+        int cardPadLg = Math.round(tokens.portalRadiusPx);
+        errorCard.setPadding(cardPadLg, cardPadLg, cardPadLg, cardPadLg);
+        LinearLayout.LayoutParams errIconLp = new LinearLayout.LayoutParams(tokens.heroPx, tokens.heroPx);
+        errIconLp.bottomMargin = inset * 2;
         errorIcon.setLayoutParams(errIconLp);
         errorTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsLgSp);
         errorTitle.setTextColor(tokens.textPrimary);
         errorDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
         errorDetail.setTextColor(tokens.textSecondary);
-        errorDetail.setPadding(0, tokens.dp(8f), 0, tokens.dp(8f));
+        errorDetail.setPadding(0, edge, 0, edge);
         errorUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
         errorUrl.setTextColor(tokens.textSecondary);
-        errorUrl.setPadding(0, 0, 0, tokens.dp(14f));
+        errorUrl.setPadding(0, 0, 0, Math.round(tokens.shadowYPx));
 
         stylePill(retryBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         stylePill(editAddrBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
         stylePill(errorHomeBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
         LinearLayout.LayoutParams homeErrLp = (LinearLayout.LayoutParams) errorHomeBtn.getLayoutParams();
-        homeErrLp.topMargin = tokens.dp(8f);
+        homeErrLp.topMargin = edge;
         errorHomeBtn.setLayoutParams(homeErrLp);
 
-        // Live-glass tab switcher sheet
-        tabSwitcherOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, 0.55f));
-        tabSwitcherOverlay.setPadding(edge, tokens.dp(28f), edge, tokens.dp(24f));
+        // Floating Glass Omnibox / Address Pane
+        int cardPadVert = edge + inset;
+        omniboxOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, scrimAlpha));
+        omniboxCard.setBackground(new MiOSGlassLayerDrawable(
+                omniboxCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
+        omniboxCard.setPadding(gap, gap, gap, gap);
+        omniboxPaneTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
+        omniboxPaneTitle.setTextColor(tokens.textPrimary);
+        originBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
+        originBadge.setPadding(edge, focusPx + 1, edge, focusPx + 1);
+        addressField.setTextColor(tokens.textPrimary);
+        addressField.setHintTextColor(tokens.textSecondary);
+        addressField.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
+        addressField.setBackground(new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusSmPx, false));
+        addressField.setPadding(inset * 2, edge + focusPx, inset * 2, edge + focusPx);
+        addressField.setMinimumHeight(touch);
+        LinearLayout.LayoutParams addrFieldLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        addrFieldLp.topMargin = inset * 2;
+        addrFieldLp.bottomMargin = inset * 2;
+        addressField.setLayoutParams(addrFieldLp);
+        stylePill(omniboxHomeBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        stylePill(omniboxCancelBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        stylePill(omniboxGoBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
+
+        // Floating Glass Tabs Pane
+        tabSwitcherOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, scrimAlpha));
         tabSwitcherCard.setBackground(new MiOSGlassLayerDrawable(
                 tabSwitcherCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
-        tabSwitcherCard.setPadding(tokens.dp(16f), tokens.dp(14f), tokens.dp(16f), tokens.dp(14f));
+        tabSwitcherCard.setPadding(gap, cardPadVert, gap, cardPadVert);
         tabSwitcherTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
         tabSwitcherTitle.setTextColor(tokens.textPrimary);
         stylePill(tabNewBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         stylePill(tabDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
 
-        // Live-glass settings sheet
-        settingsOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, 0.55f));
-        settingsOverlay.setPadding(tokens.gapPx, tokens.gapPx, tokens.gapPx, tokens.gapPx);
+        // Floating Glass Tools Pane (Portal Home, AI Mode, Bookmarks, History)
+        toolsOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, scrimAlpha));
+        toolsCard.setBackground(new MiOSGlassLayerDrawable(
+                toolsCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
+        toolsCard.setPadding(gap, cardPadVert, gap, cardPadVert);
+        toolsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
+        toolsTitle.setTextColor(tokens.textPrimary);
+        stylePill(toolsDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        stylePill(toolsHomeBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
+        stylePill(toolsAiChatBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        stylePill(toolsBookmarkToggleBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        LinearLayout.LayoutParams bmkToggleLp = (LinearLayout.LayoutParams) toolsBookmarkToggleBtn.getLayoutParams();
+        bmkToggleLp.topMargin = edge;
+        bmkToggleLp.bottomMargin = edge;
+        toolsBookmarkToggleBtn.setLayoutParams(bmkToggleLp);
+        toolsBookmarksHeading.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+        toolsBookmarksHeading.setTextColor(tokens.textSecondary);
+        toolsBookmarksHeading.setPadding(0, edge, 0, pinnedGap * 2);
+        toolsHistoryHeading.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+        toolsHistoryHeading.setTextColor(tokens.textSecondary);
+        toolsHistoryHeading.setPadding(0, inset * 2, 0, pinnedGap * 2);
+
+        // Floating Glass Settings Pane
+        settingsOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, scrimAlpha));
         settingsCard.setBackground(new MiOSGlassLayerDrawable(
                 settingsCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
-        settingsCard.setPadding(tokens.dp(20f), tokens.dp(18f), tokens.dp(20f), tokens.dp(18f));
+        settingsCard.setPadding(cardPadLg, gap + pinnedGap, cardPadLg, gap + pinnedGap);
         TextView sTitle = settingsCard.findViewWithTag("settings_title");
         sTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
         sTitle.setTextColor(tokens.textPrimary);
-        sTitle.setPadding(0, 0, 0, tokens.dp(12f));
+        sTitle.setPadding(0, 0, 0, inset * 2);
         for (int i = 0; i < settingsCard.getChildCount(); i++) {
             View child = settingsCard.getChildAt(i);
             if ("settings_label".equals(child.getTag()) && child instanceof TextView) {
                 ((TextView) child).setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
                 ((TextView) child).setTextColor(tokens.textSecondary);
-                child.setPadding(0, tokens.dp(10f), 0, tokens.dp(4f));
+                child.setPadding(0, edge + focusPx, 0, pinnedGap * 2);
             }
         }
         settingsUrlInput.setTextColor(tokens.textPrimary);
         settingsUrlInput.setHintTextColor(tokens.textSecondary);
         settingsUrlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
         settingsUrlInput.setBackground(new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusSmPx, false));
-        settingsUrlInput.setPadding(tokens.dp(12f), tokens.dp(10f), tokens.dp(12f), tokens.dp(10f));
+        settingsUrlInput.setPadding(inset * 2, edge + focusPx, inset * 2, edge + focusPx);
         settingsUrlInput.setMinimumHeight(touch);
         settingsError.setTextColor(tokens.error);
         settingsError.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
@@ -884,7 +1144,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (danger instanceof TextView) {
             stylePill((TextView) danger, MiOSGlassDrawable.Variant.DANGER, tokens.error);
             LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) danger.getLayoutParams();
-            dlp.topMargin = tokens.dp(12f);
+            dlp.topMargin = inset * 2;
             danger.setLayoutParams(dlp);
         }
         View cancel = settingsCard.findViewWithTag("cancel_btn");
@@ -896,22 +1156,26 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             stylePill((TextView) save, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         }
 
+        applyOverlayInsets();
         // Keep WebView transparent when empty so living wallpaper glows through, tinted otherwise
         webContainer.setBackgroundColor(Color.TRANSPARENT);
     }
 
     private void stylePill(TextView tv, MiOSGlassDrawable.Variant variant, int textColor) {
+        int padH = Math.round(tokens.edgeMarginPx + tokens.insetPx);
+        int padV = Math.round(tokens.edgeMarginPx);
+        int gapHalf = Math.round(tokens.panelPinnedGapPx * 2);
         tv.setTextColor(textColor);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
         tv.setMinimumHeight(tokens.touchTargetPx);
-        tv.setPadding(tokens.dp(14f), tokens.dp(8f), tokens.dp(14f), tokens.dp(8f));
+        tv.setPadding(padH, padV, padH, padV);
         tv.setBackground(new MiOSGlassDrawable(tokens, variant, tokens.cornerRadiusSmPx, false));
         if (tv.getLayoutParams() instanceof LinearLayout.LayoutParams) {
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) tv.getLayoutParams();
-            lp.setMarginStart(tokens.dp(4f));
-            lp.setMarginEnd(tokens.dp(4f));
+            lp.setMarginStart(gapHalf);
+            lp.setMarginEnd(gapHalf);
             tv.setLayoutParams(lp);
         }
     }
@@ -928,7 +1192,6 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 insetLeft = sys.left;
                 insetRight = sys.right;
                 keyboardOpen = ime.bottom > sys.bottom;
-                // Count keyboard inset ONCE: either IME bottom OR system nav bar bottom.
                 insetBottom = Math.max(sys.bottom, ime.bottom);
             } else {
                 insetTop = insets.getSystemWindowInsetTop();
@@ -938,8 +1201,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 keyboardOpen = insetBottom > tokens.dp(120f);
             }
             chromeOverlay.setPadding(insetLeft, insetTop, insetRight, insetBottom);
-            // Resize WebView bottom padding cleanly for keyboard while keeping full-bleed behind floating pills!
-            webContainer.setPadding(insetLeft, 0, insetRight, keyboardOpen ? insetBottom : 0);
+            applyOverlayInsets();
+            // 100% edge-to-edge top-to-bottom WebView canvas behind status bar, cutout, and gesture bar
+            webContainer.setPadding(0, 0, 0, keyboardOpen ? insetBottom : 0);
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
                 bottomDockWrap.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
@@ -949,6 +1213,33 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     ? WindowInsets.CONSUMED
                     : insets.consumeSystemWindowInsets();
         });
+    }
+
+    private void applyOverlayInsets() {
+        int sheetMarginX = Math.max(tokens.gapPx, Math.round(tokens.edgeMarginPx + tokens.insetPx));
+        int sheetTopPad = Math.max(tokens.gapPx, Math.round(tokens.edgeMarginPx + tokens.insetPx));
+        // Pin floating panes cleanly above the 56dp bottom dock when IME is closed
+        int dockOffset = imeVisible ? 0 : (tokens.dockHeightPx + Math.round(tokens.edgeMarginPx + tokens.panelPinnedGapPx));
+        int sheetBottomPad = insetBottom + dockOffset + Math.round(tokens.edgeMarginPx);
+
+        for (FrameLayout overlay : new FrameLayout[]{tabSwitcherOverlay, toolsOverlay}) {
+            if (overlay != null) {
+                overlay.setPadding(
+                        insetLeft + sheetMarginX,
+                        insetTop + sheetTopPad,
+                        insetRight + sheetMarginX,
+                        sheetBottomPad);
+            }
+        }
+        for (FrameLayout overlay : new FrameLayout[]{omniboxOverlay, settingsOverlay}) {
+            if (overlay != null) {
+                overlay.setPadding(
+                        insetLeft + sheetMarginX,
+                        insetTop + tokens.gapPx,
+                        insetRight + sheetMarginX,
+                        sheetBottomPad);
+            }
+        }
     }
 
     private WebView ensureWebView(TabModel.Tab tab) {
@@ -1153,6 +1444,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
         if (ev.isAllowed()) {
             tabModel.updateCommitted(tabId, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+            prefs.recordHistory(ev.normalizedUrl);
         }
         if (tabId == tabModel.getActiveTabId()) {
             refreshChrome();
@@ -1177,6 +1469,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
         tabModel.clearError(tabId);
         tabModel.updateCommitted(tabId, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+        prefs.recordHistory(ev.normalizedUrl);
         WebView wv = ensureWebView(tab);
         showActiveTab();
         wv.loadUrl(ev.normalizedUrl);
@@ -1231,9 +1524,15 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (active == null) return;
 
         showActiveTab();
-        if (!addressEditing) {
-            String shown = !active.committedOrigin.isEmpty() ? active.committedOrigin : active.url;
-            addressField.setText(shown);
+        String originDisplay = !active.committedOrigin.isEmpty() ? active.committedOrigin : active.url;
+        String compactHost = originDisplay.replaceFirst("^https://", "");
+        if (active.isPortal && !active.title.isEmpty() && !active.title.equals(getString(R.string.new_tab_title))) {
+            omniboxLabel.setText(active.title);
+        } else {
+            omniboxLabel.setText(compactHost);
+        }
+        if (omniboxOverlay.getVisibility() != View.VISIBLE) {
+            addressField.setText(active.url);
         }
 
         if (active.errorKind != TabModel.ErrorKind.NONE) {
@@ -1259,7 +1558,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         reloadStopBtn.setContentDescription(getString(
                 active.isLoading ? R.string.action_stop : R.string.action_reload));
 
-        progressBar.setVisibility(active.isLoading ? View.VISIBLE : View.INVISIBLE);
+        progressBar.setVisibility(active.isLoading ? View.VISIBLE : View.GONE);
         progressBar.setProgress(Math.max(0, Math.min(100, active.progress)));
 
         WebView wv = webViews.get(active.id);
@@ -1297,26 +1596,80 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         originBadge.setBackground(pill);
     }
 
-    private void enterAddressEdit() {
-        addressEditing = true;
+    private boolean anyPaneVisible() {
+        return (omniboxOverlay != null && omniboxOverlay.getVisibility() == View.VISIBLE)
+                || (tabSwitcherOverlay != null && tabSwitcherOverlay.getVisibility() == View.VISIBLE)
+                || (toolsOverlay != null && toolsOverlay.getVisibility() == View.VISIBLE)
+                || (settingsOverlay != null && settingsOverlay.getVisibility() == View.VISIBLE);
+    }
+
+    private void hideAllPanes(FrameLayout except) {
+        if (omniboxOverlay != except && omniboxOverlay != null) {
+            omniboxOverlay.setVisibility(View.GONE);
+            hideKeyboard(addressField);
+        }
+        if (tabSwitcherOverlay != except && tabSwitcherOverlay != null) {
+            tabSwitcherOverlay.setVisibility(View.GONE);
+        }
+        if (toolsOverlay != except && toolsOverlay != null) {
+            toolsOverlay.setVisibility(View.GONE);
+        }
+        if (settingsOverlay != except && settingsOverlay != null) {
+            settingsOverlay.setVisibility(View.GONE);
+            hideKeyboard(settingsUrlInput);
+        }
+    }
+
+    private void showPaneAnimated(FrameLayout overlay, View card) {
+        overlay.setVisibility(View.VISIBLE);
+        boolean animate = tokens.panelTransitionMs > 0
+                && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled());
+        if (animate) {
+            card.animate().cancel();
+            card.setAlpha(0f);
+            card.setTranslationY(tokens.shadowYPx);
+            card.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(tokens.panelTransitionMs)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        } else {
+            card.setAlpha(1f);
+            card.setTranslationY(0f);
+        }
+        applyWindowBlur(true);
+    }
+
+    private void hidePane(FrameLayout overlay, View card) {
+        card.animate().cancel();
+        overlay.setVisibility(View.GONE);
+        applyWindowBlur(anyPaneVisible());
+    }
+
+    private void showOmnibox() {
+        hideAllPanes(omniboxOverlay);
+        captureBackdropNow();
         TabModel.Tab active = tabModel.getActiveTab();
         if (active != null) {
             addressField.setText(active.url);
             addressField.selectAll();
         }
-        originBadge.setVisibility(View.GONE);
+        showPaneAnimated(omniboxOverlay, omniboxCard);
+        addressField.requestFocus();
+        showKeyboard(addressField);
     }
 
-    private void exitAddressEdit(boolean hideIme) {
-        addressEditing = false;
+    private void hideOmnibox() {
+        hideKeyboard(addressField);
         addressField.clearFocus();
-        if (hideIme) hideKeyboard(addressField);
+        hidePane(omniboxOverlay, omniboxCard);
         refreshChrome();
     }
 
     private void submitAddress() {
         String raw = addressField.getText() == null ? "" : addressField.getText().toString();
-        exitAddressEdit(true);
+        hideOmnibox();
         TabModel.Tab active = tabModel.getActiveTab();
         if (active != null) {
             navigateTab(active.id, raw, true);
@@ -1324,16 +1677,14 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void showTabSwitcher() {
-        exitAddressEdit(true);
+        hideAllPanes(tabSwitcherOverlay);
         captureBackdropNow();
         rebuildTabSwitcherList();
-        tabSwitcherOverlay.setVisibility(View.VISIBLE);
-        applyWindowBlur(true);
+        showPaneAnimated(tabSwitcherOverlay, tabSwitcherCard);
     }
 
     private void hideTabSwitcher() {
-        tabSwitcherOverlay.setVisibility(View.GONE);
-        applyWindowBlur(settingsOverlay.getVisibility() == View.VISIBLE);
+        hidePane(tabSwitcherOverlay, tabSwitcherCard);
     }
 
     private void rebuildTabSwitcherList() {
@@ -1346,14 +1697,15 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(tokens.dp(14f), tokens.dp(12f), tokens.dp(8f), tokens.dp(12f));
+            row.setPadding(Math.round(tokens.edgeMarginPx + tokens.insetPx), Math.round(tokens.insetPx * 2),
+                    Math.round(tokens.edgeMarginPx), Math.round(tokens.insetPx * 2));
             row.setBackground(new MiOSGlassLayerDrawable(
                     row, root, tokens,
                     isActive ? MiOSGlassDrawable.Variant.ACTIVE_TAB : MiOSGlassDrawable.Variant.STANDARD,
                     tokens.cornerRadiusSmPx, this));
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = tokens.dp(8f);
+            rlp.topMargin = Math.round(tokens.edgeMarginPx);
             row.setLayoutParams(rlp);
 
             LinearLayout meta = new LinearLayout(this);
@@ -1418,21 +1770,145 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
     }
 
+    private void updateAgentGlowState() {
+        if (toolsGlowDrawable != null) {
+            boolean active = aiModeActive || (toolsOverlay != null && toolsOverlay.getVisibility() == View.VISIBLE);
+            toolsGlowDrawable.setActive(active);
+        }
+    }
+
+    private void showTools() {
+        hideAllPanes(toolsOverlay);
+        captureBackdropNow();
+        rebuildToolsPane();
+        showPaneAnimated(toolsOverlay, toolsCard);
+        updateAgentGlowState();
+    }
+
+    private void hideTools() {
+        hidePane(toolsOverlay, toolsCard);
+        updateAgentGlowState();
+    }
+
+    private void rebuildToolsPane() {
+        TabModel.Tab active = tabModel.getActiveTab();
+        boolean bookmarked = active != null && prefs.isBookmarked(active.url);
+        toolsBookmarkToggleBtn.setText(bookmarked ? R.string.tools_bookmark_remove : R.string.tools_bookmark_add);
+        toolsBookmarkToggleBtn.setEnabled(active != null && !active.url.isEmpty());
+
+        toolsBookmarksContainer.removeAllViews();
+        List<String> bookmarks = prefs.getBookmarks();
+        if (bookmarks.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(R.string.tools_bookmarks_empty);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+            empty.setTextColor(tokens.textSecondary);
+            int pad = Math.round(tokens.panelPinnedGapPx * 2);
+            empty.setPadding(pad, pad, pad, pad);
+            toolsBookmarksContainer.addView(empty);
+        } else {
+            for (String url : bookmarks) {
+                toolsBookmarksContainer.addView(makeToolLinkRow(url.replaceFirst("^https://", ""), url, v -> {
+                    hideTools();
+                    TabModel.Tab t = tabModel.getActiveTab();
+                    if (t != null) navigateTab(t.id, url, false);
+                }));
+            }
+        }
+
+        toolsHistoryContainer.removeAllViews();
+        WebView activeWv = active != null ? webViews.get(active.id) : null;
+        WebBackForwardList bfList = activeWv != null ? activeWv.copyBackForwardList() : null;
+        java.util.List<String> shownUrls = new java.util.ArrayList<>();
+        if (bfList != null && bfList.getSize() > 0) {
+            int currentIdx = bfList.getCurrentIndex();
+            int start = bfList.getSize() - 1;
+            int min = Math.max(0, bfList.getSize() - 8);
+            for (int i = start; i >= min; i--) {
+                WebHistoryItem item = bfList.getItemAtIndex(i);
+                if (item == null || item.getUrl() == null) continue;
+                shownUrls.add(item.getUrl());
+                String title = item.getTitle() != null && !item.getTitle().isEmpty()
+                        ? item.getTitle() : item.getUrl();
+                final int steps = i - currentIdx;
+                toolsHistoryContainer.addView(makeToolLinkRow(title, item.getUrl(), v -> {
+                    hideTools();
+                    if (steps != 0 && activeWv.canGoBackOrForward(steps)) {
+                        activeWv.goBackOrForward(steps);
+                        refreshChrome();
+                    }
+                }));
+            }
+        }
+        for (String histUrl : prefs.getHistory()) {
+            if (shownUrls.contains(histUrl)) continue;
+            shownUrls.add(histUrl);
+            toolsHistoryContainer.addView(makeToolLinkRow(histUrl.replaceFirst("^https://", ""), histUrl, v -> {
+                hideTools();
+                TabModel.Tab t = tabModel.getActiveTab();
+                if (t != null) navigateTab(t.id, histUrl, false);
+            }));
+            if (shownUrls.size() >= 10) break;
+        }
+        if (shownUrls.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(R.string.tools_history_empty);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+            empty.setTextColor(tokens.textSecondary);
+            int pad = Math.round(tokens.panelPinnedGapPx * 2);
+            empty.setPadding(pad, pad, pad, pad);
+            toolsHistoryContainer.addView(empty);
+        }
+    }
+
+    private View makeToolLinkRow(String titleText, String subText, View.OnClickListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        int padH = Math.round(tokens.insetPx * 2);
+        int padV = Math.round(tokens.edgeMarginPx + tokens.focusWidthPx);
+        row.setPadding(padH, padV, padH, padV);
+        row.setMinimumHeight(tokens.touchTargetPx);
+        row.setBackground(new MiOSGlassLayerDrawable(
+                row, root, tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusSmPx, this));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Math.round(tokens.insetPx);
+        row.setLayoutParams(lp);
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
+        title.setTextColor(tokens.textPrimary);
+
+        TextView sub = new TextView(this);
+        sub.setText(subText);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
+        sub.setTextColor(tokens.textSecondary);
+
+        row.addView(title);
+        row.addView(sub);
+        row.setOnClickListener(listener);
+        return row;
+    }
+
     private void showSettings() {
-        exitAddressEdit(true);
+        hideAllPanes(settingsOverlay);
         captureBackdropNow();
         settingsUrlInput.setText(prefs.getPortalHomeUrl());
         settingsError.setVisibility(View.GONE);
         reducedTransparencySwitch.setChecked(prefs.isReducedTransparency());
         updateThemeButtons();
-        settingsOverlay.setVisibility(View.VISIBLE);
-        applyWindowBlur(true);
+        showPaneAnimated(settingsOverlay, settingsCard);
     }
 
     private void hideSettings() {
-        settingsOverlay.setVisibility(View.GONE);
         hideKeyboard(settingsUrlInput);
-        applyWindowBlur(tabSwitcherOverlay.getVisibility() == View.VISIBLE);
+        hidePane(settingsOverlay, settingsCard);
     }
 
     private void saveSettings() {
@@ -1455,11 +1931,33 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         refreshChrome();
     }
 
+    private void applyReducedTransparency(boolean reduced) {
+        prefs.setReducedTransparency(reduced);
+        tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), reduced);
+        applyThemeAndGlass();
+        refreshChrome();
+        if (tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
+            rebuildTabSwitcherList();
+        }
+        if (toolsOverlay.getVisibility() == View.VISIBLE) {
+            rebuildToolsPane();
+        }
+        updateLivingPulseSchedule();
+        scheduleBackdropCapture(0);
+    }
+
     private void selectThemeMode(PortalPreferences.ThemeMode mode) {
         prefs.setThemeMode(mode);
         tokens = MiOSThemeTokens.resolve(this, mode, prefs.isReducedTransparency());
         applyThemeAndGlass();
         refreshChrome();
+        if (tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
+            rebuildTabSwitcherList();
+        }
+        if (toolsOverlay.getVisibility() == View.VISIBLE) {
+            rebuildToolsPane();
+        }
+        updateLivingPulseSchedule();
         scheduleBackdropCapture(0);
     }
 
@@ -1479,7 +1977,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private void applyWindowBlur(boolean open) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && getWindow() != null) {
             getWindow().setBackgroundBlurRadius(open && !tokens.reducedTransparency
-                    ? Math.max(16, tokens.dp(24f)) : 0);
+                    ? Math.max(16, Math.round(tokens.shadowBlurPx)) : 0);
         }
     }
 
@@ -1531,15 +2029,34 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
     TabModel getTabModelForTest() { return tabModel; }
     MiOSThemeTokens getTokensForTest() { return tokens; }
+    boolean isOmniboxVisibleForTest() { return omniboxOverlay.getVisibility() == View.VISIBLE; }
     boolean isTabSwitcherVisibleForTest() { return tabSwitcherOverlay.getVisibility() == View.VISIBLE; }
+    boolean isToolsVisibleForTest() { return toolsOverlay.getVisibility() == View.VISIBLE; }
     boolean isSettingsVisibleForTest() { return settingsOverlay.getVisibility() == View.VISIBLE; }
     String getAddressTextForTest() { return addressField.getText() == null ? "" : addressField.getText().toString(); }
+    String getOmniboxLabelTextForTest() { return omniboxLabel.getText() == null ? "" : omniboxLabel.getText().toString(); }
+    void openOmniboxForTest() { showOmnibox(); }
     void openTabSwitcherForTest() { showTabSwitcher(); }
+    void openToolsForTest() { showTools(); }
     void openSettingsForTest() { showSettings(); }
     void navigateForTest(String input) {
         TabModel.Tab active = tabModel.getActiveTab();
         if (active != null) navigateTab(active.id, input, true);
     }
     void setThemeModeForTest(PortalPreferences.ThemeMode mode) { selectThemeMode(mode); }
+    void setReducedTransparencyForTest(boolean reduced) { applyReducedTransparency(reduced); }
+    void captureBackdropForTest() { captureBackdropNow(); }
+    boolean hasTopBarForTest() { return false; }
+    ViewGroup getChromeOverlayForTest() { return chromeOverlay; }
+    View getWebContainerForTest() { return webContainer; }
+    View getRootViewForTest() { return root; }
+    View getBottomDockForTest() { return bottomDock; }
+    ViewGroup getDockRowForTest() { return dockRow; }
+    View getOmniboxPillForTest() { return omniboxPill; }
+    View getOmniboxCardForTest() { return omniboxCard; }
+    View getToolsCardForTest() { return toolsCard; }
+    View getSettingsCardForTest() { return settingsCard; }
+    View getTabSwitcherOverlayForTest() { return tabSwitcherOverlay; }
+    MiOSBackdropView getBackdropViewForTest() { return backdropView; }
     boolean isErrorVisibleForTest() { return errorOverlay.getVisibility() == View.VISIBLE; }
 }

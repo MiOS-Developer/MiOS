@@ -54,6 +54,7 @@ public final class MiOSThemeTokens {
 
     public final float cornerRadiusPx;
     public final float cornerRadiusSmPx;
+    public final float portalRadiusPx;
     public final float cornerPower;
     public final float insetPx;
     public final float edgeMarginPx;
@@ -64,11 +65,31 @@ public final class MiOSThemeTokens {
     public final int controlHeightPx;
     public final int rowHeightPx;
     public final int compactHeightPx;
+    public final int heroPx;
     public final float shadowYPx;
     public final float shadowBlurPx;
     public final int gapPx;
+    public final int dockHeightPx;
+    public final int topHeightPx;
+    public final int topWidthPx;
+    public final int appIconSizePx;
+    public final int appTilePx;
+    public final int drawerPaneMarginPx;
+    public final float panelPinnedGapPx;
+    public final int panelMinHeightPx;
     public final int motionMs;
+    public final int panelTransitionMs;
     public final int backdropFadePct;
+    public final int shellScrimPct;
+    public final float inactiveOpacity;
+    public final float dimStrength;
+
+    public final int agentGlow0;
+    public final int agentGlow1;
+    public final int agentGlow2;
+    public final boolean agentGlowEnabled;
+    public final float agentGlowBloomPx;
+    public final int agentGlowPausedAlphaPct;
 
     public final float fsXsSp;
     public final float fsSmSp;
@@ -99,6 +120,7 @@ public final class MiOSThemeTokens {
     public final float tintAlpha;
     public final float blurNoise;
     public final float blurVibrancy;
+    public final float blurVibrancyDarkness;
     public final float blurContrast;
     public final float blurBrightness;
     public final float frostSigmaPx;
@@ -153,6 +175,7 @@ public final class MiOSThemeTokens {
 
         this.cornerRadiusPx = res.getDimension(R.dimen.mios_corner_radius);
         this.cornerRadiusSmPx = res.getDimension(R.dimen.mios_corner_radius_sm);
+        this.portalRadiusPx = res.getDimension(R.dimen.mios_portal_radius);
         this.cornerPower = getFloat(res, R.dimen.mios_corner_power);
         this.insetPx = res.getDimension(R.dimen.mios_inset);
         this.edgeMarginPx = res.getDimension(R.dimen.mios_edge_margin);
@@ -163,11 +186,31 @@ public final class MiOSThemeTokens {
         this.controlHeightPx = res.getDimensionPixelSize(R.dimen.mios_control_height);
         this.rowHeightPx = res.getDimensionPixelSize(R.dimen.mios_row_height);
         this.compactHeightPx = res.getDimensionPixelSize(R.dimen.mios_compact_height);
+        this.heroPx = res.getDimensionPixelSize(R.dimen.mios_hero_size);
         this.shadowYPx = res.getDimension(R.dimen.mios_shadow_y);
         this.shadowBlurPx = res.getDimension(R.dimen.mios_shadow_blur);
         this.gapPx = res.getDimensionPixelSize(R.dimen.mios_gap);
+        this.dockHeightPx = res.getDimensionPixelSize(R.dimen.mios_dock_height);
+        this.topHeightPx = res.getDimensionPixelSize(R.dimen.mios_top_height);
+        this.topWidthPx = res.getDimensionPixelSize(R.dimen.mios_top_width);
+        this.appIconSizePx = res.getDimensionPixelSize(R.dimen.mios_app_icon_size);
+        this.appTilePx = res.getDimensionPixelSize(R.dimen.mios_app_tile_size);
+        this.drawerPaneMarginPx = res.getDimensionPixelSize(R.dimen.mios_drawer_pane_margin);
+        this.panelPinnedGapPx = res.getDimension(R.dimen.mios_panel_pinned_gap);
+        this.panelMinHeightPx = res.getDimensionPixelSize(R.dimen.mios_panel_min_height);
         this.motionMs = res.getInteger(R.integer.mios_motion_ms);
+        this.panelTransitionMs = res.getInteger(R.integer.mios_panel_transition_ms);
         this.backdropFadePct = res.getInteger(R.integer.mios_backdrop_fade_pct);
+        this.shellScrimPct = res.getInteger(R.integer.mios_shell_scrim_pct);
+        this.inactiveOpacity = getFloat(res, R.dimen.mios_inactive_opacity);
+        this.dimStrength = getFloat(res, R.dimen.mios_dim_strength);
+
+        this.agentGlow0 = res.getColor(R.color.mios_agent_glow_0, null);
+        this.agentGlow1 = res.getColor(R.color.mios_agent_glow_1, null);
+        this.agentGlow2 = res.getColor(R.color.mios_agent_glow_2, null);
+        this.agentGlowEnabled = res.getBoolean(R.bool.mios_agent_glow_enabled);
+        this.agentGlowBloomPx = res.getDimension(R.dimen.mios_agent_glow_bloom);
+        this.agentGlowPausedAlphaPct = res.getInteger(R.integer.mios_agent_glow_paused_alpha_pct);
 
         this.fsXsSp = spFromDimen(res, R.dimen.mios_fs_xs);
         this.fsSmSp = spFromDimen(res, R.dimen.mios_fs_sm);
@@ -197,6 +240,7 @@ public final class MiOSThemeTokens {
         this.tintAlpha = getFloat(res, R.dimen.mios_tint_alpha);
         this.blurNoise = getFloat(res, R.dimen.mios_blur_noise);
         this.blurVibrancy = getFloat(res, R.dimen.mios_blur_vibrancy);
+        this.blurVibrancyDarkness = getFloat(res, R.dimen.mios_blur_vibrancy_darkness);
         this.blurContrast = getFloat(res, R.dimen.mios_blur_contrast);
         this.blurBrightness = getFloat(res, R.dimen.mios_blur_brightness);
         this.frostSigmaPx = getFloat(res, R.dimen.mios_glass_frost_sigma);
@@ -223,6 +267,43 @@ public final class MiOSThemeTokens {
 
     public int dp(float dpValue) {
         return Math.round(dpValue * density);
+    }
+
+    public MiOSHyprGlassShader.GlassConfig toGlassConfig() {
+        return new MiOSHyprGlassShader.GlassConfig(
+                isDark,
+                density,
+                cornerPower,
+                edgeThickness,
+                refractionStrength,
+                refractionFlow,
+                refractionSpread,
+                lensDistortion,
+                chromaticAberration,
+                bevelSizePx,
+                bevelAngleDeg,
+                bevelStrength,
+                bevelShadow,
+                fresnelStrength,
+                specularAngleDeg,
+                specularStrength,
+                edgePass,
+                edgePassWidthPx,
+                frostSigmaPx,
+                blurNoise,
+                blurVibrancy,
+                blurVibrancyDarkness,
+                blurContrast,
+                blurBrightness,
+                saturation,
+                brightness,
+                contrast,
+                adaptiveDim,
+                glassOpacity,
+                tintAlpha,
+                glassTint,
+                glassFresnel,
+                glassBevelLight);
     }
 
     private static float getFloat(Resources res, int id) {

@@ -1,5 +1,8 @@
 package io.mios.portal;
 
+import android.view.View;
+import android.view.ViewGroup;
+
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
@@ -13,7 +16,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * On-device instrumentation tests verifying navigation policy, multi-tab switching,
- * SSOT day/night palette switching, glass rendering, and activity recreation restore.
+ * SSOT day/night + NanoKVM agent_glow tokens, two-pass glass rendering, single 56dp bottom dock,
+ * floating glass panes (Omnibox, Tabs, Tools/AI Mode, Settings), and 100% edge-to-edge canvas.
  */
 @RunWith(AndroidJUnit4.class)
 public class PortalBrowserInstrumentedTest {
@@ -34,21 +38,85 @@ public class PortalBrowserInstrumentedTest {
     }
 
     @Test
-    public void switchesBetweenDayAndNightSsotPalettesWithoutCrash() {
+    public void switchesBetweenDayAndNightSsotPalettesAndSingle56dpBottomDock() {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             scenario.onActivity(activity -> {
                 activity.setThemeModeForTest(PortalPreferences.ThemeMode.LIGHT);
                 MiOSThemeTokens light = activity.getTokensForTest();
                 assertFalse(light.isDark);
+                assertEquals(0f, light.tintAlpha, 1e-5f);
+                assertEquals(0f, light.adaptiveDim, 1e-5f);
+                assertEquals(1.12f, light.brightness, 1e-4f);
 
                 activity.setThemeModeForTest(PortalPreferences.ThemeMode.DARK);
                 MiOSThemeTokens dark = activity.getTokensForTest();
                 assertTrue(dark.isDark);
+                assertEquals(0.08f, dark.tintAlpha, 1e-5f);
+                assertEquals(0.1f, dark.adaptiveDim, 1e-5f);
+                assertEquals(0.6f, dark.refractionFlow, 1e-5f);
+                assertEquals(1.0f, dark.edgePass, 1e-5f);
+                assertEquals(dark.dp(56f), dark.dockHeightPx);
+                assertEquals(dark.dp(22f), Math.round(dark.cornerRadiusSmPx));
+                assertEquals(dark.dp(20f), Math.round(dark.portalRadiusPx));
+                assertEquals(dark.dp(48f), dark.heroPx);
+                assertEquals(0.08f, dark.blurVibrancyDarkness, 1e-5f);
+                assertEquals(220, dark.panelTransitionMs);
+                assertTrue(dark.agentGlowEnabled);
+                assertEquals(45, dark.agentGlowPausedAlphaPct);
 
                 assertNotEquals(light.pageBg, dark.pageBg);
                 assertNotEquals(light.textPrimary, dark.textPrimary);
                 assertTrue(dark.cornerRadiusPx > 0f);
+                assertTrue(dark.edgePassWidthPx > 0f);
                 assertTrue(dark.frostSigmaPx > 0f);
+
+                activity.captureBackdropForTest();
+                assertFalse(activity.hasTopBarForTest());
+                ViewGroup chrome = activity.getChromeOverlayForTest();
+                assertEquals(2, chrome.getChildCount());
+
+                // Verify ONE single 56dp floating bottom dock row with all 6 controls fitting without overflow
+                View bottomDock = activity.getBottomDockForTest();
+                assertTrue(bottomDock.getBackground() instanceof MiOSGlassLayerDrawable);
+                assertEquals(dark.dockHeightPx, bottomDock.getHeight());
+                ViewGroup dockRow = activity.getDockRowForTest();
+                assertEquals(6, dockRow.getChildCount());
+                for (int i = 0; i < dockRow.getChildCount(); i++) {
+                    View child = dockRow.getChildAt(i);
+                    assertTrue("dock child " + i + " clipped", child.getRight() <= dockRow.getWidth());
+                }
+
+                // Verify 100% edge-to-edge top-to-bottom WebView container behind system bars
+                View root = activity.getRootViewForTest();
+                View webContainer = activity.getWebContainerForTest();
+                assertEquals(0, webContainer.getLeft());
+                assertEquals(0, webContainer.getTop());
+                assertEquals(root.getWidth(), webContainer.getWidth());
+                assertEquals(root.getHeight(), webContainer.getHeight());
+                assertEquals(0, webContainer.getPaddingTop());
+                assertEquals(0, webContainer.getPaddingLeft());
+                assertEquals(0, webContainer.getPaddingRight());
+
+                // Verify floating glass panes open cleanly
+                activity.openOmniboxForTest();
+                assertTrue(activity.isOmniboxVisibleForTest());
+                assertTrue(activity.getOmniboxCardForTest().getBackground() instanceof MiOSGlassLayerDrawable);
+
+                activity.openToolsForTest();
+                assertTrue(activity.isToolsVisibleForTest());
+                assertFalse(activity.isOmniboxVisibleForTest());
+                assertTrue(activity.getToolsCardForTest().getBackground() instanceof MiOSGlassLayerDrawable);
+
+                activity.openSettingsForTest();
+                assertTrue(activity.isSettingsVisibleForTest());
+                assertFalse(activity.isToolsVisibleForTest());
+                assertTrue(activity.getSettingsCardForTest().getBackground() instanceof MiOSGlassLayerDrawable);
+
+                activity.setReducedTransparencyForTest(true);
+                assertTrue(activity.getTokensForTest().reducedTransparency);
+                activity.setReducedTransparencyForTest(false);
+                assertFalse(activity.getTokensForTest().reducedTransparency);
+
                 activity.setThemeModeForTest(PortalPreferences.ThemeMode.SYSTEM);
             });
         }
@@ -64,6 +132,9 @@ public class PortalBrowserInstrumentedTest {
                 assertEquals(second.id, model.getActiveTabId());
                 activity.openTabSwitcherForTest();
                 assertTrue(activity.isTabSwitcherVisibleForTest());
+                MiOSThemeTokens tokens = activity.getTokensForTest();
+                assertTrue(activity.getTabSwitcherOverlayForTest().getPaddingLeft() >= tokens.gapPx);
+                assertTrue(activity.getTabSwitcherOverlayForTest().getPaddingRight() >= tokens.gapPx);
             });
 
             scenario.recreate();

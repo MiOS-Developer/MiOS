@@ -46,6 +46,48 @@ class AndroidPortalThemes(unittest.TestCase):
         self.assertEqual(strings["app_name"], self.data["desktop"]["portal"]["gecko"]["name"])
         self.assertEqual(strings["app_short_name"], self.data["desktop"]["portal"]["gecko"]["short_name"])
 
+        light_glass = ET.fromstring(files["values/mios_glass_generated.xml"])
+        dark_glass = ET.fromstring(files["values-night/mios_glass_generated.xml"])
+        light_dimens = {el.attrib["name"]: el.text for el in light_glass.findall("dimen")}
+        light_integers = {el.attrib["name"]: el.text for el in light_glass.findall("integer")}
+        light_bools = {el.attrib["name"]: el.text for el in light_glass.findall("bool")}
+        light_items = {el.attrib["name"]: el.text for el in light_glass.findall("item")}
+        dark_items = {el.attrib["name"]: el.text for el in dark_glass.findall("item")}
+        self.assertEqual(light_dimens["mios_corner_radius"], "28dp")
+        self.assertEqual(light_dimens["mios_corner_radius_sm"], "22dp")
+        self.assertEqual(light_dimens["mios_portal_radius"], "20dp")
+        self.assertEqual(light_dimens["mios_dock_height"], "56dp")
+        self.assertEqual(light_dimens["mios_top_height"], "28dp")
+        self.assertEqual(light_dimens["mios_top_width"], "640dp")
+        self.assertEqual(light_dimens["mios_app_icon_size"], "32dp")
+        self.assertEqual(light_dimens["mios_app_tile_size"], "88dp")
+        self.assertEqual(light_dimens["mios_drawer_pane_margin"], "48dp")
+        self.assertEqual(light_dimens["mios_hero_size"], "48dp")
+        self.assertEqual(light_dimens["mios_panel_pinned_gap"], "2dp")
+        self.assertEqual(light_dimens["mios_panel_min_height"], "224dp")
+        self.assertEqual(light_dimens["mios_agent_glow_bloom"], "0dp")
+        self.assertEqual(light_integers["mios_panel_transition_ms"], "220")
+        self.assertEqual(light_integers["mios_agent_glow_paused_alpha_pct"], "45")
+        self.assertEqual(light_bools["mios_agent_glow_enabled"], "true")
+        self.assertEqual(light_dimens["mios_edge_pass_width"], "8dp")
+        self.assertEqual(light_items["mios_blur_vibrancy_darkness"], "0.08")
+        self.assertEqual(light_items["mios_inactive_opacity"], "0.93")
+        self.assertEqual(light_items["mios_dim_strength"], "0.05")
+        self.assertEqual(light_items["mios_shell_scrim_pct"], "60")
+        self.assertEqual(light_items["mios_edge_pass"], "1")
+        self.assertEqual(light_items["mios_refraction_flow"], "0.6")
+        self.assertEqual(light_items["mios_glass_frost_sigma"], "1.4142")
+        self.assertEqual(light_items["mios_blur_contrast"], "1.08")
+        self.assertEqual(light_items["mios_blur_brightness"], "0.88")
+        self.assertEqual(light_items["mios_adaptive_dim"], "0")
+        self.assertEqual(dark_items["mios_adaptive_dim"], "0.1")
+        self.assertEqual(light_items["mios_tint_alpha"], "0")
+        self.assertEqual(dark_items["mios_tint_alpha"], "0.08")
+        self.assertEqual(light_items["mios_glass_brightness"], "1.12")
+        self.assertEqual(dark_items["mios_glass_brightness"], "1")
+        self.assertEqual(light_items["mios_glass_contrast"], "0.92")
+        self.assertEqual(dark_items["mios_glass_contrast"], "1")
+
         light_root = ET.fromstring(files["values/mios_theme_generated.xml"])
         dark_root = ET.fromstring(files["values-night/mios_theme_generated.xml"])
         light_colors = {el.attrib["name"]: el.text for el in light_root.findall("color")}
@@ -55,7 +97,8 @@ class AndroidPortalThemes(unittest.TestCase):
         for name in ("mios_glass_fill", "mios_glass_tint", "mios_glass_outline",
                      "mios_glass_specular", "mios_glass_bevel_light", "mios_glass_bevel_shadow",
                      "mios_glass_fresnel", "mios_glass_chroma_top", "mios_glass_elevation_shadow",
-                     "mios_backdrop_glow_panel", "mios_backdrop_glow_ok"):
+                     "mios_backdrop_glow_panel", "mios_backdrop_glow_ok",
+                     "mios_agent_glow_0", "mios_agent_glow_1", "mios_agent_glow_2"):
             self.assertIn(name, light_colors)
             self.assertIn(name, dark_colors)
             self.assertRegex(light_colors[name], r"^#([0-9A-F]{6}|[0-9A-F]{8})$")

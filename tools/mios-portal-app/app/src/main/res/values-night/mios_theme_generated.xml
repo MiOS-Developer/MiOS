@@ -36,4 +36,7 @@
     <color name="mios_backdrop_glow_panel">#4C425780</color>
     <color name="mios_backdrop_glow_ok">#3782B2A3</color>
     <color name="mios_backdrop_glow_warm">#32D4A98F</color>
+    <color name="mios_agent_glow_0">#D4A98F</color>
+    <color name="mios_agent_glow_1">#92ACC4</color>
+    <color name="mios_agent_glow_2">#425780</color>
 </resources>

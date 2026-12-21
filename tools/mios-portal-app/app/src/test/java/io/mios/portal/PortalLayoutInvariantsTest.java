@@ -1,0 +1,58 @@
+package io.mios.portal;
+
+import org.junit.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Static layout & SSOT invariant gate verifying the Android MiOS Portal browser uses:
+ * - NO top bar and NO double-stacked bottom bars
+ * - ONE single 56dp ({@code dockHeightPx}) floating bottom dock hosting all controls
+ * - 100% edge-to-edge top-to-bottom webpage canvas
+ * - Floating MiOS glass panes ({@code panelTransitionMs} = 220ms) & NanoKVM {@code agent_glow}
+ */
+public class PortalLayoutInvariantsTest {
+
+    private static Path resolveAppRoot() {
+        Path cwd = Paths.get("").toAbsolutePath();
+        if (Files.isDirectory(cwd.resolve("src/main/java"))) {
+            return cwd;
+        }
+        return cwd.resolve("app");
+    }
+
+    @Test
+    public void mainActivityIsSingleRowBottomDockAndEdgeToEdge() throws IOException {
+        Path mainActivity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
+        String src = new String(Files.readAllBytes(mainActivity), StandardCharsets.UTF_8);
+
+        assertFalse("topBar must not exist in bottom-bar-only layout", src.contains("topBar"));
+        assertFalse("addressPill must not exist in bottom-bar-only layout", src.contains("addressPill"));
+        assertFalse("dockAddressRow stacked row must not exist", src.contains("dockAddressRow"));
+        assertFalse("dockNavRow stacked row must not exist", src.contains("dockNavRow"));
+
+        assertTrue("bottomDock must use SSOT dockHeightPx (56dp)", src.contains("tokens.dockHeightPx"));
+        assertTrue("bottomDock must host single horizontal dockRow", src.contains("bottomDock.addView(dockRow"));
+        assertTrue("webContainer must remain 100% edge-to-edge behind system bars",
+                src.contains("webContainer.setPadding(0, 0, 0, keyboardOpen ? insetBottom : 0)"));
+        assertTrue("floating panes must use SSOT panelTransitionMs", src.contains("tokens.panelTransitionMs"));
+        assertTrue("tools button must bind SSOT agent_glow ring", src.contains("BrowserChromeIcons.agentGlowRing"));
+        assertTrue("tabSwitcherOverlay & toolsOverlay must apply inset + gap horizontal margin",
+                src.contains("new FrameLayout[]{tabSwitcherOverlay, toolsOverlay}")
+                        && src.contains("overlay.setPadding("));
+
+        Path backdropView = resolveAppRoot().resolve("src/main/java/io/mios/portal/MiOSBackdropView.java");
+        String bdSrc = new String(Files.readAllBytes(backdropView), StandardCharsets.UTF_8);
+        assertFalse("MiOSBackdropView must not use arbitrary 6x frost multiplier",
+                bdSrc.contains("* 6f"));
+        assertTrue("MiOSBackdropView must scale frostSigmaPx cleanly with density",
+                bdSrc.contains("tokens.frostSigmaPx * tokens.density"));
+    }
+}

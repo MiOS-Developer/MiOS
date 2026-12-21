@@ -43,6 +43,7 @@ public final class MiOSGlassLayerDrawable extends Drawable {
     private Bitmap lastBitmap;
     private BitmapShader cachedShader;
     private Object agslShader; // MiOSHyprGlassShader on API 33+
+    private Object lastUniforms; // MiOSHyprGlassShader.Uniforms on API 33+
     private boolean pressed;
     private boolean focused;
 
@@ -116,9 +117,9 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         float offY = ownerLoc[1] - rootLoc[1] + bounds.top;
 
         int fillColor = tokens.surfaceTint;
-        float fillAlpha = Math.max(0.14f, tokens.fillPct / 100f);
+        float fillAlpha = Math.max(0f, tokens.fillPct / 100f);
         int outlineColor = tokens.glassOutline;
-        float outlineAlpha = Math.max(0.10f, tokens.outlinePct / 100f);
+        float outlineAlpha = Math.max(0f, tokens.outlinePct / 100f);
         if (variant == MiOSGlassDrawable.Variant.RAISED) {
             fillColor = tokens.surfaceRaised;
             fillAlpha = Math.max(0.20f, tokens.fillPct / 100f + 0.04f);
@@ -147,7 +148,7 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         }
 
         MiOSHyprGlassShader gs = (MiOSHyprGlassShader) agslShader;
-        gs.configure(
+        lastUniforms = gs.configure(
                 cachedShader,
                 bounds.width(),
                 bounds.height(),
@@ -163,6 +164,14 @@ public final class MiOSGlassLayerDrawable extends Drawable {
                 outlineAlpha);
         shaderPaint.setShader(gs.getShader());
         canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.bottom, shaderPaint);
+    }
+
+    MiOSThemeTokens getTokensForTest() {
+        return tokens;
+    }
+
+    MiOSHyprGlassShader.Uniforms getLastUniformsForTest() {
+        return (MiOSHyprGlassShader.Uniforms) lastUniforms;
     }
 
     @Override

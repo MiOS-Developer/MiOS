@@ -30,8 +30,8 @@ public final class MiOSBackdropView extends View {
     public void applyTokens(MiOSThemeTokens tokens) {
         this.tokens = tokens;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (!tokens.reducedTransparency) {
-                float blurPx = Math.max(18f, tokens.frostSigmaPx * tokens.density * 6f);
+            if (!tokens.reducedTransparency && tokens.frostSigmaPx > 0.001f) {
+                float blurPx = tokens.frostSigmaPx * tokens.density;
                 setRenderEffect(RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP));
             } else {
                 setRenderEffect(null);

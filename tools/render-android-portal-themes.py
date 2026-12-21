@@ -20,8 +20,8 @@ import mios_toml  # noqa: E402
 
 # Hyprglass fallback constants mirrored from portal_home.py / mios-gen render.rs
 _HYPRGLASS_TONED = {
-    "dark": {"brightness": 0.82, "contrast": 0.90, "saturation": 0.80},
-    "light": {"brightness": 1.12, "contrast": 0.92, "saturation": 0.85},
+    "dark": {"brightness": 0.82, "contrast": 0.90, "saturation": 0.80, "adaptive_dim": 0.40},
+    "light": {"brightness": 1.12, "contrast": 0.92, "saturation": 0.85, "adaptive_dim": 0.0},
 }
 _HYPRGLASS_GLOBAL = {
     "blur_strength": 2.0,
@@ -142,6 +142,8 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
     shell = _table(data, "theme", "shell")
     pstyle = _table(data, "theme", "portal_style")
     web = _table(data, "theme", "web")
+    gecko_layout = _table(data, "desktop", "portal", "gecko", "layout")
+    agent_glow = _table(data, "nanokvm", "ai_mode", "agent_glow")
     decoration = _table(data, "desktop", "hyprland", "config", "decoration")
     hg = _table(data, "desktop", "hyprland", "hyprglass")
     config = _table(hg, "config")
@@ -207,8 +209,16 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
 
     out["radius_px"] = pick_int((decoration.get("rounding"), pstyle.get("radius_px")), 20)
     out["corner_power"] = round(max(2.0, pick_num((shell.get("corner_power"),), 2.0)), 4)
+    out["portal_radius_px"] = pick_int((pstyle.get("radius_px"),), 20)
+    out["top_height_px"] = pick_int((shell.get("top_height_px"),), 28)
+    out["top_width_px"] = pick_int((shell.get("top_width_px"),), 640)
     out["inset_px"] = pick_int((shell.get("inset_px"), pstyle.get("inset_px")), 6)
     out["edge_margin_px"] = pick_int((shell.get("edge_margin_px"),), 8)
+    out["app_tile_px"] = pick_int((shell.get("app_tile_px"),), 88)
+    out["drawer_pane_margin_px"] = pick_int((shell.get("drawer_pane_margin_px"),), 48)
+    out["shell_scrim_pct"] = pick_int((shell.get("scrim_opacity_pct"),), 60)
+    out["inactive_opacity"] = round(_clamp(pick_num((decoration.get("inactive_opacity"),), 0.93), 0.0, 1.0), 4)
+    out["dim_strength"] = round(_clamp(pick_num((decoration.get("dim_strength"),), 0.05), 0.0, 1.0), 4)
     out["fill_pct"] = pick_int((states.get("focused_pct"), shell.get("fill_opacity_pct")), 22)
     out["outline_pct"] = pick_int((shell.get("outline_opacity_pct"),), 14)
     out["page_pct"] = pick_int((web.get("page_opacity_pct"),), 62)
@@ -224,6 +234,7 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
     out["control_px"] = pick_int((pstyle.get("control_px"),), 38)
     out["row_px"] = pick_int((pstyle.get("row_px"),), 36)
     out["compact_px"] = pick_int((pstyle.get("compact_px"),), 30)
+    out["hero_px"] = pick_int((pstyle.get("hero_px"),), 48)
     out["shadow_y_px"] = pick_int((pstyle.get("shadow_y_px"),), 14)
     out["shadow_blur_px"] = pick_int((pstyle.get("shadow_blur_px"),), 36)
     out["motion_ms"] = pick_int((pstyle.get("motion_ms"),), 200)
@@ -251,9 +262,23 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
     blur_cfg = _table(decoration, "blur")
     out["blur_noise"] = round(pick_num((blur_cfg.get("noise"),), 0.01), 4)
     out["blur_vibrancy"] = round(pick_num((blur_cfg.get("vibrancy"),), 0.25), 4)
+    out["blur_vibrancy_darkness"] = round(pick_num((blur_cfg.get("vibrancy_darkness"),), 0.08), 4)
     out["blur_contrast"] = round(pick_num((blur_cfg.get("contrast"),), 1.08), 4)
     out["blur_brightness"] = round(pick_num((blur_cfg.get("brightness"),), 0.88), 4)
     out["drawer_fill_pct"] = pick_int((shell.get("drawer_fill_opacity_pct"),), 55)
+    out["dock_height_px"] = pick_int((shell.get("dock_height_px"),), 56)
+    out["app_icon_px"] = pick_int((shell.get("app_icon_px"),), 32)
+    out["panel_transition_ms"] = pick_int((gecko_layout.get("panel_transition_ms"),), 220)
+    out["panel_pinned_gap_px"] = pick_int((gecko_layout.get("panel_pinned_gap_px"),), 2)
+    out["panel_min_height_px"] = pick_int((gecko_layout.get("panel_min_height_px"),), 224)
+    out["agent_glow_enabled"] = bool(agent_glow.get("enabled", True))
+    out["agent_glow_bloom_px"] = pick_int((agent_glow.get("bloom_px"),), 0)
+    out["agent_glow_paused_alpha_pct"] = pick_int((agent_glow.get("paused_alpha_pct"),), 45)
+    raw_glow_palette = agent_glow.get("palette")
+    if isinstance(raw_glow_palette, list) and len(raw_glow_palette) >= 3:
+        out["agent_glow_palette"] = tuple(str(x) for x in raw_glow_palette[:3])
+    else:
+        out["agent_glow_palette"] = ("cursor", "ansi_12_bright_blue", "accent")
     return out
 
 
@@ -341,6 +366,9 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
     else:
         primary_fg = "#363450"
 
+    glow_keys = glass.get("agent_glow_palette", ("cursor", "ansi_12_bright_blue", "accent"))
+    glow_colors = [palette.get(k, accent if i == 0 else (info if i == 1 else panel)) for i, k in enumerate(glow_keys)]
+
     return {
         "mios_page_bg": c_page,
         "mios_system_bar_bg": bar_bg,
@@ -377,6 +405,9 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
         "mios_backdrop_glow_panel": glow_panel,
         "mios_backdrop_glow_ok": glow_ok,
         "mios_backdrop_glow_warm": glow_accent,
+        "mios_agent_glow_0": glow_colors[0],
+        "mios_agent_glow_1": glow_colors[1],
+        "mios_agent_glow_2": glow_colors[2],
     }
 
 
@@ -411,7 +442,8 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
         # Shared SSOT layout & geometry dimensions
         lines.extend([
             f'    <dimen name="mios_corner_radius">{glass["radius_px"]}dp</dimen>',
-            f'    <dimen name="mios_corner_radius_sm">{max(8, round(glass["radius_px"] * 0.64))}dp</dimen>',
+            f'    <dimen name="mios_corner_radius_sm">{max(0, glass["radius_px"] - glass["inset_px"])}dp</dimen>',
+            f'    <dimen name="mios_portal_radius">{glass["portal_radius_px"]}dp</dimen>',
             f'    <dimen name="mios_inset">{glass["inset_px"]}dp</dimen>',
             f'    <dimen name="mios_edge_margin">{glass["edge_margin_px"]}dp</dimen>',
             f'    <dimen name="mios_focus_width">{glass["focus_px"]}dp</dimen>',
@@ -420,9 +452,19 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
             f'    <dimen name="mios_control_height">{glass["control_px"]}dp</dimen>',
             f'    <dimen name="mios_row_height">{glass["row_px"]}dp</dimen>',
             f'    <dimen name="mios_compact_height">{glass["compact_px"]}dp</dimen>',
+            f'    <dimen name="mios_hero_size">{glass["hero_px"]}dp</dimen>',
             f'    <dimen name="mios_shadow_y">{glass["shadow_y_px"]}dp</dimen>',
             f'    <dimen name="mios_shadow_blur">{glass["shadow_blur_px"]}dp</dimen>',
             f'    <dimen name="mios_gap">{glass["gap_px"]}dp</dimen>',
+            f'    <dimen name="mios_dock_height">{glass["dock_height_px"]}dp</dimen>',
+            f'    <dimen name="mios_top_height">{glass["top_height_px"]}dp</dimen>',
+            f'    <dimen name="mios_top_width">{glass["top_width_px"]}dp</dimen>',
+            f'    <dimen name="mios_app_icon_size">{glass["app_icon_px"]}dp</dimen>',
+            f'    <dimen name="mios_app_tile_size">{glass["app_tile_px"]}dp</dimen>',
+            f'    <dimen name="mios_drawer_pane_margin">{glass["drawer_pane_margin_px"]}dp</dimen>',
+            f'    <dimen name="mios_panel_pinned_gap">{glass["panel_pinned_gap_px"]}dp</dimen>',
+            f'    <dimen name="mios_panel_min_height">{glass["panel_min_height_px"]}dp</dimen>',
+            f'    <dimen name="mios_agent_glow_bloom">{glass["agent_glow_bloom_px"]}dp</dimen>',
             f'    <dimen name="mios_fs_xs">{_fmt_float(glass["fs_xs"])}sp</dimen>',
             f'    <dimen name="mios_fs_sm">{_fmt_float(glass["fs_sm"])}sp</dimen>',
             f'    <dimen name="mios_fs_md">{_fmt_float(glass["fs_md"])}sp</dimen>',
@@ -431,7 +473,10 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
             f'    <dimen name="mios_fs_brand">{_fmt_float(glass["fs_brand"])}sp</dimen>',
             f'    <dimen name="mios_fs_h1">{_fmt_float(glass["fs_h1"])}sp</dimen>',
             f'    <integer name="mios_motion_ms">{glass["motion_ms"]}</integer>',
+            f'    <integer name="mios_panel_transition_ms">{glass["panel_transition_ms"]}</integer>',
+            f'    <integer name="mios_agent_glow_paused_alpha_pct">{glass["agent_glow_paused_alpha_pct"]}</integer>',
             f'    <integer name="mios_backdrop_fade_pct">{glass["backdrop_fade_pct"]}</integer>',
+            f'    <bool name="mios_agent_glow_enabled">{"true" if glass["agent_glow_enabled"] else "false"}</bool>',
             f'    <item name="mios_corner_power" format="float" type="dimen">{_fmt_float(glass["corner_power"])}</item>',
             f'    <item name="mios_edge_pass" format="float" type="dimen">{_fmt_float(glass["edge_pass"])}</item>',
             f'    <dimen name="mios_edge_pass_width">{_fmt_float(glass["edge_width"])}dp</dimen>',
@@ -449,13 +494,15 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
             f'    <item name="mios_fresnel_strength" format="float" type="dimen">{_fmt_float(glass["fresnel_strength"])}</item>',
             f'    <item name="mios_specular_strength" format="float" type="dimen">{_fmt_float(glass["specular_strength"])}</item>',
             f'    <item name="mios_glass_opacity" format="float" type="dimen">{_fmt_float(glass["glass_opacity"])}</item>',
-            f'    <item name="mios_adaptive_dim" format="float" type="dimen">{_fmt_float(glass["adaptive_dim"])}</item>',
-            f'    <item name="mios_tint_alpha" format="float" type="dimen">{_fmt_float(glass["tint_alpha"])}</item>',
             f'    <item name="mios_blur_noise" format="float" type="dimen">{_fmt_float(glass["blur_noise"])}</item>',
             f'    <item name="mios_blur_vibrancy" format="float" type="dimen">{_fmt_float(glass["blur_vibrancy"])}</item>',
+            f'    <item name="mios_blur_vibrancy_darkness" format="float" type="dimen">{_fmt_float(glass["blur_vibrancy_darkness"])}</item>',
             f'    <item name="mios_blur_contrast" format="float" type="dimen">{_fmt_float(glass["blur_contrast"])}</item>',
             f'    <item name="mios_blur_brightness" format="float" type="dimen">{_fmt_float(glass["blur_brightness"])}</item>',
+            f'    <item name="mios_inactive_opacity" format="float" type="dimen">{_fmt_float(glass["inactive_opacity"])}</item>',
+            f'    <item name="mios_dim_strength" format="float" type="dimen">{_fmt_float(glass["dim_strength"])}</item>',
             f'    <item name="mios_drawer_fill_pct" format="integer" type="integer">{glass["drawer_fill_pct"]}</item>',
+            f'    <item name="mios_shell_scrim_pct" format="integer" type="integer">{glass["shell_scrim_pct"]}</item>',
         ])
     # Mode-specific optical terms
     lines.extend([
@@ -463,6 +510,8 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
         f'    <item name="mios_glass_saturation" format="float" type="dimen">{_fmt_float(glass["saturation"])}</item>',
         f'    <item name="mios_glass_brightness" format="float" type="dimen">{_fmt_float(glass["brightness"])}</item>',
         f'    <item name="mios_glass_contrast" format="float" type="dimen">{_fmt_float(glass["contrast"])}</item>',
+        f'    <item name="mios_adaptive_dim" format="float" type="dimen">{_fmt_float(glass["adaptive_dim"])}</item>',
+        f'    <item name="mios_tint_alpha" format="float" type="dimen">{_fmt_float(glass["tint_alpha"])}</item>',
         f'    <item name="mios_glass_fill_pct" format="integer" type="integer">{glass["fill_pct"]}</item>',
         f'    <item name="mios_glass_outline_pct" format="integer" type="integer">{glass["outline_pct"]}</item>',
         f'    <bool name="mios_is_dark_theme">{"true" if mode == "dark" else "false"}</bool>',
