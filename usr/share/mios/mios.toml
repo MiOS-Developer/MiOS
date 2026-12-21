@@ -7593,6 +7593,10 @@ vibe = ["{prompt}"]
 
 # Operator-adjustable workspace cadence. Intervals never authorize an assignment.
 [mcp.tmux.workspace.dispatch]
+# Local owner may opt in for new supported workers with their signed-in
+# provider account. Does not start background daemons or publish listeners.
+# On unsupported modes the worker still launches without Remote Control.
+remote_control_owner_opt_in = false
 poll_s = 5
 head_interval_s = 30
 worker_interval_s = 10
