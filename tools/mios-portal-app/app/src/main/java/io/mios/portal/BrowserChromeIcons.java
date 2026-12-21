@@ -21,7 +21,7 @@ public final class BrowserChromeIcons {
 
     public enum Kind {
         BACK, FORWARD, HOME, RELOAD, STOP, CLOSE, PLUS, SETTINGS,
-        LOCK, GLOBE, WARNING, ERROR, TABS, TOOLS
+        LOCK, GLOBE, WARNING, ERROR, TABS, TOOLS, CAMERA, MICROPHONE
     }
 
     private BrowserChromeIcons() {
@@ -200,6 +200,20 @@ public final class BrowserChromeIcons {
                 case PLUS:
                     canvas.drawLine(cx - r * 0.62f, cy, cx + r * 0.62f, cy, stroke);
                     canvas.drawLine(cx, cy - r * 0.62f, cx, cy + r * 0.62f, stroke);
+                    break;
+                case CAMERA:
+                    box.set(cx - r * 0.82f, cy - r * 0.46f, cx + r * 0.82f, cy + r * 0.61f);
+                    canvas.drawRoundRect(box, r * 0.22f, r * 0.22f, stroke);
+                    canvas.drawCircle(cx, cy + r * 0.08f, r * 0.28f, stroke);
+                    canvas.drawLine(cx - r * 0.33f, cy - r * 0.68f,
+                            cx + r * 0.33f, cy - r * 0.68f, stroke);
+                    break;
+                case MICROPHONE:
+                    box.set(cx - r * 0.28f, cy - r * 0.77f, cx + r * 0.28f, cy + r * 0.28f);
+                    canvas.drawRoundRect(box, r * 0.28f, r * 0.28f, stroke);
+                    box.set(cx - r * 0.55f, cy - r * 0.42f, cx + r * 0.55f, cy + r * 0.56f);
+                    canvas.drawArc(box, 0f, 180f, false, stroke);
+                    canvas.drawLine(cx, cy + r * 0.56f, cx, cy + r * 0.84f, stroke);
                     break;
                 case SETTINGS:
                     float y1 = cy - r * 0.44f, y2 = cy, y3 = cy + r * 0.44f;

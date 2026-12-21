@@ -67,7 +67,7 @@ import java.util.List;
  * - Full-bleed 100% edge-to-edge top-to-bottom living wallpaper + WebView behind system bars & cutout.
  * - ONE single 56dp ({@code mios_dock_height}) floating glass bottom dock ({@code edge_margin_px = 8dp},
  *   {@code inset_px = 6dp}, concentric {@code cornerRadius = 28dp}) hosting Back, Forward, clickable
- *   Address/Origin pill (+ Security badge + Reload/Stop), Tabs, Tools, and Settings in one clean row.
+ *   Address/Origin pill, Tabs and Tools in a contextual row; camera controls replace it in preview.
  * - Floating MiOS glass panes ({@code panel_transition_ms = 220ms}, {@code panel_pinned_gap_px = 2dp},
  *   {@code gap_px = 16dp}) for Address/Omnibox, Tabs, Tools (Portal Home, AI Chat, Bookmarks, History),
  *   and Settings, powered by the desktop-matched two-pass AGSL {@link MiOSHyprGlassShader}.
@@ -108,6 +108,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private FrameLayout bottomDockWrap;
     private FrameLayout bottomDock;
     private LinearLayout dockRow;
+    private LinearLayout mediaDockRow;
     private LinearLayout omniboxPill;
     private ImageView securityIcon;
     private TextView omniboxLabel;
@@ -117,7 +118,6 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private ImageButton forwardBtn;
     private ImageButton tabsBtn;
     private ImageButton toolsBtn;
-    private ImageButton settingsBtn;
 
     private LinearLayout errorOverlay;
     private LinearLayout errorCard;
@@ -153,7 +153,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private LinearLayout toolsCard;
     private PortalMediaPreview mediaPreview;
     private TextView toolsTitle;
-    private TextView toolsDoneBtn;
+    private TextView toolsDoneBtn, toolsForwardBtn, toolsReloadBtn, toolsSettingsBtn;
     private TextView toolsLauncherBtn;
     private TextView toolsHomeBtn;
     private TextView toolsAiChatBtn;
@@ -399,7 +399,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void invalidateMediaDock() {
-        if (bottomDock == null) return;
+        if (bottomDock == null || mediaDockRow == null) return;
+        boolean mediaOpen = mediaPreview.isOpen();
+        int browserVisibility = mediaOpen ? View.GONE : View.VISIBLE;
+        if (dockRow.getVisibility() != browserVisibility) {
+            dockRow.setVisibility(browserVisibility);
+            mediaDockRow.setVisibility(mediaOpen ? View.VISIBLE : View.GONE);
+            webContainer.setImportantForAccessibility(mediaOpen
+                    ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            updateDockProgress();
+        }
         if (mediaPreview.getBackdropBitmap() == null
                 && bottomDock.getBackground() instanceof MiOSGlassLayerDrawable) {
             ((MiOSGlassLayerDrawable) bottomDock.getBackground()).clearBackdropCache();
@@ -508,7 +518,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
     private boolean handleBackPress() {
         if (mediaPreview != null && mediaPreview.isOpen()) {
-            closeMediaPreview();
+            if (!mediaPreview.closeControlsIfOpen()) closeMediaPreview();
             return true;
         }
         if (settingsOverlay.getVisibility() == View.VISIBLE) {
@@ -690,26 +700,18 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 showTools();
             }
         });
-        settingsBtn = makeIconButton(getString(R.string.action_settings), v -> {
-            if (settingsOverlay.getVisibility() == View.VISIBLE) {
-                hideSettings();
-            } else {
-                showSettings();
-            }
-        });
-
         dockRow.addView(backBtn);
-        dockRow.addView(forwardBtn);
         dockRow.addView(omniboxPill);
         dockRow.addView(tabsBtn);
         dockRow.addView(toolsBtn);
-        dockRow.addView(settingsBtn);
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setVisibility(View.GONE);
 
         bottomDock.addView(dockRow, matchParent());
+        mediaDockRow = mediaPreview.getDockRow();
+        bottomDock.addView(mediaDockRow, matchParent());
         FrameLayout.LayoutParams progLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(tokens.focusWidthPx)), Gravity.BOTTOM);
         progLp.setMarginStart(Math.round(tokens.cornerRadiusSmPx));
@@ -1024,6 +1026,24 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             mediaPreview.show();
         }));
         toolsCard.addView(quickRow);
+        LinearLayout navigationActions = new LinearLayout(this);
+        toolsForwardBtn = makePillButton(getString(R.string.action_forward), v -> {
+            hideTools();
+            forwardBtn.performClick();
+        });
+        toolsReloadBtn = makePillButton(getString(R.string.action_reload), v -> {
+            hideTools();
+            reloadStopBtn.performClick();
+        });
+        toolsSettingsBtn = makePillButton(getString(R.string.action_settings), v -> {
+            hideTools();
+            showSettings();
+        });
+        for (TextView action : new TextView[]{toolsForwardBtn, toolsReloadBtn, toolsSettingsBtn}) {
+            navigationActions.addView(action, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        toolsCard.addView(navigationActions);
         toolsCard.addView(toolsBookmarkToggleBtn);
         toolsCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -1220,7 +1240,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         int iconPadX = Math.max(inset, (controlW - Math.round(tokens.portalRadiusPx)) / 2);
         int iconPadY = Math.max(inset, (touch - Math.round(tokens.portalRadiusPx)) / 2);
-        for (ImageButton btn : new ImageButton[]{backBtn, forwardBtn, tabsBtn, toolsBtn, settingsBtn}) {
+        for (ImageButton btn : new ImageButton[]{backBtn, forwardBtn, tabsBtn, toolsBtn}) {
             btn.setMinimumWidth(controlW);
             btn.setMinimumHeight(touch);
             btn.setBackgroundColor(Color.TRANSPARENT);
@@ -1242,7 +1262,6 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         backBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.BACK, tokens.textPrimary));
         forwardBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.FORWARD, tokens.textPrimary));
         toolsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.TOOLS, tokens.textPrimary));
-        settingsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.SETTINGS, tokens.textPrimary));
 
         // Lightweight frosted glass loading placeholder shown while WebView initializes
         if (loadingPlaceholderCard != null) {
@@ -1356,6 +1375,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsLauncherBtn.setLayoutParams(launcherToolLp);
         stylePill(toolsHomeBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         stylePill(toolsAiChatBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        for (TextView action : new TextView[]{toolsForwardBtn, toolsReloadBtn, toolsSettingsBtn}) {
+            stylePill(action, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        }
         stylePill(toolsBookmarkToggleBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
         LinearLayout.LayoutParams bmkToggleLp = (LinearLayout.LayoutParams) toolsBookmarkToggleBtn.getLayoutParams();
         bmkToggleLp.topMargin = edge;
@@ -1920,6 +1942,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
     }
 
+    private void updateDockProgress() {
+        TabModel.Tab active = tabModel.getActiveTab();
+        progressBar.setVisibility(active != null && active.isLoading && !mediaPreview.isOpen()
+                ? View.VISIBLE : View.GONE);
+    }
+
     private void refreshChrome() {
         TabModel.Tab active = tabModel.getActiveTab();
         if (active == null) return;
@@ -1959,16 +1987,19 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         reloadStopBtn.setContentDescription(getString(
                 active.isLoading ? R.string.action_stop : R.string.action_reload));
 
-        progressBar.setVisibility(active.isLoading ? View.VISIBLE : View.GONE);
+        updateDockProgress();
+        reloadStopBtn.setVisibility(active.isLoading || active.errorKind != TabModel.ErrorKind.NONE
+                ? View.VISIBLE : View.GONE);
+        toolsReloadBtn.setText(active.isLoading ? R.string.action_stop : R.string.action_reload);
         progressBar.setProgress(Math.max(0, Math.min(100, active.progress)));
 
         WebView wv = webViews.get(active.id);
         boolean canBack = wv != null && wv.canGoBack();
         boolean canFwd = wv != null && wv.canGoForward();
         backBtn.setEnabled(canBack);
-        backBtn.setAlpha(canBack ? 1f : 0.40f);
+        backBtn.setVisibility(canBack ? View.VISIBLE : View.GONE);
         forwardBtn.setEnabled(canFwd);
-        forwardBtn.setAlpha(canFwd ? 1f : 0.40f);
+        toolsForwardBtn.setVisibility(canFwd ? View.VISIBLE : View.GONE);
         tabsBtn.setImageDrawable(BrowserChromeIcons.tabCount(tabModel.count(), tokens.textPrimary));
 
         if (active.errorKind != TabModel.ErrorKind.NONE) {
@@ -2497,6 +2528,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     View getRootViewForTest() { return root; }
     View getBottomDockForTest() { return bottomDock; }
     ViewGroup getDockRowForTest() { return dockRow; }
+    ViewGroup getMediaDockRowForTest() { return mediaDockRow; }
+    void openMediaForTest() { mediaPreview.show(); }
+    void closeMediaForTest() { mediaPreview.close(); }
     View getOmniboxPillForTest() { return omniboxPill; }
     View getOmniboxCardForTest() { return omniboxCard; }
     View getToolsCardForTest() { return toolsCard; }
