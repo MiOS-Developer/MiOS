@@ -478,7 +478,11 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn('data-act="dock-find">Find', other)
         self.assertRegex(home, r'<a data-dock-home [^>]+ hidden>')
         self.assertNotRegex(other, r'<a data-dock-home [^>]+ hidden>')
-        self.assertIn('.mh-shell[data-embed="true"] .mh-portal-dock{display:none}', self._css(glass))
+        css = self._css(glass)
+        self.assertIn('.mh-shell[data-embed="true"] .mh-portal-dock', css)
+        self.assertIn(':root[data-mios-native-dock="true"] .mh-portal-dock{display:none}', css)
+        self.assertIn('<span data-native-menu></span>', home)
+        self.assertEqual(home.count('data-act="nav-toggle"'), 1)
 
     def test_glass_consumes_desktop_superellipse_and_preserves_round_fallback(self):
         from mios_pipe.routing import portal_glass

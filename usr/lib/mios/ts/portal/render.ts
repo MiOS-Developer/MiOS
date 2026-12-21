@@ -184,7 +184,7 @@ export function renderShell(view: View, place: Place): string {
     (i ? '<header class="mh-page-head"><h1 tabindex="-1">' + esc(n.label) + '</h1><span class="mh-head" data-head="' + esc(n.id) + '"></span></header>' : "") +
     (n.id === "logs" ? persistent(n.id) : "") + '<div data-slot="' + esc(n.id) + '"></div>' + (n.id === "logs" ? "" : persistent(n.id)) + "</section>").join("");
   return '<div class="mh-shell" data-portal-dock data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
-    '<header class="mh-top">' +
+    '<header class="mh-top"><span data-native-menu></span>' +
     '<a class="mh-brand" href="' + esc(routeHref(place.host, view.nav.length ? view.nav[0].id : "")) + '">' + esc(view.title).replace(/OS$/, "<b>OS</b>") + "</a>" +
     '<details class="mh-menu mh-hostswitch"><summary data-host-title>' + renderHostTitle(view, place) + "</summary>" +
     '<div class="mh-drop"><h2>Show the pages of</h2><ul class="mh-hostlist">' + renderHostList(view, place) + "</ul></div></details>" +
@@ -206,7 +206,7 @@ export function renderShell(view: View, place: Place): string {
     '<div data-peer-state></div><div class="mh-frame" data-peer-frame hidden></div></section>' +
     '<div class="mh-foot" data-foot></div></main>' +
     '<nav class="mh-portal-dock mios-glass" aria-label="Portal quick actions">' +
-    '<button type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side">Menu</button>' +
+    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"><span>Menu</span></button>' +
     '<button type="button" data-act="dock-find">' + dockContext(place.page).search + '</button>' +
     '<a data-dock-home href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
     (dockContext(place.page).showHome ? '' : ' hidden') + '>Home</a></nav>' +

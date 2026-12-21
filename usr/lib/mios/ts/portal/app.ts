@@ -179,6 +179,19 @@ function navShown(s: HomeState): boolean {
   return isPhone(s) ? q(".mh-shell")?.getAttribute("data-nav-open") === "true" : store("nav") !== "hidden";
 }
 
+/** Native adapters already provide a dock. Relocate the same Menu control; the marker affects presentation only. */
+function syncDockPresentation(): void {
+  const menu = q("[data-act=nav-toggle]");
+  const dock = q(".mh-portal-dock");
+  const topSlot = q("[data-native-menu]");
+  if (!menu || !dock || !topSlot) return;
+  const target = document.documentElement.dataset.miosNativeDock === "true" ? topSlot : dock;
+  if (menu.parentElement === target) return;
+  const focused = document.activeElement === menu;
+  target.prepend(menu);
+  if (focused) menu.focus();
+}
+
 /** The other machine whose page is open, or null for this one and for all machines. */
 function peerOf(s: HomeState): { host: HostRow | undefined } | null {
   if (!s.place.host || s.place.page === (s.view.nav[0] || { id: "" }).id) return null;
@@ -949,6 +962,8 @@ export function bootPortalHome(): void {
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
+  syncDockPresentation();
+  new MutationObserver(syncDockPresentation).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-dock"] });
   wire(s);
   setMode(boot);
   if (!isPhone(s)) setDrawer(s, navShown(s));
