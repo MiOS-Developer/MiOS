@@ -67,6 +67,7 @@
     <!-- MiOS Glass Android Launcher strings -->
     <string name="launcher_brand">MiOS</string>
     <string name="launcher_mesh_subtitle">Glass Homescreen</string>
+    <string name="launcher_home_app_label">MiOS Home</string>
     <string name="launcher_default_home_banner">Set MiOS as Default Home Screen</string>
     <string name="launcher_mesh_active">Mesh Active</string>
     <string name="launcher_mesh_standby">Mesh Standby</string>

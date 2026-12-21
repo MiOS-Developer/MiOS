@@ -43,4 +43,18 @@ public class PortalNativeBackdropTest {
         assertTrue(PortalNativeBackdrop.markerScript(PORTAL, false).contains("r.removeAttribute(marker)"));
         assertEquals("", PortalNativeBackdrop.markerScript(new PortalUriPolicy.Origin("http", "portal.test", 80), true));
     }
+    @Test public void probeDiagnosticsAcceptOnlyFixedQuotedValues() {
+        for (PortalNativeBackdrop.Reason reason : PortalNativeBackdrop.Reason.values()) {
+            assertEquals(reason, PortalNativeBackdrop.decodeReason('"' + reason.name() + '"'));
+        }
+        assertEquals(PortalNativeBackdrop.Reason.PROBE_UNAVAILABLE, PortalNativeBackdrop.decodeReason(null));
+        assertEquals(PortalNativeBackdrop.Reason.PROBE_UNAVAILABLE, PortalNativeBackdrop.decodeReason("true"));
+        assertEquals(PortalNativeBackdrop.Reason.PROBE_UNAVAILABLE,
+                PortalNativeBackdrop.decodeReason("\"https://portal.test/secret\""));
+        String script = PortalNativeBackdrop.markerScript(PORTAL, true);
+        assertTrue(script.contains("return 'READY'"));
+        assertTrue(script.contains("'CSS_OPAQUE_REDUCED_MOTION'"));
+        assertTrue(script.contains("'CSS_REDUCED_TRANSPARENCY'"));
+        assertTrue(script.contains("'CSS_FORCED_COLORS'"));
+    }
 }

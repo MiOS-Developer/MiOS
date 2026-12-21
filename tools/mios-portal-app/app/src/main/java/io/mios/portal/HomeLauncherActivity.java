@@ -861,7 +861,8 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(mainColumn, matchParent());
-        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this, this::openUrlInPortal);
+        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this, this::openUrlInPortal,
+                () -> backdropView.isLive());
         root.addView(portalPanel, matchParent());
         root.addView(buildDrawerOverlay(), matchParent());
         root.addView(buildQuickOverlay(), matchParent());
@@ -1799,7 +1800,8 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                         if (info.getComponentName() == null) continue;
                         String pkg = info.getComponentName().getPackageName();
                         String cls = info.getComponentName().getClassName();
-                        if (LauncherModel.LAUNCHER_COMPONENT.equals(LauncherAppEntry.makeKey(pkg, cls))) continue;
+                        if (LauncherModel.LAUNCHER_COMPONENT.equals(LauncherAppEntry.makeKey(pkg, cls))
+                                || (getPackageName().equals(pkg) && LauncherModel.PORTAL_BROWSER_ALIAS.equals(cls))) continue;
                         CharSequence displayLabel = info.getLabel();
                         ApplicationInfo ai = info.getApplicationInfo();
                         boolean isSystem = ai != null && ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0

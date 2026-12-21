@@ -29,6 +29,7 @@
             android:clearTaskOnLaunch="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout|uiMode"
             android:exported="true"
+            android:label="@string/launcher_home_app_label"
             android:launchMode="singleTask"
             android:stateNotNeeded="true"
             android:theme="@style/Theme.MiOS"
@@ -56,6 +57,18 @@
                 <data android:scheme="http" />
             </intent-filter>
         </activity>
+        <activity-alias
+            android:name=".PortalBrowserLauncher"
+            android:exported="true"
+            android:icon="@drawable/mios_portal_browser_icon"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".MiOSKeyboardService"
             android:exported="true"

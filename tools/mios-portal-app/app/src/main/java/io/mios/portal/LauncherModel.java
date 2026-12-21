@@ -16,6 +16,7 @@ public final class LauncherModel {
 
     public static final String PORTAL_PACKAGE = "io.mios.portal";
     public static final String PORTAL_MAIN_CLASS = "io.mios.portal.MainActivity";
+    static final String PORTAL_BROWSER_ALIAS = PORTAL_PACKAGE + ".PortalBrowserLauncher";
     public static final String PORTAL_COMPONENT = PORTAL_PACKAGE + "/" + PORTAL_MAIN_CLASS;
     public static final String LAUNCHER_CLASS = "io.mios.portal.HomeLauncherActivity";
     public static final String LAUNCHER_COMPONENT = PORTAL_PACKAGE + "/" + LAUNCHER_CLASS;

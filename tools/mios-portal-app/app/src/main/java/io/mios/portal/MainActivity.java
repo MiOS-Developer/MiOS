@@ -97,6 +97,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private FrameLayout root;
     private FrameLayout backdropLayer;
     private MiOSBackdropView backdropView;
+    private final PortalNativeBackdrop.Diagnostics backdropDiagnostics =
+            new PortalNativeBackdrop.Diagnostics(PortalNativeBackdrop.Host.BROWSER);
     private WebView nativeWallpaperView;
     private String nativeWallpaperUrl;
     private PortalUriPolicy.Origin nativeWallpaperOrigin;
@@ -342,7 +344,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())) {
+        if (intent != null && (ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())
+                || (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)))) {
             openLauncherPortalHome();
             return;
         }
@@ -519,7 +522,15 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 || !java.util.Objects.equals(origin, nativeWallpaperOrigin))) {
             clearNativeWallpaper(nativeWallpaperView, true);
         }
-        if (!eligible || nativeWallpaperView != null) return;
+        if (!eligible || nativeWallpaperView != null) {
+            if (!eligible && active != null && view != null && tabCommitted.get(active.id)
+                    && !active.isLoading && active.errorKind == TabModel.ErrorKind.NONE) {
+                backdropDiagnostics.note(tokens.reducedTransparency
+                        ? PortalNativeBackdrop.Reason.NATIVE_REDUCED_TRANSPARENCY
+                        : PortalNativeBackdrop.Reason.NOT_HOME);
+            }
+            return;
+        }
         nativeWallpaperView = view;
         nativeWallpaperUrl = url;
         nativeWallpaperOrigin = origin;
@@ -537,13 +548,18 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                         || !java.util.Objects.equals(url, view.getUrl())
                         || !java.util.Objects.equals(origin, prefs.getPortalOrigin())
                         || tokens.reducedTransparency) return;
-                if (!"true".equals(result)) return; // Old CSS or an opaque accessibility mode.
+                PortalNativeBackdrop.Reason reason = PortalNativeBackdrop.decodeReason(result);
+                backdropDiagnostics.note(reason);
+                if (reason != PortalNativeBackdrop.Reason.READY) return;
                 nativeWallpaperReady = true;
                 backdropView.setLiveEnabled(true);
                 view.setBackgroundColor(Color.TRANSPARENT);
+                backdropDiagnostics.applied(loadingPlaceholderHost != null && loadingPlaceholderHost.isShown(),
+                        backdropView.isLive());
                 updateNativeWallpaperAnimation();
             });
         } catch (RuntimeException detachedRenderer) {
+            backdropDiagnostics.note(PortalNativeBackdrop.Reason.PROBE_UNAVAILABLE);
             clearNativeWallpaper(view, false);
         }
     }

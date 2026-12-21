@@ -37,7 +37,7 @@ public class LauncherManifestInvariantsTest {
     }
 
     @Test
-    public void manifestRegistersHomeLauncherAndSingleDrawerIcon() throws IOException {
+    public void manifestKeepsHomeRoleSeparateFromStandaloneBrowserIcon() throws IOException {
         Path manifest = resolveAppRoot().resolve("src/main/AndroidManifest.xml");
         String xml = new String(Files.readAllBytes(manifest), StandardCharsets.UTF_8);
 
@@ -65,7 +65,19 @@ public class LauncherManifestInvariantsTest {
         assertTrue("HomeLauncherActivity must declare CATEGORY_DEFAULT", launcherBlock.contains("android.intent.category.DEFAULT"));
         assertTrue("HomeLauncherActivity must declare CATEGORY_LAUNCHER", launcherBlock.contains("android.intent.category.LAUNCHER"));
 
-        String mainBlock = xml.substring(mainIdx);
+        int browserAlias = xml.indexOf("android:name=\".PortalBrowserLauncher\"");
+        int aliasEnd = xml.indexOf("</activity-alias>", browserAlias);
+        assertTrue(browserAlias > mainIdx && aliasEnd > browserAlias);
+        String mainBlock = xml.substring(mainIdx, browserAlias);
+        String aliasBlock = xml.substring(browserAlias, aliasEnd);
+        assertTrue(aliasBlock.contains("android:targetActivity=\".MainActivity\""));
+        assertTrue(aliasBlock.contains("android:icon=\"@drawable/mios_portal_browser_icon\""));
+        assertTrue(aliasBlock.contains("android:label=\"@string/app_name\""));
+        assertTrue(aliasBlock.contains("android.intent.action.MAIN"));
+        assertTrue(aliasBlock.contains("android.intent.category.LAUNCHER"));
+        assertFalse(aliasBlock.contains("android.intent.category.HOME"));
+        assertFalse(aliasBlock.contains("android.intent.action.VIEW"));
+        assertTrue(launcherBlock.contains("android:label=\"@string/launcher_home_app_label\""));
         assertTrue("MainActivity must remain exported", mainBlock.contains("android:exported=\"true\""));
         assertFalse("MainActivity must NOT declare CATEGORY_LAUNCHER",
                 mainBlock.contains("android.intent.category.LAUNCHER"));

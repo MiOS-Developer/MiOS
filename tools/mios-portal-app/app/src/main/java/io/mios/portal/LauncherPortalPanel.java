@@ -26,6 +26,7 @@ import android.widget.TextView;
 import java.util.EnumSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -49,6 +50,9 @@ final class LauncherPortalPanel extends LinearLayout {
     private final View rootReference;
     private final MiOSGlassLayerDrawable.BackdropProvider backdrop;
     private final Consumer<String> externalNavigation;
+    private final BooleanSupplier backdropRendererLive;
+    private final PortalNativeBackdrop.Diagnostics backdropDiagnostics =
+            new PortalNativeBackdrop.Diagnostics(PortalNativeBackdrop.Host.INLINE);
     private final Button retry;
     private final TextView status;
     private final FrameLayout page, statusCover;
@@ -69,7 +73,7 @@ final class LauncherPortalPanel extends LinearLayout {
 
     LauncherPortalPanel(Activity owner, PortalPreferences prefs, MiOSThemeTokens tokens,
                         View rootReference, MiOSGlassLayerDrawable.BackdropProvider backdrop,
-                        Consumer<String> externalNavigation) {
+                        Consumer<String> externalNavigation, BooleanSupplier backdropRendererLive) {
         super(owner);
         this.owner = owner;
         this.prefs = prefs;
@@ -77,6 +81,7 @@ final class LauncherPortalPanel extends LinearLayout {
         this.rootReference = rootReference;
         this.backdrop = backdrop;
         this.externalNavigation = externalNavigation;
+        this.backdropRendererLive = backdropRendererLive;
         setOrientation(VERTICAL);
         setVisibility(GONE);
         setBackgroundColor(Color.TRANSPARENT);
@@ -327,6 +332,11 @@ final class LauncherPortalPanel extends LinearLayout {
         view.setBackgroundColor(tokens.pageBg | 0xff000000);
         PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
         if (!open || state != State.READY || !PortalNativeBackdrop.allowed(url, origin, tokens.reducedTransparency)) {
+            if (open && state == State.READY) {
+                backdropDiagnostics.note(tokens.reducedTransparency
+                        ? PortalNativeBackdrop.Reason.NATIVE_REDUCED_TRANSPARENCY
+                        : PortalNativeBackdrop.Reason.NOT_HOME);
+            }
             if (open && PortalNativeBackdrop.allowed(url, origin, false)) {
                 try { view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, false), null); }
                 catch (RuntimeException ignored) { /* The renderer can exit before the callback. */ }
@@ -336,11 +346,18 @@ final class LauncherPortalPanel extends LinearLayout {
         final int generation = ++presentationGeneration;
         try { view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, true), result -> {
             if (generation == presentationGeneration && open && state == State.READY && view == browser
-                    && "true".equals(result) && url.equals(view.getUrl())
+                    && url.equals(view.getUrl())
                     && origin.equals(prefs.getPortalOrigin()) && !tokens.reducedTransparency) {
-                view.setBackgroundColor(Color.TRANSPARENT);
+                PortalNativeBackdrop.Reason reason = PortalNativeBackdrop.decodeReason(result);
+                backdropDiagnostics.note(reason);
+                if (reason == PortalNativeBackdrop.Reason.READY) {
+                    view.setBackgroundColor(Color.TRANSPARENT);
+                    backdropDiagnostics.applied(statusCover.getVisibility() == VISIBLE, backdropRendererLive.getAsBoolean());
+                }
             }
-        }); } catch (RuntimeException ignored) { /* Fail opaque on a transient presentation error. */ }
+        }); } catch (RuntimeException ignored) {
+            backdropDiagnostics.note(PortalNativeBackdrop.Reason.PROBE_UNAVAILABLE);
+        }
     }
 
     @SuppressWarnings("deprecation")
