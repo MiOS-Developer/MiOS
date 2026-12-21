@@ -545,7 +545,22 @@ check_surface_parity() {
 check_pod_quadlets() {
     local nb; nb="$(native_bin mios-gen || true)"
     if [[ -n "$nb" ]]; then
-        if "$nb" pod-quadlets --root "$ROOT" --check; then
+        # Rendered Quadlets are build outputs (.gitignore, M9 F1 block): each one is tracked or
+        # git-ignored. One that is neither shows up as untracked after every sync, gets deleted
+        # as debris, and this check then reports it as drift.
+        if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            local rel p loose=""
+            while IFS= read -r rel; do
+                [[ -n "$rel" ]] || continue
+                p="usr/share/containers/systemd/$rel"
+                git -C "$ROOT" ls-files --error-unmatch -- "$p" >/dev/null 2>&1 && continue
+                git -C "$ROOT" check-ignore -q -- "$p" 2>/dev/null && continue
+                loose+=" $p"
+            done < <(env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --list 2>/dev/null)
+            [[ -z "$loose" ]] || _violation "check_pod_quadlets: rendered Quadlet(s) neither tracked nor git-ignored; add each to the M9 F1 block of .gitignore:$loose"
+        fi
+        # env -i: MIOS_* values exported by the calling shell must not bake into the comparison.
+        if env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --check; then
             echo "[98-drift-checks]   Quadlet units in sync with mios.toml SSOT"
             return 0
         else

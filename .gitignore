@@ -1500,6 +1500,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/mios/dropins/pcs-location-rules.pcs
 /usr/share/containers/systemd/bootc-image-builder.image
 /usr/share/containers/systemd/mios-adguard.container
+/usr/share/containers/systemd/mios-agent-bridge.container
 /usr/share/containers/systemd/mios-ai.pod
 /usr/share/containers/systemd/mios-cpu-node.container
 /usr/share/containers/systemd/mios-enforcer.container
@@ -1511,6 +1512,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/containers/systemd/mios-k3s.container
 /usr/share/containers/systemd/mios-llm-heavy.container
 /usr/share/containers/systemd/mios-llm-heavy.image
+/usr/share/containers/systemd/mios-llm-igpu.container
 /usr/share/containers/systemd/mios-llm-light.container
 /usr/share/containers/systemd/mios-llm-worker@.container
 /usr/share/containers/systemd/mios-login-db.container
