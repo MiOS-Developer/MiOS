@@ -31569,6 +31569,8 @@ include = "all"                   # all | minimized
 height_px = 96                    # preview strip height in the expanded dock
 live = true                       # live frames; false = one frame each time the dock opens (cheaper)
 max = 16                          # previews shown at most
+card_width_px = 300               # one window card in the hover preview (16:10 live view); its buttons are [desktop.hyprland.hyprbars.mobile].touch_target
+dismiss_ms = 220                  # the hover preview stays this long after the pointer leaves the icon and the preview
 
 [desktop.dock.osk]
 enabled = true                    # the Phosh on-screen keyboard (stevia) nested at the bottom of the expanded dock, behind a toggle

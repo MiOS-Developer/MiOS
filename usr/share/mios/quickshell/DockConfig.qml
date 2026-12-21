@@ -48,6 +48,8 @@ Singleton {
     readonly property int previewHeight: num(previews, "height_px", 96)
     readonly property bool previewLive: bool(previews, "live", true)                // false: the last frame only
     readonly property int previewMax: num(previews, "max", 16)
+    readonly property int previewCardWidth: num(previews, "card_width_px", 300)     // hover preview card (DockPopup.qml)
+    readonly property int previewDismissMs: num(previews, "dismiss_ms", 220)
 
     // ---- nested on-screen keyboard ([desktop.dock.osk]) -------------------------------------------------------------
     readonly property var osk: sub("osk")
