@@ -35,6 +35,8 @@ fn head_env(head: &Json) -> Res<Vec<(String, String)>> {
     let role = match head.get("role") {
         None => "orchestrator".into(),
         Some(Json::Str(role)) => role.clone(),
+        // As str() of the value: callers compare the text.
+        Some(Json::Bool(role)) => if *role { "True" } else { "False" }.into(),
         Some(other) => other.dumps(false, false),
     };
     let mut env = vec![
@@ -81,7 +83,8 @@ fn load_head_brief(head: &Json) -> Res<Option<String>> {
     let path = Path::new(brief_path(head)?);
     let brief = match read_text(path) {
         Ok(text) => text.trim().to_string(),
-        Err((ErrorKind::InvalidData, text)) => return fail(text),
+        // Not text, or not a path at all: the configuration is wrong, not the file missing.
+        Err((ErrorKind::InvalidData | ErrorKind::InvalidInput, text)) => return fail(text),
         Err((_, text)) => {
             let _ = writeln!(
                 std::io::stderr(),
@@ -130,8 +133,16 @@ fn strings(value: &Json) -> Option<Vec<String>> {
         _ => None,
     }
 }
+/// NAME's entry in the KEY table; anything else there is refused, not ignored.
+fn cli_entry<'a>(head: &'a Json, key: &str, name: &str) -> Res<Option<&'a Json>> {
+    match head.get(key) {
+        Some(rows @ Json::Dict(_)) => Ok(rows.get(name)),
+        Some(other) if other.truthy() => fail(format!("{HEAD}.{key} must be a table")),
+        _ => Ok(None),
+    }
+}
 fn launch_args(head: &Json, name: &str) -> Res<Vec<String>> {
-    match head.get("launch_args").and_then(|rows| rows.get(name)) {
+    match cli_entry(head, "launch_args", name)? {
         None => Ok(Vec::new()),
         Some(value) => strings(value)
             .filter(|args| !args.iter().any(|a| a.contains("{prompt}")))
@@ -142,7 +153,7 @@ fn launch_args(head: &Json, name: &str) -> Res<Vec<String>> {
     }
 }
 fn prompt_args(head: &Json, name: &str) -> Res<Vec<String>> {
-    match head.get("prompt_args").and_then(|rows| rows.get(name)) {
+    match cli_entry(head, "prompt_args", name)? {
         None => Ok(Vec::new()),
         Some(value) => strings(value)
             .ok_or_else(|| format!("{HEAD}.prompt_args.{name} must be a list of strings").into()),
@@ -159,7 +170,7 @@ fn render(template: &[String], brief: &str) -> Vec<String> {
 /// Arguments come only for a bare launch; the environment always does.
 pub fn head_brief_args(name: &str, head: &Json, user_args: &[String]) -> Res<Launch> {
     let env = head_env(head)?;
-    let template = head.get("prompt_args").and_then(|rows| rows.get(name));
+    let template = cli_entry(head, "prompt_args", name)?;
     if !user_args.is_empty() || !template.is_some_and(Json::truthy) {
         return Ok((Vec::new(), env));
     }
@@ -654,6 +665,7 @@ mod tests {
             "skill_file" => "/s.md",
             "launch_args" => obj! {
                 "claude" => ["--model", "fable", "--effort", "high", "--remote-control"],
+                "opencode" => ["-m", "o"],
             },
             "prompt_args" => obj! {
                 "agy" => ["-i", "{prompt}"],
@@ -679,7 +691,10 @@ mod tests {
 ["codex", true, ["fix", "-m", "x", "it", "--", "z"], ["--disable", "daemon_auto_start", "BRIEF\n\nOperator instruction:\nfix it", "-m", "x", "--", "z"]],
 ["codex", true, ["-m", "x", "--", "--help"], ["-m", "x", "--", "--help"]],
 ["gemini", true, ["--policy", "/tmp", "/go x"], ["--policy", "/tmp", "-i", "/go x\n\nBRIEF"]],
-["opencode", true, ["/tmp"], ["/tmp", "--prompt", "BRIEF"]],
+["opencode", true, ["/tmp"], ["/tmp", "-m", "o", "--prompt", "BRIEF"]],
+["opencode", true, ["--model", "x"], ["--model", "x", "--prompt", "BRIEF"]],
+["claude", true, ["--remote-control", "/go x"], ["--remote-control", "--model", "fable", "--effort", "high", "--append-system-prompt", "BRIEF", "/go x"]],
+["agy", true, ["-i", "fix", "models"], ["-i", "BRIEF\n\nOperator instruction:\nfix", "models"]],
 ["opencode", false, ["/tmp", "/go x"], ["/tmp", "--prompt", "/go x"]],
 ["agy", false, ["--model", "x", "fix", "--mode", "y", "it"], ["--model", "x", "-i", "fix it", "--mode", "y"]],
 ["copilot", true, ["--interactive=/go x"], ["--interactive=/go x\n\nBRIEF"]],
@@ -778,6 +793,8 @@ mod tests {
                 obj! { "agy" => "{prompt}" },
                 "prompt_args.agy must be a list of strings",
             ),
+            ("prompt_args", arr!["-i"], "prompt_args must be a table"),
+            ("launch_args", arr!["--x"], "launch_args must be a table"),
             (
                 "launch_args",
                 obj! { "agy" => ["{prompt}"] },
@@ -789,6 +806,12 @@ mod tests {
             let error = prepare_agent_launch_argv("agy", &Json::Null, &[], &bad, true).unwrap_err();
             assert_eq!(error.to_string(), format!("{HEAD}.{want}"));
         }
+        let mut odd = gone.clone();
+        odd.put("role", true);
+        let (_, env) = head_brief_args("", &odd, &fix).unwrap();
+        assert!(env.contains(&("MIOS_HEAD_ROLE".into(), "True".into())));
+        odd.put("prompt_file", "/x\0y");
+        assert!(prepare_agent_launch_argv("agy", &Json::Null, &fix, &odd, true).is_err());
     }
 
     #[test]
