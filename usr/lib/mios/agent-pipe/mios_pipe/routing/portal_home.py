@@ -278,6 +278,9 @@ def glass_tokens(merged: Json) -> Json:
             if type(value) is int and value >= 0:
                 out[key] = value
                 break
+    power = _number(shell.get("corner_power"))
+    if power is not None and 2 <= power <= 10:
+        out["corner_power"] = power
     chain, builtin, config = _hyprglass_preset(merged)
     if not chain:
         return out

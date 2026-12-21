@@ -1059,6 +1059,11 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const size = real(look.bevel_size, 0, 64, 0);
   const width = real(edgeWidth, 0, 256, 0) || size;
   const spec = (real(look.specular_angle, 0, 360, 0) + 180) % 360;
+  const lightAngle = spec * Math.PI / 180;
+  const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
+  const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
+  const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v        ) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -1068,7 +1073,7 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const streak = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.specular_strength, 0, 4, 0) }, gain, "fg");
   return `--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px))) saturate(${real(look.saturation, 0, 4, 1)}) brightness(${real(look.brightness, 0, 4, 1)}) contrast(${real(look.contrast, 0, 4, 1)});` +
     `--mh-g-tint:${pigment(look.tint, 1, "bg")};` +
-    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px);` +
+    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px),radial-gradient(ellipse ${rimAxes} at ${rimX}% ${rimY}%,${rim},transparent);` +
     `--mh-g-edge:inset ${dx}px ${dy}px ${soft}px ${lit},inset ${-dx + 0}px ${-dy + 0}px ${soft}px ${shade},inset 0 0 ${width}px ${rim}`;
 }
 
@@ -1080,7 +1085,7 @@ function glassSurfaces(css        )           {
   return out;
 }
 
-const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}
+const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page);--mh-g-edge:0 0 transparent}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 @media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
@@ -1096,6 +1101,7 @@ function glassCss(glass        , style        )         {
   const rad = bounded(gRad          , 0, 4096, 20), inset = bounded(gInset          , 0, 24, 6);
   const fill = bounded(gFill          , 0, 100, 22), line = bounded(gLine          , 0, 100, 14);
   const page = bounded(glass?.page, 0, 100, 62);
+  const corner = Math.round(Math.log2(real(glass?.corner_power, 2, 10, 2)) * 1e4) / 1e4;
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass .edge_pass          , glass .edge_width          )};
@@ -1106,7 +1112,7 @@ function glassCss(glass        , style        )         {
 ` : "";
   return `
 :root{color-scheme:dark;${styleVars(style)}--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-fill:${fill}%;--mh-outline:${line}%;--mh-page-alpha:${page}%;
---mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
+--mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));
 --c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}
@@ -1120,6 +1126,7 @@ function glassCss(glass        , style        )         {
 --mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);
 --mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}
 .mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+@supports (corner-shape:superellipse(1)){:where(.mios-glass,.mh-top,.mh-drop,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-frame){corner-shape:superellipse(var(--mh-corner-k))}}
 ${desk}${ACCESS_CSS}`;
 }
 

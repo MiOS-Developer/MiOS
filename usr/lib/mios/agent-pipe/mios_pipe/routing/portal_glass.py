@@ -186,6 +186,12 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
     size = _real(look.get("bevel_size"), 0, 64, 0)
     width = _real(edge_width, 0, 256, 0) or size
     spec = (_real(look.get("specular_angle"), 0, 360, 0) + 180) % 360
+    # Give the rim a radial lobe whose center follows the same lighting angle as the desktop.
+    angle = spec * math.pi / 180
+    light_x, light_y = math.sin(angle), math.cos(angle)
+    rim_x, rim_y = _round(50 - 50 * light_x), _round(50 + 50 * light_y)
+    rim_depth = js_num(_round(width * 3 * 1e3) / 1e3)
+    rim_axes = f"66% {rim_depth}px" if abs(light_y) >= abs(light_x) else f"{rim_depth}px 66%"
     turn = _real(look.get("bevel_angle"), 0, 360, 0) * math.pi / 180
 
     def off(v: float) -> float:
@@ -201,7 +207,8 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
     return (f"--mh-g-filter:blur(calc({j(frost)} * var(--mh-device-px,1px))) saturate({j(_real(look.get('saturation'), 0, 4, 1))}) "
             f"brightness({j(_real(look.get('brightness'), 0, 4, 1))}) contrast({j(_real(look.get('contrast'), 0, 4, 1))});"
             f"--mh-g-tint:{_pigment(look.get('tint'), 1, 'bg')};"
-            f"--mh-g-spec:linear-gradient({j(spec)}deg,{streak},transparent {j(width)}px);"
+            f"--mh-g-spec:linear-gradient({j(spec)}deg,{streak},transparent {j(width)}px),"
+            f"radial-gradient(ellipse {rim_axes} at {j(rim_x)}% {j(rim_y)}%,{rim},transparent);"
             f"--mh-g-edge:inset {j(dx)}px {j(dy)}px {j(soft)}px {lit},inset {j(-dx + 0)}px {j(-dy + 0)}px {j(soft)}px {shade},"
             f"inset 0 0 {j(width)}px {rim}")
 
@@ -209,7 +216,7 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
 # styles.ts ACCESS_CSS, character for character: the person's reduced-transparency (solid surfaces, no frost),
 # forced-colors (system colours, outlines) and reduced-motion settings, after the glass on every Portal page.
 ACCESS_CSS = (
-    "@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}\n"
+    "@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page);--mh-g-edge:0 0 transparent}\n"
     "*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}\n"
     "@media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}\n"
     "*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}\n"
@@ -236,6 +243,8 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     rad, inset = _bounded(rad_in, 0, 4096, 20), _bounded(inset_in, 0, 24, 6)
     fill, line = _bounded(fill_in, 0, 100, 22), _bounded(line_in, 0, 100, 14)
     page = _bounded(g.get("page"), 0, 100, 62)
+    # CSS's superellipse parameter is log2(p), not the desktop exponent p itself.
+    corner = js_num(_round(math.log2(_real(g.get("corner_power"), 2, 10, 2)) * 1e4) / 1e4)
     dark = g.get("dark")
     light = g.get("light") or dark
     desk = ""
@@ -248,7 +257,7 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     return (
         "\n"
         f":root{{color-scheme:dark;{style_vars(style)}--mh-rad:{rad}px;--mh-inset:{inset}px;--mh-fill:{fill}%;--mh-outline:{line}%;--mh-page-alpha:{page}%;\n"
-        "--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));\n"
+        f"--mh-corner-k:{corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));\n"
         "--c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));\n"
         "--c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));\n"
         "--c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}\n"
@@ -262,6 +271,7 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
         "--mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);\n"
         "--mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}\n"
         ".mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}\n"
+        "@supports (corner-shape:superellipse(1)){:where(.mios-glass,.mh-top,.mh-drop,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-frame){corner-shape:superellipse(var(--mh-corner-k))}}\n"
         + desk + ACCESS_CSS
     )
 

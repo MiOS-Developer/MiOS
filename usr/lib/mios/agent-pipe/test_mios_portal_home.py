@@ -453,6 +453,25 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("--mh-g-filter:blur(calc(1.4142 * var(--mh-device-px,1px)))", ts[0])
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
+        self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
+
+    def test_glass_consumes_desktop_superellipse_and_preserves_round_fallback(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        merged["theme"]["shell"]["corner_power"] = 4.0
+        glass = portal_home.glass_tokens(merged)
+        style = portal_glass.style_tokens(merged, merged)
+        css = portal_glass.glass_css_of(glass, style)
+        self.assertEqual(glass["corner_power"], 4.0)
+        self.assertIn("--mh-corner-k:2;", css)
+        self.assertIn("border-radius:var(--mh-rad)", css)
+        self.assertIn("@supports (corner-shape:superellipse(1))", css)
+        self.assertIn(".mh-card", css)
+        self.assertIn("prefers-reduced-transparency:reduce", css)
+        self.assertEqual(css, self._ts("glassCss(d[0], d[1])", [glass, style]))
+        merged["theme"]["shell"]["corner_power"] = "bogus"
+        self.assertNotIn("corner_power", portal_home.glass_tokens(merged))
+        self.assertIn("--mh-corner-k:1;", portal_glass.glass_css(merged, merged))
 
     def test_negative_the_parity_check_sees_a_drifted_port(self):
         """A port that drifts by one token, one glass term or one rule no longer equals the page's glass."""
