@@ -1,6 +1,7 @@
 // AI-hint: MiOS runtime helpers and daemons ported from Python; miosd links this crate and answers to each tool's name.
 // AI-related: src/mios-rs/miosd/src/main.rs, src/mios-rs/mios-runtime/src/port/mod.rs
 //! `miosd run NAME [ARGS]`, or a link to miosd named after the tool, runs the ported program.
+mod json_parse;
 pub mod port;
 pub mod shared;
 pub mod support;
@@ -15,6 +16,11 @@ pub fn find(name: &str) -> Option<Tool> {
         .flat_map(|tools| tools.iter())
         .copied()
         .find(|tool| tool.0 == name)
+}
+
+/// This process's arguments. One that is not UTF-8 is read lossily, where std::env::args() panics.
+pub fn arguments() -> Vec<String> {
+    std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect()
 }
 
 /// Run the tool `args` names, or return None when this is an ordinary miosd call.
