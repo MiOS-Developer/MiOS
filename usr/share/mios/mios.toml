@@ -87,6 +87,9 @@ root = [
   "mios-freeipa-enroll.service",
   "mios-hermes-worker.service",
   "mios-gdm-remote.service",
+  "mios-registry-config.service",
+  "mios-sigpolicy-firstboot.service",
+  "mios-userdb-render.service",
 ]
 
 # Shrink-only baseline: root .service units that predate the roster and still need a justification
@@ -226,6 +229,9 @@ legacy_root = [
 ]
 
 [security.privileged_units.justification]
+"mios-registry-config.service" = "Writes the registry mirror and pull-retry drop-ins under /etc/containers, the root-owned configuration every container engine on the host reads."
+"mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
+"mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
 "mios-k3s-init.service" = "Joins or seeds the k3s cluster: writes /etc/rancher and /var/lib/rancher and starts k3s, which are root-owned."
 "mios-libvirtd-setup.service" = "Defines libvirt networks and storage pools and adjusts group membership for the KVM stack; needs the system libvirt socket."
@@ -566,6 +572,70 @@ RuntimeDirectoryPreserve = "yes"
 
 [units."mios-tailscale-sync.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-registry-config.service".Unit]
+comment = "# AI-hint: Renders [registry] mirrors and pull-retry settings from mios.toml into /etc/containers before any service pulls an image.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' registry mirror and pull-retry config"
+Before = 'network-online.target'
+ConditionPathExists = '/usr/libexec/mios/mios-registry-config'
+
+[units."mios-registry-config.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/libexec/mios/mios-registry-config render'
+
+[units."mios-registry-config.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-userdb-render.service".Unit]
+comment = "# AI-hint: Oneshot that renders the people of the login database as systemd-userdb records in /etc/userdb, so the Linux name service resolves them; it only reports until [accounts].apply names \"userdb\".\n# AI-related: /usr/libexec/mios/mios-userdb-render, mios-userdb-render.timer, mios-people.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' login database people into systemd-userdb"
+Documentation = 'file:///usr/libexec/mios/mios-userdb-render'
+After = 'mios-pgvector.service mios-people.service'
+
+[units."mios-userdb-render.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-userdb-render'
+TimeoutStartSec = '60s'
+SuccessExitStatus = '4'
+NoNewPrivileges = 'yes'
+PrivateTmp = 'yes'
+ProtectSystem = 'strict'
+ProtectHome = 'yes'
+ReadWritePaths = '/etc/userdb /var/lib/mios'
+StateDirectory = 'mios'
+ConfigurationDirectory = 'userdb'
+
+[units."mios-userdb-render.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-sigpolicy-firstboot.service".Unit]
+comment = "# AI-hint: First-boot signature-policy enforcement unit (oneshot, sentinel-guarded, degrade-open). Runs mios-sigpolicy-firstboot once; the script no-ops unless [security.sigstore] requests on-disk enforcement.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = 'First-boot container signature-policy enforcement bootstrap'
+After = 'network-online.target'
+Wants = 'network-online.target'
+ConditionPathExists = '!/var/lib/mios/.sigpolicy-enforce-firstboot-done'
+
+[units."mios-sigpolicy-firstboot.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-sigpolicy-firstboot'
+RemainAfterExit = 'yes'
+TimeoutStartSec = '3900'
+SuccessExitStatus = '0 1'
+
+[units."mios-sigpolicy-firstboot.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-userdb-render.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-userdb-render.service, so a person added to or switched off in the login database resolves (or stops resolving) through the name service within one interval.\n# AI-related: /usr/lib/systemd/system/mios-userdb-render.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' userdb render schedule"
+
+[units."mios-userdb-render.timer".Timer]
+OnBootSec = '3min'
+OnUnitActiveSec = '60s'
+
+[units."mios-userdb-render.timer".Install]
+WantedBy = 'timers.target'
 
 [units."mios-mesh-lanes.service".Unit]
 comment = "# AI-hint: Adds the AI lanes of the owner's other MiOS machines on the tailnet ([tailscale.ai_lanes]) to this machine.\n# AI-related: /usr/libexec/mios/mios-mesh-lanes, mios-mesh-lanes.timer"
@@ -26082,7 +26152,20 @@ window_chars = 90
 # dangling "Unit <name> not found" against any other name is a violation.
 # Quadlet-generated services (X.container -> X.service, X.pod -> X-pod.service)
 # are derived from the tree and need no entry.
-external_units = ["virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service"]
+# This list records facts about systemd and the distribution, not exemptions:
+# each name is a unit an installed image has and a MiOS unit orders against.
+# check_unit_dependency_closure and check_preset_roster_complete read it too
+# (tools/drift-checks.py _upstream_units), together with every
+# [units."<name>"].external = true, so no checker carries its own copy.
+# An upstream template instance is listed by its exact name, never as a
+# template: only the instance a MiOS unit uses is accepted.
+external_units = [
+  "virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service",
+  # systemd's own targets and services
+  "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
+  # distribution packages
+  "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
+]
 # Regexes for known findings accepted as baseline. Each is a real defect worth
 # fixing; remove the entry when the unit is fixed (the gate then ratchets).
 ignore = [
@@ -37479,6 +37562,48 @@ enable = true
 [units."mios-mesh-lanes.timer"]
 enable = true
 
+# task_3841: the decisions below record the state each unit already has on an installed
+# image, where a unit with no line falls to the distribution's `disable *`. They change no
+# behaviour; flip one here to change it.
+[units."mios-mesh-lanes.service"]
+enable = false
+
+[units."mios-primary-inference-proof.service"]
+enable = false
+
+[units."mios-shared-inference-proof.timer"]
+enable = false
+
+[units."mios-shared-inference-proof.service"]
+enable = false
+
+[units."mios-ttyd-person@.service"]
+enable = false
+
+[units."mios-portal-person@.service"]
+enable = false
+
+[units."mios-portal-person@.socket"]
+enable = false
+
+[units."mios-userdb-render.service"]
+enable = false
+
+# These two lines were already in the committed preset, written by hand; the SSOT now owns them.
+[units."mios-userdb-render.timer"]
+enable = true
+
+[units."mios-registry-config.service"]
+enable = true
+preset_comment = "# Renders [registry] mirrors and pull-retry drop-ins into /etc/containers."
+
+# Quadlet services: [Install] WantedBy in the .container starts them at boot; the line records that.
+[units."mios-llm-igpu.service"]
+enable = true
+
+[units."mios-agent-bridge.service"]
+enable = true
+
 [units."mios-usb-approvals.timer"]
 enable = true
 
@@ -37705,6 +37830,7 @@ order = [
   "mios-libexec-perms.service",
   "mios-libexec-perms.path",
   "mios-firewall-ports.service",
+  "mios-registry-config.service",
   "mios-wsl-firewall-loopback.service",
   "sshd.service",
   "NetworkManager.service",
@@ -37783,6 +37909,8 @@ order = [
   "mios-agents.service",
   "mios-login-vote.service",
   "mios-llm-light.service",
+  "mios-llm-igpu.service",
+  "mios-agent-bridge.service",
   "mios-login-db.service",
   "mios-pgvector.service",
   "mios-cpu-node.service",
@@ -37914,6 +38042,9 @@ order = [
   "mios-thermald.service",
   "mios-ttyd-bash.service",
   "mios-ttyd-powershell.service",
+  "mios-ttyd-person@.service",
+  "mios-portal-person@.service",
+  "mios-portal-person@.socket",
   "mios-verify-root.service",
   "mios-verify.service",
   "mios-vfio-setup.service",
@@ -37938,6 +38069,8 @@ order = [
   "mios-owui-accounts.timer",
   "mios-people.service",
   "mios-people.timer",
+  "mios-userdb-render.timer",
+  "mios-userdb-render.service",
   "mios-owner-password.service",
   "mios-owner-password.timer",
   "mios-owner-password-console.service",
@@ -37964,6 +38097,7 @@ order = [
   "mios-podman-gc.service",
   "mios-tailscale-sync.timer",
   "mios-mesh-lanes.timer",
+  "mios-mesh-lanes.service",
   "mios-usb-approvals.timer",
   "mios-usb-approvals.service",
   "mios-tailscale-sync.service",
@@ -38004,6 +38138,9 @@ order = [
   "llama-rpc-server.service",
   "mios-llm-distributed.service",
   "mios-primary-inference-proof.timer",
+  "mios-primary-inference-proof.service",
+  "mios-shared-inference-proof.timer",
+  "mios-shared-inference-proof.service",
   "mios-rdp-firewall.service",
   "mios-rdp-gnome.service",
   "mios-gdm-remote.service",
