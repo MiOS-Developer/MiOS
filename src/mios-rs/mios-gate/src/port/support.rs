@@ -86,9 +86,13 @@ pub fn text_lossy(path: &Path) -> io::Result<String> {
     std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// A TOML file; a leading byte-order mark is an error here, as tomllib treats it.
 pub fn toml_file(path: &Path) -> Result<toml::Value, String> {
-    text(path)?
-        .parse::<toml::Table>()
+    let body = text(path)?;
+    if body.starts_with('\u{feff}') {
+        return Err(format!("{}: starts with a byte-order mark", path.display()));
+    }
+    body.parse::<toml::Table>()
         .map(toml::Value::Table)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -381,6 +385,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(tracked_modes(tmp.path()).is_err());
         assert_eq!(present(tmp.path(), &tmp.path().join("gone")), Ok(false));
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("x.toml");
+        std::fs::write(&path, "\u{feff}a = 1\n").unwrap();
+        assert!(toml_file(&path).is_err());
     }
 
     #[test]
