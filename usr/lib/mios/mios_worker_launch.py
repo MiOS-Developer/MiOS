@@ -2905,7 +2905,8 @@ def run_cli(api, argv):
     except Exception as exc:
         reason = exc.code if isinstance(exc,Blocked) else type(exc).__name__
         print("Headless adapter stopped",reason,flush=True)
-        ledger.update(row["launch_id"],{"cli_started"},headless_status="blocked",
+        status = "head_gone_waiting_for_relaunch" if reason == "worker_head_gone" else "blocked"
+        ledger.update(row["launch_id"],{"cli_started"},headless_status=status,
                       blocker=reason,mcp_verified=False)
     finally:
         child.stdin.close()
@@ -3290,10 +3291,29 @@ class PaneServer:
             except Blocked as exc:
                 # Only this non-acknowledging idle read may retry a timeout.
                 # rpc matches sequence IDs, so late replies cannot start work.
-                if exc.code not in ("headless_mcp_rejected", "headless_server_timeout") or attempt == 2:
+                if exc.code not in ("headless_mcp_rejected", "headless_server_timeout"):
+                    raise
+                if self.recorded_head_gone():
+                    raise Blocked("worker_head_gone") from None
+                if attempt == 2:
                     raise
                 print("Mailbox unavailable; retrying verified read", flush=True)
                 time.sleep(cadence * (attempt + 1))
+
+    def recorded_head_gone(self):
+        """Return true only when both recorded head targets are absent on its socket."""
+        row = getattr(self, "row", {})
+        if not all(isinstance(row.get(key), str) and row[key] for key in ("socket", "head_pane", "window")):
+            return False
+        ui = {"socket": row["socket"]}
+        try:
+            panes = _tmux(ui, "list-panes", "-a", "-F", "#{pane_id}").splitlines()
+            windows = _tmux(ui, "list-windows", "-a", "-F", "#{window_id}").splitlines()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if not panes or not windows:
+            return False
+        return row["head_pane"] not in panes and row["window"] not in windows
 
     def record_status(self, ledger, **fields):
         # The fleet lock also covers unrelated workers. A temporarily busy
@@ -3411,6 +3431,11 @@ class PaneServer:
                     try:
                         mail = self.poll_mail(cadence)
                     except Blocked as exc:
+                        if exc.code == "worker_head_gone":
+                            self.record_status(ledger, headless_status="head_gone_waiting_for_relaunch",
+                                               blocker=exc.code, mcp_verified=False)
+                            print("MiOS · head gone, waiting for relaunch", flush=True)
+                            raise
                         if exc.code not in ("headless_mcp_rejected", "headless_server_timeout"):
                             raise
                         if not unavailable:

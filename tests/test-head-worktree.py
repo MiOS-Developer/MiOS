@@ -672,6 +672,99 @@ class WorkspaceRecoveryTests(unittest.TestCase):
                 client.poll_mail(5)
             self.assertEqual(client.tool.call_count, attempts)
 
+    def test_recorded_head_gone_requires_live_socket_and_missing_pane_and_window(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = {"socket":"/tmp/mios.sock", "head_pane":"%1", "window":"@1"}
+        with patch.object(launcher, "_tmux", side_effect=["%2\n", "@2\n"]):
+            self.assertTrue(client.recorded_head_gone())
+        with patch.object(launcher, "_tmux", side_effect=["%1\n", "@2\n"]):
+            self.assertFalse(client.recorded_head_gone())
+        with patch.object(launcher, "_tmux", side_effect=["", "@2\n"]):
+            self.assertFalse(client.recorded_head_gone())
+        with patch.object(launcher, "_tmux", side_effect=subprocess.TimeoutExpired("tmux", 3)):
+            self.assertFalse(client.recorded_head_gone())
+
+    def test_empty_display_message_is_not_evidence_that_the_target_exists(self):
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = {"socket":"/tmp/mios.sock", "head_pane":"%1", "window":"@1"}
+        def tmux(ui, *args):
+            if args[0] == "display-message":
+                return ""
+            return "%2\n" if args[0] == "list-panes" else "@2\n"
+        with patch.object(launcher, "_tmux", side_effect=tmux) as run:
+            self.assertEqual(launcher._tmux({"socket":client.row["socket"]},
+                                            "display-message", "-p", "-t", "%1", "#{pane_id}"), "")
+            self.assertTrue(client.recorded_head_gone())
+            self.assertEqual(run.call_count, 3)
+
+    def test_mail_read_recovers_if_recorded_head_is_present_and_stops_if_gone(self):
+        from unittest.mock import Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.tool = Mock(side_effect=[launcher.Blocked("headless_mcp_rejected"), {"messages":[]}])
+        client.recorded_head_gone = Mock(return_value=False)
+        with patch.object(launcher.time, "sleep"):
+            self.assertEqual(client.poll_mail(5), [])
+        self.assertEqual(client.tool.call_count, 2)
+        client.tool.reset_mock(side_effect=True)
+        client.tool.side_effect = launcher.Blocked("headless_mcp_rejected")
+        client.recorded_head_gone = Mock(return_value=True)
+        with self.assertRaisesRegex(launcher.Blocked, "worker_head_gone"):
+            client.poll_mail(5)
+        self.assertEqual(client.tool.call_count, 1)
+
+    def test_mail_read_against_live_tmux_recovers_then_stops_after_head_is_removed(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(prefix="mios-head-gone-") as tmp:
+            socket = str(Path(tmp) / "tmux.sock")
+            def tmux(*args):
+                return subprocess.check_output(["tmux", "-S", socket, *args],
+                                               text=True, stderr=subprocess.PIPE).strip()
+            try:
+                try:
+                    tmux("new-session", "-d", "-s", "head")
+                except subprocess.CalledProcessError as exc:
+                    if "Operation not permitted" in (exc.stderr or ""):
+                        self.skipTest("sandbox denies creation of a private tmux socket")
+                    raise
+                tmux("new-session", "-d", "-s", "worker")
+                head_pane = tmux("display-message", "-p", "-t", "head", "#{pane_id}")
+                window = tmux("display-message", "-p", "-t", "head", "#{window_id}")
+                client = launcher.PaneServer.__new__(launcher.PaneServer)
+                client.row = {"socket":socket, "head_pane":head_pane, "window":window}
+                client.tool = Mock(side_effect=[launcher.Blocked("headless_mcp_rejected"),
+                                                {"messages":[]}])
+                with patch.object(launcher.time, "sleep"):
+                    self.assertEqual(client.poll_mail(5), [])
+                self.assertEqual(client.tool.call_count, 2)
+                tmux("kill-session", "-t", "head")
+                client.tool.reset_mock(side_effect=True)
+                client.tool.side_effect = launcher.Blocked("headless_mcp_rejected")
+                with self.assertRaisesRegex(launcher.Blocked, "worker_head_gone"):
+                    client.poll_mail(5)
+                self.assertEqual(client.tool.call_count, 1)
+            finally:
+                subprocess.run(["tmux", "-S", socket, "kill-server"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_serve_persists_head_gone_and_stops_the_mailbox_loop(self):
+        from unittest.mock import MagicMock, Mock
+        client = launcher.PaneServer.__new__(launcher.PaneServer)
+        client.row = dict(launch_id="key", resume_chat="chat", worker_id="worker",
+                          head_id="head", task_id="task")
+        client.thread, client.reviewer, client.busy = "chat", "auto_review", False
+        client.child = Mock(pid=12)
+        client.connect = Mock()
+        client.record_status = Mock()
+        client.tool = Mock(return_value={"status":"queued"})
+        client.poll_mail = Mock(side_effect=launcher.Blocked("worker_head_gone"))
+        with self.assertRaisesRegex(launcher.Blocked, "worker_head_gone"):
+            client.serve(MagicMock(), 1)
+        statuses = [call.kwargs for call in client.record_status.call_args_list]
+        self.assertEqual(statuses[-1]["headless_status"], "head_gone_waiting_for_relaunch")
+        self.assertEqual(statuses[-1]["blocker"], "worker_head_gone")
+        self.assertEqual(client.poll_mail.call_count, 1)
+
     def test_headless_resume_never_starts_a_replacement(self):
         from unittest.mock import Mock
         row = dict(resume_chat="01234567-1234-4321-a123-abcdef012345",
