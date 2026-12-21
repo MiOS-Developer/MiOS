@@ -1,0 +1,21 @@
+# AI-hint: Keep the session off a controller's raw HID node (hidraw) while mios-inputd owns the pad: Steam Input and SDL read a DualSense there beside the bridge's mios-vctl clone, so every press arrived twice.
+# AI-related: tools/native/mios-inputd/src/linux.rs (hidraw_claim), usr/lib/udev/rules.d/70-mios-input.rules, keybindings.global.controller.exclusive_grab
+# The bridge's grab (EVIOCGRAB) holds only the pad's evdev node; hidraw has nothing like it. Steam's
+# 60-steam-input.rules tags a supported pad's hidraw node uaccess, logind's 73-seat-late.rules then gives the seat's
+# user an ACL on it, and Steam reads the raw pad and the bridge's clone: every press twice, and the presses the bridge
+# keeps for the desktop (Guide, capture chords, cursor mode) reach the game anyway. This file runs after every uaccess
+# tagger and before 73-seat-late applies the tag. When `mios-inputd hidraw-claim` says the node belongs to a pad the
+# bridge owns ([keybindings.global.controller] enabled and exclusive_grab, and the HID device is a controller the
+# bridge claims), the tag comes off and any ACL already on the node is dropped. With exclusive_grab = false the node
+# stays the session's at the next plug (or `udevadm trigger --action=change --subsystem-match=hidraw`).
+# hid-playstation and hid-nintendo register hidraw before their input nodes: when a pad's joystick node appears, the
+# first rule replays its HID device's hidraw nodes so the input nodes decide. udev substitutes $ itself, so the shell's
+# $ is written $$.
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", RUN+="/usr/bin/sh -c 'for h in /sys%p/../../../hidraw/hidraw*/uevent; do [ -w $$h ] && echo change > $$h; done; exit 0'"
+ACTION!="add|change", GOTO="mios_input_hidraw_end"
+SUBSYSTEM!="hidraw", GOTO="mios_input_hidraw_end"
+TAG!="uaccess", GOTO="mios_input_hidraw_end"
+TEST!="/usr/libexec/mios/mios-inputd", GOTO="mios_input_hidraw_end"
+IMPORT{program}="/usr/libexec/mios/mios-inputd hidraw-claim /sys%p"
+ENV{MIOS_INPUTD_HIDRAW}=="owned", TAG-="uaccess", RUN+="/usr/bin/setfacl -b $env{DEVNAME}"
+LABEL="mios_input_hidraw_end"
