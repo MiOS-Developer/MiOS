@@ -6,9 +6,11 @@
 // exited. It came back only when mios-shell was restarted by hand.
 
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::time::Duration;
 
 use clap::Subcommand;
+use tokio::process::Command;
 use toml::Value;
 use zbus::Connection;
 
@@ -77,6 +79,8 @@ pub enum Probe {
     Missed,
     /// Nothing to judge: no shell running, or the name belongs to another notification daemon (not ours to restart).
     NotOurs,
+    /// No reliable observation was possible; neither evidence of health nor a miss.
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +89,7 @@ pub enum Action {
     Restart,
 }
 
-/// Counts misses in a row; `failures` of them restart the shell and start the count again.
+/// Counts consecutive confirmed misses; inconclusive observations break the run.
 #[derive(Clone, Debug)]
 pub struct Watch {
     failures: u32,
@@ -104,7 +108,7 @@ impl Watch {
     }
     pub fn observe(&mut self, probe: Probe) -> Action {
         match probe {
-            Probe::Answered | Probe::NotOurs => {
+            Probe::Answered | Probe::NotOurs | Probe::Unknown => {
                 self.misses = 0;
                 Action::Wait
             }
@@ -150,16 +154,34 @@ fn parse_unit_state(output: &str) -> UnitState {
     UnitState { main_pid, active_state }
 }
 
-fn unit_state(unit: &str) -> Option<UnitState> {
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "show", "-p", "MainPID", "-p", "ActiveState", unit])
-        .output()
-        .ok()?;
+// Dropping a timed-out wait also terminates the child, so a wedged manager
+// cannot park this loop or leave a new systemctl process behind on every poll.
+async fn bounded_output(mut command: Command, timeout: Duration) -> Option<Output> {
+    command.kill_on_drop(true);
+    tokio::time::timeout(timeout, command.output())
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn systemctl(args: &[&str], timeout: Duration) -> Option<Output> {
+    let mut command = Command::new("systemctl");
+    command.arg("--user").args(args);
+    bounded_output(command, timeout).await
+}
+
+async fn unit_state(unit: &str, timeout: Duration) -> Option<UnitState> {
+    let out = systemctl(
+        &["show", "-p", "MainPID", "-p", "ActiveState", unit],
+        timeout,
+    )
+    .await?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8(out.stdout).ok()?;
-    Some(parse_unit_state(&text))
+    let state = parse_unit_state(&text);
+    (!state.active_state.is_empty()).then_some(state)
 }
 
 #[cfg(unix)]
@@ -185,23 +207,27 @@ fn compositor_socket_exists(runtime_dir: &Path, wayland_display: &str) -> bool {
     is_unix_socket(&candidate)
 }
 
-fn compositor_alive() -> bool {
-    let Some(display) = std::env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty()) else {
-        return false;
+async fn compositor_alive(timeout: Duration) -> Option<bool> {
+    let Some(display) = std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return Some(false);
     };
     let uid = unsafe { libc::geteuid() };
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
     if !compositor_socket_exists(&runtime, &display) {
-        return false;
+        return Some(false);
     }
-    std::process::Command::new("pgrep")
-        .args(["-u", &uid.to_string(), "-x", "Hyprland"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let mut command = Command::new("pgrep");
+    command.args(["-u", &uid.to_string(), "-x", "Hyprland"]);
+    match bounded_output(command, timeout).await?.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 fn decide_dead_shell_probe(
@@ -218,27 +244,39 @@ fn decide_dead_shell_probe(
     Probe::Missed
 }
 
-async fn notifications_owner(conn: &Connection, timeout: Duration) -> Option<u32> {
+fn classify_owner(result: zbus::fdo::Result<u32>) -> Result<Option<u32>, ()> {
+    match result {
+        Ok(pid) => Ok(Some(pid)),
+        Err(zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+async fn notifications_owner(conn: &Connection, timeout: Duration) -> Result<Option<u32>, ()> {
     let owner = async {
-        let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
-        let name = zbus::names::BusName::try_from("org.freedesktop.Notifications").ok()?;
-        dbus.get_connection_unix_process_id(name).await.ok()
+        let dbus = zbus::fdo::DBusProxy::new(conn).await.map_err(|_| ())?;
+        let name = zbus::names::BusName::try_from("org.freedesktop.Notifications").map_err(|_| ())?;
+        classify_owner(dbus.get_connection_unix_process_id(name).await)
     };
-    tokio::time::timeout(timeout, owner).await.ok().flatten()
+    tokio::time::timeout(timeout, owner).await.map_err(|_| ())?
 }
 
 async fn probe(conn: &Connection, cfg: &Config) -> (Probe, Option<MissKind>) {
-    let Some(state) = unit_state(&cfg.unit) else {
-        return (Probe::NotOurs, None);
+    let Some(state) = unit_state(&cfg.unit, cfg.timeout).await else {
+        return (Probe::Unknown, None);
+    };
+    let Ok(owner) = notifications_owner(conn, cfg.timeout).await else {
+        return (Probe::Unknown, None);
     };
     if state.main_pid == 0 {
-        let owned = notifications_owner(conn, cfg.timeout).await.is_some();
-        let p = decide_dead_shell_probe(&state.active_state, compositor_alive(), owned);
-        return (p, if p == Probe::Missed { Some(MissKind::Dead) } else { None });
+        let Some(compositor) = compositor_alive(cfg.timeout).await else {
+            return (Probe::Unknown, None);
+        };
+        let p = decide_dead_shell_probe(&state.active_state, compositor, owner.is_some());
+        return (p, (p == Probe::Missed).then_some(MissKind::Dead));
     }
-    match notifications_owner(conn, cfg.timeout).await {
-        Some(owner) if owner == state.main_pid => {}
-        _ => return (Probe::NotOurs, None),
+    if owner != Some(state.main_pid) {
+        return (Probe::NotOurs, None);
     }
     let call = conn.call_method(
         Some("org.freedesktop.Notifications"),
@@ -249,7 +287,8 @@ async fn probe(conn: &Connection, cfg: &Config) -> (Probe, Option<MissKind>) {
     );
     match tokio::time::timeout(cfg.timeout, call).await {
         Ok(Ok(_)) => (Probe::Answered, None),
-        _ => (Probe::Missed, Some(MissKind::Hung)),
+        Ok(Err(_)) => (Probe::Unknown, None),
+        Err(_) => (Probe::Missed, Some(MissKind::Hung)),
     }
 }
 
@@ -287,15 +326,23 @@ async fn serve(cfg: Config) -> Result<(), String> {
             }
         }
         if watch.observe(p) == Action::Restart {
-            let reason = if kind == Some(MissKind::Dead) { "dead" } else { "hung" };
+            let reason = if kind == Some(MissKind::Dead) {
+                "dead"
+            } else {
+                "hung"
+            };
             log(&format!("the shell is {reason}: restarting {}", cfg.unit));
-            let _ = std::process::Command::new("systemctl")
-                .args(["--user", "reset-failed", &cfg.unit])
-                .status();
-            let ok = std::process::Command::new("systemctl")
-                .args(["--user", "restart", &cfg.unit])
-                .status()
-                .is_ok_and(|s| s.success());
+            let reset = systemctl(&["reset-failed", &cfg.unit], cfg.timeout)
+                .await
+                .is_some_and(|out| out.status.success());
+            if !reset {
+                log(&format!("could not reset failure state for {}", cfg.unit));
+            }
+            // Wait for the manager to accept the job, not for the shell to start.
+            // Pending activation is handled by the next state observation.
+            let ok = systemctl(&["restart", "--no-block", &cfg.unit], cfg.timeout)
+                .await
+                .is_some_and(|out| out.status.success());
             if !ok {
                 log(&format!("restart of {} failed", cfg.unit));
             }
@@ -324,6 +371,42 @@ pub async fn run(cmd: &ShellWatchdogCommand) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_observation_breaks_the_run_of_confirmed_misses() {
+        let mut watch = Watch::new(2);
+        assert_eq!(watch.observe(Probe::Missed), Action::Wait);
+        assert_eq!(watch.observe(Probe::Unknown), Action::Wait);
+        assert_eq!(watch.misses(), 0);
+        assert_eq!(watch.observe(Probe::Missed), Action::Wait);
+        assert_eq!(watch.observe(Probe::Missed), Action::Restart);
+        assert_eq!(watch.observe(Probe::Unknown), Action::Wait);
+        assert_eq!(watch.misses(), 0);
+    }
+
+    #[test]
+    fn only_a_positive_no_owner_response_counts_as_no_notifications_daemon() {
+        use zbus::fdo::Error;
+        assert_eq!(classify_owner(Ok(42)), Ok(Some(42)));
+        assert_eq!(classify_owner(Err(Error::NameHasNoOwner("".into()))), Ok(None));
+        assert_eq!(classify_owner(Err(Error::NoReply("".into()))), Err(()));
+        assert_eq!(classify_owner(Err(Error::AccessDenied("".into()))), Err(()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_wait_is_bounded() {
+        let mut slow = Command::new("/bin/sh");
+        slow.args(["-c", "exec sleep 10"]);
+        assert!(bounded_output(slow, Duration::from_millis(100))
+            .await
+            .is_none());
+        let mut quick = Command::new("/bin/sh");
+        quick.args(["-c", "printf ready"]);
+        let result = bounded_output(quick, Duration::from_secs(2)).await.unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"ready");
+    }
 
     #[test]
     fn restarts_only_after_failures_misses_in_a_row() {
