@@ -33,6 +33,7 @@ pub mod server;
 pub mod trust;
 pub mod verbs;
 pub mod worker;
+pub mod wsd;
 
 type Program = fn(&[String]) -> i32;
 
@@ -40,6 +41,7 @@ fn find(name: &str) -> Option<Program> {
     match name {
         "mios-mcp-server" => Some(|args| entry::main(&args[1..])),
         "mios" => Some(verbs::main),
+        "mios-workspace-dispatch" => Some(wsd::main),
         _ => None,
     }
 }
@@ -56,7 +58,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
     match args.get(2).and_then(|name| find(name)) {
         Some(program) => Some(program(&args[2..])),
         None => {
-            eprintln!("usage: mios-agent-relay run mios-mcp-server|mios [ARGS]");
+            eprintln!("usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch [ARGS]");
             Some(2)
         }
     }
