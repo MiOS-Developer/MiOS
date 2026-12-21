@@ -439,10 +439,22 @@ def check_seed_section_coverage(script: str, toml: str = _TOML) -> list[str]:
 
 
 class TestSeedSectionCoverage(unittest.TestCase):
-    """[shared_login], [k3s] and [ide] were SSOT sections the seeder never reached."""
+    """Catch vendor sections and rows lost on the database round trip."""
 
     def test_positive_repo_ssot(self) -> None:
         self.assertEqual(check_seed_section_coverage(_SEED_DB), [])
+
+    def test_game_offload_is_seeded_as_vendor_config(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("seed_game_offload", _SEED_DB)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with open(_TOML, "rb") as fh:
+            data = tomllib.load(fh)
+        rows = [json.loads(value) for scope, key, value in module.config_kv_rows(data)
+                if (scope, key) == ("gaming", "offload")]
+        self.assertEqual(rows, [data["gaming"]["offload"]])
 
     def test_negative_ide_dropped(self) -> None:
         with tempfile.TemporaryDirectory() as d:
