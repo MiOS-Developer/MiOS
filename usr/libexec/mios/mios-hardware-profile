@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS Hardware Target Matrix Classifier & Dynamic Inference Profiler.
 # Classifies system into prosumer-server, consumer-pc, laptop, nas, or smartphone tier.
-# Tunes memory pools, inference model sizing, and mesh roles dynamically.
+# Tunes memory pools and mesh roles dynamically; the model itself is mios-gen model-tier's pick.
 # AI-related: usr/share/mios/mios.toml, automation/20-hardware.sh, tests/test-hardware-target-profiling.sh, tests/test-gpu-display-routing.py
 
 import argparse
@@ -352,7 +352,6 @@ def build_profile(tier: str, cpu: dict, mem: dict, gpu: dict) -> dict:
 
     if tier == "prosumer-server":
         inference_mem_limit = max(16384, int(total_mem * 0.85))
-        recommended_model = "70B"
         inference_backend = "vllm"
         desktop_shell = "headless"
         frameless = False
@@ -361,7 +360,6 @@ def build_profile(tier: str, cpu: dict, mem: dict, gpu: dict) -> dict:
         wireguard_keepalive_sec = 25
     elif tier == "consumer-pc":
         inference_mem_limit = min(32768, max(8192, int(total_mem * 0.50)))
-        recommended_model = "8B"
         inference_backend = "llama-swap"
         desktop_shell = "quickshell-wayland"
         frameless = False
@@ -370,7 +368,6 @@ def build_profile(tier: str, cpu: dict, mem: dict, gpu: dict) -> dict:
         wireguard_keepalive_sec = 25
     elif tier == "laptop":
         inference_mem_limit = min(16384, max(4096, int(total_mem * 0.40)))
-        recommended_model = "3B"
         inference_backend = "llama-swap"
         desktop_shell = "quickshell-wayland"
         frameless = False
@@ -379,7 +376,6 @@ def build_profile(tier: str, cpu: dict, mem: dict, gpu: dict) -> dict:
         wireguard_keepalive_sec = 60
     elif tier == "nas":
         inference_mem_limit = min(8192, max(2048, int(total_mem * 0.25)))
-        recommended_model = "1.5B"
         inference_backend = "llama-swap-cpu"
         desktop_shell = "headless"
         frameless = False
@@ -389,7 +385,6 @@ def build_profile(tier: str, cpu: dict, mem: dict, gpu: dict) -> dict:
     elif tier == "smartphone":
         # Hard invariant: Mobile devices must allocate <= 3GB (3072 MB) memory pool to prevent OOM
         inference_mem_limit = min(3072, max(1024, int(total_mem * 0.40)))
-        recommended_model = "1.5B"
         inference_backend = "mobile-npu"
         desktop_shell = "mobile-pwa"
         frameless = True
@@ -405,7 +400,6 @@ def build_profile(tier: str, cpu: dict, mem: dict, gpu: dict) -> dict:
         "cores": cpu["cores"],
         "memory_total_mb": total_mem,
         "inference_memory_limit_mb": inference_mem_limit,
-        "recommended_model": recommended_model,
         "inference_backend": inference_backend,
         "power_profile": power_profile,
         "mesh_role": mesh_role,
@@ -432,7 +426,6 @@ def format_env(profile: dict) -> str:
     lines = [
         f"export MIOS_HARDWARE_TIER='{profile['tier']}'",
         f"export MIOS_INFERENCE_MEM_LIMIT_MB='{profile['inference_memory_limit_mb']}'",
-        f"export MIOS_RECOMMENDED_MODEL='{profile['recommended_model']}'",
         f"export MIOS_INFERENCE_BACKEND='{profile['inference_backend']}'",
         f"export MIOS_POWER_PROFILE='{profile['power_profile']}'",
         f"export MIOS_MESH_ROLE='{profile['mesh_role']}'",

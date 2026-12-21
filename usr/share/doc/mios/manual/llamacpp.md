@@ -98,10 +98,10 @@ serves qwen3-vl:4b with vision on demand and cu_ground's vision fallback
 activates (endpoint already points here, the `llm_light` port;).
 fleet modernization: qwen3-vl:4b -> H Company Holo1.5-7B (UI-grounding
 SFT, ScreenSpot-Pro ~57.9). GGUF mradermacher/Holo1.5-7B-GGUF Q4_K_M 4.68GB +
-mmproj-Q8_0 1.0GB. Base arch 'qwen2vl' (fine-tune of Qwen2.5-VL) is MATURE on
-mainline llama.cpp -> opposite of the qwen35 fork-only trap. ~5.7GB fits the 4090.
-Keep mmproj >= Q8_0/f16 (vision is quant-sensitive). Low-end 8GB profile: use the
-3B (mradermacher/Holo1.5-3B-GGUF Q4_K_M 2.1GB + mmproj-Q8_0 0.9GB, ~3GB total).
+mmproj-Q8_0 0.86GB, Apache-2.0. Base arch 'qwen2vl' (fine-tune of Qwen2.5-VL) is MATURE on
+mainline llama.cpp -> opposite of the qwen35 fork-only trap. ~5.5GB fits the 4090.
+Keep mmproj >= Q8_0/f16 (vision is quant-sensitive). Do not swap in
+Holo1.5-3B on a small card: its licence allows non-commercial use only.
 Vision/grounding lane keeps short ctx (8192) -- EXEMPT from the 128k chat mandate.
 STILL INERT until BOTH GGUFs exist under /models (operator places them; the
 security classifier blocks the assistant fetch). The served NAME stays

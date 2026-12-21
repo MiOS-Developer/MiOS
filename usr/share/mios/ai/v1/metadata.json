@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5746,
-  "total_metadata_entries": 4366,
-  "total_hints": 4360,
-  "total_functions_indexed": 3572,
-  "total_related_links": 9686,
+  "total_files_scanned": 5747,
+  "total_metadata_entries": 4367,
+  "total_hints": 4361,
+  "total_functions_indexed": 3569,
+  "total_related_links": 9688,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9936,6 +9936,19 @@
         "usr/share/mios/quickshell/DockExpanded.qml",
         "PortalSession.qml",
         "tests/test-task-212-uishell-login-popup.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-pins-sync.py",
+      "hint": "Two real docks (quickshell, offscreen) and one stand-in for the login database's pins: both show the same ordered list, an offline edit arrives later, and a stale one never wins.",
+      "related": [
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/quickshell/DockConfig.qml",
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py"
       ],
       "functions": [],
       "doc": null,
@@ -26192,6 +26205,25 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+      "hint": "The dock's pinned apps, one ordered list per person in the login database the machines share, so every machine's dock shows the same ones. GET and PUT /portal/dock-pins for the desktop session on this machine; a PUT names the version it changes, and an older one never replaces a newer one.",
+      "related": [
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/mios.toml [shared_login].additions",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+      ],
+      "functions": [
+        "get",
+        "put",
+        "pin_ids",
+        "dock_pins",
+        "save_dock_pins"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/errors.py",
       "hint": "Typed exception tree + spanned operator diagnostics for SSOT config failures (task_1749).",
       "related": [],
@@ -29125,6 +29157,18 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_dock_pins.py",
+      "hint": "One person's dock pins on two machines that share a login database: order, versions, who may ask, and what an outage does. Runs on PostgreSQL where its programs are installed, with the tables of mios.toml.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/share/mios/mios.toml [shared_login].additions"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -33805,7 +33849,7 @@
       "hint": "Retry incomplete verified Day-0 model provisioning without blocking boot.",
       "related": [
         "mios-models-firstboot.service",
-        "/var/lib/mios/.models-firstboot-done"
+        "/var/lib/mios/.models-firstboot-done-v2"
       ],
       "functions": [],
       "doc": null,
@@ -36536,24 +36580,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "usr/libexec/mios/ai/model_matrix_alloc.py",
-      "hint": "Hardware-tiered modern model matrix allocator for Consumer, Prosumer, and Poweruser tiers.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "usr/libexec/mios/ai/paged_attention.py",
@@ -47623,24 +47649,6 @@
         "KVCompactEngine",
         "estimate_tokens",
         "summarize_turns",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/manual/_harvest/ai.md",
-      "hint": "Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
         "main"
       ],
       "doc": null,

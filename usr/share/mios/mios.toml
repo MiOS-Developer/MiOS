@@ -1585,7 +1585,7 @@ comment = "# AI-hint: Provision and verify the layered Day-0 light-lane fleet an
 Description = "First-boot model provisioner"
 After = "network-online.target"
 Wants = "network-online.target"
-ConditionPathExists = "!/var/lib/mios/.models-firstboot-done"
+ConditionPathExists = "!/var/lib/mios/.models-firstboot-done-v2"
 
 [units."mios-models-firstboot.service".Service]
 Type = "oneshot"
@@ -1611,9 +1611,9 @@ Unit = "mios-bound-images-firstboot.service"
 WantedBy = "timers.target"
 
 [units."mios-models-firstboot.timer".Unit]
-comment = "# AI-hint: Retry incomplete verified Day-0 model provisioning without blocking boot.\n# AI-related: mios-models-firstboot.service, /var/lib/mios/.models-firstboot-done"
+comment = "# AI-hint: Retry incomplete verified Day-0 model provisioning without blocking boot.\n# AI-related: mios-models-firstboot.service, /var/lib/mios/.models-firstboot-done-v2"
 Description = "Retry first-boot model provisioning"
-ConditionPathExists = "!/var/lib/mios/.models-firstboot-done"
+ConditionPathExists = "!/var/lib/mios/.models-firstboot-done-v2"
 
 [units."mios-models-firstboot.timer".Timer]
 OnBootSec = "2min"
@@ -2682,6 +2682,18 @@ GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 COMMIT;
 '''
 
+# What came after the first tables. The server in charge runs this at every start, so a database that already exists gets
+# it too: every statement here must do nothing the second time.
+additions = '''
+-- The dock's pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).
+CREATE TABLE IF NOT EXISTS desktop_dock_pins (
+    account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
+    revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    pins         text NOT NULL CHECK (octet_length(pins) <= 8385)
+);
+GRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;
+'''
+
 [shared_login.settings]   # postgresql.conf
 listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] takes it to the other machines
 ssl                      = "on"
@@ -3113,7 +3125,7 @@ fields = [
   { key = "ai.tool_catalogue.enable", label = "MiOS tool catalogue on every AI entry point", text = "Terminal @, agent-pipe, Hermes, Open WebUI" },
   { key = "ai.tool_catalogue.grounding_file", label = "Shared capability grounding file", text = "{catalogue} renders the live tool names" },
   { key = "ai.tool_catalogue.compact_tool_cap", label = "Catalogue tools a compact CPU lane keeps for a desktop/app/file request", min = 3 },
-  { key = "ai.model", options = ["granite4.1:8b", "lfm2:700m", "mistral-magistral-small-2509"], other = true, label = "Main model" },
+  { key = "ai.model", options = ["granite4.1:8b", "lfm3:1.7b", "lfm2:700m"], other = true, label = "Main model" },
   { key = "llamacpp.light_backend", options = ["cpu", "cuda", "vulkan"] },
   { key = "llamacpp.light_gpu_resource", label = "Compute GPU resource ID" },
   { key = "llamacpp.light_threads", label = "Light inference CPU threads", min = 1 },
@@ -11554,10 +11566,11 @@ config     = "/usr/share/mios/llamacpp/mios-llm-light.yaml"
 # (was a DEAD ${MIOS_LLAMACPP_CPU_NODE_THREADS} placeholder, never in the render allowlist).
 cpu_node_threads = 14
 # GGUF (under models_dir) and context window of the mios-cpu-node lane, rendered
-# into its Quadlet Exec as systemd-expanded placeholders. The static fallback is the
-# tool-safe floor row (ram-floor): LFM3-1.7B at Q8_0, 32k, which is in bake_models
-# below, so every host serves it from first boot (~2.2 GiB, inside a 14G Blade's
-# cpu_node_memory_high) before its first-boot fetch lands the bigger tier GGUFs.
+# into its Quadlet Exec as systemd-expanded placeholders. The static fallback is
+# LFM2-700M at Q8_0, 32k (the micro-floor row's model), the one GGUF in bake_models
+# below, so every host serves it from first boot (~1.1 GiB, inside a 14G Blade's
+# cpu_node_memory_high). The lane's own floor row, LFM3-1.7B (ram-floor), is fetched
+# at first boot and takes over once it is on disk.
 cpu_node_model_file = "lfm2-700m.gguf"
 cpu_node_context    = 32768
 # Symmetric K and V cache type of the mios-cpu-node lane (--cache-type-k/-v), within
@@ -11822,67 +11835,80 @@ embed_floor_rank = 8
 # per token (MoE; defaults to params_b), reasoning = the chat template thinks,
 # kind = chat | embedding | vision, family = the base-model lineage (a fine-tune keeps
 # its base's: Holo1.5 is Qwen2.5-VL), which the cpu-node mixes against the heavy
-# lane's pick. Verified against each Hugging Face repo.
+# lane's pick. licence = the SPDX id, or LicenseRef-<name> where SPDX has none; the image
+# bake (automation/73-model-prep.sh) ships the licence text of a LicenseRef model it bakes.
+# LFM-Open-1.0 gives an entity with 10M USD or more annual revenue no commercial licence.
+# Verified against each Hugging Face repo.
 [llamacpp.gguf."lfm2-700m.gguf"]
 quant = "Q8_0"
 params_b = 0.74
 reasoning = false
 kind = "chat"
 family = "lfm"
+licence = "LicenseRef-LFM-Open-1.0"
 [llamacpp.gguf."qwen2.5-coder-1.5b-instruct-q8_0.gguf"]
 quant = "Q8_0"
 params_b = 1.78
 reasoning = false
 kind = "chat"
 family = "qwen"
+licence = "Apache-2.0"
 [llamacpp.gguf."granite-4.1-8b.gguf"]
 quant = "Q4_K_M"
 params_b = 8.79
 reasoning = false
 kind = "chat"
 family = "granite"
+licence = "Apache-2.0"
 [llamacpp.gguf."embeddinggemma-300m-qat-q8_0.gguf"]
 quant = "Q8_0"
 params_b = 0.30
 reasoning = false
 kind = "embedding"
 family = "gemma"
+licence = "LicenseRef-Gemma"
 [llamacpp.gguf."embeddinggemma-2-Q8_0.gguf"]
 quant = "Q8_0"
 params_b = 0.27
 reasoning = false
 kind = "embedding"
 family = "gemma"
+licence = "Apache-2.0"
 [llamacpp.gguf."holo1.5-7b.gguf"]
 quant = "Q4_K_M"
 params_b = 7.62
 reasoning = false
 kind = "vision"
 family = "qwen"
+licence = "Apache-2.0"
 [llamacpp.gguf."Qwen3.5-4B-Q4_K_M.gguf"]
 quant = "Q4_K_M"
 params_b = 4.21
 reasoning = true
 kind = "chat"
 family = "qwen"
+licence = "Apache-2.0"
 [llamacpp.gguf."Qwen3.5-4B-Q8_0.gguf"]
 quant = "Q8_0"
 params_b = 4.21
 reasoning = true
 kind = "chat"
 family = "qwen"
+licence = "Apache-2.0"
 [llamacpp.gguf."granite-4.2-3b-Q8_0.gguf"]
 quant = "Q8_0"
 params_b = 3.66
 reasoning = true
 kind = "chat"
 family = "granite"
+licence = "Apache-2.0"
 [llamacpp.gguf."LFM3-1.7B-Q8_0.gguf"]
 quant = "Q8_0"
 params_b = 1.73
 reasoning = true
 kind = "chat"
 family = "lfm"
+licence = "LicenseRef-LFM-Open-1.0"
 [llamacpp.gguf."LFM2.5-8B-A1B-Q8_0.gguf"]
 quant = "Q8_0"
 params_b = 8.47
@@ -11890,6 +11916,7 @@ active_b = 1.5
 reasoning = true
 kind = "chat"
 family = "lfm"
+licence = "LicenseRef-LFM-Open-1.0"
 [llamacpp.gguf."gpt-oss-20b-MXFP4.gguf"]
 quant = "MXFP4"
 params_b = 20.91
@@ -11897,6 +11924,7 @@ active_b = 3.6
 reasoning = true
 kind = "chat"
 family = "gpt-oss"
+licence = "Apache-2.0"
 [llamacpp.gguf."Qwen3.6-35B-A3B-Q8_0.gguf"]
 quant = "Q8_0"
 params_b = 34.66
@@ -11904,6 +11932,21 @@ active_b = 3.0
 reasoning = true
 kind = "chat"
 family = "qwen"
+licence = "Apache-2.0"
+[llamacpp.gguf."Muse-Glimmer-1.5-30B-Q4_K_M.gguf"]
+quant = "Q4_K_M"
+params_b = 27.85
+reasoning = true
+kind = "chat"
+family = "muse"
+licence = "Apache-2.0"
+[llamacpp.gguf."Muse-Glimmer-1.5-30B-Q8_0.gguf"]
+quant = "Q8_0"
+params_b = 27.85
+reasoning = true
+kind = "chat"
+family = "muse"
+licence = "Apache-2.0"
 
 # ---- Model tiers -----------------------------------------------------------------
 # Each single-model lane (the dGPU/APU heavy lane, mios-cpu-node) picks its GGUF,
@@ -11916,6 +11959,9 @@ family = "qwen"
 # a bigger model or a longer context; a smaller one to a smaller model, never below
 # the floor. When nothing fits, the first row (the floor) still serves, so every
 # node keeps tools; when no row's GGUF is on disk, the lane keeps its SSOT keys.
+# A split GGUF (name-00001-of-0000N.gguf) is on disk only when every shard is.
+# discrete_only = true on a heavy row keeps it off an APU, the floor fallback included:
+# a dense 30B out of shared memory is unusably slow. A pin still selects it.
 # RAM below is the RAM MiOS specs for the host, read as MemTotal: a bare-metal Blade's
 # installed RAM, or a WSL VM's .wslconfig memory= that Get-MiOS.ps1 / build-mios.ps1
 # render from [bootstrap.dev_vm] (memory_mb, else host RAM - [bootstrap.dev_vm.
@@ -11968,6 +12014,12 @@ engines = { llamacpp = "cuda", llamacpp-vulkan = "vulkan", auto = "detect" }
 keys = { model_file = "llamacpp.cpu_node_model_file", context = "llamacpp.cpu_node_context", cache_type = "llamacpp.cpu_node_cache_type", threads = "llamacpp.cpu_node_threads" }
 
 [[llamacpp.tiers.heavy]]
+name = "gpu-4g"          # 6 GB dGPU (~4.2 GiB usable); the heavy lane's floor
+model_file = "Qwen3.5-4B-Q4_K_M.gguf"
+context = 32768
+cache_type = "q8_0"
+need_mib = 4303
+[[llamacpp.tiers.heavy]]
 name = "gpu-6g"          # 8 GB dGPU (~6.2 GiB usable) or a 13.6 GiB console APU
 model_file = "Qwen3.5-4B-Q4_K_M.gguf"
 context = 65536
@@ -11986,11 +12038,25 @@ context = 65536
 cache_type = "q8_0"
 need_mib = 13185
 [[llamacpp.tiers.heavy]]
-name = "gpu-24g"         # 24 GB dGPU
+name = "gpu-24g"         # 16 GB dGPU (14588 MiB usable) or a big APU share; name kept for host pins
 model_file = "gpt-oss-20b-MXFP4.gguf"
 context = 131072
 cache_type = "q8_0"
 need_mib = 14104
+[[llamacpp.tiers.heavy]]
+name = "gpu-24g-dense"   # 24 GB dGPU; dense 30B, round-trip reasoning_content
+model_file = "Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+context = 131072
+cache_type = "q8_0"
+need_mib = 20110
+discrete_only = true
+[[llamacpp.tiers.heavy]]
+name = "gpu-32g-dense"   # 32 GB dGPU
+model_file = "Muse-Glimmer-1.5-30B-Q8_0.gguf"
+context = 131072
+cache_type = "q8_0"
+need_mib = 29997
+discrete_only = true
 
 [[llamacpp.tiers.cpu_node]]
 name = "ram-floor"       # the tool-safe floor: any host, or the CPU lane of a 14G APU
@@ -13440,7 +13506,7 @@ api_key             = ""
 mcp_registry        = "/usr/share/mios/ai/v1/mcp.json"
 system_prompt_file  = ""                # optional override; empty = use canonical
 prompt_shortcut     = "@"
-bake_models         = "granite4.1:8b,lfm2:700m,nomic-embed-text,mios-agent,mios-agent-cpu,mios-hermes,mios-hermes-cpu,mios-opencode,mios-sys-agent"   # family-diverse fleet: Granite 4.1 8B (IBM) = brain+coder (one served GGUF, mainline llama.cpp), LFM2-700M (Liquid AI) = micro, nomic-embed-text NAME = EmbeddingGemma-300m QAT (Google, 768d, backing GGUF swapped in mios-llm-light.yaml). qwen3.5:4b/qwen3:1.7b/qwen2.5-coder:7b retired as the vendor brain (Qwen-monoculture); the qwen35 llama.cpp block that also retired them is gone upstream, and the model-tier picks (Qwen3.5-4B, LFM2.5-8B-A1B, Granite 4.2 3B, gpt-oss-20b, Qwen3.6-35B-A3B) are served per host by [[llamacpp.tiers.*]] and fetched on every host by [[ai.firstboot_models]], not baked; only the floor pick LFM3-1.7B is also in [llamacpp].bake_models. mios-* tags blob-share the brain base.
+bake_models         = "granite4.1:8b,lfm2:700m,nomic-embed-text,mios-agent,mios-agent-cpu,mios-hermes,mios-hermes-cpu,mios-opencode,mios-sys-agent"   # family-diverse fleet: Granite 4.1 8B (IBM) = brain+coder (one served GGUF, mainline llama.cpp), LFM2-700M (Liquid AI) = micro, nomic-embed-text NAME = EmbeddingGemma-300m QAT (Google, 768d, backing GGUF swapped in mios-llm-light.yaml). qwen3.5:4b/qwen3:1.7b/qwen2.5-coder:7b retired as the vendor brain (Qwen-monoculture); the qwen35 llama.cpp block that also retired them is gone upstream, and the model-tier picks (Qwen3.5-4B, LFM2.5-8B-A1B, Granite 4.2 3B, gpt-oss-20b, Qwen3.6-35B-A3B) are served per host by [[llamacpp.tiers.*]] and fetched by the hosts they fit through [[ai.firstboot_models]], not baked; only LFM2-700M is in [llamacpp].bake_models. mios-* tags blob-share the brain base.
 # Recommended floor for the default model. granite4.1:3b is a dense
 # 3 B model at q4_K_M (~2.5 GB on disk, ~4 GB resident). Sits inside
 # the 8 GB usable budget on a 12 GB / 8-core box. Auto-pick promotes
@@ -13555,11 +13621,6 @@ id      = "mios-micro:1.5b"
 label   = "Qwen2.5-Coder 1.5B Instruct (Qwen, dense, Q8_0 ~1.9 GB, 8k; resident mios-micro lane, native JSON tool calls)"
 ram_gb  = 3
 
-[[ai.catalog]]
-id      = "mistral-magistral-small-2509"
-label   = "Magistral Small 2509 (Mistral, dense 24B reasoning, AWQ ~14 GB, heavy dGPU lane; needs a 24 GB GPU no current fleet host has)"
-ram_gb  = 24
-
 # Model-tier picks: served names in mios-llm-light.yaml, each at a [llamacpp.tool_safe] quant.
 # The heavy lane and mios-cpu-node serve them per host through their model tiers
 # ([[llamacpp.tiers.*]], manual chapter 10, "Model tiers"); a name here can also be
@@ -13610,7 +13671,7 @@ mid_ram_gb        = 8                             # alias -> mid_vram_gb
 
 small_ram_model  = "granite4.1:8b"   # IBM Granite 4.1 8B Q4_K_M (~5.5GB resident, fits the 8GB usable budget; dense 'granite' arch loads on mainline llama.cpp). Keep its KV at symmetric q8_0: a 4-bit KV cache degrades tool calling, so a host short of memory serves a hybrid-attention GGUF behind this name instead (on a CPU-only host the name forwards to mios-cpu-node, whose GGUF is [llamacpp].cpu_node_model_file).
 mid_ram_model    = "granite4.1:8b"   # 8-16GB class. qwen3.5:9b retired (Qwen monoculture; the qwen35 mainline block it also cited is gone upstream). Granite 4.1 8B at a higher quant (UD-Q5/Q8) + 128k KV uses the mid-tier headroom; same mainline-safe arch, no separate base to bake. (A larger Granite/Gemma can be slotted here once a verified mid-class GGUF is pinned.)
-big_ram_model    = "mistral-magistral-small-2509"   # 16GB+ dGPU class. qwen3-coder:30b retired (Qwen). Mistral Magistral Small 2509 (dense 24B reasoning, AWQ-INT4 ~14GB) fits a 24GB 4090 via the heavy lane (SGLang/vLLM, --reasoning-parser mistral); family-diversity off Qwen. Serve on the heavy lane (see [ai.sglang]/[ai.vllm]); the light lane keeps Granite. Dormant: no current fleet host has a 24 GB GPU.
+big_ram_model    = "mios-heavy"      # 16GB+ dGPU class: the heavy lane's served name (= [nodes.local-heavy].model); its GGUF is the host's [[llamacpp.tiers.heavy]] row. The light lane answers the same name with granite4.1:8b, so it resolves on a host whose heavy lane is off.
 
 vision_grounding_model    = ""
 vision_grounding_endpoint = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"   # mios-llm-light (needs a vision GGUF in the map to activate)
@@ -28183,12 +28244,14 @@ exclude = [
 # Keys are the fetcher's contract (usr/libexec/mios/mios-models-firstboot): name + source; sha256 only for
 # a non-Hugging-Face source (no published digest). A Hugging Face source resolves the current commit + LFS
 # sha256 from the HF revision API, fetches resolve/<commit>/..., verifies, and records <models>/models.tsv.
-# EVERY HOST FETCHES EVERY ENTRY (operator's choice): the vendor list carries every GGUF any
-# lane's model tier ([[llamacpp.tiers.*]]) or the light model map can select, so each host's tier
-# picker always finds its row on disk, about 74 GB in all on top of the baked set. A 14G console
-# Blade writes all of it to its USB-2 root, which is slow and the root its freezes came from, so
-# run its first fetch while it is idle. Entries are optional and degrade open: one that fails only
-# leaves its tier rows unselectable. Nemotron-3.5-Bolt-E4B stays out while its map entry is disabled.
+# The list carries every GGUF any lane's model tier ([[llamacpp.tiers.*]]) or the light model map can
+# select (about 129 GB), but a host fetches only what it can serve: a GGUF named by tier rows is
+# fetched when one of them fits the host's RAM or GPU budget (as `mios-gen model-tier` computes it),
+# plus the first heavy row's GGUF on a GPU host no heavy row fits. A GGUF no tier row names is fetched
+# everywhere; a shard (-0000N-of-0000M) follows its set's first shard. A fetch that would leave less
+# than [ai].firstboot_min_free_gib (default 25) free is skipped. Entries are optional and degrade open: one that
+# fails only leaves its tier rows unselectable. Nemotron-3.5-Bolt-E4B stays out while its map entry
+# is disabled.
 # lfm2-700m.gguf is also in [llamacpp].bake_models; every other entry here, granite-4.1-8b and
 # embeddinggemma-300m included, is fetched only (not baked), so the fetch set is one list.
 name   = "lfm2-700m.gguf"
@@ -28238,6 +28301,14 @@ source = "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-
 [[ai.firstboot_models]]
 name   = "Qwen3.6-35B-A3B-Q8_0.gguf"
 source = "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-Q8_0.gguf"
+
+[[ai.firstboot_models]]
+name   = "Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+source = "https://huggingface.co/ggml-org/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+
+[[ai.firstboot_models]]
+name   = "Muse-Glimmer-1.5-30B-Q8_0.gguf"
+source = "https://huggingface.co/ggml-org/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-Q8_0.gguf"
 
 # The suite registry: every publisher runs this list and only this list.
 # Before it existed the two ran different sets and thirteen suites ran
@@ -28916,6 +28987,7 @@ unit = [
     "tests/test-mios-rdp-native.py",
     "tests/test-xbox-r3-regression.py",
     "tests/test-docklamp-adversarial.py",
+    "tests/test-dock-pins-sync.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
     "tests/test-mios-xbox-build.py",
@@ -31179,6 +31251,7 @@ expand_ms = 220                   # expand / collapse animation
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
+pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
@@ -39062,7 +39135,6 @@ files = [
   "usr/libexec/mios/ai/gpu_sched.py",
   "usr/libexec/mios/ai/heavy-resource-guard",
   "usr/libexec/mios/ai/mios_asr.py",
-  "usr/libexec/mios/ai/model_matrix_alloc.py",
   "usr/libexec/mios/ai/paged_attention.py",
   "usr/libexec/mios/ai/paged_attn.py",
   "usr/libexec/mios/ai/prompt_cache.py",
