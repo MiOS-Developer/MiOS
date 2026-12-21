@@ -175,11 +175,31 @@ pub fn float_repr(value: f64) -> String {
     let size = value.abs();
     if size != 0.0 && !(1e-4..1e16).contains(&size) {
         let text = format!("{value:e}");
+        let places = text
+            .split_once('e')
+            .and_then(|(digits, _)| digits.split_once('.'));
+        let text = even_tie(
+            value,
+            format!("{value:.*e}", places.map_or(0, |d| d.1.len())),
+            text,
+        );
         let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
         let (sign, power) = power.strip_prefix('-').map_or(('+', power), |p| ('-', p));
         return format!("{digits}e{sign}{power:0>2}");
     }
-    format!("{value:?}")
+    let text = format!("{value:?}");
+    let places = text.split_once('.').map_or(0, |digits| digits.1.len());
+    even_tie(value, format!("{value:.places$}"), text)
+}
+
+/// Of two shortest texts equally near `value`, the one with the even last digit, as Python picks:
+/// 674859749287499.25 prints as …499.2 there and as …499.3 in Rust.
+fn even_tie(value: f64, rounded: String, shortest: String) -> String {
+    if rounded.parse() == Ok(value) {
+        rounded
+    } else {
+        shortest
+    }
 }
 
 fn quote(out: &mut String, text: &str, ascii: bool) {
@@ -522,6 +542,10 @@ fn curl(
 
 /// The Python interpreter's own behaviour on a closed pipe: die quietly instead of panicking in println!.
 pub fn quiet_pipe() {
+    // Tests share one process: resetting it there would let any test's broken pipe end the whole run.
+    if cfg!(test) {
+        return;
+    }
     // SAFETY: SIG_DFL is a valid disposition and no other thread runs yet.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 }
@@ -546,6 +570,25 @@ mod tests {
             Json::parse(r#"{"a":[1]}"#).unwrap().pretty(2, false, true),
             "{\n  \"a\": [\n    1\n  ]\n}"
         );
+    }
+
+    /// Each text is Python's repr() of the same float.
+    #[test]
+    fn floats_print_like_python() {
+        for (value, text) in [
+            (674859749287499.25, "674859749287499.2"),
+            (5.684341886080802e-14, "5.684341886080802e-14"),
+            (9007199254740993.0, "9007199254740992.0"),
+            (1e16, "1e+16"),
+            (1.5e300, "1.5e+300"),
+            (5e-324, "5e-324"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (-0.0, "-0.0"),
+            (100.0, "100.0"),
+            (1e22, "1e+22"),
+        ] {
+            assert_eq!(float_repr(value), text);
+        }
     }
 
     #[test]
