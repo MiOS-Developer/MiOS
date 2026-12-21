@@ -22,19 +22,15 @@ def configure(data):
     workspace = data["mcp"]["tmux"]["workspace"]
     policy = workspace["dispatch"]
     prompts, markers = workspace["feed"]["idle_prompt"], policy["busy_markers"]
-    if (not prompts or not markers
-            or not all(isinstance(x, str) and x for x in [*prompts, *markers])):
+    if not prompts or not markers or not all(isinstance(x, str) and x for x in [*prompts, *markers]):
         raise ValueError("invalid [mcp.tmux.workspace.feed].idle_prompt or dispatch.busy_markers")
     IDLE_PROMPT = [re.compile(p) for p in prompts]
     BUSY_MARKERS = tuple(m.lower() for m in markers)
-    values = [policy[k] for k in ("poll_s", "head_interval_s", "worker_interval_s",
-                                  "busy_interval_s", "health_interval_s", "evidence_s", "deliverable_s")]
+    values = [policy[k] for k in ("poll_s", "head_interval_s", "worker_interval_s", "busy_interval_s", "health_interval_s", "evidence_s", "deliverable_s")]
     if any(type(v) is not int or v <= 0 for v in values) or values[-1] <= values[-2]:
         raise ValueError("invalid workspace dispatch intervals")
-    socket = data["keybindings"]["socket_name"]
-    relative = Path(data["mcp"]["agents"]["state_directory"])
-    if (not re.fullmatch(r"[A-Za-z0-9_-]+", socket) or relative.is_absolute()
-            or not relative.parts or ".." in relative.parts):
+    socket, relative = data["keybindings"]["socket_name"], Path(data["mcp"]["agents"]["state_directory"])
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", socket) or relative.is_absolute() or not relative.parts or ".." in relative.parts:
         raise ValueError("invalid workspace socket or relay directory")
     POLL, HEAD_INTERVAL, WORKER_INTERVAL, BUSY_INTERVAL, PERIOD, EVIDENCE, DELIVERABLE = values
     wake, text, report = policy["wake"], policy["wake_text"], policy["undeliverable_text"]
@@ -55,11 +51,8 @@ def time_label(seconds):
     return f"{seconds//60}m" if seconds % 60 == 0 else f"{seconds}s"
 
 
-
 def tm(*args):
-    return subprocess.check_output(["tmux", "-L", SOCKET, *args],
-                                   stderr=subprocess.DEVNULL, timeout=3, text=True)
-
+    return subprocess.check_output(["tmux", "-L", SOCKET, *args], stderr=subprocess.DEVNULL, timeout=3, text=True)
 
 
 def read(path):
@@ -73,20 +66,23 @@ def label(task):
     return " ".join(re.findall(r"[A-Za-z][A-Za-z0-9-]{1,15}", title)[:3])[:22] or "Worker"
 
 
-# Set by configure() from [mcp.tmux.workspace.feed].idle_prompt (an empty CLI
-# input line) and [mcp.tmux.workspace.dispatch].busy_markers (screen text that
-# means a turn is running or a question is open).
 IDLE_PROMPT = []
 BUSY_MARKERS = ()
+NON_CODEX_BUSY = ("press esc", "allow once", "allow always", "thinking",
+                  "waiting for response", "running tool", "approve", "deny")
+IDLE_HINT_RE = re.compile(
+    r'^\s*[│|]?\s*[>❯›]\s*(?:Type your message|Try ["\']|Type @|Ask anything|Ask |'
+    r'Message |Send a message|Enter a prompt|What would you like)[^│|]*[│|]?\s*$', re.I)
 
 
 def idle(text):
-    lines = [line for line in text.splitlines() if line.strip()][-8:]
-    flat = " ".join(text.lower().split())
-    if any(word in flat for word in BUSY_MARKERS):
+    raw = [line for line in text.splitlines() if line.strip()]
+    lines, hint = raw[-8:], any(IDLE_HINT_RE.search(line) for line in raw[-8:])
+    cleaned = [re.sub(r"(?i)what would you like", "", ln) if IDLE_HINT_RE.search(ln) else ln for ln in lines]
+    check = " ".join(" ".join(raw[:-8] + cleaned).lower().split())
+    if any(word in check for word in (*BUSY_MARKERS, *NON_CODEX_BUSY)):
         return False
-    return ("› ask codex to do anything" in flat
-            or any(p.search(line) for line in lines for p in IDLE_PROMPT))
+    return hint or "› ask codex to do anything" in check or any(p.search(line) for line in lines for p in IDLE_PROMPT)
 
 
 def queue_busy(thread, home=None, *, stale_before=None):
@@ -101,14 +97,11 @@ def queue_busy(thread, home=None, *, stale_before=None):
             if db.is_symlink() or db.stat().st_uid != os.getuid() or not db.is_file():
                 continue
             try:
-                with contextlib.closing(sqlite3.connect(db.absolute().as_uri()+"?mode=ro",
-                                                       uri=True, timeout=.1)) as con:
+                with contextlib.closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=.1)) as con:
                     if stale_before is not None:
-                        newest = con.execute("SELECT MAX(updated_at_ms) FROM queued_items WHERE thread_id=?",
-                                             (thread,)).fetchone()[0]
+                        newest = con.execute("SELECT MAX(updated_at_ms) FROM queued_items WHERE thread_id=?", (thread,)).fetchone()[0]
                         return type(newest) is int and 0 < newest <= stale_before * 1000
-                    return con.execute("SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1",
-                                       (thread,)).fetchone() is not None
+                    return con.execute("SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1", (thread,)).fetchone() is not None
             except sqlite3.Error:
                 continue
     except OSError:
@@ -121,9 +114,8 @@ def can_notify(text, head, urgent, elapsed):
     if idle(text):
         return True
     text = " ".join(text.lower().split())
-    return (head and (urgent or elapsed >= BUSY_INTERVAL)
-            and "esc to interrupt" in text and "› ask codex to do anything" in text
-            and "compacting context" not in text
+    return (head and (urgent or elapsed >= BUSY_INTERVAL) and "esc to interrupt" in text
+            and "› ask codex to do anything" in text and "compacting context" not in text
             and not any(x in text for x in ("enter to submit", "esc to cancel", "would you like",
                                             "conversation interrupted", "allow the mios", "queued message")))
 
@@ -213,15 +205,17 @@ def sync_titles(head, workers, rows, state=None):
             continue
         pane, role, launch, old, short, prior, caption, current = fields
         task, name, expected, binding, status = panes[pane]
-        if (pane == head and role != "head") or (pane != head and
-                (role != "worker" or not expected or launch != expected)):
+        if (pane == head and role != "head") or (pane != head and (role != "worker" or not expected or launch != expected)):
             continue
         if current.startswith("[ ! ]"):
             continue
         if pane == head:
             screen = tm("capture-pane", "-pt", pane)
-            status = "blocked" if "Goal stalled" in screen or "Allow the " in screen else (
-                "running" if "esc to interrupt" in screen.lower() else "waiting")
+            lower = " ".join(screen.lower().split())
+            blocked = any(b in lower for b in ("goal stalled", "allow the ", "allow once", "allow always", "waiting for permission"))
+            status = ("blocked" if blocked else
+                      "running" if not idle(screen) and any(m in lower for m in ("esc to interrupt", "thinking", "running tool", "press esc"))
+                      else "waiting")
             if prior != status:
                 tm("set-option", "-p", "-t", pane, "@mios-agent-state", status)
         if pane != head:
@@ -252,12 +246,10 @@ def distorted(sizes):
 
 def retile(ui, workers):
     window = ui["window"]
-    current = tm("display-message", "-pt", ui["pane"],
-                 "#{window_width}x#{window_height}|#{@mios-workspace-viewport}|"
+    current = tm("display-message", "-pt", ui["pane"], "#{window_width}x#{window_height}|#{@mios-workspace-viewport}|"
                  "#{window_zoomed_flag}|#{@mios-workspace-view}|#{@mios-workspace-layout}").strip()
     size, cached, zoom, view, layout = current.split("|")
-    if zoom != "0" or view not in ("", "auto") or layout not in (
-            "desktop", "portrait", "compact", "workers_expanded"):
+    if zoom != "0" or view not in ("", "auto") or layout not in ("desktop", "portrait", "compact", "workers_expanded"):
         return
     # A dropped resize hook can leave all workers parked. Only the native
     # layout engine decides what fits, including for a wide SSH terminal.
@@ -284,10 +276,8 @@ def retile(ui, workers):
 
 def verified_adapter(r, state, key):
     agent = state["agents"].get(r["worker_id"], {})
-    return (r.get("execution") == "headless" and r.get("mcp_verified") is True
-            and r.get("verified_reviewer_pid") == r["cli_pid"]
-            and agent.get("parent_agent_id") == key and not agent.get("closed")
-            and agent.get("expires", 0) > time.time())
+    return (r.get("execution") == "headless" and r.get("mcp_verified") is True and r.get("verified_reviewer_pid") == r["cli_pid"]
+            and agent.get("parent_agent_id") == key and not agent.get("closed") and agent.get("expires", 0) > time.time())
 
 
 def restore_role(r, state, key, dry):
@@ -295,8 +285,7 @@ def restore_role(r, state, key, dry):
     if not verified_adapter(r, state, key):
         return False
     pane, launch = r["pane"], r["launch_id"]
-    fmt = ("#{pane_dead}|#{pane_pid}|#{@mios-agent-role}|#{@mios-worker-launch-id}|"
-           "#{@mios-mcp-owner}|#{@mios-workspace-worker}")
+    fmt = "#{pane_dead}|#{pane_pid}|#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-mcp-owner}|#{@mios-workspace-worker}"
     expected = f'0|{r["bootstrap_pid"]}||{launch}|{launch}|{r["head_pane"]}'
     if tm("display-message", "-pt", pane, fmt).strip() != expected:
         return False
@@ -326,8 +315,7 @@ class Roster(dict):
             if r.get("auto_update_pid") == r["cli_pid"]:
                 self.checkout[r["worker_id"]] = r.get("checkout_status")
         task = r.get("current_task_id")
-        if (task and task != r["task_id"] and r.get("handoff_capable_pid") == r["cli_pid"]
-                and verified_adapter(r, state, key)):
+        if task and task != r["task_id"] and r.get("handoff_capable_pid") == r["cli_pid"] and verified_adapter(r, state, key):
             self.current[r["worker_id"]] = task
             self.changed[r["worker_id"]] = r.get("handoff_at", 0)
 
@@ -336,8 +324,7 @@ def recipients(state, dry=False):
     global API
     if not (Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / SOCKET).is_socket():
         return
-    fmt = ("#{pane_id}|#{@mios-agent-role}|#{@mios-agent-kind}|#{pane_pid}|#{pane_dead}|"
-           "#{@mios-workspace-head}|#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}")
+    fmt = "#{pane_id}|#{@mios-agent-role}|#{@mios-agent-kind}|#{pane_pid}|#{pane_dead}|#{@mios-workspace-head}|#{@mios-worker-launch-id}|#{@mios-workspace-worker}|#{@mios-mcp-owner}"
     try:
         panes = [line.split("|") for line in tm("list-panes", "-a", "-F", fmt).splitlines()]
     except subprocess.CalledProcessError:  # stale socket between desktop sessions
@@ -371,24 +358,21 @@ def recipients(state, dry=False):
                    fmt[:start] + "MiOS Head · Orchestrator" + fmt[end:])
         workers = Roster()
         for wp, wr, wk, bp, wd, _, launch, parent, owner in panes:
-            if (wr not in ("worker", "") or wd != "0" or parent != p or launch != owner
-                    or not re.fullmatch("[0-9a-f]{64}", launch)):
+            if wr not in ("worker", "") or wd != "0" or parent != p or launch != owner or not re.fullmatch("[0-9a-f]{64}", launch):
                 continue
             try:
                 r = read(STATE / "worker-launches" / (launch + ".json"))
-                if (r["state"] != "cli_started" or r["launch_id"] != launch or r["pane"] != wp
+                if (r.get("adopted") or r["state"] != "cli_started" or r["launch_id"] != launch or r["pane"] != wp
                         or r["head_id"] != key or r["head_pane"] != p or r["generation"] != ctx["generation"]
-                        or r["socket"] != ui["socket"] or r["window"] != ui["window"]
-                        or str(r["bootstrap_pid"]) != bp or native.process_identity(int(bp))[1] != r["bootstrap_start"]
-                        or not native.descendant(r["cli_pid"], int(bp))):
+                        or r["socket"] != ui["socket"] or r["window"] != ui["window"] or str(r["bootstrap_pid"]) != bp
+                        or native.process_identity(int(bp))[1] != r["bootstrap_start"] or not native.descendant(r["cli_pid"], int(bp))):
                     continue
                 if not wr and not restore_role(r, state, key, dry):
                     continue
                 # The stdio adapter reads its own mailbox. Never queue a
                 # second turn or drive the visible output pane as a TUI.
-                kind_tag = "headless" if r.get("execution") == "headless" else wk
-                if (r.get("headless_status") == "waiting" and not r.get("paused")
-                        and verified_adapter(r, state, key)):
+                kind_tag = "headless" if r.get("execution") == "headless" else (wk or r.get("agent", ""))
+                if r.get("headless_status") == "waiting" and not r.get("paused") and verified_adapter(r, state, key):
                     kind_tag = "headless-waiting"
                 workers[r["worker_id"]] = (wp, kind_tag, r["cli_pid"], r["worktree"], r["task_id"])
                 workers.bind(r, state, key)
@@ -408,14 +392,13 @@ def slot_summary(snapshot, pane, workers):
     matched = set()
     for row in snapshot.get("slots", []):
         worker = workers.get(row.get("workerId"))
-        if (worker and row.get("source") == "fleet" and row.get("isAlive") is True
-                and row.get("paneId") == worker[0] and row.get("taskId") == worker[4]
-                and re.fullmatch(r"%[0-9]+", worker[0])):
+        if (worker and row.get("source") == "fleet" and row.get("isAlive") is True and row.get("paneId") == worker[0]
+                and row.get("taskId") == worker[4] and re.fullmatch(r"%[0-9]+", worker[0])):
             matched.add(worker[0])
     panes = sorted(matched, key=lambda p: int(p[1:]))
     sample = ",".join(panes[:64]) + (",…" if len(panes)>64 else "")
-    return (f"Fresh native ownership check for {pane}: {len(panes)}/{len(workers)} "
-            f"worker panes matched [{sample}]. Ownership alone does not show task progress.")
+    return (f"Fresh native ownership check for {pane}: {len(panes)}/{len(workers)} worker panes matched [{sample}]. "
+            "Ownership alone does not show task progress.")
 
 
 def inventory(pane, workers):
@@ -444,13 +427,11 @@ def health():
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         nudges, age = -1, -1
     def count(*args):
-        result = subprocess.run(["journalctl", "--since", f"{PERIOD} seconds ago", "-n", "3000",
-                                 "-o", "json", "--output-fields=PRIORITY", "--no-pager", *args],
-                                timeout=10, capture_output=True)
+        result = subprocess.run(["journalctl", "--since", f"{PERIOD} seconds ago", "-n", "3000", "-o", "json",
+                                 "--output-fields=PRIORITY", "--no-pager", *args], timeout=10, capture_output=True)
         return len(result.stdout.splitlines()) if not result.returncode else -1
     return (f"{time_label(PERIOD)} journal errors={count('-p','err')} "
-            f"daemon warnings+={count('-u','mios-daemon.service','-p','warning')} "
-            f"nudges={nudges} age={age}s (cap 3000, -1 unknown).")
+            f"daemon warnings+={count('-u','mios-daemon.service','-p','warning')} nudges={nudges} age={age}s (cap 3000, -1 unknown).")
 
 
 def check_tag(key, pane, check, stamp):
@@ -468,7 +449,7 @@ def blockers(workers, head, api, dry):
     """Revalidate before each decision. No generic approval or shell fallback."""
     alerts = []
     for pane, kind, pid, cwd, task in [head, *workers.values()]:
-        if kind != "codex":
+        if kind in ("", "headless", "headless-waiting"):
             continue
         fmt = "#{pane_title}|#{pane_dead}|#{pane_in_mode}|#{pane_pid}"
         try:
@@ -477,17 +458,21 @@ def blockers(workers, head, api, dry):
             if dead != "0" or mode != "0":
                 continue
             screen = tm("capture-pane", "-pt", pane)
-            action = title.startswith("[ ! ] Action Required")
+            flat = " ".join(screen.lower().split())
+            action = title.startswith("[ ! ] Action Required") or (kind != "codex" and any(
+                m in flat for m in ("allow once", "allow always", "waiting for permission", "do you want to", "approve")))
             if not action and not stalled(screen):
                 continue
-            if not api.descendant(pid, int(parent)) or not chat(pid, cwd):
+            if not api.descendant(pid, int(parent)):
+                continue
+            if kind == "codex" and not chat(pid, cwd):
+                continue
+            if kind != "codex" and Path(f"/proc/{pid}/cwd").resolve() != Path(cwd).resolve():
                 continue
             if not action:
-                # A stalled goal can be silent on the relay. Report it to the
-                # head without sending a resume command to the worker.
                 alerts.append((pane, "goal-stalled", task))
                 continue
-            name = api.routine_prompt(title, screen)
+            name = api.routine_prompt(title, screen) if kind == "codex" else None
             if not name:
                 match = re.search(r'Allow the mios-control MCP server to run tool "([a-z0-9_]{1,70})"\?', screen)
                 alerts.append((pane, match[1] if match else "review", hashlib.sha256(screen.encode()).hexdigest()))
@@ -495,8 +480,8 @@ def blockers(workers, head, api, dry):
             if dry:
                 print("eligible check", pane, name)
                 continue
-            if (tm("display-message", "-pt", pane, fmt).strip() == witness
-                    and tm("capture-pane", "-pt", pane) == screen and api.descendant(pid, int(parent))):
+            if (tm("display-message", "-pt", pane, fmt).strip() == witness and tm("capture-pane", "-pt", pane) == screen
+                    and api.descendant(pid, int(parent))):
                 tm("send-keys", "-t", pane, "Enter")
                 record(dict(at=int(time.time()), pane=pane, task=task, status="routine-tool", tool=name))
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -531,8 +516,7 @@ def deadlines(messages, key, workers, now):
                 result.append((workers[worker][0], "refill-review", f"{worker}-{stamp}"))
             # Reports alone cannot prove a tested deliverable. Ask once per
             # assignment, even if a worker sent an early progress update.
-            if now - stamp >= DELIVERABLE and workers[worker][1:2] in (
-                    ("headless",), ("headless-waiting",), ("codex",)):
+            if now - stamp >= DELIVERABLE and len(workers[worker]) >= 2 and workers[worker][1]:
                 result.append((pane, time_label(DELIVERABLE) + "-verify-delivery", f"{worker}-{stamp}"))
             continue
         if now-stamp < EVIDENCE:
@@ -540,7 +524,6 @@ def deadlines(messages, key, workers, now):
         stage = time_label(DELIVERABLE if now-stamp >= DELIVERABLE else EVIDENCE) + "-no-report"
         result.append((workers[worker][0], stage, f"{worker}-{stamp}"))
     return result
-
 
 
 def task_progress(workers, state):
@@ -557,10 +540,9 @@ def task_progress(workers, state):
                 finished += 1
             else:
                 awaiting += 1
-    available = sum(not row.get("owner") and not rows.get(row["id"], {}).get("owner")
-                    for row in eligible if row["id"] in rows)
-    return (f"Registry sample: {finished} attached tasks marked done with evidence, "
-            f"{awaiting} missing evidence, {available} unowned candidates before scope checks.")
+    available = sum(not row.get("owner") and not rows.get(row["id"], {}).get("owner") for row in eligible if row["id"] in rows)
+    return (f"Registry sample: {finished} attached tasks marked done with evidence, {awaiting} missing evidence, "
+            f"{available} unowned candidates before scope checks.")
 
 
 def claim_review(workers, state):
@@ -576,12 +558,10 @@ def claim_review(workers, state):
             continue
         # Keep identifiers and registry flags in the private journal. No task
         # prose, relay bodies or model-generated instructions enter the notice.
-        entry = extra.setdefault(owner, {"pane": workers[owner][0], "launch": workers[owner][4],
-                                         "claims": []})
+        entry = extra.setdefault(owner, {"pane": workers[owner][0], "launch": workers[owner][4], "claims": []})
         if task_id == getattr(workers, "current", {}).get(owner):
             entry["current"] = task_id
-        entry["claims"].append({"id": task_id, "number": row.get("number"),
-                                "status": row.get("status"), "eligible": task_id in available})
+        entry["claims"].append({"id": task_id, "number": row.get("number"), "status": row.get("status"), "eligible": task_id in available})
     return extra
 
 
@@ -707,8 +687,7 @@ def roadmap_hint(snapshot):
                if type(t.get("number")) is int and t["number"] > 0][:24]
     if not numbers:
         return "", ""
-    hint = (" Roadmap shortlist " + ",".join(numbers) +
-            ". Recheck --worker-next, review and release before --worker-refill and MCP /goal.")
+    hint = " Roadmap shortlist " + ",".join(numbers) + ". Recheck --worker-next, review and release before --worker-refill and MCP /goal."
     if not snapshot["completed"]:
         return "", hint
     payload = [snapshot["head"], snapshot["completed"], numbers]
@@ -762,23 +741,18 @@ def wake_screen(screen, draft=False):
         footer = [footer[0], footer[-1]]
     # Codex 0.178 also runs normal head turns with no persistent-goal footer.
     # Only steer a witnessed busy turn; idle chats retain the goal requirement.
-    busy = (len(footer) == 2 and footer[-1].lower().startswith(hint)
-            and "esc to interrupt" in text and " · " in footer[0])
-    return (len(footer) in (1, 2) and (busy or "pursuing goal" in footer[-1].lower())
-            and (len(footer) == 1 or " · " in footer[0])
-            and not any(x in text for x in ("compacting context", "making room to continue",
-                "messages to be submitted", "queued message", "approval request", "would you like",
-                "esc to cancel", "enter to submit", "conversation interrupted", "goal paused",
-                "goal stalled", "allow the mios", "remote control requires", "ctrl+c to")))
+    busy = len(footer) == 2 and footer[-1].lower().startswith(hint) and "esc to interrupt" in text and " · " in footer[0]
+    return (len(footer) in (1, 2) and (busy or "pursuing goal" in footer[-1].lower()) and (len(footer) == 1 or " · " in footer[0])
+            and not any(x in text for x in ("compacting context", "making room to continue", "messages to be submitted",
+                "queued message", "approval request", "would you like", "esc to cancel", "enter to submit",
+                "conversation interrupted", "goal paused", "goal stalled", "allow the mios", "remote control requires", "ctrl+c to")))
 
 
 def wake_candidates(key, workers, state, now):
     # Backpressure belongs to the recipient, never the entire workspace.
-    waiting = {w for w, slot in workers.items() if slot[1] == "headless-waiting"
-               and w in workers.launches and not state["agents"].get(w, {}).get("paused")}
+    waiting = {w for w, slot in workers.items() if slot[1] == "headless-waiting" and w in workers.launches and not state["agents"].get(w, {}).get("paused")}
     for m in state["messages"]:
-        if m["to"] in waiting and (m["status"] == "queued" or
-                (m["from"] == key and now - m["created"] < BUSY_INTERVAL)):
+        if m["to"] in waiting and (m["status"] == "queued" or (m["from"] == key and now - m["created"] < BUSY_INTERVAL)):
             waiting.discard(m["to"])
     return waiting
 
@@ -809,14 +783,12 @@ def wake_stalled(key, workers, head, state, last, now):
         fmt = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|#{@mios-workspace-head}|#{pane_pid}|#{pane_width}"
         def witnessed():
             fields = tm("display-message", "-pt", pane, fmt).strip().split("|")
-            return (len(fields) == 7 and fields[:5] == [pane,"0","0","head",pane]
-                    and int(fields[6]) > len(REFILL_WAKE)+4
-                    and API["mios_worker_launch"].descendant(pid,int(fields[5]))
-                    and chat(pid,cwd) == thread and read(STATE/"state.json")["agents"].get(key) == state["agents"][key])
+            return (len(fields) == 7 and fields[:5] == [pane,"0","0","head",pane] and int(fields[6]) > len(REFILL_WAKE)+4
+                    and API["mios_worker_launch"].descendant(pid,int(fields[5])) and chat(pid,cwd) == thread
+                    and read(STATE/"state.json")["agents"].get(key) == state["agents"][key])
         if not witnessed() or (pending and pending[2] != thread):
             return
-        event = dict(at=now, recipient=key, pane=pane, template="stall-review", workers=len(waiting),
-                     receipts=[], health=False)
+        event = dict(at=now, recipient=key, pane=pane, template="stall-review", workers=len(waiting), receipts=[], health=False)
         if not pending:
             if not wake_screen(tm("capture-pane","-pt",pane)):
                 return
@@ -888,9 +860,13 @@ def wake_lines(screen):
 
 def wake_blocker(screen, typed):
     """Why nothing may be typed: a running turn or open question, or no single empty input line."""
-    if any(marker in " ".join(screen.lower().split()) for marker in BUSY_MARKERS):
+    raw = [line for line in screen.splitlines() if line.strip()]
+    lines = raw[-8:]
+    cleaned = [re.sub(r"(?i)what would you like", "", ln) if IDLE_HINT_RE.search(ln) else ln for ln in lines]
+    check = " ".join(" ".join(raw[:-8] + cleaned).lower().split())
+    if any(marker in check for marker in (*BUSY_MARKERS, *NON_CODEX_BUSY)):
         return "busy"
-    empty = [line for line in wake_lines(typed) if any(p.search(line) for p in IDLE_PROMPT)]
+    empty = [line for line in wake_lines(typed) if IDLE_HINT_RE.search(line) or any(p.search(line) for p in IDLE_PROMPT)]
     return "" if len(empty) == 1 else "input-not-empty"
 
 
@@ -999,32 +975,44 @@ def rotation_review(snapshot, workers, ready):
     complete = set(map(tuple, snapshot["completed"]))
     panes = []
     for row in snapshot["waiting"]:
-        worker = row["worker_id"]
-        pane = row["pane"]
-        if (worker in ready and workers.get(worker, (None,))[0] == pane
-                and workers.activity.get(worker) == "done"
-                and workers.launches.get(worker) == row["launch_id"]
+        worker, pane = row["worker_id"], row["pane"]
+        if (worker in ready and workers.get(worker, (None,))[0] == pane and workers.activity.get(worker) == "done"
+                and workers.launches.get(worker) == row["launch_id"] and row["acknowledged"]
                 and (worker, row["from_task_id"], row["launch_id"]) in complete
-                and row["acknowledged"] and row["checkout"] in ("current", "updated")
-                and re.fullmatch(r"%[0-9]+", pane)):
+                and row["checkout"] in ("current", "updated") and re.fullmatch(r"%[0-9]+", pane)):
             panes.append(pane)
     if not panes:
         return ""
-    return (" Review " + ",".join(panes[:8]) +
-            " now. Verify output and claims before release. Refill eligible slots alongside blocker work.")
+    return " Review " + ",".join(panes[:8]) + " now. Verify output and claims before release. Refill eligible slots alongside blocker work."
 
 
 def recovery_prompt(workers, ready, inbox, checks, rotation=""):
     """Coalesce completion review and blockers without issuing a worker goal."""
     blocked = sorted(workers[w][0] for w in ready if workers.activity.get(w) == "blocked")
-    panes = ",".join(blocked[:12])
-    if len(blocked) > 12:
-        panes += f" +{len(blocked)-12}"
+    panes = ",".join(blocked[:12]) + (f" +{len(blocked)-12}" if len(blocked) > 12 else "")
     scope = f" Blocked {panes}." if panes else ""
-    return (f"MiOS MCP: {inbox} mail, {checks} checks.{rotation}{scope} Run /usr/libexec/mios/mios-mcp-server "
-            "--worker-recovery. Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, "
-            "coordinate disjoint ownership. Only reply with new resolutions. "
-            "Verify edits. Honor pauses and current scope.")
+    return (f"MiOS MCP: {inbox} mail, {checks} checks.{rotation}{scope} Run /usr/libexec/mios/mios-mcp-server --worker-recovery. "
+            "Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, coordinate disjoint ownership. "
+            "Only reply with new resolutions. Verify edits. Honor pauses and current scope.")
+
+
+def single_line(text):
+    return " ".join("".join(" " if c in "\r\n\t\v\f" else "" if (ord(c) < 32 or ord(c) == 127) else c for c in text).split())
+
+
+def pane_ok(pane, role, kind, pid):
+    meta = tm("display-message", "-pt", pane, "#{pane_dead}|#{pane_in_mode}|#{pane_pid}|#{@mios-agent-role}|#{@mios-agent-kind}").strip().split("|")
+    return len(meta) == 5 and meta[:2] == ["0", "0"] and meta[3] == role and meta[4] == kind and API["mios_worker_launch"].descendant(pid, int(meta[2]))
+
+
+def tui_landed(after, msg):
+    flat = " ".join(after.lower().split())
+    if any(w in flat for w in (*BUSY_MARKERS, *NON_CODEX_BUSY)):
+        return False
+    lines = [ln.strip(" │|") for ln in after.splitlines() if ln.strip()][-10:]
+    bottom = " ".join(" ".join(lines).lower().split())
+    tail = msg.lower()[-min(len(msg), 24):]
+    return msg.lower() in bottom or tail in bottom or re.sub(r"\s+", "", tail) in re.sub(r"\s+", "", bottom)
 
 
 def dispatch(state, seen, last, dry=False):
@@ -1032,35 +1020,29 @@ def dispatch(state, seen, last, dry=False):
     for key, workers, head in recipients(state, dry):
         if state["agents"].get(key, {}).get("paused"):
             continue
-        snapshot = None
-        rotation, shortlist = "", ""
+        snapshot, rotation, shortlist = None, "", ""
         if not dry:
             snapshot = refresh_review(key, workers, head[3], state, last, now, head[0])
             if snapshot:
                 rotation, shortlist = roadmap_hint(snapshot)
             wake_stalled(key, workers, head, state, last, now)
-        alerts = blockers(workers, head, API["mios_worker_launch"], dry)
-        alerts += deadlines(state["messages"], key, workers, now)
+        alerts = blockers(workers, head, API["mios_worker_launch"], dry) + deadlines(state["messages"], key, workers, now)
         if dry:
             print(inventory(head[0], workers))
-            print("workspace", head[0], "workers", len(workers), "checks",
-                  [(pane, check) for pane, check, _ in alerts])
-        operators = {k for k, v in state["agents"].items()
-                     if v.get("kind") == "operator" and v.get("expires", 0) > now}
+            print("workspace", head[0], "workers", len(workers), "checks", [(p, c) for p, c, _ in alerts])
+        operators = {k for k, v in state["agents"].items() if v.get("kind") == "operator" and v.get("expires", 0) > now}
         for dest, details in {key: head, **workers}.items():
             pane, kind, pid, cwd, task = details
             is_head = dest == key
             sources = set(workers) | operators if is_head else {key}
             inbox = pending(state["messages"], dest, sources)
-            ids = sorted(hashlib.sha256(json.dumps([dest,m["from"],m["message_id"]]).encode()).hexdigest()
-                         for m in inbox)
+            ids = sorted(hashlib.sha256(json.dumps([dest, m["from"], m["message_id"]]).encode()).hexdigest() for m in inbox)
             elapsed = now - last.get(dest, 0)
+            if not kind or kind.startswith("headless"):
+                continue
             interval = HEAD_INTERVAL if is_head else WORKER_INTERVAL
             lost = undeliverable(key, workers, last) if is_head else {}
             lost = {tag: p for tag, p in lost.items() if tag not in seen}
-            if kind.startswith("headless"):
-                # The stdio adapter reads its own mailbox.
-                continue
             if WAKE.get(kind) != "queue":
                 try:
                     text = WAKE_TEXT + (UNDELIVERABLE_TEXT.format(panes=",".join(sorted(lost.values()))) if lost else "")
@@ -1071,10 +1053,9 @@ def dispatch(state, seen, last, dry=False):
                 continue
             if elapsed < interval:
                 continue
-            due = is_head and bool(workers) and now-last.get("health:"+dest, 0) >= PERIOD
+            due = is_head and bool(workers) and now - last.get("health:" + dest, 0) >= PERIOD
             urgent = is_head and any(m["from"] in operators for m in inbox)
-            notices = {}
-            ready = set()
+            notices, ready = {}, set()
             if is_head:
                 for p, check, stamp in alerts:
                     tag = check_tag(key, p, check, stamp)
@@ -1087,34 +1068,23 @@ def dispatch(state, seen, last, dry=False):
             if is_head and isinstance(workers, Roster) and elapsed >= BUSY_INTERVAL:
                 ready = wake_candidates(key, workers, state, now)
                 if ready:
-                    # One coalesced reminder regardless of roster size.
                     notices["refill"] = f"{len(ready)} waiting for head"
                     ids.append("refill:" + key + ":" + str(now // BUSY_INTERVAL))
-            if not due and not set(ids)-seen:
+            if not due and not set(ids) - seen:
                 continue
             try:
                 thread = chat(pid, cwd)
                 if not thread or tm("display-message", "-pt", pane, "#{pane_in_mode}").strip() != "0":
                     continue
                 screen = tm("capture-pane", "-pt", pane)
-                if is_head and not urgent and not set(ids)-seen and not idle(screen):
+                if is_head and not urgent and not set(ids) - seen and not idle(screen):
                     continue
-                if not can_notify(screen, is_head, urgent, elapsed):
-                    continue
-                # Leave every unsent receipt eligible. Recompute the current
-                # inbox after the existing notification has been consumed.
-                if is_head and queue_busy(thread):
+                if not can_notify(screen, is_head, urgent, elapsed) or (is_head and queue_busy(thread)):
                     continue
                 message = prompt(is_head, len(inbox), "")
                 if is_head and not dry:
-                    # Repeated queue messages survive context compaction. Keep
-                    # full details in the journal and send only actionable deltas.
-                    sample = inventory(pane, workers)
-                    review = {}
-                    sampled = []
+                    sample, review, sampled = inventory(pane, workers), {}, []
                     claims = release_context(API["mios_worker_launch"], cwd, workers, review, sampled) if workers else ""
-                    # A head can become available between journal ticks. Reuse the
-                    # current registry read so that its wake still includes completions.
                     if isinstance(workers, Roster) and sampled:
                         snapshot = review_snapshot(key, workers, state, sampled[0], now)
                         rotation, shortlist = roadmap_hint(snapshot)
@@ -1126,8 +1096,7 @@ def dispatch(state, seen, last, dry=False):
                 if is_head and snapshot and not ready and snapshot["completed"]:
                     ready = wake_candidates(key, workers, state, now)
                 if is_head and (ready or len(message) > 400 or not notices):
-                    rotation_text = rotation_review(snapshot, workers, ready)
-                    message = recovery_prompt(workers, ready, len(inbox), len(notices), rotation_text)
+                    message = recovery_prompt(workers, ready, len(inbox), len(notices), rotation_review(snapshot, workers, ready))
                 if is_head:
                     message += shortlist
                 if is_head and due:
@@ -1135,35 +1104,31 @@ def dispatch(state, seen, last, dry=False):
                 if dry:
                     print("would wake", pane, len(ids))
                     continue
-                # Recheck the open rollout and unconsumed messages after journal sampling.
                 current = read(STATE / "state.json")
                 if current["agents"].get(key) != state["agents"].get(key):
                     continue
                 if not due and not notices and not any(m in pending(current["messages"], dest, sources) for m in inbox):
                     continue
-                if (chat(pid, cwd) != thread or not can_notify(
-                        tm("capture-pane", "-pt", pane), is_head, urgent, elapsed)):
+                event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids, health=due,
+                             template="head-review" if is_head else "worker-inbox", checks=list(notices.values()), workers=len(workers))
+                if is_head:
+                    event.update(inventory=sample, registry=claims, claim_review=review, summary=review_hint(review))
+                if chat(pid, cwd) != thread or not can_notify(tm("capture-pane", "-pt", pane), is_head, urgent, elapsed):
                     continue
                 exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
-                if (exe.name != kind or exe.stat().st_uid != 0
-                        or not exe.is_relative_to("/usr/lib/mios/agent-cli")):
+                if exe.name != kind or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):
                     continue
                 if is_head and queue_busy(thread):
                     continue
-                event = dict(at=now, recipient=dest, task=task, pane=pane, receipts=ids,
-                             health=due, template="head-review" if is_head else "worker-inbox",
-                             checks=list(notices.values()), workers=len(workers))
-                if is_head:
-                    event.update(inventory=sample, registry=claims, claim_review=review, summary=review_hint(review))
                 record(dict(event, status="attempt"))
                 last[dest] = now
-                result = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],
-                                        capture_output=True, timeout=10, cwd=cwd)
-                record(dict(event, status="queued" if result.returncode == 0 else "failed"))
-                if result.returncode == 0:
+                ok = subprocess.run([str(exe), "queue", "--thread", thread, "--message", message],
+                                    capture_output=True, timeout=10, cwd=cwd).returncode == 0
+                record(dict(event, status="queued" if ok else "failed"))
+                if ok:
                     seen.update(ids)
                     if due:
-                        last["health:"+dest] = now
+                        last["health:" + dest] = now
             except (OSError, ValueError, subprocess.SubprocessError):
                 print("workspace dispatch deferred", pane, flush=True)
 

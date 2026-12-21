@@ -638,6 +638,411 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(queue.call_args.kwargs["cwd"],"/wt")
 
 
+    def test_non_codex_idle_prompts_and_negative_controls(self):
+        positives = [
+            ("agy", "│ > Type your message... │"),
+            ("claude", '❯ Try "fix tests"'),
+            ("gemini", "> Type your message"),
+            ("copilot", "> Ask anything"),
+            ("opencode", "> Enter a prompt"),
+            ("generic", "> What would you like to do?"),
+            ("line_scoped_what_would_you_like_ok", "Ready\n│ > What would you like to do? │"),
+            ("empty", "│ > │"),
+            ("codex", "› Ask Codex to do anything"),
+        ]
+        for kind, screen in positives:
+            with self.subTest(positive=kind):
+                self.assertTrue(mod["idle"](screen))
+
+        negatives = [
+            *[(f"non_codex_busy:{m}", f"{m}\n│ > Type your message... │") for m in env["NON_CODEX_BUSY"]],
+            *[(f"busy_marker:{m}", f"{m}\n> Enter a prompt") for m in env["BUSY_MARKERS"]],
+            ("draft_box", "│ > my edit │"),
+            ("draft_codex", "› draft text"),
+            ("draft_claude", "❯ some user draft"),
+            ("draft_multiline", "> editing\n> second line"),
+            ("real_would_you_like_empty", "Would you like to run shell?\n│ > │"),
+            ("real_would_you_like_codex", "Do you want to proceed? Would you like to apply?\n› Ask Codex to do anything"),
+            ("real_would_you_like_hint", "Would you like to allow?\n> Type your message"),
+            ("line_scoped_what_would_you_like_veto", "What would you like to run?\n│ > What would you like to do? │"),
+        ]
+        for label, screen in negatives:
+            with self.subTest(negative=label):
+                self.assertFalse(mod["idle"](screen))
+
+    def test_non_codex_sync_titles_head_status(self):
+        roster = mod["Roster"]()
+        cases = [
+            ("Thinking...\n> ", "running"),
+            ("Running tool read_file\n│ > │", "running"),
+            ("Streaming · Press Esc", "running"),
+            ("Allow once\n> Type your message", "blocked"),
+            ("Allow always\n> Enter a prompt", "blocked"),
+            ("Waiting for permission\n❯ ", "blocked"),
+            ("Goal stalled (/goal resume)\n│ > │", "blocked"),
+            ("│ > Type your message... │", "waiting"),
+            ('❯ Try "refactor"', "waiting"),
+            ("> Ask anything", "waiting"),
+        ]
+        for screen, expected in cases:
+            with self.subTest(expected=expected, screen=screen):
+                def tm(cmd, *args, scr=screen):
+                    if cmd == "list-panes":
+                        return "%1|head||||unknown||Old"
+                    if cmd == "capture-pane":
+                        return scr
+                    return ""
+                mock_tm = Mock(side_effect=tm)
+                with patch.dict(env, tm=mock_tm):
+                    mod["sync_titles"]("%1", roster, {})
+                mock_tm.assert_any_call("set-option", "-p", "-t", "%1", "@mios-agent-state", expected)
+
+    def test_recipients_worker_kind_fallback_and_adopted_exclusion(self):
+        import os
+        import time
+        pid = os.getpid()
+        active_launch = "a" * 64
+        adopted_launch = "b" * 64
+        with tempfile.TemporaryDirectory() as root:
+            state_dir = pathlib.Path(root)
+            launches = state_dir / "worker-launches"
+            launches.mkdir()
+            common = dict(state="cli_started", head_id="head-key", head_pane="%1", generation="g1",
+                          socket="/run/tmux/sock", window="@1", bootstrap_pid=pid, bootstrap_start=100,
+                          cli_pid=pid, execution="interactive", task_id="task-1", worktree=root)
+            (launches / f"{active_launch}.json").write_text(json.dumps(
+                dict(common, worker_id="w-fallback", pane="%2", launch_id=active_launch, agent="claude", adopted=False)))
+            (launches / f"{adopted_launch}.json").write_text(json.dumps(
+                dict(common, worker_id="w-adopted", pane="%3", launch_id=adopted_launch, agent="agy", adopted=True)))
+            panes = "\n".join([
+                f"%1|head|agy|{pid}|0|%1|||",
+                f"%2|worker||{pid}|0||{active_launch}|%1|{active_launch}",
+                f"%3|worker|agy|{pid}|0||{adopted_launch}|%1|{adopted_launch}",
+            ])
+            state = {"agents": {"head-key": {"expires": time.time() + 60, "runtime_pid": pid, "runtime_start": 100}}}
+            fake_native = Mock()
+            fake_native._generation_head_id.return_value = "head-key"
+            fake_native.process_identity.return_value = (pid, 100)
+            fake_native.descendant.return_value = True
+            fake_api = {
+                "mios_worker_launch": fake_native,
+                "mios_toml": Mock(load_merged=Mock(return_value={"mcp": {"tmux": {"workspace": {"head": {}}}}})),
+                "_head_brief_args": Mock(return_value=([], {"MIOS_HEAD_RELAY_ID": "head"})),
+                "_human_tmux_context": Mock(return_value={"socket": "/run/tmux/sock", "window": "@1"}),
+                "_workspace_call": Mock(return_value={"managed": True, "head": "%1", "window": "@1", "generation": "g1"}),
+            }
+            def tm(cmd, *args):
+                if cmd == "list-panes":
+                    return panes
+                if cmd == "display-message":
+                    return "/run/tmux/sock"
+                return ""
+            with patch.dict(env, API=fake_api, STATE=state_dir, tm=tm), \
+                 patch.object(pathlib.Path, "is_socket", return_value=True):
+                rows = list(mod["recipients"](state, dry=True))
+        self.assertEqual(len(rows), 1)
+        key, workers, head = rows[0]
+        self.assertEqual(key, "head-key")
+        self.assertEqual(head[:2], ("%1", "agy"))
+        self.assertEqual(list(workers.keys()), ["w-fallback"])
+        self.assertEqual(workers["w-fallback"][1], "claude")
+
+    def test_non_codex_blockers_cwd_and_prompts_without_auto_approve(self):
+        import os
+        pid = os.getpid()
+        cwd = os.getcwd()
+        head = ("%0", "agy", pid, cwd, "head")
+        for kind in ("agy", "claude", "gemini", "opencode", "copilot"):
+            worker = ("%1", kind, pid, cwd, "task-1")
+            with self.subTest(kind=kind, case="goal-stalled"):
+                def tm_stalled(cmd, *args):
+                    if cmd == "display-message":
+                        return f"Worker|0|0|{pid}"
+                    return "Goal stalled (/goal resume)\n│ > Type your message... │" if args[1] == "%1" else ""
+                api = Mock(descendant=Mock(return_value=True), routine_prompt=Mock(side_effect=AssertionError("no codex auto-approve")))
+                mock_tm = Mock(side_effect=tm_stalled)
+                with patch.dict(env, tm=mock_tm, chat=Mock(side_effect=AssertionError("no codex chat"))):
+                    self.assertEqual(mod["blockers"]({"w": worker}, head, api, False), [("%1", "goal-stalled", "task-1")])
+                self.assertFalse(any(c.args[0] == "send-keys" for c in mock_tm.call_args_list))
+
+            with self.subTest(kind=kind, case="action-required"):
+                prompt_screen = ('Allow the mios-control MCP server to run tool "system_status"? '
+                                 'Allow once | Allow always')
+                def tm_action(cmd, *args):
+                    if cmd == "display-message":
+                        title = "[ ! ] Action Required | Worker" if args[1] == "%1" else "Head"
+                        return f"{title}|0|0|{pid}"
+                    return prompt_screen if args[1] == "%1" else ""
+                api = Mock(descendant=Mock(return_value=True), routine_prompt=Mock(return_value="system_status"))
+                mock_tm = Mock(side_effect=tm_action)
+                with patch.dict(env, tm=mock_tm, chat=Mock(side_effect=AssertionError("no codex chat"))):
+                    alerts = mod["blockers"]({"w": worker}, head, api, False)
+                self.assertEqual(len(alerts), 1)
+                self.assertEqual(alerts[0][:2], ("%1", "system_status"))
+                api.routine_prompt.assert_not_called()
+                self.assertFalse(any(c.args[0] == "send-keys" for c in mock_tm.call_args_list))
+
+            with self.subTest(kind=kind, case="negative-wrong-cwd-and-descendant"):
+                with tempfile.TemporaryDirectory() as other_dir:
+                    bad_cwd_worker = ("%1", kind, pid, other_dir, "task-1")
+                    api = Mock(descendant=Mock(return_value=True))
+                    with patch.dict(env, tm=lambda cmd, *a: f"Worker|0|0|{pid}" if cmd == "display-message" else ("Allow once" if a[1] == "%1" else "")):
+                        self.assertEqual(mod["blockers"]({"w": bad_cwd_worker}, head, api, False), [])
+                api = Mock(descendant=Mock(return_value=False))
+                with patch.dict(env, tm=lambda cmd, *a: f"Worker|0|0|{pid}" if cmd == "display-message" else ("Allow once" if a[1] == "%1" else "")):
+                    self.assertEqual(mod["blockers"]({"w": worker}, head, api, False), [])
+
+    def test_deadlines_verify_delivery_for_non_codex_kinds(self):
+        sent = {"from": "h", "to": "w", "created": 10, "status": "received"}
+        reply = {"from": "w", "to": "h", "created": 20, "message_id": "progress"}
+        for kind in ("agy", "claude", "gemini", "opencode", "copilot", "vibe"):
+            with self.subTest(kind=kind):
+                workers = {"w": ("%2", kind, 1, "/", "t")}
+                self.assertFalse(mod["deadlines"]([sent, reply], "h", workers, 909))
+                self.assertEqual(mod["deadlines"]([sent, reply], "h", workers, 910),
+                                 [("%2", "15m-verify-delivery", "w-10")])
+        self.assertFalse(mod["deadlines"]([sent, reply], "h", {"w": ("%2", "", 1, "/", "t")}, 910))
+
+    def test_non_codex_dispatch_positive_head_and_worker_matrix(self):
+        now = 1_000_000
+        cases = [
+            ("agy", "│ > Type your message... │", False),
+            ("claude", '❯ Try "fix tests"', False),
+            ("gemini", "> Type your message", False),
+            ("opencode", "> Enter a prompt", False),
+            ("copilot", "> Ask anything", False),
+            ("agy", "│ > Type your message... │", True),
+            ("claude", '❯ Try "review"', True),
+        ]
+        for kind, idle_screen, wake_head in cases:
+            with self.subTest(kind=kind, wake_head=wake_head), tempfile.TemporaryDirectory() as root:
+                state_dir = pathlib.Path(root)
+                journal = state_dir / "journal.jsonl"
+                src, dst = ("w", "h") if wake_head else ("h", "w")
+                state = {
+                    "agents": {"h": {"kind": kind if wake_head else "agy", "expires": now + 600},
+                               "w": {"kind": kind, "expires": now + 600}},
+                    "messages": [{"message_id": "m1", "created": now - 5, "status": "queued", "to": dst, "from": src}],
+                }
+                workers = mod["Roster"]()
+                workers["w"] = ("%2", kind, 5, "/wt", "task-1")
+                head = ("%1", kind if wake_head else "agy", 4, "/head", "head")
+                group = [("h", workers, head)]
+                seen, last = set(), {"health:h": now + 9999}
+                last["h" if not wake_head else "w"] = now
+                sent_keys = []
+                draft = [None]
+                target_pane = "%1" if wake_head else "%2"
+                target_role = "head" if wake_head else "worker"
+                def tm(cmd, *args):
+                    if cmd == "display-message":
+                        owner = target_pane if wake_head else "%1"
+                        return f"{target_pane}|0|0|{target_role}|{owner}|{owner}|120"
+                    if cmd == "capture-pane":
+                        return f"│ > {draft[0]} │" if draft[0] is not None else idle_screen
+                    if cmd == "send-keys":
+                        sent_keys.append(args)
+                        if len(args) >= 4 and args[2] == "-l":
+                            draft[0] = args[3]
+                        return ""
+                    return ""
+                with patch.dict(env, STATE=state_dir, JOURNAL=journal,
+                                API={"mios_worker_launch": None},
+                                blockers=Mock(return_value=[]), deadlines=Mock(return_value=[]),
+                                refresh_review=Mock(return_value=None), wake_stalled=Mock(),
+                                recipients=Mock(return_value=group), tm=tm), \
+                     patch.object(env["time"], "time", return_value=now), \
+                     patch.object(env["time"], "sleep", Mock()):
+                    mod["dispatch"](state, seen, last)
+                self.assertEqual(len(sent_keys), 2)
+                self.assertEqual(sent_keys[0], ("-t", target_pane, "-l", TEXT))
+                self.assertEqual(sent_keys[1], ("-t", target_pane, "Enter"))
+                events = [json.loads(line) for line in journal.read_text().splitlines()]
+                self.assertEqual([e["status"] for e in events], ["wake-attempt", "wake-submitted"])
+
+    def test_non_codex_dispatch_negative_controls_and_headless_skip(self):
+        now = 1_000_000
+        scenarios = [
+            "landed_missing",
+            "landed_busy_marker",
+            "not_idle",
+            "screen_changed",
+            "owner_failed",
+            "headless_skipped",
+            "headless_waiting_skipped",
+        ]
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
+                state_dir = pathlib.Path(root)
+                journal = state_dir / "journal.jsonl"
+                wkind = ("headless" if scenario == "headless_skipped" else
+                         "headless-waiting" if scenario == "headless_waiting_skipped" else "claude")
+                state = {
+                    "agents": {"h": {"kind": "agy", "expires": now + 600},
+                               "w": {"kind": wkind, "expires": now + 600}},
+                    "messages": [{"message_id": "m1", "created": now - 5, "status": "queued", "to": "w", "from": "h"}],
+                }
+                workers = mod["Roster"]()
+                workers["w"] = ("%2", wkind, 5, "/wt", "task-1")
+                group = [("h", workers, ("%1", "agy", 4, "/head", "head"))]
+                seen, last = set(), {"health:h": now + 9999, "h": now}
+                sent_keys = []
+                captures = []
+                def tm(cmd, *args):
+                    if cmd == "display-message":
+                        if scenario == "owner_failed":
+                            return "%2|0|0|worker|%999|%999|120"
+                        return "%2|0|0|worker|%1|%1|120"
+                    if cmd == "capture-pane":
+                        captures.append(len(captures))
+                        idx = len(captures)
+                        if scenario == "not_idle":
+                            return "Thinking...\n❯ "
+                        if scenario == "screen_changed" and idx >= 2:
+                            return '❯ user typed something'
+                        if idx >= 3:
+                            if scenario == "landed_missing":
+                                return '❯ Try "fix"'
+                            if scenario == "landed_busy_marker":
+                                return "Allow once MiOS Workspace"
+                        return '❯ Try "fix"'
+                    if cmd == "send-keys":
+                        sent_keys.append(args)
+                        return ""
+                    return ""
+                with patch.dict(env, STATE=state_dir, JOURNAL=journal,
+                                API={"mios_worker_launch": None},
+                                blockers=Mock(return_value=[]), deadlines=Mock(return_value=[]),
+                                refresh_review=Mock(return_value=None), wake_stalled=Mock(),
+                                recipients=Mock(return_value=group), tm=tm), \
+                     patch.object(env["time"], "time", return_value=now), \
+                     patch.object(env["time"], "sleep", Mock()):
+                    mod["dispatch"](state, seen, last)
+                self.assertFalse(any(len(a) >= 2 and a[-1] == "Enter" for a in sent_keys))
+                if scenario in ("landed_missing", "landed_busy_marker"):
+                    self.assertEqual(len(sent_keys), 1)
+                    self.assertEqual([json.loads(line)["status"] for line in journal.read_text().splitlines()],
+                                     ["wake-attempt", "wake-unverified"])
+                elif scenario in ("headless_skipped", "headless_waiting_skipped"):
+                    self.assertEqual(sent_keys, [])
+                    self.assertFalse(journal.exists())
+                elif scenario == "screen_changed":
+                    self.assertEqual(sent_keys, [])
+                    self.assertEqual([json.loads(line)["status"] for line in journal.read_text().splitlines()],
+                                     ["wake-attempt", "wake-skipped"])
+                else:
+                    self.assertEqual(sent_keys, [])
+                    self.assertEqual([json.loads(line)["status"] for line in journal.read_text().splitlines()],
+                                     ["wake-skipped"])
+
+    def test_codex_and_non_codex_mixed_dispatch_regression(self):
+        now = 1_000_000
+        with tempfile.TemporaryDirectory() as root:
+            state_dir = pathlib.Path(root)
+            journal = state_dir / "journal.jsonl"
+            state = {
+                "agents": {"h": {"kind": "codex", "expires": now + 600}},
+                "messages": [
+                    {"message_id": "m-codex", "created": now - 5, "status": "queued", "to": "wc", "from": "h"},
+                    {"message_id": "m-agy", "created": now - 5, "status": "queued", "to": "wa", "from": "h"},
+                    {"message_id": "m-hl", "created": now - 5, "status": "queued", "to": "wh", "from": "h"},
+                ],
+            }
+            (state_dir / "state.json").write_text(json.dumps(state))
+            workers = mod["Roster"]()
+            workers["wc"] = ("%2", "codex", 5, "/wt-c", "t1")
+            workers["wa"] = ("%3", "agy", 6, "/wt-a", "t2")
+            workers["wh"] = ("%4", "headless-waiting", 7, "/wt-h", "t3")
+            group = [("h", workers, ("%1", "codex", 4, "/head", "head"))]
+            seen, last = set(), {"health:h": now + 9999, "h": now}
+            sent_keys, agy_draft = [], [None]
+            def tm(cmd, *args):
+                pane = args[1] if len(args) > 1 and args[0] in ("-t", "-pt") else ""
+                if cmd == "display-message":
+                    return "0" if pane == "%2" else "%3|0|0|worker|%1|%1|120"
+                if cmd == "capture-pane":
+                    if pane == "%2":
+                        return "› Ask Codex to do anything"
+                    return f"│ > {agy_draft[0]} │" if agy_draft[0] is not None else "│ > Type your message... │"
+                if cmd == "send-keys":
+                    sent_keys.append(args)
+                    if len(args) >= 4 and args[2] == "-l":
+                        agy_draft[0] = args[3]
+                return ""
+            exe = Mock()
+            exe.name = "codex"
+            exe.stat.return_value.st_uid = 0
+            exe.is_relative_to.return_value = True
+            queue = Mock(return_value=Mock(returncode=0))
+            fake_native = Mock(descendant=Mock(return_value=True))
+            with patch.dict(env, STATE=state_dir, JOURNAL=journal,
+                            API={"mios_worker_launch": fake_native},
+                            blockers=Mock(return_value=[]), deadlines=Mock(return_value=[]),
+                            refresh_review=Mock(return_value=None), wake_stalled=Mock(),
+                            recipients=Mock(return_value=group), chat=Mock(return_value="uuid"), tm=tm), \
+                 patch.object(env["time"], "time", return_value=now), \
+                 patch.object(env["time"], "sleep", Mock()), \
+                 patch.object(pathlib.Path, "resolve", return_value=exe), \
+                 patch.object(env["subprocess"], "run", queue):
+                mod["dispatch"](state, seen, last)
+            queue.assert_called_once()
+            self.assertEqual(queue.call_args.kwargs["cwd"], "/wt-c")
+            self.assertEqual(sent_keys, [("-t", "%3", "-l", TEXT), ("-t", "%3", "Enter")])
+            self.assertEqual(len(seen), 1)
+
+    def test_non_codex_dispatch_delayed_echo_and_poll_abort(self):
+        now = 1_000_000
+        idle_screen = "│ > Type your message... │"
+        for scenario in ("delayed_echo", "busy_during_poll"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
+                state_dir = pathlib.Path(root)
+                journal = state_dir / "journal.jsonl"
+                state = {
+                    "agents": {"h": {"kind": "agy", "expires": now + 600},
+                               "w": {"kind": "claude", "expires": now + 600}},
+                    "messages": [{"message_id": "m1", "created": now - 5, "status": "queued", "to": "w", "from": "h"}],
+                }
+                workers = mod["Roster"]()
+                workers["w"] = ("%2", "claude", 5, "/wt", "task-1")
+                group = [("h", workers, ("%1", "agy", 4, "/head", "head"))]
+                seen, last = set(), {"health:h": now + 9999, "h": now}
+                sent_keys, draft, poll_calls = [], [None], [0]
+                def tm(cmd, *args):
+                    if cmd == "display-message":
+                        return "%2|0|0|worker|%1|%1|120"
+                    if cmd == "capture-pane":
+                        if draft[0] is None:
+                            return idle_screen
+                        poll_calls[0] += 1
+                        if scenario == "delayed_echo":
+                            return f"│ > {draft[0]} │" if poll_calls[0] >= 3 else idle_screen
+                        return "Allow once\n│ > Type your message... │" if poll_calls[0] >= 2 else idle_screen
+                    if cmd == "send-keys":
+                        sent_keys.append(args)
+                        if len(args) >= 4 and args[2] == "-l":
+                            draft[0] = args[3]
+                    return ""
+                with patch.dict(env, STATE=state_dir, JOURNAL=journal,
+                                API={"mios_worker_launch": None},
+                                blockers=Mock(return_value=[]), deadlines=Mock(return_value=[]),
+                                refresh_review=Mock(return_value=None), wake_stalled=Mock(),
+                                recipients=Mock(return_value=group), tm=tm), \
+                     patch.object(env["time"], "time", return_value=now), \
+                     patch.object(env["time"], "sleep", Mock()):
+                    mod["dispatch"](state, seen, last)
+                events = [json.loads(line)["status"] for line in journal.read_text().splitlines()]
+                if scenario == "delayed_echo":
+                    self.assertEqual(poll_calls[0], 4)
+                    self.assertEqual(len(sent_keys), 2)
+                    self.assertEqual(sent_keys[1], ("-t", "%2", "Enter"))
+                    self.assertEqual(events, ["wake-attempt", "wake-submitted"])
+                else:
+                    self.assertEqual(poll_calls[0], 2)
+                    self.assertEqual(len(sent_keys), 1)
+                    self.assertEqual(events, ["wake-attempt", "wake-unverified"])
+
+
+
 # Per-kind relay wake against a private tmux server and stub clients; never a live pane.
 WORKSPACE = cfg["mcp"]["tmux"]["workspace"]
 POLICY = WORKSPACE["dispatch"]
