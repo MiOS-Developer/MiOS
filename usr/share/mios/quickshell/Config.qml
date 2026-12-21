@@ -397,6 +397,9 @@ QS.ShellRoot {
         keyboardVisible: Object.keys(shellRoot.oskDocks).length > 0
         onActiveChanged: shellRoot.oskDismissed = false   // a close holds only while the same field has focus
     }
+    // The docks reach the bridge through this alias: inside MiOS.Sidebar `oskBridge: oskBridge` names the dock's own
+    // property, not this id (PS5 canary 2026-12-21: the dock got null and the d-pad and typing did nothing).
+    readonly property alias fieldBridge: oskBridge
     property bool oskManual: false
     property bool oskDismissed: false
     readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.active && oskBridge.local
@@ -526,7 +529,7 @@ QS.ShellRoot {
                 screen: modelData
                 shellState: workspaceState
                 reveal: edgeReveal
-                oskBridge: oskBridge
+                oskBridge: shellRoot.fieldBridge
                 fieldKeyboard: shellRoot.oskShown
                 onFieldKeyboardClosed: shellRoot.setOsk(false)
                 onKeyboardShownChanged: shellRoot.setDockKeyboard(outputScope.outputName, keyboardShown)

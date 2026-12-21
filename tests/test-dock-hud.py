@@ -181,6 +181,9 @@ def osk_toggle_user_tier(ref=None):
         p.append("the open keyboard does not reserve its height, so tiled windows do not make room")
     if '"osk", "serve"' not in bridge or "commit:" not in bridge:
         p.append("the text-field keyboard does not type through the input-method bridge")
+    # Inside MiOS.Sidebar a bare `oskBridge` names the dock's own property, so the bridge goes through the alias.
+    if "oskBridge: shellRoot.fieldBridge" not in config or "alias fieldBridge: oskBridge" not in config:
+        p.append("the docks do not get the input-method bridge (a bare oskBridge: oskBridge binds the dock's own property)")
     if 'target: "osk"' not in config or "fieldKeyboard: shellRoot.oskShown" not in config or "MiOS.Osk " in config:
         p.append("no manual toggle (quickshell ipc call osk toggle), the docks do not get the keyboard, or a separate keyboard panel is back")
     return p

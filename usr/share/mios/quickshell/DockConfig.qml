@@ -56,7 +56,7 @@ Singleton {
     readonly property bool oskOnExpand: oskEnabled && oskShow.split("+").indexOf("expanded") >= 0
     readonly property bool oskOnTouch: oskEnabled && oskShow.split("+").indexOf("touch") >= 0
     // The dock keyboard over a focused text field (Sidebar.qml): opened automatically only with `auto` (and no typing keyboard).
-    readonly property bool oskAuto: oskEnabled && bool(osk, "auto", false)
+    readonly property bool oskAuto: oskEnabled && bool(osk, "auto", true)
     readonly property var oskRepeat: {
         const v = osk.nav_repeat_ms
         return Array.isArray(v) && v.length === 2 && v.every(n => typeof n === "number" && n > 0) ? v : [450, 45]
