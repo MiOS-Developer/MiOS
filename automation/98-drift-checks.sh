@@ -5011,7 +5011,7 @@ check_native_twinless() {
         return; }
     local ids; ids="$("$bin" drift-check --list 2>&1 | sed -nE 's/^[[:space:]]*[0-9]+\.[[:space:]]+(check_[a-z0-9_]+)[[:space:]].*/\1/p')"
     [[ -n "$ids" ]] || { _violation "miosd drift-check --list named no Check -- an empty registry is not a pass"; return; }
-    local twins; twins="$(sed -n '/^main() {/,/^}/p' "$_self_dir/$(basename "$_self")" | sed -nE 's/^[[:space:]]+(check_[a-z0-9_]+)[[:space:]]*$/\1/p')"
+    local twins; twins="$(sed -n '/^main() {/,/^}/p' "$_self_dir/$(basename "$_self")" | sed -nE 's/^[[:space:]]+(_run_check[[:space:]]+)?(check_[a-z0-9_]+)[[:space:]]*$/\2/p')"
     local id out ran=0 twinned=0
     for id in $ids; do
         if grep -qxF -- "$id" <<<"$twins"; then twinned=$((twinned + 1)); continue; fi
