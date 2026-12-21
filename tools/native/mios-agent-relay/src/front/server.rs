@@ -1,36 +1,568 @@
 // AI-hint: The MiOS MCP application: which tools each session sees and where every call goes.
 // AI-related: usr/libexec/mios/mios-mcp-server
-#![allow(unused_imports, dead_code)]
-use super::common::*;
-use crate::{arr, obj};
-use mios_runtime::support::{self, Json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex},
-    time::Duration,
+use super::{
+    catalog,
+    common::*,
+    dispatch, ext, federation, headctx, mail,
+    names::TOOL_NAMES,
+    nested::Sessions,
+    observe::{workspace_inventory, ObservationCache},
+    proto::{valid_resource, Ctx, Handler},
+    relay, worker,
 };
+use crate::{arr, obj};
+use mios_runtime::support::Json;
+use std::{collections::BTreeSet, path::Path, sync::Arc};
+
+/// Rows of the terminal and workspace tools; "AGENTS" stands for the catalogued CLI names.
+const TERMINAL_ROWS: &str = r#"[
+ {
+  "name": "mios_tmux_session_open",
+  "description": "Open a private MiOS terminal session. Over HTTP every terminal tool needs the returned capability as its session argument; keep it private and close the session when finished.",
+  "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+ },
+ {
+  "name": "mios_tmux_session_close",
+  "description": "Reclaim an idle private terminal session and its panes.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {"session": {"type": "string"}},
+   "required": ["session"],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "mios_tmux_nested_workflow",
+  "description": "Run a global SSOT agent in a proven-free private tmux slot; returns exit/timeout receipts and unverified translated frames. Sends no relay message: use mios_agent_send/receive/ack. Its private HOME gets MCP config, no credentials or leases.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "agent": {"type": "string", "enum": ["AGENTS"], "description": "SSOT agent to run."},
+    "task": {"type": "string", "description": "Task or command instruction."},
+    "branch": {
+     "type": "string",
+     "description": "Target git branch; cloud agents must match branch_rule (e.g. cloud/<purpose>)."
+    },
+    "env_id": {"type": "string", "description": "Cloud environment ID (e.g. codex-cloud)."},
+    "repo": {"type": "string", "description": "owner/repo for cloud agents (jules, gh-agent-task)."},
+    "base": {"type": "string", "description": "Base branch for cloud execution (default: main)."},
+    "agent_session": {"type": "string", "description": "Target subagent session identifier."},
+    "task_id": {"type": "string", "description": "Target subagent task identifier."},
+    "display_title": {
+     "type": "string",
+     "maxLength": 96,
+     "description": "Short safe label for the TeamXOS title ticker; never raw prompt text or secrets."
+    },
+    "id": {"type": "string", "description": "Target subagent identifier."},
+    "slot": {
+     "type": "integer",
+     "description": "Helper slot; busy or unverified panes are refused. Omit for a proven free slot."
+    },
+    "worktree": {"type": "string", "description": "Absolute path of this worker's exclusive worktree."},
+    "parent_agent_id": {"type": "string", "description": "Head agent_id, exported as MIOS_PARENT_AGENT_ID."},
+    "worker_agent_id": {"type": "string", "description": "Worker agent_id, exported as MIOS_WORKER_AGENT_ID."},
+    "timeoutSeconds": {"type": "integer", "description": "Execution timeout in seconds (default: [mcp.tmux].timeout_s)."},
+    "translate_output": {"type": "boolean", "description": "Normalize output frames via loop_translate (default true)."},
+    "session": {"type": "string"}
+   },
+   "required": ["agent", "task"],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "agent": {"type": "string"},
+    "slot": {"type": "integer"},
+    "visible": {"type": "boolean"},
+    "paneId": {"type": ["string", "null"]},
+    "windowId": {"type": ["string", "null"]},
+    "owner": {"type": ["string", "null"]},
+    "worktree": {"type": ["string", "null"]},
+    "parentAgentId": {"type": ["string", "null"]},
+    "workerAgentId": {"type": ["string", "null"]},
+    "status": {
+     "type": "string",
+     "enum": ["completed", "failed"],
+     "description": "Process completion only; no task or message delivery certification."
+    },
+    "exitCode": {"type": ["integer", "null"]},
+    "timedOut": {"type": "boolean"},
+    "duration_s": {"type": "number", "description": "Execution duration in seconds."},
+    "receiptVerified": {"type": "boolean"},
+    "output": {"type": "string"},
+    "communication": {
+     "type": "object",
+     "properties": {
+      "status": {"type": "string", "enum": ["not_requested"]},
+      "message_id": {"type": "null"},
+      "acknowledged": {"type": "boolean", "enum": [false]},
+      "replyReceived": {"type": "boolean", "enum": [false]}
+     },
+     "required": ["status", "message_id", "acknowledged", "replyReceived"],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "agent",
+    "slot",
+    "visible",
+    "paneId",
+    "windowId",
+    "owner",
+    "status",
+    "exitCode",
+    "timedOut",
+    "duration_s",
+    "receiptVerified",
+    "output",
+    "communication"
+   ]
+  }
+ },
+ {
+  "name": "mios_workspace_slots",
+  "description": "Read-only view of this head's live MiOS AI workspace: head pane, owned worker slots (fleet parked=true: off canvas, still attached) and reserved empty Agents canvas panes.",
+  "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}, "additionalProperties": false}
+ },
+ {
+  "name": "mios_workspace_release_slot",
+  "description": "Release an idle head-owned native worker slot (or 'all' idle slots) via verified owner/PID witness, restoring the empty Agents canvas or collapsing the Fibonacci worker spiral.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "slot": {
+     "oneOf": [{"type": "integer"}, {"type": "string", "enum": ["all"]}],
+     "description": "Slot number to release, or 'all'."
+    },
+    "session": {"type": "string"}
+   },
+   "required": ["slot"],
+   "additionalProperties": false
+  }
+ }
+]"#;
 
 /// Python's _sdk_server handler; owns the sessions, federation and inventory until `close`.
 pub struct App {
-    _private: (),
+    terminal_only: bool,
+    http: bool,
+    /// None for the remote agent control application, which has no other tools.
+    sessions: Option<Arc<Sessions>>,
+    federation: Option<Arc<federation::Federation>>,
+    inventory: Option<Arc<ObservationCache>>,
 }
+
 impl App {
-    pub fn new(_terminal_only: bool, _http: bool, _agent_control: bool) -> Res<Arc<App>> {
-        unported()
+    pub fn new(terminal_only: bool, http: bool, agent_control: bool) -> Res<Arc<App>> {
+        let mut app = App {
+            terminal_only,
+            http,
+            sessions: None,
+            federation: None,
+            inventory: None,
+        };
+        if agent_control {
+            return Ok(Arc::new(app));
+        }
+        let data = config()?;
+        let tmux = data.at("mcp.tmux").cloned().unwrap_or(obj! {});
+        app.sessions = Some(Sessions::new(tmux)?);
+        // Caller-owned servers run as this caller, never from the agent-pipe's terminal-only child.
+        if let Some(members) = (!terminal_only).then(|| federation::open(http)).flatten() {
+            let bound = |key: &str| match need(&data, key)? {
+                Json::Int(value) if *value > 0 => Ok(*value as u64),
+                _ => fail(format!("[{key}] must be a positive integer")),
+            };
+            let cache = ObservationCache::new(
+                Some(members.clone()),
+                bound("mcp.agents.observation.refresh_s")?,
+                bound("mcp.agents.max_state_bytes")? as usize,
+            );
+            members.start_background();
+            cache.start_background();
+            (app.federation, app.inventory) = (Some(members), Some(cache));
+        }
+        Ok(Arc::new(app))
     }
+
     pub fn close(&self) {
-        unported()
+        if let Some(inventory) = &self.inventory {
+            inventory.close();
+        }
+        if let Some(federation) = &self.federation {
+            federation.close();
+        }
+        if let Some(sessions) = &self.sessions {
+            sessions.close();
+        }
+    }
+
+    /// The federation, when it serves this kind of request.
+    fn members(&self, ctx: &Ctx) -> Option<&federation::Federation> {
+        let members = self.federation.as_deref()?;
+        members.serves(ctx.http.is_some()).then_some(members)
+    }
+
+    fn local_worker_tools(&self, ctx: &Ctx) -> bool {
+        catalog::local_worker_tools(self.terminal_only, self.http, ctx.http.is_some())
+    }
+
+    fn rows(&self, ctx: &Ctx, sessions: &Sessions, catalog: Vec<Json>) -> Res<Vec<Json>> {
+        let mut rows = catalog::with_output_schema(catalog);
+        if !catalog::scope_uses_workspace_only() {
+            sessions.default.start()?;
+            rows.extend(sessions.default.tools().into_iter().map(with_session));
+        }
+        if sessions.enabled() {
+            rows.extend(terminal_rows(&agent_cli_config()?)?);
+        }
+        rows.extend(relay::agent_relay_tools()?);
+        if !self.terminal_only {
+            rows.extend(relay::translation_tools());
+        }
+        let local = self.local_worker_tools(ctx);
+        if local {
+            rows.extend(worker::tool_rows());
+        }
+        if let Some(members) = self.members(ctx) {
+            let native: BTreeSet<String> = rows.iter().map(|row| row.s("name").into()).collect();
+            rows.extend(members.tool_rows(&native, false));
+        }
+        if local {
+            rows = mail::project_relay_rows(rows)?;
+        }
+        rows.retain(|row| catalog::scope_allows(row.s("name")));
+        relay::annotate_static(&mut rows);
+        rows.sort_by(|a, b| a.s("name").cmp(b.s("name")));
+        Ok(rows)
+    }
+
+    fn agent_tool(&self, ctx: &Ctx, name: &str, args: &Json) -> Res<Json> {
+        let mut data = if self.local_worker_tools(ctx) {
+            dispatch::relay_call(name, args)?
+        } else {
+            relay::agent_relay_call(name, args)?
+        };
+        let global = !args.has("scope") || args.s("scope") == "global";
+        if name == "mios_agent_observe" && global {
+            if let Some(inventory) = &self.inventory {
+                data = inventory.snapshot(&data);
+            }
+            data = workspace_inventory(data, &relay::agent_relay_directory()?, None);
+        }
+        if name == "mios_agent_list" {
+            let merged = workspace_inventory(data.clone(), &relay::agent_relay_directory()?, None);
+            for key in [
+                "agents",
+                "workspace_workers",
+                "workspace_total",
+                "workspace_partial",
+                "workspace_peer_status",
+            ] {
+                if let Some(value) = merged.get(key) {
+                    data.put(key, value);
+                }
+            }
+        }
+        Ok(answer(data.compact(false, false), data, false))
     }
 }
-/// The --federation-status receipt.
+
+/// Terminal calls; the capability they need over HTTP is described once, by mios_tmux_session_open.
+fn terminal_tool(sessions: &Arc<Sessions>, name: &str, args: &Json, http: bool) -> Res<Json> {
+    let data = match name {
+        "mios_tmux_session_open" if args.truthy() => {
+            return fail("session_open accepts no arguments")
+        }
+        "mios_tmux_session_open" => sessions.open()?,
+        "mios_tmux_session_close" => {
+            if args.rows().len() != 1 || !args.has("session") {
+                return fail("session_close requires only session");
+            }
+            sessions.retire(args.s("session"))?;
+            obj! { "closed" => true }
+        }
+        "mios_tmux_nested_workflow" => sessions.nested_workflow(args, http)?,
+        "mios_workspace_slots" => sessions.workspace_slots(args, http)?,
+        "mios_workspace_release_slot" => sessions.release_workspace_slot(args, http)?,
+        _ => return sessions.call(name, args, http),
+    };
+    let failed = name == "mios_tmux_nested_workflow" && data.s("status") == "failed";
+    Ok(told(data, failed))
+}
+
+fn terminal_rows(clis: &Json) -> Res<Vec<Json>> {
+    let mut names: Vec<&str> = clis.list("tools").iter().map(|row| row.s("name")).collect();
+    names.sort_unstable();
+    let names = names.to_json().dumps(false, true);
+    match Json::parse(&TERMINAL_ROWS.replace(r#"["AGENTS"]"#, &names))? {
+        Json::List(rows) => Ok(rows),
+        _ => fail("terminal tool rows are not a list"),
+    }
+}
+
+/// The row with the optional session capability among its arguments.
+fn with_session(mut row: Json) -> Json {
+    let mut schema = row.get("inputSchema").cloned().unwrap_or(obj! {});
+    let mut properties = schema.get("properties").cloned().unwrap_or(obj! {});
+    properties.put("session", obj! { "type" => "string" });
+    schema.put("properties", properties);
+    row.put("inputSchema", schema);
+    row
+}
+
+fn answer(text: String, data: Json, failed: bool) -> Json {
+    said(&text, failed).with(&obj! { "structuredContent" => data })
+}
+fn told(data: Json, failed: bool) -> Json {
+    answer(data.dumps(false, true), data, failed)
+}
+fn said(text: &str, failed: bool) -> Json {
+    obj! { "content" => arr![obj! { "type" => "text", "text" => text }], "isError" => failed }
+}
+fn refused(error: impl std::fmt::Display) -> Json {
+    said(&error.to_string(), true)
+}
+/// The client learns only that the request failed; the reason goes to stderr.
+fn internal(error: Fail) -> RpcError {
+    eprintln!("[mios-mcp] request failed: {error}");
+    rpc_error(-32603, "Internal server error")
+}
+
+impl Handler for App {
+    fn list_tools(&self, ctx: &Ctx) -> Result<Json, RpcError> {
+        let Some(sessions) = &self.sessions else {
+            let found = relay::agent_control_call("control_catalog", obj! {}).map_err(internal)?;
+            return Ok(obj! { "tools" => found.list("tools") });
+        };
+        let catalog = if self.terminal_only {
+            Vec::new()
+        } else {
+            catalog::handle_tools_list()?
+        };
+        let rows = self.rows(ctx, sessions, catalog).map_err(internal)?;
+        Ok(obj! { "tools" => rows })
+    }
+
+    fn call_tool(&self, ctx: &Ctx, name: &str, arguments: Json) -> Result<Json, RpcError> {
+        let args = if arguments.truthy() {
+            arguments
+        } else {
+            obj! {}
+        };
+        let Some(sessions) = &self.sessions else {
+            let user = ctx
+                .http
+                .as_ref()
+                .and_then(|http| http.control_user.as_ref());
+            let Some(user) = user.filter(|user| !user.is_empty()) else {
+                return Ok(refused("remote control denied"));
+            };
+            let fields = obj! { "user" => user, "tool" => name, "arguments" => args };
+            return Ok(match relay::agent_control_call("control", fields) {
+                Ok(data) => {
+                    let failed = data.has("error");
+                    told(data, failed)
+                }
+                Err(_) => refused("remote control backend unavailable"),
+            });
+        };
+        if verified_workspace().is_some_and(|held| workspace_witness() != Some(held)) {
+            return Ok(refused("Workspace identity changed"));
+        }
+        if !catalog::scope_allows(name) {
+            let scope = catalog::tool_scope();
+            return Ok(refused(format!(
+                "{name} is outside MIOS_MCP_TOOL_SCOPE={scope}"
+            )));
+        }
+        if TOOL_NAMES.contains(&name) {
+            if !self.local_worker_tools(ctx) {
+                return Ok(refused("Native worker tools require local witnessed stdio"));
+            }
+            let data = worker::call(name, &args);
+            let failed = data.s("state") == "blocked";
+            return Ok(told(data, failed));
+        }
+        if let Some(members) = self.members(ctx).filter(|members| members.may_own(name)) {
+            if !members.owns(name) {
+                // Called before a listing: list now, so the routes exist and a native name wins.
+                self.list_tools(ctx)?;
+            }
+            if members.owns(name) {
+                return Ok(members.call(name, &args));
+            }
+        }
+        if name == "translate_frames" {
+            return Ok(ext::translate(&args).map_or_else(refused, |data| told(data, false)));
+        }
+        if name.starts_with("mios_agent_") {
+            return Ok(self.agent_tool(ctx, name, &args).unwrap_or_else(refused));
+        }
+        if name.starts_with("mios_tmux_")
+            || ["mios_workspace_slots", "mios_workspace_release_slot"].contains(&name)
+        {
+            let done = terminal_tool(sessions, name, &args, ctx.http.is_some());
+            return Ok(done.unwrap_or_else(refused));
+        }
+        if self.terminal_only {
+            return Ok(refused("unknown terminal tool"));
+        }
+        let confirm = catalog::elicit_confirm_tools();
+        if let Some(refusal) = catalog::elicit_gate(ctx.elicit.as_deref(), name, &confirm) {
+            return Ok(refused(refusal));
+        }
+        let without = ctx.http.as_ref().map_or("", |http| &http.without);
+        Ok(catalog::handle_tools_call(name, &args, without)
+            .unwrap_or_else(|error| refused(error.message)))
+    }
+
+    fn has_resources(&self) -> bool {
+        !self.terminal_only && self.sessions.is_some()
+    }
+
+    fn list_resources(&self, _ctx: &Ctx) -> Result<Json, RpcError> {
+        let mut rows = catalog::handle_resources_list()?;
+        rows.retain(|row| {
+            let valid = valid_resource(row);
+            if !valid {
+                eprintln!("[mios-mcp] skipped invalid resource: {:?}", row.s("uri"));
+            }
+            valid
+        });
+        rows.sort_by(|a, b| a.s("uri").cmp(b.s("uri")));
+        Ok(obj! { "resources" => rows })
+    }
+
+    fn read_resource(&self, _ctx: &Ctx, uri: &str) -> Result<Json, RpcError> {
+        Ok(obj! { "contents" => catalog::handle_resources_read(uri)? })
+    }
+}
+
+/// The --federation-status receipt: every member is started once and listed, which also refreshes its cached catalog.
 pub fn federation_status() -> Json {
-    unported()
+    let Some(members) = federation::open(false) else {
+        return obj! { "enabled" => false, "servers" => arr![], "tools" => arr![] };
+    };
+    let rows = members.tool_rows(&BTreeSet::new(), true);
+    let mut names: Vec<&str> = rows.iter().map(|row| row.s("name")).collect();
+    names.sort_unstable();
+    let status = obj! { "enabled" => true }.with(&members.status());
+    members.close();
+    status.with(&obj! { "tools" => names })
 }
+
 /// "workspace_head", "workspace_worker" or None, from kernel and tmux evidence.
+/// A scope only restricts access; it never proves an identity.
 pub fn workspace_witness() -> Option<String> {
-    unported()
+    if let Some((_, row)) = headctx::find_worker().ok()? {
+        let root = Path::new(row.s("worktree"));
+        let inside =
+            root.canonicalize().ok()? == root && std::env::current_dir().ok()?.starts_with(root);
+        return inside.then(|| "workspace_worker".into());
+    }
+    let head = headctx::head_context(false).ok()?;
+    let bound = head.get("head_worktree").is_some_and(Json::truthy);
+    bound.then(|| "workspace_head".into())
 }
-pub fn bind_workspace_stdio(_http: bool) {
-    unported()
+
+pub fn bind_workspace_stdio(http: bool) {
+    set_verified_workspace(None);
+    if http {
+        return;
+    }
+    let add = |scope: &str| {
+        if !catalog::active_scopes().iter().any(|held| held == scope) {
+            catalog::add_scope(scope);
+        }
+    };
+    let role = env("MIOS_AGENT_ROLE").filter(|role| role == "worker" || role == "head");
+    if env("MIOS_WORKER_LAUNCH_ID").is_some() {
+        add("workspace_worker");
+    } else if let Some(role) = role {
+        add(&format!("workspace_{role}"));
+    }
+    let scopes = catalog::active_scopes();
+    let scoped = scopes
+        .iter()
+        .any(|scope| scope == "workspace_head" || scope == "workspace_worker");
+    if !scoped && env("TMUX_PANE").is_none() {
+        return;
+    }
+    let witness = workspace_witness();
+    set_verified_workspace(witness.clone());
+    if let Some(role) = witness {
+        add(&role);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ledger, proto::HttpInfo};
+    use super::*;
+
+    fn app(terminal_only: bool) -> App {
+        App {
+            terminal_only,
+            http: false,
+            sessions: None,
+            federation: None,
+            inventory: None,
+        }
+    }
+    fn ctx(http: Option<HttpInfo>) -> Ctx {
+        Ctx {
+            http,
+            elicit: None,
+            cancelled: Default::default(),
+        }
+    }
+
+    #[test]
+    fn terminal_rows_are_the_ones_the_python_lists() {
+        let clis = obj! { "tools" => arr![obj! { "name" => "b" }, obj! { "name" => "a" }] };
+        assert_eq!(
+            ledger::digest(&Json::List(terminal_rows(&clis).unwrap())),
+            "2ab3376ae22a7922677a0cb76f49bdf9c8ee23eff792f3905f42333813060a84"
+        );
+    }
+
+    #[test]
+    fn a_terminal_row_gains_the_session_argument() {
+        let bare = obj! { "name" => "t", "inputSchema" => obj! { "type" => "object" } };
+        assert_eq!(
+            with_session(bare).dumps(false, true),
+            r#"{"name": "t", "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}}}"#
+        );
+        let held = obj! { "inputSchema" => obj! {
+            "properties" => obj! { "slot" => obj! {} }, "required" => arr!["slot"],
+        } };
+        assert_eq!(
+            with_session(held).dumps(false, true),
+            r#"{"inputSchema": {"properties": {"slot": {}, "session": {"type": "string"}}, "required": ["slot"]}}"#
+        );
+    }
+
+    #[test]
+    fn answers_carry_the_text_the_python_writes() {
+        assert_eq!(
+            told(obj! { "status" => "failed", "output" => "é" }, true).dumps(false, false),
+            r#"{"content": [{"type": "text", "text": "{\"status\": \"failed\", \"output\": \"\\u00e9\"}"}], "isError": true, "structuredContent": {"status": "failed", "output": "é"}}"#
+        );
+    }
+
+    #[test]
+    fn remote_control_needs_the_user_the_gateway_named() {
+        let denied =
+            r#"{"content": [{"type": "text", "text": "remote control denied"}], "isError": true}"#;
+        let unnamed = HttpInfo {
+            control_user: Some(String::new()),
+            ..Default::default()
+        };
+        for http in [None, Some(HttpInfo::default()), Some(unnamed)] {
+            let reply = app(false).call_tool(&ctx(http), "x", obj! {}).unwrap();
+            assert_eq!(reply.dumps(false, false), denied);
+        }
+        assert!(!app(false).has_resources());
+    }
 }
