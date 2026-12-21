@@ -12,8 +12,14 @@ public class MiOSKeyboardGlassTest {
     }
 
     @Test public void idleModifiersAndSelectedKeysUseDesktopOpacity() {
-        assertEquals(0x12FFFFFF, MiOSKeyboardGlass.keyFill(-1, -1, 14, false, false));
-        assertEquals(0x24FFFFFF, MiOSKeyboardGlass.keyFill(-1, -1, 14, true, false));
-        assertEquals(0xA6D4A98F, MiOSKeyboardGlass.keyFill(-1, 0xFFD4A98F, 14, true, true));
+        assertEquals(0x12FFFFFF, MiOSKeyboardGlass.keyFill(-1, -1, 14, 65, false, false));
+        assertEquals(0x24FFFFFF, MiOSKeyboardGlass.keyFill(-1, -1, 14, 65, true, false));
+        assertEquals(0xA6D4A98F, MiOSKeyboardGlass.keyFill(-1, 0xFFD4A98F, 14, 65, true, true));
+    }
+
+    @Test public void customShellSelectionAndPanelAlphaAreNotHardCoded() {
+        assertEquals(0x40D4A98F, MiOSKeyboardGlass.keyFill(-1, 0xFFD4A98F, 14, 25, true, true));
+        assertEquals(0x38363450, MiOSKeyboardGlass.panelFill(0xFF363450, 22, false));
+        assertEquals(0xFF363450, MiOSKeyboardGlass.panelFill(0xFF363450, 22, true));
     }
 }

@@ -40,6 +40,7 @@ public final class MiOSKeyboardView extends View {
         final float flex;
         final boolean modifier;
         final RectF rect = new RectF();
+        final Path contour = new Path();
 
         Key(String label, String key, float flex, boolean modifier) {
             this.label = label;
@@ -121,7 +122,7 @@ public final class MiOSKeyboardView extends View {
 
     public void setTokens(MiOSThemeTokens t) {
         tokens = t;
-        panelGlass = MiOSGlassDrawable.pill(t, MiOSGlassDrawable.Variant.STANDARD);
+        panelGlass = MiOSGlassDrawable.pill(t, MiOSGlassDrawable.Variant.KEYBOARD);
         requestLayout();
         layoutKeys(getWidth(), getHeight());
         invalidate();
@@ -250,6 +251,8 @@ public final class MiOSKeyboardView extends View {
                 float left = x0 + Math.round(start * unit) + i * g;
                 float right = x0 + Math.round((start + k.flex) * unit) + i * g;
                 k.rect.set(left, y, right, y + rowH);
+                float r = MiOSKeyboardGlass.keyRadius(k.rect.width(), k.rect.height(), tokens.cornerRadiusPx);
+                MiOSGlassDrawable.buildContour(k.contour, k.rect, r, tokens.cornerPower);
                 start += k.flex;
             }
             y += rowH + g;
@@ -285,19 +288,20 @@ public final class MiOSKeyboardView extends View {
                 if (k.rect.isEmpty()) continue;
                 boolean active = isActive(k);
                 boolean held = isHeld(k);
-                int accent = "symbols_toggle".equals(k.key) ? tokens.warn : tokens.accent;
-                int fill = MiOSKeyboardGlass.keyFill(tokens.textPrimary, held ? tokens.accent : accent,
-                        tokens.outlinePct, k.modifier, held || active);
-                if (tokens.reducedTransparency) {
-                    fill = MiOSGlassGeometry.compositeOver(tokens.surfaceSolid, fill);
+                // Android Portal's accent maps to the palette cursor; its panel maps to desktop accent.
+                int accent = "symbols_toggle".equals(k.key) ? tokens.accent : tokens.panel;
+                int fill = MiOSKeyboardGlass.keyFill(tokens.textPrimary, held ? tokens.panel : accent,
+                        tokens.outlinePct, tokens.keyboardSelectionPct, k.modifier, held || active);
+                if (tokens.reducedTransparency || !tokens.keyboardAcrylic) {
+                    fill = MiOSGlassGeometry.compositeOver(tokens.keyboardBg, fill);
                 }
                 keyPaint.setColor(fill);
-                float r = MiOSKeyboardGlass.keyRadius(k.rect.width(), k.rect.height(), tokens.cornerRadiusPx);
-                canvas.drawRoundRect(k.rect, r, r, keyPaint);
+                canvas.drawPath(k.contour, keyPaint);
                 // Idle desktop keys have no hairline; reserve outlines for active/held keys.
                 if (held || active) {
-                    linePaint.setColor(active ? accent : tokens.glassOutline);
-                    canvas.drawRoundRect(k.rect, r, r, linePaint);
+                    linePaint.setColor(active ? accent
+                            : MiOSGlassGeometry.withAlpha(tokens.subtle, tokens.outlinePct / 100f));
+                    canvas.drawPath(k.contour, linePaint);
                 }
 
                 String label = k.label;

@@ -220,6 +220,11 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
     out["inactive_opacity"] = round(_clamp(pick_num((decoration.get("inactive_opacity"),), 0.93), 0.0, 1.0), 4)
     out["dim_strength"] = round(_clamp(pick_num((decoration.get("dim_strength"),), 0.05), 0.0, 1.0), 4)
     out["fill_pct"] = pick_int((states.get("focused_pct"), shell.get("fill_opacity_pct")), 22)
+    # KeyboardLayout.qml uses the shell panel fill, not the Portal's focused
+    # surface override/contrast boost. The shared palette supplies its colors.
+    out["keyboard_panel_pct"] = pick_int((shell.get("fill_opacity_pct"),), 22)
+    out["keyboard_selection_pct"] = pick_int((shell.get("selection_opacity_pct"),), 65)
+    out["keyboard_acrylic"] = _table(data, "theme").get("acrylic") is not False
     out["outline_pct"] = pick_int((shell.get("outline_opacity_pct"),), 14)
     out["page_pct"] = pick_int((web.get("page_opacity_pct"),), 62)
     out["hover_pct"] = pick_int((pstyle.get("hover_mix_pct"), shell.get("hover_opacity_pct")), 9)
@@ -371,6 +376,7 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
 
     return {
         "mios_page_bg": c_page,
+        "mios_keyboard_bg": bg,
         "mios_system_bar_bg": bar_bg,
         "mios_surface_tint": c_tint,
         "mios_surface_solid": solid,
@@ -514,6 +520,9 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
         f'    <item name="mios_tint_alpha" format="float" type="dimen">{_fmt_float(glass["tint_alpha"])}</item>',
         f'    <item name="mios_glass_fill_pct" format="integer" type="integer">{glass["fill_pct"]}</item>',
         f'    <item name="mios_glass_outline_pct" format="integer" type="integer">{glass["outline_pct"]}</item>',
+        f'    <integer name="mios_keyboard_panel_pct">{glass["keyboard_panel_pct"]}</integer>',
+        f'    <integer name="mios_keyboard_selection_pct">{glass["keyboard_selection_pct"]}</integer>',
+        f'    <bool name="mios_keyboard_acrylic">{"true" if glass["keyboard_acrylic"] else "false"}</bool>',
         f'    <bool name="mios_is_dark_theme">{"true" if mode == "dark" else "false"}</bool>',
         "</resources>",
     ])

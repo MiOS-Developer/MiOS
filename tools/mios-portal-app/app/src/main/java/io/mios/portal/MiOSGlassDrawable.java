@@ -18,7 +18,7 @@ import android.graphics.drawable.Drawable;
 public final class MiOSGlassDrawable extends Drawable {
 
     public enum Variant {
-        STANDARD, RAISED, PRIMARY, SUBTLE, ACTIVE_TAB, DANGER
+        STANDARD, RAISED, PRIMARY, SUBTLE, ACTIVE_TAB, DANGER, KEYBOARD
     }
 
     private final MiOSThemeTokens tokens;
@@ -90,7 +90,8 @@ public final class MiOSGlassDrawable extends Drawable {
         float r = Math.max(0f, Math.min(radiusOverridePx >= 0f ? radiusOverridePx : tokens.cornerRadiusPx, maxR));
         buildContour(outerPath, rect, r, tokens.cornerPower);
 
-        if (drawElevation && !tokens.reducedTransparency) {
+        boolean opaque = tokens.reducedTransparency || (variant == Variant.KEYBOARD && !tokens.keyboardAcrylic);
+        if (drawElevation && !opaque) {
             int shadowBase = tokens.glassElevationShadow;
             for (int i = 3; i >= 1; i--) {
                 float expand = i * tokens.dp(1.2f);
@@ -109,7 +110,7 @@ public final class MiOSGlassDrawable extends Drawable {
         int saveCount = canvas.save();
         canvas.clipPath(outerPath);
 
-        if (tokens.reducedTransparency) {
+        if (opaque) {
             paint.reset();
             paint.setAntiAlias(true);
             paint.setStyle(Paint.Style.FILL);
@@ -170,7 +171,7 @@ public final class MiOSGlassDrawable extends Drawable {
             canvas.drawRect(rect, paint);
         }
 
-        if (!tokens.reducedTransparency && r > tokens.hairlinePx) {
+        if (!opaque && r > tokens.hairlinePx) {
             float half = tokens.hairlinePx * 1.1f;
             insetRect.set(rect.left + half, rect.top + half, rect.right - half, rect.bottom - half);
             buildContour(innerPath, insetRect, Math.max(0f, r - half), tokens.cornerPower);
@@ -200,7 +201,8 @@ public final class MiOSGlassDrawable extends Drawable {
             paint.setColor(applyAlpha(MiOSGlassGeometry.withAlpha(tokens.error, 0.55f)));
         } else {
             paint.setStrokeWidth(tokens.hairlinePx);
-            paint.setColor(applyAlpha(tokens.glassOutline));
+            paint.setColor(applyAlpha(variant == Variant.KEYBOARD
+                    ? MiOSGlassGeometry.withAlpha(tokens.subtle, tokens.outlinePct / 100f) : tokens.glassOutline));
         }
         canvas.drawPath(outerPath, paint);
     }
@@ -229,6 +231,7 @@ public final class MiOSGlassDrawable extends Drawable {
 
     private int resolveFillColor() {
         switch (variant) {
+            case KEYBOARD: return MiOSKeyboardGlass.panelFill(tokens.keyboardBg, tokens.keyboardPanelPct, false);
             case RAISED: return tokens.surfaceRaised;
             case PRIMARY: return MiOSGlassGeometry.withAlpha(tokens.primaryBg, 0.90f);
             case SUBTLE: return tokens.glassHover;
@@ -243,6 +246,7 @@ public final class MiOSGlassDrawable extends Drawable {
 
     private int resolveSolidBaseColor() {
         switch (variant) {
+            case KEYBOARD: return MiOSKeyboardGlass.panelFill(tokens.keyboardBg, tokens.keyboardPanelPct, true);
             case PRIMARY: return tokens.primaryBg;
             case ACTIVE_TAB: return MiOSGlassGeometry.compositeOver(tokens.surfaceSolid,
                     MiOSGlassGeometry.withAlpha(tokens.accent, 0.20f));
@@ -259,7 +263,7 @@ public final class MiOSGlassDrawable extends Drawable {
         return customAlpha >= 255 ? color : MiOSGlassGeometry.scaleAlpha(color, customAlpha / 255f);
     }
 
-    private static void buildContour(Path path, RectF bounds, float radius, float power) {
+    static void buildContour(Path path, RectF bounds, float radius, float power) {
         path.reset();
         float r = Math.max(0f, Math.min(radius, Math.min(bounds.width(), bounds.height()) / 2f));
         float k = MiOSGlassGeometry.superellipseHandle(power);
