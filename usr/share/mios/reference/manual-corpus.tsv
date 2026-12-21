@@ -23842,6 +23842,8 @@ tools/native/mios-bake-plan/tests/golden_parity.rs			1	11	c6ae8aeb3bd2	STAY	loca
 tools/native/mios-bake-plan/tests/golden_parity.rs			2	21	dd744b71d199	STAY	local-scoped		0				0
 tools/native/mios-bake-plan/tests/golden_parity.rs			2	37	e113978d37a4	STAY	ai-header		0				0
 tools/native/mios-bake-plan/tests/golden_parity.rs			2	19	f039862e1072	STAY	local-scoped		0				0
+tools/native/mios-bake-plan/tests/parity.rs			2	22	6cbff607c15d	STAY	local-scoped		0				0
+tools/native/mios-bake-plan/tests/parity.rs			2	16	d4fbe667ed93	STAY	ai-header		0				0
 tools/native/mios-browser/Cargo.toml			2	18	167ed85c6303	STAY	ai-header		0				0
 tools/native/mios-browser/src/main.rs			1	7	008106eec09d	STAY	local-scoped		0				0
 tools/native/mios-browser/src/main.rs			1	1	088da7c55756	STAY	inline-scoped		0				0
@@ -24130,6 +24132,7 @@ tools/native/mios-controls/src/validate.rs			3	48	d5c4dcccaad1	STAY	midsize-why	
 tools/native/mios-controls/src/validate.rs			2	21	ee95b505c582	STAY	local-scoped		0				0
 tools/native/mios-controls/src/validate.rs			3	48	f3b7785c8c24	STAY	midsize-why		0				0
 tools/native/mios-controls/src/workspace.rs			1	12	01a9c17766d5	STAY	local-scoped		0				0
+tools/native/mios-controls/src/workspace.rs			2	26	23f6af0a8141	STAY	midsize-why		0				0
 tools/native/mios-controls/src/workspace.rs			2	23	5a368f799cf2	STAY	ai-header		0				0
 tools/native/mios-controls/src/workspace.rs			1	10	6f4083e50056	STAY	local-scoped		0				0
 tools/native/mios-controls/src/workspace.rs			1	15	b0af37245f16	STAY	local-scoped		0				0
