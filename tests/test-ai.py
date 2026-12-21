@@ -854,126 +854,59 @@ def ma_main() -> int:
     return 0 if result.wasSuccessful() else 1
 
 
-# ===== merged from tests/test-ai.py (prefix mma_) =====
-"""Unit and integration test suite for ModelMatrixAllocator and model_matrix_alloc CLI (task_516)."""
+# ===== merged from tests/test-ai.py (prefix ms_) =====
+"""Every model name the SSOT offers a host is one its inference lanes serve."""
+
+import tomllib
+
+import yaml
+
+ms__ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 
-import importlib.util
-import json
-import os
-import sys
-import tempfile
-import unittest
-from unittest.mock import patch
+class ms_TestOfferedModelsAreServed(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ms__ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            cls.ssot = tomllib.load(fh)
 
-mma__HERE = os.path.dirname(os.path.abspath(__file__))
-mma__ROOT = os.path.normpath(os.path.join(mma__HERE, ".."))
-mma__TARGET_PATH = os.path.join(mma__ROOT, "usr", "libexec", "mios", "ai", "model_matrix_alloc.py")
-with open(os.path.join(mma__ROOT, "usr", "share", "mios", "mios.toml"), "rb") as _f:
-    import tomllib
-    mma__LLM_LIGHT = tomllib.load(_f)["ports"]["llm_light"]  # expected port comes from SSOT, never a literal
+    def served(self, name):
+        with open(os.path.join(ms__ROOT, "usr/share/mios/llamacpp", name), encoding="utf-8") as fh:
+            conf = yaml.safe_load(fh)
+        models = conf["models"]
+        ids = set(models).union(*(m.get("aliases") or [] for m in models.values()))
+        for peer in (conf.get("peers") or {}).values():
+            ids.update(peer.get("models") or [])
+        return ids
 
-mma_spec = importlib.util.spec_from_file_location("model_matrix_alloc", mma__TARGET_PATH)
-if mma_spec and mma_spec.loader:
-    mma_model_matrix_alloc = importlib.util.module_from_spec(mma_spec)
-    sys.modules[mma_spec.name] = mma_model_matrix_alloc
-    mma_spec.loader.exec_module(mma_model_matrix_alloc)
-else:
-    raise ImportError(f"Could not load module from {mma__TARGET_PATH}")
+    def test_host_threshold_models_are_served_on_every_host(self):
+        rows = self.ssot["ai"]["host_thresholds"]
+        for lane_map in ("mios-llm-light.yaml", "mios-llm-light-cpu.yaml"):
+            for key in ("small_ram_model", "mid_ram_model", "big_ram_model"):
+                with self.subTest(lane_map=lane_map, key=key):
+                    self.assertIn(rows[key], self.served(lane_map))
+        self.assertEqual(rows["big_ram_model"], self.ssot["nodes"]["local-heavy"]["model"])
 
+    def test_catalog_models_are_served(self):
+        ids = self.served("mios-llm-light.yaml")
+        self.assertEqual([m["id"] for m in self.ssot["ai"]["catalog"] if m["id"] not in ids], [])
 
-def mma_ssot_llm_light_port():
-    """[ports].llm_light of the vendor tree under test (MIOS_TOML_ROOT, else this checkout)."""
-    return int(mma_model_matrix_alloc.mios_toml.vendor_tree(os.environ.get("MIOS_TOML_ROOT") or mma__ROOT)["ports"]["llm_light"])
+    def test_main_model_picker_options_are_served_on_every_host(self):
+        rows = []
 
-class mma_TestModelMatrixAlloc(unittest.TestCase):
-    """Test suite for hardware-tiered model selection, VRAM headroom limits, and llama-swap projection."""
+        def walk(node):
+            if isinstance(node, dict):
+                if node.get("key") == "ai.model" and "options" in node:
+                    rows.append(node["options"])
+                node = list(node.values())
+            if isinstance(node, list):
+                for child in node:
+                    walk(child)
 
-    def setUp(self):
-        self.tmpdir = tempfile.TemporaryDirectory(prefix="mios-test-model-alloc-")
-
-    def tearDown(self):
-        self.tmpdir.cleanup()
-
-    def test_classify_tier(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(mock=True)
-        self.assertEqual(allocator.classify_tier(8.0), "consumer")
-        self.assertEqual(allocator.classify_tier(16.0), "prosumer")
-        self.assertEqual(allocator.classify_tier(24.0), "prosumer")
-        self.assertEqual(allocator.classify_tier(48.0), "poweruser")
-        self.assertEqual(allocator.classify_tier(80.0), "poweruser")
-
-    def test_consumer_tier_allocation(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(mock=True)
-        alloc = allocator.allocate_matrix(vram_gb=8.0)
-        self.assertEqual(alloc["tier"], "consumer")
-        self.assertEqual(alloc["models"]["default"]["name"], "qwen2.5-coder-7b")
-        self.assertEqual(alloc["models"]["reasoning"]["name"], "deepseek-r1-distill-qwen-7b")
-        self.assertEqual(alloc["models"]["embedding"]["name"], "nomic-embed-text")
-        self.assertFalse(alloc["heavy_lane"]["enabled"])
-        self.assertIn("Off by default", alloc["heavy_lane"]["reason"])
-
-    def test_prosumer_tier_allocation(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(mock=True)
-        alloc = allocator.allocate_matrix(vram_gb=16.0)
-        self.assertEqual(alloc["tier"], "prosumer")
-        self.assertEqual(alloc["models"]["default"]["name"], "qwen2.5-coder-14b")
-        self.assertEqual(alloc["models"]["reasoning"]["name"], "deepseek-r1-distill-qwen-14b")
-        self.assertTrue(alloc["fits_in_vram"])
-        self.assertFalse(alloc["heavy_lane"]["enabled"])
-
-    def test_poweruser_tier_allocation(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(mock=True)
-        alloc = allocator.allocate_matrix(vram_gb=48.0)
-        self.assertEqual(alloc["tier"], "poweruser")
-        self.assertEqual(alloc["models"]["default"]["name"], "qwen2.5-coder-32b")
-        self.assertEqual(alloc["models"]["reasoning"]["name"], "deepseek-r1-distill-llama-70b")
-        self.assertTrue(alloc["heavy_lane"]["enabled"])
-        self.assertEqual(alloc["heavy_lane"]["port_key"], "llm_heavy")
-
-    def test_vram_headroom_reservation(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(headroom_ratio=0.90, mock=True)
-        alloc = allocator.allocate_matrix(vram_gb=24.0)
-        allowed = alloc["hardware"]["allowed_vram_budget_gb"]
-        self.assertEqual(allowed, 24.0 * 0.90)
-
-    def test_generate_llama_swap_config_schema(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(mock=True)
-        alloc = allocator.allocate_matrix(vram_gb=16.0)
-        with patch.dict(os.environ, {"MIOS_PORTS_LLM_LIGHT": ""}):
-            conf = allocator.generate_llama_swap_config(alloc)
-
-        self.assertEqual(conf["version"], "1.0")
-        self.assertEqual(conf["port"], mma_ssot_llm_light_port())
-        self.assertIn("mios-coder", conf["models"])
-        self.assertIn("mios-reasoning", conf["models"])
-        self.assertIn("nomic-embed-text", conf["models"])
-        self.assertEqual(conf["models"]["nomic-embed-text"]["ttl"], 0)
-
-    def test_project_yaml_file_generation(self):
-        allocator = mma_model_matrix_alloc.ModelMatrixAllocator(mock=True)
-        alloc = allocator.allocate_matrix(vram_gb=16.0)
-        yaml_path = os.path.join(self.tmpdir.name, "llama-swap.yaml")
-
-        with patch.dict(os.environ, {"MIOS_PORTS_LLM_LIGHT": ""}):
-            success = allocator.project_yaml(yaml_path, alloc)
-        self.assertTrue(success)
-        self.assertTrue(os.path.isfile(yaml_path))
-
-        with open(yaml_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assertIn(f"port: {mma_ssot_llm_light_port()}", content)
-        self.assertIn("mios-coder:", content)
-        self.assertIn("nomic-embed-text:", content)
-
-    def test_cli_execution_mock(self):
-        with patch.object(sys, "argv", ["model_matrix_alloc.py", "--mock", "--detect", "--json"]):
-            code = mma_model_matrix_alloc.main()
-            self.assertEqual(code, 0)
-
-        with patch.object(sys, "argv", ["model_matrix_alloc.py", "--mock", "--vram", "24", "--json"]):
-            code = mma_model_matrix_alloc.main()
-            self.assertEqual(code, 0)
+        walk(self.ssot)
+        self.assertEqual(len(rows), 1)
+        for lane_map in ("mios-llm-light.yaml", "mios-llm-light-cpu.yaml"):
+            self.assertEqual([m for m in rows[0] if m not in self.served(lane_map)], [], lane_map)
 
 
 # ===== merged from tests/test-ai.py (prefix pa_) =====

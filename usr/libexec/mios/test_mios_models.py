@@ -156,7 +156,7 @@ def t_fetcher_verifies_sha256():
             models, binn = mk_fetcher(tmp)
             state = tmp / "state"
             state.mkdir()
-            done = state / ".models-firstboot-done"
+            done = state / ".models-firstboot-done-v2"
             ready = models / ".ready"
             # A failed re-verification must invalidate old completion gates;
             # the success case must publish fresh markers of its own.
@@ -247,7 +247,7 @@ def t_cache_preseeds_airgapped_boot():
             out2 = r2.stdout + r2.stderr
             check("air-gapped boot: performs no network fetch", not calls.exists(), out2)
             check("air-gapped boot: writes the sentinel",
-                  (tmp / "state/.models-firstboot-done").is_file(), out2)
+                  (tmp / "state/.models-firstboot-done-v2").is_file(), out2)
             check("air-gapped boot: progress reads Complete",
                   (tmp / "state/.models-firstboot-progress").read_text().strip() == "Complete", out2)
 

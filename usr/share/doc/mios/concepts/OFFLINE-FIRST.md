@@ -66,7 +66,7 @@ scenario-2 build. Tracking the work needed to vendor:
 | `automation/36-ceph-k3s.sh` | k3s binary + checksums from github.com | Bundle `usr/share/mios/vendored/k3s/k3s-<tag>` |
 | `automation/37-k3s-selinux.sh` | k3s-selinux git clone | Bundle as a tarball in `usr/share/mios/vendored/k3s-selinux-<tag>.tar.xz` |
 | `automation/72-hermes-agent.sh` | hermes-agent git + pip deps (aiohttp, websockets, discord.py) | Vendor wheels in the `usr/share/mios/vendored/wheels-N.tar` bundles (unpacked to `/usr/share/mios/vendored/wheels/` in the image); use `pip install --no-index --find-links=...` |
-| `automation/38-llamacpp-prep.sh` | GGUF model blobs + the upstream llama-swap proxy image | Bundle GGUFs under `usr/share/mios/vendored/models/` (or a pre-populated `/models` layer); pre-pull the upstream mios-llm-light image into the local store |
+| `automation/38-llamacpp-prep.sh` | GGUF model blobs + the upstream llama-swap proxy image | Bundle GGUFs under `usr/share/mios/vendored/models/`, with `<file>.LICENSE` beside one under a `LicenseRef-` licence (or a pre-populated `/models` layer); pre-pull the upstream mios-llm-light image into the local store |
 | (any) | dnf packages from Fedora mirrors | Already mostly cached by the bootc base layer; for full offline, ship a local rpm mirror image |
 
 ## How to know if a build is fully offline

@@ -764,12 +764,11 @@ class TestMiosDaemonGateAndDedup(unittest.IsolatedAsyncioTestCase):
         mock_offload.return_value = None
 
         mock_threshold.side_effect = lambda key, default: {
-            "big_ram_model": "mistral-magistral-small-2509", "max_cpu_percent": 85.0,
-            "max_vram_percent": 90.0, "small_ram_model": "granite4.1:8b"
+            "max_cpu_percent": 85.0, "max_vram_percent": 90.0, "small_ram_model": "granite4.1:8b"
         }.get(key, default)
 
         mock_binding.side_effect = [
-            ("http://localhost:8640/v1", "mistral-magistral-small-2509"), # heavy
+            ("http://localhost:8640/v1", "mios-heavy"), # heavy by name: not the heavy port
             ("http://localhost:8450/v1", "granite4.1:8b"), # degraded cpu
         ]
 
@@ -795,6 +794,8 @@ class TestMiosDaemonGateAndDedup(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(called_with_cpu)
         self.assertEqual(text, "degraded response")
+        # big_ram_model is absent from the thresholds: the built-in default must match the heavy name.
+        mock_binding.assert_called_with(cfg, "cpu")
 
     @patch("mios_pipe.routing.agent_call._agent_offload_engine")
     async def _request_dedup_case(self, shared_client, separate_auth, mock_offload):
