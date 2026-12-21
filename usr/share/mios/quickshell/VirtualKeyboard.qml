@@ -24,7 +24,7 @@ Item {
     // Keep ten letters across a phone. The wide layout also includes Tab,
     // brackets, punctuation and both sets of modifiers.
     readonly property bool compact: width < 15 * theme.appIcon + 14 * Glass.inset
-    readonly property real gap: compact || shallow ? Math.max(1, Glass.inset / 2) : Glass.inset
+    readonly property real gap: compact || height < 5 * theme.appIcon ? Math.max(1, Glass.inset / 2) : Glass.inset
 
     implicitWidth: parent ? parent.width : 800 // design-exempt: width fallback
     implicitHeight: DockConfig.oskHeight
@@ -305,7 +305,7 @@ Item {
     }
 
     // Key button delegate component
-    component KeyButton: GlassSurface {
+    component KeyButton: Rectangle {
         id: btn
         property string text: ""
         property string key: ""
@@ -313,6 +313,7 @@ Item {
         property bool isModifier: false
         property bool active: false
         property color accentColor: theme.accent
+        property int heldCount: 0
         signal clicked()
 
         readonly property real baseWidth: {
@@ -328,14 +329,14 @@ Item {
         height: parent.height
         radius: Glass.cornerFor(Math.min(btn.width, btn.height) / 2)
 
-        color: active
+        color: heldCount > 0 ? theme.withAlpha(theme.accent, 0.72) : active
             ? theme.withAlpha(accentColor, theme.selectionOpacity)
-            : hitArea.containsMouse
+            : hover.hovered
                 ? theme.withAlpha(accentColor, theme.hoverOpacity)
                 : theme.withAlpha(theme.fg, isModifier ? 0.16 : 0.09)
 
-        hairline: active || hitArea.containsMouse
-        borderColor: active ? accentColor : theme.outlineColor
+        border.width: active || hover.hovered || heldCount ? Glass.hairline : 0
+        border.color: active ? accentColor : theme.outlineColor
 
         Text {
             anchors.centerIn: parent
@@ -352,19 +353,114 @@ Item {
             textFormat: Text.PlainText
         }
 
-        MouseArea {
-            id: hitArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: btn.clicked()
-            onPressAndHold: {
-                if (keyboardRoot.compact && btn.key === "Shift_L") {
-                    keyboardRoot.shiftActive = false
-                    keyboardRoot.capsActive = !keyboardRoot.capsActive
-                } else btn.clicked()
-            }
+        HoverHandler { id: hover }
+    }
+
+    // One native grab per keyboard. Group contacts by id so a thumb can hold
+    // Shift or Ctrl while the other hand taps a succession of keys.
+    property var contacts: ({})
+    property int touchCount: 0
+    property int maxConcurrent: 0
+
+    function modifierName(key) {
+        if (/^Shift_/.test(key)) return "shiftActive"
+        if (/^Control_/.test(key)) return "ctrlActive"
+        if (/^Alt_/.test(key)) return "altActive"
+        if (/^Super_/.test(key)) return "superActive"
+        return ""
+    }
+
+    function keyAt(point) {
+        const pos = layoutCol.mapFromItem(touches, point.x, point.y)
+        const row = layoutCol.childAt(pos.x, pos.y)
+        if (!row) return null
+        const local = row.mapFromItem(layoutCol, pos.x, pos.y)
+        const button = row.childAt(local.x, local.y)
+        return button && button.visible && button.key ? button : null
+    }
+
+    function beginContacts(points) {
+        const strokes = []
+        // Process modifiers first even if both fingers arrive in the same frame.
+        for (const point of points) {
+            if (contacts[point.pointId]) continue
+            const button = keyAt(point)
+            if (!button) continue
+            const mod = modifierName(button.key)
+            const contact = { button: button, mod: mod, used: false, start: Date.now() }
+            contacts[point.pointId] = contact
+            button.heldCount++
+            if (mod) {
+                contact.wasActive = keyboardRoot[mod]
+                keyboardRoot[mod] = true
+            } else strokes.push(contact)
         }
+        touchCount = Object.keys(contacts).length
+        maxConcurrent = Math.max(maxConcurrent, touchCount)
+        for (const stroke of strokes) {
+            // Layout changes and Return are activated only on a deliberate release.
+            if (["Return", "symbols_toggle", "Caps_Lock"].includes(stroke.button.key)) continue
+            stroke.used = true
+            markModifiers()
+            stroke.button.clicked()
+            restoreHeld()
+        }
+    }
+
+    function markModifiers() {
+        for (const contact of Object.values(contacts))
+            if (contact.mod) contact.used = true
+    }
+
+    function restoreHeld() {
+        for (const contact of Object.values(contacts))
+            if (contact.mod) keyboardRoot[contact.mod] = true
+    }
+
+    function endContacts(points, cancel) {
+        for (const point of points) {
+            const c = contacts[point.pointId]
+            if (!c) continue
+            delete contacts[point.pointId]
+            if (c.button) c.button.heldCount = Math.max(0, c.button.heldCount - 1)
+            const same = !cancel && c.button && keyAt(point) === c.button
+            if (c.mod) {
+                if (c.used) keyboardRoot[c.mod] = false
+                else if (!same) keyboardRoot[c.mod] = c.wasActive
+                else if (c.mod === "shiftActive" && compact && Date.now() - c.start >= Qt.styleHints.mousePressAndHoldInterval) {
+                    shiftActive = false
+                    capsActive = !capsActive
+                } else {
+                    keyboardRoot[c.mod] = c.wasActive
+                    c.button.clicked()
+                }
+            } else if (!c.used && same) {
+                markModifiers()
+                c.button.clicked()
+            }
+            restoreHeld()
+        }
+        touchCount = Object.keys(contacts).length
+    }
+
+    function releaseContacts() {
+        for (const c of Object.values(contacts)) {
+            if (c.button) c.button.heldCount = 0
+            if (c.mod) keyboardRoot[c.mod] = false
+        }
+        contacts = ({})
+        touchCount = 0
+    }
+    onVisibleChanged: if (!visible && touchCount) releaseContacts()
+    MultiPointTouchArea {
+        id: touches
+        anchors.fill: parent
+        minimumTouchPoints: 1
+        maximumTouchPoints: 10
+        mouseEnabled: true
+        onPressed: points => keyboardRoot.beginContacts(points)
+        onReleased: points => keyboardRoot.endContacts(points, false)
+        onCanceled: points => keyboardRoot.endContacts(points, true)
     }
 
     // Input dispatching logic
@@ -466,6 +562,8 @@ Item {
         function state(): string {
             return JSON.stringify({
                 visible: keyboardRoot.visible,
+                contacts: keyboardRoot.touchCount,
+                maxConcurrent: keyboardRoot.maxConcurrent,
                 width: keyboardRoot.width,
                 height: keyboardRoot.height,
                 shift: keyboardRoot.shiftActive,

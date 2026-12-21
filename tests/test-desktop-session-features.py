@@ -210,6 +210,44 @@ class OnScreenKeyboard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_simultaneous_contacts_and_release(self):
+        code = self.functions("modifierName", "beginContacts", "endContacts", "markModifiers", "restoreHeld", "releaseContacts")
+        code += """
+const assert = require("node:assert/strict")
+const keyboardRoot = {ctrlActive:false, altActive:false, superActive:false, shiftActive:false}
+const keyAt = point => point.button
+const compact = true, Qt={styleHints:{mousePressAndHoldInterval:600}}
+let contacts={},touchCount=0,maxConcurrent=0,letters=[]
+const ctrl = {key:"Control_L",heldCount:0,clicked(){keyboardRoot.ctrlActive=!keyboardRoot.ctrlActive}}
+const c = {key:"c",heldCount:0,clicked(){letters.push(keyboardRoot.ctrlActive?"Ctrl+C":"c");keyboardRoot.ctrlActive=false}}
+const first={pointId:7,button:ctrl},second={pointId:2,button:c}
+beginContacts([second,first]); assert.equal(maxConcurrent,2)
+endContacts([second],false);beginContacts([second]);endContacts([first,second],false)
+assert.deepEqual(letters,["Ctrl+C","Ctrl+C"])
+assert.equal(keyboardRoot.ctrlActive,false);assert.equal(touchCount,0)
+beginContacts([first]);endContacts([first],true);assert.equal(keyboardRoot.ctrlActive,false)
+beginContacts([first]);releaseContacts()
+assert.equal(ctrl.heldCount,0);assert.equal(keyboardRoot.ctrlActive,false)
+let sent=0
+const enter={pointId:9,button:{key:"Return",heldCount:0,clicked(){sent++}}}
+beginContacts([enter]);endContacts([enter],true);assert.equal(sent,0)
+beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
+"""
+        result = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_compact_layout_and_touch_menus(self):
+        shell = ROOT / "usr/share/mios"
+        keys = (shell / "quickshell/VirtualKeyboard.qml").read_text()
+        host = (shell / "portal/Host.qml").read_text()
+        self.assertIn("MultiPointTouchArea {", keys)
+        self.assertIn("onCanceled: points => keyboardRoot.endContacts(points, true)", keys)
+        self.assertIn("onTouchSelectionMenuRequested:", host)
+        self.assertIn("onContextMenuRequested:", host)
+        self.assertIn("view.mobileSurface &&", host)
+        self.assertIn("mobile_breakpoint=", (ROOT / "usr/bin/mios-portal").read_text())
+        self.assertIn("Text.HorizontalFit", keys)
+
     def test_mobile_dock_reserves_the_keyboard_height(self):
         base = ROOT / "usr/share/mios/quickshell"
         for entry in ("Config.qml", "Nested.qml"):

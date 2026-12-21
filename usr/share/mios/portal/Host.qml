@@ -60,6 +60,22 @@ Window {
             storageName: "mios-portal"
         }
         settings.playbackRequiresUserGesture: true
+        // WebEngine otherwise puts a desktop edit menu over the mobile sign-in fields.
+        // A passive handler observes touch without consuming clicks, drags or pinch.
+        readonly property bool mobileSurface: root.screen && Math.min(root.screen.width, root.screen.height) <= Number(root.opts.mobile_breakpoint)
+        property double lastTouchMs: 0
+        PointHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            onActiveChanged: view.lastTouchMs = Date.now()
+        }
+        onTouchSelectionMenuRequested: function(request) {
+            if (view.mobileSurface) request.accepted = true
+        }
+        onContextMenuRequested: function(request) {
+            if (view.mobileSurface && (request.isContentEditable ||
+                    Date.now() - view.lastTouchMs < Qt.styleHints.mousePressAndHoldInterval * 2))
+                request.accepted = true
+        }
         userScripts.collection: [{
             name: "mios-portal-glass",
             injectionPoint: WebEngineScript.DocumentReady,
