@@ -455,6 +455,31 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("--mh-gap:21.5px;", ts[1])
         self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
 
+    def test_home_chrome_query_and_dashboard_share_one_material_and_corner(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        merged["theme"]["shell"]["corner_power"] = 4.0
+        merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"] = 32
+        glass = portal_home.glass_tokens(merged)
+        css = self._css(glass)
+        shared = ".mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}"
+        self.assertIn(shared, css)
+        self.assertIn("--mh-rad:32px;", css)
+        self.assertIn("--mh-corner-k:2;", css)
+        curve = re.search(r"@supports \(corner-shape:superellipse\(1\)\)\{:where\(([^)]*)\)", css)
+        self.assertIsNotNone(curve)
+        self.assertTrue({".mh-top", ".mh-ask-row", ".mh-ask-row .mh-btn", ".mh-card"}.issubset(curve[1].split(",")))
+        ask = re.search(r"\.mh-ask-row\{([^}]*)\}", css)[1]
+        self.assertIn("padding:var(--mh-inset)", ask)
+        for independent in ("--mh-raised", "--mh-pill", "--mh-page-alpha", "--mh-elevation"):
+            self.assertNotIn(independent, ask)
+        self.assertIn("min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in)", css)
+        self.assertIn(".mh-ask-row:focus-within{border-color:var(--c-link)}", css)
+        self.assertIn("prefers-reduced-transparency:reduce", css)
+        self.assertIn(".mh-drop{position:absolute", css)
+        style = portal_glass.style_tokens(merged, merged)
+        self.assertEqual(portal_glass.glass_css_of(glass, style), self._ts("glassCss(d[0],d[1])", [glass, style]))
+
     def test_portal_dock_reuses_home_search_and_menu_then_exposes_return_home(self):
         from mios_pipe.routing import portal_glass
         merged = _vendor()
