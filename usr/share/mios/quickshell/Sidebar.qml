@@ -377,7 +377,10 @@ QS.Scope {
         // Android replaces the output on each fullscreen change. Its workspace and
         // toplevel records can lag the output. The dock owns the keyboard irrespective
         // of client focus, and on multi-output seats only the active output gets keys.
-        readonly property bool keyboardSeat: (root.mobile || root.fieldKeyboard) && DockConfig.oskEnabled && !root.fullscreen
+        // The text-field keyboard also comes out over a fullscreen window (Kabu, PS5 trial 2026-12-21): the dock shows on
+        // its overlay layer, reserves nothing there (the fullscreen window keeps its size) and hides again on close.
+        // The mobile toggle keyboard still yields to fullscreen.
+        readonly property bool keyboardSeat: ((root.mobile && !root.fullscreen) || root.fieldKeyboard) && DockConfig.oskEnabled
                 && (QS.Quickshell.screens.length === 1
                     || (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name === root.outputName))
         readonly property bool keyboardOpen: keyboardSeat && ((root.mobile && root.oskWanted) || root.fieldKeyboard)

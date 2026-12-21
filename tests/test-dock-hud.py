@@ -175,7 +175,7 @@ def osk_toggle_user_tier(ref=None):
     # keeps its glass and reserves the keyboard's height; there is no second keyboard surface beside the dock.
     bridge = read(f"{QS}/OskBridge.qml", ref)
     config = read(f"{QS}/Config.qml", ref)
-    if "imBridge: root.oskBridge" not in sb or "keyboardSeat: (root.mobile || root.fieldKeyboard)" not in sb:
+    if "imBridge: root.oskBridge" not in sb or "keyboardSeat: ((root.mobile && !root.fullscreen) || root.fieldKeyboard)" not in sb:
         p.append("the text-field keyboard is not the dock's glass keyboard")
     if "zoneFor(reserveNone, compactHeight" not in sb or "(root.autohide && !keyboardOpen)" not in sb:
         p.append("the open keyboard does not reserve its height, so tiled windows do not make room")

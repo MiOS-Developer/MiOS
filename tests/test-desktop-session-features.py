@@ -261,7 +261,8 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
         for entry in ("Config.qml", "Nested.qml"):
             self.assertIn("MiOS.Sidebar", (base / entry).read_text())
         dock = (base / "Sidebar.qml").read_text()
-        self.assertIn("keyboardSeat: (root.mobile || root.fieldKeyboard) && DockConfig.oskEnabled", dock)
+        # The text-field keyboard opens over fullscreen too; the mobile toggle keyboard yields to it.
+        self.assertIn("keyboardSeat: ((root.mobile && !root.fullscreen) || root.fieldKeyboard) && DockConfig.oskEnabled", dock)
         self.assertIn("compactHeight: theme.dockHeight + keyboardHeight", dock)
         # At output recreation there is no reliable client or active workspace yet.
         seat = dock.split("readonly property bool keyboardSeat:", 1)[1].split("readonly property real compactHeight:", 1)[0]
