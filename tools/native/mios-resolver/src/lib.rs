@@ -57,6 +57,7 @@ pub mod error {
 }
 pub mod diagnose;
 pub mod expand;
+pub mod fixed;
 pub mod keybindings;
 pub mod layers;
 pub mod merge;
@@ -168,11 +169,21 @@ pub fn stack_offset_of(merged: &Value) -> i64 {
 }
 
 /// The merged SSOT every emitter renders: all six tiers, the DB overlay when
-/// active or forced, and [ports] derived from [ports.categories] last so an
-/// override in any tier re-derives.
+/// active or forced, the settings only root decides put back ([`fixed`]), and
+/// [ports] derived from [ports.categories] last so an override in any tier re-derives.
 pub fn resolve_merged(root_dir: Option<&Path>, db_overlay: bool) -> Result<Value, ResolverError> {
-    let mut merged = layers::merge_layer_files(&layers::resolve_layer_paths(root_dir))?;
-    db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
+    merged_from(root_dir, layers::resolve_layer_paths(root_dir), db_overlay)
+}
+
+fn merged_from(
+    root_dir: Option<&Path>,
+    paths: Vec<std::path::PathBuf>,
+    db_overlay: bool,
+) -> Result<Value, ResolverError> {
+    let mut merged = layers::merge_layer_files(&paths)?;
+    let database = db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
+    let (below, above) = fixed::split(root_dir, paths);
+    fixed::keep(&mut merged, &below, &above, database)?;
     ports::derive_ports(&mut merged);
     Ok(merged)
 }
@@ -186,11 +197,20 @@ pub fn resolve_merged_readable(
     root_dir: Option<&Path>,
     db_overlay: bool,
 ) -> Result<(Value, Vec<std::path::PathBuf>), ResolverError> {
-    let (mut merged, refused) =
-        layers::merge_readable_layer_files(&layers::resolve_layer_paths(root_dir))?;
-    db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
+    let paths = layers::resolve_layer_paths(root_dir);
+    let (mut merged, refused) = layers::merge_readable_layer_files(&paths)?;
+    let database = db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
+    let (mut below, above) = fixed::split(root_dir, paths);
+    below.retain(|path| !refused.contains(path));
+    fixed::keep(&mut merged, &below, &above, database)?;
     ports::derive_ports(&mut merged);
     Ok((merged, refused))
+}
+
+/// `resolve_merged` for a reader that must survive a broken host or user file, as `mios_toml.load_merged()`
+/// does: such a file is left out. The vendor file stays mandatory.
+pub fn resolve_merged_tolerant(root_dir: Option<&Path>) -> Result<Value, ResolverError> {
+    merged_from(root_dir, tolerant::readable_layers(root_dir)?, false)
 }
 
 /// The merge a user-tier write sits on: vendor through host.d, with [ports]
