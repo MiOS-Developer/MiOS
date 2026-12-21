@@ -51,6 +51,20 @@ class ValueDup(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("1 coincidental", out)
 
+    def test_keep_distinct_pair_does_not_exempt_a_third_key(self):
+        env = "MIOS_A_PORT=9123\nMIOS_B_PORT=9123\nMIOS_C_PORT=9123\n"
+        sources = '{"sources":{"MIOS_A_PORT":"a.port","MIOS_B_PORT":"b.port","MIOS_C_PORT":"c.port"}}'
+        pair = f"MIOS_A_PORT\tMIOS_B_PORT\tkeep-distinct\t# {LONG}\n"
+        rc, out = self.run_lint(env, pair, sources=sources)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("'9123' is declared by MIOS_A_PORT, MIOS_C_PORT", out)
+        self.assertNotIn("MIOS_B_PORT", out)
+
+        explained = pair + f"MIOS_A_PORT\tMIOS_C_PORT\tkeep-distinct\t# {LONG}\n"
+        rc, out = self.run_lint(env, explained, sources=sources)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 coincidental", out)
+
     def test_keep_distinct_without_reason_does_not_allowlist(self):
         rc, _ = self.run_lint(self.DUP, "MIOS_A_PORT\tMIOS_B_PORT\tkeep-distinct\t# short\n")
         self.assertEqual(rc, 1)

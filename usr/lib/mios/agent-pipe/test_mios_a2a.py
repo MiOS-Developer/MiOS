@@ -1,4 +1,5 @@
-# AI-hint: Stdlib unit test for the extracted A2A federation publish surface (mios_a2a).
+# AI-hint: Stdlib unit tests for mios_a2a (A2A federation publish surface).
+# AI-related: usr/lib/mios/agent-pipe/mios_a2a.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_a2a (A2A federation publish surface). Pure stdlib + stubs."""
 import asyncio

@@ -1,5 +1,5 @@
 # AI-hint: Law 8 consumer leg -- runs the validator each [laws.projection_registry] row names on that row's rendered output; driven only by the SSOT tables.
-# AI-related: usr/share/mios/mios.toml [laws.projection_registry.consumers], tools/drift-checks.py check_projection_registry
+# AI-related: usr/share/mios/mios.toml, tools/drift-checks.py
 """Run each registry row's consumer validator and return findings naming the row."""
 import glob
 import json

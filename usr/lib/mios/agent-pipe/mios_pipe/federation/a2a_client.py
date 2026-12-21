@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
+from mios_pipe.kernel.config import agent_pipe_port, env_str   # noqa: E402
 import time
 import uuid
 import logging
@@ -76,7 +76,7 @@ def configure(*, a2a_peers=None, a2a_peer_skills=None, a2a_peers_lock=None,
         g["PAYLOAD_SEMANTIC_FRAME"] = bool(payload_semantic_frame)
 
 def _a2a_self_peer_url(url: str) -> bool:
-    _self_port = str(env_str("MIOS_PORTS_AGENT_PIPE", "8700")).strip()
+    _self_port = str(agent_pipe_port())
     u = (url or "").lower()
     return (f":{_self_port}" in u) and (
         "127.0.0.1" in u or "localhost" in u or "://[::1]" in u or "0.0.0.0" in u)
@@ -192,9 +192,9 @@ async def _a2a_fetch_models_card(url: str, headers: dict, timeout_s: float = 10.
 
 async def _a2a_tailnet_candidates() -> list:
     try:
-        port = int(env_str("MIOS_A2A_DISCOVER_PORT") or (_toml_section("a2a") or {}).get("discover_port") or 8700)
+        port = int(env_str("MIOS_A2A_DISCOVER_PORT") or (_toml_section("a2a") or {}).get("discover_port") or agent_pipe_port())
     except ValueError:
-        port = 8700
+        port = agent_pipe_port()
     urls: list = []
     for u in (env_str("MIOS_A2A_DISCOVER_URLS", "") or "").split(","):
         u = u.strip().rstrip("/")
@@ -224,7 +224,7 @@ def _a2a_load_peers() -> list:
     """Layered peer registry read: vendor < /etc < user. Later overlays
     REPLACE earlier entries with the same id (matches MCP client semantics)
     so an operator can disable a vendor peer by re-declaring it disabled.
-    The LOCAL self-peer (loopback :8700) is EXCLUDED -- it is a self-loop vector
+    The LOCAL self-peer (loopback [ports].agent_pipe) is EXCLUDED -- it is a self-loop vector
     (see _a2a_self_peer_url); delegation to oneself is a no-op on a single node."""
     by_id: dict = {}
     for p in _A2A_PEER_REGISTRY_PATHS:

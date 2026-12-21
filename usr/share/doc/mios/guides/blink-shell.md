@@ -1,5 +1,5 @@
 <!-- AI-hint: Phone access to every MiOS Blade, node and MiOS-DEV from Blink Shell on iOS over the tailnet: keys, hosts, ssh into the session selector, and each host's IDE (code-server) on its serve route or an ssh tunnel. -->
-<!-- AI-related: usr/share/mios/mios.toml [remote.sessions] [identity] [ports] [tailscale.serve.routes.code_server], src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/lib/mios/ts/portal/desktops.ts, usr/share/doc/mios/guides/blink-tmux-mobile-keys.md -->
+<!-- AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/sessions.rs, usr/lib/mios/ts/portal/desktops.ts, usr/share/doc/mios/guides/blink-tmux-mobile-keys.md -->
 
 # Blink Shell: phone access to MiOS Blades, nodes and their IDE
 

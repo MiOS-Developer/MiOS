@@ -1,5 +1,5 @@
 # AI-hint: Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [guacamole] [remote.sessions]
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, usr/share/mios/mios.toml
 # AI-functions: guacamole_target_roles, guacamole_client_binding, guacamole_bindings, private_browser_host_portal, guacamole_target_available, portal_desktop_href
 
 from __future__ import annotations

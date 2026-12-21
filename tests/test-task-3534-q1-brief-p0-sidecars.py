@@ -1,15 +1,15 @@
 """task_3534 (Q1): the sidecar bake is an SSOT profile key: full=1, core (cloud/dev)=0; offline media keep stored."""
-import re
 import tomllib
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SSOT = ROOT / "usr/share/mios/mios.toml"
 
 
-def load(text=None):
-    return tomllib.loads(text if text is not None else SSOT.read_text())
+def load():
+    return tomllib.loads(SSOT.read_text())
 
 
 def bake_ok(d):
@@ -30,13 +30,20 @@ class Sidecars(unittest.TestCase):
         self.assertTrue(d["build"]["bake"]["core"])
         self.assertEqual(d["bootc_install"]["bound_images"], "stored")
 
-    def test_negative_cloud_bake_planted(self):
-        t = re.sub(r"(\[profiles\.core\][\s\S]*?\nbake\s*=\s*)0", r"\g<1>1", SSOT.read_text(), count=1)
-        self.assertFalse(bake_ok(load(t)))
-
-    def test_negative_key_missing(self):
-        t = re.sub(r"\nbake\s*=\s*1\n", "\n", SSOT.read_text(), count=1)
-        self.assertFalse(bake_ok(load(t)))
+    def test_negative_profile_bake(self):
+        baseline = load()
+        self.assertTrue(bake_ok(baseline))
+        for profile, other, wrong in (("full", "core", 0), ("core", "full", 1)):
+            for case in ("missing", "wrong"):
+                with self.subTest(profile=profile, case=case):
+                    candidate = deepcopy(baseline)
+                    target = candidate["profiles"][profile]
+                    if case == "missing":
+                        del target["bake"]
+                    else:
+                        target["bake"] = wrong
+                    self.assertEqual(candidate["profiles"][other], baseline["profiles"][other])
+                    self.assertFalse(bake_ok(candidate))
 
 
 if __name__ == "__main__":

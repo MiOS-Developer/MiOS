@@ -1,6 +1,6 @@
 # AI-hint: Supply-chain gate for the native Rust tier, run by `cargo deny --manifest-path tools/native/Cargo.toml check`.
-# AI-doc: automation/98-drift-checks.sh check_cargo_deny; task_2030 -- cargo-deny >= 0.16 schema, also run by `just supply-chain`.
-# AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh, src/mios-rs/deny.toml, usr/share/mios/mios.toml [rust.supply_chain]
+# AI-doc: automation/98-drift-checks.sh, also run by `just supply-chain`.
+# AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh, src/mios-rs/deny.toml, usr/share/mios/mios.toml
 # Cargo.lock is the committed reproducibility SSOT; digests are recorded at build, never hand-pinned.
 
 [graph]

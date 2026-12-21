@@ -1,5 +1,6 @@
 # AI-hint: Stdlib unit tests for mios_classify (layer-1 micro-LLM classifiers).
-# AI-related: mios_classify.py, mios_config.py
+# AI-related: usr/lib/mios/agent-pipe/mios_classify.py, usr/lib/mios/agent-pipe/mios_config.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Stdlib assert-tests for mios_classify (no network/DB)."""
 
 import asyncio

@@ -62,7 +62,7 @@ def configure(*, db_read: _Any = None, db_post: _Any = None,
 async def _skill_fetch(name: str) -> dict[str, _Any] | None:
     """Read one skill row by name. Returns the row dict (with body
     + status fields) or None if not found."""
-    if not name:
+    if not name or _db_read is None:
         return None
     sql = (
         f"SELECT id, name, body, status, source, version, "
@@ -76,12 +76,17 @@ async def _skill_fetch(name: str) -> dict[str, _Any] | None:
     if not r:
         return None
     rows = (r[-1] or {}).get("result") or []
-    return rows[0] if rows else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    first = rows[0]
+    return first if isinstance(first, dict) else None
 
 async def _skill_list(*, status: str = "promoted",
                       source: Optional[str] = None,
                       limit: int = 200) -> list[dict[str, _Any]]:
-    where = []
+    if _db_read is None:
+        return []
+    where: list[str] = []
     if status and status != "all":
         where.append(f"status = {json.dumps(status)}")
     if source and source != "all":
@@ -93,7 +98,8 @@ async def _skill_list(*, status: str = "promoted",
         f"FROM skill WHERE {clause} "
         f"ORDER BY name LIMIT {int(limit)};"
     )
-    pg_where, pg_params = [], {}
+    pg_where: list[str] = []
+    pg_params: dict[str, _Any] = {}
     if status and status != "all":
         pg_where.append("status = %(status)s"); pg_params["status"] = status
     if source and source != "all":
@@ -105,7 +111,8 @@ async def _skill_list(*, status: str = "promoted",
         f"ORDER BY name LIMIT {int(limit)}"), pg_params=pg_params)
     if not r:
         return []
-    return (r[-1] or {}).get("result") or []
+    rows = (r[-1] or {}).get("result") or []
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 async def execute_skill(name: str, params: dict[str, _Any], *,
                         session_id: Optional[str] = None) -> dict[str, _Any]:
@@ -115,6 +122,10 @@ async def execute_skill(name: str, params: dict[str, _Any], *,
                 "error": "skills_disabled",
                 "steps": [],
                 "failures": ["skills disabled via MIOS_SKILLS_ENABLE"]}
+    if not isinstance(name, str) or not name.strip():
+        return {"success": False, "skill": str(name or ""),
+                "error": "not_found", "steps": [], "failures": []}
+    safe_params: dict[str, _Any] = params if isinstance(params, dict) else {}
     row = await _skill_fetch(name)
     if not row:
         return {"success": False, "skill": name,
@@ -124,14 +135,24 @@ async def execute_skill(name: str, params: dict[str, _Any], *,
                 "error": "not_promoted",
                 "status": row.get("status"),
                 "steps": [], "failures": []}
-    body = row.get("body") or {}
-    steps = body.get("steps") or []
+    body_raw = row.get("body")
+    if body_raw is not None and not isinstance(body_raw, dict):
+        return {"success": False, "skill": name,
+                "error": "malformed_body", "steps": [],
+                "failures": ["skill body must be a mapping"]}
+    body: dict[str, _Any] = body_raw or {}
+    steps_raw = body.get("steps")
+    if steps_raw is not None and not isinstance(steps_raw, list):
+        return {"success": False, "skill": name,
+                "error": "malformed_body", "steps": [],
+                "failures": ["skill body.steps must be a list"]}
+    steps: list[_Any] = steps_raw or []
     if not steps:
         return {"success": False, "skill": name,
                 "error": "empty_body", "steps": [], "failures": []}
     mode = str(body.get("mode") or "sequence").lower()
     inv_id = await _skill_invocation_open(
-        row.get("id"), params or {}, session_id)
+        row.get("id"), safe_params, session_id)
     expanded: list[dict[str, _Any]] = []
     for step in steps:
         if not isinstance(step, dict):
@@ -141,28 +162,53 @@ async def execute_skill(name: str, params: dict[str, _Any], *,
             expanded.append(step)
             continue
         ba = step.get("bind_as") or "item"
-        seq = (params or {}).get(ef)
+        seq = safe_params.get(ef)
         if not isinstance(seq, list) or not seq:
             continue
         for v in seq:
             inst = {k: w for k, w in step.items()
                     if k not in ("expand_from", "bind_as")}
-            inst_params: dict[str, _Any] = {**(params or {}), ba: v}
+            inst_params: dict[str, _Any] = {**safe_params, ba: v}
+            raw_inst_args = inst.get("args")
             inst["args"] = _skill_render_args(
-                inst.get("args") or {}, inst_params)
+                raw_inst_args if isinstance(raw_inst_args, dict) else {},
+                inst_params)
             inst["_expanded_from"] = ef
             inst["_bound_value"] = v
             expanded.append(inst)
     steps = expanded
+    if not steps:
+        await _skill_invocation_close(inv_id, success=False)
+        return {"success": False, "skill": name,
+                "error": "empty_body", "steps": [],
+                "failures": ["no executable steps"]}
     results: list[dict[str, _Any]] = []
     failures: list[str] = []
     for idx, step in enumerate(steps):
-        verb = (step or {}).get("verb") or ""
-        raw_args = (step or {}).get("args") or {}
+        verb_raw = (step or {}).get("verb")
+        verb = verb_raw.strip() if isinstance(verb_raw, str) else ""
+        if not verb:
+            failures.append(f"step {idx}: missing or invalid verb")
+            results.append({"step": idx, "verb": "",
+                            "success": False,
+                            "error": "malformed_step"})
+            await _skill_invocation_close(inv_id, success=False)
+            return {"success": False, "skill": name, "error": "malformed_step",
+                    "steps": results, "failures": failures, "aborted": True}
+        raw_args_val = (step or {}).get("args")
+        if raw_args_val is not None and not isinstance(raw_args_val, dict):
+            failures.append(f"step {idx} ({verb}): args must be a mapping")
+            results.append({"step": idx, "verb": verb,
+                            "success": False,
+                            "error": "malformed_step"})
+            await _skill_invocation_close(inv_id, success=False)
+            return {"success": False, "skill": name, "error": "malformed_step",
+                    "steps": results, "failures": failures, "aborted": True}
+        raw_args: dict[str, _Any] = raw_args_val or {}
         if step.get("_expanded_from"):
             rendered = raw_args
         else:
-            rendered = _skill_render_args(raw_args, params or {})
+            rendered = _skill_render_args(raw_args, safe_params)
         leftover = [
             v for v in rendered.values()
             if isinstance(v, str) and _PARAM_TOKEN_RE.search(v)
@@ -281,17 +327,18 @@ def _skill_to_openai_tool(row: dict[str, _Any]) -> dict[str, _Any]:
     no code changes per skill on either client."""
     name = row.get("name") or ""
     description = row.get("description") or f"MiOS skill {name}"
-    body = row.get("body") or {}
+    body_raw = row.get("body")
+    body: dict[str, _Any] = body_raw if isinstance(body_raw, dict) else {}
     params_raw = body.get("params") or []
 
+    properties: dict[str, _Any] = {}
+    required: list[str] = []
     if isinstance(params_raw, dict):
-        properties = {}
-        required = []
         for p, pcfg in params_raw.items():
             if isinstance(pcfg, dict):
                 ptype = pcfg.get("type", "string")
                 pdesc = pcfg.get("desc") or pcfg.get("description") or f"value for ${p}"
-                spec = {"type": ptype, "description": pdesc}
+                spec: dict[str, _Any] = {"type": ptype, "description": pdesc}
                 if "enum" in pcfg:
                     spec["enum"] = list(pcfg["enum"])
                 if "items" in pcfg:
@@ -303,8 +350,8 @@ def _skill_to_openai_tool(row: dict[str, _Any]) -> dict[str, _Any]:
                     "description": f"value for ${p}"
                 }
             required.append(p)
-    else:
-        params = list(params_raw)
+    elif isinstance(params_raw, (list, tuple)):
+        params = [str(p) for p in params_raw]
         properties = {
             p: {"type": "string",
                 "description": f"value for ${p}"} for p in params

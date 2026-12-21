@@ -498,6 +498,132 @@ def t_volatile_news_does_not_become_a_skill(tmp_subdir):
           "fixture-output" in body and "Unverified current headline" not in body)
 
 
+def t_execute_skill_unknown_and_malformed_controls():
+    """Task #1773 negative controls: unknown, disabled, and malformed skills fail closed."""
+    dispatched = []
+    catalog = {
+        "bad-body": {"id": "skill:bad-body", "name": "bad-body",
+                     "status": "promoted", "body": "not-a-dict"},
+        "bad-steps": {"id": "skill:bad-steps", "name": "bad-steps",
+                      "status": "promoted", "body": {"steps": "not-a-list"}},
+        "non-dict-steps": {"id": "skill:non-dict-steps", "name": "non-dict-steps",
+                           "status": "promoted", "body": {"steps": ["bad", 123]}},
+        "missing-verb": {"id": "skill:missing-verb", "name": "missing-verb",
+                         "status": "promoted", "body": {"steps": [{"args": {}}]}},
+        "bad-args": {"id": "skill:bad-args", "name": "bad-args",
+                     "status": "promoted", "body": {"steps": [{"verb": "noop", "args": "not-a-dict"}]}},
+    }
+
+    async def stub_db_read(sql, *args, **kwargs):
+        encoded_name = sql.split("WHERE name = ", 1)[1].split(" LIMIT", 1)[0]
+        row = catalog.get(json.loads(encoded_name))
+        return [{"result": [row] if row else []}]
+
+    async def stub_db_post(*args, **kwargs):
+        return []
+
+    async def stub_db_update(*args, **kwargs):
+        return None
+
+    async def stub_dispatch(verb, args, *, session_id=None):
+        dispatched.append((verb, args))
+        return {"success": True, "exit_code": 0, "output": "ok", "stderr": ""}
+
+    s.configure(db_read=stub_db_read, db_post=stub_db_post,
+                db_update=stub_db_update, db_write=lambda *a, **k: None,
+                pg_mirror=lambda *a, **k: None, dispatch_verb=stub_dispatch,
+                skills_enabled=True)
+
+    unknown = asyncio.run(s.execute_skill("does-not-exist", {}))
+    check("negative: unknown skill returns not_found",
+          unknown.get("success") is False and unknown.get("error") == "not_found", str(unknown))
+
+    empty_name = asyncio.run(s.execute_skill("   ", {}))
+    check("negative: blank skill name returns not_found",
+          empty_name.get("success") is False and empty_name.get("error") == "not_found", str(empty_name))
+
+    bad_body = asyncio.run(s.execute_skill("bad-body", {}))
+    check("negative: non-dict body fails closed as malformed_body",
+          bad_body.get("success") is False and bad_body.get("error") == "malformed_body", str(bad_body))
+
+    bad_steps = asyncio.run(s.execute_skill("bad-steps", {}))
+    check("negative: non-list body.steps fails closed as malformed_body",
+          bad_steps.get("success") is False and bad_steps.get("error") == "malformed_body", str(bad_steps))
+
+    non_dict_steps = asyncio.run(s.execute_skill("non-dict-steps", {}))
+    check("negative: non-dict step entries fail closed as empty_body (never success)",
+          non_dict_steps.get("success") is False and non_dict_steps.get("error") == "empty_body",
+          str(non_dict_steps))
+
+    missing_verb = asyncio.run(s.execute_skill("missing-verb", {}))
+    check("negative: missing verb fails closed as malformed_step",
+          missing_verb.get("success") is False and missing_verb.get("error") == "malformed_step"
+          and missing_verb.get("aborted") is True, str(missing_verb))
+
+    bad_args = asyncio.run(s.execute_skill("bad-args", {}))
+    check("negative: non-dict step args fails closed as malformed_step",
+          bad_args.get("success") is False and bad_args.get("error") == "malformed_step"
+          and bad_args.get("aborted") is True, str(bad_args))
+
+    s.configure(skills_enabled=False)
+    disabled = asyncio.run(s.execute_skill("does-not-exist", {}))
+    check("negative: disabled skills return skills_disabled",
+          disabled.get("success") is False and disabled.get("error") == "skills_disabled", str(disabled))
+    s.configure(skills_enabled=True)
+
+    check("negative: zero verbs dispatched across all negative controls",
+          dispatched == [], str(dispatched))
+
+    degraded = s._skill_to_openai_tool({"name": "bad", "body": "not-a-dict"})
+    check("negative: _skill_to_openai_tool degrades non-dict body safely",
+          degraded["function"]["parameters"]["required"] == [], str(degraded))
+    degraded_str_params = s._skill_to_openai_tool({"name": "badp", "body": {"params": "oops"}})
+    check("negative: _skill_to_openai_tool does not split string params into chars",
+          degraded_str_params["function"]["parameters"]["required"] == [], str(degraded_str_params))
+
+
+def t_strangler_callers_and_typing_contract():
+    """Task #1773: verify routing callers use mios_pipe.routing.skills, <800 lines, and full typing."""
+    import ast
+    import importlib
+    import os
+
+    target = importlib.import_module("mios_pipe.routing.skills")
+    toolexec = importlib.import_module("mios_pipe.routing.toolexec")
+    check("strangler: toolexec.execute_skill binds canonical routing.skills.execute_skill",
+          toolexec.execute_skill is target.execute_skill)
+    check("strangler: shim execute_skill binds canonical routing.skills.execute_skill",
+          s.execute_skill is target.execute_skill)
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    skills_path = os.path.join(here, "mios_pipe", "routing", "skills.py")
+    shim_path = os.path.join(here, "mios_skills.py")
+    skills_lines = open(skills_path, encoding="utf-8").read().splitlines()
+    check("strangler: routing/skills.py stays under 800-line ceiling",
+          len(skills_lines) < 800, f"{len(skills_lines)} lines")
+
+    for label, path in (("routing/skills.py", skills_path), ("mios_skills.py", shim_path)):
+        tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+        untyped = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.returns is None:
+                    untyped.append(f"{node.name}:return")
+                all_args = (list(node.args.posonlyargs) + list(node.args.args)
+                            + list(node.args.kwonlyargs))
+                if node.args.vararg:
+                    all_args.append(node.args.vararg)
+                if node.args.kwarg:
+                    all_args.append(node.args.kwarg)
+                for a in all_args:
+                    if a.arg in ("self", "cls"):
+                        continue
+                    if a.annotation is None:
+                        untyped.append(f"{node.name}:{a.arg}")
+        check(f"typing: {label} has complete function annotations",
+              not untyped, str(untyped))
+
+
 def main():
     import tempfile
     # The unit fixture must not acquire an invocation row in an ambient DB.
@@ -508,6 +634,8 @@ def main():
     t_execute_skill()
     t_execute_skill_parity_golden()
     t_legacy_shim_reexports_public_names()
+    t_execute_skill_unknown_and_malformed_controls()
+    t_strangler_callers_and_typing_contract()
     t_skill_render_args()
     t_skill_invocation_lifecycle()
     t_skill_attribute_tool_call()

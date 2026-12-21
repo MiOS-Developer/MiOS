@@ -8,9 +8,20 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# In an image build the scripts live under /tmp/build while phase 33 writes
-# to the image. Render that same tree, leaving the sync projection reusable.
-ROOT="${MIOS_QUADLET_DEPLOY_ROOT:-$(cd "$_self_dir/.." && pwd)}"
+ROOT="$(cd "$_self_dir/.." && pwd)"
+_SRC_ROOT="$ROOT"
+
+# In an image build the scripts live under /tmp/build while phase 33 writes to the
+# image. MIOS_QUADLET_DEPLOY_ROOT names that tree explicitly; without it, a Containerfile
+# build (CTX=/tmp/build) renders / rather than the ephemeral $CTX checkout that gets
+# deleted at the end of the bake.
+if [[ -n "${MIOS_QUADLET_DEPLOY_ROOT:-}" ]]; then
+    ROOT="$MIOS_QUADLET_DEPLOY_ROOT"
+elif [[ -z "${MIOS_RENDER_QUADLETS_ROOT:-}" && -n "${CTX:-}" && "$ROOT" == "$CTX" \
+      && "$ROOT" != "/" && ( -f /run/.containerenv || -n "${container:-}" ) \
+      && -w /usr/share/containers/systemd ]]; then
+    ROOT="/"
+fi
 
 # shellcheck source=/dev/null
 source "$_self_dir/lib/common.sh"
@@ -22,7 +33,9 @@ mios_log "Render Quadlet placeholders from mios.toml"
 _renderer=""
 for _c in "${MIOS_RENDER_QUADLETS_BIN:-}" /usr/libexec/mios/mios-render-quadlets \
           "${ROOT}/tools/native/target/release/mios-render-quadlets" \
-          "${ROOT}/tools/native/target/debug/mios-render-quadlets"; do
+          "${ROOT}/tools/native/target/debug/mios-render-quadlets" \
+          "${_SRC_ROOT}/tools/native/target/release/mios-render-quadlets" \
+          "${_SRC_ROOT}/tools/native/target/debug/mios-render-quadlets"; do
     [ -n "$_c" ] && [ -x "$_c" ] && { _renderer="$_c"; break; }
 done
 

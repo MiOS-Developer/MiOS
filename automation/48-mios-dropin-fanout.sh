@@ -12,4 +12,12 @@ for _c in "${MIOS_MIOSD_BIN:-}" /usr/libexec/mios/miosd "$_here/../src/mios-rs/t
     if [ -n "$_c" ] && [ -x "$_c" ]; then _miosd="$_c"; break; fi
 done
 [ -n "$_miosd" ] || { mios_err "miosd not found -- cannot run dropins. Build it: cd src/mios-rs && cargo build --release -p miosd"; exit 2; }
-"$_miosd" render-dropins --root "${MIOS_QUADLET_DEPLOY_ROOT:-$(cd "$_here/.." && pwd)}"
+_DROPIN_ROOT="$(cd "$_here/.." && pwd)"
+if [[ -n "${MIOS_QUADLET_DEPLOY_ROOT:-}" ]]; then
+    _DROPIN_ROOT="$MIOS_QUADLET_DEPLOY_ROOT"
+elif [[ -z "${MIOS_DROPIN_ROOT:-}" && -n "${CTX:-}" && "$_DROPIN_ROOT" == "$CTX" \
+      && "$_DROPIN_ROOT" != "/" && ( -f /run/.containerenv || -n "${container:-}" ) \
+      && -w /usr/lib/systemd/system ]]; then
+    _DROPIN_ROOT="/"
+fi
+"$_miosd" render-dropins --root "$_DROPIN_ROOT"

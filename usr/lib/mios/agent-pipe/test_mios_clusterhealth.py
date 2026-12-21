@@ -180,7 +180,7 @@ def _configure_common():
         PASSPORT_KEY_DIR="/var/lib/mios/ai/passport",
         PASSPORT_VERIFY_ON_READ=False,
         LAUNCHER_SOCK="/nonexistent/mios-launch.sock",
-        DB_URL="http://localhost:8000",
+        DB_URL="http://localhost:8600",
     )
 
 def t_probe_one_endpoint():
@@ -331,7 +331,7 @@ def t_health():
     check("health: broker_present False (nonexistent sock)",
           b["broker_present"] is False)
     check("health: db_url + port surfaced",
-          b["db_url"] == "http://localhost:8000" and "port" in b)
+          b["db_url"] == "http://localhost:8600" and "port" in b)
 
 def main():
     t_probe_one_endpoint()

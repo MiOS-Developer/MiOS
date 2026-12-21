@@ -1,5 +1,5 @@
 <!-- AI-hint: Why and how MiOS gives every compositor priority, the fewest processor cores and its graphics memory; what the rights allow, what each make of graphics card supports, the measurements, how to check and switch off. -->
-<!-- AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/compositor.rs, src/mios-rs/miosd/src/bin/mios-compositor-exec.rs, usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp, usr/lib/systemd/system/mios-compositor.service -->
+<!-- AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/compositor.rs, src/mios-rs/miosd/src/bin/mios-compositor-exec.rs, usr/lib/systemd/system/mios-compositor.service -->
 
 # Compositors before everything else
 

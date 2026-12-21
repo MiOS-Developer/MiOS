@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Every app a file role names in mios.toml is in [desktop].flatpaks, and a Hyprland session opens each common file type with it and leaves folders and archives alone. The programs and fonts the desktop uses are declared packages.
-# AI-related: usr/share/mios/mios.toml [desktop] [mios-find.aliases], usr/share/applications/hyprland-mimeapps.list, etc/xdg/mimeapps.list
+# AI-related: usr/share/mios/mios.toml, usr/share/applications/hyprland-mimeapps.list, etc/xdg/mimeapps.list
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import os
 from pathlib import Path

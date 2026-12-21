@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_cost (WS-RES-GOV cost/energy accounting, CLASSic Cost axis). Pure stdlib, no server.py/pytest.
+# AI-hint: Stdlib unit tests for mios_cost (WS-RES-GOV cost and energy accounting).
+# AI-related: usr/lib/mios/agent-pipe/mios_cost.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_cost (WS-RES-GOV)."""
 import sys

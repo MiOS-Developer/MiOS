@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "description": "Committed golden parity master for mios-bake-plan (task_2170 / task_000000023S1FPGWA9N9ARF7RX0).",
+  "plan_lists": {
+    "01-sys.list": [
+      "localhost/mios-forge:latest",
+      "localhost/mios-sys"
+    ],
+    "02-cuda.list": [
+      "ghcr.io/mostlygeek/llama-swap:cuda",
+      "localhost/mios-cuda"
+    ],
+    "03-heavy.list": [
+      "ghcr.io/open-webui/open-webui:main",
+      "quay.io/ceph/ceph:v21"
+    ],
+    "04-extra.list": [
+      "docker.io/pgvector/pgvector:pg18",
+      "docker.io/library/registry:3.1.2"
+    ],
+    "firstboot.list": [
+      "ghcr.io/mios-dev/mios-micro:latest",
+      "localhost/mios-coderun-sandbox:latest"
+    ]
+  },
+  "bound_images_tsv": [
+    "image\tdigest\tgroup\tsize_gb",
+    "localhost/mios-sys:latest\tlocal\tsys\t2.5",
+    "localhost/mios-cuda:latest\tlocal\tcuda\t4.0",
+    "ghcr.io/mostlygeek/llama-swap:cuda\tlocal\tcuda\t1.0",
+    "ghcr.io/mios-dev/mios-micro:latest\tsha256:1111111111111111111111111111111111111111111111111111111111111111\textra\t1.5",
+    "ghcr.io/open-webui/open-webui:main\tlocal\theavy\t1.0",
+    "docker.io/pgvector/pgvector:pg18\tlocal\textra\t1.0",
+    "quay.io/ceph/ceph:v21\tlocal\theavy\t1.0",
+    "docker.io/library/registry:3.1.2\tlocal\textra\t1.0",
+    "localhost/mios-coderun-sandbox:latest\tlocal\textra\t1.0",
+    "localhost/mios-cuda\tlocal\tcuda\t1.0",
+    "localhost/mios-forge:latest\tlocal\tsys\t1.0",
+    "localhost/mios-sys\tlocal\tsys\t1.0"
+  ]
+}

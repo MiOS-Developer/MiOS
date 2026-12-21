@@ -223,6 +223,41 @@ PY
     log "check_container_ports negative test passed"
 }
 
+test_no_residual_placeholders() {
+    log "Testing check_no_residual_placeholders"
+    local svc_probe="${ROOT}/usr/lib/systemd/system/mios-negtest-placeholder.service"
+    local quad_probe="${ROOT}/usr/share/containers/systemd/mios-negtest-placeholder.container"
+    rm -f "$svc_probe" "$quad_probe"
+
+    # 1. Un-allowlisted ${MIOS_PORT_FOO} in a systemd service must fail.
+    printf '[Service]\nEnvironment=PORT=${MIOS_PORT_FOO:-8643}\n' > "$svc_probe"
+    if _neg_gate check_no_residual_placeholders; then
+        rm -f "$svc_probe"; die "check_no_residual_placeholders passed with un-allowlisted \${MIOS_PORT_FOO:-8643}"
+    fi
+    grep -q 'MIOS_PORT_FOO' <<<"$_NEG_GATE_OUT" \
+        || { rm -f "$svc_probe"; die "check_no_residual_placeholders failed without naming MIOS_PORT_FOO: ${_NEG_GATE_OUT}"; }
+
+    # 2. Shell-escaped $${MIOS_PORT_FOO} and bare [Service] ExecStart runtime ref
+    #    with EnvironmentFile= are legitimately expanded at runtime and must pass.
+    printf '[Service]\nEnvironmentFile=-/run/mios-negtest.env\nExecStart=/bin/sh -c '\''echo $${MIOS_PORT_FOO} %s'\''\n' \
+        '${MIOS_RUNTIME_ONLY}' > "$svc_probe"
+    _neg_gate check_no_residual_placeholders \
+        || { rm -f "$svc_probe"; die "check_no_residual_placeholders rejected legitimate runtime/escaped refs: ${_NEG_GATE_OUT}"; }
+    rm -f "$svc_probe"
+
+    # 3. Any residual ${MIOS_*} in a rendered Quadlet unit must fail.
+    printf '[Container]\nPublishPort=127.0.0.1:${MIOS_PORTS_AGENT_PIPE:-8700}:8700\n' > "$quad_probe"
+    if _neg_gate check_no_residual_placeholders; then
+        rm -f "$quad_probe"; die "check_no_residual_placeholders passed with residual placeholder in Quadlet"
+    fi
+    grep -q 'mios-negtest-placeholder.container' <<<"$_NEG_GATE_OUT" \
+        || { rm -f "$quad_probe"; die "check_no_residual_placeholders failed without naming Quadlet probe: ${_NEG_GATE_OUT}"; }
+
+    rm -f "$quad_probe"
+    _neg_gate check_no_residual_placeholders || die "check_no_residual_placeholders failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_no_residual_placeholders negative test passed"
+}
+
 test_shellcheck_failure() {
     log "Testing check_shellcheck"
 
@@ -7851,6 +7886,7 @@ _run_test test_leaked_fixtures
     _run_test test_resolver_equivalence
     _run_test test_eval_safety
     _run_test test_container_ports
+    _run_test test_no_residual_placeholders
     _run_test test_shellcheck_failure
     _run_test test_names_registry
     _run_test test_read_only_gate

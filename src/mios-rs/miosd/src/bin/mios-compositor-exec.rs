@@ -1,7 +1,6 @@
 // AI-hint: Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only
 // /usr/bin/Hyprland with the MiOS session configuration gets it.
-// AI-related: tools/native/mios-gen/src/render.rs, automation/65-bake-hyprland.sh, usr/share/doc/mios/compositor-priority.md,
-// AI-related: usr/share/mios/hyprland/plugins/mios-pacing/nice_cap.hpp
+// AI-related: tools/native/mios-gen/src/render.rs, automation/65-bake-hyprland.sh, usr/share/doc/mios/compositor-priority.md
 // AI-functions: main, trusted, pass_on
 
 #[cfg(target_os = "linux")]

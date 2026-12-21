@@ -67,7 +67,7 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False git-core python3
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # check_legacy_archive (ADR-0030 Decision 7) replays first-parent history
           # from [legibility.archive].since; a shallow clone fails it, never skips it.
@@ -241,6 +241,9 @@ jobs:
       - name: Drift-gate tier
         run: bash ./tests/run-suites.sh gate
 
+      - name: Drift-gate negative self-tests
+        run: bash ./tests/drift-gate-negatives.sh
+
   # Portal is an off-image product. Both full-image consumers use this same
   # successful, current-source artifact, including the smoke result and overlay.
   portal-artifact:
@@ -255,10 +258,10 @@ jobs:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -285,7 +288,7 @@ jobs:
           mios_ci_build_portal . "$RUNNER_TEMP/mios-portal-build"
 
       - name: Publish the verified Portal build context
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal/
@@ -305,12 +308,12 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
         # The bake stages sixteen or more bound images and needs roughly 30 GB
         # beyond what the runner ships free.
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -346,7 +349,7 @@ jobs:
         run: echo "$GH_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Download the verified Portal build context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -371,7 +374,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore the bake cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
           key: ${{ steps.bake_cache.outputs.prefix }}${{ github.run_id }}
@@ -532,7 +535,7 @@ jobs:
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
           # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
@@ -576,10 +579,10 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -624,7 +627,7 @@ jobs:
 
       - name: Download the verified Portal build context
         # The ctx stage COPYs it for every profile; the portal phase itself is outside core.
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -721,7 +724,7 @@ jobs:
 
       - name: Install cosign
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           # v2.x writes the legacy `.sig` attachment containers-image/rpm-ostree policy reads;
           # v3 emits a referrers bundle it cannot. Must equal [security.sigstore].ci_cosign_release.
@@ -758,10 +761,10 @@ jobs:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Reclaim runner disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -782,7 +785,7 @@ jobs:
           echo "$GH_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Download the verified Portal build context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -818,7 +821,7 @@ jobs:
         # The newest cache of this branch, else of the base branch. A cold cache restores
         # nothing and every bake compiles from source.
         id: bake_cache_restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
           key: ${{ steps.bake_cache.outputs.prefix }}${{ github.run_id }}
@@ -897,7 +900,7 @@ jobs:
 
       - name: Store the bake cache
         if: always() && steps.bake_cache_list.outputs.store == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.bake_cache.outputs.host }}
           key: ${{ steps.bake_cache_list.outputs.key }}
@@ -916,7 +919,7 @@ jobs:
       formats: ${{ steps.plan.outputs.formats }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Read the opted-in disk formats
         id: plan
@@ -945,10 +948,10 @@ jobs:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free the runner disk for the image and the disk
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: true
           android: true
@@ -975,7 +978,7 @@ jobs:
         run: cargo build --locked --release --manifest-path ./src/mios-rs/Cargo.toml -p miosd
 
       - name: Download the verified Portal build context
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mios-portal-build-context
           path: .staged-portal
@@ -1038,7 +1041,7 @@ jobs:
 
       - name: Keep the boot evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: boot-serial-${{ matrix.format }}
           path: ${{ runner.temp }}/boot-serial.log

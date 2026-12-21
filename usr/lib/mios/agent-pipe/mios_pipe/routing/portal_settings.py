@@ -66,8 +66,16 @@ def own_values(own: dict, merged: Any, base: Any, below: Any, path: tuple = ()) 
 def masked(text: str, merged: dict) -> str:
     """The shipped file without the values of its secrets: only its comments and defaults are read from it."""
     secret = (merged.get("security") or {}).get("secret_keys") or {}
-    names = {str(k).lower().removeprefix("mios_") for k in secret.get("keys") or []} | {str(p).rsplit(".", 1)[-1] for p in secret.get("paths") or []} | {"api_key"}
-    return re.sub(r'(?m)^(\s*(?:' + "|".join(map(re.escape, sorted(names))) + r')\s*=\s*)"[^"\n]+"', r'\1"' + config.REDACTED + '"', text)
+    names = (
+        {str(k).lower().removeprefix("mios_") for k in secret.get("keys") or []}
+        | {str(p).rsplit(".", 1)[-1] for p in secret.get("paths") or []}
+        | {"api_key", "password", "secret"}
+    )
+    return re.sub(
+        r'(?m)^(\s*(?:' + "|".join(map(re.escape, sorted(names))) + r')\s*=\s*)(?:"[^"\n]+"|\'[^\'\n]+\')',
+        r'\1"' + config.REDACTED + '"',
+        text,
+    )
 
 
 def about() -> dict:

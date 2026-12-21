@@ -1,6 +1,6 @@
 // AI-hint: Differential proptest harness -- random valid mios.toml documents run through the bash/Python userenv.sh oracle and the native mios-resolver; key set and every value must match, and proptest shrinks a divergence to a minimal document.
 // AI-doc: usr/share/doc/mios/manual/root.md
-// AI-related: tools/check-runtime.py (resolver-twin gate, the example-based sibling), tools/lib/userenv.sh, usr/lib/mios/mios_toml.py, usr/share/mios/mios.toml [tests.difftest]
+// AI-related: tools/check-runtime.py, the example-based sibling), tools/lib/userenv.sh, usr/lib/mios/mios_toml.py, usr/share/mios/mios.toml
 //
 // Run: cargo test -p mios-resolver --features difftest --test difftest
 // Needs bash + python3 (Linux only; a SOFT step: it skips, loudly, when either is absent).

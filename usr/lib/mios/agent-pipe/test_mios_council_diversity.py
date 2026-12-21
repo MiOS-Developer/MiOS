@@ -1,4 +1,5 @@
-# AI-hint: Stdlib offline unit tests for mios_council_diversity -- the council input-diversity gate (task_47 RouteMoA GAP-1) + confidence-aware aggre...
+# AI-hint: Stdlib unit tests for mios_council_diversity (diversity gate and aggregation).
+# AI-related: usr/lib/mios/agent-pipe/mios_council_diversity.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Stdlib offline unit tests for mios_council_diversity (task_47 / task_48)."""
 

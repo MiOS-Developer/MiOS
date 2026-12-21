@@ -173,6 +173,7 @@ legacy_root = [
   "mios-people.service",
   "mios-pgvector-backup.service",
   "mios-pgvector-copy.service",
+  "mios-diff-snapshot.service",
   "mios-pgvector-major-upgrade.service",
   "mios-pgvector-optimize.service",
   "mios-podman-gc.service",
@@ -234,6 +235,7 @@ legacy_root = [
 "mios-registry-config.service" = "Writes the registry mirror and pull-retry drop-ins under /etc/containers, the root-owned configuration every container engine on the host reads."
 "mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
 "mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
+"mios-diff-snapshot.service" = "Reads root-only files under /etc/mios and the root-owned git tree at / during shutdown; it keeps only CAP_DAC_READ_SEARCH and writes only under /var/lib/mios."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
 "mios-stateful-backup-pgvector.service" = "Archives the root-owned pgvector dump directory and prunes the root-owned snapshot store under /var/lib/mios; an unprivileged account cannot read either."
 "mios-stateful-backup-forge.service" = "Archives the forge state directory under /srv/mios with its ownership and modes intact, and prunes the root-owned snapshot store; reading every file there needs root."
@@ -486,7 +488,7 @@ Persistent = "true"
 WantedBy = "timers.target"
 
 [units."mios-storage-link.service".Unit]
-comment = "# AI-hint: Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).\n# AI-related: /usr/bin/mios-probe, src/mios-rs/mios-probe/src/storage.rs, local-fs.target, swap.target"
+comment = "# AI-hint: Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).\n# AI-related: src/mios-rs/mios-probe/src/main.rs, src/mios-rs/mios-probe/src/storage.rs, local-fs.target, swap.target"
 Description = "'MiOS' USB storage link check"
 After = ["local-fs.target", "swap.target"]
 ConditionVirtualization = "!container"
@@ -529,7 +531,7 @@ ExecStopPost = "/bin/sh -c '[ \"$$SERVICE_RESULT\" = exit-code ] && [ -r dump.rd
 Restart = "on-failure"
 
 [units."mios-ras-check.service".Unit]
-comment = "# AI-hint: Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.\n# AI-related: /usr/bin/mios-probe, src/mios-rs/mios-probe/src/ras.rs, mios-ras-check.timer, rasdaemon.service"
+comment = "# AI-hint: Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.\n# AI-related: src/mios-rs/mios-probe/src/main.rs, src/mios-rs/mios-probe/src/ras.rs, mios-ras-check.timer, rasdaemon.service"
 Description = "'MiOS' hardware error check"
 After = "rasdaemon.service"
 ConditionVirtualization = "!container"
@@ -569,6 +571,8 @@ ConditionPathExists = "/usr/bin/tailscale"
 
 [units."mios-tailscale-sync.service".Service]
 Type = "oneshot"
+comment_1 = "# The install answer's headscale pre-auth key (/etc/credstore.encrypted/mios.tailscale.authkey);\n# the sync reads $CREDENTIALS_DIRECTORY/mios.tailscale.authkey and runs `tailscale up` with it."
+ImportCredential = "mios.tailscale.authkey"
 ExecStart = "/usr/libexec/mios/mios-tailscale-sync"
 # [tailscale.exit_node_health].state lives here between timer runs.
 RuntimeDirectory = "mios-tailscale-sync"
@@ -836,7 +840,7 @@ ProtectHome = "yes"
 WantedBy = "multi-user.target"
 
 [units."mios-people.timer".Unit]
-comment = "# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-people.service, /usr/share/mios/mios.toml [accounts.people] [users]"
+comment = "# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-people.service, usr/share/mios/mios.toml"
 Description = "'MiOS' people from mios.toml schedule"
 
 [units."mios-people.timer".Timer]
@@ -1155,7 +1159,7 @@ ProtectHome = true
 WantedBy = "multi-user.target"
 
 [units."mios-cockpit-link.socket".Unit]
-comment = "# AI-hint: Native Cockpit public and discovery listeners projected from the canonical ports.\n# AI-related: usr/lib/systemd/system/mios-cockpit-link.service"
+comment = "# AI-hint: Native Cockpit public ([ports].cockpit) and discovery ([ports].cockpit_link) listeners use canonical ports.\n# AI-related: usr/lib/systemd/system/mios-cockpit-link.service"
 Description = "'MiOS' Cockpit Link Proxy Socket"
 ConditionVirtualization = ["|!container", "|wsl"]
 After = "mios-selinux-init.service"
@@ -1391,7 +1395,7 @@ WantedBy = "multi-user.target"
 # the operator's session, so the timer retries until it answers; a login set by someone else is
 # reported and never overwritten.
 [units."mios-sunshine-login.service".Unit]
-comment = "# AI-hint: Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/stream_pair.rs, mios-sunshine-login.timer, usr/share/containers/systemd/users/mios-sunshine.container"
+comment = "# AI-hint: Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/stream_pair.rs, mios-sunshine-login.timer"
 Description = "MiOS Sunshine login: claim an unclaimed Sunshine API with the login MiOS generates ([remote.sunshine])"
 Documentation = "file:///usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
 After = "network-online.target mios-role.service"
@@ -1528,7 +1532,7 @@ comment = "# AI-hint: Memory floor for the user manager (shell, portals, apps); 
 MemoryLow = "6G"
 
 [units."mios-ai-firstboot.service".Unit]
-comment = "# AI-hint: Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.\n# AI-related: 72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target\n# Completes the build-time AI setup on deployments that didn't bake it (the\n# overlay-provisioned dev VM, WSL imports, etc.). 72-hermes-agent.sh's header\n# explicitly anticipates this: \"a firstboot retry can complete it later\".\n# Needs network (pip + model pull); GGUF blobs come from Hugging Face."
+comment = "# AI-hint: Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.\n# AI-related: automation/72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target\n# Completes the build-time AI setup on deployments that didn't bake it (the\n# overlay-provisioned dev VM, WSL imports, etc.). 72-hermes-agent.sh's header\n# explicitly anticipates this: \"a firstboot retry can complete it later\".\n# Needs network (pip + model pull); GGUF blobs come from Hugging Face."
 Description = "'MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs)"
 Documentation = "https://github.com/mios-developer/mios"
 After = "network-online.target mios-pgvector.service"
@@ -1776,7 +1780,7 @@ WantedBy = 'multi-user.target'
 [units."mios-node.service".Unit]
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
-comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/containers/systemd/mios-node-container.container, automation/55-native-build.sh"
+comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/mios/mios.toml, automation/55-native-build.sh"
 Description = "MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon"
 Documentation = "man:mios-node(1) file:///usr/share/mios/docs/mios_engineering_master_docs.md"
 After = "network-online.target mios-pgvector.service"
@@ -11509,7 +11513,7 @@ rpm_mirror_dir    = "/usr/share/mios/vendored/rpm-mirror"
 fallback_to_online = true
 
 [units."mios-light-backend.service".Unit]
-comment = "# AI-hint: Validates the selected light inference backend and projects verified device access before the lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/containers/systemd/mios-llm-light.container"
+comment = "# AI-hint: Validates the selected light inference backend and projects verified device access before the lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/mios/mios.toml"
 Description = "'MiOS' validated light inference backend projection"
 After = "mios-cdi-detect.service"
 Wants = "mios-cdi-detect.service"
@@ -11526,7 +11530,7 @@ ExecStart = "/usr/bin/mios-gen light-backend --apply --reload"
 WantedBy = "mios-llm-light.service"
 
 [units."mios-heavy-engine.service".Unit]
-comment = "# AI-hint: Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/containers/systemd/mios-llm-heavy.container"
+comment = "# AI-hint: Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/mios/mios.toml"
 Description = "'MiOS' heavy engine image projection"
 After = "mios-cdi-detect.service"
 Wants = "mios-cdi-detect.service"
@@ -28833,6 +28837,9 @@ unit = [
     "tests/test-core-sched.sh",
     "tests/test-kernel-module-signature-enforce.sh",
     "tests/test_native_static_hardening_e2e.py",
+    "tests/test_mios_diff_snapshot.py",
+    "tests/test_pg_event_bus.py",
+    "tests/test_registry_mirror.py",
     "tests/test-igpu-rpc-rust-e2e.py",
     "tests/test-adversarial-igpu-rpc.py",
     "tests/test_adversarial_hardcode_lint.py",
@@ -30564,7 +30571,7 @@ enable = ["mios-portal-sessions.timer"]
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path mios-gnome-rfkill.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -30748,6 +30755,32 @@ ExecStart = "/usr/bin/ibus-daemon --panel disable"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-ibus.service".Install]
+WantedBy = "mios-desktop.target"
+
+[user_units."mios-gnome-rfkill.service".Unit]
+comment = "# AI-hint: GNOME Settings needs the packaged session RFKill provider on MiOS Hyprland. Native GNOME owns its own provider; its unit and session activation are unchanged. The stock daemon reads the real device and claims the name itself; do not register a duplicate systemd BusName."
+Description = "MiOS Hyprland GNOME Settings radio support"
+PartOf = "mios-desktop.target"
+Wants = "dbus.socket"
+After = "graphical-session.target dbus.socket org.gnome.SettingsDaemon.Rfkill.service"
+Requisite = "graphical-session.target"
+ConditionEnvironment = "XDG_CURRENT_DESKTOP=Hyprland"
+ConditionFileIsExecutable = "/usr/libexec/gsd-rfkill"
+ConditionPathExists = "/dev/rfkill"
+[user_units."mios-gnome-rfkill.service".Service]
+Slice = "session.slice"
+Type = "exec"
+ExecCondition = [
+  "/usr/bin/test -c /dev/rfkill",
+  "/usr/bin/test -r /dev/rfkill",
+  "/usr/bin/test -w /dev/rfkill",
+  "/usr/bin/bash -o pipefail -c '/usr/bin/busctl --user --timeout=2s call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.gnome.SettingsDaemon.Rfkill | /usr/bin/grep -Fxq \"b false\"'",
+]
+ExecStart = "/usr/libexec/gsd-rfkill"
+NoNewPrivileges = "yes"
+TimeoutStartSec = 5
+TimeoutStopSec = 5
+[user_units."mios-gnome-rfkill.service".Install]
 WantedBy = "mios-desktop.target"
 
 # Float-first window placement daemon (src/mios-rs/miosd/src/placement.rs); tunables in
@@ -32480,7 +32513,7 @@ PrivateTmp = 'yes'
 WantedBy = 'multi-user.target'
 
 [units."k3s-agent.service".Unit]
-comment = "# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+comment = "# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/mios/mios.toml\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = 'Lightweight Kubernetes agent (K3s)'
 Documentation = 'https://k3s.io'
 Wants = 'network-online.target mios-k3s-cluster-config.service'
@@ -32519,6 +32552,7 @@ comment_1 = "# The container uses the same data folder and port. Without After=,
 After = 'network-online.target mios-k3s.service mios-k3s-cluster-config.service'
 Conflicts = 'mios-k3s.service'
 comment_2 = '# [k3s.cluster].role = "agent" runs k3s-agent.service instead.'
+ConditionMemory = '>=8G'
 ConditionPathExists = '!/etc/rancher/k3s/mios-agent-role'
 
 [units."k3s.service".Service]
@@ -34076,7 +34110,7 @@ RemainAfterExit = 'yes'
 WantedBy = 'graphical.target'
 
 [units."mios-k3s-cluster-config.service".Unit]
-comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/mios/mios.toml\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
 Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target'
@@ -34539,6 +34573,36 @@ comment_3 = "# Public keys: 0640 group=mios-ai (group-read only by the AI bucket
 
 [units."mios-passport-provision.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-diff-snapshot.service".Unit]
+comment = "# AI-hint: Pre-shutdown/reboot oneshot service capturing a redacted, bounded configuration and git diff snapshot to /var/lib/mios/snapshots/boot-diffs before poweroff, halt, or reboot without ever blocking shutdown.\n# AI-doc: usr/share/doc/mios/manual/system.md\n# AI-related: usr/libexec/mios/mios-diff-snapshot, usr/lib/systemd/system/mios-pgvector-backup.service"
+Description = "'MiOS' pre-shutdown configuration and git diff snapshot hook"
+Documentation = 'file:///usr/lib/systemd/system/mios-diff-snapshot.service'
+DefaultDependencies = 'no'
+After = 'local-fs.target'
+Before = 'shutdown.target reboot.target halt.target poweroff.target kexec.target'
+Conflicts = 'umount.target'
+ConditionPathIsDirectory = '/var/lib/mios'
+
+[units."mios-diff-snapshot.service".Service]
+Type = 'oneshot'
+EnvironmentFile = ['-/etc/mios/install.env', '-/etc/mios/userenv.sh']
+Environment = ['MIOS_DIFF_SNAPSHOT_ENABLE=true', 'MIOS_DIFF_SNAPSHOT_DIR=/var/lib/mios/snapshots/boot-diffs', 'MIOS_DIFF_SNAPSHOT_KEEP=10', 'MIOS_DIFF_SNAPSHOT_MAX_BYTES=1048576', 'MIOS_DIFF_SNAPSHOT_TIMEOUT=15']
+TimeoutStartSec = '25s'
+StateDirectory = 'mios/snapshots/boot-diffs'
+StateDirectoryMode = '0700'
+UMask = '0077'
+NoNewPrivileges = 'true'
+ProtectSystem = 'strict'
+ReadWritePaths = '/var/lib/mios'
+PrivateTmp = 'true'
+ProtectHome = 'read-only'
+CapabilityBoundingSet = 'CAP_DAC_READ_SEARCH'
+SystemCallFilter = '@system-service'
+ExecStart = '/usr/libexec/mios/mios-diff-snapshot'
+
+[units."mios-diff-snapshot.service".Install]
+WantedBy = 'halt.target reboot.target poweroff.target shutdown.target'
 
 [units."mios-pgvector-backup.service".Unit]
 comment = "# AI-hint: Unprivileged daily oneshot that pg_dumps the unified agent-plane Postgres+pgvector database to /var/lib/mios/backups over loopback-trust and prunes to the newest MIOS_PGVECTOR_BACKUP_KEEP snapshots; degrade-open so a backup failure...\n# AI-doc: usr/share/doc/mios/manual/system.md"

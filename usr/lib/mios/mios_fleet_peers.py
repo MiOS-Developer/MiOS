@@ -1,5 +1,5 @@
 # AI-hint: Shared declarative MiOS peer eligibility for AI lane discovery; never grants access or proves human ownership.
-# AI-related: usr/libexec/mios/mios-mesh-lanes, usr/share/mios/mios.toml [remote.sessions.roles] [tailscale.services]
+# AI-related: usr/libexec/mios/mios-mesh-lanes, usr/share/mios/mios.toml
 # AI-functions: approved_tags, eligible_peer, load_policy
 """Tagged candidates follow the existing declared MiOS role relationship, not tag overlap or UserID0.
 
