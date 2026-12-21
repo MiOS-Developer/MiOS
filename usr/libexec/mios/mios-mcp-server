@@ -4391,6 +4391,10 @@ def _clear_mios_openai_override(env, endpoint):
             env.pop(key, None)
 
 
+class LocalInferenceUnavailable(RuntimeError):
+    """A local launch failed its preflight before any client or provider change."""
+
+
 def main() -> int:
     from importlib.metadata import version
 
@@ -4579,10 +4583,16 @@ def main() -> int:
             readiness_timeout = mios_toml.load_merged()["mcp"]["tmux"]["timeout_s"]
             if type(readiness_timeout) is not int or readiness_timeout <= 0:
                 raise ValueError("[mcp.tmux].timeout_s must be a positive integer")
-            readiness = subprocess.run(["/usr/bin/mios-ai-config", "--root", "/", "--probe-inference"],
-                                       capture_output=True, text=True, timeout=readiness_timeout + 10)
+            try:
+                readiness = subprocess.run(["/usr/bin/mios-ai-config", "--root", "/", "--probe-inference"],
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, timeout=readiness_timeout + 10)
+            except subprocess.TimeoutExpired:
+                raise LocalInferenceUnavailable("The local inference check timed out.") from None
+            except OSError:
+                raise LocalInferenceUnavailable("Could not run the local inference check.") from None
             if readiness.returncode:
-                raise RuntimeError(readiness.stderr.strip() or "Local AI route is not ready")
+                raise LocalInferenceUnavailable("The selected local inference service is unavailable.")
         if backend == "local":
             os.environ.setdefault("OPENAI_BASE_URL", endpoint)
             os.environ.setdefault("OPENAI_API_BASE", endpoint)
@@ -4725,5 +4735,17 @@ def main() -> int:
     return 0
 
 
+def _entrypoint():
+    try:
+        return main()
+    except LocalInferenceUnavailable as exc:
+        # Do not echo endpoints, probe stderr, or the command line.
+        print(f"{exc} Check MiOS Agent Pipe and its inference backend. "
+              "Your provider selection is unchanged.", file=sys.stderr)
+        return 69  # EX_UNAVAILABLE
+    except KeyboardInterrupt:
+        return 130
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_entrypoint())

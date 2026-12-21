@@ -2942,6 +2942,40 @@ def _run_monitor_app(**kwargs):
             signal.signal(number, handler)
 
 
+def _launch_workspace_head(selected):
+    """Keep the child on the real terminal and let the operator read a failed launch before redraw."""
+    command = ["/usr/bin/mios", "agent", selected]
+    env = {**os.environ, "MIOS_AGENT_ROLE": "head"}
+    if IS_WINDOWS:
+        command = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/env",
+                   "MIOS_AGENT_ROLE=head", *command]
+
+    while True:
+        try:
+            # Inherit all three streams. Capturing output breaks interactive login,
+            # and replaying a captured error can leak sign-in URLs or credentials.
+            status = subprocess.run(command, check=False, env=env).returncode
+        except KeyboardInterrupt:
+            return
+        except OSError as exc:
+            message = f"Could not start {selected} ({type(exc).__name__})."
+        else:
+            if status in (0, 130, -signal.SIGINT):
+                return
+            message = (f"{selected} exited with status {status}." if status > 0
+                       else f"{selected} stopped on signal {-status}.")
+
+        print(message, file=sys.stderr, flush=True)
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return
+        try:
+            retry = input("R then Enter to retry, or Enter to return to the client list. ")
+        except (KeyboardInterrupt, EOFError, OSError):
+            return
+        if retry.strip().lower() not in ("r", "retry"):
+            return
+
+
 def main():
     global PIPELINE_MODE, AI_MODE, TAB_CHOICE
     parser = argparse.ArgumentParser(description="MiOS-Mon -- Unified TUI & System Monitor")
@@ -3053,14 +3087,8 @@ def main():
                                     ansi_color=TRANSPARENT_TERMINAL)
         if not selected:
             break
-        # The client chooser picks the workspace HEAD: [mcp.tmux.workspace.head]
-        # turns whichever CLI was chosen into the orchestrator of the agents tile.
-        if IS_WINDOWS:
-            subprocess.run(["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/env",
-                            "MIOS_AGENT_ROLE=head", "/usr/bin/mios", "agent", selected], check=False)
-        else:
-            subprocess.run(["/usr/bin/mios", "agent", selected], check=False,
-                           env={**os.environ, "MIOS_AGENT_ROLE": "head"})
+        _launch_workspace_head(selected)
+
 
 if __name__ == '__main__':
     sys.exit(main())

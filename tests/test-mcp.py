@@ -1683,6 +1683,43 @@ class TestLaunchAgentReadiness(unittest.TestCase):
         project.assert_called_once()
         launch.assert_called_once_with(["/fixture/native/local-agent", "work"])
 
+    def test_local_probe_failure_is_safe_and_does_not_change_provider(self):
+        server = _load_mios_mcp_server_module()
+        fixture = {"name": "codex", "kind": "npm"}
+        exports = {"MIOS_AI_ENDPOINT": "http://localhost:8700/v1", "MIOS_AI_AGENT_MODEL": "brain"}
+        for response, reason in (
+            (types.SimpleNamespace(returncode=7, stderr="private-value"), "unavailable"),
+            (server.subprocess.TimeoutExpired(["private-value"], 10), "timed out"),
+            (OSError("private-value"), "Could not run"),
+        ):
+            with (
+                self.subTest(reason=reason),
+                tempfile.TemporaryDirectory() as home,
+                patch.object(server, "_agent_cli_config", return_value={"tools": [fixture]}),
+                patch.object(server.mios_toml, "emit_exports", return_value=exports),
+                patch.object(server.mios_toml, "load_merged", return_value={"mcp": {"tmux": {"timeout_s": 3}}}),
+                patch.object(server, "_project_agent_clients") as project,
+                patch.object(server.subprocess, "run", side_effect=[response]) as probe,
+                patch.object(server.subprocess, "call") as launch,
+                patch.object(sys, "argv", ["server", "--launch-agent", "codex", "private-value"]),
+                patch.dict(os.environ, {"MIOS_AGENT_ROLE": "head", "CODEX_HOME": home}, clear=True),
+                patch.object(sys, "stderr", io.StringIO()) as errors,
+            ):
+                config = Path(home) / "config.toml"
+                original = b'model_provider = "mios"\n'
+                config.write_bytes(original)
+                self.assertEqual(server._entrypoint(), 69)
+                self.assertEqual(config.read_bytes(), original)
+                self.assertIn(reason, errors.getvalue())
+                self.assertIn("provider selection is unchanged", errors.getvalue())
+                self.assertNotIn("private-value", errors.getvalue())
+                self.assertNotIn("Traceback", errors.getvalue())
+                self.assertEqual(probe.call_args.kwargs["timeout"], 13)
+                for stream in ("stdin", "stdout", "stderr"):
+                    self.assertEqual(probe.call_args.kwargs[stream], server.subprocess.DEVNULL)
+                launch.assert_not_called()
+                project.assert_not_called()
+
     def test_unavailable_inference_does_not_launch_or_project(self):
         result, probe, launch, project = self.run_launch(["work"], ready=False)
         self.assertIsInstance(result, RuntimeError)
