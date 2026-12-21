@@ -377,6 +377,18 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         }
     };
 
+    private boolean firstFrameDrawn;
+    private boolean catalogLoading;
+    private boolean catalogRefreshPending = true;
+    private final java.util.concurrent.ExecutorService catalogExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(() -> {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                r.run();
+            }, "mios-launcher-catalog"));
+    private final Runnable delayedWallpaperSync = () -> {
+        if (resumed && firstFrameDrawn) syncSystemWallpaperAsync(false);
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -390,13 +402,20 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         applyThemeAndGlass();
         setupInsets();
         registerBackHandler();
-        registerLauncherCallback();
-
-        reloadCatalogAndViews();
-        refreshNetworkState();
-        refreshHeaderPill();
-        refreshDefaultHomeBanner();
-        scheduleBackdropCapture(32);
+        rebuildDockPinnedApps();
+        // Give Android the first HOME frame before package / connectivity binder calls or glass capture.
+        root.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
+            @Override public void onDraw() {
+                if (firstFrameDrawn) return;
+                firstFrameDrawn = true;
+                uiHandler.post(() -> {
+                    if (root.getViewTreeObserver().isAlive()) {
+                        root.getViewTreeObserver().removeOnDrawListener(this);
+                    }
+                    if (resumed && !isDestroyed()) activateLauncher();
+                });
+            }
+        });
     }
 
     @Override
@@ -411,7 +430,13 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         } else {
             tokens = refreshed;
         }
+        if (firstFrameDrawn) activateLauncher();
+    }
+
+    private void activateLauncher() {
+        registerLauncherCallback();
         registerDynamicReceivers();
+        if (catalogRefreshPending) reloadCatalogAndViews();
         refreshNetworkState();
         refreshHeaderPill();
         refreshDefaultHomeBanner();
@@ -424,12 +449,14 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
             uiHandler.removeCallbacks(liveGlassRunnable);
             uiHandler.postDelayed(liveGlassRunnable, LIVE_GLASS_INTERVAL_MS);
         }
-        uiHandler.postDelayed(() -> syncSystemWallpaperAsync(false), 1500);
+        uiHandler.removeCallbacks(delayedWallpaperSync);
+        uiHandler.postDelayed(delayedWallpaperSync, 1500);
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        uiHandler.removeCallbacks(delayedWallpaperSync);
         uiHandler.removeCallbacks(drawerGlowRunnable);
         uiHandler.removeCallbacks(captureRunnable);
         uiHandler.removeCallbacks(liveGlassRunnable);
@@ -471,6 +498,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        catalogExecutor.shutdownNow();
         unregisterDynamicReceivers();
         if (launcherCallbackRegistered && launcherApps != null) {
             try {
@@ -647,6 +675,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     }
 
     private void scheduleBackdropCapture(long delayMs) {
+        if (!firstFrameDrawn || !resumed) return;
         if (tokens == null || tokens.reducedTransparency || captureScheduled) return;
         captureScheduled = true;
         uiHandler.postDelayed(captureRunnable, delayMs);
@@ -1658,37 +1687,60 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     }
 
     private void reloadCatalogAndViews() {
-        catalog.clear();
-        catalog.add(new LauncherAppEntry(
-                LauncherModel.PORTAL_PACKAGE,
-                LauncherModel.PORTAL_MAIN_CLASS,
-                getString(R.string.launcher_hero_portal),
-                true,
-                true));
-
-        if (launcherApps != null) {
-            try {
-                List<LauncherActivityInfo> list = launcherApps.getActivityList(null, Process.myUserHandle());
-                icons.primeCatalog(list);
-                for (LauncherActivityInfo info : list) {
-                    if (info.getComponentName() == null) continue;
-                    String pkg = info.getComponentName().getPackageName();
-                    String cls = info.getComponentName().getClassName();
-                    if (LauncherModel.LAUNCHER_COMPONENT.equals(LauncherAppEntry.makeKey(pkg, cls))) {
-                        continue;
+        catalogRefreshPending = true;
+        if (!resumed || !firstFrameDrawn || catalogLoading || isDestroyed()) return;
+        catalogRefreshPending = false;
+        catalogLoading = true;
+        LauncherAppEntry portal = new LauncherAppEntry(
+                LauncherModel.PORTAL_PACKAGE, LauncherModel.PORTAL_MAIN_CLASS,
+                getString(R.string.launcher_hero_portal), true, true);
+        catalogExecutor.execute(() -> {
+            List<LauncherAppEntry> entries = new ArrayList<>();
+            entries.add(portal);
+            List<LauncherActivityInfo> infos = java.util.Collections.emptyList();
+            boolean succeeded = false;
+            if (launcherApps != null) {
+                try {
+                    infos = launcherApps.getActivityList(null, Process.myUserHandle());
+                    for (LauncherActivityInfo info : infos) {
+                        if (info.getComponentName() == null) continue;
+                        String pkg = info.getComponentName().getPackageName();
+                        String cls = info.getComponentName().getClassName();
+                        if (LauncherModel.LAUNCHER_COMPONENT.equals(LauncherAppEntry.makeKey(pkg, cls))) continue;
+                        CharSequence displayLabel = info.getLabel();
+                        ApplicationInfo ai = info.getApplicationInfo();
+                        boolean isSystem = ai != null && ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                                || (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0);
+                        entries.add(new LauncherAppEntry(pkg, cls,
+                                displayLabel == null ? pkg : displayLabel.toString(),
+                                isSystem || LauncherModel.isMiosPackage(pkg), false));
                     }
-                    String label = info.getLabel() != null ? info.getLabel().toString() : pkg;
-                    ApplicationInfo ai = info.getApplicationInfo();
-                    boolean isSystem = ai != null && ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
-                            || (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0);
-                    catalog.add(new LauncherAppEntry(
-                            pkg, cls, label, isSystem || LauncherModel.isMiosPackage(pkg), false));
+                    succeeded = true;
+                } catch (RuntimeException ignored) {
+                    // Keep launcher/dock usable; never seed pins from an incomplete result.
                 }
-            } catch (RuntimeException ignored) {
-                // Keep synthetic entry if package query fails unexpectedly.
             }
-        }
+            List<LauncherActivityInfo> resolvedInfos = infos;
+            boolean scanSucceeded = succeeded;
+            uiHandler.post(() -> {
+                catalogLoading = false;
+                if (isDestroyed()) return;
+                if (!resumed) {
+                    catalogRefreshPending = true;
+                    return;
+                }
+                if (scanSucceeded) {
+                    icons.primeCatalog(resolvedInfos);
+                    applyLauncherCatalog(entries);
+                }
+                if (catalogRefreshPending) reloadCatalogAndViews();
+            });
+        });
+    }
 
+    private void applyLauncherCatalog(List<LauncherAppEntry> entries) {
+        catalog.clear();
+        catalog.addAll(entries);
         homePinnedKeys.clear();
         if (prefs.isHomePinsSeeded()) {
             homePinnedKeys.addAll(prefs.getHomePinnedKeys());

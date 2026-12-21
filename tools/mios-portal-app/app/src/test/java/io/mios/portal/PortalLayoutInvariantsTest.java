@@ -29,6 +29,24 @@ public class PortalLayoutInvariantsTest {
     }
 
     @Test
+    public void launcherColdStartNeverScansPackagesOrCapturesGlassBeforeFirstDraw() throws IOException {
+        Path activity = resolveAppRoot().resolve("src/main/java/io/mios/portal/HomeLauncherActivity.java");
+        String src = new String(Files.readAllBytes(activity), StandardCharsets.UTF_8);
+        int create = src.indexOf("protected void onCreate(");
+        int resume = src.indexOf("protected void onResume(", create);
+        String cold = src.substring(create, resume);
+        assertTrue(cold.indexOf("buildUi();") < cold.indexOf("addOnDrawListener"));
+        assertTrue(cold.contains("if (resumed && !isDestroyed()) activateLauncher();"));
+        assertFalse(cold.contains("reloadCatalogAndViews();"));
+        assertFalse(cold.contains("scheduleBackdropCapture("));
+        int load = src.indexOf("private void reloadCatalogAndViews()");
+        String scan = src.substring(load, src.indexOf("private void applyLauncherCatalog", load));
+        assertTrue(scan.contains("!firstFrameDrawn"));
+        assertTrue(scan.indexOf("catalogExecutor.execute") < scan.indexOf("launcherApps.getActivityList"));
+        assertTrue(scan.contains("if (isDestroyed()) return;"));
+    }
+
+    @Test
     public void mainActivityIsSingleRowBottomDockAndEdgeToEdge() throws IOException {
         Path mainActivity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
         String src = new String(Files.readAllBytes(mainActivity), StandardCharsets.UTF_8);
