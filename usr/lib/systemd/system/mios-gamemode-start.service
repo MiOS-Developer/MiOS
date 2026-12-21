@@ -1,0 +1,8 @@
+[Unit]
+Description=MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-gamemode-helper start
+TimeoutStartSec=60s

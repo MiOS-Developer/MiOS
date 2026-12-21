@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# AI-hint: User-session daemon watching for Steam app scopes (app-steam-app*.scope), gamescope, and Hyprland steam_app_* windows; registers games with GameMode D-Bus and refreshes game OOM protection via mios-gamemode start.
+# AI-related: usr/lib/systemd/user/mios-gamemode-watch.service, usr/libexec/mios/mios-gamemode, usr/libexec/mios/mios-gamemode-helper
+"""Auto-register active Steam/gamescope games with Feral GameMode."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+GAME_CLASS_RE = re.compile(r"^steam_app_[0-9]+$")
+STOP = False
+
+
+def _on_signal(_signum, _frame) -> None:
+    global STOP
+    STOP = True
+
+
+def _log(msg: str) -> None:
+    print(f"[mios-gamemode-watch] {msg}", file=sys.stderr, flush=True)
+
+
+def _busctl_gamemode(method: str, pid: int) -> bool:
+    proc = subprocess.run(
+        [
+            "/usr/bin/busctl", "--user", "call",
+            "com.feralinteractive.GameMode", "/com/feralinteractive/GameMode",
+            "com.feralinteractive.GameMode", method, "i", str(pid),
+        ],
+        capture_output=True, text=True, timeout=5, check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip().endswith(" 0")
+
+
+def _hypr_game_pids() -> set[int]:
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return set()
+    try:
+        proc = subprocess.run(["/usr/bin/hyprctl", "-j", "clients"], capture_output=True, text=True, timeout=1.5, check=False)
+        if proc.returncode != 0:
+            return set()
+        clients = json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return set()
+    pids: set[int] = set()
+    if isinstance(clients, list):
+        for c in clients:
+            if isinstance(c, dict) and GAME_CLASS_RE.match(str(c.get("class") or c.get("initialClass") or "")):
+                pid = c.get("pid")
+                if isinstance(pid, int) and pid > 1:
+                    pids.add(pid)
+    return pids
+
+
+def detect_game_pids(proc_root: Path = Path("/proc")) -> set[int]:
+    uid = os.getuid()
+    pids = _hypr_game_pids()
+    if not proc_root.is_dir():
+        return pids
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+            cgroup = (entry / "cgroup").read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "app-steam-app" in cgroup or comm == "gamescope":
+            pids.add(pid)
+    return pids
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    poll_s = float(os.environ.get("MIOS_GAMEMODE_WATCH_INTERVAL_S", "2"))
+    registered: set[int] = set()
+    seen_while_active: set[int] = set()
+    _log(f"watching for Steam/gamescope games every {poll_s:g}s")
+
+    try:
+        while not STOP:
+            current = detect_game_pids()
+            for pid in sorted(registered - current):
+                _busctl_gamemode("UnregisterGame", pid)
+                registered.discard(pid)
+                _log(f"unregistered exited game pid {pid}")
+            if current:
+                new_pids = current - seen_while_active
+                if not registered:
+                    rep = sorted(current)[0]
+                    if _busctl_gamemode("RegisterGame", rep):
+                        registered.add(rep)
+                        _log(f"registered game pid {rep}")
+                if new_pids:
+                    seen_while_active |= new_pids
+                    subprocess.run([os.environ.get("MIOS_GAMEMODE_CMD", "/usr/libexec/mios/mios-gamemode"), "start"], capture_output=True, text=True, timeout=30, check=False)
+            else:
+                seen_while_active.clear()
+            time.sleep(poll_s)
+    finally:
+        for pid in sorted(registered):
+            _busctl_gamemode("UnregisterGame", pid)
+            _log(f"cleanup unregistered pid {pid}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
