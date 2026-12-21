@@ -75,13 +75,42 @@ IDLE_HINT_RE = re.compile(
     r'Message |Send a message|Enter a prompt|What would you like)[^│|]*[│|]?\s*$', re.I)
 
 
-def idle(text):
-    raw = [line for line in text.splitlines() if line.strip()]
-    lines, hint = raw[-8:], any(IDLE_HINT_RE.search(line) for line in raw[-8:])
-    cleaned = [re.sub(r"(?i)what would you like", "", ln) if IDLE_HINT_RE.search(ln) else ln for ln in lines]
-    check = " ".join(" ".join(raw[:-8] + cleaned).lower().split())
+ESC = re.compile(r"\x1b\[([0-9;:]*)([A-Za-z])|\x1b[^\[]")
+
+
+def screen_text(raw, faint=True):
+    """Decode tmux capture-pane -e text, optionally ignoring SGR-faint runs."""
+    out, dim, pos = [], False, 0
+    for match in ESC.finditer(raw):
+        out.append("" if dim and not faint else raw[pos:match.start()])
+        pos = match.end()
+        if match.group(2) == "m":
+            args = (match.group(1).replace(":", ";") or "0").split(";")
+            i = 0
+            while i < len(args):
+                if args[i] in ("38", "48"):
+                    i += 3 if args[i + 1:i + 2] == ["5"] else 5
+                    continue
+                if args[i] == "2":
+                    dim = True
+                elif args[i] in ("0", "", "22"):
+                    dim = False
+                i += 1
+    out.append("" if dim and not faint else raw[pos:])
+    return "".join(out).replace("\xa0", " ")
+
+
+def idle(raw):
+    # Busy markers, the idle hint and the Codex placeholder read every captured cell.
+    # Only the empty-prompt match ignores SGR-faint text: a dimmed suggestion after
+    # the prompt glyph is a hint, not a typed draft (task 3856).
+    shown = [line for line in screen_text(raw).splitlines() if line.strip()]
+    tail, hint = shown[-8:], any(IDLE_HINT_RE.search(line) for line in shown[-8:])
+    cleaned = [re.sub(r"(?i)what would you like", "", ln) if IDLE_HINT_RE.search(ln) else ln for ln in tail]
+    check = " ".join(" ".join(shown[:-8] + cleaned).lower().split())
     if any(word in check for word in (*BUSY_MARKERS, *NON_CODEX_BUSY)):
         return False
+    lines = [line for line in screen_text(raw, faint=False).splitlines() if line.strip()][-8:]
     return hint or "› ask codex to do anything" in check or any(p.search(line) for line in lines for p in IDLE_PROMPT)
 
 
@@ -113,15 +142,16 @@ def can_notify(text, head, urgent, elapsed):
     # Queue only. Never interrupt a running turn, submit a draft or resume a stopped chat.
     if idle(text):
         return True
-    text = " ".join(text.lower().split())
-    return (head and (urgent or elapsed >= BUSY_INTERVAL) and "esc to interrupt" in text
-            and "› ask codex to do anything" in text and "compacting context" not in text
+    text = " ".join(screen_text(text).lower().split())
+    return (head and (urgent or elapsed >= BUSY_INTERVAL)
+            and "esc to interrupt" in text and "› ask codex to do anything" in text
+            and "compacting context" not in text
             and not any(x in text for x in ("enter to submit", "esc to cancel", "would you like",
                                             "conversation interrupted", "allow the mios", "queued message")))
 
 
 def stalled(text):
-    return idle(text) and "goal stalled (/goal resume)" in " ".join(text.lower().split())
+    return idle(text) and "goal stalled (/goal resume)" in " ".join(screen_text(text).lower().split())
 
 
 def chat(pid, cwd):
@@ -1076,8 +1106,8 @@ def dispatch(state, seen, last, dry=False):
                 thread = chat(pid, cwd)
                 if not thread or tm("display-message", "-pt", pane, "#{pane_in_mode}").strip() != "0":
                     continue
-                screen = tm("capture-pane", "-pt", pane)
-                if is_head and not urgent and not set(ids) - seen and not idle(screen):
+                screen = tm("capture-pane", "-ept", pane)
+                if is_head and not urgent and not set(ids)-seen and not idle(screen):
                     continue
                 if not can_notify(screen, is_head, urgent, elapsed) or (is_head and queue_busy(thread)):
                     continue
@@ -1113,7 +1143,7 @@ def dispatch(state, seen, last, dry=False):
                              template="head-review" if is_head else "worker-inbox", checks=list(notices.values()), workers=len(workers))
                 if is_head:
                     event.update(inventory=sample, registry=claims, claim_review=review, summary=review_hint(review))
-                if chat(pid, cwd) != thread or not can_notify(tm("capture-pane", "-pt", pane), is_head, urgent, elapsed):
+                if chat(pid, cwd) != thread or not can_notify(tm("capture-pane", "-ept", pane), is_head, urgent, elapsed):
                     continue
                 exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
                 if exe.name != kind or exe.stat().st_uid != 0 or not exe.is_relative_to("/usr/lib/mios/agent-cli"):
