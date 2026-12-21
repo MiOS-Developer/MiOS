@@ -50,7 +50,7 @@ fn main(args: &[String]) -> i32 {
     }
 }
 
-fn strip_ansi(text: &str) -> Res<String> {
+pub fn strip_ansi(text: &str) -> Result<String, String> {
     let escape = regex::Regex::new(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\].*?(?:\x1b\\|\x07))")
         .map_err(|e| e.to_string())?;
     Ok(escape.replace_all(text, "").into_owned())
@@ -1137,7 +1137,8 @@ fn reader(source: &str) -> Option<Reader> {
     })
 }
 
-fn translate(request: &Json) -> Res<Json> {
+/// The error is the text of the exception the Python raised.
+pub fn translate(request: &Json) -> Result<Json, String> {
     if !matches!(request, Json::Dict(_)) {
         return Err("INVALID TRANSLATE REQUEST".into());
     }
