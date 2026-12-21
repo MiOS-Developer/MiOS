@@ -1,13 +1,10 @@
 // AI-hint: One question, all machines: the fastest lane writes the answer at once, every other lane thinks along and adds what is missing.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py, src/mios-rs/mios-agent-pipe/src/routing/fanout.rs
-use crate::app::App;
+use crate::{app::App, routing::fanout::Lane};
 use axum::response::Response;
 use futures_util::{future::BoxFuture, stream::BoxStream};
 use serde_json::Value;
 use std::sync::Arc;
-
-/// (endpoint, model) of one inference lane.
-pub type Lane = (String, String);
 
 /// Server-sent chat frames. An Err item is the failure the Python generator raises, and ends the stream.
 pub type Frames = BoxStream<'static, Result<String, String>>;

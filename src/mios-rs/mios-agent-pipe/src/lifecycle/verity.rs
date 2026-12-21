@@ -1,17 +1,13 @@
 // AI-hint: The honesty pass on answers: polishes a draft against its evidence, drops ungrounded figures, recovers unfinished answers, and answers news from dated sources.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/lifecycle/verity.py, src/mios-rs/mios-agent-pipe/src/routing/web_research.rs
-use crate::app::App;
+use crate::{
+    app::App,
+    routing::{sse::EventSink, web_research::Emit},
+};
 use axum::response::Response;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::sync::Arc;
-
-/// Receives each synthesis event (`kind`: start, content, reasoning, error or done). The polish waits
-/// for it, within its own time limit.
-pub type OnDelta = Arc<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
-
-/// Receives each progress step (an object) as it happens.
-pub type Emit<'a> = &'a (dyn Fn(Value) + Send + Sync);
 
 /// The keyword arguments of `polish_response`.
 #[derive(Clone, Default)]
@@ -23,8 +19,9 @@ pub struct PolishOptions<'a> {
     pub agent_tools: Option<&'a [String]>,
     /// None or 0 uses the configured limit.
     pub max_tokens: Option<i64>,
-    /// Some streams the synthesis.
-    pub on_delta: Option<OnDelta>,
+    /// Some streams the synthesis as events (`kind`: start, content, reasoning, error or done). The polish waits
+    /// for the sink, within its own time limit.
+    pub on_delta: Option<EventSink>,
     /// The caller's `chat_template_kwargs`; used only when streaming.
     pub chat_template_kwargs: Option<&'a Value>,
 }

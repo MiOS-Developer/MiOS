@@ -1,12 +1,13 @@
 // AI-hint: The tool loop behind every lane: asks the model, runs the tools it calls, retries failures, and stops at its round, time and repetition limits.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/secondary_loop.py, src/mios-rs/mios-agent-pipe/src/routing/toolexec.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs, src/mios-rs/mios-agent-pipe/src/routing/agent_call.rs
-use crate::{app::App, http::Timeout};
+use crate::{
+    app::App,
+    http::Timeout,
+    routing::{sse::EventSink, toolexec::Push},
+};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use std::sync::Arc;
-
-/// Receives one `{"kind", "text", "model", "round", ...}` event; the loop waits for it, so a slow reader slows the model.
-pub type DeltaSink = Arc<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// The arguments of `v1_secondary_tool_loop`.
 pub struct ToolLoop<'a> {
@@ -18,7 +19,7 @@ pub struct ToolLoop<'a> {
     pub tools: &'a [Value],
     pub timeout: Timeout,
     /// Short progress notes.
-    pub push: &'a (dyn Fn(&str) + Send + Sync),
+    pub push: Push<'a>,
     pub allow_write: bool,
     /// Applies to the first round only.
     pub tool_choice: Option<Value>,
@@ -27,8 +28,8 @@ pub struct ToolLoop<'a> {
     pub max_tokens: Option<i64>,
     /// How many action categories the request has; 0 is a lookup, which a processor lane ends after two rounds.
     pub action_steps: usize,
-    /// Some streams the model's reply; None waits for it whole.
-    pub on_delta: Option<DeltaSink>,
+    /// Some streams the model's reply as `{"kind", "text", "model", "round", ...}` events; None waits for it whole.
+    pub on_delta: Option<EventSink>,
     /// The request's `chat_template_kwargs`, used only with `on_delta`.
     pub chat_template_kwargs: Option<Value>,
     /// Lets a processor lane think before it calls a tool.
