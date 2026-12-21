@@ -8,7 +8,9 @@ set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$_self_dir/.." && pwd)"
+# In an image build the scripts live under /tmp/build while phase 33 writes
+# to the image. Render that same tree, leaving the sync projection reusable.
+ROOT="${MIOS_QUADLET_DEPLOY_ROOT:-$(cd "$_self_dir/.." && pwd)}"
 
 # shellcheck source=/dev/null
 source "$_self_dir/lib/common.sh"
@@ -70,6 +72,54 @@ if ! "$_renderer" --root "$ROOT"; then
     exit 1
 fi
 
+# A successful scan alone cannot prove the generated server argument is usable.
+_k3s="$ROOT/usr/share/containers/systemd/mios-k3s.container"
+if [[ -f "$_k3s" ]]; then
+    _exec="$(grep '^Exec=' "$_k3s" || true)"
+    if [[ ! "$_exec" =~ ^Exec=server[[:blank:]] || "$_exec" == *'$'* ||
+          ! "$_exec" =~ [[:blank:]]--https-listen-port=([0-9]{1,5})([[:blank:]]|$) ]] ||
+       (( 10#${BASH_REMATCH[1]} < 1 || 10#${BASH_REMATCH[1]} > 65535 )); then
+        mios_err "Invalid or unresolved K3s server Exec in $_k3s"
+        exit 1
+    fi
+fi
+
+# Check only startup fields these consumers require to be numeric. Other fields
+# may intentionally use late-bound credentials or host-specific firstboot data.
+python3 -I - "$ROOT/usr/share/containers/systemd" <<'PYPORTS'
+import pathlib
+import re
+import shlex
+import sys
+
+directory = pathlib.Path(sys.argv[1])
+for unit in ("mios-piper.container", "mios-open-webui.container"):
+    path = directory / unit
+    if not path.is_file():
+        continue  # the final profile did not select this service
+    try:
+        values = []
+        in_container = False
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                in_container = line == "[Container]"
+            if not in_container:
+                continue
+            if unit == "mios-piper.container" and line.startswith("Exec="):
+                argv = shlex.split(line.removeprefix("Exec="))
+                values.extend(argv[i + 1] for i, arg in enumerate(argv) if arg == "--port")
+            if unit == "mios-open-webui.container" and line.startswith("Environment="):
+                values.extend(
+                    arg.removeprefix("PORT=") for arg in shlex.split(line.removeprefix("Environment="))
+                    if arg.startswith("PORT=")
+                )
+        if (len(values) != 1 or not re.fullmatch("[0-9]{1,5}", values[0])
+                or not 1 <= int(values[0]) <= 65535):
+            raise ValueError
+    except (IndexError, OSError, ValueError):
+        sys.exit(f"{path}: final Quadlet must set exactly one numeric service port (1–65535)")
+PYPORTS
 mios_ok "Quadlet placeholders rendered"
 
 if [ "$_gen_mode" != off ]; then
