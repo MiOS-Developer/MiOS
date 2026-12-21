@@ -1,4 +1,4 @@
-// AI-hint: What the server works out once at start from the configuration and the catalogs: routing domains and phrases, fast-path verbs, council settings and the agent contract, plus the reload of agents and peers without a restart.
+// AI-hint: What the server works out once at start from the configuration and the catalogs: routing phrases, fast-path verbs, council settings and the agent contract, plus the reload of agents and peers without a restart.
 // AI-related: usr/lib/mios/agent-pipe/server.py, src/mios-rs/mios-agent-pipe/src/routing/agentreg.rs, src/mios-rs/mios-agent-pipe/src/routing/verbcatalog.rs, src/mios-rs/mios-agent-pipe/src/scheduler/vram.rs, src/mios-rs/mios-agent-pipe/src/federation/a2a_client.rs
 use crate::{
     app::{App, Part},
@@ -33,20 +33,6 @@ pub struct DispatchCfg {
 }
 
 impl Part for DispatchCfg {
-    fn build(app: &App) -> Self {
-        todo!("port")
-    }
-}
-
-/// The routing domains of `[routing]` and the config database. The first use blocks on the database.
-pub struct RoutingDomains {
-    /// `_ROUTING_DOMAINS`: domain name to `{desc, verbs}`.
-    pub domains: Value,
-    /// `_ROUTING_ENABLE`
-    pub enable: bool,
-}
-
-impl Part for RoutingDomains {
     fn build(app: &App) -> Self {
         todo!("port")
     }

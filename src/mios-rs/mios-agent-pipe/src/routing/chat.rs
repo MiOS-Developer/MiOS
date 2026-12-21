@@ -9,7 +9,7 @@ use axum::response::Response;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use crate::app::App;
+use crate::{app::App, routing::router::Mode};
 
 /// `_record_active`: model and tool calls of this turn are stored in the `session` table. Unset means false.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,33 +54,43 @@ pub struct ReplayToolQueue(pub ReplayQueue);
 /// What the kernel handlers read of the `**ctx` that `chat_completions_logic` passes through the dispatcher.
 /// Python's `request` is not here: when the client leaves, the handler is dropped.
 #[derive(Clone, Debug)]
-pub struct Turn {
+struct Turn {
     /// The refined plan; an empty object when there is none.
-    pub refined: Value,
+    refined: Value,
     /// The request body.
-    pub body: Value,
-    pub messages: Vec<Value>,
-    pub last_user_text: String,
-    pub streaming: bool,
-    pub chat_id: String,
-    pub model: String,
-    pub session_id: String,
-    pub persona_system: String,
-    pub force_council: bool,
+    body: Value,
+    messages: Vec<Value>,
+    last_user_text: String,
+    streaming: bool,
+    chat_id: String,
+    model: String,
+    session_id: String,
+    persona_system: String,
+    force_council: bool,
     /// `mios_flags.force_delegate` as the client sent it, None when falsy; only a string names an agent.
-    pub force_delegate: Option<Value>,
-    pub force_tool: bool,
+    force_delegate: Option<Value>,
+    force_tool: bool,
     /// The routing decision for a message that follows up on an earlier launch.
-    pub launch_followup: Option<Value>,
+    launch_followup: Option<Value>,
     /// The request came from another agent-pipe's turn (it carries the source-turn header).
-    pub incoming_turn: bool,
+    incoming_turn: bool,
     /// False when the client asked for `store: false`.
-    pub store_response: bool,
+    store_response: bool,
+}
+
+/// `_KERNEL.dispatcher.run`: the handler for `mode`. `Mode::Dag` is `server::enrich::kernel_dag_handler`, its result
+/// sent as JSON. A handler whose mode does not fit calls this again with `Mode::Agent`.
+fn run_mode<'a>(
+    app: &'a Arc<App>,
+    mode: Mode,
+    turn: Turn,
+) -> BoxFuture<'a, Result<Response, String>> {
+    Box::pin(async move { todo!("port") })
 }
 
 /// Dispatcher mode "chat". Like the next two handlers, it goes on as an agent turn when its own mode does not fit.
 /// Err is what Python raises.
-pub fn kernel_chat_handler<'a>(
+fn kernel_chat_handler<'a>(
     app: &'a Arc<App>,
     turn: Turn,
 ) -> BoxFuture<'a, Result<Response, String>> {
@@ -88,7 +98,7 @@ pub fn kernel_chat_handler<'a>(
 }
 
 /// Dispatcher mode "dispatch".
-pub fn kernel_dispatch_handler<'a>(
+fn kernel_dispatch_handler<'a>(
     app: &'a Arc<App>,
     turn: Turn,
 ) -> BoxFuture<'a, Result<Response, String>> {
@@ -96,7 +106,7 @@ pub fn kernel_dispatch_handler<'a>(
 }
 
 /// Dispatcher mode "multi_task".
-pub fn kernel_multi_task_handler<'a>(
+fn kernel_multi_task_handler<'a>(
     app: &'a Arc<App>,
     turn: Turn,
 ) -> BoxFuture<'a, Result<Response, String>> {
@@ -104,7 +114,7 @@ pub fn kernel_multi_task_handler<'a>(
 }
 
 /// Dispatcher mode "agent", also the default for an unknown mode.
-pub fn kernel_agent_handler<'a>(
+fn kernel_agent_handler<'a>(
     app: &'a Arc<App>,
     turn: Turn,
 ) -> BoxFuture<'a, Result<Response, String>> {
