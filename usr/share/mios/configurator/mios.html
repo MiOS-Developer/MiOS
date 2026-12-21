@@ -638,7 +638,7 @@ sha256 = "d6ccda733179ae4fca040815e2e6e570a690bd7454321190cff75f74b20dd98d"
 [build.bake]
 runner_disk_budget_gb = 40
 additional_image_store = "/usr/lib/bootc/storage"
-core = ["docker.io/library/registry:3.1.2", "localhost/mios-sys", "localhost/mios-cuda", "localhost/mios-piper:latest", "localhost/mios-agent-bridge:latest", "localhost/mios-crawl4ai-slim:latest", "localhost/mios-firecrawl:v1.0.0", "localhost/mios-ide:latest", "localhost/mios-coderun-sandbox:latest", "code.forgejo.org/forgejo/runner:latest", "localhost/mios-forge:latest", "docker.io/adguard/adguardhome:latest", "docker.io/headscale/headscale:latest", "docker.io/guacamole/guacamole:latest", "docker.io/guacamole/guacd:latest", "docker.io/jaegertracing/jaeger:2.11.0", "localhost/mios-sunshine:latest", "localhost/mios-login-db:latest", "docker.io/pgvector/pgvector:pg18", "gcr.io/etcd-development/etcd:v3.6.17", "docker.io/rancher/k3s:latest", "docker.io/searxng/searxng:latest", "docker.io/valkey/valkey:latest", "ghcr.io/ggml-org/whisper.cpp:main", "ghcr.io/mostlygeek/llama-swap:cpu", "ghcr.io/mostlygeek/llama-swap:cuda", "ghcr.io/mostlygeek/llama-swap:vulkan", "localhost/mios-node:latest", "localhost/mios-llamacpp-native:latest", "ghcr.io/mios-dev/mios-micro:latest", "ghcr.io/open-webui/open-webui:main", "quay.io/centos-bootc/bootc-image-builder:latest", "quay.io/ceph/ceph:v21", "quay.io/cilium/tetragon:v1.8.0", "quay.io/poseidon/matchbox:latest"]
+core = ["docker.io/library/registry:3.1.2", "localhost/mios-sys", "localhost/mios-cuda", "localhost/mios-piper:latest", "localhost/mios-agent-bridge:latest", "localhost/mios-crawl4ai-slim:latest", "localhost/mios-firecrawl:v1.0.0", "localhost/mios-ide:latest", "localhost/mios-coderun-sandbox:latest", "code.forgejo.org/forgejo/runner:latest", "localhost/mios-forge:latest", "docker.io/adguard/adguardhome:latest", "docker.io/headscale/headscale:latest", "docker.io/guacamole/guacamole:1.6.0", "docker.io/guacamole/guacd:1.6.0", "docker.io/jaegertracing/jaeger:2.11.0", "localhost/mios-sunshine:latest", "localhost/mios-login-db:latest", "docker.io/pgvector/pgvector:pg18", "gcr.io/etcd-development/etcd:v3.6.17", "docker.io/rancher/k3s:latest", "docker.io/searxng/searxng:latest", "docker.io/valkey/valkey:latest", "ghcr.io/ggml-org/whisper.cpp:main", "ghcr.io/mostlygeek/llama-swap:cpu", "ghcr.io/mostlygeek/llama-swap:cuda", "ghcr.io/mostlygeek/llama-swap:vulkan", "localhost/mios-node:latest", "localhost/mios-llamacpp-native:latest", "ghcr.io/mios-dev/mios-micro:latest", "ghcr.io/open-webui/open-webui:main", "quay.io/centos-bootc/bootc-image-builder:latest", "quay.io/ceph/ceph:v21", "quay.io/cilium/tetragon:v1.8.0", "quay.io/poseidon/matchbox:latest"]
 groups = ["sys", "cuda", "heavy", "extra"]
 firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-sandbox"]
 [build.bake.registry_proof]
@@ -7562,11 +7562,11 @@ hermes = "docker.io/nousresearch/hermes-agent:latest"
 open_webui = "ghcr.io/open-webui/open-webui:main"
 code_server = "ghcr.io/coder/code-server:4.139.1"
 devpod = "ghcr.io/loft-sh/devpod:v${MIOS_RDE_DEVPOD_VERSION}"
-guacamole = "docker.io/guacamole/guacamole:latest"
+guacamole = "docker.io/guacamole/guacamole:1.6.0"
 forge_runner = "code.forgejo.org/forgejo/runner:latest"
 crowdsec = "docker.io/crowdsecurity/crowdsec:latest"
 postgres = "docker.io/library/postgres:latest"
-guacd = "docker.io/guacamole/guacd:latest"
+guacd = "docker.io/guacamole/guacd:1.6.0"
 pxe_hub = "quay.io/poseidon/matchbox:latest"
 bib_alpine = "docker.io/library/alpine:latest"
 pgvector = "docker.io/pgvector/pgvector:pg18"
@@ -7902,6 +7902,21 @@ output_storage = "default"
 output_network = "default"
 output_format = "qcow2"
 default_input = "disk"
+[gaming.offload]
+enabled = true
+overlay_path = "/etc/mios/mios.d/98-gamemode-offload.toml"
+mesh_lanes_path = "/etc/mios/mios.d/67-mesh-lanes.toml"
+state_dir = "/run/mios-power"
+active_marker = "/run/mios-power/gamemode.active"
+paused_units_file = "/run/mios-power/gamemode-paused-units.json"
+status_file = "/run/mios-power/gamemode-status.json"
+probe_timeout_s = 1.5
+drop_caches = true
+compact_memory = true
+game_oom_score_adj = -500
+bg_oom_score_adj = 300
+bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+quiesce_system_units = ["mios-cpu-node.service", "mios-llm-igpu.service", "mios-llm-light.service", "mios-searxng.service", "mios-webtools-crawl4ai.service", "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-redis.service", "mios-whisper.service", "mios-piper.service", "mios-guacamole.service", "mios-guacd.service", "mios-forge.service", "mios-agents.service", "hermes-dashboard.service", "mios-hermes-browser.service", "mios-otelcol.service"]
 [boot.grub]
 enabled = true
 timeout_s = 10
