@@ -336,6 +336,61 @@ class TestAgentTui(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
         self.assertEqual(app.return_value, "codex")
 
+    async def test_f1_rechecks_client_installation_and_preserves_selection(self):
+        initial = [dict(row, installed=row["name"] != "codex") for row in CLIENTS]
+        current = [dict(row, installed=row["name"] != "claude") for row in reversed(CLIENTS)]
+        current.append({"name": "outside", "installed": True})
+        for lean in (False, True):
+            with self.subTest(lean=lean), patch.object(monitor, "_monitor_request", return_value={"agents": current}) as probe:
+                app = monitor.MiosMonitorApp(client_chooser=lean, ui_mode="clients", collectors=False,
+                                             ui_request={"agents": initial})
+                async with app.run_test(size=(35, 12)) as pilot:
+                    await pilot.pause()
+                    table = app.query_one("#client-table", DataTable)
+                    table.move_cursor(row=1)
+                    field = app.query_one("#client-input", Input)
+                    field.value = "codex"
+                    self.assertEqual(table.get_row("codex")[2].plain, "Missing")
+                    if not lean:
+                        await pilot.press("f3")
+                    probe.assert_not_called()
+                    await pilot.press("f1")
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+                    probe.assert_called_once()
+                    self.assertEqual(field.value, "codex")
+                    self.assertEqual(table.cursor_row, 1)
+                    self.assertEqual(table.get_row_at(1)[1].plain, "codex")
+                    self.assertEqual(table.get_row("codex")[2].plain, "MCP")
+                    self.assertEqual(table.get_row("claude")[2].plain, "Missing")
+                    self.assertEqual(table.row_count, len(initial))
+                    await pilot.press("enter")
+                    self.assertEqual(app.return_value, "codex")
+
+    async def test_f1_coalesces_and_keeps_last_inventory_on_failure(self):
+        entered, release = threading.Event(), threading.Event()
+        def slow_probe():
+            entered.set()
+            release.wait(4)
+            raise OSError("probe unavailable")
+
+        with patch.object(monitor, "_monitor_request", side_effect=slow_probe) as probe:
+            app = monitor.MiosMonitorApp(client_chooser=True, ui_request={"agents": CLIENTS})
+            async with app.run_test(size=(35, 12)) as pilot:
+                await pilot.pause()
+                await pilot.press("f1")
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await pilot.press("f1", "c")
+                    self.assertEqual(app.query_one("#client-input", Input).value, "c")
+                    probe.assert_called_once()
+                finally:
+                    release.set()
+                await app.workers.wait_for_complete()
+                self.assertIn("failed", str(app.query_one("#client-status", Static).render()))
+                self.assertEqual(app.query_one(DataTable).get_row("codex")[2].plain, "MCP")
+                self.assertFalse(app.query_one(monitor.ClientView).probing)
+
     async def test_keyboard_table_selection(self):
         app = self.app()
         async with app.run_test(size=(35, 19)) as pilot:
@@ -344,7 +399,8 @@ class TestAgentTui(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
         self.assertEqual(app.return_value, "codex")
 
-    async def test_views_share_one_app_and_resize_without_restarting(self):
+    @patch.object(monitor, "_monitor_request", return_value={"agents": CLIENTS})
+    async def test_views_share_one_app_and_resize_without_restarting(self, _probe):
         with patch.object(monitor, "get_services", return_value=[("agent-pipe", 0, True)]), patch.object(monitor, "get_telemetry", return_value=(10, 20, 30, 0, "1.0")):
             app = self.app()
             async with app.run_test(size=(35, 19)) as pilot:
@@ -1042,7 +1098,8 @@ class TestDesktopPanel(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(collect.call_count, 1)
             app.collectors_enabled = False
 
-    async def test_lean_chooser_mounts_only_clients_without_collectors_across_input_and_resize(self):
+    @patch.object(monitor, "_monitor_request", return_value={"agents": CLIENTS})
+    async def test_lean_chooser_mounts_only_clients_without_collectors_across_input_and_resize(self, _probe):
         with patch.object(monitor, "start_status_collectors") as status, \
              patch.object(monitor.MiosMonitorApp, "observe_agents", side_effect=AssertionError("chooser observed agents")) as observe, \
              patch.object(monitor.MiosMonitorApp, "_start_snapshot", side_effect=AssertionError("chooser started collector")) as collect:

@@ -219,13 +219,14 @@ class ClientView(Vertical):
 
     def __init__(self, agents, **kwargs):
         super().__init__(**kwargs)
+        self.probing = False
         self.agents = [row for row in agents if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", str(row.get("name", "")))]
 
     def compose(self):
         yield Static("Choose a head CLI.\nMCP connects visible workers.", id="client-intro", markup=False)
         yield ClientTable(id="client-table", cursor_type="row", zebra_stripes=True, show_row_labels=False)
         yield Input(placeholder="Client number / name", id="client-input")
-        yield Static("Arrows + Enter, or type a client", id="client-status", markup=False)
+        yield Static("Arrows + Enter · F1 refresh", id="client-status", markup=False)
 
     def on_resize(self, event):
         # The list scrolls independently; input stays inside the pane even
@@ -237,11 +238,38 @@ class ClientView(Vertical):
         table = self.query_one(DataTable)
         for title, width in (("#", 2), ("Client", 10), ("Tools", 8)):
             table.add_column(title, width=width)
-        sync_rows(table, [(row["name"], (index, row["name"],
+        self.sync_clients()
+
+    def sync_clients(self):
+        sync_rows(self.query_one(DataTable), [(row["name"], (index, row["name"],
                    "Missing" if not row.get("installed") else "MCP" if row.get("mcp") else "CLI"))
                    for index, row in enumerate(self.agents, 1)])
-        # The app assigns focus after TabbedContent mounts. A hidden chooser
-        # focusing itself here would activate Clients in the observer pane.
+
+    def refresh_installations(self, probe):
+        """Recheck only on request. Retain the chooser's allowed names and numeric shortcuts."""
+        if self.probing:
+            return
+        self.probing = True
+        self.query_one("#client-status", Static).update("Checking clients…")
+        self.run_worker(self._probe_clients(probe), group="client-inventory")
+
+    async def _probe_clients(self, probe):
+        try:
+            rows = (await asyncio.to_thread(probe))["agents"]
+            if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                                                      and isinstance(row.get("installed"), bool) for row in rows):
+                raise ValueError("Invalid client inventory")
+            installed = {row["name"]: row["installed"] for row in rows}
+        except Exception:
+            if self.is_mounted:
+                self.query_one("#client-status", Static).update("Refresh failed · F1 retry")
+        else:
+            if self.is_mounted:
+                self.agents = [dict(row, installed=installed.get(row["name"], False)) for row in self.agents]
+                self.sync_clients()
+                self.query_one("#client-status", Static).update("Clients updated · F1 refresh")
+        finally:
+            self.probing = False
 
     def select_client(self, name):
         row = next((row for row in self.agents if row["name"] == name), None)

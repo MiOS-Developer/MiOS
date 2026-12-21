@@ -176,7 +176,7 @@ class Source(unittest.TestCase):
         # The menu is set, never blindly toggled: a relative "menu" verb would let setup mode and the menu drift.
         self.assertNotIn('!strcmp(verb, "menu"))', text)
         verbs = re.search(r"pub const VERBS: &\[&str\] = &\[([^\]]*)\]", (ROOT / "src/mios-rs/miosd/src/shaderglass/state.rs").read_text())
-        self.assertEqual(re.findall(r'"([^"]+)"', verbs.group(1)), ["save", "next", "menu-on", "menu-off"])
+        self.assertEqual(re.findall(r'"([^"]+)"', verbs.group(1)), ["save", "next", "menu-on", "menu-off", "recapture"])
         for v in re.findall(r'"([^"]+)"', verbs.group(1)):
             self.assertIn(f'"{v}"', text, f"miosd verb {v} unknown to the WineCap patch")
         ids = dict(re.findall(r"#define MIOS_(ID[A-Z_]*) (\d+)", text))

@@ -2,7 +2,7 @@
 // AI-related: usr/share/mios/greeter/shell.qml, usr/share/mios/quickshell/Theme.qml
 import QtQuick
 
-Rectangle {
+GlassSurface {
     id: button
     required property var theme
     property string text: ""
@@ -12,25 +12,15 @@ Rectangle {
     signal activated()
 
     activeFocusOnTab: true
-    readonly property real hairlinePx: (theme.design && theme.design.hairline_px) ? theme.design.hairline_px : 1
-    readonly property real padPx: (theme.design && theme.design.panel_pad_px) ? theme.design.panel_pad_px : 14
-    readonly property real gapPx: (theme.design && theme.design.gap_px) ? theme.design.gap_px : theme.edgeMargin
+    readonly property real padPx: Glass.panelPad
+    readonly property real gapPx: Glass.gap
     implicitWidth: row.implicitWidth + padPx * 2
     implicitHeight: Math.round(theme.fontSize * 3.0)
-    radius: Math.min(theme.radius, height / 2)
     readonly property string tint: danger ? theme.error : (primary ? theme.accent : theme.bg)
-    color: theme.withAlpha(tint, activeFocus || mouse.containsMouse ? 0.92 : (primary ? 0.78 : 0.45))
-    border.width: activeFocus ? hairlinePx * 2 : hairlinePx
-    border.color: activeFocus ? theme.cursor : theme.outlineColor
-    Rectangle {
-        anchors.fill: parent
-        anchors.margins: button.hairlinePx
-        visible: button.radius > button.hairlinePx
-        radius: Math.max(0, button.radius - button.hairlinePx)
-        color: "transparent"
-        border.width: button.hairlinePx
-        border.color: button.theme.withAlpha(button.theme.fg, 0.16)
-    }
+    color: theme.withAlpha(tint, activeFocus || mouse.containsMouse ? theme.notificationOpacity
+                          : (primary || danger ? theme.selectionOpacity : theme.panelOpacity))
+    hairline: true
+    borderColor: activeFocus ? theme.cursor : theme.outlineColor
     Behavior on color { ColorAnimation { duration: 120 } }
 
     Keys.onReturnPressed: activated()
@@ -39,6 +29,7 @@ Rectangle {
 
     Row {
         id: row
+        scale: Math.min(1, (button.width - button.gapPx) / Math.max(1, implicitWidth))
         anchors.centerIn: parent
         spacing: button.gapPx
         Text {
@@ -51,7 +42,7 @@ Rectangle {
         Text {
             visible: button.keyHint.length > 0
             text: button.keyHint
-            color: button.theme.withAlpha(button.theme.fg, 0.6)
+            color: button.theme.subtle
             font.family: button.theme.fontFamily
             font.pixelSize: button.theme.fontSize
             anchors.baseline: parent.children[0].baseline

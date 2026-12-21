@@ -19,18 +19,23 @@ mod summary;
 mod drift;
 mod healthcheck;
 mod enable_wants;
+#[cfg(target_os = "linux")]
 mod seal_composefs;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
 mod fetch_verify;
+#[cfg(target_os = "linux")]
 mod head_feed;
+#[cfg(target_os = "linux")]
 mod render_cdi;
+#[cfg(target_os = "linux")]
 mod root_tree;
 mod selinux;
 mod ssot_regen;
 #[cfg(target_os = "linux")]
 mod headless;
+#[cfg(target_os = "linux")]
 mod portal_spec;
 #[cfg(target_os = "linux")]
 mod ide;
@@ -579,6 +584,7 @@ enum Commands {
         exit_code: i32,
     },
     /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
+    #[cfg(target_os = "linux")]
     RenderCdi(render_cdi::RenderCdiArgs),
     /// Float-first window placement on Hyprland ([desktop.hyprland.placement])
     #[cfg(target_os = "linux")]
@@ -595,6 +601,7 @@ enum Commands {
     /// Render the build-time SELinux policy from [selinux]
     RenderSelinux(selinux::RenderSelinuxArgs),
     /// Verify what a network-fetch bake pulled against its pinned ref or checksum and record it in the SBOM
+    #[cfg(target_os = "linux")]
     FetchVerify {
         #[command(subcommand)]
         action: fetch_verify::FetchVerifyCommand,
@@ -608,6 +615,7 @@ enum Commands {
     /// One-screen system overview (`mios summary`)
     Summary,
     /// Seal composefs/fs-verity (prepare-root.conf) or verify it with --check ([security].composefs_mode)
+    #[cfg(target_os = "linux")]
     SealComposefs(seal_composefs::SealComposefsArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
@@ -2493,6 +2501,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RenderCdi(args) => {
             if let Err(error) = render_cdi::run(args.clone()) {
                 eprintln!("[miosd] render-cdi: {error}");
@@ -2505,6 +2514,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::FetchVerify { action } => {
             if let Err(error) = fetch_verify::run(action) {
                 eprintln!("[miosd] fetch-verify: {error}");
@@ -2513,6 +2523,7 @@ async fn main() {
         }
         Commands::Summary => std::process::exit(summary::run()),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
+        #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
             if let Err(error) = seal_composefs::run(args) {
                 eprintln!("[miosd] seal-composefs: {error}");
@@ -4422,6 +4433,16 @@ fn build_local_image(
             .arg(&build.context)
             .status()?;
         if !status.success() {
+            if present {
+                // A stale-but-working image stays in service: failing here made the
+                // unit's Restart=on-failure rebuild it forever (X570, Dec 19: a
+                // crawl4ai rebuild failed with 125 every few minutes and held the
+                // memory the GPU inference lane needed). Only a MISSING image is fatal.
+                eprintln!(
+                    "[miosd] WARN: rebuild of {img} failed ({status}); keeping the existing image"
+                );
+                return Ok(());
+            }
             return Err(format!("failed to build {img}: {status}").into());
         }
         let verified = std::process::Command::new(podman)
@@ -4892,6 +4913,21 @@ fi
         .unwrap_err()
         .to_string();
         assert!(error.contains("failed to build"), "{error}");
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_existing_image() {
+        let f = Fixture::new();
+        std::fs::write(f.root.path().join("cache"), "localhost/mios-test:latest\n").unwrap();
+        f.mark("stale");
+        f.mark("build-error");
+        build_local_image(
+            "webtools",
+            &f.build("localhost/mios-test:latest"),
+            &f.runtime,
+        )
+        .unwrap();
+        assert!(f.calls().lines().any(|line| line.starts_with("build ")));
     }
 
     #[test]
@@ -5380,8 +5416,12 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
             .collect()
     };
     let list = |key: &str| -> Vec<String> { split(env(key).unwrap_or_default()) };
-    let digits =
-        |v: &String| !v.is_empty() && v.len() <= 5 && v.bytes().all(|c| c.is_ascii_digit());
+    let valid_port = |v: &String| {
+        !v.is_empty()
+            && v.len() <= 5
+            && v.bytes().all(|c| c.is_ascii_digit())
+            && v.parse::<u16>().is_ok_and(|p| p >= 1)
+    };
     let open_tcp = split(env("MIOS_FIREWALL_OPEN_PORTS").ok_or_else(|| {
         "firewall-ports: MIOS_FIREWALL_OPEN_PORTS is not set: the [firewall] projection is absent \
          (was the mios.toml shell projection loaded?)"
@@ -5410,9 +5450,9 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
                         "firewall-ports: {var} key {key:?} has no [ports] entry ({port_var} is not set)"
                     ))
                 }
-                Some(v) if !digits(&v) => {
+                Some(v) if !valid_port(&v) => {
                     return Err(format!(
-                        "firewall-ports: {var} key {key:?} resolves to non-numeric {port_var}={v:?}"
+                        "firewall-ports: {var} key {key:?} resolves to invalid port {port_var}={v:?} (expected 1..=65535)"
                     ))
                 }
                 Some(v) => v,
@@ -5448,7 +5488,7 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<S
             ]);
         }
     }
-    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(digits) {
+    if let Some(dns) = env("MIOS_PORTS_ADGUARD_DNS").filter(valid_port) {
         plan.push(vec![
             "--zone=public".to_owned(),
             format!("--add-port={dns}/tcp"),
@@ -5812,6 +5852,118 @@ mod firewall_ports_tests {
                 ]
             ]
         );
+    }
+
+    #[test]
+    fn invalid_tcp_and_udp_port_values_are_rejected() {
+        let bad_ports = [
+            "0", "00000", "65536", "70000", "99999", "100000", "", "81x0", "-1", "+80", " 80",
+        ];
+        for (var, key, port_var) in [
+            ("MIOS_FIREWALL_OPEN_PORTS", "cockpit", "MIOS_PORTS_COCKPIT"),
+            ("MIOS_FIREWALL_OPEN_UDP_PORTS", "node", "MIOS_PORTS_NODE"),
+        ] {
+            for bad in bad_ports {
+                let e = with(port_var, Some(bad)).unwrap_err();
+                assert!(
+                    e.contains(var)
+                        && e.contains(key)
+                        && e.contains(port_var)
+                        && e.contains(&format!("{bad:?}")),
+                    "expected error naming {var}, {key}, {port_var}, {bad:?}; got: {e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_ports_reject_before_invoking_backend_shim() {
+        for (port_var, bad) in [
+            ("MIOS_PORTS_COCKPIT", "0"),
+            ("MIOS_PORTS_COCKPIT", "65536"),
+            ("MIOS_PORTS_COCKPIT", "abc"),
+            ("MIOS_PORTS_NODE", "0"),
+            ("MIOS_PORTS_NODE", "65536"),
+            ("MIOS_PORTS_NODE", "abc"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = shim(dir.path(), "ssh samba", 0);
+            let mut env = fixture_env();
+            env.insert(port_var.to_owned(), bad.to_owned());
+            let err = run_firewall_ports_with(&bin, &|k: &str| env.get(k).cloned()).unwrap_err();
+            assert!(err.to_string().contains(port_var), "{err}");
+            assert!(
+                !dir.path().join("log").exists(),
+                "backend shim must not be invoked when {port_var}={bad:?} is invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_valid_ports_1_and_65535_are_accepted_for_tcp_and_udp() {
+        let mut pairs: Vec<(&str, &str)> = FIXTURE
+            .iter()
+            .copied()
+            .filter(|(k, _)| {
+                !matches!(
+                    *k,
+                    "MIOS_PORTS_SSH" | "MIOS_PORTS_COCKPIT" | "MIOS_PORTS_NODE"
+                )
+            })
+            .collect();
+        pairs.extend([
+            ("MIOS_PORTS_SSH", "1"),
+            ("MIOS_PORTS_COCKPIT", "65535"),
+            ("MIOS_PORTS_NODE", "1"),
+        ]);
+        let p = plan(&pairs);
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=1/tcp".to_owned(),
+        ]));
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=65535/tcp".to_owned(),
+        ]));
+        assert!(p.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=1/udp".to_owned(),
+        ]));
+
+        let p_udp_max = with("MIOS_PORTS_NODE", Some("65535")).expect("65535/udp valid");
+        assert!(p_udp_max.contains(&vec![
+            "--service=mios-services".to_owned(),
+            "--add-port=65535/udp".to_owned(),
+        ]));
+    }
+
+    #[test]
+    fn adguard_dns_rejects_invalid_ports_and_accepts_boundaries() {
+        for bad in [
+            "0", "00000", "65536", "99999", "", "abc", "-1", "+53", " 53",
+        ] {
+            let p = with("MIOS_PORTS_ADGUARD_DNS", Some(bad)).expect("adguard dns filter");
+            let emitted = p.iter().any(|a| {
+                a.iter().any(|x| x == "--zone=public")
+                    && a.iter().any(|x| x.starts_with("--add-port="))
+            });
+            assert!(
+                !emitted,
+                "invalid MIOS_PORTS_ADGUARD_DNS={bad:?} must not emit zone port rule: {p:?}"
+            );
+        }
+
+        for good in ["1", "65535"] {
+            let p = with("MIOS_PORTS_ADGUARD_DNS", Some(good)).expect("valid adguard boundary");
+            assert!(p.contains(&vec![
+                "--zone=public".to_owned(),
+                format!("--add-port={good}/tcp"),
+            ]));
+            assert!(p.contains(&vec![
+                "--zone=public".to_owned(),
+                format!("--add-port={good}/udp"),
+            ]));
+        }
     }
 }
 

@@ -67,6 +67,21 @@ class IdeSsot(unittest.TestCase):
         self.assertEqual(d["remote"]["apps"]["ide"]["transport"], "code-server")
         self.assertNotIn("ide", d["remote"]["sessions"]["order"], "the IDE is no desktop session type")
 
+    def test_the_accounts_home_outlives_the_container(self):
+        """Recreating the container must not lose the agents' sign-in, sessions and worktrees."""
+        d = ssot()
+        ide = d["ide"]
+        self.assertEqual(ide["home"], "/var/home/${MIOS_IDENTITY_USERNAME}",
+                         "the home of the image's own account ([identity].username)")
+        # A bare name is a named volume: podman fills it from the image's home when it is empty
+        # and keeps it when the container is recreated. A path would be a bind mount that hides
+        # the image's home and is never filled.
+        self.assertRegex(ide["home_volume"], r"^[a-z][a-z0-9-]*$")
+        vols = d["containers"]["mios-ide"]["Container"]["Volume"]
+        self.assertIn("${MIOS_IDE_HOME_VOLUME}:${MIOS_IDE_HOME}", vols)
+        homes = [v for v in vols if v.split(":")[1] == "${MIOS_IDE_HOME}"]
+        self.assertEqual(len(homes), 1, "one mount holds the home")
+
     def test_tmpfiles_declares_the_home_for_the_operator(self):
         d = ssot()
         home = d["paths"]["var_ide_dir"].replace("${MIOS_VAR_DIR}", d["paths"]["var_dir"])

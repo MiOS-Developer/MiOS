@@ -260,6 +260,22 @@ impl Follower {
         Duration::from_secs_f64(1.0 / hz).max(MIN_FRAME)
     }
 
+    /// A target may disappear from clients while its pinned pane stays mapped.
+    pub fn wait_hidden(&mut self, p: &Policy, pane: &Win) -> Step {
+        let hide = pane.mapped && self.shown != Some(false);
+        if !pane.mapped {
+            self.reset();
+        } else {
+            self.last_pane = None;
+            self.shown = Some(false);
+        }
+        Step {
+            actions: if hide { vec![Action::Hide] } else { Vec::new() },
+            next: p.idle,
+            outcome: Outcome::Continue,
+        }
+    }
+
     /// One decision. `suppressed` hides the pane whatever the target does (Hypr3DGlass active).
     pub fn step(
         &mut self,
@@ -290,13 +306,19 @@ impl Follower {
             };
         };
         let frame = Self::frame(p, t, mons);
-        if !pane.mapped || !t.mapped {
-            // Never dispatch on an unmapped window (Hyprland 0.56 crashes resizing a window with no layout target).
+        if !pane.mapped {
+            // Never dispatch on an unmapped window (Hyprland 0.56 crashes
+            // resizing a window with no layout target). Restore placement and
+            // visibility when the pane maps again.
+            self.reset();
             return Step {
                 actions: Vec::new(),
                 next: frame,
                 outcome: Outcome::Continue,
             };
+        }
+        if !t.mapped {
+            return self.wait_hidden(p, pane);
         }
         let r = t.rect;
         let target_moved = self.last_target.is_some_and(|l| !l.same(&r))
@@ -394,6 +416,16 @@ impl Follower {
     }
 }
 
+// Unlike a window rule, each set_prop changes one scalar. The pinned
+// click-through pane normally uses the inactive alpha, even on the active workspace.
+fn opacity_lua(value: &str) -> String {
+    ["opacity", "opacity_inactive", "opacity_fullscreen"]
+        .map(|prop| format!(
+            "hl.dispatch(hl.dsp.window.set_prop({{prop='{prop}', value='{value}', window=w}})); hl.dispatch(hl.dsp.window.set_prop({{prop='{prop}_override', value='1', window=w}}))"
+        ))
+        .join("; ")
+}
+
 fn window_ref(address: &str) -> String {
     lua_str(&format!("address:{address}"))
 }
@@ -426,8 +458,8 @@ pub fn actions_lua(address: &str, target_address: &str, actions: &[Action]) -> S
                 "hl.dispatch(hl.dsp.window.move({{workspace={},follow=false,window=w}}))",
                 lua_str(workspace)
             ),
-            Action::Show => "hl.dispatch(hl.dsp.window.set_prop({prop='opacity', value='0.85 override 0.85 override', window=w}))".into(),
-            Action::Hide => "hl.dispatch(hl.dsp.window.set_prop({prop='opacity', value='0 override', window=w}))".into(),
+            Action::Show => opacity_lua("0.85"),
+            Action::Hide => opacity_lua("0"),
             Action::Close => "pcall(function() hl.dispatch(hl.dsp.window.close({window=w})) end)".into(),
         });
     }
@@ -767,6 +799,91 @@ mod tests {
         unmapped.mapped = false;
         let s = f.step(&policy(), Some(&t), Some(&unmapped), &mons(1, 0), false, t0);
         assert!(s.actions.is_empty(), "never dispatch on an unmapped window");
+    }
+
+    #[test]
+    fn a_mapped_overlay_hides_while_its_target_is_unmapped_and_returns_on_remap() {
+        let now = Instant::now();
+        let mut f = Follower::new();
+        let mut target = win("0xt", 0.0, 0.0, 1);
+        target.rect.w = 1920.0;
+        target.rect.h = 1080.0;
+        let mut pane = target.clone();
+        pane.address = "0xp".into();
+        pane.pinned = true;
+        let p = policy();
+        let monitors = mons(1, 0);
+        let initial = f.step(&p, Some(&target), Some(&pane), &monitors, false, now);
+        assert!(initial.actions.contains(&Action::Show));
+
+        target.mapped = false;
+        let hidden = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &monitors,
+            false,
+            now + Duration::from_millis(20),
+        );
+        assert_eq!(hidden.actions, vec![Action::Hide]);
+        assert_eq!(hidden.outcome, Outcome::Continue);
+        let waiting = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &monitors,
+            false,
+            now + Duration::from_millis(40),
+        );
+        assert!(
+            waiting.actions.is_empty(),
+            "do not resend opacity every frame"
+        );
+
+        target.mapped = true;
+        let visible = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &monitors,
+            false,
+            now + Duration::from_millis(60),
+        );
+        assert_eq!(visible.actions, vec![Action::Show]);
+    }
+
+    #[test]
+    fn missing_client_and_pending_frames_cannot_steal_focus_or_show_a_stale_pane() {
+        let mut f = Follower::new();
+        let t = Instant::now();
+        let p = policy();
+        let mut target = win("0x10", 0., 0., 1);
+        let mut pane = win("0x20", 0., 0., 1);
+        pane.pinned = true;
+        let step = f.step(&p, Some(&target), Some(&pane), &mons(1, 0), true, t);
+        assert!(step.actions.contains(&Action::Hide));
+        assert!(!step.actions.contains(&Action::Show));
+        let step = f.step(&p, Some(&target), Some(&pane), &mons(1, 0), false, t);
+        assert!(step.actions.contains(&Action::Show));
+        let hidden = f.wait_hidden(&p, &pane);
+        assert_eq!(hidden.actions, vec![Action::Hide]);
+        assert!(f.wait_hidden(&p, &pane).actions.is_empty());
+        target.rect.x = 50.;
+        let back = f.step(
+            &p,
+            Some(&target),
+            Some(&pane),
+            &mons(1, 0),
+            false,
+            t + Duration::from_secs(1),
+        );
+        assert_eq!(back.actions, vec![Action::Place(target.rect), Action::Show]);
+        for actions in [hidden.actions, back.actions] {
+            let lua = actions_lua(&pane.address, &target.address, &actions);
+            assert!(!lua.contains("focus") && !lua.contains(&target.address));
+        }
+        pane.mapped = false;
+        assert!(f.wait_hidden(&p, &pane).actions.is_empty());
     }
 
     #[test]
@@ -1176,10 +1293,20 @@ mod tests {
             l.contains("hl.dsp.window.move({x=10, y=21, window=w})"),
             "{l}"
         );
-        assert!(
-            l.contains("value='0.85 override 0.85 override'") && l.contains("value='0 override'"),
-            "{l}"
-        );
+        for (action, alpha) in [(Action::Show, "0.85"), (Action::Hide, "0")] {
+            let lua = actions_lua("0xab", "0xcd", &[action]);
+            for prop in ["opacity", "opacity_inactive", "opacity_fullscreen"] {
+                assert!(
+                    lua.contains(&format!("prop='{prop}', value='{alpha}', window=w")),
+                    "{lua}"
+                );
+                assert!(
+                    lua.contains(&format!("prop='{prop}_override', value='1', window=w")),
+                    "{lua}"
+                );
+            }
+            assert!(!lua.contains("focus") && !lua.contains("0xcd"));
+        }
         assert!(
             l.contains("pcall(function() hl.dispatch(hl.dsp.window.close({window=w})) end)"),
             "{l}"

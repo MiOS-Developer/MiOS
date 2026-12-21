@@ -569,6 +569,7 @@ async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
         nb = dict(body)
         nb["stream"] = False
         nb.pop("_allow_write", None)
+        nb.pop("_keep_thinking", None)
         nb.pop("num_ctx", None)
         if not nb.get("max_tokens"):
             _np = (nb.get("options") or {}).get("num_predict")
@@ -723,6 +724,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
         payload = dict(body)
         payload["stream"] = True
         payload.pop("_allow_write", None)
+        keep_thinking = payload.pop("_keep_thinking", False) is True
         payload.pop("num_ctx", None)
         if not payload.get("max_tokens"):
             limit = (payload.get("options") or {}).get("num_predict")
@@ -742,7 +744,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                 body["tools"], timeout, progress, session_id=session,
                 terminal_response=terminal, on_delta=delta,
                 max_tokens=payload.get("max_tokens"),
-                chat_template_kwargs=payload["chat_template_kwargs"])
+                chat_template_kwargs=payload["chat_template_kwargs"], keep_thinking=keep_thinking)
             if terminal.get("_backend_failed"):
                 raise ChatStreamError("tool_stream_failed")
         outgoing = dict(headers or {})

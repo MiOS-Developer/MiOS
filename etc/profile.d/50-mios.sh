@@ -463,10 +463,21 @@ case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
 if [ -n "${BASH_VERSION-}" ]; then
     __mios_at_dispatch() {
         case "${READLINE_LINE}" in
-            '@'*)
+            '@ '*|'@')
+                # "@ prompt" always asks MiOS AI, whatever its first word is.
                 _q="${READLINE_LINE#@}"
                 _q="${_q# }"
                 READLINE_LINE="@ $(printf %q "$_q")"
+                READLINE_POINT=${#READLINE_LINE}
+                ;;
+            '@'*)
+                # "@name prompt" (no space after @) names an agent; /usr/bin/@ decides
+                # whether the name is a third-party agent CLI or just MiOS AI's prompt.
+                _q="${READLINE_LINE#@}"
+                _a="${_q%%[[:space:]]*}"
+                _q="${_q#"$_a"}"
+                _q="${_q#"${_q%%[![:space:]]*}"}"
+                READLINE_LINE="@ $(printf %q "--agent=$_a") $(printf %q "$_q")"
                 READLINE_POINT=${#READLINE_LINE}
                 ;;
         esac
@@ -478,10 +489,19 @@ fi
 if [ -n "${ZSH_VERSION-}" ]; then
     __mios_at_widget() {
         case "$BUFFER" in
-            '@'*)
+            '@ '*|'@')
                 local q="${BUFFER#@}"
                 q="${q# }"
                 BUFFER="@ ${(q)q}"
+                CURSOR=${#BUFFER}
+                ;;
+            '@'*)
+                local q="${BUFFER#@}"
+                local a="${q%%[[:space:]]*}"
+                q="${q#"$a"}"
+                q="${q#"${q%%[![:space:]]*}"}"
+                local flag="--agent=$a"
+                BUFFER="@ ${(q)flag} ${(q)q}"
                 CURSOR=${#BUFFER}
                 ;;
         esac
@@ -1013,11 +1033,14 @@ _mios_complete() {
 if [ -n "${BASH_VERSION:-}" ]; then complete -F _mios_complete mios; fi
 
 command_not_found_handle() {
+    # "@<agent> prompt" typed without the readline rewrite (zsh/non-readline
+    # shells): hand the whole line to /usr/bin/@, which routes a third-party
+    # agent name to that CLI and everything else to MiOS AI.
     if [[ "${1:-}" == @* ]] && [[ "${1}" != "@" ]]; then
         local first="${1#@}"
         shift
-        if [[ -x /usr/bin/mios ]]; then
-            /usr/bin/mios "$first" "$@"
+        if [[ -x /usr/bin/@ ]]; then
+            /usr/bin/@ "--agent=$first" "$*"
             return $?
         fi
     fi

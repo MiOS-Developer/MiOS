@@ -1,5 +1,6 @@
 // AI-hint: SSOT-styled global search over native desktop entries, MiOS actions and the local plocate index.
 import QtQuick
+import QtQuick.Effects
 import Quickshell as QS
 import Quickshell.Io
 import Quickshell.Wayland
@@ -110,6 +111,8 @@ QS.PanelWindow {
                 width: parent.width
                 height: searchWindow.theme.searchRowHeight
                 verticalAlignment: TextInput.AlignVCenter
+                leftPadding: searchGlyph.status === Image.Ready ? searchGlyph.width + Glass.gap : 0
+                Accessible.name: placeholder.text
                 color: searchWindow.theme.fg
                 selectionColor: searchWindow.theme.accent
                 selectedTextColor: searchWindow.theme.fg
@@ -118,8 +121,30 @@ QS.PanelWindow {
                 text: searchWindow.shellState.searchQuery
                 onTextEdited: searchWindow.shellState.searchQuery = text
                 clip: true
+                // Decorative only: keep the original text affordance and layout if the theme
+                // projection has not installed the namespaced SVG yet.
+                Image {
+                    id: searchGlyph
+                    source: "file:///usr/share/icons/hicolor/scalable/actions/mios-app-search-symbolic.svg"
+                    visible: status === Image.Ready
+                    width: Math.round(searchWindow.theme.titleFontSize)
+                    height: width
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    fillMode: Image.PreserveAspectFit
+                    sourceSize.width: width
+                    sourceSize.height: height
+                    Accessible.ignored: true
+                    layer.enabled: visible
+                    layer.effect: MultiEffect {
+                        colorization: 1.0
+                        colorizationColor: searchWindow.theme.subtle
+                    }
+                }
                 Text {
+                    id: placeholder
                     anchors.fill: parent
+                    anchors.leftMargin: input.leftPadding
                     verticalAlignment: Text.AlignVCenter
                     visible: !input.text
                     text: "Search apps, files and MiOS actions"

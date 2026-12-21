@@ -1686,6 +1686,8 @@ WantedBy = 'multi-user.target'
 
 
 [units."mios-node.service".Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/containers/systemd/mios-node-container.container, automation/55-native-build.sh"
 Description = "MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon"
 Documentation = "man:mios-node(1) file:///usr/share/mios/docs/mios_engineering_master_docs.md"
@@ -3777,10 +3779,15 @@ fields = [
   { key = "dispatch.mode", text = "Council = equal-weight all eligible · relevance = model-picked subset" },
   { key = "dispatch.council_default", text = "Substantive turns engage the council by default" },
   { key = "dispatch.council_review_max_tokens", text = "Concise reasoning per reviewer" },
+  { key = "dispatch.council_tools", label = "Machines that think along may look things up", text = "Each may call the read-only tools (search, read, recall); its tool use shows in its thinking. Only the answer may change anything." },
+  { key = "dispatch.council_thinking_max_tokens", label = "Thinking room per machine that thinks along (tokens)", text = "On top of its reply, so its thinking is not cut off.", min = 0 },
   { key = "dispatch.council_max", label = "Processors that think along", text = "How many per question. 0: all of all machines.", min = 0 },
   { key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
+  { key = "dispatch.council_quiet_s", label = "A lane still talking keeps thinking (seconds of silence that end it)", text = "No window cuts off a lane that said a word this recently.", min = 0 },
+  { key = "dispatch.council_talk_max_s", label = "Longest a lane may keep thinking (seconds)", min = 0 },
   { key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
   { key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
+  { key = "dispatch.answer_handoff_s", label = "Hand the answer to a faster machine after (seconds)", text = "When the machine writing it has said no word by then and another one has.", min = 0 },
   { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
   { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
   { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
@@ -4200,6 +4207,8 @@ node_ip = ""
 role                    = ""
 server_url              = ""
 token_file              = "/etc/rancher/k3s/cluster-token"
+# Explicit native WSL worker opt-in: "wsl-mirrored-node-ip" resolves the interface
+# owning the existing base K3s config node-ip tailnet IPv4 /32 at each guarded launch.
 flannel_iface           = "tailscale0"
 tls_san                 = []
 etcd_snapshot_retention = 14
@@ -6369,13 +6378,18 @@ fanout_select_mode      = "model"
 fanout_select_timeout_s = 8       # micro-model relevance-pick timeout (degrade-open)
 # Independent council perspectives run beside the main answer, with one shared
 # wall-clock deadline. Unfinished reviews are cancelled and awaited.
-council_review_timeout_s = 15.0
+council_review_timeout_s = 60.0   # operator, Dec 19: every lane's thinking shows in full; 15 s cut CPU lanes off mid-thought
 council_review_max_tokens = 96
+council_thinking_max_tokens = 1024   # room for a lane's thinking on top of council_review_max_tokens: thinking counts against max_tokens and stopped mid-thought without it
+council_tools               = true   # every lane that thinks along may call the catalogue's read-only verbs, shown in its thinking; only the answer may change anything
 # The fastest lane writes the answer at once; the other lanes of all machines think along.
-council_settle_s       = 1.0    # so long they may still finish when the answer is complete
+council_settle_s       = 30.0   # so long they may still finish their thinking when the answer is complete (the answer is already shown)
+council_quiet_s        = 20.0   # a lane that said a word this recently is still thinking: no window, settle or deadline cuts it off
+council_talk_max_s     = 600.0  # the longest any lane may keep thinking, from the question on
 council_additions      = true   # add what the answer lacks, when the other lanes know it
-council_beside_answer  = false  # also the processors of the machine that writes the answer; on an RTX 3060 Ti they made it 1.5 to 2.5 times slower
+council_beside_answer  = true   # also the other lanes of the machine that writes the answer (operator, Dec 19: every lane of every machine infers each question); on an RTX 3060 Ti they made it 1.5 to 2.5 times slower, so the answer moves to another machine after answer_handoff_s
 answer_first_word_s    = 90.0   # a lane that says no word this long after the question (a model that never loads) gives way to the next
+answer_handoff_s       = 8.0    # the answer moves to the first lane of another machine that has said words of its own when the lane writing it has said none this long (a busy machine)
 # A card with this much context or less gets short prompts and the few best tools, like a processor. An RTX 3060 Ti
 # with an 8B model needed half a minute for the full set of tools, and as long for a plan of its own.
 compact_context        = 65536
@@ -13643,6 +13657,8 @@ root_padding_gb = 1
 root_label      = "root"
 root_verity     = true
 [deployment]
+# The edge and mobile classes cap wallpaper and glass rates, including gaming and unlocked modes.
+device_class = "desktop"
 # BIB-supported types: ami, anaconda-iso, bootc-installer, gce, iso,
 # ova, pxe-tar-xz, qcow2, raw, vhd, vmdk. Names below map directly
 # (target_vhd → vhd, etc.) per the resolver's `target_<bib_type>`
@@ -14616,6 +14632,43 @@ application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/expor
 # shell owns org.freedesktop.Notifications, so mios-shell-watchdog.service (miosd) asks it GetServerInformation every
 # interval_s; after `failures` answers missing timeout_s in a row it restarts `unit` (open apps stay open:
 # KillMode=process). It judges only a shell that owns the name, never another notification daemon.
+# GameMode gameplay RAM reclamation and verified mesh offload (usr/libexec/mios/mios-gamemode-helper,
+# etc/gamemode.ini [custom]). Only peer endpoints returning HTTP 2xx at game start are written into
+# overlay_path; protected control-plane/session units can never be quiesced.
+[gaming.offload]
+enabled = true
+overlay_path = "/etc/mios/mios.d/98-gamemode-offload.toml"
+mesh_lanes_path = "/etc/mios/mios.d/67-mesh-lanes.toml"
+state_dir = "/run/mios-power"
+active_marker = "/run/mios-power/gamemode.active"
+paused_units_file = "/run/mios-power/gamemode-paused-units.json"
+status_file = "/run/mios-power/gamemode-status.json"
+probe_timeout_s = 1.5
+drop_caches = true
+compact_memory = true
+game_oom_score_adj = -500
+bg_oom_score_adj = 300
+bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+quiesce_system_units = [
+    "mios-cpu-node.service",
+    "mios-llm-igpu.service",
+    "mios-llm-light.service",
+    "mios-searxng.service",
+    "mios-webtools-crawl4ai.service",
+    "mios-webtools-firecrawl-api.service",
+    "mios-webtools-firecrawl-worker.service",
+    "mios-webtools-redis.service",
+    "mios-whisper.service",
+    "mios-piper.service",
+    "mios-guacamole.service",
+    "mios-guacd.service",
+    "mios-forge.service",
+    "mios-agents.service",
+    "hermes-dashboard.service",
+    "mios-hermes-browser.service",
+    "mios-otelcol.service",
+]
+
 [desktop.shell_watchdog]
 enabled = true
 interval_s = 20
@@ -15006,12 +15059,20 @@ remote = "same"                             # every output, local or remote/mobi
 #   now gets a frame that fails. The rest of the 0.56.2 series is upstream in 0.57.2: a window without a live monitor
 #   (a pinned window whose output was removed) is refused by newSession, init() stops a session with no monitor
 #   instead of dereferencing it, the monitor-changed listener survives no monitor, and an inactive session is never kept.
+#   hyprland-surface-decorations.patch: typed layer and surface events for the matching HyprGlass build.
+#   Install this compositor and the plugin together. The new interface also works on ARM64, where the
+#   stock compositor cannot install function hooks.
+#   hyprland-touch-routing.patch: each touch keeps its down surface, origin, and receiving wl_touch
+#   objects until release. Cancels on removal and lock transitions leave other clients' touches alone.
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch"]
-release_tag = "mios3"
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
+           "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
+           "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch"]
+release_tag = "mios5"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
+layer_blur_fallback = false # use built-in layer blur when compositor hooks are unavailable
 enabled = true
 version = "0.9.0"
 hyprland_version = "0.57.2"
@@ -15026,7 +15087,8 @@ source_repository = "https://github.com/hyprnux/hyprglass.git"
 build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
 patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiOS: fade_gamma option
-           "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch"]  # MiOS: edge pass over every window + shaped glass for the hyprbars tab
+           "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",  # edge pass over every window and shaped glass for the tab
+           "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch"]  # layer, popup and item passes
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
 [desktop.hyprland.hyprglass.config]
 # Glass pane alpha = fade ^ fade_gamma (MiOS patch). 6 keeps the full-size pane transparent while the
@@ -16599,11 +16661,11 @@ open_webui         = "ghcr.io/open-webui/open-webui:main"
 # hermes-agent's built-in dashboard at port 9119.
 code_server        = "ghcr.io/coder/code-server:4.139.1"   # pinned (-> MIOS_CODE_SERVER_VERSION): the workbench bake patches are release-bound; a bump that moves an anchor FAILS the build
 devpod             = "ghcr.io/loft-sh/devpod:v${MIOS_RDE_DEVPOD_VERSION}"      # DevPod workspace container image (MPL-2.0); the tag derives from [rde].devpod_version, the one literal
-guacamole          = "docker.io/guacamole/guacamole:latest"
+guacamole          = "docker.io/guacamole/guacamole:1.6.0"
 forge_runner       = "code.forgejo.org/forgejo/runner:latest"
 crowdsec           = "docker.io/crowdsecurity/crowdsec:latest"
 postgres           = "docker.io/library/postgres:latest"
-guacd              = "docker.io/guacamole/guacd:latest"
+guacd              = "docker.io/guacamole/guacd:1.6.0"
 pxe_hub            = "quay.io/poseidon/matchbox:latest"
 bib_alpine         = "docker.io/library/alpine:latest"
 pgvector           = "docker.io/pgvector/pgvector:pg18"   # pgvector floats per PostgreSQL MAJOR (pgNN); no :latest tag exists. mios-pgvector-major-upgrade migrates PGDATA across majors
@@ -17331,8 +17393,8 @@ core = [
   "localhost/mios-forge:latest",
   "docker.io/adguard/adguardhome:latest",
   "docker.io/headscale/headscale:latest",
-  "docker.io/guacamole/guacamole:latest",
-  "docker.io/guacamole/guacd:latest",
+  "docker.io/guacamole/guacamole:1.6.0",
+  "docker.io/guacamole/guacd:1.6.0",
   "docker.io/jaegertracing/jaeger:2.11.0",
   "localhost/mios-sunshine:latest",
   "localhost/mios-login-db:latest",
@@ -17648,12 +17710,12 @@ timeout_s     = 20
 # in the same positive untagged account, or in the declared MiOS role relationship
 # ([remote.sessions.roles] intersect [tailscale.services].host_tags, under its owner-only declaration).
 # Tags select candidates, not human ownership or access: existing ACLs and command authentication still apply.
-# Adds the lanes `nodes` ([nodes.*]) that answer; operator tiers cannot widen peer membership.
+# Adds the lanes `nodes` ([nodes.*]) that answer, with the model each serves; operator tiers cannot widen peer membership.
 # No tailnet address is in the vendor file. A lane a host file already names is left to that file.
 [tailscale.ai_lanes]
 enabled   = true
 hosts     = "mios-*"
-nodes     = ["local-heavy", "local-cpu", "local-llamaswap"]
+nodes     = []    # [] = every local lane whose port [firewall].open_ports opens to the tailnet; or name [nodes.*] lanes
 timeout_s = 4
 
 # Exit nodes as a standby failover. Each mios-tailscale-sync run pings `probe`
@@ -19984,7 +20046,7 @@ git_commit = "@"
 # corresponding C:\MiOS\usr\share\mios on Windows.
 # ----------------------------------------------------------------------------
 [branding]
-logo_ascii          = "fastfetch/mios.txt"
+logo_ascii          = "branding/mios.txt"
 logo_image          = "branding/mios-logo.png"
 icon_ico            = "branding/mios.ico"
 fastfetch_config    = "fastfetch/config.jsonc"
@@ -22286,6 +22348,7 @@ Volume = [
   "${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}",
   "/:${MIOS_IDE_SYSTEM_ROOT}:ro,rslave",
   "%t/podman:${MIOS_IDE_PODMAN_DIR}",
+  "${MIOS_IDE_HOME_VOLUME}:${MIOS_IDE_HOME}",
 ]
 
 [containers.mios-ide.Install]
@@ -22368,6 +22431,8 @@ RestartSec = "10s"
 TimeoutStartSec = "1800s"
 
 [containers.mios-cpu-node.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 # The verified model set, not one file: the GGUF this host serves is picked at start.
 ConditionPathExists = "${MIOS_LLAMACPP_MODELS_DIR}/.ready"
@@ -22447,8 +22512,7 @@ Environment = [
   "FORGEJO__log__LEVEL=Info",
   "FORGEJO__log__MODE=console",
   "FORGEJO__git_0X2E_timeout__MIGRATE=${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S}",
-  "FORGEJO__git_0X2E_timeout__MIRROR=${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S}",
-  "USER=git"
+  "FORGEJO__git_0X2E_timeout__MIRROR=${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S}"
 ]
 EnvironmentFile = "/etc/mios/install.env"
 Exec = "forgejo web"
@@ -22478,6 +22542,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-forge.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service mios-shared-data@forge.service"
 Requires = "mios-shared-data@forge.service"
 ConditionPathIsDirectory = "/etc/mios/forge"
@@ -22548,7 +22614,7 @@ Environment = [
 ]
 EnvironmentFile = "/etc/mios/install.env"
 Group = "${MIOS_GUACAMOLE_GID:-810}"
-Image = "${MIOS_GUACAMOLE_IMAGE:-docker.io/guacamole/guacamole:latest}"
+Image = "${MIOS_GUACAMOLE_IMAGE:-docker.io/guacamole/guacamole:1.6.0}"
 Label = [
   "org.opencontainers.image.url=http://localhost:${MIOS_PORTS_GUACAMOLE_WEB:-8220}/guacamole/",
   "org.opencontainers.image.documentation=https://guacamole.apache.org/doc/",
@@ -22575,6 +22641,8 @@ RuntimeDirectory = "${MIOS_GUACAMOLE_RUNTIME_DIR:-mios-guacamole}"
 RuntimeDirectoryMode = "0755"
 
 [containers.mios-guacamole.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 # After mios-rdp-gnome.service: the render reads the GNOME sign-in it generates on a first boot.
 After = "network-online.target mios-pgvector.service mios-rdp-gnome.service"
 ConditionVirtualization = ["|!container", "|wsl"]
@@ -22586,7 +22654,7 @@ ContainerName = "mios-guacd"
 Exec = "-l ${MIOS_PORTS_GUACD:-8560}"
 HealthCmd = "nc -z 127.0.0.1 ${MIOS_PORTS_GUACD:-8560} || exit 1"
 Group = "${MIOS_GUACD_GID:-811}"
-Image = "${MIOS_GUACD_IMAGE:-docker.io/guacamole/guacd:latest}"
+Image = "${MIOS_GUACD_IMAGE:-docker.io/guacamole/guacd:1.6.0}"
 Pod = "mios-system.pod"
 User = "${MIOS_GUACD_UID:-811}"
 
@@ -22599,6 +22667,8 @@ Restart = "on-failure"
 RestartSec = "10"
 
 [containers.mios-guacd.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' Apache Guacamole Daemon"
@@ -22630,9 +22700,12 @@ Restart = "always"
 RestartSec = "10s"
 
 [containers.mios-k3s.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service"
 # [k3s.cluster].role = "agent" runs k3s-agent.service instead; the marker is written by
 # mios-k3s-cluster-config.service, ordered before this so the condition sees this boot's role.
+ConditionMemory = ">=8G"
 ConditionPathExists = "!/etc/rancher/k3s/mios-agent-role"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' K3s Service (Podman-native)"
@@ -22873,6 +22946,8 @@ RestartSec = "30s"
 TimeoutStartSec = "600s"
 
 [containers.mios-llm-igpu.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 Description = "'MiOS' iGPU lane, llama.cpp Vulkan in-VM (OpenAI /v1 on loopback)"
 After = "network-online.target"
 ConditionPathExists = ["${MIOS_LLAMACPP_MODELS_DIR}/.ready", "${MIOS_LLAMACPP_IGPU_DEVICE}"]
@@ -23355,6 +23430,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-searxng.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathIsDirectory = "/etc/mios/searxng"
 Description = "'MiOS' SearXNG metasearch (privacy-respecting search proxy)"
@@ -23391,6 +23468,8 @@ RestartSec = "10s"
 TimeoutStartSec = "120s"
 
 [containers.mios-webtools-crawl4ai.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 Description = "'MiOS' web-tools crawl4ai slim engine (Chrome-CDP primary + camoufox fallback)"
 After = "mios-webtools-firstboot.service"
 
@@ -23435,6 +23514,8 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-webtools-firecrawl-api.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "mios-webtools-redis.service mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools firecrawl API (v1.0.0, self-host no-auth)"
 Wants = "mios-webtools-redis.service"
@@ -23477,6 +23558,8 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-webtools-firecrawl-worker.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "mios-webtools-redis.service mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools firecrawl worker (Bull queue processor)"
 Wants = "mios-webtools-redis.service"
@@ -23501,6 +23584,8 @@ RestartSec = "10s"
 TimeoutStartSec = "60s"
 
 [containers.mios-webtools-redis.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools redis (firecrawl queue + ratelimit store)"
 Wants = "network-online.target"
@@ -23539,6 +23624,8 @@ Description = "'MiOS' OpenTelemetry Collector and Jaeger Trace Viewer"
 Wants = "network-online.target"
 
 [containers.mios-piper.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 # Image=localhost/: ordered behind the firstboot that guarantees local images
 # are present, like every other local-image system Quadlet (check_dag_integrity).
 After = "network-online.target mios-cdi-detect.service mios-webtools-firstboot.service"
@@ -23608,6 +23695,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-whisper.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-cdi-detect.service"
 Description = "'MiOS' Whisper Streaming STT Engine (whisper.cpp)"
 Documentation = "https://github.com/ggml-org/whisper.cpp"
@@ -24765,6 +24854,12 @@ system_root     = "/workspaces/system"       # a folder of [workspace].root
 # Where the operator's own podman socket directory (%t/podman) is mounted: rootless podman cannot
 # nest in this container, so its podman drives the operator's.
 podman_dir      = "/run/mios-ide/podman"
+# The account's home in the image ([identity].username, under the image's /var/home) is kept
+# in the named podman volume home_volume, not in the container's own layer: recreating the
+# container (an image update, a Quadlet change) keeps the agents' sign-in, sessions and
+# worktrees. Podman fills an empty named volume from the image's home the first time.
+home            = "/var/home/${MIOS_IDENTITY_USERNAME}"
+home_volume     = "mios-ide-home"
 # The SSOT code-server settings and keybindings, relative to the deployed root, the first
 # present wins: the .dotfiles source on a checkout root, its byte copy in the image's skel.
 # Missing keys are merged in at every start; the operator's own values are never replaced.
@@ -28177,6 +28272,7 @@ unit = [
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
+    "tests/test-gamemode-offload.py",
     "tests/test-blade-reachability.sh",
     "tests/test-seat-auth-posture.sh",
     "tests/test-seat-activates-nothing.py",
@@ -29189,7 +29285,8 @@ targets          = ["cloud"]
 # Ruling Q1: sidecars are baked into the full image only; this profile (cloud, dev) skips the bake and
 # resolves bound-images.d from the registry. Read as MIOS_BAKE_BOUND_IMAGES; offline media keep [bootc_install].bound_images.
 bake             = 0
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend)
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical",
+                    "agent_cli", "agent_cli_build"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend); agent_cli*: phase tools bakes the agent CLIs, never Hermes or a model
 phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme",
                     "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
                     "render-ports", "services", "mios-dropin-fanout", "tools", "finalize",
@@ -30031,6 +30128,7 @@ pkgs = ["meson", "ninja-build", "gcc", "git", "pkgconf-pkg-config", "pixman-deve
         "zlib-ng-compat-devel", "pam-devel"]
 
 [theme.wallpaper]
+edge_mobile_fps = 15  # allowed cap 15..30, effective only for deployment.device_class edge or mobile
 html_path = "/usr/share/mios/branding/living-wallpaper.html"
 windows_html_path = "C:/Windows/Web/MiOS/living-wallpaper.html"
 # Linux renderer: "native" = the living wallpaper drawn by two GPU shaders (Host.qml, no Chromium, same look and
@@ -30159,7 +30257,7 @@ enable = ["mios-portal-sessions.timer"]
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -30248,7 +30346,7 @@ Requisite = "graphical-session.target"
 Type = "exec"
 # A session that ends without its shutdown hook leaves mios-desktop.target running: without a compositor the shell
 # aborts, and systemd would start it again every two seconds. Skipped here, it starts with the next session.
-ExecCondition = "/usr/bin/hyprctl -q version"
+ExecCondition = "/usr/libexec/mios/mios-shell-ready"
 ExecStart = "/usr/bin/quickshell --no-duplicate --path /usr/share/mios/quickshell/Config.qml"
 # The shell launches native apps; a HUD refresh must not signal those clients or their tmux servers.
 KillMode = "process"
@@ -30268,6 +30366,20 @@ ExecStart = "/usr/bin/miosd shell-watchdog serve"
 Restart = "on-failure"
 RestartSec = 10
 [user_units."mios-shell-watchdog.service".Install]
+WantedBy = "mios-desktop.target"
+
+# Auto-registers Steam/gamescope games with Feral GameMode and refreshes game OOM protection.
+[user_units."mios-gamemode-watch.service".Unit]
+Description = "MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection)"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target gamemoded.service"
+Requisite = "graphical-session.target"
+[user_units."mios-gamemode-watch.service".Service]
+Type = "exec"
+ExecStart = "/usr/libexec/mios/mios-gamemode-watch"
+Restart = "on-failure"
+RestartSec = 5
+[user_units."mios-gamemode-watch.service".Install]
 WantedBy = "mios-desktop.target"
 
 # The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
@@ -31924,6 +32036,8 @@ comment = '# AI-hint: Masks the greenboot-success.target failure on WSL systems 
 ConditionVirtualization = '!wsl'
 
 [units."hermes-dashboard.service".Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 comment = "# AI-hint: Systemd unit file managing the Hermes-Agent dashboard service, hosting the FastAPI web server on port 9119 to provide the kanban, chat, and skills UI for the MiOS agent system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Agent Dashboard (kanban board + chat + skills UI)"
 Documentation = 'https://github.com/NousResearch/hermes-agent'
@@ -32340,6 +32454,8 @@ ExecStart = '/usr/libexec/mios/mios-adguard-firstboot'
 WantedBy = 'multi-user.target'
 
 [units."mios-agents.service".Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 comment = "# AI-hint: Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)"
 Documentation = 'https://github.com/mios-developer/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md'
@@ -37150,6 +37266,9 @@ preset_comment = '''
 enable = true
 
 [units."mios-registry.service"]
+enable = true
+
+[units."mios-edge-vm-tuning.service"]
 enable = true
 
 [units."mios-secret-init.service"]

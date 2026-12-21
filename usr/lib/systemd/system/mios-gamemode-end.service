@@ -1,0 +1,7 @@
+[Unit]
+Description=MiOS GameMode end (remove offload overlay and restore previously healthy paused services)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-gamemode-helper end
+TimeoutStartSec=60s

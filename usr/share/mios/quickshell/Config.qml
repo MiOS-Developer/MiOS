@@ -10,6 +10,7 @@ import "." as MiOS
 
 QS.ShellRoot {
     id: shellRoot
+    readonly property QtObject portalData: MiOS.PortalSession.portal
     function inputPath(runtime, name) {
         return runtime && typeof name === "string" && /^[a-z0-9][a-z0-9.-]*\.json$/.test(name)
             ? runtime + "/" + name : ""
@@ -478,6 +479,11 @@ QS.ShellRoot {
             MiOS.AppMenu { screen: modelData; shellState: workspaceState; reveal: edgeReveal }
             MiOS.PanelWindow { screen: modelData; shellState: workspaceState; reveal: edgeReveal }
             MiOS.Sidebar { screen: modelData; shellState: workspaceState; reveal: edgeReveal }
+            MiOS.PortalLoginPopup {
+                screen: modelData
+                portalData: shellRoot.portalData
+                primaryOutput: modelData === QS.Quickshell.screens[0]
+            }
             MiOS.Notifications { screen: modelData; bus: notifBus; reveal: edgeReveal }
             MiOS.Search { screen: modelData; outputName: modelData.name; shellState: workspaceState }
             // One input-transparent feedback surface per local output; window borders are native shapes.

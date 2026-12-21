@@ -54,7 +54,7 @@ if [[ -z "$_live_operator" && "$C_USER" == mios ]]; then
 fi
 
 if [[ -n "$_live_operator" ]]; then
-    for g in wheel libvirt kvm video render input dialout docker mios mios-hermes mios-ai mios-sys; do
+    for g in wheel libvirt kvm video render input dialout docker mios mios-hermes mios-ai mios-sys gamemode; do
         if getent group "$g" >/dev/null 2>&1; then usermod -aG "$g" "${C_USER}"; fi
     done
     install -D -m 0644 /dev/null "/var/lib/systemd/linger/${C_USER}" # its user services start at boot
@@ -75,6 +75,7 @@ m ${C_USER} mios
 m ${C_USER} mios-hermes
 m ${C_USER} mios-ai
 m ${C_USER} mios-sys
+m ${C_USER} gamemode
 EOF
 # Its home comes from /etc/skel on the first boot. Cursor and fonts are copies: a flatpak sandbox
 # cannot follow a link into /usr. The linger marker keeps its user services running from boot.
@@ -96,7 +97,7 @@ if ! getent passwd "${C_USER}" >/dev/null 2>&1; then
     mios_log "Sysusers did not create ${C_USER}"
     groupadd -g 1000 "${C_USER}" 2>/dev/null || groupadd "${C_USER}" 2>/dev/null || true
     useradd -u 1000 -g "${C_USER}" -m -d "/var/home/${C_USER}" -s /bin/bash "${C_USER}" 2>/dev/null || useradd -m -s /bin/bash "${C_USER}" 2>/dev/null || true
-    for g in wheel libvirt kvm video render input dialout docker mios mios-hermes mios-ai mios-sys; do
+    for g in wheel libvirt kvm video render input dialout docker mios mios-hermes mios-ai mios-sys gamemode; do
         usermod -aG "$g" "${C_USER}" 2>/dev/null || true
     done
 fi

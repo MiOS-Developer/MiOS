@@ -60,8 +60,35 @@ class Static(unittest.TestCase):
         self.assertEqual(split_line_vars("r:\n    @A=1; \\\n    echo $A\n"), [])
 
     def test_no_make_dollar_in_any_recipe(self):
-        bad = make_dollar_lines(open(JUSTFILE).read())
+        with open(JUSTFILE) as source:
+            bad = make_dollar_lines(source.read())
         self.assertEqual(bad, [], "Make-style `$$` reaches sh as a PID on lines %s" % bad)
+
+    def test_show_user_space_runtime_fallback_uses_uid_not_pid(self):
+        with open(JUSTFILE) as source:
+            line = next(line for line in source if 'Runtime:' in line)
+        expression = '"' + line.split("Runtime:", 1)[1].strip()
+        self.assertTrue(expression.startswith('"${XDG_RUNTIME_DIR:-/run/user/'), expression)
+        self.assertTrue(expression.endswith('}/mios/"'), expression)
+        with tempfile.TemporaryDirectory(prefix="mios-2437-runtime-") as directory:
+            bin_dir = os.path.join(directory, "bin")
+            os.mkdir(bin_dir)
+            id_stub = os.path.join(bin_dir, "id")
+            with open(id_stub, "w") as stub:
+                stub.write("#!/bin/sh\nprintf '4242\\n'\n")
+            os.chmod(id_stub, 0o755)
+            command = "printf '%s\\n' " + expression
+            env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"],
+                       XDG_RUNTIME_DIR="")
+            result = subprocess.run(["bash", "-c", command], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "/run/user/4242/mios/")
+            env["XDG_RUNTIME_DIR"] = "/run/user/5150"
+            result = subprocess.run(["bash", "-c", command], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "/run/user/5150/mios/")
 
     def test_detector_flags_make_dollar(self):  # negative control
         self.assertEqual(make_dollar_lines("a\nLOG=$$(ls)\n"), [2])
@@ -92,7 +119,8 @@ class Run(unittest.TestCase):
         os.chmod(stub, 0o755)
 
     def just(self, *args):
-        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], TMPDIR=self.tmp)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
+                   TMPDIR=self.tmp, XDG_RUNTIME_DIR=self.tmp)
         return subprocess.run([JUST, "--justfile", JUSTFILE, "--working-directory", self.tmp, *args],
                               capture_output=True, text=True, env=env)
 
@@ -104,16 +132,19 @@ class Run(unittest.TestCase):
 
     def test_embed_log_builds_with_real_log_path(self):
         os.mkdir(os.path.join(self.tmp, "logs"))
-        open(os.path.join(self.tmp, "logs", "build-1.log"), "w").close()
+        with open(os.path.join(self.tmp, "logs", "build-1.log"), "w"):
+            pass
         r = self.just("embed-log")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Found: logs/build-1.log", r.stdout)
-        cf = open(self.calls + ".cf").read()
+        with open(self.calls + ".cf") as source:
+            cf = source.read()
         self.assertIn("COPY logs/build-1.log /usr/share/mios/build-logs/latest-build.log", cf)
 
     def test_usb_installer_copies_iso(self):
         os.makedirs(os.path.join(self.tmp, "build", "iso"))
-        open(os.path.join(self.tmp, "build", "iso", "x.iso"), "w").write("iso")
+        with open(os.path.join(self.tmp, "build", "iso", "x.iso"), "w") as image:
+            image.write("iso")
         r = self.just("--no-deps", "usb-installer")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "build", "usb-installer", "x-usb.iso")))

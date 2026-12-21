@@ -57,6 +57,9 @@ export type Style = Record<string, StyleValue>;
 /** The glass tokens of [theme.shell] and the window rounding, and the desktop's glass in its dark and light theme. */
 export interface Glass {
   page?: number;
+  corner_power?: number;
+  dock_height?: number;
+  edge_margin?: number;
   radius: number;
   inset: number;
   fill: number;

@@ -2408,17 +2408,20 @@ def test_portal_status_producer_units():
 _SW_NODE = r'''
 const vm = require('vm'), fs = require('fs');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const handlers = {}, events = {respond: [], put: [], match: []};
+const handlers = {}, events = {respond: [], put: [], match: [], deleted: []};
 const ctx = {URL, location: {origin: 'https://portal.invalid'},
   self: {addEventListener: (type, fn) => { handlers[type] = fn; }, skipWaiting() {}, clients: {claim() {}}},
   caches: {open: async () => ({put: req => events.put.push(new URL(req.url).pathname), addAll: async () => {}}),
-           match: async req => { events.match.push(String(req.url || req)); return null; }, keys: async () => []},
-  fetch: async () => ({status: 200, redirected: false, clone() { return this; }})};
+           match: async (req, opts) => { events.match.push([String(req.url || req), opts?.cacheName]); return null; }, keys: async () => ["mios-portal-v21", "mios-portal-v22", "mios-portal-v23", "mios-portal-v24", "mios-portal-v25", "mios-portal-v26", "other-app"], delete: async k => events.deleted.push(k)},
+  fetch: async req => { if (req.url?.endsWith("?offline")) throw Error("offline"); return {status: 200, redirected: false, clone() { return this; }}; }};
 vm.createContext(ctx);
 vm.runInContext(input.js, ctx);
 (async () => {
+  let activated;
+  handlers.activate({waitUntil: p => { activated = p; }});
+  await activated;
   for (const path of input.paths) {
-    const request = {method: 'GET', mode: 'cors', url: 'https://portal.invalid' + path};
+    const request = {method: 'GET', mode: ['/?offline','/portal/home/wallpaper?offline'].includes(path) ? 'navigate' : 'cors', url: 'https://portal.invalid' + path};
     handlers.fetch({request, respondWith: p => { events.respond.push(path); return p; }});
   }
   await new Promise(r => setImmediate(() => setImmediate(r)));
@@ -2430,13 +2433,20 @@ def test_portal_sw_never_caches_status():
     if not _shutil.which("node"):
         print("[SKIP] sw: node is not on PATH; service worker not run")
         return
-    paths = ["/portal/status", "/portal/status.js", "/portal/icon.svg"]
+    paths = ["/portal/status", "/portal/status.js", "/portal/icon.svg", "/portal/glass.css?offline", "/?offline", "/portal/home/wallpaper?offline"]
     out = _subprocess.run(["node", "-e", _SW_NODE], input=json.dumps({"js": mios_portal._PORTAL_SW, "paths": paths}),
                           capture_output=True, text=True, timeout=30)
     events = json.loads(out.stdout or "{}")
     check("sw: /portal/status* is never answered, cached or replayed by the service worker",
-          events.get("respond") == ["/portal/icon.svg"] and events.get("put") == ["/portal/icon.svg"],
+          events.get("respond") == ["/portal/icon.svg", "/portal/glass.css?offline", "/?offline"] and events.get("put") == ["/portal/icon.svg"],
           out.stderr[-300:] or json.dumps(events))
+    check("sw: retiring stale glass caches preserves other applications' caches",
+          events.get("deleted") == ["mios-portal-v21", "mios-portal-v22", "mios-portal-v23", "mios-portal-v24", "mios-portal-v25"], out.stderr[-300:] or json.dumps(events))
+    check("sw: offline fallbacks never read unrelated or stale glass caches",
+          sorted(events.get("match", [])) == [["/portal/offline", "mios-portal-v26"],
+                                              ["https://portal.invalid/portal/glass.css?offline", "mios-portal-v26"]],
+          out.stderr[-300:] or json.dumps(events))
+
 
 def test_portal_status_cadence_relations():
     """_cfg fails closed (reader and writer) when a cadence relation breaks, at any tier, not only vendor."""

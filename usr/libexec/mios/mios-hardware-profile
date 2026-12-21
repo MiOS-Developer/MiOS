@@ -2,7 +2,7 @@
 # AI-hint: MiOS Hardware Target Matrix Classifier & Dynamic Inference Profiler.
 # Classifies system into prosumer-server, consumer-pc, laptop, nas, or smartphone tier.
 # Tunes memory pools, inference model sizing, and mesh roles dynamically.
-# AI-related: usr/share/mios/mios.toml, automation/20-hardware.sh, tests/test-hardware-target-profiling.sh
+# AI-related: usr/share/mios/mios.toml, automation/20-hardware.sh, tests/test-hardware-target-profiling.sh, tests/test-gpu-display-routing.py
 
 import argparse
 import glob
@@ -117,6 +117,168 @@ def detect_gpu_info() -> dict:
         "kind": kind,
         "numa_nodes": numa_nodes,
     }
+
+
+# UAPI drm/virtgpu_drm.h and linux/virtio_gpu.h. A capset ID is a bit index.
+_VIRTGPU_PARAMS = {"features_3d": 1, "resource_blob": 3, "host_visible": 4, "context_init": 6, "capset_mask": 7}
+_VIRTGPU_CAPSETS = {1: "virgl", 2: "virgl2", 3: "gfxstream-vulkan", 4: "venus", 5: "cross-domain", 6: "drm"}
+
+
+def _virtgpu_params(fd: int) -> dict:
+    """Query only VIRTGPU_GETPARAM on an already verified VirtIO render node."""
+    import ctypes
+    import fcntl
+    import struct
+
+    # Linux asm-generic _IOWR('d', DRM_COMMAND_BASE + 3, struct drm_virtgpu_getparam).
+    # The two u64 fields hold the parameter number and a pointer to the result.
+    if os.uname().machine not in {"aarch64", "x86_64"}:
+        raise OSError("unsupported DRM ioctl ABI")
+    getparam = (3 << 30) | (struct.calcsize("=QQ") << 16) | (ord("d") << 8) | (0x40 + 3)
+    result = {}
+    for key, number in _VIRTGPU_PARAMS.items():
+        value = ctypes.c_uint64()
+        try:
+            fcntl.ioctl(fd, getparam, struct.pack("=QQ", number, ctypes.addressof(value)))
+            result[key] = value.value
+        except OSError as exc:
+            # Older kernels may not know some parameters. Unknown must stay distinct from zero.
+            result[key] = None
+            result.setdefault("errors", {})[key] = str(exc)
+    mask = result["capset_mask"]
+    result["capsets"] = None if mask is None else [
+        name for bit, name in _VIRTGPU_CAPSETS.items() if mask & (1 << bit)
+    ]
+    return result
+
+
+def _render_nodes(sysfs="/sys/class/drm") -> list:
+    """Distinguish a VirtIO GPU from other devices using the virtio-pci transport."""
+    import stat
+    from pathlib import Path
+
+    nodes = []
+    for path in sorted(Path(sysfs).glob("renderD*")):
+        if not re.fullmatch(r"renderD[0-9]+", path.name):
+            continue
+        device = path / "device"
+        driver = (device / "driver").resolve().name if (device / "driver").is_symlink() else None
+        # On AVF the DRM node's parent is the PCI function. The GPU driver binds its virtioN child.
+        virtio = driver == "virtio_gpu" or any(
+            link.resolve().name == "virtio_gpu" for link in device.glob("virtio[0-9]*/driver")
+        )
+        node = Path("/dev/dri") / path.name
+        row = {"node": str(node), "driver": "virtio_gpu" if virtio else driver}
+        nodes.append(row)
+        if not virtio:
+            continue
+        try:
+            fd = os.open(node, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                dev_id = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+                if not stat.S_ISCHR(info.st_mode) or dev_id != read_file(str(path / "dev")):
+                    raise OSError("DRM node does not match sysfs")
+                row["virtio"] = _virtgpu_params(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            row["error"] = str(exc)
+    return nodes
+
+
+_SOFTWARE_RENDERER = re.compile(r"llvmpipe|lavapipe|softpipe|swrast|swiftshader|software rasterizer", re.I)
+
+
+def _glx_renderer(output: str) -> dict:
+    """A direct GLX client can still be using Mesa's software renderer."""
+    renderer = re.search(r"^\s*OpenGL renderer string:[ \t]*(.+)$", output, re.MULTILINE)
+    name = renderer.group(1).strip() if renderer else ""
+    flag = re.search(r"^\s*Accelerated:[ \t]*(yes|no)[ \t]*$", output, re.MULTILINE | re.IGNORECASE)
+    software = _SOFTWARE_RENDERER.search(name)
+    accelerated = None
+    if software or (flag and flag.group(1).lower() == "no"):
+        accelerated = False
+    elif flag and name:
+        accelerated = True
+    return {"renderer": name or None, "accelerated": accelerated}
+
+
+def graphics_report() -> dict:
+    """Separate driver files, negotiated GPU features and the local display's GLX renderer."""
+    import subprocess
+
+    nodes = _render_nodes()
+    glx = _glx_renderer("")
+    if not re.fullmatch(r"(?:unix)?:\d+(?:\.\d+)?", os.environ.get("DISPLAY", "")):
+        glx["error"] = "no local X11 or Xwayland display selected"
+    else:
+        try:
+            result = subprocess.run(
+                ["/usr/bin/glxinfo", "-B"], stdin=subprocess.DEVNULL, capture_output=True,
+                text=True, errors="replace", timeout=5, check=True,
+                env={**os.environ, "LC_ALL": "C", "MESA_SHADER_CACHE_DISABLE": "true"},
+            )
+            glx = _glx_renderer(result.stdout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            glx["error"] = str(exc)
+    return {
+        "render_nodes": nodes,
+        "gfxstream_enabled": "gfxstream_enabled" in read_file("/proc/cmdline").split(),
+        "gfxstream_icd": sorted(glob.glob("/usr/share/vulkan/icd.d/*gfxstream*.json")),
+        "virtio_icd": sorted(glob.glob("/usr/share/vulkan/icd.d/virtio*.json")),
+        "glx": glx,
+    }
+
+
+def verify_gfxstream(report: dict) -> dict:
+    """Verify the AVF Vulkan path independently of GLX, without changing a running session."""
+    import subprocess
+
+    def blocked(reason):
+        return {"verified": False, "reason": reason}
+
+    if not report["gfxstream_enabled"]:
+        return blocked("guest_boot_marker_absent")
+    if not any("gfxstream-vulkan" in (node.get("virtio", {}).get("capsets") or [])
+               for node in report["render_nodes"]):
+        return blocked("gfxstream_capset_unconfirmed")
+    manifests = report["gfxstream_icd"]
+    root = "/usr/share/vulkan/icd.d/gfxstream_vk_icd"
+    icd = next((path for path in (f"{root}.{os.uname().machine}.json", f"{root}.json")
+                if path in manifests), None)
+    if not icd:
+        return blocked("guest_icd_missing")
+    # The Vulkan loader ignores driver selection in elevated processes. Never let an unrelated ICD qualify.
+    if os.geteuid() == 0 or os.getuid() != os.geteuid() or os.getgid() != os.getegid():
+        return blocked("run_as_session_user")
+    env = {"VK_DRIVER_FILES": icd, "LC_ALL": "C", "MESA_SHADER_CACHE_DISABLE": "true"}
+    if "XDG_RUNTIME_DIR" in os.environ:
+        env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
+    try:
+        summary = subprocess.run(
+            ["/usr/bin/vulkaninfo", "--summary"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, errors="replace", timeout=10, check=True, env=env,
+        ).stdout
+    except FileNotFoundError:
+        return blocked("vulkaninfo_missing")
+    except subprocess.TimeoutExpired:
+        return blocked("vulkan_probe_timed_out")
+    except (OSError, subprocess.SubprocessError):
+        return blocked("vulkan_enumeration_failed")
+
+    for block in re.split(r"^GPU[0-9]+:\s*$", summary, flags=re.MULTILINE)[1:]:
+        fields = dict(re.findall(r"^\s*(deviceType|deviceName|driverName)[ \t]*=[ \t]*(.+)$",
+                                 block, re.MULTILINE))
+        if fields.get("deviceType", "").strip() not in {
+            "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU", "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
+            "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU",
+        }:
+            continue
+        name = fields.get("deviceName", "").strip()
+        if name and not _SOFTWARE_RENDERER.search(name + " " + fields.get("driverName", "")):
+            return {"verified": True, "icd": icd, "device": name, "device_type": fields["deviceType"].strip()}
+    return blocked("no_non_cpu_vulkan_device")
 
 
 def detect_chassis_and_battery() -> dict:
@@ -311,7 +473,28 @@ def main():
         "--root", default="", help="Optional root directory prefix for --apply output"
     )
 
+    parser.add_argument("--graphics", action="store_true",
+                        help="Read DRM capabilities and the local GLX renderer as JSON")
+    parser.add_argument("--require-accelerated", action="store_true",
+                        help="With --graphics, fail if the active GLX renderer is software or unknown")
+
+    parser.add_argument("--require-gfxstream", action="store_true",
+                        help="With --graphics, require a negotiated AVF gfxstream Vulkan GPU")
     args = parser.parse_args()
+    if (args.require_accelerated or args.require_gfxstream) and not args.graphics:
+        parser.error("graphics verification needs --graphics")
+    if args.graphics:
+        if args.apply or args.root or args.emulate or args.enroll_test or args.env or args.tier:
+            parser.error("--graphics only checks the live guest and cannot apply or emulate profiles")
+        report = graphics_report()
+        if args.require_gfxstream:
+            report["gfxstream"] = verify_gfxstream(report)
+        print(json.dumps(report, indent=2))
+        if args.require_gfxstream and not report["gfxstream"]["verified"]:
+            sys.exit(1)
+        if args.require_accelerated and report["glx"]["accelerated"] is not True:
+            sys.exit(1)
+        return
 
     cpu = detect_cpu_info()
     mem = detect_memory_info()

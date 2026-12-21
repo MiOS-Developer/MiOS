@@ -862,13 +862,10 @@ pub fn user_patch(
     Ok(patch)
 }
 
-/// Keep the private headless seat in the standard desktop layout even for a
-/// portrait client. Touch-only clients cannot hover to reveal window controls.
+/// Touch clients cannot hover. Leave the per-output mobile layout policy intact.
 fn apply_headless_window_controls(patch: &mut Value, target: &str, seat: &str) {
     if target == "headless" && seat == "remote" {
         let desktop = toml::toml! {
-            [mobile]
-            enabled = false
             [hyprland.hyprbars.config]
             reveal_on = "always"
         };
@@ -887,7 +884,7 @@ fn window_controls_reveal_on_headless_desktop_only() {
     apply_headless_window_controls(&mut p, "headless", "other");
     assert_eq!(p, baseline);
     apply_headless_window_controls(&mut p, "headless", "remote");
-    assert_eq!(p["desktop"]["mobile"]["enabled"].as_bool(), Some(false));
+    assert!(p["desktop"].get("mobile").is_none());
     assert_eq!(
         p["desktop"]["hyprland"]["hyprbars"]["config"]["reveal_on"].as_str(),
         Some("always")

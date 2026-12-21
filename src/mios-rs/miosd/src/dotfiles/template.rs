@@ -416,7 +416,7 @@ mod tests {
             ),
             (
                 "usr/share/mios/theme/templates/mios-app-shell.css.tmpl",
-                "1200090773e3208c35f645f82b0f472e5ecb0e2083251427c663bfaaad760518",
+                "5dd2af945195af1eb79736b53bde4e905597781d1bd56813ac66b9c0e9a1bf88",
             ),
             (
                 "usr/share/mios/theme/templates/mios-colors.sh.tmpl",

@@ -59,17 +59,20 @@ pub fn parse_address(a: &str) -> Option<u64> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub target: String,
+    pub identity: Option<(i64, String)>,
     pub expires_ms: u64,
     pub supervisor_pid: u32,
 }
 
 impl Request {
     pub fn to_json(&self) -> Json {
-        json!({"target": self.target, "expires_ms": self.expires_ms, "supervisor_pid": self.supervisor_pid})
+        json!({"identity": self.identity, "target": self.target, "expires_ms": self.expires_ms, "supervisor_pid": self.supervisor_pid})
     }
 
     pub fn from_json(v: &Json) -> Option<Request> {
         Some(Request {
+            identity: serde_json::from_value(v.get("identity").cloned().unwrap_or(Json::Null))
+                .ok()?,
             target: v.get("target")?.as_str()?.to_owned(),
             expires_ms: v.get("expires_ms")?.as_u64()?,
             supervisor_pid: u32::try_from(v.get("supervisor_pid")?.as_u64()?).ok()?,
@@ -119,6 +122,23 @@ pub fn write_request(runtime: &Path, req: &Request) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn matches_remap(req: &Request, clients: &Json) -> bool {
+    let Some((pid, stable_id)) = &req.identity else {
+        return false;
+    };
+    let id = super::WindowIdentity {
+        address: req.target.clone(),
+        pid: *pid,
+        stable_id: stable_id.clone(),
+    };
+    id.can_resume()
+        && clients.as_array().is_some_and(|list| {
+            list.iter()
+                .filter_map(super::Win::from_json)
+                .any(|w| w.mapped && id.matches(&w))
+        })
+}
+
 /// Claim the oldest request that answers this picker run; stale or unusable ones are removed on the way.
 pub fn claim(runtime: &Path, windows: &[ShareWindow], allow_token: bool) -> Option<String> {
     let dir = requests_dir(runtime);
@@ -140,6 +160,13 @@ pub fn claim(runtime: &Path, windows: &[ShareWindow], allow_token: bool) -> Opti
             .and_then(|v| Request::from_json(&v));
         let _ = std::fs::remove_file(&claimed);
         if let Some(req) = req {
+            if req.identity.is_some()
+                && !super::Hypr::connect()
+                    .and_then(|h| h.json("clients"))
+                    .is_ok_and(|clients| matches_remap(&req, &clients))
+            {
+                continue;
+            }
             if let Some(line) = answer(
                 &req,
                 windows,
@@ -329,6 +356,7 @@ mod tests {
         let req = Request {
             target: target.clone(),
             expires_ms: 1_000,
+            identity: None,
             supervisor_pid: 1,
         };
         assert_eq!(
@@ -367,6 +395,7 @@ mod tests {
         let stale = Request {
             target: "0x1".into(),
             expires_ms: 1,
+            identity: None,
             supervisor_pid: me,
         };
         write_request(dir.path(), &stale).unwrap();
@@ -374,6 +403,7 @@ mod tests {
         let good = Request {
             target: format!("0x{:x}", 94211842195456u64),
             expires_ms: now_ms() + 60_000,
+            identity: None,
             supervisor_pid: me,
         };
         let p = write_request(dir.path(), &good).unwrap();
@@ -424,6 +454,30 @@ mod tests {
         let mut junk = json!([1, 2]);
         assert!(remember_token(&mut junk, "c", "0x1", "t"));
         assert!(junk.is_object());
+    }
+
+    #[test]
+    fn recapture_requires_the_same_mapped_client_at_pick_time() {
+        let req = Request {
+            target: "0xabc".into(),
+            identity: Some((7, "42".into())),
+            expires_ms: 100,
+            supervisor_pid: 1,
+        };
+        assert_eq!(Request::from_json(&req.to_json()), Some(req.clone()));
+        let mut clients = json!([{"address":"0xabc","pid":7,"stableId":"42","mapped":true,"at":[0,0],"size":[640,480]}]);
+        assert!(matches_remap(&req, &clients));
+        for (key, v) in [
+            ("pid", json!(8)),
+            ("mapped", json!(false)),
+            ("address", json!("0xabd")),
+            ("stableId", json!("43")),
+        ] {
+            let original = clients[0][key].clone();
+            clients[0][key] = v;
+            assert!(!matches_remap(&req, &clients));
+            clients[0][key] = original;
+        }
     }
 
     #[test]

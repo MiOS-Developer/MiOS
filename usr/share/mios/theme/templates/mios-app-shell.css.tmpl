@@ -30,10 +30,21 @@
   --mios-error:       @MIOS:error@;
   --mios-subtle:      @MIOS:subtle@;
   --mios-muted:       @MIOS:muted@;
-  --mios-radius:      @MIOS:desktop.hyprland.config.decoration.rounding@px;
-  --mios-opacity:     calc(@MIOS:theme.opacity@ / 100);
-  --mios-border-thin: 1px solid color-mix(in srgb, var(--mios-subtle) @MIOS:theme.shell.outline_opacity_pct@%, transparent);
-  --mios-font-family: '@MIOS:theme.font.family@', ui-monospace, monospace;
+  --mios-radius:       @MIOS:desktop.hyprland.config.decoration.rounding@px;
+  --mios-inset:        @MIOS:theme.shell.inset_px@px;
+  --mios-rad-in:       max(0px, calc(var(--mios-radius) - var(--mios-inset)));
+  --mios-edge-margin:  @MIOS:theme.shell.edge_margin_px@px;
+  --mios-top-height:   @MIOS:theme.shell.top_height_px@px;
+  --mios-dock-size:    @MIOS:theme.shell.dock_height_px@px;
+  --mios-row-size:     @MIOS:theme.portal_style.row_px@px;
+  --mios-focus:        @MIOS:theme.portal_style.focus_px@px;
+  --mios-opacity:      calc(@MIOS:theme.opacity@ / 100);
+  --mios-glass-fill:   @MIOS:theme.shell.glass_states.focused_pct@%;
+  --mios-glass-tint:   color-mix(in srgb, var(--mios-@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.palette_tint@) calc(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.tint_alpha@ * 100%), transparent);
+  --mios-panel-pad:    @MIOS:theme.portal_style.gap_px@px;
+  --mios-elevation:    0 @MIOS:theme.portal_style.shadow_y_px@px @MIOS:theme.portal_style.shadow_blur_px@px color-mix(in srgb, var(--mios-bg) @MIOS:theme.portal_style.shade_mix_pct@%, transparent);
+  --mios-border-thin:  1px solid color-mix(in srgb, var(--mios-subtle) @MIOS:theme.shell.outline_opacity_pct@%, transparent);
+  --mios-font-family:  '@MIOS:theme.font.family@', ui-monospace, monospace;
 }
 
 /* ── App window frame ────────────────────────────────────────────────────
@@ -42,12 +53,14 @@
    instead of relying on a browser's. Thin (1px) border, rounded corners
    (matches Hyprland's compositor-level decoration.rounding so the web
    content's corners agree with the window manager's), frosted background
-   using backdrop-filter (falls back to a flat translucent fill if
-   backdrop-filter is unsupported -- e.g. inside some WebView builds). */
+   using SSOT glass_frost = 4 * blur_strength * sqrt(blur_iterations) in
+   device px (falls back to a flat translucent fill if backdrop-filter is
+   unsupported -- e.g. inside some WebView builds). */
 .mios-window {
-  background: color-mix(in srgb, var(--mios-bg) calc(var(--mios-opacity) * 100%), transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: var(--mh-glass, linear-gradient(var(--mios-glass-tint), var(--mios-glass-tint)), color-mix(in srgb, var(--mios-bg) var(--mios-glass-fill), transparent));
+  -webkit-backdrop-filter: var(--mh-g-filter, blur(calc(4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ * sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@) * var(--mh-device-px, 1px))) saturate(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.saturation@) brightness(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.brightness@) contrast(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.contrast@));
+  backdrop-filter: var(--mh-g-filter, blur(calc(4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ * sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@) * var(--mh-device-px, 1px))) saturate(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.saturation@) brightness(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.brightness@) contrast(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.contrast@));
+  box-shadow: var(--mh-g-edge, none), var(--mh-elevation, var(--mios-elevation));
   border: var(--mios-border-thin);
   border-radius: var(--mios-radius);
   color: var(--mios-fg);
@@ -64,16 +77,16 @@
 .mios-titlebar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 10px;
+  gap: var(--mios-edge-margin);
+  height: var(--mios-top-height);
+  padding: 0 var(--mios-edge-margin);
   -webkit-app-region: drag; /* no-op outside Electron-like shells; harmless */
-  border-bottom: 1px solid var(--mios-subtle);
+  border-bottom: var(--mios-border-thin);
 }
 
 .mios-titlebar .mios-traffic {
   display: flex;
-  gap: 8px;
+  gap: var(--mios-edge-margin);
   -webkit-app-region: no-drag;
 }
 
@@ -89,8 +102,8 @@
 .mios-titlebar .mios-traffic .maximize { background: var(--mios-success); }
 
 .mios-titlebar .mios-title {
-  margin-left: 6px;
-  font-size: 13px;
+  margin-left: var(--mios-inset);
+  font-size: @MIOS:theme.portal_style.fs_note_px@px;
   color: var(--mios-muted);
 }
 
@@ -102,18 +115,18 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  width: 56px;
-  min-width: 56px;
-  padding: 12px 0;
-  border-right: 1px solid var(--mios-subtle);
-  background: color-mix(in srgb, var(--mios-bg) 92%, transparent);
+  gap: var(--mios-edge-margin);
+  width: var(--mios-dock-size);
+  min-width: var(--mios-dock-size);
+  padding: var(--mios-edge-margin) 0;
+  border-right: var(--mios-border-thin);
+  background: var(--mh-page-tint, color-mix(in srgb, var(--mios-bg) @MIOS:theme.web.page_opacity_pct@%, transparent));
 }
 
 .mios-vtabs .mios-vtab {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--mios-radius);
+  width: var(--mios-row-size);
+  height: var(--mios-row-size);
+  border-radius: var(--mios-rad-in);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -124,15 +137,45 @@
 .mios-vtabs .mios-vtab:hover,
 .mios-vtabs .mios-vtab[aria-current="true"] {
   border-color: var(--mios-accent);
-  background: color-mix(in srgb, var(--mios-accent) 25%, transparent);
+  background: color-mix(in srgb, var(--mios-accent) @MIOS:theme.portal_style.active_mix_pct@%, transparent);
+}
+.mios-vtabs .mios-vtab:focus-visible {
+  outline: var(--mios-focus) solid var(--mios-cursor);
+  outline-offset: var(--mios-focus);
 }
 
 /* ── Frosted panel/card (Terminals / Swarm / Services / Apps grids) ────── */
 .mios-panel {
-  background: color-mix(in srgb, var(--mios-bg) 88%, transparent);
+  background: var(--mh-glass, linear-gradient(var(--mios-glass-tint), var(--mios-glass-tint)), color-mix(in srgb, var(--mios-bg) var(--mios-glass-fill), transparent));
+  -webkit-backdrop-filter: var(--mh-g-filter, blur(calc(4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ * sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@) * var(--mh-device-px, 1px))) saturate(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.saturation@) brightness(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.brightness@) contrast(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.contrast@));
+  backdrop-filter: var(--mh-g-filter, blur(calc(4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ * sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@) * var(--mh-device-px, 1px))) saturate(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.saturation@) brightness(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.brightness@) contrast(@MIOS:desktop.hyprland.hyprglass.presets.mios.dark.contrast@));
+  box-shadow: var(--mh-g-edge, none), var(--mh-elevation, var(--mios-elevation));
   border: var(--mios-border-thin);
   border-radius: var(--mios-radius);
-  padding: 16px;
+  padding: var(--mios-panel-pad);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .mios-window,
+  .mios-vtabs,
+  .mios-panel {
+    background: var(--mh-solid, var(--mios-bg));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mios-window,
+  .mios-vtabs,
+  .mios-panel {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
 }
 
 /* ── Hi-DPI note ──────────────────────────────────────────────────────────

@@ -5,11 +5,11 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use mios_install::answer;
+#[cfg(target_os = "linux")]
+use mios_install::{answer, check_target_root, plan_filesystem};
 use mios_install::{
-    boot_disks, check_target_root, default_sys, existing_root_preflight, loaded_ref, mock_disks,
-    plan, plan_existing_root, plan_filesystem, plan_offline, rank, root_fstype, scan, select, uefi,
-    FsOpts, Source,
+    boot_disks, default_sys, existing_root_preflight, loaded_ref, mock_disks, plan,
+    plan_existing_root, plan_offline, rank, root_fstype, scan, select, uefi, FsOpts, Source,
 };
 use mios_resolver::runtime;
 use std::path::PathBuf;
@@ -209,6 +209,7 @@ fn ssot(name: &str) -> Result<String, String> {
 
 /// Resolve the install answer: --answer-file, else the MiOS-Repo partition,
 /// else [install.answer].url, else a prompt on a TTY.
+#[cfg(target_os = "linux")]
 fn resolve_answer(a: &Args) -> Result<answer::Resolved, String> {
     if let Some(p) = &a.answer_file {
         let text = std::fs::read_to_string(p)
@@ -295,6 +296,12 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
             "dry_run": a.dry_run,
         }));
     }
+    // This path verifies a mounted tree using Linux mountinfo and systemd credentials.
+    #[cfg(not(target_os = "linux"))]
+    if a.verb == "filesystem" {
+        return Err("filesystem deployment requires Linux".into());
+    }
+    #[cfg(target_os = "linux")]
     if a.verb == "filesystem" {
         if !uefi(&sys) && !a.force {
             return Err(

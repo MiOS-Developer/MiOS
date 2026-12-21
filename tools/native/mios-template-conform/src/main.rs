@@ -24,6 +24,7 @@ struct CompiledTemplate {
     /// [template_script_rules]: first-line shebang + LF-only endings.
     shebang_lf: bool,
     /// [template_script_rules]: exec bit (POSIX only).
+    #[cfg(unix)]
     exec_bit: bool,
     /// Repo-relative unit path -> the ruling that forbids its `[Install]` section.
     install_exemptions: HashMap<String, String>,
@@ -550,6 +551,7 @@ fn run_conformance(
         let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
             shebang_lf: script_rules.0.contains(tname),
+            #[cfg(unix)]
             exec_bit: script_rules.1.contains(tname),
             name: tname.clone(),
             pattern: re,

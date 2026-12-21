@@ -194,9 +194,12 @@
     "COST_BUDGET_USD",
     "COUNCIL_DEFAULT",
     "COUNCIL_MAX_DEFAULT",
+    "COUNCIL_QUIET_S",
     "COUNCIL_REVIEW_MAX_TOKENS",
     "COUNCIL_REVIEW_TIMEOUT_S",
     "COUNCIL_SETTLE_S",
+    "COUNCIL_TALK_MAX_S",
+    "COUNCIL_THINKING_MAX_TOKENS",
     "CRITIC_REFINE_ENABLED",
     "CRITIC_REFINE_MAX",
     "CRITIC_REFINE_MIN_CHARS",
@@ -904,6 +907,7 @@
     "_conv_key_var",
     "_cosine",
     "_council_mode_var",
+    "_council_read_tools",
     "_council_role_lens",
     "_critic_refine_agent",
     "_cua_extract_png",
@@ -1529,6 +1533,6 @@
   ],
   "counts": {
     "routes": 136,
-    "provided": 1388
+    "provided": 1392
   }
 }

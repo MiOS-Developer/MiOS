@@ -24,7 +24,7 @@ class InternalPortsDistinct(unittest.TestCase):
 
     def test_dispatch_registered(self):
         gate = open(GATE, encoding="utf-8").read()
-        self.assertRegex(gate, r"(?m)^    check_internal_ports_distinct$")
+        self.assertRegex(gate, r"(?m)^    _run_check check_internal_ports_distinct$")
         self.assertIn("ADR-0012", gate.split("check_internal_ports_distinct()")[0][-300:])
 
     def test_current_ssot_passes(self):
@@ -37,7 +37,9 @@ class InternalPortsDistinct(unittest.TestCase):
         self.assertIn("firecrawl_internal", r.stderr)
 
     def test_searxng_internal_equal_reds(self):
-        r = run_check(re.sub(r"(?m)^\[ports\]\n", "[ports]\nsearxng_internal = 8800\n", self.base, count=1))
+        text, count = re.subn(r"(?m)^(searxng_internal\s*=\s*)\d+", r"\g<1>8800", self.base, count=1)
+        self.assertEqual(count, 1)
+        r = run_check(text)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("searxng_internal", r.stderr)
 

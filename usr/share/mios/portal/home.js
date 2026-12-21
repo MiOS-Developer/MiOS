@@ -1,4 +1,4 @@
-/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
+/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,application-glyphs-generated.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
 (function () {
 "use strict";
 const MIOS_VENDOR_STYLE = {"side_width_rem":16,"side_min_rem":12,"side_max_rem":28,"top_height_rem":3.5,"top_compact_rem":2.75,"content_max_px":1920,"gap_px":16,"card_min_px":300,"card_wide_min_px":400,"chart_min_px":220,"tile_min_rem":17,"drawer_width_rem":20,"drawer_max_vw":86,"menu_width_rem":15,"switcher_width_rem":21,"label_width_rem":7,"home_width_rem":46,"home_top_dvh":9,"home_top_short_dvh":2,"prose_ch":68,"measure_ch":75,"settings_nav_rem":14,"settings_body_rem":62,"field_width_rem":21,"input_min_rem":12,"input_max_rem":34,"popover_max_dvh":75,"pane_max_dvh":55,"frame_dvh":52,"frame_max_px":520,"frame_min_px":420,"frame_chrome_px":130,"framed_chrome_px":78,"qr_px":240,"qr_join_px":280,"qr_max_vw":75,"login_width_px":360,"short_at_px":520,"split_at_px":560,"settings_at_px":840,"narrow_at_px":360,"font_sans":"-apple-system,\"Segoe UI\",system-ui,Roboto,sans-serif","font_mono":"ui-monospace,\"Cascadia Code\",Consolas,monospace","line_height":1.5,"line_height_tight":1.2,"fs_xs_px":12,"fs_sm_px":12.5,"fs_note_px":13.5,"fs_md_px":14,"fs_base_px":15,"fs_lg_px":16,"fs_xl_px":17,"fs_2xl_px":21,"fs_h1_px":26,"fs_hero_px":30,"fs_icon_px":20,"fs_brand_px":18,"fluid_vw":1.2,"sp_px":[2,4,6,8,10,12,14,16,18,24,28,36],"touch_px":44,"field_px":40,"control_px":38,"row_px":36,"compact_px":30,"hero_px":48,"pill_px":999,"radius_px":20,"inset_px":6,"focus_px":2,"meter_px":8,"chart_px":76,"dot_px":9,"avatar_px":56,"switch_width_px":46,"switch_height_px":26,"check_px":18,"swatch_px":14,"terminal_font_px":13,"shadow_y_px":14,"shadow_blur_px":36,"motion_ms":200,"fold_opacity_pct":35,"fill_boost_pct":12,"solid_mix_pct":34,"hover_mix_pct":9,"dim_mix_pct":74,"active_mix_pct":26,"scrollbar_mix_pct":30,"down_mix_pct":45,"scrim_mix_pct":62,"primary_mix_pct":84,"primary_hover_mix_pct":70,"area_mix_pct":14,"off_opacity_pct":75,"link_mix_pct":62,"bad_mix_pct":50,"warn_mix_pct":74,"glow_mix_pct":13,"shade_mix_pct":60,"light_ok_mix_pct":82,"light_bad_mix_pct":78,"light_warn_mix_pct":58,"light_glow_mix_pct":14,"light_shade_mix_pct":16,"light_page_pct":94,"light_page_chroma":0.6,"light_tint_pct":99.5,"light_tint_chroma":0.2,"backdrop_panel_mix_pct":30,"backdrop_fade_pct":64,"backdrop_glows":["60rem 30rem at 12% -8%","54rem 34rem at 100% 0%"],"stat_min_px":150,"spark_px":28,"desk_tile_px":360,"desk_tile_min_px":220,"desk_tile_max_px":960,"desk_aspect":"16 / 9","osk_label_fluid":2.6,"warn_at_pct":90,"bad_at_pct":95};
@@ -1059,6 +1059,11 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const size = real(look.bevel_size, 0, 64, 0);
   const width = real(edgeWidth, 0, 256, 0) || size;
   const spec = (real(look.specular_angle, 0, 360, 0) + 180) % 360;
+  const lightAngle = spec * Math.PI / 180;
+  const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
+  const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
+  const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v        ) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -1068,7 +1073,7 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const streak = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.specular_strength, 0, 4, 0) }, gain, "fg");
   return `--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px))) saturate(${real(look.saturation, 0, 4, 1)}) brightness(${real(look.brightness, 0, 4, 1)}) contrast(${real(look.contrast, 0, 4, 1)});` +
     `--mh-g-tint:${pigment(look.tint, 1, "bg")};` +
-    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px);` +
+    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px),radial-gradient(ellipse ${rimAxes} at ${rimX}% ${rimY}%,${rim},transparent);` +
     `--mh-g-edge:inset ${dx}px ${dy}px ${soft}px ${lit},inset ${-dx + 0}px ${-dy + 0}px ${soft}px ${shade},inset 0 0 ${width}px ${rim}`;
 }
 
@@ -1080,7 +1085,7 @@ function glassSurfaces(css        )           {
   return out;
 }
 
-const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}
+const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page);--mh-g-edge:0 0 transparent}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 @media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
@@ -1096,6 +1101,8 @@ function glassCss(glass        , style        )         {
   const rad = bounded(gRad          , 0, 4096, 20), inset = bounded(gInset          , 0, 24, 6);
   const fill = bounded(gFill          , 0, 100, 22), line = bounded(gLine          , 0, 100, 14);
   const page = bounded(glass?.page, 0, 100, 62);
+  const dock = bounded(glass?.dock_height, 0, 128, 56), margin = bounded(glass?.edge_margin, 0, 64, 8);
+  const corner = Math.round(Math.log2(real(glass?.corner_power, 2, 10, 2)) * 1e4) / 1e4;
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass .edge_pass          , glass .edge_width          )};
@@ -1106,7 +1113,7 @@ function glassCss(glass        , style        )         {
 ` : "";
   return `
 :root{color-scheme:dark;${styleVars(style)}--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-fill:${fill}%;--mh-outline:${line}%;--mh-page-alpha:${page}%;
---mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
+--mh-dock-height:${dock}px;--mh-edge-margin:${margin}px;--mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));
 --c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}
@@ -1120,6 +1127,7 @@ function glassCss(glass        , style        )         {
 --mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);
 --mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}
 .mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+@supports (corner-shape:superellipse(1)){:where(.mios-glass,.mh-top,.mh-ask-row,.mh-ask-row .mh-btn,.mh-drop,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-frame){corner-shape:superellipse(var(--mh-corner-k))}}
 ${desk}${ACCESS_CSS}`;
 }
 
@@ -1140,7 +1148,7 @@ html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -1149,7 +1157,21 @@ html{background:var(--c-page);overscroll-behavior:none}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:var(--mh-backdrop);
 color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%}
+/* Wallpaper is a noninteractive scene behind content, not a frosted or opaque page panel. */
+#mh-root{position:relative;z-index:1}
+#mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
+#mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
+:root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
+#mh-living-wallpaper{display:none}}
+@media (prefers-reduced-motion:reduce){
+:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+@media (prefers-reduced-transparency:reduce){
+:root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
+@media (forced-colors:active){
+:root:not([data-embed]),:root:not([data-embed]) body{background:Canvas}}
 h1,h2,h3,p{margin:0}
 a{color:var(--c-link);text-decoration:none}
 a:hover{text-decoration:underline}
@@ -1162,19 +1184,30 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
 .mh-shell[data-embed="true"]{--mh-shell-gap:0px;grid-template-rows:0 minmax(0,1fr)}
+.mh-shell[data-portal-dock]{grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"top top" "side main" "dock dock"}
+.mh-shell[data-portal-dock][data-nav-hidden="true"]{grid-template-areas:"top" "main" "dock"}
+.mh-shell[data-portal-dock][data-embed="true"]{grid-template-rows:0 minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-embed="true"] .mh-portal-dock,:root[data-mios-native-dock="true"] .mh-portal-dock{display:none}
+[data-native-menu]{display:contents}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
+.mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
+.mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
+.mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
-margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line);border-radius:var(--mh-rad);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
+margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-.mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
-.mh-burger::before{content:"";width:var(--mh-fs-icon);height:var(--mh-sp-7);border-block:var(--mh-focus) solid currentColor;
-background:linear-gradient(currentColor,currentColor) center/100% var(--mh-focus) no-repeat}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
-.mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
+[data-native-menu] .mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
 .mh-menu{position:relative;min-width:0}
 .mh-menu>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:var(--mh-touch);padding:0 var(--mh-sp-6);border-radius:var(--mh-pill)}
 .mh-menu>summary::-webkit-details-marker,.mh-hostcard>summary::-webkit-details-marker{display:none}
@@ -1221,7 +1254,7 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-grid.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-wide-min)),1fr));align-items:stretch}
 .mh-grid+.mh-section,.mh-actions+.mh-grid{margin-top:var(--mh-sp-10)}
 .mh-actions+:is(.mh-grid,.mh-hostcard){margin-top:var(--mh-sp-7);align-items:start}
-.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
+.mh-card{padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
 .mh-card.full{grid-column:1/-1}
 .mh-card>h2{font-size:var(--mh-fs-xl);font-weight:600;margin:0 0 var(--mh-sp-6)}
 .mh-card.down{border-color:color-mix(in srgb,var(--c-bad) var(--mh-down-mix),var(--mh-line))}
@@ -1316,6 +1349,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
@@ -1325,10 +1361,11 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-home{max-width:var(--mh-home-width);margin:0 auto;padding-top:var(--mh-home-top);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-9)}
 .mh-home h1{font-size:clamp(var(--mh-fs-2xl),calc(var(--mh-fs-xl) + var(--mh-fluid) * 2),var(--mh-fs-hero));font-weight:600;line-height:var(--mh-line-height-tight);text-align:center;text-wrap:balance}
 .mh-ask{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-7);justify-items:center}
-.mh-ask-row{display:flex;gap:var(--mh-sp-4);width:100%;padding:var(--mh-sp-4);border:1px solid var(--mh-line);border-radius:var(--mh-pill);background:var(--mh-raised);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
+.mh-ask-row{display:flex;align-items:center;gap:var(--mh-inset);width:100%;padding:var(--mh-inset)}
 .mh-ask-row:focus-within{border-color:var(--c-link)}
-.mh-ask-row input{flex:1;min-width:0;min-height:var(--mh-hero);padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
-.mh-ask-row .mh-btn{min-height:var(--mh-hero);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
+.mh-ask-row input{flex:1;min-width:0;min-height:max(var(--mh-hero),var(--mh-touch));padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
+.mh-ask-row input::placeholder{color:var(--mh-dim);opacity:1}
+.mh-ask-row .mh-btn{min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
 .mh-chips{display:flex;flex-wrap:wrap;gap:var(--mh-sp-4)}
 .mh-chip{display:inline-flex;align-items:center;min-height:var(--mh-field);padding:0 var(--mh-sp-8);border-radius:var(--mh-pill);border:1px solid var(--mh-line);background:var(--mh-glass);color:var(--c-text);font-size:var(--mh-fs-md)}
 .mh-chip.off{color:var(--mh-dim)}
@@ -1477,8 +1514,10 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-frame.tall iframe{min-height:0}
 }\n`}@media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main" "dock"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-top{padding-left:calc(var(--mh-sp-2) + var(--mh-safe-left));padding-right:calc(var(--mh-sp-3) + var(--mh-safe-right));gap:var(--mh-sp-1)}
-.mh-burger{display:inline-flex}
+[data-native-menu] .mh-burger{display:inline-flex}
 .mh-brand{display:none}
 .mh-hostswitch{flex:1;position:static}
 .mh-hostswitch .mh-drop{max-width:100%}
@@ -1494,10 +1533,36 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-raised);box-sh
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:var(--mh-touch)}
 .mh-home{padding-top:var(--mh-home-top-short);gap:var(--mh-sp-7)}
-.mh-ask-row .mh-btn{padding:0 var(--mh-sp-9)}
+.mh-ask-row input{padding:0 var(--mh-sp-5)}
+.mh-ask-row .mh-btn{padding:0 var(--mh-sp-7)}
 }
 `;
 }
+
+// ---- application-glyphs-generated.ts
+const GLYPHS = {
+  "back": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M15 5L8 12L15 19\"/></svg>",
+  "camera": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V8A2 2 0 0 1 4 6Z\"/><path d=\"M16 13A4 4 0 1 1 8 13A4 4 0 0 1 16 13Z\"/></svg>",
+  "camera-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M2 9V18A2 2 0 0 0 4 20H17\"/><path d=\"M7 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V17\"/><path d=\"M15.5 14.5A4 4 0 0 0 10.5 9.5\"/><path d=\"M8 13A4 4 0 0 0 12 17\"/></svg>",
+  "capture-photo": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M17 12A5 5 0 1 1 7 12A5 5 0 0 1 17 12Z\"/></svg>",
+  "close": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M6 6L18 18 M18 6L6 18\"/></svg>",
+  "fill": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8L3 3 M16 8L21 3 M16 16L21 21 M8 16L3 21\"/></svg>",
+  "forward": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 5L16 12L9 19\"/></svg>",
+  "frame": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8H16V16H8Z\"/></svg>",
+  "home": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 10L12 3L21 10 M5 9V20H10V14H14V20H19V9\"/></svg>",
+  "menu": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H20 M4 12H20 M4 18H20\"/></svg>",
+  "mic": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 6A3 3 0 0 1 15 6V12A3 3 0 0 1 9 12Z\"/><path d=\"M5 11V12A7 7 0 0 0 19 12V11 M12 19V22 M9 22H15\"/></svg>",
+  "mic-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M9 9V12A3 3 0 0 0 13 14.8 M9.5 4.4A3 3 0 0 1 15 6V10\"/><path d=\"M5 11V12A7 7 0 0 0 16.4 17.4 M19 11V12 M12 19V22 M9 22H15\"/></svg>",
+  "record": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M14 12A2 2 0 1 1 10 12A2 2 0 0 1 14 12Z\"/></svg>",
+  "reload": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M19 8A8 8 0 1 0 20 14 M19 4V8H15\"/></svg>",
+  "search": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M16.5 10.5A6 6 0 1 1 4.5 10.5A6 6 0 0 1 16.5 10.5Z M15 15L20 20\"/></svg>",
+  "settings": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 6H9 M13 6H21 M3 12H14 M18 12H21 M3 18H6 M10 18H21\"/><path d=\"M9 4V8H13V4Z M14 10V14H18V10Z M6 16V20H10V16Z\"/></svg>",
+  "stop": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M7 5H17A2 2 0 0 1 19 7V17A2 2 0 0 1 17 19H7A2 2 0 0 1 5 17V7A2 2 0 0 1 7 5Z\"/></svg>",
+  "switch-lens": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 8H8L10 6H14L16 8H19A2 2 0 0 1 21 10V17A2 2 0 0 1 19 19H5A2 2 0 0 1 3 17V10A2 2 0 0 1 4 8Z\"/><path d=\"M9 12A3.4 3.4 0 0 1 15 12L16.5 10.5 M15 10.5H16.5V12\"/><path d=\"M15 15A3.4 3.4 0 0 1 9 15L7.5 16.5 M9 16.5H7.5V15\"/></svg>",
+  "tabs": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M8 4H19A1 1 0 0 1 20 5V16 M4 8H15A1 1 0 0 1 16 9V20H4Z\"/></svg>"
+};
+
+function applicationGlyph(name                  )         { return GLYPHS[name]; }
 
 // ---- render.ts
 function esc(value         )         {
@@ -1653,13 +1718,16 @@ function renderHostTitle(view      , place       )         {
   return dot(t.tone) + '<span class="mh-hostname"><b>' + esc(t.name) + "</b><small>" + esc(t.sub) + '</small></span><span class="mh-caret" aria-hidden="true"></span>';
 }
 
+function dockContext(page        )                                        {
+  return page === "home" ? { search: "Search", showHome: false } : { search: "Find", showHome: true };
+}
+
 function renderShell(view      , place       )         {
   const pages = view.nav.map((n, i) => '<section class="mh-page" data-page="' + esc(n.id) + '"' + (n.id === place.page ? "" : " hidden") + ">" +
     (i ? '<header class="mh-page-head"><h1 tabindex="-1">' + esc(n.label) + '</h1><span class="mh-head" data-head="' + esc(n.id) + '"></span></header>' : "") +
     (n.id === "logs" ? persistent(n.id) : "") + '<div data-slot="' + esc(n.id) + '"></div>' + (n.id === "logs" ? "" : persistent(n.id)) + "</section>").join("");
-  return '<div class="mh-shell" data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
-    '<header class="mh-top">' +
-    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"></button>' +
+  return '<div class="mh-shell" data-portal-dock data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
+    '<header class="mh-top"><span data-native-menu></span>' +
     '<a class="mh-brand" href="' + esc(routeHref(place.host, view.nav.length ? view.nav[0].id : "")) + '">' + esc(view.title).replace(/OS$/, "<b>OS</b>") + "</a>" +
     '<details class="mh-menu mh-hostswitch"><summary data-host-title>' + renderHostTitle(view, place) + "</summary>" +
     '<div class="mh-drop"><h2>Show the pages of</h2><ul class="mh-hostlist">' + renderHostList(view, place) + "</ul></div></details>" +
@@ -1680,6 +1748,12 @@ function renderShell(view      , place       )         {
     '<section class="mh-page" data-page="@peer" hidden><header class="mh-page-head"><h1 tabindex="-1" data-peer-title></h1><span class="mh-head" data-peer-head></span></header>' +
     '<div data-peer-state></div><div class="mh-frame" data-peer-frame hidden></div></section>' +
     '<div class="mh-foot" data-foot></div></main>' +
+    '<nav class="mh-portal-dock mios-glass" aria-label="Portal quick actions">' +
+    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side" title="Navigation">' + applicationGlyph("menu") + "</button>" +
+    '<button type="button" data-act="dock-find" aria-label="' + dockContext(place.page).search +
+    '" title="' + dockContext(place.page).search + '">' + applicationGlyph("search") + '</button>' +
+    '<a data-dock-home aria-label="Home" title="Home" href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
+    (dockContext(place.page).showHome ? '' : ' hidden') + '>' + applicationGlyph("home") + '</a></nav>' +
     '<div class="mh-toast" data-toast role="status"></div></div>';
 }
 
@@ -3505,14 +3579,111 @@ function setStyle(boot      , px        )       {
   if (el.textContent !== css) el.textContent = css;
 }
 
+const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+const WALLPAPER_IDLE_GRACE_MS = 250;
+const WALLPAPER_FIRST_DRAW_MS = 4000;
+let wallpaperIdleReady = false;
+let wallpaperDrawTimer = 0;
+const wallpaperFailures = new Set        ();
+
+function mobileWallpaperBrowser()          {
+  const nav = navigator                                                        ;
+  const hint = nav.userAgentData?.mobile;
+  return typeof hint === "boolean" ? hint : /\b(?:Android|iPhone|iPad|iPod)\b/i.test(nav.userAgent);
+}
+
+function stopWallpaper(frame                          , failed = false)       {
+  if (!frame) return;
+  if (failed) wallpaperFailures.add(frame.getAttribute("src") || "");
+  window.clearTimeout(wallpaperDrawTimer);
+  wallpaperDrawTimer = 0;
+  frame.remove();
+}
+
+function syncWallpaper(boot      )       {
+  const root = document.documentElement;
+  let frame = q("#mh-living-wallpaper")                            ;
+  const params = boot.wallpaper;
+  if (!wallpaperIdleReady || embedded || document.hidden || !mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop === "true" ||
+      WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
+    stopWallpaper(frame);
+    return;
+  }
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
+  query.set("fps", String(Math.min(30, Number(params.fps), Number(params.mobileFps))));
+  query.set("dpr", String(Math.min(1, Number(params.dpr))));
+  query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
+  query.set("intro", "0");
+  query.set("portal", "1");
+  query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
+  const src = "/portal/home/wallpaper?" + query.toString();
+  if (frame?.getAttribute("src") === src) return;
+  stopWallpaper(frame);
+  if (wallpaperFailures.has(src)) return;
+  frame = document.createElement("iframe");
+  frame.id = "mh-living-wallpaper";
+  frame.title = "MiOS living wallpaper";
+  frame.tabIndex = -1;
+  frame.setAttribute("aria-hidden", "true");
+  frame.sandbox.add("allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.setAttribute("src", src);
+  document.body.prepend(frame);
+  const pending = frame;
+  wallpaperDrawTimer = window.setTimeout(() => {
+    if (pending.isConnected && !pending.hasAttribute("data-ready")) stopWallpaper(pending, true);
+  }, WALLPAPER_FIRST_DRAW_MS);
+}
+
+function watchWallpaper(boot      )       {
+  if (embedded) return;
+  window.addEventListener("message", (event) => {
+    const frame = q("#mh-living-wallpaper")                            ;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data?.miosWallpaper === "ready") {
+      window.clearTimeout(wallpaperDrawTimer);
+      wallpaperDrawTimer = 0;
+      frame.setAttribute("data-ready", "");
+    }
+    if (event.data?.miosWallpaper === "lost") stopWallpaper(frame, true);
+  });
+  const sync = () => syncWallpaper(boot);
+  new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
+  document.addEventListener("visibilitychange", sync);
+  const queue = () => window.setTimeout(() => {
+    const start = () => { wallpaperIdleReady = true; sync(); };
+    if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 500 });
+    else start();
+  }, WALLPAPER_IDLE_GRACE_MS);
+  if (document.readyState === "complete") queue();
+  else window.addEventListener("load", queue, { once: true });
+  for (const pref of WALLPAPER_PREFS) matchMedia(pref).addEventListener?.("change", sync);
+}
+
 function setMode(boot      , given = "")       {
   const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
   const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
   document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
   document.querySelectorAll("[data-act=mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-value") === mode)));
-  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--c-page").trim());
+  syncWallpaper(boot);
   document.querySelectorAll("[data-home-chat] iframe").forEach((f) => tintChat(f                     ));
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f                     ));
+}
+
+function fitSessionFrames()       {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
+  const root = document.documentElement;
+  const reduced = vv.height < window.innerHeight;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  else root.style.removeProperty("--mh-viewport");
+  root.toggleAttribute("data-visual-fit", reduced);
+  const active = document.activeElement;
+  if (reduced && active instanceof HTMLIFrameElement && active.closest(".mh-frame")) {
+    active.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function tellPeer(f                   )       {
@@ -3537,12 +3708,26 @@ function setDrawer(s           , open         )       {
   shell.setAttribute("data-nav-hidden", String(next.navHidden));
   burger.setAttribute("aria-expanded", String(open));
   main.inert = next.pageInert;
+  const dock = q(".mh-portal-dock");
+  if (dock) dock.inert = next.pageInert;
   if (phone && open) side.querySelector             (".mh-nav a")?.focus();
   else if (phone && was) burger.focus();
 }
 
 function navShown(s           )          {
   return isPhone(s) ? q(".mh-shell")?.getAttribute("data-nav-open") === "true" : store("nav") !== "hidden";
+}
+
+function syncDockPresentation()       {
+  const menu = q("[data-act=nav-toggle]");
+  const dock = q(".mh-portal-dock");
+  const topSlot = q("[data-native-menu]");
+  if (!menu || !dock || !topSlot) return;
+  const target = document.documentElement.dataset.miosNativeDock === "true" ? topSlot : dock;
+  if (menu.parentElement === target) return;
+  const focused = document.activeElement === menu;
+  target.prepend(menu);
+  if (focused) menu.focus();
 }
 
 function peerOf(s           )                                       {
@@ -3562,6 +3747,17 @@ function renderChrome(s           )       {
   paint(q("[data-host-title]"), renderHostTitle(s.view, s.place));
   paint(q(".mh-hostlist"), renderHostList(s.view, s.place));
   paint(q('[data-head="' + s.place.page + '"]'), renderHead(s.view, s.place));
+  const context = dockContext(s.place.page);
+  const home = q("[data-dock-home]");
+  if (home) {
+    home.hidden = !context.showHome;
+    home.setAttribute("href", routeHref(s.place.host, s.view.nav[0]?.id || "home"));
+  }
+  const search = q("[data-act=dock-find]");
+  if (search) {
+    search.setAttribute("aria-label", context.search);
+    search.title = context.search;
+  }
   const item = s.view.nav.find((n) => n.id === s.place.page);
   const host = s.place.host ? findHost(s.view, s.place.host) : undefined;
   document.title = [item ? item.label : "", host ? host.label : "", s.view.title].filter(Boolean).join(" - ");
@@ -4076,6 +4272,14 @@ function wire(s           )       {
     const act = t.closest("[data-act]");
     const name = act ? act.getAttribute("data-act") : "";
     const value = (act && act.getAttribute("data-value")) || "";
+    if (name === "dock-find") {
+      if (s.place.page === "home") askForm()?.input.focus();
+      else {
+        setDrawer(s, true);
+        q("[data-act=nav-filter]")?.focus();
+      }
+      return;
+    }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
@@ -4200,7 +4404,10 @@ function wire(s           )       {
     if (e.key === "Enter" && (e.target           ).getAttribute("data-act") === "nav-filter") q(".mh-nav a")?.click();
   });
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
+  window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  fitSessionFrames();
   window.addEventListener("resize", () => {
+    fitSessionFrames();
     const main = q("#mh-main");
     if (main && !isPhone(s)) main.inert = false;
   });
@@ -4267,7 +4474,10 @@ function bootPortalHome()       {
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
+  syncDockPresentation();
+  new MutationObserver(syncDockPresentation).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-dock"] });
   wire(s);
+  watchWallpaper(boot);
   setMode(boot);
   if (!isPhone(s)) setDrawer(s, navShown(s));
   if (window.location.pathname === "/") window.history.replaceState(null, "", routeHref(place.host, place.page, place.item));

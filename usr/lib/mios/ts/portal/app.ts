@@ -8,7 +8,7 @@ import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
-import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
+import { dockContext, dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
 import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
 import type { HostLive } from "./mesh.ts";
@@ -117,15 +117,119 @@ function setStyle(boot: Boot, px: number): void {
   if (el.textContent !== css) el.textContent = css;
 }
 
+const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+const WALLPAPER_IDLE_GRACE_MS = 250;
+const WALLPAPER_FIRST_DRAW_MS = 4000;
+let wallpaperIdleReady = false;
+let wallpaperDrawTimer = 0;
+const wallpaperFailures = new Set<string>();
+
+/** A narrow desktop window is still desktop. Only mobile browsers get a second, in-page renderer. */
+function mobileWallpaperBrowser(): boolean {
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  const hint = nav.userAgentData?.mobile;
+  return typeof hint === "boolean" ? hint : /\b(?:Android|iPhone|iPad|iPod)\b/i.test(nav.userAgent);
+}
+
+function stopWallpaper(frame: HTMLIFrameElement | null, failed = false): void {
+  if (!frame) return;
+  if (failed) wallpaperFailures.add(frame.getAttribute("src") || "");
+  window.clearTimeout(wallpaperDrawTimer);
+  wallpaperDrawTimer = 0;
+  frame.remove();
+}
+
+function syncWallpaper(boot: Boot): void {
+  const root = document.documentElement;
+  let frame = q("#mh-living-wallpaper") as HTMLIFrameElement | null;
+  const params = boot.wallpaper;
+  if (!wallpaperIdleReady || embedded || document.hidden || !mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop === "true" ||
+      WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
+    stopWallpaper(frame);
+    return;
+  }
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
+  // Reuse the canonical ocean, at the native Linux sim resolution and bounded mobile workload.
+  query.set("fps", String(Math.min(30, Number(params.fps), Number(params.mobileFps))));
+  query.set("dpr", String(Math.min(1, Number(params.dpr))));
+  query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
+  query.set("intro", "0");
+  query.set("portal", "1");
+  query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
+  const src = "/portal/home/wallpaper?" + query.toString();
+  if (frame?.getAttribute("src") === src) return;
+  stopWallpaper(frame);
+  if (wallpaperFailures.has(src)) return;
+  frame = document.createElement("iframe");
+  frame.id = "mh-living-wallpaper";
+  frame.title = "MiOS living wallpaper";
+  frame.tabIndex = -1;
+  frame.setAttribute("aria-hidden", "true");
+  frame.sandbox.add("allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.setAttribute("src", src);
+  document.body.prepend(frame);
+  const pending = frame;
+  wallpaperDrawTimer = window.setTimeout(() => {
+    if (pending.isConnected && !pending.hasAttribute("data-ready")) stopWallpaper(pending, true);
+  }, WALLPAPER_FIRST_DRAW_MS);
+}
+
+function watchWallpaper(boot: Boot): void {
+  if (embedded) return;
+  window.addEventListener("message", (event) => {
+    const frame = q("#mh-living-wallpaper") as HTMLIFrameElement | null;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data?.miosWallpaper === "ready") {
+      window.clearTimeout(wallpaperDrawTimer);
+      wallpaperDrawTimer = 0;
+      frame.setAttribute("data-ready", "");
+    }
+    if (event.data?.miosWallpaper === "lost") stopWallpaper(frame, true);
+  });
+  const sync = () => syncWallpaper(boot);
+  new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
+  document.addEventListener("visibilitychange", sync);
+  // Never add an optional subframe to the initial navigation's load barrier.
+  // Native WebView hosts can finish their own presentation handshake first.
+  const queue = () => window.setTimeout(() => {
+    const start = () => { wallpaperIdleReady = true; sync(); };
+    if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 500 });
+    else start();
+  }, WALLPAPER_IDLE_GRACE_MS);
+  if (document.readyState === "complete") queue();
+  else window.addEventListener("load", queue, { once: true });
+  for (const pref of WALLPAPER_PREFS) matchMedia(pref).addEventListener?.("change", sync);
+}
+
 /** Colors: the person's choice, else [theme].mode; "auto" follows the device. */
 function setMode(boot: Boot, given = ""): void {
   const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
   const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
   document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
   document.querySelectorAll("[data-act=mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-value") === mode)));
-  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--c-page").trim());
+  syncWallpaper(boot);
   document.querySelectorAll("[data-home-chat] iframe").forEach((f) => tintChat(f as HTMLIFrameElement));
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f as HTMLIFrameElement));
+}
+
+/** Iframes get their own layout viewport. Fit the parent too when a phone keyboard
+ * reduces only the top-level visual viewport. Leave pinch zoom and the regular
+ * dynamic/standalone CSS sizes intact. */
+function fitSessionFrames(): void {
+  const vv = window.visualViewport;
+  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
+  const root = document.documentElement;
+  const reduced = vv.height < window.innerHeight;
+  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  else root.style.removeProperty("--mh-viewport");
+  root.toggleAttribute("data-visual-fit", reduced);
+  const active = document.activeElement;
+  if (reduced && active instanceof HTMLIFrameElement && active.closest(".mh-frame")) {
+    active.scrollIntoView({ block: "nearest" });
+  }
 }
 
 /** Another machine's page in the frame takes the colors chosen here. */
@@ -152,12 +256,27 @@ function setDrawer(s: HomeState, open: boolean): void {
   shell.setAttribute("data-nav-hidden", String(next.navHidden));
   burger.setAttribute("aria-expanded", String(open));
   main.inert = next.pageInert;
+  const dock = q(".mh-portal-dock");
+  if (dock) dock.inert = next.pageInert;
   if (phone && open) side.querySelector<HTMLElement>(".mh-nav a")?.focus();
   else if (phone && was) burger.focus();
 }
 
 function navShown(s: HomeState): boolean {
   return isPhone(s) ? q(".mh-shell")?.getAttribute("data-nav-open") === "true" : store("nav") !== "hidden";
+}
+
+/** Native adapters already provide a dock. Relocate the same Menu control; the marker affects presentation only. */
+function syncDockPresentation(): void {
+  const menu = q("[data-act=nav-toggle]");
+  const dock = q(".mh-portal-dock");
+  const topSlot = q("[data-native-menu]");
+  if (!menu || !dock || !topSlot) return;
+  const target = document.documentElement.dataset.miosNativeDock === "true" ? topSlot : dock;
+  if (menu.parentElement === target) return;
+  const focused = document.activeElement === menu;
+  target.prepend(menu);
+  if (focused) menu.focus();
 }
 
 /** The other machine whose page is open, or null for this one and for all machines. */
@@ -178,6 +297,17 @@ function renderChrome(s: HomeState): void {
   paint(q("[data-host-title]"), renderHostTitle(s.view, s.place));
   paint(q(".mh-hostlist"), renderHostList(s.view, s.place));
   paint(q('[data-head="' + s.place.page + '"]'), renderHead(s.view, s.place));
+  const context = dockContext(s.place.page);
+  const home = q("[data-dock-home]");
+  if (home) {
+    home.hidden = !context.showHome;
+    home.setAttribute("href", routeHref(s.place.host, s.view.nav[0]?.id || "home"));
+  }
+  const search = q("[data-act=dock-find]");
+  if (search) {
+    search.setAttribute("aria-label", context.search);
+    search.title = context.search;
+  }
   const item = s.view.nav.find((n) => n.id === s.place.page);
   const host = s.place.host ? findHost(s.view, s.place.host) : undefined;
   document.title = [item ? item.label : "", host ? host.label : "", s.view.title].filter(Boolean).join(" - ");
@@ -712,6 +842,14 @@ function wire(s: HomeState): void {
     const act = t.closest("[data-act]");
     const name = act ? act.getAttribute("data-act") : "";
     const value = (act && act.getAttribute("data-value")) || "";
+    if (name === "dock-find") {
+      if (s.place.page === "home") askForm()?.input.focus();
+      else {
+        setDrawer(s, true);
+        q("[data-act=nav-filter]")?.focus();
+      }
+      return;
+    }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
@@ -840,7 +978,10 @@ function wire(s: HomeState): void {
   });
   // In a frame the scheme is the outer page's, which says what it wants itself.
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
+  window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  fitSessionFrames();
   window.addEventListener("resize", () => {
+    fitSessionFrames();
     const main = q("#mh-main");
     if (main && !isPhone(s)) main.inert = false;
   });
@@ -911,7 +1052,10 @@ export function bootPortalHome(): void {
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
+  syncDockPresentation();
+  new MutationObserver(syncDockPresentation).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-dock"] });
   wire(s);
+  watchWallpaper(boot);
   setMode(boot);
   if (!isPhone(s)) setDrawer(s, navShown(s));
   if (window.location.pathname === "/") window.history.replaceState(null, "", routeHref(place.host, place.page, place.item));

@@ -33,6 +33,92 @@ renumbered `/dev/dri/cardN` does not matter.
 `mios-gen hyprland-session --hardware-profile dgpu --dry-run` prints `display_devices`, `headless_devices` and the
 `render_node`.
 
+## Android Virtualization Framework and other VirtIO guests
+
+Run the hardware profile in the graphical guest as the session user. The check reads each
+VirtIO render node's negotiated kernel capabilities, reports the Vulkan driver manifests
+and runs a bounded GLX probe when a local display is selected.
+
+```sh
+/usr/libexec/mios/mios-hardware-profile --graphics
+/usr/libexec/mios/mios-hardware-profile --graphics --require-accelerated
+```
+
+The second command exits 1 for software rendering or missing evidence. It checks the
+selected GLX display only. Physical GPU execution on the host and acceleration of other
+APIs or the compositor require independent verification. A Wayland session without
+Xwayland can still report DRM capabilities. An unreadable node or unsupported kernel
+parameter produces an error or null value. A zero capset mask means the guest actually
+returned no capability sets. A render node, host-visible buffers and direct rendering
+can all be present while llvmpipe renders on the CPU.
+
+For Android Terminal, check the installed app's resolved resource using authorized ADB.
+
+```sh
+adb shell cmd overlay list --user current com.android.virtualization.terminal
+adb shell cmd overlay lookup --user current --verbose com.android.virtualization.terminal com.android.virtualization.terminal:bool/gfxstream_supported
+```
+
+The first command lists overlays installed for the current user's Terminal. The second
+reports the effective value and its source. A result of `false` from the default
+Terminal APK with no listed overlay means this production build has no selectable
+hardware renderer. [TerminalConfig](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/bada0795ba1b5a48e4fca423851e3a462ce34514/android/TerminalApp/res/values/overlayable.xml#L17-L24)
+restricts this resource to Android's product, system, or vendor partitions. A
+[product-specific overlay](https://github.com/GrapheneOS/adevtool/blob/5ca02eea130cf43eb0f62e92a60b53ef47e82f88/vendor-skels/google_devices/mustang/overlays/TerminalOverlay/res/values/values.xml#L3)
+is part of a compatible OS release. Only the OS provider can qualify and ship support
+for the device. A release supporting another model does not establish compatibility.
+
+When the host supports it, check [Android's AVF instructions](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/tags/android-17.0.0_r1/docs/custom_vm.md#hardware-acceleration)
+and the [Terminal renderer selection](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/GraphicsManager.kt#L23-L52).
+After launching an accelerated VM, check for `gfxstream_enabled` in the guest boot arguments,
+`gfxstream-vulkan` in the DRM capability sets and a guest Vulkan ICD. Installing an ICD alone
+cannot create a missing host transport. The report does not alter drivers or start a compositor.
+
+### Check gfxstream without switching desktops
+
+On a supported host, use Terminal **Settings → Advanced → Graphics Acceleration → GPU-accelerated renderer**.
+The [settings code](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/new2/ui/SettingsScreen.kt#L603-L618)
+offers this option only when the host supports it. The [VM launcher](https://github.com/GrapheneOS/platform_packages_modules_Virtualization/blob/1f56d5162e814b3b53acee29d3ad429092bb4ce2/android/TerminalApp/java/com/android/virtualization/terminal/new2/core/VmController.kt#L570-L599)
+requests the Vulkan context at VM creation. Save the session before applying any restart that Terminal requests.
+Keep MiOS Hyprland running as the guest desktop. The Debian helper `enable_gfxstream` starts Weston
+and assumes an unqualified ICD filename, which conflicts with this setup.
+
+Run this check as the guest desktop user after booting the VM.
+
+```sh
+/usr/libexec/mios/mios-hardware-profile --graphics --require-gfxstream
+```
+
+It exits 1 with a reason in `gfxstream.reason` if it cannot confirm the boot
+marker, negotiated capset, guest driver manifest or a non-CPU Vulkan device. It
+only runs `vulkaninfo` when the prerequisites are present. The check selects the
+native Fedora or generic gfxstream manifest for that one process. Elevated callers
+cannot reliably select a Vulkan driver and should run it in the normal user session.
+The optional `--require-accelerated` check additionally verifies the current GLX display.
+Neither result proves the performance or hardware backend of the Android host.
+
+Once the guest reports the gfxstream boot marker and Vulkan capset, test the guest driver
+as the session user. Fedora 45 ARM64 Mesa 26.3.2 uses the path below. Check `gfxstream_icd`
+in the report for other releases. [VK_DRIVER_FILES](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md#overriding-the-default-driver-discovery)
+limits driver selection to this command.
+
+```sh
+icd=/usr/share/vulkan/icd.d/gfxstream_vk_icd.aarch64.json
+VK_DRIVER_FILES="$icd" vulkaninfo --summary
+```
+
+Stop if the probe fails, enumerates no device, or reports a CPU renderer. A manifest can
+be installed on a guest with no gfxstream transport. If a usable GPU appears, test an
+OpenGL client through [Mesa Zink](https://docs.mesa3d.org/drivers/zink.html) on the same display.
+
+```sh
+VK_DRIVER_FILES="$icd" MESA_LOADER_DRIVER_OVERRIDE=zink glxinfo -B
+```
+
+These probes leave desktop settings unchanged. Check the named renderer and acceleration
+result. A successful client probe still requires independent confirmation of the compositor
+renderer from the current Hyprland session's Aquamarine log before reporting desktop acceleration.
+
 ## Nested sessions: the render node
 
 `[desktop.nested].render_node = "auto"` takes the running profile's `nested_render`. The running profile is the

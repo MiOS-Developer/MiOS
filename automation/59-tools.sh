@@ -256,4 +256,37 @@ rm -f -- "$_td_before"
 # The runtime libraries must outlive the build set's removal.
 "$(/usr/libexec/mios/mios-toml-get keybindings.tmux.desktop binary)" -V
 
+mios_log "Bake the agent CLIs ([agent_cli].tools)"
+# Every profile with the tools phase carries the agent catalog ([profiles.core] lists its package
+# sections): the IDE and the devcontainer are the image plus account wiring, and mios-dev-agents
+# skips a catalog it finds installed. Hermes is not part of it (system_owned: the full image's
+# hermes-agent phase owns it), and nothing here pulls a model.
+if [[ "$(_toml_get agent_cli enabled)" == true ]] && _in_build_profile "agent_cli"; then
+    _ac_prefix="$(_toml_get agent_cli linux_prefix)"
+    install_packages_strict "agent_cli"
+    _ac_before="$(mktemp)"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$_ac_before"
+    install_packages_strict "agent_cli_build"
+    if [[ ! -x "$_ac_prefix/npm/bin/codex" || ! -x "$_ac_prefix/native/zcode" || ! -x "$_ac_prefix/bin/vibe" ]]; then
+        # An image build has no home: /root is a dangling link to /var/roothome until boot, so
+        # npm's cache (~/.npm), pip's and node-gyp's fail with ENOTDIR. Give the install a
+        # throwaway HOME; its caches leave with it.
+        # A CLI that fails warns; only a [agent_cli].tools row with required = true fails the build.
+        _ac_home="$(mktemp -d -t mios-agent-cli-home.XXXXXX)"
+        _ac_rc=0
+        HOME="$_ac_home" npm_config_cache="$_ac_home/.npm" \
+            "$(_toml_get mcp python)" /usr/libexec/mios/mios-mcp-server --agent-cli --install || _ac_rc=$?
+        rm -rf -- "$_ac_home"
+        ((_ac_rc == 0)) || exit "$_ac_rc"
+    fi
+    # node-gyp's compilers are build-only: the ones this step added leave the layer again.
+    mapfile -t _ac_added < <(rpm -qa --qf '%{NAME}\n' | sort -u | comm -13 "$_ac_before" -)
+    if ((${#_ac_added[@]})); then dnf -y remove --noautoremove "${_ac_added[@]}"; fi
+    rm -f -- "$_ac_before"
+    if [[ "${MIOS_LIVE_APPLY:-0}" != 1 ]]; then
+        # Download caches are no payload: about 2 GB the image would otherwise carry.
+        rm -rf -- "$_ac_prefix/cache" /root/.npm /root/.cache/uv /root/.cache/node-gyp
+    fi
+fi
+
 mios_ok "CLI tools and Nix subsystem configured; run 'mios'"

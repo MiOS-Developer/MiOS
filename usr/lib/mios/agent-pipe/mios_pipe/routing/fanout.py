@@ -299,7 +299,8 @@ async def _pick_fanout_agents(primary_name: str,
 _TC: dict = {"enabled": True, "live": None, "stream": None, "client": None,
              "tool_backend": None, "inner": None, "loop": None, "sse": None,
              "wrap": None, "inject_identity": None, "prune": None, "tool_ctx": None,
-             "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96,
+             "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96, "thinking_max_tokens": 0, "read_tools": None,
+             "quiet_s": 0.0, "talk_max_s": 0.0,
              "beside": True}
 
 from mios_pipe.routing.fanout_guards import (  # noqa: E402 -- re-exported
@@ -319,7 +320,8 @@ def configure_tools_council(**kw) -> None:
 
 
 def _tc_ep_key(ep) -> str:
-    return str(ep or "").strip().rstrip("/").removesuffix("/v1").lower()
+    # 127.0.0.1 and localhost are one lane: the answer's lane must never also be asked to think along.
+    return str(ep or "").strip().rstrip("/").removesuffix("/v1").lower().replace("://127.0.0.1", "://localhost")
 
 
 def _tc_text_capable(cfg: dict) -> bool:
@@ -334,6 +336,18 @@ def _tc_binding(cfg: dict) -> tuple[str, str]:
     if callable(_TC["binding"]):
         return _TC["binding"](cfg, None)
     return str(cfg.get("endpoint") or ""), str(cfg.get("model") or "")
+
+
+def _tc_read_tools() -> list:
+    """The read-only tools every thinking lane may call ([dispatch].council_tools); none when off."""
+    source = _TC.get("read_tools")
+    if not callable(source):
+        return []
+    try:
+        return [tool for tool in (source() or []) if isinstance(tool, dict)]
+    except Exception as e:  # noqa: BLE001 -- degrade-open: the lanes think without tools
+        log.warning("tools-council: read tools unavailable: %s", type(e).__name__)
+        return []
 
 
 def _tools_council_members(live: set, exclude_targets: set) -> list:
@@ -358,12 +372,18 @@ def _tools_council_members(live: set, exclude_targets: set) -> list:
     return out if COUNCIL_MAX_DEFAULT <= 0 else out[:COUNCIL_MAX_DEFAULT]
 
 
-async def council_lanes() -> list:
-    """Every live lane of every machine, except the one that writes the answer."""
+async def council_lanes(writer=None) -> list:
+    """Every live lane of every machine, except the one that writes the answer.
+
+    `writer` is (endpoint, model) of the lane that writes it when the caller already chose one: a lane with one
+    slot that also thinks along keeps the answer waiting behind its own thinking."""
     if not _TC["enabled"] or not _TC["live"]:
         return []
     live, exclude, endpoint = set(await _TC["live"]() or ()), set(), ""
-    if callable(_TC["tool_backend"]):
+    if writer:
+        endpoint = str(writer[0] or "")
+        exclude.update({(_tc_ep_key(endpoint), str(writer[1] or "")), _tc_ep_key(endpoint)})
+    elif callable(_TC["tool_backend"]):
         endpoint, model = await _TC["tool_backend"]()
         exclude.add((_tc_ep_key(endpoint), str(model or "")))
     members = _tools_council_members(live, exclude)
@@ -382,13 +402,20 @@ async def council_lanes() -> list:
 
 async def tools_council(messages: list, emit=None, *, followup: bool = False,
                         emit_node=None, emit_event=None, turn_id="", caller_template=None,
-                        answered=None) -> list:
-    options = dict(followup=followup, emit_node=emit_node,
+                        answered=None, writer=None) -> list:
+    options = dict(followup=followup, emit_node=emit_node, writer=writer,
         emit_event=emit_event, turn_id=turn_id, caller_template=caller_template, answered=answered)
     if emit_event is None:
         return await _tools_council(messages, emit, **options)
-    state = {}
-    deadline = asyncio.timeout(max(0.5, float(_TC["timeout_s"])))
+    # One budget for the whole council, measured from here: the members' own deadline. The council then
+    # closes every member (done, or error with its reason) itself; this outer guard allows that closing
+    # [dispatch].council_settle_s more and only fires when a stopped output sink keeps it from finishing.
+    # A member that is still talking may go on to [dispatch].council_talk_max_s; the guard allows that too.
+    budget = max(0.5, float(_TC["timeout_s"]))
+    talk = max(budget, float(_TC["talk_max_s"]))
+    now = asyncio.get_running_loop().time()
+    state = {"deadline": now + budget, "talk_end": now + talk}
+    deadline = asyncio.timeout(talk + max(0.0, float(_TC["settle_s"])))
     try:
         async with deadline:
             return await _tools_council(messages, emit, _state=state, **options)
@@ -400,7 +427,7 @@ async def tools_council(messages: list, emit=None, *, followup: bool = False,
 
 async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                         emit_node=None, emit_event=None, turn_id="", caller_template=None,
-                        answered=None, _state=None) -> list:
+                        answered=None, _state=None, writer=None) -> list:
     """Run the bounded mesh council; `emit(text)` receives coherent Thinking live.
     Returns [(node_name, perspective)]."""
     if not _TC["enabled"] or not all((_TC["live"], _TC["stream"], _TC["client"])):
@@ -411,7 +438,7 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
     import asyncio
     _emit = emit if callable(emit) else (lambda _t: None)
     try:
-        members = await council_lanes()
+        members = await council_lanes(writer)
     except Exception as e:  # noqa: BLE001 -- degrade-open: no council, turn proceeds
         log.warning("tools-council: membership unavailable: %s", type(e).__name__)
         return []
@@ -428,7 +455,7 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
         lane=str(c.get("sub_lane") or c.get("lane") or "backend"), stage="council", endpoint=c["endpoint"])
         for n, c in members}
     labels = {n: label({**vars(p), **p.hardware}) for n, p in participants.items()}
-    closed, started, partial, headings = set(), set(), {}, set()
+    closed, started, partial, headings, heard = set(), set(), {}, set(), {}
     if emit_event is None:
         await emit_stream_event(_emit, f"Mesh council: {len(members)} node(s) in parallel -- "
                                 + ", ".join(labels.values()) + "\n")
@@ -465,6 +492,7 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
             text = value.get("text")
             if not isinstance(text, str) or not text:
                 return
+            heard[name] = asyncio.get_running_loop().time()
             # Only actual content may enter the later combined input. Reasoning
             # remains a visible attributed channel, never a fabricated answer.
             if channel == "content":
@@ -487,23 +515,42 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                 model=value.get("model"), finish_reason=value.get("finish_reason"))
 
     tasks = []
+    read_tools = _tc_read_tools()
     for name, cfg in members:
         payload = {"model": cfg.get("model"), "messages": [{"role": "system", "content": _tc_sys}]
                 + history, "max_tokens": limit, "stream": True, "tool_choice": "none",
                 "store": False, "chat_template_kwargs": dict(cfg.get("chat_template_kwargs") or {})}
+        if read_tools:
+            # Every lane may look things up; only the lane that writes the answer may change anything.
+            payload.update(tools=read_tools, tool_choice="auto", _keep_thinking=True)
         if emit_event is not None:
             payload = visible_thinking_payload(payload, model_config=cfg, caller_template=caller_template)
+        if (payload.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+            # Thinking counts against max_tokens: without room of its own it stops mid-thought.
+            payload["max_tokens"] = limit + max(0, int(_TC["thinking_max_tokens"]))
         tasks.append(asyncio.create_task(_run_member(name, cfg, payload)))
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_s
+    deadline = (_state or {}).get("deadline") or loop.time() + timeout_s
+    talk_end = (_state or {}).get("talk_end") or loop.time() + max(timeout_s, float(_TC["talk_max_s"]))
+    quiet_s = max(0.0, float(_TC["quiet_s"]))
     try:
         while True:
             if answered is not None and answered.is_set():
                 # The answer is complete: the others may finish a thought, nobody waits for more.
                 deadline, answered = min(deadline, loop.time() + float(_TC["settle_s"])), None
-            remaining = deadline - loop.time()
-            if remaining <= 0 or (all(t.done() for t in tasks) and q.empty()):
+            now = loop.time()
+            remaining = deadline - now
+            if all(t.done() for t in tasks) and q.empty():
                 break
+            if remaining <= 0:
+                # A member that is still talking is never cut off mid-thought; a silent one closes now.
+                talking = {n for n in participants if n not in closed and now - heard.get(n, float("-inf")) < quiet_s}
+                if not talking or now >= talk_end:
+                    break
+                for (n, _c), t in zip(members, tasks):
+                    if n not in talking and not t.done():
+                        t.cancel()
+                remaining = min(quiet_s, talk_end - now)
             try:
                 item = await asyncio.wait_for(q.get(), timeout=min(0.02, remaining))
             except (asyncio.TimeoutError, TimeoutError):

@@ -360,6 +360,7 @@ export function limitsOf(style: Style | undefined): View["limits"] {
 
 /** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
 export interface Boot {
+  wallpaper?: Record<string, string | number>;
   title: string;
   user: string;
   host: string;

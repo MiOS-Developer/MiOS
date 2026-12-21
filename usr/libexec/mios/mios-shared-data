@@ -40,6 +40,7 @@ hold() {
         [[ "$(newest)" != cephfs ]] || refuse "the data of $SVC was copied to CephFS: add it to [storage.shared].services, or delete $NEWEST/$SVC to keep the old folder"
         # Switched back: the old folder is under the CephFS one, as it was on the day of the switch.
         if on_ceph "$DIR"; then umount "$DIR" || refuse "$DIR is still in use on CephFS"; fi
+        [[ "$SVC" != forge ]] || admit_forge
         mkdir -p "$NEWEST"; echo local > "$NEWEST/$SVC"
         systemd-notify --ready --status="$SVC keeps its data in $DIR on this machine"
         return 0
@@ -51,6 +52,7 @@ hold() {
         sleep 10
     done
     [[ -s "$DIR/.mios-copied" ]] || refuse "the data of $SVC was never copied: take it out of [storage.shared].services, then run 'mios-shared-data copy $SVC'"
+    [[ "$SVC" != forge ]] || admit_forge
     lock "$DIR"
     rm -f "$NEWEST/$SVC"
     systemd-notify --ready --status="$SVC keeps its data on CephFS; only this machine runs it"
@@ -71,6 +73,49 @@ resume() {
 }
 
 release() { ! on_ceph "$DIR" || timeout 60 umount "$DIR" || log "$DIR stays mounted: it is in use"; }
+
+# A Forge image is admitted only against the locally generated build receipt.
+# The receipt is produced by the bound-image builder and includes the exact
+# source tag, peeled commit, patch digest, and image digest.
+admit_forge() {
+    local image receipt patch_sha db
+    image="${MIOS_FORGE_IMAGE:-localhost/mios-forge:latest}"
+    receipt="${MIOS_FORGE_BUILD_RECEIPT:-/usr/share/mios/artifacts/sbom/forge-build.json}"
+    patch_sha="$(sha256sum "${MIOS_FORGE_PATCH:-/usr/share/mios/forge/password-stdin.patch}" | awk '{print $1}')" || refuse "Forge password patch unavailable"
+    [[ -s "$receipt" && -f "$receipt" && ! -L "$receipt" ]] || refuse "Forge build receipt missing or unsafe"
+    python3 - "$receipt" "$patch_sha" <<'PYRECEIPT' || refuse "Forge build receipt invalid"
+import json,re,sys
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"))
+    assert re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)*",d["source_ref"])
+    assert re.fullmatch(r"[0-9a-f]{40}",d["source_commit"])
+    assert d["patch_sha256"] == sys.argv[2]
+    assert isinstance(d["base_image"],str) and d["base_image"]
+    assert isinstance(d["builder_image"],str) and d["builder_image"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["base_digest"])
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["builder_digest"])
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}",d["image_digest"])
+    assert d["stdin_password"] == 1
+except (OSError,ValueError,KeyError,TypeError,AssertionError): raise SystemExit(1)
+PYRECEIPT
+    "${MIOS_PODMAN_BIN:-podman}" image exists "$image" || refuse "Forge image missing"
+    python3 - "$image" "$receipt" <<'PYIMAGE' || refuse "Forge image provenance mismatch"
+import json,os,re,subprocess,sys
+try:
+    receipt=json.load(open(sys.argv[2],encoding="utf-8"))
+    out=subprocess.check_output([os.environ.get("MIOS_PODMAN_BIN","podman"),"image","inspect",sys.argv[1]],text=True,stderr=subprocess.DEVNULL)
+    obj=json.loads(out)[0]; labels=obj.get("Labels") or {}
+    assert obj.get("Digest")==receipt["image_digest"]
+    assert labels.get("org.mios.forge.source-ref")==receipt["source_ref"]
+    assert labels.get("org.mios.forge.source-commit")==receipt["source_commit"]
+    assert labels.get("org.mios.forge.patch-sha256")==receipt["patch_sha256"]
+    assert labels.get("org.mios.forge.stdin-password")=="1"
+except (OSError,ValueError,KeyError,IndexError,TypeError,AssertionError,subprocess.CalledProcessError): raise SystemExit(1)
+PYIMAGE
+    db="$DIR/forgejo.db"
+    [[ -d "$DIR" && -f "$db" && ! -L "$db" && -s "$db" ]] || refuse "Forge storage or pre-existing database is not ready"
+    [[ "$SHARED" != true || -s "$DIR/.mios-copied" ]] || refuse "Forge shared storage was not copied"
+}
 
 # "activating" is not stopped: the database already runs then.
 stopped() { [[ "$(systemctl is-active "mios-$SVC.service" || :)" =~ ^(inactive|failed)$ ]]; }
@@ -118,6 +163,139 @@ except KeyError as exc:
 PY
 }
 
+# Bundle layout is intentionally explicit: forgejo.db, full repositories, full
+# LFS, and the separately mounted operator configuration must all be present.
+# Backup is offline and refuses to race the Forge unit or Ceph writer lock.
+forge_bundle() {
+    local mode="$1"; shift
+    python3 - "$mode" "$@" <<'PYFORGEBUNDLE' || refuse "Forge backup/restore verification refused"
+import hashlib,json,os,shutil,sqlite3,stat,subprocess,sys,tempfile
+mode=sys.argv[1]
+def fail(message): raise ValueError(message)
+def fstype(path):
+    p=subprocess.run([os.environ.get("MIOS_FINDMNT_BIN","findmnt"),"-nro","FSTYPE","-T",path],text=True,capture_output=True)
+    if p.returncode: fail("backing filesystem cannot be identified")
+    fs=p.stdout.strip()
+    if fs not in ("xfs","ext4","ceph"): fail("unsupported or unmounted backing filesystem: "+fs)
+    return fs
+def quickcheck(db):
+    con=sqlite3.connect("file:"+os.path.abspath(db)+"?mode=ro",uri=True)
+    try:
+        row=con.execute("PRAGMA quick_check").fetchone()
+        if not row or row[0]!="ok": fail("SQLite quick_check failed")
+    finally: con.close()
+def files(root):
+    result={}
+    for base,dirs,names in os.walk(root,followlinks=False):
+        dirs.sort(); names.sort()
+        for name in dirs+names:
+            path=os.path.join(base,name)
+            if os.path.islink(path): fail("symlink in Forge bundle input")
+            if os.path.isfile(path):
+                rel=os.path.relpath(path,root)
+                h=hashlib.sha256()
+                with open(path,"rb") as stream:
+                    for block in iter(lambda:stream.read(1024*1024),b""): h.update(block)
+                result[rel]=h.hexdigest()
+    return result
+def verify_bundle(bundle):
+    st=os.stat(bundle,follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode) or st.st_mode&0o077: fail("bundle directory permissions are not private")
+    mp=os.path.join(bundle,"manifest.json"); ms=os.stat(mp,follow_symlinks=False)
+    if not stat.S_ISREG(ms.st_mode) or ms.st_mode&0o077: fail("manifest permissions are not private")
+    with open(mp,encoding="utf-8") as stream: manifest=json.load(stream)
+    required={"database","repositories","lfs","config"}
+    if set(manifest.get("components",{}))!=required: fail("DB-only or incomplete Forge bundle")
+    if manifest.get("format")!="mios-forge-full-v1" or manifest["components"]!={"database":"database","repositories":"repositories","lfs":"lfs","config":"config"}: fail("unsupported or redirected Forge bundle manifest")
+    if set(manifest.get("source_filesystems",{}))!={"data","config","bundle"} or any(v not in ("xfs","ext4","ceph") for v in manifest["source_filesystems"].values()): fail("invalid recorded Forge backing filesystem")
+    for key,rel in manifest["components"].items():
+        root=os.path.join(bundle,rel)
+        if not os.path.isdir(root) or not os.listdir(root): fail("empty Forge bundle component: "+key)
+    db=os.path.join(bundle,manifest["components"]["database"],"forgejo.db")
+    if not os.path.isfile(db) or os.path.getsize(db)==0: fail("bundle database is missing or empty")
+    for component,rel in manifest["components"].items():
+        expected=manifest["sha256"].get(component,{})
+        actual=files(os.path.join(bundle,rel))
+        if not actual or actual!=expected: fail("Forge bundle checksum mismatch or empty component: "+component)
+    quickcheck(db)
+    return manifest
+if mode=="backup":
+    data,config,bundle=sys.argv[2:5]
+    data=os.path.realpath(data); config=os.path.realpath(config); parent=os.path.realpath(os.path.dirname(bundle))
+    if os.path.exists(bundle) or not os.path.isdir(data) or not os.path.isdir(config): fail("source or destination is missing/existing")
+    fs=fstype(data); cfs=fstype(config); tfs=fstype(parent)
+    if os.path.commonpath((data,os.path.realpath(bundle)))==data: fail("bundle cannot be inside source data")
+    active=subprocess.run([os.environ.get("MIOS_SYSTEMCTL_BIN","systemctl"),"is-active","--quiet","mios-forge.service"]).returncode==0
+    if active: fail("Forge service must be inactive for a full-data snapshot")
+    lock=os.path.join(data,".mios-writer"); lockfd=None
+    if os.path.exists(lock):
+        import fcntl
+        lockfd=os.open(lock,os.O_RDONLY|os.O_NOFOLLOW)
+        try: fcntl.flock(lockfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError: fail("another Forge writer holds the data lock")
+    source_db=os.path.join(data,"forgejo.db")
+    source_repos=os.path.join(data,"git","repositories"); source_lfs=os.path.join(data,"git","lfs")
+    for path in (source_db,source_repos,source_lfs,config):
+        if not os.path.exists(path) or (os.path.isdir(path) and not os.listdir(path)): fail("missing or empty Forge component")
+    for path in (source_repos,source_lfs,config): files(path)
+    os.makedirs(parent,mode=0o700,exist_ok=True)
+    stage=tempfile.mkdtemp(prefix=".mios-forge-bundle-",dir=parent); os.chmod(stage,0o700)
+    try:
+        for name in ("repositories","lfs","config"):
+            os.makedirs(os.path.join(stage,name),mode=0o700)
+        shutil.copytree(source_repos,os.path.join(stage,"repositories"),dirs_exist_ok=True,symlinks=False)
+        shutil.copytree(source_lfs,os.path.join(stage,"lfs"),dirs_exist_ok=True,symlinks=False)
+        shutil.copytree(config,os.path.join(stage,"config"),dirs_exist_ok=True,symlinks=False)
+        os.makedirs(os.path.join(stage,"database"),mode=0o700)
+        src=sqlite3.connect("file:"+source_db+"?mode=ro",uri=True); dst=sqlite3.connect(os.path.join(stage,"database","forgejo.db"))
+        try: src.backup(dst); dst.commit()
+        finally: dst.close(); src.close()
+        os.chmod(os.path.join(stage,"database","forgejo.db"),0o600); quickcheck(os.path.join(stage,"database","forgejo.db"))
+        components={"database":"database","repositories":"repositories","lfs":"lfs","config":"config"}
+        hashes={name:files(os.path.join(stage,rel)) for name,rel in components.items()}
+        if any(not component for component in hashes.values()): fail("empty hashed Forge component")
+        payload={"format":"mios-forge-full-v1","source_filesystems":{"data":fs,"config":cfs,"bundle":tfs},"components":components,"sha256":hashes}
+        manifest=os.path.join(stage,"manifest.json")
+        with open(manifest,"x",encoding="utf-8") as stream: json.dump(payload,stream,sort_keys=True); stream.write("\n")
+        os.chmod(manifest,0o600)
+        verify_bundle(stage); os.rename(stage,bundle)
+    except Exception:
+        shutil.rmtree(stage,ignore_errors=True); raise
+    finally:
+        if lockfd is not None: os.close(lockfd)
+elif mode=="verify":
+    bundle=sys.argv[2]; fstype(bundle); verify_bundle(bundle)
+elif mode=="restore":
+    bundle,data,config=sys.argv[2:5]
+    manifest=verify_bundle(bundle); fstype(bundle)
+    for target in (data,config):
+        parent=os.path.dirname(os.path.abspath(target)); fstype(parent)
+        if os.path.lexists(target) and (not os.path.isdir(target) or os.listdir(target)): fail("restore destination must be absent or empty")
+    if subprocess.run([os.environ.get("MIOS_SYSTEMCTL_BIN","systemctl"),"is-active","--quiet","mios-forge.service"]).returncode==0: fail("Forge service must be inactive for restore")
+    staged=[]
+    try:
+        for target in (data,config):
+            os.makedirs(os.path.dirname(os.path.abspath(target)),exist_ok=True)
+            temp=tempfile.mkdtemp(prefix=".mios-forge-restore-",dir=os.path.dirname(os.path.abspath(target))); staged.append((target,temp))
+        shutil.copy2(os.path.join(bundle,"database","forgejo.db"),os.path.join(staged[0][1],"forgejo.db"))
+        os.makedirs(os.path.join(staged[0][1],"git","repositories")); shutil.copytree(os.path.join(bundle,"repositories"),os.path.join(staged[0][1],"git","repositories"),dirs_exist_ok=True)
+        os.makedirs(os.path.join(staged[0][1],"git","lfs")); shutil.copytree(os.path.join(bundle,"lfs"),os.path.join(staged[0][1],"git","lfs"),dirs_exist_ok=True)
+        shutil.copytree(os.path.join(bundle,"config"),staged[1][1],dirs_exist_ok=True)
+        for target,temp in staged:
+            if os.path.isdir(target): os.rmdir(target)
+            os.rename(temp,target)
+        quickcheck(os.path.join(data,"forgejo.db"))
+        restored={"database":files(data),"repositories":files(os.path.join(data,"git","repositories")),"lfs":files(os.path.join(data,"git","lfs")),"config":files(config)}
+        if restored["database"].get("forgejo.db")!=manifest["sha256"]["database"].get("forgejo.db") or restored["repositories"]!=manifest["sha256"]["repositories"] or restored["lfs"]!=manifest["sha256"]["lfs"] or restored["config"]!=manifest["sha256"]["config"]: fail("restored Forge data differs from bundle")
+    except Exception:
+        for target,_ in staged:
+            if os.path.isdir(target): shutil.rmtree(target)
+        for _,temp in staged: shutil.rmtree(temp,ignore_errors=True)
+        raise
+else: fail("unknown Forge bundle operation")
+PYFORGEBUNDLE
+}
+
 main() {
     local section
     SVC="${2:-}"
@@ -131,6 +309,10 @@ main() {
         release) release ;;
         resume) resume ;;
         copy) copy "${@:3}" ;;
+        admit-forge) [[ "$SVC" == forge ]] || refuse "admit-forge requires forge"; admit_forge ;;
+        backup-forge) [[ "$SVC" == forge ]] || refuse "backup-forge requires forge"; forge_bundle backup "${@:3}" ;;
+        restore-forge) [[ "$SVC" == forge ]] || refuse "restore-forge requires forge"; forge_bundle restore "${@:3}" ;;
+        verify-forge-bundle) [[ "$SVC" == forge ]] || refuse "verify-forge-bundle requires forge"; forge_bundle verify "${@:3}" ;;
         *) refuse "usage: mios-shared-data hold|release|resume|copy <service>" ;;
     esac
 }

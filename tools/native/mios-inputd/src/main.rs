@@ -20,7 +20,11 @@ enum Operation {
         #[arg(long)]
         lua: bool,
     },
-    Serve,
+    Serve {
+        /// Run inside a greetd greeter session (admits CLASS=greeter only, no desktop actions or room packet).
+        #[arg(long)]
+        greeter: bool,
+    },
     Dispatch {
         action: String,
     },
@@ -413,7 +417,7 @@ fn run() -> Result<(), String> {
                 .exec()
                 .to_string());
         }
-        Operation::Serve => return mios_inputd::runtime::serve(global, legacy, args.root),
+        Operation::Serve { greeter } => return mios_inputd::runtime::serve(global, legacy, args.root, greeter),
         Operation::VmAction { action } => mios_inputd::runtime::vm_action(&action, &global)?,
         #[cfg(target_os = "linux")]
         Operation::ResolveAction {
@@ -633,6 +637,7 @@ fn run() -> Result<(), String> {
                     console_sink_fd,
                     rediscover,
                     nested,
+                    greeter: false,
                 },
             )?;
         }

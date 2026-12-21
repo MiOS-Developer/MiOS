@@ -1,6 +1,8 @@
 # AI-hint: Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
+StartLimitIntervalSec=900
+StartLimitBurst=5
 Description='MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)
 Documentation=https://github.com/mios-dev/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md
 After=network-online.target podman.socket

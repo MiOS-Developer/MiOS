@@ -319,6 +319,26 @@ def _unfinished_tool_text(content: str, tools=None) -> bool:
     return bool(structural_calls(text))
 
 
+def _tool_text_in_reasoning(reasoning: str, tools=None) -> str:
+    """The last serialized tool request a model wrote into its THINKING channel.
+
+    Some lanes (thinking-mode chat templates) end a turn with the call written
+    as reasoning text -- `<tool_call>...</tool_call>` or `<function=...>` -- and
+    no content or tool_calls at all. That turn is an unfinished tool request,
+    not an empty answer: returning the block lets the caller recover a final
+    answer instead of reporting that the backend gave no output."""
+    text = reasoning or ""
+    blocks = [m.group() for m in _RESCUE_TOOLCALL_RE.finditer(text)]
+    blocks += [m.group() for m in re.finditer(
+        r"(?s)<tool_call>\s*<function=[a-zA-Z0-9_.\-]+>.*?</function>\s*</tool_call>"
+        r"|<function=[a-zA-Z0-9_.\-]+>.*?</function>", text)]
+    blocks.sort(key=text.rfind)
+    for block in reversed(blocks):
+        if _unfinished_tool_text(block, tools):
+            return block
+    return ""
+
+
 def _verb_result_cap(verb: str) -> int:
     """Chars to keep from a verb's result before feeding it to the agent. A verb
     may declare a larger `max_result_chars` in mios.toml (inventory/discovery

@@ -18,6 +18,15 @@ generate_quadlets() {
     TARGET_DIR="/usr/share/containers/systemd"
     if [[ -w "$TARGET_DIR" ]]; then
         OUT_DIR="$TARGET_DIR"
+        # ucore-hci ships cockpit-ws.container (quay.io/cockpit/ws, --privileged, no User=). MiOS
+        # runs Cockpit natively from [packages.cockpit] and core has none, so the Quadlet is dropped
+        # rather than allowlisted in [security.privileged_quadlets].root (99-postcheck
+        # UNPRIVILEGED-QUADLETS). It goes here because every profile runs this phase, and before
+        # bake-plan, whose mios-bake-plan discovers every Quadlet in this directory and refuses an
+        # image missing from [build.bake].core; the core profile runs no bake-plan phase at all.
+        # Its bound-image link goes with it: a link without a Quadlet fails 99-postcheck BOUND-IMAGES.
+        mios_log "Removing the base image's privileged Cockpit container"
+        rm -f "$TARGET_DIR/cockpit-ws.container" /usr/lib/bootc/bound-images.d/cockpit-ws.container
     fi
 
     # Absolute path, never `command -v`: miosd installs to /usr/libexec/mios, which

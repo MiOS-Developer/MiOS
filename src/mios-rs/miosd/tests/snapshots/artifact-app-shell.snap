@@ -33,10 +33,21 @@ source: miosd/tests/dotfiles_golden.rs
   --mios-error:       #BA8589;
   --mios-subtle:      #B7C9D7;
   --mios-muted:       #A6A1A5;
-  --mios-radius:      28px;
-  --mios-opacity:     calc(50 / 100);
-  --mios-border-thin: 1px solid color-mix(in srgb, var(--mios-subtle) 14%, transparent);
-  --mios-font-family: 'GeistMono Nerd Font Mono', ui-monospace, monospace;
+  --mios-radius:       28px;
+  --mios-inset:        6px;
+  --mios-rad-in:       max(0px, calc(var(--mios-radius) - var(--mios-inset)));
+  --mios-edge-margin:  8px;
+  --mios-top-height:   28px;
+  --mios-dock-size:    56px;
+  --mios-row-size:     36px;
+  --mios-focus:        2px;
+  --mios-opacity:      calc(50 / 100);
+  --mios-glass-fill:   22%;
+  --mios-glass-tint:   color-mix(in srgb, var(--mios-bg) calc(0.08 * 100%), transparent);
+  --mios-panel-pad:    16px;
+  --mios-elevation:    0 14px 36px color-mix(in srgb, var(--mios-bg) 60%, transparent);
+  --mios-border-thin:  1px solid color-mix(in srgb, var(--mios-subtle) 14%, transparent);
+  --mios-font-family:  'GeistMono Nerd Font Mono', ui-monospace, monospace;
 }
 
 /* ── App window frame ────────────────────────────────────────────────────
@@ -45,12 +56,14 @@ source: miosd/tests/dotfiles_golden.rs
    instead of relying on a browser's. Thin (1px) border, rounded corners
    (matches Hyprland's compositor-level decoration.rounding so the web
    content's corners agree with the window manager's), frosted background
-   using backdrop-filter (falls back to a flat translucent fill if
-   backdrop-filter is unsupported -- e.g. inside some WebView builds). */
+   using SSOT glass_frost = 4 * blur_strength * sqrt(blur_iterations) in
+   device px (falls back to a flat translucent fill if backdrop-filter is
+   unsupported -- e.g. inside some WebView builds). */
 .mios-window {
-  background: color-mix(in srgb, var(--mios-bg) calc(var(--mios-opacity) * 100%), transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: var(--mh-glass, linear-gradient(var(--mios-glass-tint), var(--mios-glass-tint)), color-mix(in srgb, var(--mios-bg) var(--mios-glass-fill), transparent));
+  -webkit-backdrop-filter: var(--mh-g-filter, blur(calc(4 * 0.25 * sqrt(2) * var(--mh-device-px, 1px))) saturate(1.0) brightness(1.0) contrast(1.0));
+  backdrop-filter: var(--mh-g-filter, blur(calc(4 * 0.25 * sqrt(2) * var(--mh-device-px, 1px))) saturate(1.0) brightness(1.0) contrast(1.0));
+  box-shadow: var(--mh-g-edge, none), var(--mh-elevation, var(--mios-elevation));
   border: var(--mios-border-thin);
   border-radius: var(--mios-radius);
   color: var(--mios-fg);
@@ -67,16 +80,16 @@ source: miosd/tests/dotfiles_golden.rs
 .mios-titlebar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 10px;
+  gap: var(--mios-edge-margin);
+  height: var(--mios-top-height);
+  padding: 0 var(--mios-edge-margin);
   -webkit-app-region: drag; /* no-op outside Electron-like shells; harmless */
-  border-bottom: 1px solid var(--mios-subtle);
+  border-bottom: var(--mios-border-thin);
 }
 
 .mios-titlebar .mios-traffic {
   display: flex;
-  gap: 8px;
+  gap: var(--mios-edge-margin);
   -webkit-app-region: no-drag;
 }
 
@@ -92,8 +105,8 @@ source: miosd/tests/dotfiles_golden.rs
 .mios-titlebar .mios-traffic .maximize { background: var(--mios-success); }
 
 .mios-titlebar .mios-title {
-  margin-left: 6px;
-  font-size: 13px;
+  margin-left: var(--mios-inset);
+  font-size: 13.5px;
   color: var(--mios-muted);
 }
 
@@ -105,18 +118,18 @@ source: miosd/tests/dotfiles_golden.rs
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  width: 56px;
-  min-width: 56px;
-  padding: 12px 0;
-  border-right: 1px solid var(--mios-subtle);
-  background: color-mix(in srgb, var(--mios-bg) 92%, transparent);
+  gap: var(--mios-edge-margin);
+  width: var(--mios-dock-size);
+  min-width: var(--mios-dock-size);
+  padding: var(--mios-edge-margin) 0;
+  border-right: var(--mios-border-thin);
+  background: var(--mh-page-tint, color-mix(in srgb, var(--mios-bg) 62%, transparent));
 }
 
 .mios-vtabs .mios-vtab {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--mios-radius);
+  width: var(--mios-row-size);
+  height: var(--mios-row-size);
+  border-radius: var(--mios-rad-in);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -127,15 +140,45 @@ source: miosd/tests/dotfiles_golden.rs
 .mios-vtabs .mios-vtab:hover,
 .mios-vtabs .mios-vtab[aria-current="true"] {
   border-color: var(--mios-accent);
-  background: color-mix(in srgb, var(--mios-accent) 25%, transparent);
+  background: color-mix(in srgb, var(--mios-accent) 26%, transparent);
+}
+.mios-vtabs .mios-vtab:focus-visible {
+  outline: var(--mios-focus) solid var(--mios-cursor);
+  outline-offset: var(--mios-focus);
 }
 
 /* ── Frosted panel/card (Terminals / Swarm / Services / Apps grids) ────── */
 .mios-panel {
-  background: color-mix(in srgb, var(--mios-bg) 88%, transparent);
+  background: var(--mh-glass, linear-gradient(var(--mios-glass-tint), var(--mios-glass-tint)), color-mix(in srgb, var(--mios-bg) var(--mios-glass-fill), transparent));
+  -webkit-backdrop-filter: var(--mh-g-filter, blur(calc(4 * 0.25 * sqrt(2) * var(--mh-device-px, 1px))) saturate(1.0) brightness(1.0) contrast(1.0));
+  backdrop-filter: var(--mh-g-filter, blur(calc(4 * 0.25 * sqrt(2) * var(--mh-device-px, 1px))) saturate(1.0) brightness(1.0) contrast(1.0));
+  box-shadow: var(--mh-g-edge, none), var(--mh-elevation, var(--mios-elevation));
   border: var(--mios-border-thin);
   border-radius: var(--mios-radius);
-  padding: 16px;
+  padding: var(--mios-panel-pad);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .mios-window,
+  .mios-vtabs,
+  .mios-panel {
+    background: var(--mh-solid, var(--mios-bg));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mios-window,
+  .mios-vtabs,
+  .mios-panel {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
 }
 
 /* ── Hi-DPI note ──────────────────────────────────────────────────────────

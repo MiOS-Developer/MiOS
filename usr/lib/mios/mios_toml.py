@@ -56,9 +56,9 @@ def _tier_dirs(environ=None):
     env.update(environ or {})
     root = env.get("MIOS_TOML_ROOT", "")
     vendor = env.get("MIOS_VENDOR_TOML") or env.get("MIOS_TOML") or _default_vendor(root)
-    host = env.get("MIOS_HOST_TOML", "/etc/mios/mios.toml")
-    user = env.get("MIOS_USER_TOML") or os.path.join(
-        env.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mios/mios.toml")
+    host = env["MIOS_HOST_TOML"] if "MIOS_HOST_TOML" in env else (os.path.join(root, "etc/mios/mios.toml") if root else "/etc/mios/mios.toml")
+    home_cfg = (os.path.join(env["HOME"], ".config") if env["HOME"] else "/.config") if "HOME" in env else ("/.config" if os.path.expanduser("~/.config").startswith("~") else os.path.expanduser("~/.config"))
+    user = env.get("MIOS_USER_TOML") or os.path.join(env.get("XDG_CONFIG_HOME") or home_cfg, "mios/mios.toml")
     vendor_d = env.get("MIOS_VENDOR_TOML_D") or (
         os.path.join(root, "usr/lib/mios/mios.d") if root else "/usr/lib/mios/mios.d")
     host_d = env.get("MIOS_HOST_TOML_D") or os.path.join(os.path.dirname(host), "mios.d")

@@ -10,15 +10,16 @@ android {
         applicationId "io.mios.portal"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 29
+        versionName "1.9.19"
+        // Optional operator build profile; never ship a private tailnet in source defaults.
+        resValue "string", "mesh_portal_url", providers.gradleProperty("miosMeshPortalUrl").getOrElse("")
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            // signingConfig is set in Android Studio's "Generate Signed APK"
-            // wizard, or add a signingConfigs block + your keystore here.
         }
     }
 
@@ -26,9 +27,22 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    testOptions {
+        unitTests.includeAndroidResources = false
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds false
+    }
 }
 
-// No third-party dependencies: plain android.app.Activity + WebView, so the
-// build stays minimal and version-stable (no AndroidX/Material to resolve).
+// Zero third-party runtime dependencies: plain Android platform Activity,
+// WebView, Canvas/RenderEffect glass rendering, and SSOT-generated resources.
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.1'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }
