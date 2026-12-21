@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5519,
-  "total_metadata_entries": 4316,
-  "total_hints": 4310,
-  "total_functions_indexed": 3552,
-  "total_related_links": 9529,
+  "total_files_scanned": 5745,
+  "total_metadata_entries": 4338,
+  "total_hints": 4332,
+  "total_functions_indexed": 3549,
+  "total_related_links": 9609,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2725,6 +2725,18 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/support.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/support/wait-live-program-trust.sh",
+      "hint": "Read-only gate for a scoped MiOS live install after notifying fapolicyd.",
+      "related": [
+        "automation/87-program-trust.sh",
+        "tests/test-wait-live-program-trust.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -8889,6 +8901,31 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-android-portal-themes.py",
+      "hint": "Tests for the Android MiOS Portal SSOT theme, glass physics, brand, and icon generator.",
+      "related": [
+        "tools/render-android-portal-themes.py",
+        "usr/share/mios/mios.toml",
+        "tools/mios-portal-app/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-terminal-themes.py",
+      "hint": "Android Terminal color import schema and SSOT projection checks.",
+      "related": [
+        "tools/render-android-terminal-themes.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-app-launch-health.py",
       "hint": "Two-sided compiled launcher checks with private document-portal buses/runtime dirs: mount recovery, concurrent coalescing, disabled recovery, sandbox errors, timeouts and invalid desktop IDs. Never restart the operator's portal.",
       "related": [
@@ -10205,6 +10242,21 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-gamemode-offload.py",
+      "hint": "Unit tests for MiOS GameMode offload overlay probing, idempotent unit quiesce/restore, protected-unit guardrails, OOM adjustment classification, gamemode.ini, and polkit rules.",
+      "related": [
+        "usr/libexec/mios/mios-gamemode-helper",
+        "usr/libexec/mios/mios-gamemode",
+        "etc/gamemode.ini",
+        "usr/share/polkit-1/rules.d/50-mios-gamemode.rules",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-gateway-wallpaper-rust-e2e.py",
       "hint": "Comprehensive 4-tier E2E test suite for MiOS Gateway Context Budgeting, Windows Low-Power Wallpaper Lifecycle, and Static Rust Consolidation (F1-F13).",
       "related": [
@@ -10674,6 +10726,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-hyprglass-surface-decorations.py",
+      "hint": "Verify paired Hyprland and HyprGlass render events, including pass order and safe listener removal.",
+      "related": [
+        "usr/share/mios/hyprland/patches/{hyprland",
+        "hyprglass}-surface-decorations.patch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-hyprland-capture-patch-live.py",
       "hint": "Live reproduction of the Hyprland 0.56.2 toplevel-capture crashes, run ONLY against a nested Hyprland the caller",
       "related": [
@@ -10703,6 +10767,18 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hyprland-touch-routing.py",
+      "hint": "Exercise the exact compositor's per-device touch registry without a display or input injection.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
+        "tools/native/mios-gen/src/hyprland_build.rs"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -10969,6 +11045,21 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ios-portal-themes.py",
+      "hint": "Tests for iOS MiOS Portal SSOT theme/asset drift gate, Android parity, Metal shader contract, single-dock layout invariants, and ATS/WebKit security invariants.",
+      "related": [
+        "tools/render-ios-portal-themes.py",
+        "tools/render-android-portal-themes.py",
+        "tools/mios-portal-ios/",
+        "tests/test-android-portal-themes.py",
+        "tests/test-portal-glass-ssot-parity.py"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -12873,6 +12964,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-portal-glass-ssot-parity.py",
+      "hint": "Black-box cross-platform SSOT & desktop-matched Glass parity acceptance suite across Web/PWA, Linux Portal, and Android Portal (io.mios.portal).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/branding/mios-app-shell.css",
+        "usr/lib/mios/ts/portal/styles.ts",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "src/mios-portal/install/mios-autoconfig.cfg",
+        "src/mios-portal/src/browser/themes/custom/shared/shared.inc.css",
+        "tools/mios-portal-app/app/src/main/java/io/mios/portal/MiOSHyprGlassShader.java"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-portal-home.sh",
       "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: the Settings page with keys and clicks, sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
       "related": [
@@ -13013,6 +13122,25 @@
       "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/test-postcheck-sbom-publish.py",
+      "hint": "Positive and negative controls for the publish-only SBOM gate; bake-time generation stays degrade-open.",
+      "related": [
+        "automation/90-generate-sbom.sh",
+        "automation/99-postcheck.sh",
+        ".github/workflows/mios-ci.yml"
+      ],
+      "functions": [
+        "test_bake_sbom_generation_failure_remains_degrade_open",
+        "test_ci_gates_each_publish_push",
+        "test_nonpublish_gate_degrades_open",
+        "test_publish_gate_accepts_complete_outputs",
+        "test_publish_gate_rejects_missing_and_empty_outputs"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/test-postcheck-unit-execs.sh",
@@ -16558,6 +16686,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-wait-live-program-trust.sh",
+      "hint": "Exercise exact active trust publication without a live security daemon.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-wallpaper-per-output.py",
       "hint": "Wallpaper host contract: one mios-wallpaper layer per output, including outputs added later",
       "related": [
@@ -16577,6 +16714,17 @@
         "usr/share/mios/branding/living-wallpaper.html",
         "build-mios.ps1",
         "src/mios-rs/mios-build/src/verification.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-wayvnc-build-cache.py",
+      "hint": "A WayVNC cache hit must match source, patch, executable bytes and the build machine's ELF architecture.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh"
       ],
       "functions": [],
       "doc": null,
@@ -17470,11 +17618,53 @@
       "has_shebang": false
     },
     {
+      "path": "tools/mios-portal-app/ANDROID-BROWSER.md",
+      "hint": "First Android MiOS Portal browser increment and Pixel 7 Pro acceptance plan.",
+      "related": [
+        "tools/mios-portal-app/app/src/main/java/io/mios/portal/MainActivity.java",
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/ts/portal/app.ts",
+        "tests/portal-home/viewport.test.ts"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "tools/mios-portal-app/README.md",
       "hint": "Documentation for the MiOS Portal Android app, a minimal native WebView wrapper that gives MiOS a standalone, chrome-less mobile front-end to the MiOS Portal (the dashboard + chat UI served by mios-agent-pipe at GET / over the tailnet). Covers why this wrapper exists in the whole-system context, and three build paths for the APK: Android Studio (signed APK), command-line Gradle, and Bubblewrap TWA from the portal PWA manifest \u2014 plus the no-build PWA install option.",
       "related": [
         "mios-portal-app",
         "mios-agent-pipe"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-portal-ios/IOS-BROWSER.md",
+      "hint": "Architecture, SSOT parity, Metal shader mapping, security invariants, and build/qualification plan for MiOS Portal on iPhone (task_3827).",
+      "related": [
+        "tools/render-ios-portal-themes.py",
+        "tools/render-android-portal-themes.py",
+        "tools/mios-portal-ios/",
+        "tests/test-ios-portal-themes.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-portal-ios/README.md",
+      "hint": "Entry documentation for the native iPhone / iOS MiOS Portal browser project (SwiftUI + WKWebView + Metal).",
+      "related": [
+        "tools/mios-portal-ios/IOS-BROWSER.md",
+        "tools/render-ios-portal-themes.py",
+        "tests/test-ios-portal-themes.py"
       ],
       "functions": [],
       "doc": null,
@@ -23311,6 +23501,49 @@
       "has_shebang": false
     },
     {
+      "path": "tools/render-android-portal-themes.py",
+      "hint": "Generate Android MiOS Portal day/night theme, glass physics, brand strings, and launcher icons from mios.toml SSOT.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/mios_toml.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "usr/share/mios/quickshell/GlassSurface.qml",
+        "tools/mios-portal-app/",
+        "tests/test-android-portal-themes.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/render-android-terminal-themes.py",
+      "hint": "Export both Android Terminal color themes from MiOS's vendor palette.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/mios_toml.py",
+        "tests/test-android-terminal-themes.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/render-ios-portal-themes.py",
+      "hint": "Generate iOS MiOS Portal SSOT theme, glass physics, brand constants, Asset Catalog colorsets, and AppIcon from mios.toml via the shared Android resolver.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/render-android-portal-themes.py",
+        "tools/mios-portal-ios/",
+        "tests/test-ios-portal-themes.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tools/resolver-differential-oracle.py",
       "hint": "Differential oracle for one mios.toml: resolves it with mios-resolver --emit=json, mios_toml.py and userenv.sh and prints every disagreement.",
       "related": [
@@ -23848,7 +24081,7 @@
     },
     {
       "path": "usr/bin/@",
-      "hint": "Shell entry point for MiOS AI: \"@ <prompt>\" always asks MiOS AI (never a mios verb); \"@<agent> <prompt>\" hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.",
+      "hint": "Shell entry point for MiOS AI: \"@ <prompt>\" always asks MiOS AI (never a mios verb); \"@<agent> <prompt>\" (no space after @) hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.",
       "related": [
         "/usr/bin/mios",
         "/etc/profile.d/50-mios.sh",
@@ -29250,7 +29483,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
+      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, a device keyboard shrinks the canvas while a pinch holds it, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
@@ -32689,6 +32922,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-edge-vm-tuning.service",
+      "hint": "Applies low-memory and zstd-zram VM sysctl tuning only on guests with <= 6.5 GiB RAM (desktop/server hosts >= 8 GiB stay on 99-mios.conf defaults).",
+      "related": [
+        "usr/lib/sysctl.d/99-mios.conf",
+        "usr/lib/systemd/zram-generator.conf.d/10-mios.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-embed-backfill.service",
       "hint": "Systemd unit that runs the mios_pipe.memory.embed_backfill worker to periodically re-embed database rows with stale or missing vector versions.",
       "related": [],
@@ -35989,24 +36234,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/libexec/mios/ai/model_matrix_alloc.py",
-      "hint": "Hardware-tiered modern model matrix allocator for Consumer, Prosumer, and Poweruser tiers.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ai/paged_attention.py",
       "hint": "PagedAttention virtual block memory manager and asynchronous KV defragmenter (task_581, task_582).",
       "related": [
@@ -39253,6 +39480,48 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-gamemode",
+      "hint": "GameMode [custom] start/end hook; delegates to root helper via systemd units allowed by 50-mios-gamemode.rules.",
+      "related": [
+        "etc/gamemode.ini",
+        "usr/libexec/mios/mios-gamemode-helper",
+        "usr/share/polkit-1/rules.d/50-mios-gamemode.rules",
+        "usr/lib/systemd/system/mios-gamemode-start.service",
+        "usr/lib/systemd/system/mios-gamemode-end.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-gamemode-helper",
+      "hint": "Root helper for GameMode gameplay sessions: probes peer offload endpoints (only writes 2xx endpoints to 98-gamemode-offload.toml), quiesces non-protected heavy system units idempotently, tunes oom_score_adj for games vs background hogs, drops page cache / compacts RAM, and restores previously healthy active units on exit.",
+      "related": [
+        "usr/share/mios/mios.toml [gaming.offload]",
+        "etc/gamemode.ini",
+        "usr/libexec/mios/mios-gamemode",
+        "usr/libexec/mios/mios-gamemode-watch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-gamemode-watch",
+      "hint": "User-session daemon watching for Steam app scopes (app-steam-app*.scope), gamescope, and Hyprland steam_app_* windows; registers games with GameMode D-Bus and refreshes game OOM protection via mios-gamemode start.",
+      "related": [
+        "usr/lib/systemd/user/mios-gamemode-watch.service",
+        "usr/libexec/mios/mios-gamemode",
+        "usr/libexec/mios/mios-gamemode-helper"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-gamepad-hypr3d",
       "hint": "Universal USB/Bluetooth controller daemon for Hypr3D (L3+R3 toggle chord, dual-stick movement & camera, RT grab & LT resize).",
       "related": [
@@ -39450,7 +39719,8 @@
       "related": [
         "usr/share/mios/mios.toml",
         "automation/20-hardware.sh",
-        "tests/test-hardware-target-profiling.sh"
+        "tests/test-hardware-target-profiling.sh",
+        "tests/test-gpu-display-routing.py"
       ],
       "functions": [],
       "doc": null,
@@ -40788,6 +41058,15 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-portal-repair-xdg",
+      "hint": "Repair only the current user's active GLib-created Portal browser alias",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-portal-tree",
       "hint": "MiOS-Portal build-copy stager and artifact verifier: copies the SSOT-rendered product tree (src/mios-portal) into a Surfer project, fills the @BUILD:<key>@ version sentinels, selects the lane mozconfig and derives the branding icon set; verify-stage re-derives that exact stage from the current tree (one implementation, bidirectional) and verify-install proves an installed tree equals the artifact.",
       "related": [
@@ -41203,6 +41482,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-shell-ready",
+      "hint": "Non-blocking ExecCondition for mios-shell.service; checks that WAYLAND_DISPLAY socket exists and this user's Hyprland process is alive without calling blocking hyprctl IPC.",
+      "related": [
+        "usr/lib/systemd/user/mios-shell.service",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/shell_watchdog.rs"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -45026,24 +45318,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/containers/systemd/mios-agent-bridge.container",
-      "hint": "MiOS mios-agent-bridge container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-llm-igpu.container",
-      "hint": "MiOS mios-llm-igpu container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/containers/systemd/users/mios-coderun-sandbox@.container",
       "hint": "A Quadlet-managed systemd user unit defining a podman container for executing untrusted code in a dry-run sandbox, providing a secure, isolated environment for agents to test scripts before host execution.",
       "related": [],
@@ -46974,24 +47248,6 @@
         "KVCompactEngine",
         "estimate_tokens",
         "summarize_turns",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/manual/_harvest/ai.md",
-      "hint": "Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
         "main"
       ],
       "doc": null,
@@ -51023,7 +51279,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,application-glyphs-generated.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -51535,6 +51791,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/greeter/Glass.qml",
+      "hint": "Cage has no Hyprland window state. Resolve GlassSurface geometry",
+      "related": [
+        "../quickshell/Glass.qml",
+        "../quickshell/GlassSurface.qml",
+        "Theme.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/greeter/GlassButton.qml",
       "hint": "Keyboard-operable glass pill button for the MiOS greeter (Enter/Space activate, focus ring).",
       "related": [
@@ -51552,6 +51821,19 @@
       "related": [
         "usr/share/mios/greeter/shell.qml",
         "usr/share/mios/quickshell/Theme.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/greeter/LoginKeyboard.qml",
+      "hint": "Local-only keyboard for the Cage greeter. Edit only the active login",
+      "related": [
+        "usr/share/mios/greeter/shell.qml",
+        "GlassField.qml",
+        "tests/test-greeter.py"
       ],
       "functions": [],
       "doc": null,
@@ -52716,7 +52998,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,application-glyphs-generated.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
@@ -53351,6 +53633,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/quickshell/KeyboardLayout.qml",
+      "hint": "Dock and Cage login share this local-only MiOS keyboard and contact tracking.",
+      "related": [
+        "VirtualKeyboard.qml",
+        "../greeter/LoginKeyboard.qml",
+        "tests/test-greeter.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/quickshell/Keymap.qml",
       "hint": "Super+Escape keybind map: a centered glass overlay listing every desktop binding with its",
       "related": [
@@ -53500,10 +53795,11 @@
     },
     {
       "path": "usr/share/mios/quickshell/PortalLoginPopup.qml",
-      "hint": "Native Quickshell login popup for PortalData.login() (UISHELL-02 / task_212): an operator signs in to the",
+      "hint": "Operator-facing Quickshell Portal login and authenticated data popup; credentials go directly to PortalData.login() and are never persisted.",
       "related": [
         "usr/share/mios/quickshell/PortalData.qml",
-        "usr/share/mios/quickshell/PortalLogin.qml"
+        "usr/share/mios/quickshell/Theme.qml",
+        "usr/share/mios/quickshell/GlassSurface.qml"
       ],
       "functions": [],
       "doc": null,
