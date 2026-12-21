@@ -794,6 +794,9 @@ def _agent_tmux_context():
     return context
 
 
+# The worker shell wrapper names the pane it tagged here, for its own launch only.
+_AGENT_LAUNCH_PANE_ENV = "MIOS_AGENT_LAUNCH_PANE"
+
 # Command the workspace observer pane runs; resize uses it to rebuild a dead observer.
 _WORKSPACE_OBSERVER_COMMAND = "/usr/bin/mios agents --watch"
 
@@ -2194,6 +2197,7 @@ class _TmuxBridge:
             "MIOS_AGENT_ROLE=worker",
             f"MIOS_WORKSPACE_SLOT={slot}",
             'MIOS_WORKSPACE_PANE="$TMUX_PANE"',
+            _AGENT_LAUNCH_PANE_ENV + '="$TMUX_PANE"',
         ]
         if validated_native_env is not None:
             worker_env.append(f"{validated_native_env[0]}={shlex.quote(validated_native_env[1])}")
@@ -4596,10 +4600,24 @@ def main() -> int:
         if backend == "local":
             os.environ.setdefault("OPENAI_BASE_URL", endpoint)
             os.environ.setdefault("OPENAI_API_BASE", endpoint)
+        # Taken out of the environment so the agent's own shells cannot inherit it.
+        wrapper_pane = os.environ.pop(_AGENT_LAUNCH_PANE_ENV, "")
         ui = None if inspection else _agent_tmux_context()
+        # A pane that already has a role belongs to another agent: a launch from
+        # its shell is nested and must not retag it or clear its tags on exit.
+        # The exception is this launch's own worker pane: the controller marked it
+        # with this launch id, or the shell wrapper that tagged it named it.
+        owns_pane_tags = False
         if ui:
             os.environ["MIOS_TMUX_UI_SOCKET"] = ui["socket"]
             os.environ["MIOS_TMUX_UI_PANE"] = ui["pane"]
+            pane_role, _, pane_launch = subprocess.run(
+                ["tmux", "-S", ui["socket"], "display-message", "-p", "-t", ui["pane"],
+                 "#{@mios-agent-role}|#{@mios-worker-launch-id}"],
+                capture_output=True, text=True, check=True, timeout=3).stdout.strip().partition("|")
+            owns_pane_tags = not pane_role or wrapper_pane == ui["pane"] or (
+                bool(pane_launch) and pane_launch == os.environ.get("MIOS_WORKER_LAUNCH_ID"))
+        if owns_pane_tags:
             subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-p", "-t", ui["pane"],
                             "@mios-agent-kind", name], check=True, timeout=3)
         try:
@@ -4621,7 +4639,7 @@ def main() -> int:
                         sys.stderr.write(f"[mios-workspace] created head worktree {head_wt} ({head_rev[:8]})\n")
                 except Exception as exc:
                     sys.stderr.write(f"[mios-workspace] warning: head worktree setup skipped ({exc})\n")
-                if ui:
+                if owns_pane_tags:
                     subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-p", "-t", ui["pane"],
                                     "@mios-agent-role", "head"], check=False, timeout=3)
             if row.get("kind") == "cloud":
@@ -4656,7 +4674,7 @@ def main() -> int:
                 return mios_worker_launch.run_cli(globals(), argv)
             return subprocess.call(argv)
         finally:
-            if ui:
+            if owns_pane_tags:
                 for opt in ("@mios-agent-kind", "@mios-agent-role", "@mios-agent-state"):
                     subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-pqu", "-t", ui["pane"], opt],
                                    capture_output=True, timeout=3)
