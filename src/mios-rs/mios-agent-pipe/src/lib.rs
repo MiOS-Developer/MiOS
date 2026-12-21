@@ -1,7 +1,7 @@
 // AI-hint: The agent-pipe AI gateway in Rust: one module per Python module of usr/lib/mios/agent-pipe, over a shared App.
 // AI-related: usr/lib/mios/agent-pipe/server.py, tools/native/mios-agent-relay/src/main.rs, src/mios-rs/mios-agent-pipe/src/app.rs
-pub mod access;
 #![allow(clippy::module_inception)] // module names follow the Python files
+pub mod access;
 pub mod app;
 pub mod argval;
 pub mod ast_diff;
