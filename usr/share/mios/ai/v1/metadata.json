@@ -57,6 +57,17 @@
       "has_shebang": false
     },
     {
+      "path": ".agents/skills/mios-workspace/agents/openai.yaml",
+      "hint": "Interface card of the mios-workspace skill for OpenAI-format agent clients: display name, invocation policy and the MiOS-MCP tools the skill depends on.",
+      "related": [
+        ".agents/skills/mios-workspace/SKILL.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": ".containerignore",
       "hint": "Paths kept out of container build contexts: worktrees, dev-loop state, editor and agent dotfolders, Rust targets and Python caches.",
       "related": [],
@@ -19264,6 +19275,19 @@
         "usr/share/doc/mios/reference/metal-vs-hosted.md",
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/metal_vs_hosted.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/naming_doc.rs",
+      "hint": "Renders the generated section index of naming-unification.md from the names registry (names.generated.txt) and checks the committed block against it.",
+      "related": [
+        "usr/share/doc/mios/reference/naming-unification.md",
+        "usr/share/mios/names.generated.txt",
+        "tools/native/mios-gen/src/main.rs"
       ],
       "functions": [],
       "doc": null,
@@ -41155,7 +41179,7 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "usr/libexec/mios/mios-shaderglass",
@@ -41555,7 +41579,7 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "usr/libexec/mios/mios-sys-env",
@@ -50029,6 +50053,17 @@
         "mios-llm-light",
         "mios-pgvector",
         "mios-role"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/reference/tui-design-alignment.md",
+      "hint": "Inventory of the MiOS terminal surfaces and how each aligns with the shared TUI design tokens in mios_tui_design.py (glyph mode, title bars, selectors).",
+      "related": [
+        "usr/lib/mios/mios_tui_design.py"
       ],
       "functions": [],
       "doc": null,
