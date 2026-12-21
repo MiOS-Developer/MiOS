@@ -22,9 +22,12 @@ TREE = "src/mios-portal"
 NEEDED = [
     "usr/share/mios/mios.toml",
     "usr/lib/mios/mios_toml.py",
+    "usr/lib/mios/mios_theme_bridge.py",
+    "usr/libexec/mios/mios_cli.py",
     "usr/libexec/mios/mios-dotfiles-render",
     "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
+    "usr/share/mios/reference/alias-derivation.tsv",
     "usr/lib/mios/portal/mios-autoconfig.cfg",
     "usr/lib/mios/portal/distribution/policies.json",
     "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js",
