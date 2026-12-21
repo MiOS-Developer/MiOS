@@ -77,6 +77,10 @@ impl Json {
     pub fn parse(text: &str) -> Outcome<Json> {
         Ok(crate::json_parse::parse(text)?)
     }
+    /// `parse`, refusing what `Json` cannot hold unchanged: for a file that is written back.
+    pub fn parse_exact(text: &str) -> Outcome<Json> {
+        Ok(crate::json_parse::parse_exact(text)?)
+    }
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Dict(rows) => rows.iter().rev().find(|row| row.0 == key).map(|row| &row.1),
