@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5751,
-  "total_metadata_entries": 4366,
-  "total_hints": 4360,
-  "total_functions_indexed": 3564,
-  "total_related_links": 9682,
+  "total_files_scanned": 5747,
+  "total_metadata_entries": 4367,
+  "total_hints": 4361,
+  "total_functions_indexed": 3569,
+  "total_related_links": 9688,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9943,6 +9943,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-dock-pins-sync.py",
+      "hint": "Two real docks (quickshell, offscreen) and one stand-in for the login database's pins: both show the same ordered list, an offline edit arrives later, and a stale one never wins.",
+      "related": [
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/quickshell/DockConfig.qml",
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-docklamp-adversarial.py",
       "hint": "Adversarial fixture tests for dock restore identity, expiry, and invalid inputs.",
       "related": [
@@ -18289,15 +18302,6 @@
       "has_shebang": false
     },
     {
-      "path": "tools/native/mios-bake-plan/tests/golden/README.md",
-      "hint": "Provenance and intent for the retired Python bake-plan output goldens used by the native parity test.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
       "path": "tools/native/mios-bake-plan/tests/golden_parity.rs",
       "hint": "Golden parity test harness for mios-bake-plan (task_2170 / task_000000023S1FPGWA9N9ARF7RX0). Pins byte/JSON output against a committed golden master and the real usr/share/mios/mios.toml [build.bake] contract, with two-sided negative controls for planted [build.bake] divergences.",
       "related": [
@@ -18306,18 +18310,6 @@
         "usr/share/mios/mios.toml",
         "automation/85-bake-plan.sh",
         "automation/98-drift-checks.sh"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-bake-plan/tests/parity.rs",
-      "hint": "Golden parity fixture for the retired generate-bake-plan.py oracle and native mios-bake-plan.",
-      "related": [
-        "tools/native/mios-bake-plan/src/main.rs",
-        "usr/share/mios/mios.toml [build.bake]"
       ],
       "functions": [],
       "doc": null,
@@ -26213,6 +26205,25 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+      "hint": "The dock's pinned apps, one ordered list per person in the login database the machines share, so every machine's dock shows the same ones. GET and PUT /portal/dock-pins for the desktop session on this machine; a PUT names the version it changes, and an older one never replaces a newer one.",
+      "related": [
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/mios.toml [shared_login].additions",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+      ],
+      "functions": [
+        "get",
+        "put",
+        "pin_ids",
+        "dock_pins",
+        "save_dock_pins"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/errors.py",
       "hint": "Typed exception tree + spanned operator diagnostics for SSOT config failures (task_1749).",
       "related": [],
@@ -29146,6 +29157,18 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_dock_pins.py",
+      "hint": "One person's dock pins on two machines that share a login database: order, versions, who may ask, and what an outage does. Runs on PostgreSQL where its programs are installed, with the tables of mios.toml.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/share/mios/mios.toml [shared_login].additions"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
