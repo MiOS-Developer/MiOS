@@ -653,6 +653,21 @@ public final class MiOSHyprGlassShader {
         return u;
     }
 
+    /** The captured hosted page already owns its page tint. Do not add it or native blur modifiers again. */
+    void applyHostedMaterial(MiOSHostedGlassMaterial hosted) {
+        shader.setFloatUniform("uFillAlpha", MiOSHostedGlassMaterial.alpha(hosted.overlay));
+        shader.setFloatUniform("uTintAlpha", 0f);
+        shader.setFloatUniform("uOutlineAlpha", MiOSHostedGlassMaterial.alpha(hosted.outline));
+        setRgb("uFillColor", hosted.overlay);
+        setRgb("uOutlineColor", hosted.outline);
+        shader.setFloatUniform("uNoise", 0f);
+        shader.setFloatUniform("uVibrancy", 0f);
+        shader.setFloatUniform("uAdaptiveDim", 0f);
+        shader.setFloatUniform("uSaturation", hosted.saturation);
+        shader.setFloatUniform("uBrightness", hosted.brightness);
+        shader.setFloatUniform("uContrast", hosted.contrast);
+    }
+
     private void setRgb(String name, int argb) {
         shader.setFloatUniform(name,
                 ((argb >>> 16) & 0xFF) / 255f,

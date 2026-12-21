@@ -5,8 +5,10 @@ import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -29,6 +31,7 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         float getBackdropScaleY();
         default int getBackdropInsetX() { return 0; }
         default int getBackdropInsetY() { return 0; }
+        default MiOSHostedGlassMaterial getHostedGlassMaterial() { return null; }
     }
 
     private final View owner;
@@ -37,6 +40,9 @@ public final class MiOSGlassLayerDrawable extends Drawable {
     private final float radiusPx;
     private final BackdropProvider provider;
     private final MiOSGlassDrawable fallback;
+    private final Paint hostedFallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path hostedFallbackPath = new Path();
+    private final RectF hostedFallbackBounds = new RectF();
     private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] ownerLoc = new int[2];
     private final int[] rootLoc = new int[2];
@@ -92,19 +98,31 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         Rect bounds = getBounds();
         if (bounds.isEmpty()) return;
 
+        MiOSHostedGlassMaterial hosted = provider == null ? null : provider.getHostedGlassMaterial();
+        if (hosted != null && (tokens.reducedTransparency || hosted.opaque)) {
+            clearBackdropCache();
+            drawHostedFallback(canvas, bounds, hosted, true);
+            return;
+        }
         if (tokens.reducedTransparency || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || provider == null) {
             clearBackdropCache();
-            fallback.setBounds(bounds);
-            fallback.draw(canvas);
+            if (hosted != null) drawHostedFallback(canvas, bounds, hosted, false);
+            else {
+                fallback.setBounds(bounds);
+                fallback.draw(canvas);
+            }
             return;
         }
 
         Bitmap bmp = provider.getBackdropBitmap();
         if (bmp == null || bmp.isRecycled() || bmp.getWidth() < 4 || bmp.getHeight() < 4) {
             clearBackdropCache();
-            fallback.setBounds(bounds);
-            fallback.draw(canvas);
+            if (hosted != null) drawHostedFallback(canvas, bounds, hosted, false);
+            else {
+                fallback.setBounds(bounds);
+                fallback.draw(canvas);
+            }
             return;
         }
 
@@ -165,8 +183,21 @@ public final class MiOSGlassLayerDrawable extends Drawable {
                 fillAlpha,
                 outlineColor,
                 outlineAlpha);
+        if (hosted != null) gs.applyHostedMaterial(hosted);
         shaderPaint.setShader(gs.getShader());
         canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.bottom, shaderPaint);
+    }
+
+    private void drawHostedFallback(Canvas canvas, Rect bounds, MiOSHostedGlassMaterial hosted, boolean opaque) {
+        hostedFallbackBounds.set(bounds);
+        MiOSGlassDrawable.buildContour(hostedFallbackPath, hostedFallbackBounds, radiusPx, tokens.cornerPower);
+        hostedFallbackPaint.setStyle(Paint.Style.FILL);
+        hostedFallbackPaint.setColor(opaque ? hosted.solid : hosted.overlay);
+        canvas.drawPath(hostedFallbackPath, hostedFallbackPaint);
+        hostedFallbackPaint.setStyle(Paint.Style.STROKE);
+        hostedFallbackPaint.setStrokeWidth(Math.max(1f, tokens.hairlinePx));
+        hostedFallbackPaint.setColor(hosted.outline);
+        canvas.drawPath(hostedFallbackPath, hostedFallbackPaint);
     }
 
     void clearBackdropCache() {
