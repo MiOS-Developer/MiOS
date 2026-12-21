@@ -3531,6 +3531,27 @@ mod xbox_gip_rule_tests {
     }
 
     #[test]
+    fn a_preloaded_xone_transport_is_not_enough_if_either_probe_fails() {
+        for module in ["xone_gip_gamepad", "xone_wired"] {
+            let sys = Sysfs::new(true, true);
+            // The transport still exists in sysfs, but one module probe fails
+            // (e.g. the gamepad driver is missing or its signature is rejected).
+            std::fs::write(
+                sys.root.path().join("modprobe"),
+                format!("#!/bin/sh\nfor arg; do [ \"$arg\" != {module} ] || exit 1; done\n"),
+            )
+            .unwrap();
+            for action in ["add", "change", "bind"] {
+                let (ran, rebound, writes) = sys.deliver(action, "xpad");
+                assert!(ran && !rebound, "{module}/{action}");
+                assert_eq!(writes, Writes::default(), "{module}/{action}");
+                assert_eq!(sys.driver().as_deref(), Some("xpad"));
+                assert!(sys.markers().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_refused_handover_is_tried_once_and_gives_the_pad_back_to_xpad() {
         // xone-wired refuses the interface (a GIP pad from a vendor xpad knows and xone does not): the fallback
         // binds xpad again, which is itself a "bind" event of an xpad-held GIP interface. Without a guard the rule
