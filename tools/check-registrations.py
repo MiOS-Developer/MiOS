@@ -86,7 +86,7 @@ def snapshot(src, cfg):
         "tools": sorted(f for f in files if any(fnmatch.fnmatch(f, g) for g in cfg["tool_globs"])),
         "consumers": consumers,
         "defined": set(re.findall(r"^(check_[a-z0-9_]+)\(\)", gate, re.M)),
-        "dispatched": set(re.findall(r"^\s+(check_[a-z0-9_]+)\s*$", body.group(1), re.M)) if body else set(),
+        "dispatched": set(re.findall(r"^\s+(?:_run_check\s+)?(check_[a-z0-9_]+)\s*$", body.group(1), re.M)) if body else set(),
         "neg_defined": set(re.findall(r"^(test_[a-z0-9_]+)\(\)", harness, re.M)),
         "neg_invoked": set(re.findall(r"^\s*(?:_run_test\s+)?(test_[a-z0-9_]+)\s*$", harness, re.M)),
         "neg_covered": set(re.findall(NEG_COVER, harness)),

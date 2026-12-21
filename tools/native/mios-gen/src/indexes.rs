@@ -644,7 +644,7 @@ pub mod gate_index {
             .map(|offset| main_start + 1 + offset)
             .ok_or_else(|| ("ERROR: main() function is not closed".to_string(), 1))?;
         let main_body = lines[main_start + 1..main_end].join("\n");
-        let check_re = Regex::new(r"(?m)^\s*(check_[a-z0-9_]+)\s*$").unwrap();
+        let check_re = Regex::new(r"(?m)^\s*(?:_run_check\s+)?(check_[a-z0-9_]+)\s*$").unwrap();
         let check_names: Vec<String> = check_re
             .captures_iter(&main_body)
             .map(|c| c.get(1).unwrap().as_str().to_string())

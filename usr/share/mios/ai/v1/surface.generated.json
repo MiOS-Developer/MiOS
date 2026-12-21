@@ -35,6 +35,7 @@
     "GET /portal/home.json -> portal_home_facts",
     "GET /portal/home/desktops -> portal_home_desktops",
     "GET /portal/home/stats -> portal_home_stats",
+    "GET /portal/home/wallpaper -> portal_home_wallpaper",
     "GET /portal/icon-192.png -> portal_icon_192",
     "GET /portal/icon-512.png -> portal_icon_512",
     "GET /portal/icon-maskable.svg -> portal_icon_maskable",
@@ -1532,7 +1533,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 136,
+    "routes": 137,
     "provided": 1392
   }
 }
