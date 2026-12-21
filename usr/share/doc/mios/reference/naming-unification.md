@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14345 keys.
+Registry total: 14434 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 189 | `MIOS_SECURITY_` |
+| `security` | 191 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -100,13 +100,13 @@ Registry total: 14345 keys.
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 24 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 186 | `MIOS_MCP_` |
+| `mcp` | 199 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
 | `network` | 20 | `MIOS_NETWORK_` |
 | `registry` | 6 | `MIOS_REGISTRY_` |
-| `k3s` | 111 | `MIOS_K3S_` |
+| `k3s` | 149 | `MIOS_K3S_` |
 | `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
 | `power` | 4 | `MIOS_POWER_` |
 | `hardware` | 22 | `MIOS_HARDWARE_` |
@@ -120,7 +120,7 @@ Registry total: 14345 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 34 | `MIOS_LAWS_` |
+| `laws` | 43 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
@@ -217,7 +217,7 @@ Registry total: 14345 keys.
 | `vfio` | 8 | `MIOS_VFIO_` |
 | `cockpit` | 3 | `MIOS_COCKPIT_` |
 | `headscale` | 5 | `MIOS_HEADSCALE_` |
-| `tailscale` | 204 | `MIOS_TAILSCALE_` |
+| `tailscale` | 226 | `MIOS_TAILSCALE_` |
 | `greenboot` | 13 | `MIOS_GREENBOOT_` |
 | `aliases` | 2 | `MIOS_ALIASES_` |
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |
@@ -241,7 +241,7 @@ Registry total: 14345 keys.
 | `networks` | 5 | `MIOS_NETWORKS_` |
 | `images` | 13 | `MIOS_IMAGES_` |
 | `editions` | 27 | `MIOS_EDITIONS_` |
-| `blade` | 249 | `MIOS_BLADE_` |
+| `blade` | 254 | `MIOS_BLADE_` |
 | `cat` | 7 | `MIOS_CAT_` |
 | `field` | 92 | `MIOS_FIELD_` |
 | `dotfiles` | 190 | `MIOS_DOTFILES_` |
@@ -269,8 +269,8 @@ Registry total: 14345 keys.
 | `docs` | 74 | `MIOS_DOCS_` |
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
-| `ci` | 147 | `MIOS_CI_` |
-| `tests` | 12 | `MIOS_TESTS_` |
+| `ci` | 146 | `MIOS_CI_` |
+| `tests` | 13 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
 | `layers` | 36 | `MIOS_LAYERS_` |
 | `atlas` | 8 | `MIOS_ATLAS_` |

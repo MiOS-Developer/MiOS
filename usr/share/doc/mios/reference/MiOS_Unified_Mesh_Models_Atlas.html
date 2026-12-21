@@ -1403,14 +1403,18 @@ window.MIOS_SSOT = {
       "stateful": {
         "replicate_min_good_nodes": 3,
         "block_storage": "",
+        "store_dir": "/var/lib/mios/stateful-backups",
+        "transport": "rsync-ssh",
         "pgvector": {
           "service": "pgvector",
           "data": "pin",
           "on_drain": "restore",
           "state_path": "/var/lib/mios/pgvector",
+          "backup_source": "/var/lib/mios/backups/pgvector",
           "backup_schedule": "*-*-* 03:15:00",
           "backup_keep": 7,
           "backup_target": "other-blade",
+          "backup_peer": "",
           "replicated_by": "streaming-standby"
         },
         "forge": {
@@ -1418,9 +1422,11 @@ window.MIOS_SSOT = {
           "data": "pin",
           "on_drain": "restore",
           "state_path": "/srv/mios/forge",
+          "backup_source": "/srv/mios/forge",
           "backup_schedule": "*-*-* 03:45:00",
           "backup_keep": 7,
           "backup_target": "other-blade",
+          "backup_peer": "",
           "replicated_by": "git-mirror"
         }
       },

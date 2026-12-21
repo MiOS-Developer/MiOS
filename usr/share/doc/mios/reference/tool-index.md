@@ -349,6 +349,7 @@ is generated, its generator is here.
 | `tools/check-plane-boundary.py` | gate for the Blade/guest plane boundary (task_3162). Every capability an archetype grants has a declared role shape; a guest-plane archetype never grants a Blade-plane capability. |
 | `tools/check-projector-coverage.py` | Gate check_projector_coverage: every projected artifact is claimed by a [dotfiles.registry.*] surface and every demoted producer hands off to the engine. |
 | `tools/check-registrations.py` | Commit-time and tree-time assertion that no gate registration was silently dropped: every tools/check-* is called from somewhere, every check_ function is dispatched, no dispatch or negative-test... |
+| `tools/check-release-readiness.py` | Read-only release admission for the exact upstream MiOS build, separate from CI/preview preflight. |
 | `tools/check-runtime.py` | Runtime and unit gates in one module: container names, privileged Quadlets, service URLs, daemon governor coverage, firstboot degrade-open, firstboot provisioners, artifact verification, resolver... |
 | `tools/check-ssot.py` | SSOT-plane drift gates in one module: mios.toml integrity, consumer keys, unit projection, port fallbacks and binding, variant registry, deploy formats, role SSOT, node pool, blade coverage and fleet... |
 | `tools/check-tasks.py` | Task-plane drift gates in one module: the retired TASKS.md table-vs-section parity, AGY task schema, and task id/dependency resolution, over the frozen lists tasks.jsonl keeps (ADR-0028). |
@@ -405,7 +406,7 @@ is generated, its generator is here.
 | `tools/verb-template-check.py` | Validates verb command templates against declared verb arguments and synonyms at build time. |
 | `tools/verify-images.py` | Verifies the built deployment artifacts against the SSOT format matrix; an empty or partial build tree is a failure that names the formats that produced nothing. |
 
-<!-- derived from the AI-hint headers of 65 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 66 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)

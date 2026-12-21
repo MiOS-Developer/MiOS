@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5745,
-  "total_metadata_entries": 4343,
-  "total_hints": 4337,
-  "total_functions_indexed": 3557,
-  "total_related_links": 9620,
+  "total_files_scanned": 5733,
+  "total_metadata_entries": 4354,
+  "total_hints": 4348,
+  "total_functions_indexed": 3551,
+  "total_related_links": 9648,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -3197,6 +3197,18 @@
       "has_shebang": false
     },
     {
+      "path": "docs/design/doc-worker-remote-control.md",
+      "hint": "How a MiOS owner opts supported new workspace workers into the provider's Remote Control from the host mios.toml override, and what the workspace still owns.",
+      "related": [
+        "usr/lib/mios/mios_worker_launch.py",
+        "/etc/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "docs/design/impl-db-accounts.md",
       "hint": "DESIGN.",
       "related": [
@@ -5186,7 +5198,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/projreg.rs",
-      "hint": "Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find is registered or itemised exempt, and every registered entry names a check that exists.",
+      "hint": "Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find, and every module a [generation.sync] step dispatches to, is registered or itemised exempt, and every registered entry names a check that exists.",
       "related": [
         "usr/share/mios/mios.toml",
         "automation/98-drift-checks.sh",
@@ -5246,6 +5258,21 @@
         "docs/design/doc-rust-static-port.md",
         "automation/98-drift-checks.sh",
         "tests/drift-gate-negatives.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-gate/src/shared_address_ha.rs",
+      "hint": "Asserts every shared svc: name in [tailscale.services] declares one availability mode in [tailscale.availability], that the records its mode needs exist, and that the pending list is exactly the names whose mode is not delivered yet.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "automation/98-drift-checks.sh",
+        "tests/drift-gate-negatives.sh",
+        "tests/test-shared-address-ha-coverage.py",
+        "docs/design/doc-k3s-fleet-conversion.md"
       ],
       "functions": [],
       "doc": null,
@@ -6979,6 +7006,19 @@
         "usr/libexec/mios/mios-ai-manifest-gen",
         "usr/libexec/mios/mios-ai-capabilities-gen",
         "tools/mios-dup-report"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/stateful_backup.rs",
+      "hint": "miosd stateful-backup: backs a pinned stateful service ([k3s.stateful.<name>]) up to another Blade and restores the newest verified snapshot on a surviving node; refuses a target on the Blade that holds the live data.",
+      "related": [
+        "usr/share/mios/mios.toml [k3s.stateful] [k3s] [ssh.mesh.peers]",
+        "usr/lib/systemd/system/mios-stateful-backup@.service",
+        "usr/lib/systemd/system/mios-stateful-backup-pgvector.timer"
       ],
       "functions": [],
       "doc": null,
@@ -8883,7 +8923,7 @@
     },
     {
       "path": "tests/test-ai-tool-catalogue.py",
-      "hint": "Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the MCP scope admits exactly the catalogue, the hermes wrapper wires Hermes's web tools, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.",
+      "hint": "Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the MCP scope admits exactly the catalogue, the Hermes launcher routes through the MiOS verb dispatcher, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/mios/ai/hermes-soul.md",
@@ -9289,6 +9329,22 @@
         "automation/56-fonts.sh",
         "usr/share/mios/base/Containerfile",
         "tools/native/mios-resolver/src/emit.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-build-pipeline.py",
+      "hint": "The build-pipeline suite: cases that run automation/NN-*.sh bake steps and automation/lib helpers against stub tools, one section per originating task; new cases for a build step extend this file rather than adding a tests/test-task-* file.",
+      "related": [
+        "automation/02-materialize-build-ctx.sh",
+        "automation/61-flatpak-bake.sh",
+        "automation/73-model-prep.sh",
+        "automation/85-bake-plan.sh",
+        "automation/lib/packages.sh",
+        "usr/share/mios/mios.toml [ci.tiers]"
       ],
       "functions": [],
       "doc": null,
@@ -9939,6 +9995,20 @@
       "hint": "Automated unit test suite for WS-AI graceful worker shutdown and drain handler.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_drain_handler.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-drift-gate.py",
+      "hint": "The drift-gate suite: planted-violation and contract cases for 98-drift-checks.sh checks that have no other negative test, one section per originating task; new cases for a drift check extend this file rather than adding a tests/test-task-* file.",
+      "related": [
+        "automation/98-drift-checks.sh",
+        "tools/drift-checks.py",
+        "tests/drift-gate-negatives.sh",
+        "usr/share/mios/mios.toml [ci.tiers]"
       ],
       "functions": [],
       "doc": null,
@@ -11278,6 +11348,18 @@
         "Grid.test_monitor_toggle",
         "Grid.test_refused_view"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-launch-agent-pane-tags.py",
+      "hint": "Pane-tag ownership of `mios-mcp-server --launch-agent` (task_01MA5ZRZWSCDR59WRSKDH6Q5D5): a nested launch from a pane that already carries @mios-agent-role must leave that pane's tags alone; the pane's own agent in an untagged pane still sets and clears them.",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -13447,6 +13529,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-release-readiness.py",
+      "hint": "Release prep must fail before any build on stale, dirty, unverified or space-starved input.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-remote-desktop.py",
       "hint": "Contract test for the remote desktop transports: the SSOT ([ports].vnc in the desktop band, [remote.vnc] never unauthenticated, [remote.sessions] -> [remote.transports] closure with GNOME on the GRD remote login at [ports].rdp), the mios-vnc.service / mios-vnc-firewall.service projections, the port projection into the globals twins, the configurator, and the `mios-gen remote-desktop` verbs: transports (session type -> transport map on a fake Blade and a fake WSL guest), vnc-config / vnc-enabled (auth, TLS paths, refusal without wayvnc or PAM) and firewall (tailnet-only opening, WSL host gateway, disabled scrub) against a recording fake firewall-cmd. Negative control: the pre-change tree fails the same contract.",
       "related": [
@@ -13786,6 +13877,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch86-shadow-candidate-testing.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-shared-address-ha-coverage.py",
+      "hint": "Two-sided test of `mios-gate shared-address-ha`: the clean SSOT passes, and each planted failure (a shared name with no mode, a missing record, replicas at the floor, a stale pending entry, ...) exits 1 naming the planted name. Every name, mode and floor is read from mios.toml.",
+      "related": [
+        "src/mios-rs/mios-gate/src/shared_address_ha.rs",
+        "usr/share/mios/mios.toml",
+        "automation/98-drift-checks.sh",
+        "tests/drift-gate-negatives.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -14392,19 +14497,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-task-1712-pin-audit-python-third.py",
-      "hint": "task_1712 -- 90-generate-sbom.sh freezes the agent venv into a pinned constraints.lock + CycloneDX components; SSOT [sbom.python] names the imports that need a manifest entry.",
-      "related": [
-        "automation/90-generate-sbom.sh",
-        "usr/share/mios/mios.toml",
-        "usr/lib/mios/agent-pipe/requirements.txt"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-task-1715-replace-sourcefileloader-dynamic-import.py",
       "hint": "Task 1715 test: the three tools import siblings via the mios_tools package, with no SourceFileLoader/spec_from_loader, and the wrappers still work.",
       "related": [
@@ -14477,15 +14569,6 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-1747-replace-run-tests-py.py",
-      "hint": "task_1747 - run_tests.py is a pytest shim with coverage XML, coverage floor and a drift-gate check.",
-      "related": [],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -14724,28 +14807,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-task-1907-cross-repo-parity-gate.py",
-      "hint": "Task 1907 -- templates-parity gate: divergence fails, absent sibling SOFT-skips, declared subsets pass.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-1908-register-template-toolchain-laws.py",
-      "hint": "Law 16 template toolchain (scaffolder, conformance checker, round-trip compiler) is registered in [laws.projection_registry].surfaces, so check_projection_registry audits it like Law 8; negative cases prove a missing backing check or generator turns the gate red.",
-      "related": [
-        "usr/share/mios/mios.toml [laws.projection_registry]",
-        "tools/drift-checks.py check_projection_registry",
-        "automation/98-drift-checks.sh"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-task-1909-generative-end-end-conformance.py",
       "hint": "Task 1909 -- every registered [templates.*] type scaffolds into a scratch tree and passes the REAL check_template_conformance gate; a header-stripped scaffold turns it RED; the negatives harness must carry and order that case.",
       "related": [
@@ -14967,6 +15028,20 @@
         "usr/share/mios/reference/env-baseline.txt",
         "usr/lib/systemd/system",
         "usr/share/containers/systemd"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-task-2006-gate-generated-pods-project.py",
+      "hint": "Task 2006 -- `mios-gen k3s --check` (and check_k3s_workloads, which calls it) fails when a pod's membership, a member's port or its image changes in mios.toml without re-projecting k3s, naming the pod and the member; a re-projection passes. Works on a temporary copy of the tree; every pod, member, port and image is read from mios.toml.",
+      "related": [
+        "tools/native/mios-gen/src/k3s.rs",
+        "automation/98-drift-checks.sh",
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/k3s-workloads/pod-members.tsv"
       ],
       "functions": [],
       "doc": null,
@@ -15447,26 +15522,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-task-225-vector-db-ssot-export.py",
-      "hint": "Two-sided unittest suite for the task_225 DB-SSOT export contract -- proves the generated mios.toml projection is deterministic and lossless (positive controls) and that stale, divergent, secret-leaking and injection-bearing inputs are refused or classified (negative controls).",
-      "related": [
-        "usr/lib/mios/mios_db_ssot_export.py",
-        "usr/share/mios/postgres/schema-init.sql",
-        "tests/credential-ssot-checklist.md"
-      ],
-      "functions": [
-        "TestDeterministicExport",
-        "TestLosslessRoundTrip",
-        "TestDriftClassification",
-        "TestSecretRefusal",
-        "TestUnrepresentableValues",
-        "TestRowDecoding"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tests/test-task-2265-implement-blade-workload-mobility.py",
       "hint": "Task 2265 -- reconcile-blade must take its per-table merge rule from [blade.reconcile] and refuse config_kv divergence (exit 3).",
       "related": [
@@ -15736,19 +15791,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-task-274-task-gb-payload-ships.py",
-      "hint": "Heavy-lane AWQ payload is opt-in; the bake gate states the decision and never downloads unless engine+model are set.",
-      "related": [
-        "automation/73-model-prep.sh",
-        "usr/share/mios/mios.toml [ai.sglang]",
-        "ADR-0016 D7"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-task-2760-hermetic-multi-language-pre.py",
       "hint": "Task 2760 test: mios-git-pre-commit runs [git_pre_commit] tools over staged files, re-stages fixes, blocks on failure.",
       "related": [
@@ -15932,19 +15974,6 @@
       "path": "tests/test-task-3587-shipped-units-restate-ssot.py",
       "hint": "task_3587 -- mios-agents.service carries no literal lane-B model (it reads [frontier].lane_b_model); mios-cockpit-link.socket's header names no port number.",
       "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-task-3589-register-unchecked-projections-k3s.py",
-      "hint": "Task 3589 -- the k3s manifests and the wsl.conf reference copy are on the Law 8 projection",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "automation/98-drift-checks.sh",
-        "tools/native/mios-gen/src/k3s.rs"
-      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -17250,7 +17279,7 @@
       "hint": "gate for the Blade/guest plane boundary (task_3162). Every capability an archetype grants has a declared role shape; a guest-plane archetype never grants a Blade-plane capability.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary]",
+      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary] [blade.hardware_roles]",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -17277,6 +17306,19 @@
         "findings"
       ],
       "doc": "usr/share/doc/mios/manual/tools.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/check-release-readiness.py",
+      "hint": "Read-only release admission for the exact upstream MiOS build, separate from CI/preview preflight.",
+      "related": [
+        "Justfile",
+        "usr/share/mios/mios.toml [preflight.build]",
+        "CONTRIBUTING.md"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -19394,7 +19436,7 @@
     },
     {
       "path": "tools/native/mios-gen/src/k3s.rs",
-      "hint": "`mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. --check regenerates and diffs, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).",
+      "hint": "`mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. It also holds the pods to the projection: every [pods.*] member is a [k3s.workloads] container (same image) or is declared in [k3s.pod_projection.not_projected], and a generated ledger of every member's image and ports makes a pod change without re-projection stale. --check regenerates and diffs, names the pod and member that changed, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/mios/k3s-manifests/README.md",
@@ -23682,7 +23724,7 @@
       "related": [
         "/usr/share/mios/mios.toml",
         "automation/98-drift-checks.sh",
-        "tests/test-task-1907-cross-repo-parity-gate.py",
+        "tests/test-drift-gate.py",
         "mios-bootstrap"
       ],
       "functions": [],
@@ -24119,14 +24161,11 @@
     },
     {
       "path": "usr/bin/hermes",
-      "hint": "Thin wrapper for the Hermes-Agent CLI located in the system venv; provides interactive chat, gateway status, and kanban commands by proxying to the native hermes binary at /usr/lib/mios/agents/.venv/bin/hermes.",
+      "hint": "Compatibility entry point for the Hermes agent CLI; command and layered web-tool setup live in the MiOS verb dispatcher.",
       "related": [
-        "/usr/lib/mios/agents/.venv/bin/hermes.",
-        "/usr/lib/mios/agents/.venv",
-        "/usr/lib/mios/agents/.venv/bin/hermes",
-        "mios-hermes",
-        "mios-hermes-firstboot",
-        "hermes-agent.service"
+        "usr/bin/mios",
+        "usr/share/mios/mios.toml [verbs]",
+        "[agent_cli]"
       ],
       "functions": [],
       "doc": null,
@@ -30824,7 +30863,7 @@
         "usr/libexec/mios/materialize-config-toml.py",
         "usr/libexec/mios/seed-db-config.py",
         "usr/share/mios/postgres/schema-init.sql",
-        "tests/test-task-225-vector-db-ssot-export.py"
+        "tests/test-drift-gate.py"
       ],
       "functions": [
         "decode_rows",
@@ -33306,6 +33345,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-hostapd.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-hostapd (role radio). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-hybrid.target",
       "hint": "Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, k3s worker nodes, and Ceph OSD services as the primary system state for hybrid-role nodes.",
       "related": [],
@@ -33550,6 +33598,15 @@
         "network-online.target",
         "multi-user.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-mesh-coordinator.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-mesh-coordinator (role mesh-coordinator). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -34325,6 +34382,56 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-stateful-backup-forge.service",
+      "hint": "Sends a snapshot of the forge state directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.forge]); writes nothing on a node with no other Blade.",
+      "related": [
+        "usr/lib/systemd/system/mios-stateful-backup-forge.timer",
+        "src/mios-rs/miosd/src/stateful_backup.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-stateful-backup-forge.timer",
+      "hint": "Schedules the off-Blade backup of forge state at [k3s.stateful.forge].backup_schedule.",
+      "related": [
+        "usr/lib/systemd/system/mios-stateful-backup-forge.service",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-stateful-backup-pgvector.service",
+      "hint": "Sends a snapshot of the pgvector dump directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.pgvector]); writes nothing on a node with no other Blade.",
+      "related": [
+        "usr/lib/systemd/system/mios-stateful-backup-pgvector.timer",
+        "src/mios-rs/miosd/src/stateful_backup.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-stateful-backup-pgvector.timer",
+      "hint": "Schedules the off-Blade backup of pgvector state at [k3s.stateful.pgvector].backup_schedule.",
+      "related": [
+        "usr/lib/systemd/system/mios-stateful-backup-pgvector.service",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-storage-link.service",
       "hint": "Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).",
       "related": [
@@ -34638,6 +34745,15 @@
         "network.target",
         "multi-user.target"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-wan-gateway.service.d/50-blade-hardware-role.conf",
+      "hint": "GENERATED hardware-role drop-in for mios-wan-gateway (role wan-gateway). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -38969,7 +39085,7 @@
         "usr/libexec/mios/mios-db",
         "usr/lib/mios/mios_db_login.py",
         "automation/98-drift-checks.sh",
-        "tests/test-task-225-vector-db-ssot-export.py"
+        "tests/test-drift-gate.py"
       ],
       "functions": [
         "load_rows",
@@ -52614,6 +52730,19 @@
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/k3s.rs",
         "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s-workloads/pod-members.tsv",
+      "hint": "GENERATED by `mios-gen k3s` from mios.toml [pods.*], [containers.*], [ports] and [k3s.workloads.*] -- do not edit; edit the SSOT and regenerate. One row per pod member: what the k3s projection holds for it. Not a manifest: nothing applies this file.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/k3s.rs",
+        "automation/98-drift-checks.sh"
       ],
       "functions": [],
       "doc": null,
