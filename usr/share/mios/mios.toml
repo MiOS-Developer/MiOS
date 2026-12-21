@@ -36414,13 +36414,31 @@ ConditionPathExists = "%h/.config/mios/workspace-peer.env"
 EnvironmentFile = "%h/.config/mios/workspace-peer.env"
 ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
 Restart = "on-failure"
-# The peer's head can be gone for days: ask ever more rarely instead of every 15 s.
+# A missing head is waited for in the program; this is for an unreachable peer.
 RestartSec = "15"
 RestartSteps = 6
 RestartMaxDelaySec = "10min"
 UMask = "0077"
 
 [user_units."mios-workspace-peer.service".Install]
+WantedBy = "default.target"
+
+# One instance per further peer: %i names ~/.config/mios/workspace-peers/%i.env.
+[user_units."mios-workspace-peer@.service".Unit]
+Description = "MiOS workspace peer mail with %i over authenticated SSH"
+After = "mios-workspace-dispatch.service"
+ConditionPathExists = "%h/.config/mios/workspace-peers/%i.env"
+
+[user_units."mios-workspace-peer@.service".Service]
+EnvironmentFile = "%h/.config/mios/workspace-peers/%i.env"
+ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
+Restart = "on-failure"
+RestartSec = "15"
+RestartSteps = 6
+RestartMaxDelaySec = "10min"
+UMask = "0077"
+
+[user_units."mios-workspace-peer@.service".Install]
 WantedBy = "default.target"
 
 [user_units."mios-workspace-dispatch.service".Unit]

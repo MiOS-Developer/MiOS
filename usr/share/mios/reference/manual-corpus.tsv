@@ -21944,6 +21944,8 @@ tests/test-workspace-overlay-dryrun.sh			1	19	3cc5f3a4d50f	STAY	local-scoped		0	
 tests/test-workspace-overlay-dryrun.sh			1	17	adca03a24d83	STAY	local-scoped		0				0
 tests/test-workspace-overlay-dryrun.sh			8	152	cffc96af36cd	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-workspace-overlay-dryrun.sh			1	13	e206f239e0bd	STAY	inline-scoped		0				0
+tests/test-workspace-peer.py			1	10	1ef1ee03ccdb	STAY	local-scoped		0				0
+tests/test-workspace-peer.py			1	15	e1b42909e022	STAY	local-scoped		0				0
 tests/test-workspace-plan.py			1	11	54ac4000574c	STAY	local-scoped		0				0
 tests/test-workspace-plan.py			1	10	5e1220949311	STAY	local-scoped		0				0
 tests/test-workspace-plan.py			2	18	64dcf8da9786	STAY	local-scoped		0				0
@@ -45558,10 +45560,15 @@ usr/libexec/mios/mios-workspace-guard			1	14	a391b361beeb	STAY	local-scoped		0		
 usr/libexec/mios/mios-workspace-guard			17	101	c129b9a2041c	MIGRATE	narrative-rationale		0				0
 usr/libexec/mios/mios-workspace-guard			1	14	d9f5b0926144	STAY	local-scoped		0				0
 usr/libexec/mios/mios-workspace-guard			1	13	fb5debbc045d	STAY	local-scoped		0				0
+usr/libexec/mios/mios-workspace-peer			1	13	0eb6f678840a	STAY	local-scoped		0				0
+usr/libexec/mios/mios-workspace-peer			1	12	2b72a88648fb	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-workspace-peer			2	22	36689ec3630f	STAY	local-scoped		0				0
+usr/libexec/mios/mios-workspace-peer			1	11	4446ee7afaee	STAY	local-scoped		0				0
 usr/libexec/mios/mios-workspace-peer			1	9	586caa68a5b6	STAY	local-scoped		0				0
 usr/libexec/mios/mios-workspace-peer			1	13	7e233cc64c9b	STAY	local-scoped		0				0
 usr/libexec/mios/mios-workspace-peer			2	19	9e2cfe4fdfee	STAY	local-scoped		0				0
 usr/libexec/mios/mios-workspace-peer			1	11	a2baf3e85c69	STAY	local-scoped		0				0
+usr/libexec/mios/mios-workspace-peer			1	15	d18935012c08	STAY	local-scoped		0				0
 usr/libexec/mios/mios-workspace-peer			3	16	d6f17981263f	STAY	ai-header		0				0
 usr/libexec/mios/mios-wsl-export			3	35	140ce05f5fda	STAY	ai-header		0				0
 usr/libexec/mios/mios-wsl-export			1	11	5e8ab4d535f3	STAY	local-scoped		0				0
@@ -49730,6 +49737,7 @@ usr/share/mios/mios.toml			2	25	300b007b755d	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			2	25	300b007b755d	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	8	30185ff868a3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	15	301b8a355f3e	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			1	15	3031f5d0d9e7	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			2	24	3039469865f9	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	42	303bc01081d8	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	8	303e1148e48d	STAY	inline-scoped		0				0
@@ -53025,7 +53033,6 @@ usr/share/mios/mios.toml			1	12	bc30bfb5fc7c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	25	bc3f1e4a8a19	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	1	bc447919edc3	DROP	banner		0				0
 usr/share/mios/mios.toml			1	12	bc486550648c	STAY	local-scoped		0				0
-usr/share/mios/mios.toml			1	18	bc5164355cab	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	9	bc57d521f7dd	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	48	bc5ff581ade9	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	3	bc6500cda42e	STAY	inline-scoped		0				0
@@ -53598,6 +53605,7 @@ usr/share/mios/mios.toml			2	23	d6a856effed2	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	22	d6a942d9dd3e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	d6be460e6823	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			10	94	d6cb288e3660	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:17a41992aa6e	94	0
+usr/share/mios/mios.toml			1	9	d6d6786b5c0b	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	6	d6d952aa5e2d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	d70c708d987a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			7	81	d710130f960b	MIGRATE	narrative-rationale		0				0
