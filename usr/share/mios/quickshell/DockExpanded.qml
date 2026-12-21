@@ -113,6 +113,13 @@ FocusScope {
     }
     function moveTo(t) {
         if (!t || moveProc.running) return
+        const machine = String(t.id).startsWith("mesh:") ? String(t.id).slice(5) : ""
+        if (!ex.selectedWindow && machine) {
+            ex.status = "Opening the desktops of " + t.label
+            QS.Quickshell.execDetached(["mios-portal", "--desktops", machine])
+            ex.closeRequested()
+            return
+        }
         if (!ex.selectedWindow) { ex.status = "Select a window first"; return }
         if (!t.move || t.move.method === "none" || t.available === false) { ex.status = t.label + ": " + ((t.move && t.move.note) || "cannot receive windows"); return }
         moveProc.label = t.label
