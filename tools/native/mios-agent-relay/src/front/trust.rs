@@ -6,12 +6,14 @@ use super::{
 };
 use crate::{arr, obj};
 use mios_runtime::support::{self, Json};
+use regex::{Captures, Regex};
 use std::{
     fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions},
     io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -199,13 +201,14 @@ pub fn configured_checkouts(data: &Json, home: &str) -> Vec<PathBuf> {
 
 /// `path.mkdir(parents=True, mode=0o700, exist_ok=True)`: only the last part is private.
 fn private_directory(path: &Path) -> Res<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    match DirBuilder::new().mode(0o700).create(path) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
-        done => Ok(done?),
-    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    parent
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| DirBuilder::new().mode(0o700).create(path))
+        .or_else(|error| match error.kind() {
+            ErrorKind::AlreadyExists if path.is_dir() => Ok(()),
+            _ => fail(format!("{error}: '{}'", path.display())),
+        })
 }
 
 /// Git must succeed; what it prints on failure reaches the reader of stderr.
@@ -347,7 +350,7 @@ fn check_owned_chain(path: &Path, stop: &Path) -> Res<()> {
     Ok(())
 }
 
-/// A client's own settings file; None when there is none.
+/// A client's own settings file; None when there is none. A file that cannot be opened is not `Blocked`.
 fn read_owned(path: &Path, stop: &Path) -> Res<Option<String>> {
     if !path.is_absolute() {
         return blocked("folder_trust_unowned");
@@ -360,9 +363,12 @@ fn read_owned(path: &Path, stop: &Path) -> Res<Option<String>> {
     let file: File = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return blocked("folder_trust_unowned"),
+        Err(error) => return Err(error.into()),
     };
     let info = file.metadata()?;
+    if info.is_dir() {
+        return blocked("folder_trust_unverified");
+    }
     if !info.is_file() || loose(&info) {
         return blocked("folder_trust_unowned");
     }
@@ -376,8 +382,95 @@ fn read_owned(path: &Path, stop: &Path) -> Res<Option<String>> {
     Ok(Some(raw))
 }
 
+/// Strings and numbers of a JSON text; a `"` inside a string never starts one.
+static TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|NaN|-?Infinity|-?[0-9][-+.0-9eE]*"#).ok());
+static NUMBER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"\A(?:NaN|-?Infinity|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)\z").ok()
+});
+/// An escaped surrogate pair, half of one, or any other escape.
+static ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let half = "[0-9a-fA-F]{2}";
+    let pair = format!(r"u[dD][89abAB]{half}\\u[dD][c-fC-F]{half}");
+    Regex::new(&format!(r"(?s)\\(?:{pair}|u([dD][89a-fA-F]{half})|.)")).ok()
+});
+/// What `keep_exact` left in a dumped text: a number, a half pair, or any other escape.
+static KEPT_EXACT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?s)\[\s*"\\udbf4\\udc00([^"]*)"\s*\]|\\udbf([67])\\u(d[c-f][0-9a-f]{2})|\\."#)
+        .ok()
+});
+
+fn replace(
+    pattern: &LazyLock<Option<Regex>>,
+    text: &str,
+    each: impl Fn(&Captures) -> String,
+) -> String {
+    pattern.as_ref().map_or_else(
+        || text.into(),
+        |re| {
+            re.replace_all(text, |found: &Captures| each(found))
+                .into_owned()
+        },
+    )
+}
+
+/// `Json` holds neither half a surrogate pair (a client that cut a string inside an emoji writes one)
+/// nor every number exactly, and these files are written back. Each half stands as U+10D800 to U+10DFFF,
+/// and each number that is not an i64 as [U+10D000 + its Python spelling]; `written` undoes both.
+fn keep_exact(raw: &str) -> String {
+    replace(&TOKEN, raw, |found| {
+        let token = &found[0];
+        if token.starts_with('"') {
+            return replace(&ESCAPE, token, |escape| {
+                let code = escape
+                    .get(1)
+                    .and_then(|half| u32::from_str_radix(half.as_str(), 16).ok());
+                code.map_or_else(
+                    || escape[0].to_owned(),
+                    |code| {
+                        let (high, low) = (0xdbf6 + (code >> 10 & 1), 0xdc00 | code & 0x3ff);
+                        format!("\\u{high:04x}\\u{low:04x}")
+                    },
+                )
+            });
+        }
+        if !NUMBER.as_ref().is_some_and(|re| re.is_match(token)) {
+            return token.into();
+        }
+        if let Ok(whole) = token.parse::<i64>() {
+            return whole.to_string();
+        }
+        let digits = token.trim_start_matches('-');
+        let number = match token.parse() {
+            Ok(value) if !digits.bytes().all(|c| c.is_ascii_digit()) => support::float_repr(value),
+            _ => token.into(),
+        };
+        format!("[\"\u{10d000}{number}\"]")
+    })
+}
+
+/// The text of a dumped settings Json, as Python would write it.
+fn written(dumped: &str) -> String {
+    replace(&KEPT_EXACT, dumped, |found| {
+        match (found.get(1), found.get(2), found.get(3)) {
+            (Some(number), _, _) => number.as_str().into(),
+            (_, Some(high), Some(low)) => {
+                let low = u32::from_str_radix(low.as_str(), 16).unwrap_or_default() & 0x3ff;
+                let high = u32::from(high.as_str() == "7") << 10;
+                format!("\\u{:04x}", 0xd800 | high | low)
+            }
+            _ => found[0].to_owned(),
+        }
+    })
+}
+
+/// A client's settings, to be written back only through `written`.
 fn read_settings(path: &Path, stop: &Path) -> Res<Json> {
-    match read_owned(path, stop)?.map(|raw| Json::parse(&raw)) {
+    let raw = read_owned(path, stop).or_else(|error| match error {
+        Fail::Blocked(_) => Err(error),
+        _ => blocked("folder_trust_unowned"),
+    })?;
+    match raw.map(|raw| Json::parse(&keep_exact(&raw))) {
         None => Ok(obj! {}),
         Some(Ok(data @ Json::Dict(_))) => Ok(data),
         Some(_) => blocked("folder_trust_unverified"),
@@ -394,7 +487,7 @@ fn write_settings(path: &Path, data: &Json, stop: &Path) -> Res<()> {
         .tempfile_in(parent)?;
     file.as_file()
         .set_permissions(Permissions::from_mode(0o600))?;
-    file.write_all((data.pretty(2, false, true) + "\n").as_bytes())?;
+    file.write_all((written(&data.pretty(2, false, true)) + "\n").as_bytes())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|failed| failed.error)?;
     Ok(())
@@ -437,7 +530,14 @@ fn folder_trusted(agent: &str, canon_wt: &str, home: Option<&Path>) -> Res<()> {
         return blocked("folder_trust_unsupported_mechanism");
     };
     let data = if agent == "codex" {
-        let raw = read_owned(&path, &stop)?.unwrap_or_default();
+        // The parser skips a byte order mark, which Python refuses.
+        let raw = read_owned(&path, &stop)
+            .or_else(|error| match error {
+                Fail::Blocked(_) => Err(error),
+                _ => blocked("folder_trust_unverified"),
+            })?
+            .filter(|raw| !raw.starts_with('\u{feff}'))
+            .unwrap_or_default();
         toml::from_str(&raw).map_or(Json::Null, |table: toml::Value| from_toml(&table))
     } else {
         read_settings(&path, &stop)?
@@ -516,7 +616,7 @@ fn trusted_worktree(
     }
     if !ledger
         .read_lease(row.s("launch_id"))
-        .is_ok_and(|lease| (32..=256).contains(&lease.len()))
+        .is_ok_and(|lease| lease.is_ascii() && (32..=256).contains(&lease.len()))
     {
         return blocked("folder_trust_lease_unverified");
     }
@@ -660,7 +760,10 @@ fn scoped_trust(
     match agent {
         "agy" => {
             data.put("trustedWorkspaces", arr![canon_wt]);
-            argv.splice(at..at, ["--settings".into(), data.compact(false, true)]);
+            argv.splice(
+                at..at,
+                ["--settings".into(), written(&data.compact(false, true))],
+            );
             return result(argv, "scoped_session_settings");
         }
         "claude" => {
@@ -888,6 +991,15 @@ mod tests {
             code(check(&row, &cfg, &worker)),
             "folder_trust_lease_unverified"
         );
+        for (lease, bits) in [("é".repeat(40), 0o600), ("s".repeat(64), 0o640)] {
+            ledger.write_lease(&launch, &lease).unwrap();
+            mode(&root.join(format!("receipts/{launch}.lease")), bits);
+            assert_eq!(
+                code(check(&row, &cfg, &worker)),
+                "folder_trust_lease_unverified"
+            );
+            ledger.remove_lease(&launch).unwrap();
+        }
         ledger.write_lease(&launch, &"s".repeat(64)).unwrap();
         let trusted = Ok(obj! { "worktree" => worker, "revision" => revision });
         assert_eq!(check(&row, &cfg, &worker), trusted);
@@ -961,6 +1073,23 @@ mod tests {
             "folder_trust_dirty_worktree"
         );
         assert!(trusted_worktree(&ledger, &row, &cfg, false, Path::new(&worker)).is_ok());
+    }
+
+    #[test]
+    fn a_rewritten_settings_file_keeps_half_emoji_and_exact_numbers() {
+        // Expected text from Python's json.dumps(json.loads(text), indent=2).
+        let raw = r#"{"cut \uD83D 1.50":"\udc00\\ud83d \ud83d\ude00","n":[18446744073709551615,0.0001234567890123456789,-0,1E5,NaN,7]}"#;
+        let expected = "{\n  \"cut \\ud83d 1.50\": \"\\udc00\\\\ud83d \\ud83d\\ude00\",\n  \"n\": [\n    18446744073709551615,\n    0.00012345678901234567,\n    0,\n    100000.0,\n    NaN,\n    7\n  ]\n}\n";
+        let temp = tempfile::tempdir().unwrap();
+        let (home, path) = (temp.path(), temp.path().join("settings.json"));
+        fs::write(&path, raw).unwrap();
+        mode(&path, 0o600);
+        write_settings(&path, &read_settings(&path, home).unwrap(), home).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        for bad in ["{1.5:2}", r#"{"a":01.5}"#, r#"{"a":1.}"#, r#"{"a":"1.5}"#] {
+            fs::write(&path, bad).unwrap();
+            assert_eq!(code(read_settings(&path, home)), "folder_trust_unverified");
+        }
     }
 
     #[test]
@@ -1094,6 +1223,10 @@ mod tests {
         for agent in ["claude", "codex", "copilot", "gemini", "opencode"] {
             assert_eq!(known(agent), Ok(()), "{agent}");
         }
+        let codex = home.join(".codex/config.toml");
+        let marked = format!("\u{feff}{}", fs::read_to_string(&codex).unwrap());
+        fs::write(&codex, marked).unwrap();
+        assert_eq!(code(known("codex")), "folder_trust_unverified");
         assert_eq!(
             code(folder_trusted("claude", "wt", Some(&home))),
             "folder_trust_not_canonical"
