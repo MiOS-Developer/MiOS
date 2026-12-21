@@ -1815,6 +1815,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 : (int) Math.ceil((insetBottom + tokens.dockHeightPx + tokens.edgeMarginPx * 2f) / d);
         String css = buildSafeAreaCss(topCss, rightCss, leftCss, dockClearCss);
         String js = "(function(){"
+                + nativeDockPresentationScript(prefs.getPortalOrigin())
                 + "var css=" + quoteJsString(css) + ";"
                 + "var s=document.getElementById('mios-native-safe-area');"
                 + "if(!s){s=document.createElement('style');s.id='mios-native-safe-area';"
@@ -1826,6 +1827,15 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         } catch (RuntimeException ignored) {
             // View may be tearing down.
         }
+    }
+
+    static String nativeDockPresentationScript(PortalUriPolicy.Origin origin) {
+        if (origin == null || !"https".equals(origin.scheme)) return "";
+        // This marker only selects Web layout. It grants neither WebView access nor hardware permissions.
+        // Compare inside the executing document too: a committed WebView can redirect before evaluation.
+        return "if(window.top===window&&document.documentElement"
+                + "&&window.location.origin===" + quoteJsString(origin.display()) + "){"
+                + "document.documentElement.setAttribute('data-mios-native-dock','true');}";
     }
 
     static String buildSafeAreaCss(int topCss, int rightCss, int leftCss, int dockClearCss) {

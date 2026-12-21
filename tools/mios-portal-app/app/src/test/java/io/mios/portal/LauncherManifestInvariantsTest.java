@@ -25,6 +25,18 @@ public class LauncherManifestInvariantsTest {
     }
 
     @Test
+    public void nativeDockMarkerIsTopDocumentAndExactHttpsOriginOnly() {
+        String script = MainActivity.nativeDockPresentationScript(
+                PortalUriPolicy.parsePortalOrigin("https://portal.example:8443/"));
+        assertTrue(script.contains("window.top===window"));
+        assertTrue(script.contains("window.location.origin==='https://portal.example:8443'"));
+        assertTrue(script.contains("setAttribute('data-mios-native-dock','true')"));
+        assertTrue(MainActivity.nativeDockPresentationScript(null).isEmpty());
+        assertTrue(MainActivity.nativeDockPresentationScript(
+                new PortalUriPolicy.Origin("http", "portal.example", 80)).isEmpty());
+    }
+
+    @Test
     public void manifestRegistersHomeLauncherAndSingleDrawerIcon() throws IOException {
         Path manifest = resolveAppRoot().resolve("src/main/AndroidManifest.xml");
         String xml = new String(Files.readAllBytes(manifest), StandardCharsets.UTF_8);
