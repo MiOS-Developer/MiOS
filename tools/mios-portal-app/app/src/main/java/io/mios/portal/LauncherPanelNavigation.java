@@ -2,6 +2,19 @@ package io.mios.portal;
 
 /** Matches only normalized top-level URLs. Blank/internal events carry no Portal navigation witness. */
 final class LauncherPanelNavigation {
+    static String witnessUrl(String url, PortalUriPolicy.Origin origin) {
+        PortalUriPolicy.Evaluation result = PortalUriPolicy.evaluate(url, origin);
+        if (!result.isPortal()) return null;
+        // Portal Home rewrites only its SPA fragment before WebView reports the first frame.
+        // Keep the exact origin, query, and every non-Home document URL unchanged.
+        String normalized = result.normalizedUrl;
+        int fragment = normalized.indexOf('#');
+        if (fragment >= 0 && PortalSwipeContract.isHomeUrl(normalized, origin)) {
+            return normalized.substring(0, fragment);
+        }
+        return normalized;
+    }
+
     private String pending;
     private String committed;
     private String finished;

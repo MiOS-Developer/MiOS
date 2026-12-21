@@ -83,4 +83,18 @@ public final class LauncherPanelNavigationTest {
         assertFalse(nav.canRevealFinished(nav.generation(), foreign, true));
         assertFalse(nav.canRevealFinished(nav.generation(), DEVICES, true));
     }
+    @Test public void homeSpaFragmentDoesNotObscureTheRenderedMainDocument() {
+        PortalUriPolicy.Origin origin = PortalUriPolicy.parsePortalOrigin(HOME);
+        LauncherPanelNavigation nav = new LauncherPanelNavigation();
+        String started = LauncherPanelNavigation.witnessUrl(HOME, origin);
+        String rendered = LauncherPanelNavigation.witnessUrl(HOME + "#/home", origin);
+        nav.begin(started);
+        assertTrue(nav.canCommit(started, rendered));
+        assertTrue(nav.noteFinished(started, rendered));
+        assertTrue(nav.canRevealFinished(nav.generation(), rendered, true));
+        assertNotEquals(started, LauncherPanelNavigation.witnessUrl(HOME + "?machine=x#/home", origin));
+        assertNotEquals(started, LauncherPanelNavigation.witnessUrl(DEVICES + "#/home", origin));
+        assertNull(LauncherPanelNavigation.witnessUrl("https://other.example/#/home", origin));
+        assertNull(LauncherPanelNavigation.witnessUrl("https://portal.example:8443/#/home", origin));
+    }
 }

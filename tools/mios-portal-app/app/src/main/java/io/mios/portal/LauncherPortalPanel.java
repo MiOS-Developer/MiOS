@@ -213,7 +213,7 @@ final class LauncherPortalPanel extends LinearLayout {
                 presentationGeneration++;
                 invalidateVisualCheck();
                 navigation.reset();
-                navigation.begin(homeUrl);
+                navigation.begin(normalizedPortal(homeUrl));
                 lastFailure = null;
                 loggedIgnored.clear();
                 loggedVisual.clear();
@@ -242,8 +242,7 @@ final class LauncherPortalPanel extends LinearLayout {
     }
 
     private String normalizedPortal(String url) {
-        PortalUriPolicy.Evaluation result = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
-        return result.isPortal() ? result.normalizedUrl : null;
+        return LauncherPanelNavigation.witnessUrl(url, prefs.getPortalOrigin());
     }
 
     private void mainFrameFailure(WebView view, String failedUrl, Failure failure) {
@@ -263,7 +262,11 @@ final class LauncherPortalPanel extends LinearLayout {
             removeCallbacks(loadTimeout);
             invalidateVisualCheck();
         }
-        if (browser != null) browser.setVisibility(value == State.ERROR ? INVISIBLE : VISIBLE);
+        if (browser != null) {
+            browser.setVisibility(value == State.ERROR ? INVISIBLE : VISIBLE);
+            browser.setImportantForAccessibility(value == State.READY
+                    ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
         // Keep the renderer visible so it can deliver onPageCommitVisible. Place an opaque
         // loading cover above it to prevent white or stale frames and accidental page taps.
         refreshStatusCover();
@@ -346,7 +349,7 @@ final class LauncherPortalPanel extends LinearLayout {
         final int generation = ++presentationGeneration;
         try { view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, true), result -> {
             if (generation == presentationGeneration && open && state == State.READY && view == browser
-                    && url.equals(view.getUrl())
+                    && java.util.Objects.equals(normalizedPortal(url), normalizedPortal(view.getUrl()))
                     && origin.equals(prefs.getPortalOrigin()) && !tokens.reducedTransparency) {
                 PortalNativeBackdrop.Reason reason = PortalNativeBackdrop.decodeReason(result);
                 backdropDiagnostics.note(reason);
@@ -416,29 +419,30 @@ final class LauncherPortalPanel extends LinearLayout {
 
             @Override public void onPageCommitVisible(WebView wv, String url) {
                 if (wv != browser || state == State.ERROR) return;
-                PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
-                PortalUriPolicy.Evaluation committed = PortalUriPolicy.evaluate(url, origin);
-                PortalUriPolicy.Evaluation current = PortalUriPolicy.evaluate(wv.getUrl(), origin);
-                if (!committed.isAllowed() || !committed.normalizedUrl.equals(current.normalizedUrl)) {
-                    if (state == State.LOADING) visualDiagnostic(Visual.COMMIT_URL_MISMATCH);
-                    return;
-                }
-                if (!committed.isPortal()) {
+                PortalUriPolicy.Evaluation raw = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
+                if (raw.isAllowed() && !raw.isPortal() && url.equals(wv.getUrl())) {
                     wv.stopLoading();
                     fail(Failure.NAVIGATION);
                     return;
                 }
-                if (!navigation.canCommit(committed.normalizedUrl, current.normalizedUrl)) {
+                String committed = normalizedPortal(url);
+                String current = normalizedPortal(wv.getUrl());
+                if (committed == null || !committed.equals(current)) {
+                    if (state == State.LOADING) visualDiagnostic(Visual.COMMIT_URL_MISMATCH);
+                    return;
+                }
+                if (!navigation.canCommit(committed, current)) {
                     if (state == State.LOADING) visualDiagnostic(Visual.COMMIT_PENDING_MISMATCH);
                     return;
                 }
-                revealCommittedPage(wv, committed.normalizedUrl);
+                revealCommittedPage(wv, committed);
             }
 
             @Override public void onPageFinished(WebView wv, String url) {
                 if (wv != browser || url == null) return;
-                if (state == State.READY && url.equals(wv.getUrl())) {
-                    updateBackdrop(wv, url);
+                if (state == State.READY && normalizedPortal(url) != null
+                        && normalizedPortal(url).equals(normalizedPortal(wv.getUrl()))) {
+                    updateBackdrop(wv, wv.getUrl());
                 } else if (state == State.LOADING) {
                     // Same WebView, exact configured HTTPS origin and exact pending/current URL.
                     if (navigation.noteFinished(normalizedPortal(url), normalizedPortal(wv.getUrl()))) {
