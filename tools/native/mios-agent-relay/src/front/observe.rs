@@ -1,6 +1,9 @@
 // AI-hint: The merged agent observation: workspace inventory over the relay state and cached snapshots of federated sources.
 // AI-related: usr/lib/mios/mios_mcp_federation.py
-use super::{common::*, federation::Federation};
+use super::{
+    common::*,
+    federation::{Federation, Member},
+};
 use crate::obj;
 use mios_runtime::support::Json;
 use sha2::{Digest, Sha256};
@@ -328,13 +331,6 @@ struct Source {
     /// The last rows this source gave; they stay, marked stale, once it fails.
     rows: Json,
 }
-/// Which members offer the tool, as of the member catalogs described by `seen`.
-#[derive(Default)]
-struct Learned {
-    seen: Vec<Json>,
-    /// Exported tool name, and whether it takes a scope.
-    tools: BTreeMap<String, bool>,
-}
 #[derive(Default)]
 struct Poll {
     started: bool,
@@ -347,7 +343,6 @@ pub struct ObservationCache {
     refresh: Duration,
     max_bytes: usize,
     sources: Mutex<Vec<Source>>,
-    learned: Mutex<Learned>,
     poll: Mutex<Poll>,
     woken: Condvar,
 }
@@ -357,23 +352,31 @@ impl ObservationCache {
         refresh_s: u64,
         max_bytes: usize,
     ) -> Arc<ObservationCache> {
-        let status = federation.as_ref().map(|f| f.status());
-        let rows = status.iter().flat_map(|status| status.list("servers"));
-        let sources = rows.map(|row| Source {
-            id: row.s("id").into(),
-            state: match row.s("status") {
-                _ if row.has("namespace") => "pending",
-                "config-error" => "unavailable",
-                _ => "unsupported",
-            },
-            rows: Json::Null,
-        });
+        let mut sources = Vec::new();
+        if let Some(federation) = &federation {
+            let mut add = |id: &str, state| {
+                sources.push(Source {
+                    id: id.into(),
+                    state,
+                    rows: Json::Null,
+                });
+            };
+            for member in federation.members.iter() {
+                add(&member.spec.id, "pending");
+            }
+            for row in &federation.skipped {
+                let broken = row.s("status") == "config-error";
+                add(
+                    row.s("id"),
+                    if broken { "unavailable" } else { "unsupported" },
+                );
+            }
+        }
         Arc::new(ObservationCache {
-            sources: Mutex::new(sources.collect()),
+            sources: Mutex::new(sources),
             federation,
             refresh: Duration::from_secs(refresh_s),
             max_bytes,
-            learned: Mutex::default(),
             poll: Mutex::default(),
             woken: Condvar::new(),
         })
@@ -387,7 +390,7 @@ impl ObservationCache {
         poll.started = thread::Builder::new()
             .name("agent-observe".into())
             .spawn(move || {
-                while !cache.closed() {
+                while !lock(&cache.poll).closed {
                     cache.refresh();
                     let _ =
                         cache
@@ -399,75 +402,45 @@ impl ObservationCache {
             })
             .is_ok();
     }
-    fn closed(&self) -> bool {
-        lock(&self.poll).closed
-    }
     /// Ask every member once, side by side.
     pub fn refresh(&self) {
         let Some(federation) = &self.federation else {
             return;
         };
-        let servers = self.learn(federation);
         thread::scope(|scope| {
-            for server in servers.iter().filter(|row| row.has("namespace")) {
-                let ask = || self.ask(federation, server);
+            for member in federation.members.iter() {
+                let ask = || match self.ask(federation, member) {
+                    Ok((state, rows)) => self.settle(&member.spec.id, state, rows),
+                    Err(_) => self.settle(&member.spec.id, "unavailable", None),
+                };
                 if thread::Builder::new().spawn_scoped(scope, ask).is_err() {
-                    self.settle(server.s("id"), "unavailable", None);
+                    self.settle(&member.spec.id, "unavailable", None);
                 }
             }
         });
     }
-    /// The members' status rows, after listing their tools when a catalog is missing or has changed.
-    /// Listing starts only members without a cached catalog.
-    fn learn(&self, federation: &Federation) -> Vec<Json> {
-        let servers = federation.status().list("servers").to_vec();
-        let seen = |servers: &[Json]| -> Vec<Json> {
-            let keys = ["id", "catalog", "spawns", "tools_count"];
-            let row =
-                |row: &Json| Json::List(keys.iter().filter_map(|k| row.get(k)).cloned().collect());
-            servers.iter().map(row).collect()
-        };
-        let mut learned = lock(&self.learned);
-        if learned.seen == seen(&servers)
-            && !servers.iter().any(|row| row.s("catalog") == "none")
-            && learned.tools.keys().all(|name| federation.owns(name))
-        {
-            return servers;
+    fn ask(&self, federation: &Federation, member: &Member) -> Res<(&'static str, Option<Json>)> {
+        // A cached catalog avoids starting an unrelated server merely to observe.
+        if !member.listed() {
+            federation.ensure(member);
         }
-        let rows = federation.tool_rows(&BTreeSet::new(), false);
-        let tools = rows.iter().filter(|row| row.s("name").ends_with(TOOL));
-        learned.tools = tools
-            .map(|row| {
-                let scoped = row.at("inputSchema.properties.scope").is_some();
-                (row.s("name").into(), scoped)
-            })
-            .collect();
-        let servers = federation.status().list("servers").to_vec();
-        learned.seen = seen(&servers);
-        servers
-    }
-    fn ask(&self, federation: &Federation, server: &Json) {
-        let name = format!("{}{TOOL}", server.s("namespace"));
-        let scoped = lock(&self.learned).tools.get(&name).copied();
-        let (state, rows) = match scoped {
-            None if server.int("tools_count").unwrap_or(0) > 0 => ("unsupported", None),
-            None => ("unavailable", None),
-            Some(_) if self.closed() => return,
-            Some(scoped) => {
-                // Older observers are local-only and accept no scope argument.
-                let args = if scoped {
-                    obj! { "scope" => "local" }
-                } else {
-                    obj! {}
-                };
-                match public_rows(&federation.call(&name, &args), self.max_bytes) {
-                    Ok((rows, true)) => ("ready", Some(rows)),
-                    Ok((rows, false)) => ("partial", Some(rows)),
-                    Err(_) => ("unavailable", None),
-                }
-            }
+        let catalog = member.catalog();
+        let Some(tool) = catalog.iter().find(|row| row.s("name") == TOOL) else {
+            let known = !catalog.is_empty();
+            return Ok((if known { "unsupported" } else { "unavailable" }, None));
         };
-        self.settle(server.s("id"), state, rows);
+        let allowed = &member.spec.allowed_tools;
+        if !allowed.is_empty() && !allowed.iter().any(|name| name == TOOL) {
+            return Ok(("unsupported", None));
+        }
+        // Older observers are local-only and accept no scope argument.
+        let args = match tool.at("inputSchema.properties.scope") {
+            Some(_) => obj! { "scope" => "local" },
+            None => obj! {},
+        };
+        let reply = federation.ask(member, TOOL, &args)?;
+        let (rows, complete) = public_rows(&reply, self.max_bytes)?;
+        Ok((if complete { "ready" } else { "partial" }, Some(rows)))
     }
     fn settle(&self, id: &str, state: &'static str, rows: Option<Json>) {
         if let Some(source) = lock(&self.sources).iter_mut().find(|row| row.id == id) {
