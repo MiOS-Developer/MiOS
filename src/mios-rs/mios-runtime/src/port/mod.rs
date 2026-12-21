@@ -278,6 +278,19 @@ pub mod webrtc_stream;
 pub mod wm_config_gen;
 
 pub(crate) const ALL: &[&[crate::Tool]] = &[
+    crate::shared::mios_access::TOOLS,
+    crate::shared::mios_agent_helpers::TOOLS,
+    crate::shared::mios_callers::TOOLS,
+    crate::shared::mios_cli::TOOLS,
+    crate::shared::mios_comments::TOOLS,
+    crate::shared::mios_credentials::TOOLS,
+    crate::shared::mios_db_config::TOOLS,
+    crate::shared::mios_db_login::TOOLS,
+    crate::shared::mios_fleet_peers::TOOLS,
+    crate::shared::mios_oscontrol_client::TOOLS,
+    crate::shared::mios_owui_accounts::TOOLS,
+    crate::shared::mios_people::TOOLS,
+    crate::shared::wire::TOOLS,
     __init__::TOOLS,
     a2a_mdns::TOOLS,
     accelerator_router::TOOLS,
