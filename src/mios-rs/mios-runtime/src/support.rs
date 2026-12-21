@@ -70,8 +70,9 @@ pub enum Json {
 }
 
 impl Json {
+    /// `json.loads(text)`, with Python's error text.
     pub fn parse(text: &str) -> Outcome<Json> {
-        Ok(serde_json::from_str(text)?)
+        Ok(crate::json_parse::parse(text)?)
     }
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
@@ -356,6 +357,7 @@ pub fn http(
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .proxy(http_proxy(url)?)
         .http_status_as_error(false)
         .build()
         .into();
@@ -375,6 +377,39 @@ pub fn http(
             .with_config()
             .limit(256 << 20)
             .read_to_vec()?,
+    })
+}
+
+/// urllib's rule for http:// URLs: http_proxy, unless no_proxy names the host.
+fn http_proxy(url: &str) -> Outcome<Option<ureq::Proxy>> {
+    let env = |name: &str| {
+        [name.to_owned(), name.to_uppercase()]
+            .iter()
+            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+    };
+    let host = url.split("://").nth(1).unwrap_or_default();
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default().to_lowercase();
+    match env("http_proxy") {
+        Some(proxy) if !bypasses(&env("no_proxy").unwrap_or_default(), &host) => {
+            Ok(Some(ureq::Proxy::new(&proxy)?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `urllib.request.proxy_bypass_environment()` for a lower-case `host[:port]`.
+fn bypasses(no_proxy: &str, host: &str) -> bool {
+    let bare = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    no_proxy.split(',').map(str::trim).any(|entry| {
+        let entry = entry.trim_start_matches('.').to_lowercase();
+        !entry.is_empty()
+            && [bare, host]
+                .iter()
+                .any(|name| entry == "*" || *name == entry || name.ends_with(&format!(".{entry}")))
     })
 }
 
@@ -487,6 +522,23 @@ mod tests {
                 .unwrap()
                 .timed_out
         );
+    }
+
+    /// Each pair was checked against urllib.request.proxy_bypass_environment().
+    #[test]
+    fn no_proxy_matches_like_urllib() {
+        for (list, host, bypass) in [
+            ("localhost, .ts.net", "a.ts.net:80", true),
+            ("localhost, .ts.net", "ts.net", true),
+            ("localhost", "127.0.0.1:8500", false),
+            ("127.0.0.1:8500", "127.0.0.1:8500", true),
+            ("net", "ts.net", true),
+            ("s.net", "ts.net", false),
+            ("*", "x", true),
+            ("", "x", false),
+        ] {
+            assert_eq!(bypasses(list, host), bypass, "{list} {host}");
+        }
     }
 
     #[test]
