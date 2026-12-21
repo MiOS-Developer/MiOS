@@ -68,6 +68,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-desktop-session@.service` | `usr/lib/systemd/user` | MiOS desktop without a screen for remote connections (%i) |
 | `mios-desktop.target` | `usr/lib/systemd/system` | MiOS' Desktop Role |
 | `mios-desktop.target` | `usr/lib/systemd/user` | MiOS graphical user session |
+| `mios-diff-snapshot.service` | `usr/lib/systemd/system` | MiOS' pre-shutdown configuration and git diff snapshot hook |
 | `mios-displays-setup.service` | `usr/lib/systemd/user` | MiOS first-logon display setup (guided Displays app, once per user) |
 | `mios-doc-distill.service` | `usr/lib/systemd/system` | MiOS' daily comment-to-manual distillation |
 | `mios-doc-distill.timer` | `usr/lib/systemd/system` | MiOS' daily documentation distillation schedule |
@@ -95,6 +96,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
 | `mios-gdm-remote.service` | `usr/lib/systemd/system` | GNOME Display Manager for GNOME remote login only ([remote.gnome]) |
 | `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
+| `mios-gnome-rfkill.service` | `usr/lib/systemd/user` | MiOS Hyprland GNOME Settings radio support |
 | `mios-gpu-amd.service` | `usr/lib/systemd/system` | MiOS' AMD GPU container plumbing (ROCm/KFD + DRI) |
 | `mios-gpu-detect.service` | `usr/lib/systemd/system` | MiOS' GPU Environment Detection |
 | `mios-gpu-intel.service` | `usr/lib/systemd/system` | MiOS' Intel/AMD iGPU Container Plumbing (i915/xe/amdgpu) |
@@ -120,6 +122,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
+| `mios-ide-web.socket` | `usr/lib/systemd/system` | MiOS' IDE address behind the MiOS sign-in |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-cluster-config.service` | `usr/lib/systemd/system` | MiOS' K3s cluster role projection ([k3s.cluster]) |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
@@ -315,5 +318,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (307 unit(s)) -->
+<!-- derived from tracked unit files (310 unit(s)) -->
 <!-- /MIOS-GEN:units -->

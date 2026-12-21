@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14434 keys.
+Registry total: 14453 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 191 | `MIOS_SECURITY_` |
+| `security` | 192 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -98,7 +98,7 @@ Registry total: 14434 keys.
 | `ai_tag` | 3 | `MIOS_AI_TAG_` |
 | `aihints` | 3 | `MIOS_AIHINTS_` |
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
-| `shared_login` | 24 | `MIOS_SHARED_LOGIN_` |
+| `shared_login` | 25 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
 | `mcp` | 199 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
@@ -167,7 +167,7 @@ Registry total: 14434 keys.
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
 | `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 54 | `MIOS_IDE_` |
+| `ide` | 55 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 574 | `MIOS_KEYBINDINGS_` |
@@ -217,7 +217,7 @@ Registry total: 14434 keys.
 | `vfio` | 8 | `MIOS_VFIO_` |
 | `cockpit` | 3 | `MIOS_COCKPIT_` |
 | `headscale` | 5 | `MIOS_HEADSCALE_` |
-| `tailscale` | 226 | `MIOS_TAILSCALE_` |
+| `tailscale` | 225 | `MIOS_TAILSCALE_` |
 | `greenboot` | 13 | `MIOS_GREENBOOT_` |
 | `aliases` | 2 | `MIOS_ALIASES_` |
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |
@@ -306,7 +306,7 @@ Registry total: 14434 keys.
 | `presets` | 4 | `MIOS_PRESETS_` |
 | `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
 | `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 514 | `MIOS_USER_UNITS_` |
+| `user_units` | 531 | `MIOS_USER_UNITS_` |
 | `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->

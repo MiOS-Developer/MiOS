@@ -104,6 +104,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-desktop-launch` | Native desktop dispatch adapter. Return the requested app's executable-start receipt; never wait for a GUI lifetime or repeat an unknown dispatch. |
 | `usr/libexec/mios/mios-dev-agents` | Provisions the agent catalog inside the development container only. |
 | `usr/libexec/mios/mios-diff-audit` | The operator-facing `mios diff audit` verb backend (ADR-0018, task_3213): review, approve or reject the boot-cycle diffs accrued by mios-diff-accrue and stage the approved ones for the image bake.... |
+| `usr/libexec/mios/mios-diff-snapshot` | Pre-shutdown/reboot hook that captures redacted, bounded configuration and git diff snapshots into /var/lib/mios/snapshots/boot-diffs (0700/0600, atomic publish, rotation, fail-open). |
 | `usr/libexec/mios/mios-directory-lookup` | Provides high-speed (<100ms) retrieval of the pgvector-cached directory map (parameterized pg via mios-db --pg-json) to allow agents to perform rapid file/directory lookups and navigation instead of... |
 | `usr/libexec/mios/mios-discord-send` | Python script for sending deterministic Discord messages or DMs to specific users/channels, providing the orchestrator with real-time success/failure JSON results instead of hallucinated outcomes. |
 | `usr/libexec/mios/mios-discord-status` | Diagnostic script for the Hermes-Agent Discord integration that validates token validity, API connectivity, and configuration completeness to help agents and operators troubleshoot Discord... |
@@ -111,8 +112,8 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-docgen` | A headless document generation engine using Pandoc and LibreOffice to convert markdown/text into office binaries (docx, pptx, xlsx, pdf) or perform format conversions, gated by the... |
 | `usr/libexec/mios/mios-docs-index` | Generates a unified index of all system documentation (.md files) across MiOS directories to allow agents to discover and selectively load specific documentation into context via grep or direct path... |
 | `usr/libexec/mios/mios-doctor` | A diagnostic tool for identifying system-level failures in MiOS, checking sudo permissions, hermes-agent status, and mount-namespace escapability to troubleshoot environment issues. |
-| `usr/libexec/mios/mios-dotfiles` | The operator-facing `mios dotfiles` verb backend (ADR-0010) -- projects |
-| `usr/libexec/mios/mios-dotfiles-render` | The GLOBAL runtime theme + dotfiles projector -- renders EVERY committed theme surface (the btop theme, oh-my-posh, quickshell, fastfetch, the app-shell CSS, the terminal OSC fallbacks) from the... |
+| `usr/libexec/mios/mios-dotfiles` | Compatibility command for the authoritative `miosd dotfiles` dispatcher; Python projector selection is governed by [migration].use_rust_projector/[migration].rust_surfaces. |
+| `usr/libexec/mios/mios-dotfiles-render` | Python transition backend for the authoritative miosd dotfiles projector; [migration].use_rust_projector routes every surface and [migration].rust_surfaces routes named surface-only calls, with... |
 | `usr/libexec/mios/mios-egpu-hotplug` | Dynamic Thunderbolt/USB4 eGPU and PCIe accelerator hotplug handler and CDI refresher (task_439). |
 | `usr/libexec/mios/mios-env-probe` | Captures and formats the system's hardware, service status, and configuration facts into brief, full, or machine-readable formats to provide the Hermes agent with deterministic environmental context. |
 | `usr/libexec/mios/mios-env-snapshot` | Thin glue for the env-baseline projection: prints the sealed snapshot of the resolved MIOS_* environment (one escaped KEY=value per line) by exec'ing the native `mios-gen env-snapshot`, which owns... |
@@ -240,7 +241,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-rdp` | [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once;... |
 | `usr/libexec/mios/mios-rdp-rfb-bridge` | [remote.rdp] RFB bridge + remote-display manager between xrdp's libvnc (RFB 3.3, server-chosen security) and wayvnc/neatvnc (RFB 3.8). Per RDP attach it starts a wayvnc child; mode "virtual" first... |
 | `usr/libexec/mios/mios-registry` | WS-A17 read-mostly local package-registry CLI. `list` prints the materialized package index, `verify` checks the committed registry.json is in sync with the live SSOT (exit 1 on drift, used by the... |
-| `usr/libexec/mios/mios-registry-config` | Renders [registry] from mios.toml into containers registries.conf.d mirrors and containers.conf.d pull retries, and wraps service pulls with bounded retry and a rate-limit recovery policy; never... |
+| `usr/libexec/mios/mios-registry-config` | Renders [registry] from mios.toml and install-time mirror/auth env into containers registries.conf.d mirrors and containers.conf.d pull retries, and wraps service pulls and registry probes with... |
 | `usr/libexec/mios/mios-remember` | Active-memory write interface for agents to store/update/delete durable facts in the Postgres+pgvector agent_memory table, scoped global/agent:<name>/conversation:<id>. WS-A3: every write is... |
 | `usr/libexec/mios/mios-remote` | Executes the local agent CLI with remote-control mode enabled to allow mobile-to-host session syncing, providing a persistent mobile-driven development loop for MiOS. |
 | `usr/libexec/mios/mios-resolve-latest` | Always-latest container image resolver. Reads the sidecar image refs from the mios.toml [image.sidecars] SSOT (never a hand-mirrored list), resolves each to its registry digest, and appends the... |
@@ -277,7 +278,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-suggestion-refresh` | Refreshes OWUI's ui.prompt_suggestions by analyzing MiOS state (kanban, daemon nudges, recent intents) via a refine model to generate 5-28 context-aware starter chips for the operator. |
 | `usr/libexec/mios/mios-summarize` | Provides tiered summarization (L0/L1/L2) via a local LLM on the CPU-bound light lane to generate concise abstracts and structured overviews for efficient document indexing and navigation. |
 | `usr/libexec/mios/mios-swarm-pack-firstboot` | Arms declared dedicated CUDA nodes from the resolved SSOT, validates model containment and aggregate VRAM, and publishes per-instance environment only for ready OpenAI model identities. CPU/light and... |
-| `usr/libexec/mios/mios-sync-theme` | Regenerates the /etc/mios/theme/ bridge (theme.json + mios-theme.css) |
+| `usr/libexec/mios/mios-sync-theme` | Legacy theme refresh helper; miosd dotfiles is authoritative for system dotfiles, with [migration].use_rust_projector/[migration].rust_surfaces selecting Rust projection. This helper still refreshes... |
 | `usr/libexec/mios/mios-sync-to-root` | Applies the code-server / war-room workspace (an ext4 replica of the MiOS |
 | `usr/libexec/mios/mios-sync-toml` | Projects the canonical-owned, drift-prone sections of mios.toml into the two |
 | `usr/libexec/mios/mios-sys-env` | Provides a shared, persistent snapshot of hardware, services, and app inventory in pgvector, allowing agents to query current system state via the `sys_env` table instead of performing live probes. |
@@ -328,7 +329,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 298 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 299 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
@@ -366,7 +367,7 @@ is generated, its generator is here.
 | `tools/mios-unit-oracle.py` | Python reference renderer for [units.*]; the oracle the Rust mios-unit-gen differential suite diffs against. |
 | `tools/mios-unit-ref.py` | Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33-generate-quadlets.sh... |
 | `tools/mios_port_keys.py` | The one derivation of the numeric [ports] keys that the service-url gate (tools/check-runtime.py) and the port-binding gate (tools/check-ssot.py) both count. |
-| `tools/mios_tracked.py` | Lists tracked files for a gate, raising when git could not answer -- an empty listing is never reported as a clean corpus. |
+| `tools/mios_tracked.py` | Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules). |
 | `tools/namespace-bijection.py` | Fails when one MIOS_* env name is derived from two distinct SSOT dotted paths, unless allowlisted. |
 | `tools/pipe-parity-check.py` | Drift check helper for verifying surface parity and one-way imports. |
 | `tools/projection_consumers.py` | Law 8 consumer leg -- runs the validator each [laws.projection_registry] row names on that row's rendered output; driven only by the SSOT tables. |
@@ -395,6 +396,7 @@ is generated, its generator is here.
 | `tools/test_monitor_ports.py` | mios-mon service dots read the procfs LISTEN table instead of connecting to every [ports] service each refresh (a connect probe made xrdp fork and log a failed handshake every 3 s). |
 | `tools/test_monitor_runtime.py` | Verify actual monitor lifecycle restores caller signal handlers before launching another terminal client, including real Linux Textual stale-handler failure. |
 | `tools/test_native_generator_dispatch.py` | Exercise real native management/generator dispatch without retired Python scripts. |
+| `tools/test_pipefail_discipline.py` | Deterministic static and behavioral two-sided regression tests for shell pipefail masking (task_2436 / task_00000002C3S8RMCX4ZK46NW30V): ensures fixed automation/test pipelines propagate upstream... |
 | `tools/test_rdp_priv_unit.py` | mios-rdp-priv@.service must keep CAP_SYS_PTRACE in its bounding set (TLS-KEY reads the caller's /proc/<pid>/exe, owned by the operator) while ptrace(2) stays outside its syscall filter. |
 | `tools/test_read-ssot-key.py` | Sibling test for tools/read-ssot-key.py; proves an absent key exits non-zero instead of printing a default. |
 | `tools/test_render-mios-workspace-agent.py` | Sibling unit tests for tools/render-mios-workspace-agent.py: per-CLI agent schemas (Vibe keys, Codex fields, Claude role frontmatter), subagents.json projection, single-source routing injection and... |
@@ -406,7 +408,7 @@ is generated, its generator is here.
 | `tools/verb-template-check.py` | Validates verb command templates against declared verb arguments and synonyms at build time. |
 | `tools/verify-images.py` | Verifies the built deployment artifacts against the SSOT format matrix; an empty or partial build tree is a failure that names the formats that produced nothing. |
 
-<!-- derived from the AI-hint headers of 66 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 67 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -495,7 +497,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pdp.py` | Re-export shim for mios_pipe.access.pdp |
 | `usr/lib/mios/agent-pipe/mios_persona.py` | Dynamic agent persona synthesis based on task domain classification. |
 | `usr/lib/mios/agent-pipe/mios_pg.py` | Re-export shim for mios_pipe.memory.pg |
-| `usr/lib/mios/agent-pipe/mios_pg_events.py` | MiOS system and orchestration module providing mios pg events capabilities. |
+| `usr/lib/mios/agent-pipe/mios_pg_events.py` | PostgreSQL LISTEN/NOTIFY reactive event bus with channel allowlist validation, secret-free payload parsing, bounded reconnect backoff, and fail-open polling fallback for background daemons (task_286,... |
 | `usr/lib/mios/agent-pipe/mios_pipe/__init__.py` | root of mios_pipe package. Sanitizes empty MIOS_* env vars on import so |
 | `usr/lib/mios/agent-pipe/mios_pipe/access/__init__.py` | access manager package |
 | `usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py` | WS-9 out-of-process policy-arbiter DECISION core. Pure-stdlib verdict logic the mios-policy-arbiter service uses to answer the agent-pipe's... |
@@ -746,67 +748,67 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/server.py` | FastAPI gateway service on the `agent_pipe` port that routes, dispatches, and proxies chat/embedding requests from external interfaces (Discord, Slack) to th... |
 | `usr/lib/mios/agent-pipe/sse_streamer.py` | MiOS system and orchestration module providing sse streamer capabilities. |
 | `usr/lib/mios/agent-pipe/test_lora_endpoints.py` | Standalone assert-script unit test for LoRA list/load endpoints (CONV-06): enabled only when [ai].heavy_engine = vllm. |
-| `usr/lib/mios/agent-pipe/test_mios_a2a.py` | Stdlib unit test for the extracted A2A federation publish surface (mios_a2a). |
+| `usr/lib/mios/agent-pipe/test_mios_a2a.py` | Stdlib unit tests for mios_a2a (A2A federation publish surface). |
 | `usr/lib/mios/agent-pipe/test_mios_a2a_client.py` | Stdlib unit test for the extracted A2A peer-client consumer half (mios_a2a_client). |
 | `usr/lib/mios/agent-pipe/test_mios_a2a_delegation.py` | Unit test for mios_a2a_delegation.py |
 | `usr/lib/mios/agent-pipe/test_mios_a2a_payload.py` | Stdlib unit test for A2A identity-aware delegation -- reasoning-profile AgentCard metadata, semantic-frame payload negotiation between capable peers, and text fallback on legacy endpoints. |
-| `usr/lib/mios/agent-pipe/test_mios_a2a_principal.py` | Standalone assert-script unit test for mios_a2a_principal (#60 WS-6 signed A2A delegation principal). Pure stdlib, no ... |
-| `usr/lib/mios/agent-pipe/test_mios_aci.py` | Standalone unit test for the mios_aci.normalize_output function to verify that ACI output truncation, labeling, and head/tail preservation logic corre... |
-| `usr/lib/mios/agent-pipe/test_mios_agent_call.py` | Stdlib assert-script for mios_agent_call. Stubs every injected dep (no |
+| `usr/lib/mios/agent-pipe/test_mios_a2a_principal.py` | Stdlib unit tests for mios_a2a_principal (signed A2A delegation principal helpers). |
+| `usr/lib/mios/agent-pipe/test_mios_aci.py` | Stdlib unit tests for mios_aci.normalize_output (ACI truncation and labeling). |
+| `usr/lib/mios/agent-pipe/test_mios_agent_call.py` | Offline unit tests for mios_agent_call (request assembly and response normalization). |
 | `usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py` | The agent relay keeps its state in a writable directory. |
 | `usr/lib/mios/agent-pipe/test_mios_agent_selector.py` | Selector routing checks using stand-in executables; no agent is started. |
 | `usr/lib/mios/agent-pipe/test_mios_agent_tui.py` | Exercise the actual unified MiOS Monitor at compact, portrait and desktop sizes, including selection, resize and refresh failures. |
-| `usr/lib/mios/agent-pipe/test_mios_agentreg.py` | Standalone assert-script unit test for mios_agentreg (R3 agent/node registry builders). Pure stdlib, no server.py/DB/pytest. |
+| `usr/lib/mios/agent-pipe/test_mios_agentreg.py` | Stdlib unit tests for mios_agentreg (R3 agent and node registry builders). |
 | `usr/lib/mios/agent-pipe/test_mios_allowlist.py` | Offline regression test for the Agent Pipe security host allowlist parser and SSOT wiring. |
-| `usr/lib/mios/agent-pipe/test_mios_arbiter.py` | Standalone assert-script unit test for mios_arbiter (WS-9 out-of-process policy-arbiter decision core). Pure stdlib, no serv... |
+| `usr/lib/mios/agent-pipe/test_mios_arbiter.py` | Stdlib unit tests for mios_arbiter (WS-9 out-of-process policy-arbiter core). |
 | `usr/lib/mios/agent-pipe/test_mios_argval.py` | Sibling unit test for the mios_argval python module, ensuring compliance with drift-check 11. |
 | `usr/lib/mios/agent-pipe/test_mios_ast_diff.py` | Unit and regression test suite for Tree-Sitter & Structural AST diff engine and 2-peer review gating. |
 | `usr/lib/mios/agent-pipe/test_mios_audio_tts.py` | Sibling unit test for the mios_audio_tts python module: the piper HTTP client must POST piper1-gpl's /synthesize request shape and decode the WAV it returns. |
-| `usr/lib/mios/agent-pipe/test_mios_audit.py` | Unit tests for mios_audit, the SEC-03 SHA-256 tamper-evident event-bus hash chain. |
-| `usr/lib/mios/agent-pipe/test_mios_batch.py` | Standalone assert-script unit test for mios_batch (WS-A6 batch coalescing). Stdlib + asyncio, no DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_bench.py` | Standalone assert-script unit test for mios_bench (agentic-capability benchmark scoring core). Pure stdlib, no server.py/DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_blades.py` | Standalone assert-script unit test for mios_blades (V4/V5 blade topology + AI-related: ./mios_blades.py, ./mios_config.py, ./... |
-| `usr/lib/mios/agent-pipe/test_mios_capreg.py` | Standalone assert-script unit test for mios_capreg (WS-2 unified RBAC-filtered capability manifest). Pure stdlib, no server.py/DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_chat.py` | Routing-PRECEDENCE gate for the extracted chat-completions router-brain |
+| `usr/lib/mios/agent-pipe/test_mios_audit.py` | Unit tests for mios_audit (SEC-03 SHA-256 tamper-evident event-bus hash chain). |
+| `usr/lib/mios/agent-pipe/test_mios_batch.py` | Stdlib asyncio unit tests for mios_batch (WS-A6 batch coalescing). |
+| `usr/lib/mios/agent-pipe/test_mios_bench.py` | Stdlib unit tests for mios_bench (pass@k, pass^k, and CLASSic benchmark scoring). |
+| `usr/lib/mios/agent-pipe/test_mios_blades.py` | Stdlib unit tests for mios_blades (V4/V5 blade topology and admission capacity). |
+| `usr/lib/mios/agent-pipe/test_mios_capreg.py` | Stdlib unit tests for mios_capreg (WS-2 RBAC-filtered capability manifest). |
+| `usr/lib/mios/agent-pipe/test_mios_chat.py` | Routing-precedence unit tests for mios_chat.chat_completions_logic (refactor R12). |
 | `usr/lib/mios/agent-pipe/test_mios_classify.py` | Stdlib unit tests for mios_classify (layer-1 micro-LLM classifiers). |
 | `usr/lib/mios/agent-pipe/test_mios_clusterhealth.py` | Stdlib unit test for mios_clusterhealth -- the cluster/scheduler/health route LOGIC extracted VERBATIM from server.py (refactor ROUTE-SURFACE wave). |
-| `usr/lib/mios/agent-pipe/test_mios_codemode.py` | Standalone unit test for mios_codemode logic to verify language normalization, timeout clamping, and session ID generation without requiring the ... |
+| `usr/lib/mios/agent-pipe/test_mios_codemode.py` | Stdlib unit tests for mios_codemode (language normalization and timeout clamping). |
 | `usr/lib/mios/agent-pipe/test_mios_coderun_lifecycle.py` | Isolated coderun lifecycle checks for per-user paths, generated Quadlets, snapshots and broker socket contexts. |
-| `usr/lib/mios/agent-pipe/test_mios_cold_evict.py` | Standalone assert-script unit test for mios_cold_evict (CONV-09). |
-| `usr/lib/mios/agent-pipe/test_mios_compact.py` | Standalone assert-script unit test for mios_compact (WS-A5 rolling-summary compaction planner). Pure stdlib, no server.py/DB/pytest. |
+| `usr/lib/mios/agent-pipe/test_mios_cold_evict.py` | Stdlib unit tests for mios_cold_evict (CONV-09 cold-eviction lifecycle). |
+| `usr/lib/mios/agent-pipe/test_mios_compact.py` | Stdlib unit tests for mios_compact (WS-A5 rolling-summary compaction planner). |
 | `usr/lib/mios/agent-pipe/test_mios_conductor.py` | Offline checks for typed, shell-free conductor steps. |
 | `usr/lib/mios/agent-pipe/test_mios_config.py` | Standalone assert-script unit test for mios_config (refactor WS R1 config-constants extraction). Pure stdlib, no server.py/DB... |
-| `usr/lib/mios/agent-pipe/test_mios_cost.py` | Standalone assert-script unit test for mios_cost (WS-RES-GOV cost/energy accounting, CLASSic Cost axis). Pure stdlib, no server.py/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_council_diversity.py` | Stdlib offline unit tests for mios_council_diversity -- the council input-diversity gate (task_47 RouteMoA GAP-1) + confidence-aware aggre... |
-| `usr/lib/mios/agent-pipe/test_mios_crl.py` | Standalone assert-script unit test for mios_crl (WS-A10 cert/token revocation list). Pure stdlib, no server.py/DB/pytest/network. |
-| `usr/lib/mios/agent-pipe/test_mios_ctxpack.py` | Standalone assert-script unit test for mios_ctxpack (WS-A5 priority token-budget packer). Pure stdlib, no server.py/DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_cua.py` | Standalone assert-script unit test for mios_cua (WS-8 perceive->act->verify computer-use loop core). Pure stdlib, no server.py/VLM/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_daemons.py` | stdlib unit test for mios_daemons -- single-iteration behaviour of the |
-| `usr/lib/mios/agent-pipe/test_mios_dag_exec.py` | Stdlib assert-test for mios_dag_exec (refactor R8 DAG execution wave). |
-| `usr/lib/mios/agent-pipe/test_mios_dci.py` | Standalone assert-script unit test for mios_dci (refactor R6 DCI extraction). Pure stdlib, no server.py/DB/httpx-network/pytest. |
+| `usr/lib/mios/agent-pipe/test_mios_cost.py` | Stdlib unit tests for mios_cost (WS-RES-GOV cost and energy accounting). |
+| `usr/lib/mios/agent-pipe/test_mios_council_diversity.py` | Stdlib unit tests for mios_council_diversity (diversity gate and aggregation). |
+| `usr/lib/mios/agent-pipe/test_mios_crl.py` | Stdlib unit tests for mios_crl (WS-A10 token and certificate revocation list). |
+| `usr/lib/mios/agent-pipe/test_mios_ctxpack.py` | Stdlib unit tests for mios_ctxpack (WS-A5 priority token-budget packer). |
+| `usr/lib/mios/agent-pipe/test_mios_cua.py` | Stdlib unit tests for mios_cua (WS-8 perceive-act-verify computer-use core). |
+| `usr/lib/mios/agent-pipe/test_mios_daemons.py` | Stdlib unit tests for mios_daemons (single-iteration background loop behaviour). |
+| `usr/lib/mios/agent-pipe/test_mios_dag_exec.py` | Offline unit tests for mios_dag_exec (refactor R8 DAG execution wave). |
+| `usr/lib/mios/agent-pipe/test_mios_dci.py` | Stdlib unit tests for mios_dci (refactor R6 DCI extraction). |
 | `usr/lib/mios/agent-pipe/test_mios_deliberate.py` | Standalone unit test for mios_deliberate sibling module. |
 | `usr/lib/mios/agent-pipe/test_mios_devices.py` | Signing a device in to the Portal without a password, through the real server with the sign-in's tables on SQLite: who gets in, who may allow it, how a lost device is locked, and attacks on all of it... |
-| `usr/lib/mios/agent-pipe/test_mios_dispatch.py` | Offline stdlib-assert test for mios_dispatch (the verb->bash dispatch chokepoint). |
-| `usr/lib/mios/agent-pipe/test_mios_dispatcher.py` | Standalone assert-script unit test for mios_dispatcher (WS-A11/WS-3 decomposition Stage 1c: the pure mode Dispatcher) + i... |
+| `usr/lib/mios/agent-pipe/test_mios_dispatch.py` | Offline stdlib unit tests for mios_dispatch (verb-to-bash dispatch chokepoint). |
+| `usr/lib/mios/agent-pipe/test_mios_dispatcher.py` | Stdlib unit tests for mios_dispatcher (WS-A11/WS-3 Stage 1c mode dispatcher). |
 | `usr/lib/mios/agent-pipe/test_mios_drain_handler.py` | Standalone unit test for mios_drain_handler sibling module. |
 | `usr/lib/mios/agent-pipe/test_mios_embed_backfill.py` | Standalone assert-script unit test for mios_embed_backfill (WS-A2 embedding-version hygiene). |
 | `usr/lib/mios/agent-pipe/test_mios_embedgate.py` | Stdlib unit test for mios_pipe.routing.embedgate -- embedding concurrency cap and chat-first yielding. |
-| `usr/lib/mios/agent-pipe/test_mios_endpoints.py` | Standalone assert-script unit test for mios_endpoints (refactor R-wave leaf extraction). Pure stdlib, no server.py/DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_evict.py` | Standalone assert-script unit test for mios_evict (WS-A3 parameterized-pg eviction). Pure stdlib, no server.py/DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_fanout.py` | Standalone assert-script unit test for mios_fanout (council/swarm fan-out SELECTION; de-hardcoded to model-driven relevance).... |
-| `usr/lib/mios/agent-pipe/test_mios_firewall.py` | Standalone stdlib assert-script for mios_firewall (the provenance-taint + Semantic Firewall plane). |
+| `usr/lib/mios/agent-pipe/test_mios_endpoints.py` | Stdlib unit tests for mios_endpoints (refactor R-wave leaf extraction). |
+| `usr/lib/mios/agent-pipe/test_mios_evict.py` | Stdlib unit tests for mios_evict (WS-A3 parameterized-pg eviction cutover). |
+| `usr/lib/mios/agent-pipe/test_mios_fanout.py` | Stdlib unit tests for mios_fanout (model-driven council and swarm selection). |
+| `usr/lib/mios/agent-pipe/test_mios_firewall.py` | Stdlib unit tests for mios_firewall (provenance-taint and semantic firewall). |
 | `usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py` | Regression checks for fleet image runtime ownership, service recipes and the bounded Firecrawl ELF repair. |
-| `usr/lib/mios/agent-pipe/test_mios_gateway_queue.py` | Standalone assert-script unit test for mios_gateway_queue (CONV-03). |
-| `usr/lib/mios/agent-pipe/test_mios_gossip.py` | Standalone assert-script unit test for mios_gossip (WS-A18 epidemic-gossip + SWIM anti-entropy discovery core). Pure stdlib, ... |
-| `usr/lib/mios/agent-pipe/test_mios_grounding.py` | Standalone assert-script unit test for mios_grounding (refactor R2 leaf extraction of the per-turn ENV-GROUNDING cluster).... |
-| `usr/lib/mios/agent-pipe/test_mios_hitl.py` | Standalone unit test for mios_hitl to verify deterministic logic for Human-In-The-Loop (HITL) decision gating, scope parsing, and action blocking wit... |
-| `usr/lib/mios/agent-pipe/test_mios_hitlflow.py` | Stdlib assert-script for mios_hitlflow (R7 security wave) -- the HITL |
-| `usr/lib/mios/agent-pipe/test_mios_hopbudget.py` | Standalone assert-script unit test for mios_hopbudget (WS-4 hop-budget guard + effort scaling). Pure stdlib, no server.py/... |
-| `usr/lib/mios/agent-pipe/test_mios_http_caps.py` | Stdlib unit test for mios_http_caps -- the advertised-surface / capability route LOGIC extracted from server.py (refactor R-CAPS). |
+| `usr/lib/mios/agent-pipe/test_mios_gateway_queue.py` | Stdlib unit tests for mios_gateway_queue (CONV-03 gateway queueing). |
+| `usr/lib/mios/agent-pipe/test_mios_gossip.py` | Stdlib unit tests for mios_gossip (WS-A18 epidemic-gossip and SWIM discovery). |
+| `usr/lib/mios/agent-pipe/test_mios_grounding.py` | Stdlib unit tests for mios_grounding (refactor R2 per-turn env grounding). |
+| `usr/lib/mios/agent-pipe/test_mios_hitl.py` | Stdlib unit tests for mios_hitl (WS-6 HITL decision gating and scope parsing). |
+| `usr/lib/mios/agent-pipe/test_mios_hitlflow.py` | Stdlib unit tests for mios_hitlflow (R7 security wave HITL approval flow). |
+| `usr/lib/mios/agent-pipe/test_mios_hopbudget.py` | Stdlib unit tests for mios_hopbudget (WS-4 hop-budget guard and effort scaling). |
+| `usr/lib/mios/agent-pipe/test_mios_http_caps.py` | Stdlib unit tests for mios_http_caps (R-CAPS advertised capability route logic). |
 | `usr/lib/mios/agent-pipe/test_mios_httpx.py` | Unit test for mios_httpx.py |
-| `usr/lib/mios/agent-pipe/test_mios_interop.py` | Standalone assert-script unit test for mios_interop (WS-11 3-projection: the A2A skill shape). Pure stdlib, no server.py/DB/pytest. |
-| `usr/lib/mios/agent-pipe/test_mios_jsonsalvage.py` | Standalone assert-script unit test for mios_jsonsalvage.loads_lenient (lenient JSON-grammar salvage for small-model outp... |
-| `usr/lib/mios/agent-pipe/test_mios_kernel.py` | Standalone assert-script unit test for mios_kernel (WS-A11/WS-3 decomposition Stage 1b: the pure Kernel facade). Pure stdlib ... |
+| `usr/lib/mios/agent-pipe/test_mios_interop.py` | Stdlib unit tests for mios_interop (WS-11 A2A skill 3-projection helpers). |
+| `usr/lib/mios/agent-pipe/test_mios_jsonsalvage.py` | Stdlib unit tests for mios_jsonsalvage.loads_lenient (lenient JSON salvage). |
+| `usr/lib/mios/agent-pipe/test_mios_kernel.py` | Stdlib unit tests for mios_kernel (WS-A11/WS-3 Stage 1b kernel facade). |
 | `usr/lib/mios/agent-pipe/test_mios_knowledge.py` | Standalone assert-script unit test for mios_knowledge (refactor R6 KNOWLEDGE-cluster extraction). Pure stdlib, no server.p... |
 | `usr/lib/mios/agent-pipe/test_mios_kv_compact.py` | Unit test for mios_kv_compact.py |
 | `usr/lib/mios/agent-pipe/test_mios_kvfork.py` | Standalone unit test for mios_kvfork to verify KV-cache fork primitives, ensuring filename sanitization, length capping, and fork validation logic ... |
@@ -876,7 +878,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_socket_activation.py` | Isolated socket-activation regression checks against the source server; TCP and UNIX peer credentials. |
 | `usr/lib/mios/agent-pipe/test_mios_sse.py` | SSE primitive and real-ASGI deferred-stream tests; no live model or database. |
 | `usr/lib/mios/agent-pipe/test_mios_stress.py` | Standalone unit test for mios_stress logic to verify percentile calculations, request aggregation, throttling logic, and concurrency ramping algori... |
-| `usr/lib/mios/agent-pipe/test_mios_subagent_sandbox.py` | Unit test for mios_subagent_sandbox.py |
+| `usr/lib/mios/agent-pipe/test_mios_subagent_sandbox.py` | Unit tests for mios_subagent_sandbox.py including path/symlink escapes, cap-drop, FD_CLOEXEC vs pass_fds credential handoff, and env/log scrubbing (task_3418). |
 | `usr/lib/mios/agent-pipe/test_mios_sunshine_cdi.py` | Isolated controls for user Sunshine CDI projection across GPU vendors. |
 | `usr/lib/mios/agent-pipe/test_mios_surface.py` | Canonical AST surface, atomic projector CLI and declared native generation tests, plus real FastAPI route parity without application lifespan. |
 | `usr/lib/mios/agent-pipe/test_mios_swarm.py` | stdlib assert-script gate for mios_swarm (the SWARM brain). Drives the |
