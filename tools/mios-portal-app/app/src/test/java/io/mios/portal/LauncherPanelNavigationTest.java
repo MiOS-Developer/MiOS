@@ -43,4 +43,16 @@ public final class LauncherPanelNavigationTest {
         assertFalse(nav.canCommit(DEVICES, HOME));
         assertTrue(nav.canCommit(DEVICES, DEVICES));
     }
+    @Test public void deadlineOnlyArmsForAnExistingPendingNavigationWhileVisibleAndResumed() {
+        LauncherPanelNavigation nav = new LauncherPanelNavigation();
+        assertFalse(nav.shouldArmDeadline(true, true, true));
+        nav.begin(HOME);
+        assertTrue(nav.shouldArmDeadline(true, true, true));
+        assertFalse(nav.shouldArmDeadline(false, true, true)); // Home panel hidden
+        assertFalse(nav.shouldArmDeadline(true, false, true)); // host backgrounded
+        assertTrue(nav.shouldArmDeadline(true, true, true)); // resume same navigation
+        assertFalse(nav.shouldArmDeadline(true, true, false)); // lifecycle is no longer loading
+        nav.commit(HOME);
+        assertFalse(nav.shouldArmDeadline(true, true, true));
+    }
 }

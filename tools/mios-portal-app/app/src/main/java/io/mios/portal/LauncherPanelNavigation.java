@@ -23,5 +23,9 @@ final class LauncherPanelNavigation {
 
     boolean shouldDeferHiddenNavigation(boolean visible) { return !visible && committed != null; }
 
+    boolean shouldArmDeadline(boolean open, boolean hostResumed, boolean loading) {
+        return open && hostResumed && loading && pending != null;
+    }
+
     boolean hasCommittedPage() { return committed != null; }
 }

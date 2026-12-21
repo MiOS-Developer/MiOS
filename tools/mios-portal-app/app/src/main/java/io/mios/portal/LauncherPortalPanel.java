@@ -53,7 +53,7 @@ final class LauncherPortalPanel extends LinearLayout {
     private int presentationGeneration;
     private final Runnable ensureContent = this::ensureContent;
     private final Runnable loadTimeout = () -> {
-        if (state != State.LOADING || browser == null) return;
+        if (!hasVisiblePendingLoad()) return;
         browser.stopLoading();
         fail(Failure.TIMEOUT);
     };
@@ -136,6 +136,7 @@ final class LauncherPortalPanel extends LinearLayout {
         if (state == State.IDLE || !homeUrl.equals(prefs.getPortalHomeUrl())) setState(State.LOADING);
         setVisibility(VISIBLE);
         syncBrowserLifecycle();
+        syncLoadDeadline();
         scheduleContent();
     }
 
@@ -144,15 +145,27 @@ final class LauncherPortalPanel extends LinearLayout {
         open = false;
         presentationGeneration++;
         removeCallbacks(ensureContent);
+        syncLoadDeadline();
         syncBrowserLifecycle();
         setVisibility(GONE);
     }
 
     void setHostResumed(boolean value) {
+        if (hostResumed == value) return;
         hostResumed = value;
+        syncLoadDeadline();
         syncBrowserLifecycle();
         if (value && open) scheduleContent();
         if (!value) removeCallbacks(ensureContent);
+    }
+
+    private boolean hasVisiblePendingLoad() {
+        return browser != null && navigation.shouldArmDeadline(open, hostResumed, state == State.LOADING);
+    }
+
+    private void syncLoadDeadline() {
+        removeCallbacks(loadTimeout);
+        if (hasVisiblePendingLoad()) postDelayed(loadTimeout, 20_000L);
     }
 
     private void scheduleContent() {
@@ -198,8 +211,7 @@ final class LauncherPortalPanel extends LinearLayout {
                 setState(State.LOADING);
                 browser.setBackgroundColor(tokens.pageBg | 0xff000000);
                 browser.loadUrl(homeUrl); // Retry starts a new explicit GET, never resubmits a form.
-                removeCallbacks(loadTimeout);
-                postDelayed(loadTimeout, 20_000L);
+                syncLoadDeadline();
             }
         } catch (RuntimeException unavailable) {
             destroyBrowser();
