@@ -1,4 +1,577 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/lib/mios/mios_db_config.py
+// AI-hint: Configuration as the database (mios-pgvector) and the layered mios.toml files hold it: which of them decides, one section or value, and the settings on which they differ.
+// AI-related: usr/lib/mios/mios_db_config.py, usr/libexec/mios/seed-db-config.py, usr/share/mios/postgres/schema-init.sql, usr/share/mios/mios.toml [ai].db_authoritative [settings_page].fixed
+//! With `[ai].db_authoritative` the database decides and the files stand in while it does not answer.
+//! Otherwise the files decide, and what the database holds differently is counted and logged.
+use crate::{
+    shared::mios_db_login::{login, url},
+    support::{at, Json, Outcome},
+};
+use mios_resolver::{
+    layers::{resolve_layer_paths, resolve_layer_paths_below_user},
+    merge::{deep_merge, deep_merge_table, normalize_mons_layer},
+};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{
+        mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
+    time::{Duration, Instant},
+};
+use toml::{Table, Value};
 
 pub const TOOLS: &[crate::Tool] = &[];
+
+const CONNECT_LIMIT: Duration = Duration::from_secs(2);
+const SETTINGS: &str =
+    "SELECT scope, key, value FROM config_kv ORDER BY layer ASC, scope ASC, key ASC";
+const DOMAINS: &str = "SELECT domain, json_build_object('desc', coalesce(description, ''),
+    'verbs', array_agg(verb_name ORDER BY verb_name))
+    FROM domain_verb GROUP BY domain, description ORDER BY domain";
+const VERBS: &str = "SELECT name, json_build_object('sig', sig, 'desc', desc_default,
+    'section', section, 'examples', examples, 'tier', tier, 'permission', permission, 'cmd', cmd,
+    'model_name', model_name, 'hidden', coalesce(hidden, false), 'aliases', aliases,
+    'conflict_group', conflict_group, 'parallel_limit', parallel_limit,
+    'max_result_chars', max_result_chars, 'params', params)
+    FROM verb ORDER BY name";
+/// Verb columns that leave the value of `[verbs._defaults]` alone when they are empty.
+const OPTIONAL: [&str; 6] = [
+    "section",
+    "examples",
+    "model_name",
+    "aliases",
+    "conflict_group",
+    "params",
+];
+
+type Attempt = Result<postgres::Client, postgres::Error>;
+type Cached = Mutex<Option<Arc<Value>>>;
+static FILES: Cached = Mutex::new(None);
+static DATABASE: Cached = Mutex::new(None);
+static DIVERGENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `ident`, when it is a plain SQL identifier and in `allowlist`.
+pub fn safe_ident<'a>(ident: &'a str, allowlist: &[impl AsRef<str>]) -> Outcome<&'a str> {
+    let plain = !ident.starts_with(|c: char| c.is_ascii_digit())
+        && !ident.is_empty()
+        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain {
+        return Err(format!("Invalid SQL identifier format: {ident:?}").into());
+    }
+    if !allowlist.iter().any(|known| known.as_ref() == ident) {
+        return Err(format!("SQL identifier {ident:?} not in schema allowlist").into());
+    }
+    Ok(ident)
+}
+
+/// How many settings the database was seen to hold differently from the files.
+pub fn get_divergences() -> usize {
+    lock(&DIVERGENT).len()
+}
+
+pub fn record_divergence(keys: impl IntoIterator<Item = String>) {
+    lock(&DIVERGENT).extend(keys);
+}
+
+/// Read the files and the database again at the next question.
+pub fn clear_cache() {
+    *lock(&FILES) = None;
+    *lock(&DATABASE) = None;
+}
+
+pub fn is_db_authoritative() -> bool {
+    if let Ok(text) = std::env::var("MIOS_DB_AUTHORITATIVE") {
+        return matches!(text.to_lowercase().as_str(), "true" | "1" | "yes");
+    }
+    let off = [
+        Value::Boolean(false),
+        Value::Integer(0),
+        Value::String(String::new()),
+    ];
+    at(&files(), "ai.db_authoritative").is_some_and(|value| !off.contains(value))
+}
+
+/// The whole configuration in the database, or None when it cannot be read or is empty. A failure is
+/// not remembered, so that a database that starts later is found.
+pub fn load_db_config() -> Option<Arc<Value>> {
+    let known = lock(&DATABASE).clone();
+    let data = match known {
+        Some(data) => data,
+        None => {
+            let data = Arc::new(read_database().ok()?);
+            *lock(&DATABASE) = Some(data.clone());
+            data
+        }
+    };
+    data.as_table()
+        .is_some_and(|table| !table.is_empty())
+        .then_some(data)
+}
+
+/// The table `name` (`a.b` for a table in a table); empty when there is none.
+pub fn section(name: &str) -> Table {
+    let pick = |data: &Value| {
+        let table = at(data, name).and_then(Value::as_table);
+        table.cloned().unwrap_or_default()
+    };
+    let Some(database) = load_db_config() else {
+        return pick(&files());
+    };
+    let theirs = pick(&database);
+    if is_db_authoritative() {
+        return theirs;
+    }
+    let ours = pick(&files());
+    if !theirs.is_empty() && !same(&Value::Table(ours.clone()), &Value::Table(theirs.clone())) {
+        let mut keys = BTreeSet::new();
+        divergent(&ours, &theirs, name, &mut keys);
+        if keys.is_empty() {
+            keys.insert(name.to_owned());
+        }
+        report(keys);
+    }
+    ours
+}
+
+/// The value of `key` in the table `sect`.
+pub fn get(sect: &str, key: &str) -> Option<Value> {
+    let pick = |data: &Value| at(data, sect)?.get(key).cloned();
+    let theirs = load_db_config().and_then(|database| pick(&database));
+    if theirs.is_some() && is_db_authoritative() {
+        return theirs;
+    }
+    let ours = pick(&files());
+    if let Some(theirs) = theirs {
+        if !ours.as_ref().is_some_and(|ours| same(ours, &theirs)) {
+            report([format!("{sect}.{key}")].into());
+        }
+    }
+    ours
+}
+
+/// Names the settings only: a value may be one that must not reach a log.
+fn report(keys: BTreeSet<String>) {
+    let names: Vec<_> = keys.iter().map(String::as_str).collect();
+    eprintln!(
+        "mios-db-config: the database and mios.toml differ on {}",
+        names.join(", ")
+    );
+    record_divergence(keys);
+}
+
+/// Equal, with the order of a list of plain values left out of account.
+fn same(a: &Value, b: &Value) -> bool {
+    fn ordered(value: &Value) -> Value {
+        match value {
+            Value::Table(table) => table
+                .iter()
+                .map(|(key, value)| (key.clone(), ordered(value)))
+                .collect::<Table>()
+                .into(),
+            Value::Array(rows) => {
+                let mut rows: Vec<_> = rows.iter().map(ordered).collect();
+                if !rows.iter().any(|row| row.is_table() || row.is_array()) {
+                    rows.sort_by_cached_key(Value::to_string);
+                }
+                rows.into()
+            }
+            other => other.clone(),
+        }
+    }
+    ordered(a) == ordered(b)
+}
+
+/// The dotted settings of `theirs` that `ours` lacks or has otherwise. Verbs have a comparison of their
+/// own, in the verb catalog.
+fn divergent(ours: &Table, theirs: &Table, prefix: &str, found: &mut BTreeSet<String>) {
+    for (key, their) in theirs.iter().filter(|row| row.0 != "verbs") {
+        let path = format!("{prefix}.{key}");
+        match (ours.get(key), their) {
+            (Some(Value::Table(our)), Value::Table(their)) => divergent(our, their, &path, found),
+            (Some(our), their) if same(our, their) => {}
+            _ => {
+                found.insert(path);
+            }
+        }
+    }
+}
+
+fn files() -> Arc<Value> {
+    let known = lock(&FILES).clone();
+    known.unwrap_or_else(|| {
+        let merged = Arc::new(read_files());
+        *lock(&FILES) = Some(merged.clone());
+        merged
+    })
+}
+
+/// Every layer, highest first. One that is broken or that this account may not read is left out.
+fn read_files() -> Value {
+    let lay = |over: &mut Value, paths: &[PathBuf]| {
+        for path in paths {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if let Ok(layer) = text.trim_start_matches('\u{feff}').parse::<Table>() {
+                let mut layer = Value::Table(layer);
+                normalize_mons_layer(&mut layer);
+                deep_merge(over, layer);
+            }
+        }
+    };
+    let below = resolve_layer_paths_below_user(None);
+    let mut trusted = Value::Table(Table::new());
+    lay(&mut trusted, &below);
+    let mut merged = trusted.clone();
+    let all = resolve_layer_paths(None);
+    lay(&mut merged, all.get(below.len()..).unwrap_or_default());
+    mios_resolver::palette::apply_named(&mut trusted);
+    mios_resolver::palette::apply_named(&mut merged);
+    keep_fixed(&mut merged, &trusted);
+    mios_resolver::ports::derive_ports(&mut merged);
+    merged
+}
+
+/// Put back each setting that only root decides (`[settings_page].fixed`) as the vendor and host layers
+/// have it, whatever a person's or a service's own file says.
+fn keep_fixed(merged: &mut Value, trusted: &Value) {
+    let fixed = at(trusted, "settings_page.fixed").and_then(Value::as_array);
+    let names = fixed.into_iter().flatten().filter_map(Value::as_str);
+    for dotted in ["settings_page"].into_iter().chain(names) {
+        let want = at(trusted, dotted);
+        let mut path = dotted.split('.');
+        let leaf = path.next_back().unwrap_or_default();
+        let mut node = Some(&mut *merged);
+        for part in path {
+            node = node.and_then(|node| {
+                let table = node.as_table_mut()?;
+                if want.is_some() && !table.get(part).is_some_and(Value::is_table) {
+                    table.insert(part.into(), Table::new().into());
+                }
+                table.get_mut(part)
+            });
+        }
+        if let Some(table) = node.and_then(Value::as_table_mut) {
+            match want {
+                Some(value) => table.insert(leaf.into(), value.clone()),
+                None => table.remove(leaf),
+            };
+        }
+    }
+}
+
+/// Connect within the limit. The driver's own limit ends with the TCP connection, and a server that then
+/// says nothing would hold us; such an attempt is waited for again next time instead of making another.
+/// Callers take turns, and one that waited while another gave up gives up too.
+fn connect(mut config: postgres::Config) -> Outcome<postgres::Client> {
+    static OPEN: Mutex<(Option<Receiver<Attempt>>, Option<Instant>)> = Mutex::new((None, None));
+    let asked = Instant::now();
+    let mut open = lock(&OPEN);
+    if open.1.is_some_and(|gave_up| gave_up >= asked) {
+        return Err("the database gives no answer".into());
+    }
+    // One that ended meanwhile is not used: its connection may be dead by now.
+    let waiting =
+        |answer: &Receiver<Attempt>| matches!(answer.try_recv(), Err(TryRecvError::Empty));
+    let answer = open.0.take().filter(waiting).unwrap_or_else(|| {
+        config.connect_timeout(CONNECT_LIMIT);
+        // A host that vanished ends the attempt in a minute, not in the two hours of the system's default.
+        config.keepalives_idle(Duration::from_secs(30));
+        config.keepalives_interval(Duration::from_secs(10));
+        config.keepalives_retries(3);
+        let (done, answer) = channel();
+        std::thread::spawn(move || {
+            let _ = done.send(config.connect(postgres::NoTls));
+        });
+        answer
+    });
+    match answer.recv_timeout(CONNECT_LIMIT) {
+        Ok(client) => Ok(client?),
+        Err(error) => {
+            open.1 = Some(Instant::now());
+            if error == RecvTimeoutError::Timeout {
+                open.0 = Some(answer);
+            }
+            Err(error.into())
+        }
+    }
+}
+
+fn read_database() -> Outcome<Value> {
+    let mut client = connect(url(&login()?).parse()?)?;
+    let value = |row: &postgres::Row, column: usize| -> Outcome<Json> {
+        let found: Option<postgres::types::Json<Json>> = row.try_get(column)?;
+        Ok(found.map_or(Json::Null, |json| json.0))
+    };
+    let settings = client.query(SETTINGS, &[])?;
+    let settings = settings
+        .iter()
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?, value(row, 2)?)));
+    let settings = settings.collect::<Outcome<_>>()?;
+    let mut named = |query: &str| -> Outcome<Vec<(String, Json)>> {
+        let rows = client.query(query, &[])?;
+        rows.iter()
+            .map(|row| Ok((row.try_get(0)?, value(row, 1)?)))
+            .collect()
+    };
+    build(settings, named(DOMAINS)?, named(VERBS)?)
+}
+
+/// One configuration of the rows of the three queries, the settings in the order of their layers.
+fn build(
+    settings: Vec<(String, String, Json)>,
+    domains: Vec<(String, Json)>,
+    verbs: Vec<(String, Json)>,
+) -> Outcome<Value> {
+    fn table<'a>(parent: &'a mut Table, key: &str) -> Outcome<&'a mut Table> {
+        let child = parent.entry(key).or_insert_with(|| Table::new().into());
+        Ok(child
+            .as_table_mut()
+            .ok_or_else(|| format!("{key} is not a table"))?)
+    }
+    let mut data = Table::new();
+    for (scope, key, value) in settings {
+        let layer = Table::from_iter([(key, to_toml(value))]);
+        deep_merge_table(table(&mut data, &scope)?, layer);
+    }
+    if !domains.is_empty() {
+        let known = table(table(&mut data, "routing")?, "domains")?;
+        known.extend(domains.into_iter().map(|row| (row.0, to_toml(row.1))));
+    }
+    if !verbs.is_empty() {
+        let known = table(&mut data, "verbs")?;
+        let defaults = match known.get("_defaults") {
+            Some(defaults) => defaults
+                .as_table()
+                .ok_or("verbs._defaults is not a table")?
+                .clone(),
+            None => Table::new(),
+        };
+        for (name, columns) in verbs {
+            let mut verb = defaults.clone();
+            let Json::Dict(columns) = columns else {
+                continue;
+            };
+            for (column, value) in columns {
+                let empty = match &value {
+                    Json::Null => true,
+                    Json::Str(text) => text.is_empty(),
+                    Json::List(rows) => rows.is_empty(),
+                    Json::Dict(rows) => rows.is_empty(),
+                    _ => false,
+                };
+                let unset = match column.as_str() {
+                    "cmd" => value == Json::Null,
+                    column => empty && OPTIONAL.contains(&column),
+                };
+                if !unset {
+                    verb.insert(column, to_toml(value));
+                }
+            }
+            known.insert(name, verb.into());
+        }
+    }
+    let mut data = Value::Table(data);
+    normalize_mons_layer(&mut data);
+    Ok(data)
+}
+
+/// TOML has no null, so a null is an empty text.
+fn to_toml(json: Json) -> Value {
+    match json {
+        Json::Null => Value::String(String::new()),
+        Json::Bool(value) => value.into(),
+        Json::Int(value) => value.into(),
+        Json::Float(value) => value.into(),
+        Json::Str(value) => value.into(),
+        Json::List(rows) => Value::Array(rows.into_iter().map(to_toml).collect()),
+        Json::Dict(rows) => Value::Table(
+            rows.into_iter()
+                .map(|(key, value)| (key, to_toml(value)))
+                .collect(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn database() -> Value {
+        let row = |scope: &str, key: &str, text: &str| {
+            (scope.into(), key.into(), Json::parse(text).unwrap())
+        };
+        let named = |name: &str, text: &str| (name.into(), Json::parse(text).unwrap());
+        build(
+            vec![
+                row("ai", "a", r#""db""#),
+                row("ai", "list", "[2, 1]"),
+                row("ai", "n", r#"{"k":1,"e":"old"}"#),
+                row("mcp", "port", "1"),
+                row("tamagotchi", "zoom", "2"),
+                row(
+                    "verbs",
+                    "_defaults",
+                    r#"{"tier":"rare","section":"Misc","cmd":"d"}"#,
+                ),
+                row("verbs", "find", r#"{"gone":1}"#),
+                row("ai", "a", r#""""#),
+                row("ai", "n", r#"{"e":"","m":[1.0]}"#),
+            ],
+            vec![named("files", r#"{"desc":"","verbs":["find","open"]}"#)],
+            vec![
+                named(
+                    "find",
+                    r#"{"sig":"find <q>","desc":"Find","section":"","examples":null,"tier":"common","permission":"read","cmd":null,"model_name":"","hidden":false,"aliases":[],"conflict_group":"","parallel_limit":2,"max_result_chars":0,"params":{}}"#,
+                ),
+                named(
+                    "open",
+                    r#"{"sig":"open <p>","desc":"Open","section":"Files","examples":["open x"],"tier":"common","permission":"write","cmd":"","model_name":"m","hidden":true,"aliases":["o"],"conflict_group":"fs","parallel_limit":0,"max_result_chars":10,"params":{"p":{"type":"path"}}}"#,
+                ),
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rows_make_the_configuration_python_makes_of_them() {
+        assert_eq!(
+            serde_json::to_value(database()).unwrap(),
+            json!({
+                "ai": {"a": "db", "list": [2, 1], "n": {"e": "old", "k": 1, "m": [1.0]}},
+                "mcp": {"port": 1},
+                "mons": {"zoom": 2},
+                "verbs": {
+                    "_defaults": {"cmd": "d", "tier": "rare", "section": "Misc"},
+                    "find": {"cmd": "d", "tier": "common", "section": "Misc", "sig": "find <q>",
+                        "desc": "Find", "permission": "read", "hidden": false, "parallel_limit": 2,
+                        "max_result_chars": 0},
+                    "open": {"cmd": "", "tier": "common", "section": "Files", "sig": "open <p>",
+                        "desc": "Open", "examples": ["open x"], "permission": "write",
+                        "model_name": "m", "hidden": true, "aliases": ["o"],
+                        "conflict_group": "fs", "parallel_limit": 0, "max_result_chars": 10,
+                        "params": {"p": {"type": "path"}}}
+                },
+                "routing": {"domains": {"files": {"desc": "", "verbs": ["find", "open"]}}}
+            })
+        );
+        let flat = vec![("routing".into(), "domains".into(), Json::Int(1))];
+        assert!(build(flat, vec![("files".into(), Json::Null)], vec![]).is_err());
+    }
+
+    #[test]
+    fn only_a_known_plain_identifier_is_safe() {
+        let known = ["user", "a b"];
+        assert_eq!(safe_ident("user", &known).unwrap(), "user");
+        for bad in ["1a", "a b", "", "x", "a\";--", "user\n"] {
+            assert!(safe_ident(bad, &known).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_silent_server_is_given_up_and_holds_one_connection() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        silent.set_nonblocking(true).unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let mut config = postgres::Config::new();
+        config.host("127.0.0.1").port(port).user("mios");
+        let begun = Instant::now();
+        std::thread::scope(|callers| {
+            for _ in 0..8 {
+                callers.spawn(|| assert!(connect(config.clone()).is_err()));
+            }
+        });
+        assert!(begun.elapsed() < 2 * CONNECT_LIMIT);
+        let held = silent.accept().unwrap();
+        assert!(connect(config.clone()).is_err());
+        assert!(silent.accept().is_err());
+        drop(held);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(connect(config).is_err());
+        assert!(silent.accept().is_ok());
+    }
+
+    /// Runs only in the processes the next test starts, because the settings are the environment's.
+    #[test]
+    #[ignore = "started by the_database_or_the_files_decide"]
+    fn answer() {
+        if std::env::var_os("MIOS_TEST_DATABASE").is_some() {
+            *lock(&DATABASE) = Some(Arc::new(database()));
+        }
+        let said = json!([
+            section("ai"),
+            section("mcp"),
+            section("guard"),
+            get("ai", "list"),
+            get("guard", "level"),
+            get("mons", "zoom"),
+            *lock(&DIVERGENT),
+        ]);
+        assert_eq!(get_divergences(), lock(&DIVERGENT).len());
+        println!("\n={said}");
+    }
+
+    #[test]
+    fn the_database_or_the_files_decide() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "usr/share/mios/mios.toml",
+            "[settings_page]\nfixed = ['guard.level', 'guard.extra']\n[guard]\nlevel = 1\n\
+             [ai]\na = 'file'\nlist = [1, 2]\n[mcp]\nport = 1\ntoken = 's3cret'\n",
+        );
+        write("etc/mios/mios.toml", "[broken\n");
+        write(
+            "home/mios/mios.toml",
+            "[guard]\nlevel = 9\nextra = 1\n[ai]\na = 'mine'\n",
+        );
+        let ask = |env: &[(&str, &str)]| {
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "--nocapture"])
+                .arg("shared::mios_db_config::tests::answer")
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap())
+                .env("MIOS_TOML_ROOT", root.path())
+                .env("XDG_CONFIG_HOME", root.path().join("home"))
+                .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
+                .env("MIOS_PORTS_PGVECTOR", "1")
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            let out = String::from_utf8(done.stdout).unwrap();
+            let line = out.lines().find_map(|line| line.strip_prefix('=')).unwrap();
+            let said: serde_json::Value = serde_json::from_str(line).unwrap();
+            (said, String::from_utf8(done.stderr).unwrap())
+        };
+        let files = |differ: serde_json::Value| {
+            json!([{"a": "mine", "list": [1, 2]}, {"port": 1, "token": "s3cret"}, {"level": 1},
+                [1, 2], 1, null, differ])
+        };
+
+        let (said, _) = ask(&[
+            ("MIOS_TEST_DATABASE", "1"),
+            ("MIOS_DB_AUTHORITATIVE", "Yes"),
+        ]);
+        let theirs = json!([{"a": "db", "list": [2, 1], "n": {"e": "old", "k": 1, "m": [1.0]}},
+            {"port": 1}, {}, [2, 1], 1, 2, []]);
+        assert_eq!(said, theirs);
+
+        let (said, log) = ask(&[("MIOS_TEST_DATABASE", "1")]);
+        assert_eq!(said, files(json!(["ai.a", "ai.n", "mcp", "mons.zoom"])));
+        assert!(
+            log.contains("ai.a, ai.n") && !log.contains("s3cret"),
+            "{log}"
+        );
+
+        let (said, _) = ask(&[("MIOS_DB_AUTHORITATIVE", "1")]);
+        assert_eq!(said, files(json!([])));
+    }
+}
