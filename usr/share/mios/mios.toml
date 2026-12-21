@@ -8923,6 +8923,27 @@ enabled = false                      # stays off until the P1 acceptance passes;
 # value the pad is named weakly by phys, else by its event node ("port:/dev/input/eventN").
 identity_sources = ["usb_serial", "uniq", "phys"]
 
+# --- The glass keyboard over a focused text field. `mios-inputd osk serve` (run by the shell's keyboard, OskBridge.qml)
+# holds the seat's input method (zwp_input_method_v2) and answers on $XDG_RUNTIME_DIR/<socket> whether a press belongs
+# to the keyboard: only while the keyboard is shown, a text field has the input method, and this user's graphical
+# session is the active one on its seat. Then the buttons below (the HAT folds into BTN_DPAD_*) drive the keyboard and
+# their releases follow them; a captured app, the Guide layer, an explicit session route and the console keep theirs.
+# No answer within request_timeout_ms leaves the button to the desktop. Plain arrow keys are never sent instead.
+[keybindings.global.controller.osk]
+enabled = true
+socket = "mios/osk.sock"             # under $XDG_RUNTIME_DIR
+request_timeout_ms = 40
+
+[keybindings.global.controller.osk.controls]
+BTN_DPAD_UP = "up"
+BTN_DPAD_DOWN = "down"
+BTN_DPAD_LEFT = "left"
+BTN_DPAD_RIGHT = "right"
+BTN_SOUTH = "activate"               # press the highlighted key
+BTN_EAST = "close"                   # hide the keyboard; A clicks again (the text field keeps its focus)
+BTN_WEST = "backspace"
+BTN_NORTH = "space"
+
 [routing]
 router_enable = true   # master switch; false = legacy full-surface behaviour
 # Context window mios-model-router advertises for every logical model on its /v1/models
@@ -31206,10 +31227,15 @@ live = true                       # live frames; false = one frame each time the
 max = 16                          # previews shown at most
 
 [desktop.dock.osk]
-enabled = true                    # the Phosh on-screen keyboard (stevia) nested at the bottom of the expanded dock, behind a toggle
+enabled = true                    # the MiOS glass keyboard (KeyboardLayout.qml, the one the Portal Android app ports): in the expanded dock behind a toggle, and over a focused text field
 show = "expanded+touch"           # default of the toggle per output until the user flips it (remembered per output in $XDG_STATE_HOME/mios/dock-state.json): expanded | touch | expanded+touch
 height_px = 220                   # keyboard height inside the dock
-command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # run through `mios-gen dock osk`, which places its layer surface inside the dock
+auto = false                      # open the keyboard when a text field takes focus on the local seat and no typing keyboard is attached (off until the live controller test passes; `quickshell ipc call osk toggle` works either way)
+overlay_height_fraction = 0.36    # the text-field keyboard's height as a fraction of its output's logical height
+overlay_max_width_px = 1400       # and its widest, centred on the output
+overlay_reserves_space = true     # windows move up above the keyboard so the field stays visible (false: it floats over them)
+nav_repeat_ms = [450, 45]         # a held d-pad direction on the keyboard: first repeat after, then every
+command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # retired: `mios-gen dock osk` (Stevia nested in the dock) is no longer started by the shell
 layer = "overlay"                 # the dock's layer
 namespace = "mios-dock"           # the dock's layer namespace: the dock's glass and yield rules apply to the keyboard too
 

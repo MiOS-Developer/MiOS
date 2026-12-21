@@ -158,6 +158,71 @@ pub struct ControllerConfig {
     /// Controllers assigned to explicit local or remote terminal panes.
     #[serde(default)]
     pub sessions: Vec<SessionRoute>,
+    /// [keybindings.global.controller.osk]: while the glass keyboard is shown over a focused text field, the listed
+    /// buttons (the HAT folds into BTN_DPAD_*) drive the keyboard instead of the desktop.
+    #[serde(default)]
+    pub osk: OskConfig,
+}
+/// [keybindings.global.controller.osk]. `mios-inputd osk serve` (the glass keyboard's input-method link) answers on
+/// `socket` whether a button press belongs to the keyboard right now; no answer within `request_timeout_ms` (or no
+/// keyboard) leaves the button to the desktop.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct OskConfig {
+    pub enabled: bool,
+    /// Relative to $XDG_RUNTIME_DIR.
+    pub socket: String,
+    pub request_timeout_ms: u64,
+    /// Button name -> keyboard control (crate::osk::Control names).
+    pub controls: BTreeMap<String, String>,
+}
+impl Default for OskConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            socket: "mios/osk.sock".into(),
+            request_timeout_ms: 40,
+            controls: BTreeMap::new(),
+        }
+    }
+}
+pub const OSK_CONTROLS: [&str; 8] = [
+    "up",
+    "down",
+    "left",
+    "right",
+    "activate",
+    "backspace",
+    "space",
+    "close",
+];
+impl OskConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let rel = std::path::Path::new(&self.socket);
+        if self.socket.is_empty()
+            || rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("controller.osk.socket: a relative path under $XDG_RUNTIME_DIR".into());
+        }
+        if !(1..=500).contains(&self.request_timeout_ms) {
+            return Err("controller.osk.request_timeout_ms must be 1..=500".into());
+        }
+        for (button, control) in &self.controls {
+            if crate::nav::button_code(button).is_none() {
+                return Err(format!("controller.osk.controls: unknown button {button}"));
+            }
+            if !OSK_CONTROLS.contains(&control.as_str()) {
+                return Err(format!(
+                    "controller.osk.controls.{button}: one of {}",
+                    OSK_CONTROLS.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 /// One per-driver quirk (O-7). `drivers` are kernel driver names (`/sys/class/input/eventN/device/device/driver`),
 /// `ids` are `vvvv:pppp` USB ids (hex); either matches. `remap` maps a reported code to the positional code: keys are
@@ -945,6 +1010,7 @@ impl GlobalConfig {
             }
         }
         self.vm.validate()?;
+        self.controller.osk.validate()?;
         let c = &self.controller;
         let tag_ok = |t: &str| {
             !t.is_empty()
@@ -2209,6 +2275,43 @@ BTN_TR2 = [250, 90]
             .is_ok(),
             "a quirk without remap is inert, not an error"
         );
+    }
+    /// [keybindings.global.controller.osk]: the vendor table maps the d-pad and the four face buttons to the glass
+    /// keyboard; an unknown button, an unknown control, an absolute or escaping socket path, a zero timeout or an unknown
+    /// key refuses the policy.
+    #[test]
+    fn the_keyboard_routing_table_ships_the_dpad_and_refuses_bad_entries() {
+        let (g, _) = vendor_with(|_| {}).unwrap();
+        let osk = &g.controller.osk;
+        assert!(osk.enabled);
+        assert_eq!(osk.socket, "mios/osk.sock");
+        let map = crate::osk::control_map(&osk.controls);
+        use crate::osk::Control::*;
+        for (code, c) in [(0x220, Up), (0x221, Down), (0x222, Left), (0x223, Right), (0x130, Activate), (0x131, Close)] {
+            assert_eq!(map.get(&code), Some(&c), "{code:#x}");
+        }
+        assert!(!map.contains_key(&0x13c), "Guide is never the keyboard's");
+        let set = |path: &'static [&'static str], value: toml::Value| {
+            move |v: &mut toml::Value| {
+                let mut t = controller(v);
+                for k in &path[..path.len() - 1] {
+                    t = t.entry(*k).or_insert_with(|| toml::Value::Table(Default::default())).as_table_mut().unwrap();
+                }
+                t.insert(path[path.len() - 1].into(), value);
+            }
+        };
+        let cases: Vec<(Box<dyn FnOnce(&mut toml::Value)>, &str)> = vec![
+            (Box::new(set(&["osk", "controls", "BTN_FOO"], "up".into())), "unknown button"),
+            (Box::new(set(&["osk", "controls", "BTN_SOUTH"], "click".into())), "one of up"),
+            (Box::new(set(&["osk", "socket"], "/run/x.sock".into())), "relative path"),
+            (Box::new(set(&["osk", "socket"], "../x.sock".into())), "relative path"),
+            (Box::new(set(&["osk", "request_timeout_ms"], 0.into())), "request_timeout_ms"),
+            (Box::new(set(&["osk", "grab"], true.into())), "unknown field"),
+        ];
+        for (i, (edit, why)) in cases.into_iter().enumerate() {
+            let e = vendor_with(edit).err().unwrap_or_else(|| panic!("case {i} accepted ({why})"));
+            assert!(e.contains(why), "case {i}: {e}");
+        }
     }
     /// [keybindings.global.controller.teleport]: teleport ships off with the documented source order, and a source
     /// name the daemon does not know, an empty list, a repeated source or an unknown key refuses the whole policy (as

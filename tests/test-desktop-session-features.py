@@ -204,9 +204,12 @@ class OnScreenKeyboard(unittest.TestCase):
             out.append(found.group(0) if found else "")
         return "\n".join(out)
 
-    def typed(self, char: str, key: str, **state) -> list[str]:
+    def typed(self, char: str, key: str, im_active=None, **state) -> list[str]:
         held = {"shiftActive": False, "capsActive": False, "ctrlActive": False, "altActive": False, "superActive": False, **state}
         script = "const sent = []; const Hyprland = { dispatch: e => sent.push(e) }; let targetInput = null;\n"
+        # imBridge: OskBridge.qml (the seat's input method), absent unless the case names its state.
+        script += ("let imBridge = null;\n" if im_active is None else
+                   "let imBridge = { active: %s, commit: t => sent.push('commit:' + t) };\n" % json.dumps(im_active))
         script += "".join(f"let {k} = {json.dumps(v)};\n" for k, v in held.items())
         script += self.functions("dispatchChar", "buildMods", "clearTemporaryMods", "chordFor", "shortcutExpr", "sendHyprShortcut")
         script += f"\ndispatchChar({json.dumps(char)}, {json.dumps(key)}); console.log(JSON.stringify(sent))"
@@ -270,7 +273,9 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
         self.assertEqual(dock.count("zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)"), 2)
         self.assertIn("height: dock.keyboardHeight", dock)
         self.assertIn("anchors.bottom: tiles.top", dock)
-        self.assertIn("running: !root.mobile && DockConfig.oskEnabled", dock)
+        # The dock's keyboard is the glass VirtualKeyboard; the Stevia keyboard is no longer started next to it.
+        self.assertNotIn('"dock", "osk"', dock)
+        self.assertNotIn("sm.puri.OSK0", dock)
         self.assertIn("oskShown: root.oskWanted && !dock.keyboardHeight", dock)
 
     def test_keys_name_the_active_window(self):
@@ -290,6 +295,50 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
             with self.subTest(char=char, **state):
                 self.assertEqual(self.typed(char, key, **state),
                                  [f'hl.dsp.send_shortcut({{mods = "{mods}", key = "{want}", window = "activewindow"}})'])
+                # An input method that is not active (no text field) changes nothing.
+                self.assertEqual(self.typed(char, key, im_active=False, **state),
+                                 [f'hl.dsp.send_shortcut({{mods = "{mods}", key = "{want}", window = "activewindow"}})'])
+
+    def test_controller_moves_the_highlight_and_never_leaves_the_keyboard(self):
+        """mios-inputd routes the d-pad to the keyboard over a text field: it moves the highlight without keyboard focus,
+        holds at the top and bottom rows (exitFocus would hand the d-pad back to the window) and wraps within a row."""
+        code = self.functions("moveHorizontal", "moveVertical", "navigate", "activateFocused")
+        code += """
+const assert = require("node:assert/strict")
+const key = (x, n) => ({x: x, width: 10, n: n})
+const rows = [[key(0,"esc"), key(10,"tab")], [key(0,"1"), key(10,"2"), key(20,"3")], [key(0,"q"), key(10,"w"), key(20,"e")]]
+const visibleRows = () => rows
+const rowButtons = r => rows[Math.max(0, Math.min(r, rows.length - 1))]
+const exitFocus = d => { throw new Error("left the keyboard " + d) }
+const width = 30
+let cursorRow = 2, cursorCol = 0, clicked = []
+let focusedButton = null
+const at = () => rows[cursorRow][cursorCol].n
+navigate("down"); assert.equal(at(), "q")
+navigate("left"); assert.equal(at(), "e")
+navigate("up"); assert.equal(at(), "3")
+navigate("up"); assert.equal(at(), "tab")
+navigate("up"); assert.equal(at(), "tab")
+navigate("right"); assert.equal(at(), "esc")
+focusedButton = {clicked() { clicked.push(at()) }}
+activateFocused(); assert.deepEqual(clicked, ["esc"])
+focusedButton = null; activateFocused(); assert.deepEqual(clicked, ["esc"])
+"""
+        result = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        layout = (ROOT / "usr/share/mios/quickshell/KeyboardLayout.qml").read_text(encoding="utf-8")
+        self.assertIn("if (!activeFocus && !navActive) return null", layout)
+        self.assertIn("(keyboardRoot.activeFocus || keyboardRoot.navActive) && keyboardRoot.focusedButton === btn", layout)
+
+    def test_text_goes_through_the_fields_input_method(self):
+        """A focused text field holds the input method: plain text is committed through it as labelled (Shift and Caps
+        already in the label); a Ctrl/Alt/Super chord is still a shortcut to the window."""
+        for char, key, state in [("a", "a", {}), ("A", "a", {"shiftActive": True}), ("é", "eacute", {}), (" ", "space", {}),
+                                 ("!", "1", {"shiftActive": True})]:
+            with self.subTest(char=char, **state):
+                self.assertEqual(self.typed(char, key, im_active=True, **state), [f"commit:{char}"])
+        self.assertEqual(self.typed("c", "c", im_active=True, ctrlActive=True),
+                         ['hl.dsp.send_shortcut({mods = "CTRL", key = "c", window = "activewindow"})'])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

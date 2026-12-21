@@ -378,6 +378,39 @@ QS.ShellRoot {
         function logout(): void { MiOS.PortalLogin.logout() }
     }
     MiOS.Keymap {}
+    // ---- the glass keyboard over a focused text field ([desktop.dock.osk], Osk.qml) ----------------------------------
+    // Shown by the manual toggle (`quickshell ipc call osk toggle`), or with [desktop.dock.osk].auto when a text field
+    // on this active local session takes the input method and no typing keyboard is attached. Close (controller East
+    // or the toggle) holds it hidden until that field lets go of the input method.
+    MiOS.OskBridge {
+        id: oskBridge
+        serving: MiOS.DockConfig.loaded && MiOS.DockConfig.oskEnabled
+        keyboardVisible: shellRoot.oskShown && Hyprland.focusedMonitor !== null
+        onActiveChanged: shellRoot.oskDismissed = false   // a close holds only while the same field has focus
+    }
+    property bool oskManual: false
+    property bool oskDismissed: false
+    readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.active && oskBridge.local
+        && oskBridge.physicalKeyboard === false
+    readonly property bool oskShown: MiOS.DockConfig.oskEnabled && (oskManual || (oskAuto && !oskDismissed))
+    function setOsk(on) {
+        oskManual = on
+        oskDismissed = !on
+    }
+    IpcHandler {
+        target: "osk"
+        function toggle(): void { shellRoot.setOsk(!shellRoot.oskShown) }
+        function show(): void { shellRoot.setOsk(true) }
+        function hide(): void { shellRoot.setOsk(false) }
+        function state(): string {
+            return JSON.stringify({ shown: shellRoot.oskShown, manual: shellRoot.oskManual, auto: shellRoot.oskAuto,
+                                    dismissed: shellRoot.oskDismissed, auto_enabled: MiOS.DockConfig.oskAuto,
+                                    bridge: { running: oskBridge.running, available: oskBridge.available,
+                                              active: oskBridge.active, purpose: oskBridge.purpose,
+                                              physical_keyboard: oskBridge.physicalKeyboard, local: oskBridge.local,
+                                              routed: oskBridge.routed } })
+        }
+    }
     // Loaded by URL: a Quickshell built without polkit support then loses only this prompt, not the shell.
     // A desktop without a screen has no login session of its own: there it would take the questions of the one at the screen.
     QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("PolkitPrompt.qml") }
@@ -486,6 +519,12 @@ QS.ShellRoot {
             }
             MiOS.Notifications { screen: modelData; bus: notifBus; reveal: edgeReveal }
             MiOS.Search { screen: modelData; outputName: modelData.name; shellState: workspaceState }
+            MiOS.Osk {
+                screen: modelData
+                bridge: oskBridge
+                shown: shellRoot.oskShown
+                onCloseRequested: shellRoot.setOsk(false)
+            }
             // One input-transparent feedback surface per local output; window borders are native shapes.
             QS.PanelWindow {
                 id: captureGlow

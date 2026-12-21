@@ -155,6 +155,28 @@ overlap of L3 and R3 cancels both single clicks. L3 and R3 act on release, becau
 might still become the L3+R3 chord. Select and Start act on release for the same reason:
 together they are the Select+Start zoom chord.
 
+**The glass keyboard over a text field.** While the MiOS glass keyboard (`Osk.qml`, the
+layout the Portal Android app uses) is shown and a text field holds the seat's input method,
+the controller types on the keyboard instead of driving the desktop:
+
+| Control | On the keyboard |
+|---|---|
+| D-pad (or the HAT) | move the highlighted key; held, it repeats (`[desktop.dock.osk].nav_repeat_ms`) |
+| South | press the highlighted key |
+| West | Backspace (repeats while held) |
+| North | Space |
+| East | hide the keyboard (it stays hidden until the field loses focus) |
+
+`mios-inputd osk serve` (started by the shell's `OskBridge.qml`) answers mios-inputd per
+press on `$XDG_RUNTIME_DIR/mios/osk.sock`; the buttons come from
+`[keybindings.global.controller.osk.controls]`. Nothing changes while an app captures the
+pad, while Guide is held, on a VT, or when no keyboard is shown: then each button does what
+the table above says. The keyboard never sends arrow keys to the window behind it, and the
+field's text is never read. It opens on its own (`[desktop.dock.osk].auto`) only on the
+active local session with no typing keyboard attached (CEC remotes, power keys and the
+bridge's own virtual keyboard do not count); `quickshell ipc call osk toggle` shows or hides
+it either way, and `mios-inputd osk check` prints what it sees.
+
 ### 3.1 Desktop
 
 Every uncaptured window navigates the same way, whatever its class: a game or VM window

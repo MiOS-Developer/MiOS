@@ -222,12 +222,6 @@ QS.Scope {
         next.osk[outputName] = !!on
         dockState = next
         stateFile.setText(JSON.stringify(next, null, 1) + "\n")
-        if (root.mobile) return
-        if (on) {
-            oskUnfoldTimer.restart()
-        } else {
-            QS.Quickshell.execDetached(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0", "SetVisible", "b", "false"])
-        }
     }
     FileView {
         id: stateFile
@@ -237,27 +231,8 @@ QS.Scope {
         preload: true
         onLoaded: { try { root.dockState = JSON.parse(text()) || ({}) } catch (e) { root.dockState = ({}) } }
     }
-    Timer {
-        id: oskUnfoldTimer
-        interval: 350
-        repeat: false
-        onTriggered: {
-            QS.Quickshell.execDetached(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0", "SetVisible", "b", "true"])
-        }
-    }
-    // The keyboard runs only while the dock is expanded with the toggle on, placed by `mios-gen dock osk` inside the
-    // panel: the dock's width, osk height_px tall, its bottom edge on the dock bar. Collapsing the dock stops it.
-    Process {
-        id: oskProc
-        running: !root.mobile && DockConfig.oskEnabled && root.oskWanted && dock.expanded && dock.drawerProgress >= 1
-        command: [DockConfig.backend, "dock", "osk",
-                  "--width", String(Math.max(1, Math.round(dock.width || 800))),
-                  "--height", String(Math.max(1, Math.round((DockConfig.oskHeight || 220) * (dock.ui || 1)))),
-                  "--bottom", String(Math.max(0, Math.round(((Glass.gap || 8) + (theme.dockHeight || 56)) * (dock.ui || 1))))]
-            .concat(QS.Quickshell.env("MIOS_DOCK_OSK_PRIVATE_BUS") === "1" ? ["--private-bus"] : [])
-            .concat(["--force-show"])   // the toggle is on: shown, not waiting for a text field
-        onStarted: oskUnfoldTimer.restart()
-    }
+    // The dock's keyboard is the MiOS glass keyboard (VirtualKeyboard in DockExpanded.qml, KeyboardLayout.qml), the
+    // same layout and glass as the keyboard over a focused text field (Osk.qml) and the Portal Android app's keyboard.
     function openAppMenu(entry, item) {
         const pt = item.mapToItem(null, item.width / 2, 0)
         const winLeft = Math.round((dock.screen.width - dock.width) / 2)
@@ -536,8 +511,7 @@ QS.Scope {
         HyprlandFocusGrab {
             // The Portal sign-in prompt is its own surface: inside the grab, so focusing it keeps the drawer (its host) open.
             windows: expandedPanel.loginWindow ? [dock, expandedPanel.loginWindow] : [dock]
-            // While the nested keyboard is up its taps land on another client (stevia): they must not close the dock.
-            active: dock.expanded && dock.drawerProgress >= 1 && !oskProc.running
+            active: dock.expanded && dock.drawerProgress >= 1
             onCleared: root.shellState.drawerOpen = false
         }
 

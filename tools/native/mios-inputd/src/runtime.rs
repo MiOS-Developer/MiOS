@@ -65,6 +65,26 @@ struct RunningDevice {
     suspended: bool,
     /// Deflected stick suppression until neutral zero-crossing.
     neutral_rearming: bool,
+    /// The inputs the glass keyboard took (their releases go to it as well).
+    osk: crate::osk::PadRoute,
+}
+/// [keybindings.global.controller.osk] resolved for the pad loop: where the keyboard bridge answers and which
+/// buttons it may take. None: off (SSOT, greeter, nested session, or no runtime dir).
+struct OskRoute {
+    socket: PathBuf,
+    timeout: Duration,
+    controls: BTreeMap<u16, crate::osk::Control>,
+}
+fn osk_route(global: &GlobalConfig, opt: &Options) -> Option<OskRoute> {
+    if opt.greeter || opt.nested.is_some() {
+        return None;
+    }
+    let cfg = &global.controller.osk;
+    Some(OskRoute {
+        socket: crate::osk::socket_path(cfg)?,
+        timeout: Duration::from_millis(cfg.request_timeout_ms),
+        controls: crate::osk::control_map(&cfg.controls),
+    })
 }
 #[derive(Clone)]
 struct CapturedTmux {
@@ -5188,6 +5208,7 @@ pub fn run(
             || opt.logind_state.is_some()
             || opt.nested.is_some());
     let nested = opt.nested.is_some();
+    let mut osk = osk_route(&global, &opt);
     let mut selected: Option<PathBuf> = None;
     let mut seed = PadState::default();
     if opt.bridge && opt.write_pad {
@@ -5964,6 +5985,7 @@ pub fn run(
                                     .map_err(|_| "context policy lock failed")? = next.clone();
                                 global = next;
                                 legacy = next_legacy;
+                                osk = osk_route(&global, &opt);
                                 eprintln!("input policy reloaded from layered SSOT");
                                 if let Some(e) = &global.controller.nav.app_error {
                                     eprintln!(
@@ -6204,6 +6226,7 @@ pub fn run(
                         capture_recovery_at: Instant::now() - Duration::from_secs(10),
                         suspended,
                         neutral_rearming,
+                        osk: Default::default(),
                     },
                 );
                 if !nested {
@@ -6529,6 +6552,30 @@ pub fn run(
                                     }
                                     continue;
                                 }
+                                let mut event = event;
+                                if let Some(route) = &osk {
+                                    // The visible glass keyboard over a focused text field takes the d-pad (and the
+                                    // HAT) and its face buttons; a captured app, the Guide layer and the console keep
+                                    // theirs. The bridge answers per press; no answer leaves the button to the router.
+                                    let eligible = dev.session.is_none()
+                                        && !dev.suspended
+                                        && !dev.router.bridge_owns_input()
+                                        && !dev.router.system_layer_held()
+                                        && !dev.router.console();
+                                    let mut ask = |c, p| crate::osk::request(&route.socket, c, p, route.timeout);
+                                    match dev.osk.filter(
+                                        event.kind,
+                                        event.code,
+                                        event.value,
+                                        eligible,
+                                        &route.controls,
+                                        &mut ask,
+                                    ) {
+                                        crate::osk::Filtered::Taken => continue,
+                                        crate::osk::Filtered::PassAs(v) => event.value = v,
+                                        crate::osk::Filtered::Pass => {}
+                                    }
+                                }
                                 let out = dev
                                     .router
                                     .event(event, (linux::monotonic_ns() / 1_000_000) as u64);
@@ -6540,6 +6587,11 @@ pub fn run(
                     }
                     Err(e) => {
                         eprintln!("input disconnected {}: {e}", path.display());
+                        if let Some(route) = &osk {
+                            dev.osk.release_all(&route.controls, &mut |c, p| {
+                                crate::osk::request(&route.socket, c, p, route.timeout)
+                            });
+                        }
                         let out = dev.router.reset();
                         emit(out, dev, &mut sinks, focus)?;
                         devices.remove(&path);
@@ -7059,6 +7111,7 @@ mod tests {
             capture_recovery_at: Instant::now(),
             suspended: false,
             neutral_rearming: false,
+            osk: Default::default(),
         };
         service_force_feedback(&path, &mut dev);
         assert_eq!(
@@ -9540,6 +9593,7 @@ mod app_detection {
                 capture_recovery_at: Instant::now(),
                 suspended: false,
                 neutral_rearming: false,
+                osk: Default::default(),
             },
         )]);
         super::update_active_manifest(

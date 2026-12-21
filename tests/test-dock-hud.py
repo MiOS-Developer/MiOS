@@ -66,7 +66,8 @@ def config_fallbacks_match_ssot(ref=None):
                 "label_lines", "label_min_font_px", "tooltip_delay_ms"]:
         if str(fb("table", key)) != str(d[key]).lower():
             p.append(f"{key}: fallback {fb('table', key)} != SSOT {d[key]}")
-    for sub, keys in {"previews": ["enabled", "include", "height_px", "live", "max"], "osk": ["enabled", "show", "height_px"],
+    for sub, keys in {"previews": ["enabled", "include", "height_px", "live", "max"], "osk": ["enabled", "show", "height_px", "auto", "overlay_height_fraction",
+                                                                                         "overlay_max_width_px", "overlay_reserves_space"],
                       "targets": ["enabled", "poll_ms"]}.items():
         for key in keys:
             if str(fb(sub, key)) != str(d[sub][key]).lower():
@@ -168,10 +169,18 @@ def osk_toggle_user_tier(ref=None):
     p = []
     if "mios/dock-state.json" not in sb or "XDG_STATE_HOME" not in sb:
         p.append("keyboard toggle not persisted in the user state file")
-    if '"dock", "osk"' not in sb:
-        p.append("keyboard not launched through mios-gen dock osk")
-    if "dock.expanded" not in sb[sb.find("id: oskProc"):sb.find("id: oskProc") + 600]:
-        p.append("keyboard not tied to the expanded dock")
+    # The dock and the text-field keyboard are the MiOS glass keyboard (KeyboardLayout.qml); Stevia is not started.
+    if '"dock", "osk"' in sb or "sm.puri.OSK0" in sb:
+        p.append("the dock still starts the Stevia keyboard")
+    osk = read(f"{QS}/Osk.qml", ref)
+    bridge = read(f"{QS}/OskBridge.qml", ref)
+    config = read(f"{QS}/Config.qml", ref)
+    if "VirtualKeyboard" not in osk or "WlrKeyboardFocus.None" not in osk:
+        p.append("the text-field keyboard is not the glass keyboard, or it takes the text field's focus")
+    if '"osk", "serve"' not in bridge or "commit:" not in bridge:
+        p.append("the text-field keyboard does not type through the input-method bridge")
+    if 'target: "osk"' not in config or "MiOS.Osk" not in config:
+        p.append("no manual toggle (quickshell ipc call osk toggle) or no keyboard per output")
     return p
 
 
