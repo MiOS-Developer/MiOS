@@ -4378,6 +4378,37 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A build context copied to disk for one build. A rootless build mounts an overlay on its context,
+/// and the kernel refuses that ("invalid argument") when the context is in /usr of a bootc host,
+/// which is an overlay itself.
+struct StagedContext(std::path::PathBuf);
+
+impl StagedContext {
+    fn new(source: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let nanos = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
+        let base = std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
+        let dir = base.join(format!("mios-build-{}-{nanos}", std::process::id()));
+        // create_dir refuses a path that is already there, also a planted link.
+        std::fs::create_dir(&dir)?;
+        let staged = Self(dir);
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(format!("{source}/."))
+            .arg(&staged.0)
+            .status()?;
+        if !copied.success() {
+            return Err(format!("cannot copy build context {source}: {copied}").into());
+        }
+        Ok(staged)
+    }
+}
+
+impl Drop for StagedContext {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn build_local_image(
     spec: &str,
     build: &LocalImageBuild,
@@ -4434,6 +4465,7 @@ fn build_local_image(
     }
     if !present || stale.is_some() {
         println!("[miosd] building {img} from {cf}...");
+        let context = StagedContext::new(&build.context)?;
         let status = std::process::Command::new(podman)
             .arg("build")
             .arg("--network=host")
@@ -4442,8 +4474,9 @@ fn build_local_image(
             .arg(img)
             .arg("-f")
             .arg(cf)
-            .arg(&build.context)
+            .arg(&context.0)
             .status()?;
+        drop(context);
         if !status.success() {
             if present {
                 // A stale-but-working image stays in service: failing here made the
@@ -4639,6 +4672,24 @@ fi
         };
         let err = ide_builds(&get, &|_| false).unwrap_err().to_string();
         assert!(err.contains("is not a dotted key"), "{err}");
+    }
+
+    #[test]
+    fn a_build_gets_a_copy_of_its_context_that_is_gone_afterwards() {
+        let f = Fixture::new();
+        let b = f.build("localhost/staged:latest");
+        build_local_image("staged", &b, &f.runtime).unwrap();
+        let calls = f.calls();
+        let context = calls
+            .lines()
+            .find(|l| l.starts_with("build "))
+            .and_then(|l| l.rsplit(' ').next())
+            .unwrap();
+        assert_ne!(context, b.context);
+        assert!(context.contains("mios-build-"), "{context}");
+        assert!(!std::path::Path::new(context).exists());
+        let staged = StagedContext::new(&b.context).unwrap();
+        assert!(staged.0.join("Containerfile").is_file());
     }
 
     #[test]
