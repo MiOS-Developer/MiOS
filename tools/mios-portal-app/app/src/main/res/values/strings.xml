@@ -116,4 +116,23 @@
     <string name="launcher_status_wifi">Wi-Fi connected</string>
     <string name="launcher_status_cell">Mobile network connected</string>
     <string name="launcher_status_offline">No network detected</string>
+    <string name="portal_media_title">Camera and microphone</string>
+    <string name="portal_media_local_only">Local preview. Nothing is saved or sent.</string>
+    <string name="portal_media_camera_off">Camera off</string>
+    <string name="portal_media_camera_start">Start camera</string>
+    <string name="portal_media_camera_stop">Stop camera</string>
+    <string name="portal_media_camera_live">Camera preview active</string>
+    <string name="portal_media_mic_off">Microphone off</string>
+    <string name="portal_media_mic_start">Start microphone</string>
+    <string name="portal_media_mic_stop">Stop microphone</string>
+    <string name="portal_media_mic_live">Microphone level active</string>
+    <string name="portal_media_mic_level">Microphone level</string>
+    <string name="portal_media_use_front">Use front lens</string>
+    <string name="portal_media_use_back">Use back lens</string>
+    <string name="portal_media_close">Close preview</string>
+    <string name="portal_media_starting">Starting…</string>
+    <string name="portal_media_permission">Allow access in Android, then tap Start again.</string>
+    <string name="portal_media_permission_granted">Access allowed. Tap Start to begin this session.</string>
+    <string name="portal_media_permission_denied">Access denied. No capture started.</string>
+    <string name="portal_media_unavailable">Device unavailable. Check Android privacy controls or try the other lens.</string>
 </resources>

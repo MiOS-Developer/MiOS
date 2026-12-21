@@ -151,6 +151,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     // Floating Glass Tools Pane (Portal Home, AI Chat, Bookmarks, History)
     private FrameLayout toolsOverlay;
     private LinearLayout toolsCard;
+    private PortalMediaPreview mediaPreview;
     private TextView toolsTitle;
     private TextView toolsDoneBtn;
     private TextView toolsLauncherBtn;
@@ -260,6 +261,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onResume() {
         super.onResume();
+        if (mediaPreview != null) mediaPreview.setForeground(true);
         resumed = true;
         updateLivingPulseSchedule();
         scheduleBackdropCapture(50);
@@ -277,6 +279,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onPause() {
         resumed = false;
+        if (mediaPreview != null) mediaPreview.setForeground(false);
         uiHandler.removeCallbacks(livingPulseRunnable);
         uiHandler.removeCallbacks(captureRunnable);
         captureScheduled = false;
@@ -293,6 +296,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        closeMediaPreview();
         tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
         applyThemeAndGlass();
         refreshChrome();
@@ -327,6 +331,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (mediaPreview != null) mediaPreview.destroy();
         Choreographer.getInstance().removeFrameCallback(firstFrameCallback);
         uiHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
@@ -348,6 +353,22 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
         }
         super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (mediaPreview != null) mediaPreview.setForeground(resumed && hasFocus);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (mediaPreview != null) mediaPreview.permissionResult(requestCode, grantResults);
+    }
+
+    private void closeMediaPreview() {
+        if (mediaPreview != null && mediaPreview.isOpen()) mediaPreview.close();
     }
 
     @Override
@@ -459,6 +480,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private boolean handleBackPress() {
+        if (mediaPreview != null && mediaPreview.isOpen()) {
+            closeMediaPreview();
+            return true;
+        }
         if (settingsOverlay.getVisibility() == View.VISIBLE) {
             hideSettings();
             return true;
@@ -548,6 +573,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         root.addView(backdropLayer, matchParent());
         // Sibling outside backdropLayer so captureBackdropNow() never self-captures the loading card.
         root.addView(loadingPlaceholderHost, matchParent());
+        mediaPreview = new PortalMediaPreview(this, tokens);
+        root.addView(mediaPreview, matchParent()); // The normal dock and sheets stay above the native preview.
 
         // Bottom-bar-ONLY chrome overlay (no top bar, no stacked bottom rows)
         chromeOverlay = new LinearLayout(this);
@@ -964,6 +991,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         toolsCard.addView(header);
         toolsCard.addView(toolsLauncherBtn);
+        toolsCard.addView(makePillButton(getString(R.string.portal_media_title), v -> {
+            hideTools();
+            mediaPreview.setForeground(resumed && hasWindowFocus());
+            mediaPreview.show();
+        }));
         toolsCard.addView(quickRow);
         toolsCard.addView(toolsBookmarkToggleBtn);
         toolsCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1420,6 +1452,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void applyOverlayInsets() {
+        if (mediaPreview != null) mediaPreview.setSafeInsets(insetLeft, insetTop, insetRight,
+                insetBottom + tokens.dockHeightPx + 2 * Math.round(tokens.edgeMarginPx));
         int sheetMarginX = Math.max(tokens.gapPx, Math.round(tokens.edgeMarginPx + tokens.insetPx));
         int sheetTopPad = Math.max(tokens.gapPx, Math.round(tokens.edgeMarginPx + tokens.insetPx));
         // Pin floating panes cleanly above the 56dp bottom dock when IME is closed
@@ -1559,6 +1593,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
+            public void onPermissionRequest(android.webkit.PermissionRequest request) {
+                // Native preview never exports its camera/mic to any web origin.
+                request.deny();
+            }
+
+            @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 TabModel.Tab t = tabModel.findById(tabId);
                 if (t == null) return;
@@ -1619,6 +1659,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (view instanceof PortalSwipeWebView) ((PortalSwipeWebView) view).invalidateSwipeEditor();
+                if (tabId == tabModel.getActiveTabId()) closeMediaPreview();
                 TabModel.Tab t = tabModel.findById(tabId);
                 if (t == null) return;
                 t.isLoading = true;
@@ -1779,6 +1820,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void navigateTab(int tabId, String rawInput, boolean userTyped) {
+        closeMediaPreview();
         TabModel.Tab tab = tabModel.findById(tabId);
         if (tab == null) return;
         pendingInitialUrl = null;
@@ -2008,6 +2050,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void showTabSwitcher() {
+        closeMediaPreview();
         ensureActiveTabWebViewReady();
         hideAllPanes(tabSwitcherOverlay);
         captureBackdropNow();
@@ -2110,6 +2153,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void showTools() {
+        closeMediaPreview();
         hideAllPanes(toolsOverlay);
         captureBackdropNow();
         rebuildToolsPane();
