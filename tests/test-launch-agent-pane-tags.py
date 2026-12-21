@@ -91,7 +91,7 @@ class LaunchAgentPaneTags(PrivateTmuxCase):
         row = {"name": AGENT, "kind": "native", "runtime_backend": "cloud"}
         merged = {"keybindings": {"socket_name": "mios-test-not-this-socket",
                                   "terminal_session": "mios-test-not-this-session"},
-                  "mcp": {"tmux": {"timeout_s": 3, "workspace": {"head": {}}}}}
+                  "mcp": {"tmux": {"timeout_s": 3, "workspace": {"head": {"prompt_file": str(Path(__file__).resolve().parents[1] / "usr/share/mios/ai/head-orchestrator.md")}}}}}
         env = {**self.base_env, "TMUX": f"{self.socket},{self.server_pid},0",
                "TMUX_PANE": self.pane, "STUB_SEEN": str(self.seen)}
         if role_env:
@@ -197,7 +197,7 @@ server = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.
 loader.exec_module(server)
 row = {"name": agent, "kind": "native", "runtime_backend": "cloud"}
 merged = {"keybindings": {"socket_name": "mios-test-not-this-socket", "terminal_session": "mios-test-not-this-session"},
-          "mcp": {"tmux": {"timeout_s": 3, "workspace": {"head": {}}}}}
+          "mcp": {"tmux": {"timeout_s": 3, "workspace": {"head": {"prompt_file": root + "/usr/share/mios/ai/head-orchestrator.md"}}}}}
 with mock.patch.object(server, "_agent_cli_config", return_value={"tools": [row], "linux_prefix": os.path.dirname(stub)}), \
      mock.patch.object(server.mios_toml, "emit_exports", return_value={"MIOS_AI_ENDPOINT": "http://localhost:1/v1", "MIOS_AI_AGENT_MODEL": "brain"}), \
      mock.patch.object(server.mios_toml, "load_merged", return_value=merged), \
