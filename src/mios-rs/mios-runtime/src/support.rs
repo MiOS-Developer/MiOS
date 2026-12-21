@@ -479,6 +479,10 @@ fn https(
 
 /// The Python interpreter's own behaviour on a closed pipe: die quietly instead of panicking in println!.
 pub fn quiet_pipe() {
+    // Tests share one process: resetting it there would let any test's broken pipe end the whole run.
+    if cfg!(test) {
+        return;
+    }
     // SAFETY: SIG_DFL is a valid disposition and no other thread runs yet.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 }
