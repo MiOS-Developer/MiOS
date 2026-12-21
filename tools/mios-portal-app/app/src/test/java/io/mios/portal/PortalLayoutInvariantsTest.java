@@ -87,4 +87,16 @@ public class PortalLayoutInvariantsTest {
         assertTrue("Update keyboard visibility before calculating floating-sheet clearance",
                 state >= 0 && sheets > state);
     }
+
+    @Test
+    public void backdropCaptureIsBoundedWhileResumedAndRestoresCanvas() throws IOException {
+        Path activity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
+        String src = new String(Files.readAllBytes(activity), StandardCharsets.UTF_8);
+        int pause = src.indexOf("protected void onPause()");
+        int next = src.indexOf("protected void onNewIntent", pause);
+        assertTrue(src.substring(pause, next).contains("captureScheduled = false;"));
+        assertTrue(src.contains("if (!resumed || tokens == null || tokens.reducedTransparency || captureScheduled)"));
+        assertTrue(src.contains("Math.max(delayMs, spacing)"));
+        assertTrue(src.contains("} finally {") && src.contains("backCanvas.restoreToCount(checkpoint);"));
+    }
 }

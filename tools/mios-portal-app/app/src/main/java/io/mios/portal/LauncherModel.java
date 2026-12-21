@@ -102,6 +102,16 @@ public final class LauncherModel {
         return actions;
     }
 
+    static float statusIslandRadius(float rounding, int visualHeight) {
+        return Math.min(rounding, Math.max(0, visualHeight) / 2f);
+    }
+
+    static int statusIslandWidth(int available, int cutoutGap, int padding, int leading, int trailing) {
+        int chrome = cutoutGap + padding;
+        int half = Math.min(Math.max(0, available - chrome) / 2, Math.max(leading, trailing));
+        return Math.min(available, chrome + 2 * half);
+    }
+
     static int dockGap(int width, int count, int preferredGap, int touchTarget) {
         if (count <= 1) return 0;
         return Math.min(preferredGap, Math.max(0, (width - count * touchTarget) / (count - 1)));

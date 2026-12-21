@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.SparseArray;
@@ -78,6 +79,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private static final String STATE_ACTIVE_WEB = "mios_active_webview";
     private static final int MAX_LIVE_WEBVIEWS = 8;
     private static final float BACKDROP_SCALE = 0.25f;
+    private static final long MIN_BACKDROP_INTERVAL_MS = 120L;
 
     private PortalPreferences prefs;
     private MiOSThemeTokens tokens;
@@ -175,6 +177,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private final Canvas[] backdropCanvases = new Canvas[2];
     private volatile int activeBackdropIndex = 0;
     private boolean captureScheduled = false;
+    private long lastBackdropAttemptMs;
     private float backdropPhase = 0f;
     private boolean resumed = false;
 
@@ -259,6 +262,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         super.onResume();
         resumed = true;
         updateLivingPulseSchedule();
+        scheduleBackdropCapture(50);
     }
 
     private void updateLivingPulseSchedule() {
@@ -275,6 +279,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         resumed = false;
         uiHandler.removeCallbacks(livingPulseRunnable);
         uiHandler.removeCallbacks(captureRunnable);
+        captureScheduled = false;
         super.onPause();
     }
 
@@ -373,16 +378,18 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void scheduleBackdropCapture(long delayMs) {
-        if (tokens == null || tokens.reducedTransparency || captureScheduled) return;
+        if (!resumed || tokens == null || tokens.reducedTransparency || captureScheduled) return;
         captureScheduled = true;
-        uiHandler.postDelayed(captureRunnable, delayMs);
+        long spacing = MIN_BACKDROP_INTERVAL_MS - (SystemClock.uptimeMillis() - lastBackdropAttemptMs);
+        uiHandler.postDelayed(captureRunnable, Math.max(delayMs, spacing));
     }
 
     private void captureBackdropNow() {
-        if (tokens == null || tokens.reducedTransparency || backdropLayer == null) return;
+        if (!resumed || tokens == null || tokens.reducedTransparency || backdropLayer == null) return;
         int lw = backdropLayer.getWidth();
         int lh = backdropLayer.getHeight();
         if (lw < 16 || lh < 16) return;
+        lastBackdropAttemptMs = SystemClock.uptimeMillis();
 
         int bw = Math.max(8, Math.round(lw * BACKDROP_SCALE));
         int bh = Math.max(8, Math.round(lh * BACKDROP_SCALE));
@@ -399,13 +406,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         boolean captured = false;
         try {
-            backCanvas.save();
-            backCanvas.scale((float) bw / lw, (float) bh / lh);
-            backdropView.draw(backCanvas);
-            if (webContainer != null && webContainer.getWidth() > 0 && webContainer.getHeight() > 0) {
-                webContainer.draw(backCanvas);
+            final int checkpoint = backCanvas.save();
+            try {
+                backCanvas.scale((float) bw / lw, (float) bh / lh);
+                backdropView.draw(backCanvas);
+                if (webContainer != null && webContainer.getWidth() > 0 && webContainer.getHeight() > 0) {
+                    webContainer.draw(backCanvas);
+                }
+            } finally {
+                backCanvas.restoreToCount(checkpoint);
             }
-            backCanvas.restore();
             backBmp.prepareToDraw();
             activeBackdropIndex = backIdx;
             captured = true;

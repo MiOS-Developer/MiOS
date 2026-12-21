@@ -30,7 +30,7 @@ import java.util.concurrent.Executors;
 public final class LauncherIcons {
 
     public enum Glyph {
-        DRAWER_GRID, BELL, POWER, AI, FILES, SOFTWARE,
+        DRAWER_GRID, BELL, POWER, AI, FILES, SOFTWARE, BATTERY, BATTERY_CHARGING,
         SEARCH,
         TERMINAL,
         PORTAL,
@@ -170,8 +170,15 @@ public final class LauncherIcons {
         return null;
     }
 
+    static Drawable battery(int percent, boolean charging, int color) {
+        GlyphDrawable icon = new GlyphDrawable(charging ? Glyph.BATTERY_CHARGING : Glyph.BATTERY, color);
+        icon.batteryFraction = Math.max(0, Math.min(percent, 100)) / 100f;
+        return icon;
+    }
+
     private static final class GlyphDrawable extends Drawable {
         private final Glyph glyph;
+        private float batteryFraction;
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
@@ -210,6 +217,23 @@ public final class LauncherIcons {
                     }
                     break;
                 }
+                case BATTERY:
+                case BATTERY_CHARGING:
+                    box.set(cx-r*.83f, cy-r*.45f, cx+r*.59f, cy+r*.45f);
+                    canvas.drawRoundRect(box, r*.13f, r*.13f, stroke);
+                    canvas.drawLine(cx+r*.83f, cy-r*.17f, cx+r*.83f, cy+r*.17f, stroke);
+                    if (glyph == Glyph.BATTERY_CHARGING) {
+                        path.moveTo(cx-r*.05f, cy-r*.32f);
+                        path.lineTo(cx-r*.27f, cy);
+                        path.lineTo(cx+r*.08f, cy);
+                        path.lineTo(cx-r*.06f, cy+r*.3f);
+                        canvas.drawPath(path, stroke);
+                    } else if (batteryFraction > 0f) {
+                        float left = cx-r*.58f;
+                        canvas.drawRect(left, cy-r*.21f, left + r*.92f * batteryFraction,
+                                cy+r*.21f, fill);
+                    }
+                    break;
                 case BELL:
                     canvas.drawArc(cx-r*.56f, cy-r*.7f, cx+r*.56f, cy+r*.45f, 180, 180, false, stroke);
                     canvas.drawLine(cx-r*.56f, cy-r*.12f, cx-r*.67f, cy+r*.45f, stroke);

@@ -290,18 +290,29 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         int gap = headerCutoutSpacer.getLayoutParams().width;
         int available = Math.min(tokens.topWidthPx, headerPillWrap.getWidth() - headerPillWrap.getPaddingLeft()
                 - headerPillWrap.getPaddingRight());
-        int chrome = gap + headerPill.getPaddingLeft() + headerPill.getPaddingRight();
-        if (available <= chrome) return;
+        int padding = headerPill.getPaddingLeft() + headerPill.getPaddingRight();
+        if (available <= gap + padding) return;
         headerLeftGroup.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         headerRightGroup.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-        int half = Math.min((available - chrome) / 2,
-                Math.max(headerLeftGroup.getMeasuredWidth(), headerRightGroup.getMeasuredWidth()));
-        // Equal fixed slots keep the lens clear even with large fonts or a translated clock.
-        int width = 2 * half + chrome;
+        int width = LauncherModel.statusIslandWidth(available, gap, padding,
+                headerLeftGroup.getMeasuredWidth(), headerRightGroup.getMeasuredWidth());
         if (lp.width != width) {
             lp.width = width;
             headerPill.setLayoutParams(lp);
         }
+        headerPillWrap.post(this::updateHeaderTouchBounds);
+    }
+
+    private void updateHeaderTouchBounds() {
+        if (headerSettings.getWidth() <= 0) return;
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        headerSettings.getDrawingRect(bounds);
+        headerPillWrap.offsetDescendantRectToMyCoords(headerSettings, bounds);
+        int growth = Math.max(0, tokens.touchTargetPx - bounds.height());
+        // Only extend vertically: the neighboring icons retain their own horizontal hit areas.
+        bounds.top = Math.max(0, bounds.top - growth / 2);
+        bounds.bottom = Math.min(headerPillWrap.getHeight(), bounds.bottom + (growth + 1) / 2);
+        headerPillWrap.setTouchDelegate(new android.view.TouchDelegate(bounds, headerSettings));
     }
 
     private final ConnectivityManager.NetworkCallback defaultNetCallback =
@@ -1344,50 +1355,53 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         int maxContentW = tokens.topWidthPx;
         boolean landscape = isLandscape();
 
-        // Desktop status island (PanelWindow.qml): a centred glass pill hugging its content, in the cutout row
-        headerPillWrap.setPadding(gap, Math.round(tokens.dp(4f)), gap, edge);
+        // PanelWindow.qml: Glass.bar, corner(bar), inset and inter-item gap.
+        // Touch clearance is outside the drawable; a camera never makes the glass taller.
+        int barHeight = tokens.topHeightPx;
+        int islandGap = Math.round(tokens.edgeMarginPx);
+        int barPad = Math.round(tokens.insetPx);
+        int cameraGap = cutoutWidthPx > 0 ? cutoutWidthPx + 2 * barPad : islandGap;
+        int topSpace = Math.max(islandGap, (cutoutBottomPx - barHeight) / 2);
+        int bottomSpace = Math.max(islandGap, tokens.touchTargetPx - barHeight - topSpace);
+        headerPillWrap.setPadding(islandGap, topSpace, islandGap, bottomSpace);
         FrameLayout.LayoutParams hpLp = (FrameLayout.LayoutParams) headerPill.getLayoutParams();
-        hpLp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-        hpLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hpLp.height = barHeight;
+        hpLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         headerPill.setLayoutParams(hpLp);
-        headerPill.setBackground(new MiOSGlassLayerDrawable(
-                headerPill, root, tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.dp(99f), this));
-        headerPill.setPadding(inset * 2, inset, inset * 2, inset);
-        headerPill.setMinimumHeight(Math.max(tokens.dp(44f), cutoutBottomPx - tokens.dp(8f)));
+        headerPill.setBackground(new MiOSGlassLayerDrawable(headerPill, root, tokens,
+                MiOSGlassDrawable.Variant.STANDARD,
+                LauncherModel.statusIslandRadius(tokens.cornerRadiusPx, barHeight), this));
+        headerPill.setPaddingRelative(barPad, 0, barPad, 0);
+        headerPill.setMinimumHeight(0);
 
-        int islandGap = Math.round(tokens.dp(6f));
-        LinearLayout.LayoutParams clockLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clockLp.setMarginEnd(islandGap);
-        headerClockText.setLayoutParams(clockLp);
-        headerClockText.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsMdSp);
-        headerClockText.setTextColor(tokens.textPrimary);
-        LinearLayout.LayoutParams battLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        battLp.setMarginStart(islandGap);
-        headerBatteryText.setLayoutParams(battLp);
-        headerBatteryText.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
-        headerBatteryText.setTextColor(tokens.textPrimary);
         LinearLayout.LayoutParams cutLp = (LinearLayout.LayoutParams) headerCutoutSpacer.getLayoutParams();
-        cutLp.width = cutoutWidthPx > 0 ? cutoutWidthPx + islandGap * 4 : islandGap * 2;
+        cutLp.width = cameraGap;
         headerCutoutSpacer.setLayoutParams(cutLp);
-
-        int miniIcon = Math.round(tokens.dp(16f));
-        headerTitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
-        headerTitleText.setTextColor(tokens.textSecondary);
         headerTitleText.setVisibility(showStatus(R.bool.mios_launcher_show_date));
         headerClockText.setVisibility(showStatus(R.bool.mios_launcher_show_clock));
         headerBatteryText.setVisibility(showStatus(R.bool.mios_launcher_show_batteries));
-        headerNetIcon.setLayoutParams(new LinearLayout.LayoutParams(miniIcon, miniIcon));
         headerNetIcon.setVisibility(showStatus(R.bool.mios_launcher_show_network));
         headerNotifications.setVisibility(showStatus(R.bool.mios_launcher_show_notifications));
         headerPower.setVisibility(showStatus(R.bool.mios_launcher_show_power));
-        int control = Math.round(tokens.dp(42f));
+
+        int miniIcon = Math.max(1, barHeight - 2 * barPad);
+        headerNetIcon.setLayoutParams(new LinearLayout.LayoutParams(miniIcon, miniIcon));
+        boolean previousItem = headerNetIcon.getVisibility() == View.VISIBLE;
+        for (TextView text : new TextView[]{headerBatteryText, headerTitleText, headerClockText}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            // Start margin is between consecutive visible items, including battery + clock.
+            if (previousItem) lp.setMarginStart(islandGap);
+            text.setLayoutParams(lp);
+            text.setIncludeFontPadding(false);
+            text.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
+            text.setTextColor(text == headerTitleText ? tokens.textSecondary : tokens.textPrimary);
+            if (text.getVisibility() == View.VISIBLE) previousItem = true;
+        }
         for (ImageButton button : new ImageButton[]{headerNotifications, headerSettings, headerPower}) {
             button.setBackground(null);
-            button.setLayoutParams(new LinearLayout.LayoutParams(control, control));
-            int padding = (control - miniIcon) / 2;
-            button.setPadding(padding, padding, padding, padding);
+            button.setLayoutParams(new LinearLayout.LayoutParams(barHeight, barHeight));
+            button.setPadding(barPad, barPad, barPad, barPad);
         }
         headerNotifications.setImageDrawable(LauncherIcons.glyph(LauncherIcons.Glyph.BELL, tokens.textPrimary));
         headerSettings.setImageDrawable(LauncherIcons.glyph(LauncherIcons.Glyph.SLIDERS, tokens.textPrimary));
@@ -2131,27 +2145,41 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
             Intent sticky = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             readBattery(sticky);
         }
-        headerBatteryText.setText(batteryPct < 0 ? "" : (batteryPct + "%" + (batteryCharging ? " \u26A1" : "")));
+        if (batteryPct >= 0) {
+            int batteryColor = batteryCharging ? tokens.ok : tokens.textPrimary;
+            int iconSize = Math.max(1, tokens.topHeightPx - 2 * Math.round(tokens.insetPx));
+            Drawable battery = LauncherIcons.battery(batteryPct, batteryCharging, batteryColor);
+            battery.setBounds(0, 0, iconSize, iconSize);
+            headerBatteryText.setCompoundDrawablesRelative(battery, null, null, null);
+            headerBatteryText.setCompoundDrawablePadding(Math.round(tokens.insetPx) / 2);
+            headerBatteryText.setText(batteryPct + "%");
+            headerBatteryText.setContentDescription(getString(batteryCharging
+                    ? R.string.launcher_status_battery_charging : R.string.launcher_status_battery, batteryPct));
+            headerBatteryText.setTextColor(batteryColor);
+        } else {
+            headerBatteryText.setText(null);
+            headerBatteryText.setCompoundDrawablesRelative(null, null, null, null);
+            headerBatteryText.setContentDescription(null);
+        }
 
         int netColor;
         String netLabel;
         LauncherIcons.Glyph netGlyph;
         if (vpnActive) {
             netColor = tokens.ok;
-            netLabel = getString(R.string.launcher_mesh_active);
+            netLabel = getString(R.string.launcher_status_vpn);
             netGlyph = LauncherIcons.Glyph.VPN_SHIELD;
         } else if (wifiConnected || cellConnected) {
             netColor = tokens.info;
-            netLabel = getString(R.string.launcher_mesh_standby);
+            netLabel = getString(wifiConnected ? R.string.launcher_status_wifi : R.string.launcher_status_cell);
             netGlyph = wifiConnected ? LauncherIcons.Glyph.WIFI : LauncherIcons.Glyph.CELL;
         } else {
             netColor = tokens.textSecondary;
-            netLabel = getString(R.string.launcher_mesh_offline);
+            netLabel = getString(R.string.launcher_status_offline);
             netGlyph = LauncherIcons.Glyph.OFFLINE;
         }
         headerNetIcon.setImageDrawable(LauncherIcons.glyph(netGlyph, netColor));
         headerNetIcon.setContentDescription(netLabel);
-        headerBatteryText.setTextColor(batteryCharging ? tokens.ok : tokens.textPrimary);
         headerPillWrap.post(this::balanceIslandHalves);
 
         if (quickOverlay.getVisibility() == View.VISIBLE) {

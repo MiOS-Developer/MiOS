@@ -10,8 +10,8 @@ android {
         applicationId "io.mios.portal"
         minSdk 24
         targetSdk 34
-        versionCode 7
-        versionName "1.6"
+        versionCode 8
+        versionName "1.7"
         // Optional operator build profile; never ship a private tailnet in source defaults.
         resValue "string", "mesh_portal_url", providers.gradleProperty("miosMeshPortalUrl").getOrElse("")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

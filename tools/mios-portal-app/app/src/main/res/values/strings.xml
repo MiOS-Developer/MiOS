@@ -110,4 +110,10 @@
     <string name="launcher_desktop_ai">MiOS AI</string>
     <string name="launcher_desktop_files">Files</string>
     <string name="launcher_desktop_software">Manage apps</string>
+    <string name="launcher_status_battery">Battery %1$d percent</string>
+    <string name="launcher_status_battery_charging">Battery %1$d percent, charging</string>
+    <string name="launcher_status_vpn">VPN connected</string>
+    <string name="launcher_status_wifi">Wi-Fi connected</string>
+    <string name="launcher_status_cell">Mobile network connected</string>
+    <string name="launcher_status_offline">No network detected</string>
 </resources>

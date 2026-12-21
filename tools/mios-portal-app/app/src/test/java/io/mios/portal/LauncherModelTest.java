@@ -33,6 +33,15 @@ public class LauncherModelTest {
     }
 
     @Test
+    public void statusIslandUsesDesktopBarRadiusAndIntrinsicWidth() {
+        assertEquals(14f, LauncherModel.statusIslandRadius(28f, 28), 0.01f);
+        assertEquals(10f, LauncherModel.statusIslandRadius(10f, 28), 0.01f);
+        assertEquals(222, LauncherModel.statusIslandWidth(484 - 16, 42, 12, 76, 84));
+        assertEquals(180, LauncherModel.statusIslandWidth(180, 42, 12, 76, 84));
+        assertEquals(40, LauncherModel.statusIslandWidth(40, 42, 12, 76, 84));
+    }
+
+    @Test
     public void desktopDockKeepsOrderAndDeduplicatesAliases() {
         String[] desktop = {"org.gnome.Nautilus", "mios-portal", "mios-terminal",
                 "unknown", "org.gnome.Nautilus.Devel", "mios-portal", "mios-ai", "org.gnome.Software"};
