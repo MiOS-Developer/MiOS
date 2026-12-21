@@ -287,18 +287,15 @@ QS.Scope {
         readonly property real ui: screen ? Mobile.uiScale(screen.name) : 1
         readonly property real screenW: (root.viewportWidth > 0 ? root.viewportWidth : screen.width) / ui
         readonly property real screenH: (root.viewportHeight > 0 ? root.viewportHeight : screen.height) / ui
-        // A mobile seat keeps the keyboard outside the drawer and below the current tile.
-        // Use the compositor verdict, including nested and remote monitors, not an app allowlist.
+        // Android replaces the output on each fullscreen change. Its workspace and
+        // toplevel records can lag the output. The dock owns the keyboard irrespective
+        // of client focus, and on multi-output seats only the active output gets keys.
         readonly property bool keyboardSeat: root.mobile && DockConfig.oskEnabled && !root.fullscreen
-                && root.hyprMonitor && (!Hyprland.focusedMonitor || Hyprland.focusedMonitor.name === root.outputName)
-        readonly property bool hasTile: keyboardSeat && Hyprland.toplevels.values.some(t => {
-            const o = t.lastIpcObject
-            const ws = root.hyprMonitor.activeWorkspace
-            return o && ws && o.monitor === root.hyprMonitor.id && o.workspace && o.workspace.id === ws.id
-                && !o.hidden && !o.floating && o.mapped !== false
-        })
-        readonly property int keyboardHeight: hasTile && root.oskWanted
-                ? Math.max(0, Math.min(DockConfig.oskHeight, Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) / 2))) : 0
+                && (QS.Quickshell.screens.length === 1
+                    || (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name === root.outputName))
+        readonly property int keyboardHeight: keyboardSeat && root.oskWanted
+                ? Math.max(0, Math.min(DockConfig.oskHeight + theme.dockHeight,
+                    Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) * (screenW > screenH ? 0.6 : 0.5)))) : 0
         readonly property real compactHeight: theme.dockHeight + keyboardHeight
         readonly property real tileWidth: {
             const usual = theme.dockHeight - Glass.gap
@@ -576,6 +573,7 @@ QS.Scope {
                     open: dock.expanded && dock.drawerProgress >= 1
                     focus: dock.expanded
                     oskShown: root.oskWanted && !dock.keyboardHeight
+                    dockKeyboardVisible: dock.keyboardHeight > 0
                     onOskToggled: root.setOskWanted(!root.oskWanted)
                     onCloseRequested: root.shellState.drawerOpen = false
                 }

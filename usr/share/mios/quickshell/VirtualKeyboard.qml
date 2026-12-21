@@ -21,6 +21,10 @@ Item {
     property bool symbolsActive: false
 
     readonly property bool isUpper: shiftActive || capsActive
+    // Keep ten letters across a phone. The wide layout also includes Tab,
+    // brackets, punctuation and both sets of modifiers.
+    readonly property bool compact: width < 15 * theme.appIcon + 14 * Glass.inset
+    readonly property real gap: compact || shallow ? Math.max(1, Glass.inset / 2) : Glass.inset
 
     implicitWidth: parent ? parent.width : 800 // design-exempt: width fallback
     implicitHeight: DockConfig.oskHeight
@@ -36,25 +40,25 @@ Item {
         id: layoutCol
         anchors.fill: parent
         anchors.margins: Glass.inset
-        spacing: Math.max(2, Math.floor((keyboardRoot.height - 2 * Glass.inset - 6 * rowHeight) / 5)) // design-exempt: dynamic row spacing
+        spacing: keyboardRoot.gap
 
         readonly property real availHeight: keyboardRoot.height - 2 * Glass.inset
-        readonly property real rowHeight: Math.floor((availHeight - 5 * 2) / 6) // design-exempt: 6 rows layout
+        readonly property real rowHeight: Math.max(1, (availHeight - 5 * spacing) / 6)
 
         // Row 0: Phosh-styled terminal/navigation header bar
         Row {
             width: parent.width
             height: layoutCol.rowHeight
-            spacing: Glass.inset / 2
+            spacing: keyboardRoot.gap
 
-            KeyButton { text: "Esc"; key: "Escape"; flex: 1.0; isModifier: true; onClicked: dispatchKey("Escape", "Escape") }
-            KeyButton { text: "Tab"; key: "Tab"; flex: 1.0; isModifier: true; onClicked: dispatchKey("Tab", "\t") }
-            KeyButton { text: "Ctrl"; key: "Control_L"; flex: 1.0; isModifier: true; active: keyboardRoot.ctrlActive; onClicked: keyboardRoot.ctrlActive = !keyboardRoot.ctrlActive }
-            KeyButton { text: "Alt"; key: "Alt_L"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
-            KeyButton { text: "Super"; key: "Super_L"; flex: 1.1; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
-            KeyButton { text: "|"; key: "bar"; flex: 0.8; onClicked: dispatchChar("|", "bar") }
-            KeyButton { text: "/"; key: "slash"; flex: 0.8; onClicked: dispatchChar("/", "slash") }
-            KeyButton { text: "-"; key: "minus"; flex: 0.8; onClicked: dispatchChar("-", "minus") }
+            KeyButton { text: "Esc"; key: "Escape"; flex: 1.18; isModifier: true; onClicked: dispatchKey("Escape", "Escape") }
+            KeyButton { text: "Tab"; key: "Tab"; flex: 1.16; isModifier: true; onClicked: dispatchKey("Tab", "\t") }
+            KeyButton { text: "Ctrl"; key: "Control_L"; flex: 1.4; isModifier: true; active: keyboardRoot.ctrlActive; onClicked: keyboardRoot.ctrlActive = !keyboardRoot.ctrlActive }
+            KeyButton { text: "Alt"; key: "Alt_L"; flex: 1.14; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
+            KeyButton { text: "Super"; key: "Super_L"; flex: 1.65; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
+            KeyButton { text: "|"; key: "bar"; visible: !keyboardRoot.compact; flex: 0.8; onClicked: dispatchChar("|", "bar") }
+            KeyButton { text: "/"; key: "slash"; visible: !keyboardRoot.compact; flex: 0.8; onClicked: dispatchChar("/", "slash") }
+            KeyButton { text: "-"; key: "minus"; visible: !keyboardRoot.compact; flex: 0.8; onClicked: dispatchChar("-", "minus") }
             KeyButton { text: "←"; key: "Left"; flex: 0.9; isModifier: true; onClicked: dispatchKey("Left", "") }
             KeyButton { text: "↑"; key: "Up"; flex: 0.9; isModifier: true; onClicked: dispatchKey("Up", "") }
             KeyButton { text: "↓"; key: "Down"; flex: 0.9; isModifier: true; onClicked: dispatchKey("Down", "") }
@@ -65,7 +69,7 @@ Item {
         Row {
             width: parent.width
             height: layoutCol.rowHeight
-            spacing: Glass.inset / 2
+            spacing: keyboardRoot.gap
 
             Repeater {
                 model: keyboardRoot.symbolsActive ? [
@@ -96,6 +100,7 @@ Item {
                     {t: "=", s: "+", k: "equal"}
                 ]
                 delegate: KeyButton {
+                    visible: !keyboardRoot.compact || keyboardRoot.symbolsActive || /^[0-9]$/.test(modelData.t)
                     text: keyboardRoot.shiftActive ? modelData.s : modelData.t
                     key: modelData.k
                     flex: 1.0
@@ -104,6 +109,7 @@ Item {
             }
 
             KeyButton {
+                visible: !keyboardRoot.compact
                 text: "⌫"; key: "BackSpace"; flex: 1.5; isModifier: true
                 accentColor: theme.warning
                 onClicked: dispatchBackspace()
@@ -114,9 +120,9 @@ Item {
         Row {
             width: parent.width
             height: layoutCol.rowHeight
-            spacing: Glass.inset / 2
+            spacing: keyboardRoot.gap
 
-            KeyButton { text: "⇥"; key: "Tab"; flex: 1.2; isModifier: true; onClicked: dispatchKey("Tab", "\t") }
+            KeyButton { visible: !keyboardRoot.compact; text: "⇥"; key: "Tab"; flex: 1.2; isModifier: true; onClicked: dispatchKey("Tab", "\t") }
 
             Repeater {
                 model: keyboardRoot.symbolsActive
@@ -131,12 +137,14 @@ Item {
             }
 
             KeyButton {
+                visible: !keyboardRoot.compact
                 text: keyboardRoot.symbolsActive ? "<" : (keyboardRoot.shiftActive ? "{" : "[")
                 key: "bracketleft"
                 flex: 1.0
                 onClicked: dispatchChar(text, "bracketleft")
             }
             KeyButton {
+                visible: !keyboardRoot.compact
                 text: keyboardRoot.symbolsActive ? ">" : (keyboardRoot.shiftActive ? "}" : "]")
                 key: "bracketright"
                 flex: 1.0
@@ -148,9 +156,10 @@ Item {
         Row {
             width: parent.width
             height: layoutCol.rowHeight
-            spacing: Glass.inset / 2
+            spacing: keyboardRoot.gap
 
             KeyButton {
+                visible: !keyboardRoot.compact
                 text: "Caps"; key: "Caps_Lock"; flex: 1.3; isModifier: true
                 active: keyboardRoot.capsActive
                 accentColor: theme.cursor
@@ -170,14 +179,14 @@ Item {
             }
 
             KeyButton {
-                visible: !keyboardRoot.symbolsActive
+                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
                 text: keyboardRoot.shiftActive ? ":" : ";"
                 key: "semicolon"
                 flex: 0.9
                 onClicked: dispatchChar(text, "semicolon")
             }
             KeyButton {
-                visible: !keyboardRoot.symbolsActive
+                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
                 text: keyboardRoot.shiftActive ? "\"" : "'"
                 key: "apostrophe"
                 flex: 0.9
@@ -185,6 +194,7 @@ Item {
             }
 
             KeyButton {
+                visible: !keyboardRoot.compact
                 text: "⏎"; key: "Return"; flex: 1.6; isModifier: true
                 accentColor: theme.accent
                 onClicked: dispatchEnter()
@@ -195,13 +205,16 @@ Item {
         Row {
             width: parent.width
             height: layoutCol.rowHeight
-            spacing: Glass.inset / 2
+            spacing: keyboardRoot.gap
 
             KeyButton {
                 text: "⇧"; key: "Shift_L"; flex: 1.6; isModifier: true
-                active: keyboardRoot.shiftActive
+                active: keyboardRoot.shiftActive || keyboardRoot.capsActive
                 accentColor: theme.accent
-                onClicked: keyboardRoot.shiftActive = !keyboardRoot.shiftActive
+                onClicked: {
+                    if (keyboardRoot.capsActive) keyboardRoot.capsActive = false
+                    else keyboardRoot.shiftActive = !keyboardRoot.shiftActive
+                }
             }
 
             Repeater {
@@ -217,21 +230,21 @@ Item {
             }
 
             KeyButton {
-                visible: !keyboardRoot.symbolsActive
+                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
                 text: keyboardRoot.shiftActive ? "<" : ","
                 key: "comma"
                 flex: 1.0
                 onClicked: dispatchChar(text, "comma")
             }
             KeyButton {
-                visible: !keyboardRoot.symbolsActive
+                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
                 text: keyboardRoot.shiftActive ? ">" : "."
                 key: "period"
                 flex: 1.0
                 onClicked: dispatchChar(text, "period")
             }
             KeyButton {
-                visible: !keyboardRoot.symbolsActive
+                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
                 text: keyboardRoot.shiftActive ? "?" : "/"
                 key: "slash"
                 flex: 1.0
@@ -239,10 +252,16 @@ Item {
             }
 
             KeyButton {
+                visible: !keyboardRoot.compact
                 text: "⇧"; key: "Shift_R"; flex: 1.6; isModifier: true
                 active: keyboardRoot.shiftActive
                 accentColor: theme.accent
                 onClicked: keyboardRoot.shiftActive = !keyboardRoot.shiftActive
+            }
+            KeyButton {
+                visible: keyboardRoot.compact
+                text: "⌫"; key: "BackSpace"; flex: 1.6; isModifier: true
+                onClicked: dispatchBackspace()
             }
         }
 
@@ -250,7 +269,7 @@ Item {
         Row {
             width: parent.width
             height: layoutCol.rowHeight
-            spacing: Glass.inset / 2
+            spacing: keyboardRoot.gap
 
             KeyButton {
                 text: keyboardRoot.symbolsActive ? "ABC" : "?123"
@@ -262,20 +281,26 @@ Item {
                 onClicked: keyboardRoot.symbolsActive = !keyboardRoot.symbolsActive
             }
 
-            KeyButton { text: "Ctrl"; key: "Control_L"; flex: 1.0; isModifier: true; active: keyboardRoot.ctrlActive; onClicked: keyboardRoot.ctrlActive = !keyboardRoot.ctrlActive }
-            KeyButton { text: "Super"; key: "Super_L"; flex: 1.0; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
-            KeyButton { text: "Alt"; key: "Alt_L"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
+            KeyButton { visible: !keyboardRoot.compact; text: "Ctrl"; key: "Control_L"; flex: 1.0; isModifier: true; active: keyboardRoot.ctrlActive; onClicked: keyboardRoot.ctrlActive = !keyboardRoot.ctrlActive }
+            KeyButton { visible: !keyboardRoot.compact; text: "Super"; key: "Super_L"; flex: 1.0; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
+            KeyButton { visible: !keyboardRoot.compact; text: "Alt"; key: "Alt_L"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
 
+            KeyButton { visible: keyboardRoot.compact; text: "/"; key: "slash"; onClicked: dispatchChar("/", "slash") }
+            KeyButton { visible: keyboardRoot.compact; text: "|"; key: "bar"; onClicked: dispatchChar("|", "bar") }
+            KeyButton { visible: keyboardRoot.compact; text: "-"; key: "minus"; onClicked: dispatchChar("-", "minus") }
             KeyButton {
                 text: "Space"
                 key: "space"
-                flex: 4.5
+                flex: keyboardRoot.compact ? 2.9 : 4.5
                 onClicked: dispatchChar(" ", "space")
             }
 
-            KeyButton { text: "Alt"; key: "Alt_R"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
-            KeyButton { text: "Super"; key: "Super_R"; flex: 1.0; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
-            KeyButton { text: "⌫"; key: "BackSpace"; flex: 1.2; isModifier: true; onClicked: dispatchBackspace() }
+            KeyButton { visible: !keyboardRoot.compact; text: "Alt"; key: "Alt_R"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
+            KeyButton { visible: !keyboardRoot.compact; text: "Super"; key: "Super_R"; flex: 1.0; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
+            KeyButton { visible: !keyboardRoot.compact; text: "⌫"; key: "BackSpace"; flex: 1.2; isModifier: true; onClicked: dispatchBackspace() }
+            KeyButton { visible: keyboardRoot.compact; text: ","; key: "comma"; onClicked: dispatchChar(",", "comma") }
+            KeyButton { visible: keyboardRoot.compact; text: "."; key: "period"; onClicked: dispatchChar(".", "period") }
+            KeyButton { visible: keyboardRoot.compact; text: "⏎"; key: "Return"; flex: 1.6; isModifier: true; onClicked: dispatchEnter() }
         }
     }
 
@@ -293,18 +318,21 @@ Item {
         readonly property real baseWidth: {
             const keys = Array.from(parent.children).filter(k => typeof k.flex === "number" && k.visible)
             const units = keys.reduce((total, k) => total + k.flex, 0)
-            return Math.floor(Math.max(0, parent.width - (keys.length - 1) * parent.spacing) * flex / Math.max(1, units))
+            const span = Math.max(0, parent.width - (keys.length - 1) * parent.spacing)
+            const start = keys.slice(0, keys.indexOf(btn)).reduce((n, k) => n + k.flex, 0)
+            const unit = span / Math.max(1, units)
+            return Math.round((start + flex) * unit) - Math.round(start * unit)
         }
 
         width: baseWidth
         height: parent.height
-        radius: Glass.cornerFor(height)
+        radius: Glass.cornerFor(Math.min(btn.width, btn.height) / 2)
 
         color: active
             ? theme.withAlpha(accentColor, theme.selectionOpacity)
             : hitArea.containsMouse
                 ? theme.withAlpha(accentColor, theme.hoverOpacity)
-                : theme.withAlpha(theme.bg, theme.panelOpacity)
+                : theme.withAlpha(theme.fg, isModifier ? 0.16 : 0.09)
 
         hairline: active || hitArea.containsMouse
         borderColor: active ? accentColor : theme.outlineColor
@@ -317,9 +345,11 @@ Item {
             width: Math.max(1, btn.width - 2)
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
-            minimumPixelSize: 7
-            font.pixelSize: Math.max(10, Math.min(14, Math.round(btn.height * 0.42)))
-            font.bold: btn.isModifier || btn.active
+            minimumPixelSize: Math.min(11, font.pixelSize)
+            readonly property real labelFactor: btn.text.length > 1 ? 0.33 : 0.46
+            font.pixelSize: Math.round(Math.max(10, Math.min(21, btn.height * labelFactor, btn.width * 0.62)))
+            font.weight: btn.isModifier || btn.active ? Font.DemiBold : Font.Medium
+            textFormat: Text.PlainText
         }
 
         MouseArea {
@@ -328,6 +358,12 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: btn.clicked()
+            onPressAndHold: {
+                if (keyboardRoot.compact && btn.key === "Shift_L") {
+                    keyboardRoot.shiftActive = false
+                    keyboardRoot.capsActive = !keyboardRoot.capsActive
+                } else btn.clicked()
+            }
         }
     }
 

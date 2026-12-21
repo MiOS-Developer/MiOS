@@ -31,6 +31,7 @@ FocusScope {
     property bool open: false
     readonly property var keyboardTarget: search.activeFocus ? search : null
     property bool oskShown: false
+    property bool dockKeyboardVisible: false
     signal oskToggled()
     signal closeRequested()
 
@@ -167,7 +168,7 @@ FocusScope {
                 GlassSurface {
                     anchors.fill: parent
                     radius: Glass.cornerFor(height)
-                    color: ex.oskShown ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
+                    color: (ex.oskShown || ex.dockKeyboardVisible) ? ex.theme.withAlpha(ex.theme.accent, ex.theme.selectionOpacity)
                          : oskHit.containsMouse ? ex.theme.withAlpha(ex.theme.accent, ex.theme.hoverOpacity) : "transparent"
                 }
                 Text {

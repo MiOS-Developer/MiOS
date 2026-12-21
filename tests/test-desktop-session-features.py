@@ -217,6 +217,13 @@ class OnScreenKeyboard(unittest.TestCase):
         dock = (base / "Sidebar.qml").read_text()
         self.assertIn("keyboardSeat: root.mobile && DockConfig.oskEnabled", dock)
         self.assertIn("compactHeight: theme.dockHeight + keyboardHeight", dock)
+        # At output recreation there is no reliable client or active workspace yet.
+        seat = dock.split("readonly property bool keyboardSeat:", 1)[1].split("readonly property real compactHeight:", 1)[0]
+        self.assertIn("keyboardHeight: keyboardSeat && root.oskWanted", seat)
+        self.assertIn("QS.Quickshell.screens.length === 1", seat)
+        self.assertNotIn("toplevels", seat)
+        self.assertNotIn("activeWorkspace", seat)
+        self.assertIn("dockKeyboardVisible: dock.keyboardHeight > 0", dock)
         self.assertEqual(dock.count("zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)"), 2)
         self.assertIn("height: dock.keyboardHeight", dock)
         self.assertIn("anchors.bottom: tiles.top", dock)
