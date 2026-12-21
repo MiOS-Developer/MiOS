@@ -479,24 +479,9 @@ pub fn exclude_peer_claims(eligible: Vec<Json>, rows: &[Json], rosters: &Json) -
     eligible.into_iter().filter(free).collect()
 }
 
-/// Claims by id and by numeric alias, for `get`. An alias that names two claims is refused.
-pub fn checked_claim_index(rows: &[Json]) -> Res<Json> {
-    let (index, ambiguous) = index_claims(rows);
-    if ambiguous.is_empty() {
-        Ok(index)
-    } else {
-        blocked("ambiguous_task_alias")
-    }
-}
-/// The same without a refusal: a name that means two claims resolves to none.
+/// Claims by id and by numeric alias, for `get`. An alias that names two claims has no entry,
+/// so a caller that finds a claim's `task_N` missing refuses with `ambiguous_task_alias`.
 pub fn claim_index(rows: &[Json]) -> Json {
-    let (mut index, ambiguous) = index_claims(rows);
-    if let Json::Dict(claims) = &mut index {
-        claims.retain(|(key, _)| !ambiguous.contains(key));
-    }
-    index
-}
-fn index_claims(rows: &[Json]) -> (Json, BTreeSet<String>) {
     let claims: BTreeMap<String, &Json> = rows
         .iter()
         .map(|claim| (claim.s("id").to_owned(), claim))
@@ -512,8 +497,9 @@ fn index_claims(rows: &[Json]) -> (Json, BTreeSet<String>) {
             }
         }
     }
+    index.retain(|key, _| !ambiguous.contains(key));
     let index = index.into_iter().map(|(key, claim)| (key, claim.clone()));
-    (Json::Dict(index.collect()), ambiguous)
+    Json::Dict(index.collect())
 }
 
 /// Plan only; an empty `reason` means none. The verified MCP head rechecks every row at dispatch.
@@ -1004,7 +990,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(woken(&none, &none, &none, 0o600), [id.clone()]);
+        assert_eq!(woken(&none, &none, &none, 0o600).concat(), id);
         assert!(woken(&none, &none, &none, 0o644).is_empty());
         for bad in [
             obj! { "sampled" => 79 },
@@ -1051,12 +1037,8 @@ mod tests {
             exclude_peer_claims(pool, &claims, &rosters),
             [obj! { "id" => "c" }]
         );
-        assert_eq!(
-            checked_claim_index(&claims).unwrap().get("task_12"),
-            Some(&claims[1])
-        );
+        assert_eq!(claim_index(&claims).get("task_12"), Some(&claims[1]));
         let twice = [claims[0].clone(), obj! { "id" => "d", "number" => 11 }];
-        assert_eq!(code(checked_claim_index(&twice)), "ambiguous_task_alias");
         let index = claim_index(&twice);
         assert!(!index.has("task_11") && index.has("a") && index.has("d"));
     }
