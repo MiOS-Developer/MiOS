@@ -137,7 +137,6 @@
 .devcontainer/cloud-shell/bootstrap.sh			1	7	77529b82d3f4	STAY	inline-scoped		0				0
 .devcontainer/cloud-shell/bootstrap.sh			1	21	8214282f6e0c	STAY	inline-scoped		0				0
 .devcontainer/cloud-shell/bootstrap.sh			1	12	8749f24c8ef2	STAY	local-scoped		0				0
-.devcontainer/cloud-shell/bootstrap.sh			1	25	8b411290aed1	STAY	inline-scoped		0				0
 .devcontainer/cloud-shell/bootstrap.sh			2	26	8e2217aa548c	STAY	midsize-why		0				0
 .devcontainer/cloud-shell/bootstrap.sh			3	31	8ff1dc2cf215	STAY	midsize-why		0				0
 .devcontainer/cloud-shell/bootstrap.sh			1	8	91320ee629e9	STAY	inline-scoped		0				0
@@ -148,6 +147,7 @@
 .devcontainer/cloud-shell/bootstrap.sh			9	106	aecf6d113461	MIGRATE	narrative-rationale		0				0
 .devcontainer/cloud-shell/bootstrap.sh			1	15	b79f814120bf	STAY	local-scoped		0				0
 .devcontainer/cloud-shell/bootstrap.sh			5	72	d5eb038eae6a	MIGRATE	narrative-rationale		0				0
+.devcontainer/cloud-shell/bootstrap.sh			3	36	dcde0bcd02cf	STAY	midsize-why		0				0
 .devcontainer/cloud-shell/bootstrap.sh			2	25	ddca2d678431	STAY	local-scoped		0				0
 .devcontainer/cloud-shell/bootstrap.sh			1	16	e047b490c64c	STAY	local-scoped		0				0
 .devcontainer/cloud-shell/bootstrap.sh			1	15	e06d868bf929	STAY	local-scoped		0				0
@@ -20630,6 +20630,7 @@ tests/test-task-3579-opt-booted-devcontainer-profile.py			1	1	09f04951af4c	STAY	
 tests/test-task-3579-opt-booted-devcontainer-profile.py			1	9	7130feba32f2	STAY	local-scoped		0				0
 tests/test-task-3579-opt-booted-devcontainer-profile.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-3579-opt-booted-devcontainer-profile.py			1	10	d5432c9f91bc	STAY	local-scoped		0				0
+tests/test-task-3580-gce-runs-mios-natively.py			2	25	a7e84e184969	STAY	local-scoped		0				0
 tests/test-task-3580-gce-runs-mios-natively.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-3580-gce-runs-mios-natively.py			1	13	d48d3f09a585	STAY	local-scoped		0				0
 tests/test-task-3581-keep-podman-machine-over.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
@@ -49581,6 +49582,7 @@ usr/share/mios/mios.toml			12	166	2978985d1f82	MIGRATE	narrative-rationale		0			
 usr/share/mios/mios.toml			5	50	2981fefc152a	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	27	2993d33e00eb	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	29971820cecc	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			2	27	29a52be00e67	MIGRATE	fat-inline-narrative	note	0				0
 usr/share/mios/mios.toml			1	3	29aba2e5a669	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	13	29bb3a941787	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	29cd8006f8ff	STAY	inline-scoped		0				0
