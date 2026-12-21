@@ -402,7 +402,7 @@ async def _call_agent_complete(name, cfg, body, headers, client,
         _engine = _agent_offload_engine(cfg) if prefer_cpu else None
         _ep, _adm_model = _agent_binding(cfg, _engine)
 
-        big_model = _host_threshold_val("big_ram_model", "mistral-magistral-small-2509")
+        big_model = _host_threshold_val("big_ram_model", "mios-heavy")
         is_heavy = (_adm_model == big_model or (_engine in ("vllm", "sglang") or (isinstance(_ep, str) and f":{env_str('MIOS_PORTS_LLM_HEAVY', '8520')}" in _ep)))
         if is_heavy:
             cpu_load = _get_cpu_load()

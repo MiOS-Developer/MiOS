@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5746,
-  "total_metadata_entries": 4366,
-  "total_hints": 4360,
-  "total_functions_indexed": 3572,
-  "total_related_links": 9686,
+  "total_files_scanned": 5744,
+  "total_metadata_entries": 4364,
+  "total_hints": 4358,
+  "total_functions_indexed": 3564,
+  "total_related_links": 9680,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -33805,7 +33805,7 @@
       "hint": "Retry incomplete verified Day-0 model provisioning without blocking boot.",
       "related": [
         "mios-models-firstboot.service",
-        "/var/lib/mios/.models-firstboot-done"
+        "/var/lib/mios/.models-firstboot-done-v2"
       ],
       "functions": [],
       "doc": null,
@@ -36536,24 +36536,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "usr/libexec/mios/ai/model_matrix_alloc.py",
-      "hint": "Hardware-tiered modern model matrix allocator for Consumer, Prosumer, and Poweruser tiers.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "usr/libexec/mios/ai/paged_attention.py",
@@ -47623,24 +47605,6 @@
         "KVCompactEngine",
         "estimate_tokens",
         "summarize_turns",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/manual/_harvest/ai.md",
-      "hint": "Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
         "main"
       ],
       "doc": null,

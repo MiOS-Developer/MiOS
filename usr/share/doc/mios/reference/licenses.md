@@ -14,6 +14,7 @@ licenses; using 'MiOS' implies acceptance of all of them.
 | Steam | [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/) | User-initiated |
 | Wine / DXVK | LGPL-2.1 | Windows compatibility |
 | VirtIO-Win ISO | [Red Hat license](https://github.com/virtio-win/virtio-win-pkg-automation/blob/master/LICENSE) | KVM guest drivers |
+| LFM2-700M weights (baked) | LFM Open License v1.0 (`/usr/share/licenses/lfm2-700m/LICENSE`) | No commercial licence for an entity with annual revenue of 10M USD or more; other models: `[llamacpp.gguf]` `licence` |
 | Geist Font | [OFL-1.1](https://github.com/vercel/geist-font/blob/main/LICENSE.TXT) | UI typography |
 
 ## Major open-source components

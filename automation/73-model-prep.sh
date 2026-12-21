@@ -40,6 +40,32 @@ fi
 # The lane starts only with .ready, so a failed download must not take it from a working host.
 [[ "$_live" == 1 ]] || rm -f "${SEED_DIR}/.ready"
 
+# resolve main to its commit once, so every file of a model comes from one revision.
+_hf_rev() {
+    local rev
+    rev="$(curl -fsI --retry 3 "https://huggingface.co/$1/resolve/main/$2" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="x-repo-commit:"{print $2; exit}')" || rev=""
+    [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || rev=main
+    printf '%s\n' "$rev"
+}
+
+# The image redistributes the weights it bakes. A licence SPDX has no id for (a LicenseRef- name in
+# [llamacpp.gguf."<file>"].licence) must travel with them, so ship the LICENSE of the same revision.
+_bake_licence() {
+    local dest="$1" repo="$2" rev="$3" out="/usr/share/licenses/${1%.gguf}/LICENSE"
+    local vendored="/usr/share/mios/vendored/models/${dest}.LICENSE"
+    [[ ! -s "$out" ]] || return 0
+    install -d -m 0755 "${out%/*}" || return 1
+    if [[ -s "$vendored" ]]; then
+        cp -- "$vendored" "${out}.part" || return 1
+    else
+        curl -fsSL --retry 3 --max-time 120 -o "${out}.part" "https://huggingface.co/${repo}/resolve/${rev}/LICENSE" \
+            || { rm -f -- "${out}.part"; return 1; }
+    fi
+    [[ -s "${out}.part" ]] || { rm -f -- "${out}.part"; return 1; }
+    chmod 0644 -- "${out}.part" && mv -f -- "${out}.part" "$out" || return 1
+    mios_ok "Licence of ${dest} -> ${out}"
+}
+
 baked=0
 requested=0
 IFS=',' read -ra _entries <<< "$SPEC"
@@ -55,14 +81,30 @@ for entry in "${_entries[@]}"; do
         mios_warn "Malformed entry '${entry}'"
         continue
     fi
+    _rev=""
+    _licence_key="MIOS_LLAMACPP_GGUF_$(printf '%s' "$dest" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9' '_')_LICENCE"
+    _licence="${!_licence_key:-}"
+    if [[ -z "$_licence" ]]; then
+        mios_warn "${dest} has no licence in [llamacpp.gguf]; no licence text is shipped for it"
+    elif [[ "$_licence" == LicenseRef-* ]]; then
+        _rev="$(_hf_rev "$repo" "$file")"
+        if ! _bake_licence "$dest" "$repo" "$_rev"; then
+            # A live host serves its own copy; only the image hands the weights on.
+            if [[ "$_live" == 1 ]]; then
+                mios_warn "No LICENSE for ${dest} (${_licence}) from ${repo}"
+            else
+                mios_err "${dest} is under ${_licence} and ${repo} gave no LICENSE; refusing to bake it without one (supply /usr/share/mios/vendored/models/${dest}.LICENSE)"
+                exit 1
+            fi
+        fi
+    fi
     if [[ -s "${SEED_DIR}/${dest}" ]]; then
         mios_skip "${dest} already present"
         baked=$((baked + 1))
         continue
     fi
-    # fetch-verify: resolve main to its commit once and fetch that revision, so two builds read the same bytes.
-    _rev="$(curl -fsI --retry 3 "https://huggingface.co/${repo}/resolve/main/${file}" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="x-repo-commit:"{print $2; exit}')" || _rev=""
-    [[ "$_rev" =~ ^[0-9a-f]{40}$ ]] || _rev=main
+    # fetch-verify: fetch the resolved revision, so the recorded commit names these bytes.
+    [[ -n "$_rev" ]] || _rev="$(_hf_rev "$repo" "$file")"
     _url="https://huggingface.co/${repo}/resolve/${_rev}/${file}"
     _vendored="/usr/share/mios/vendored/models/${dest}"
     if if [[ -f "$_vendored" ]]; then
