@@ -71,6 +71,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-displays-setup.service` | `usr/lib/systemd/user` | MiOS first-logon display setup (guided Displays app, once per user) |
 | `mios-doc-distill.service` | `usr/lib/systemd/system` | MiOS' daily comment-to-manual distillation |
 | `mios-doc-distill.timer` | `usr/lib/systemd/system` | MiOS' daily documentation distillation schedule |
+| `mios-edge-vm-tuning.service` | `usr/lib/systemd/system` | MiOS low-memory and zram VM tuning for <= 6.5 GiB guests |
 | `mios-embed-backfill.service` | `usr/lib/systemd/system` | MiOS' Embedding Backfill Worker |
 | `mios-embed-backfill.timer` | `usr/lib/systemd/system` | MiOS' Embedding Backfill Timer |
 | `mios-endpoint.target` | `usr/lib/systemd/system` | MiOS' Endpoint Role |
@@ -88,7 +89,9 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-forgejo-runner.container` | `usr/share/containers/systemd` | MiOS' Forgejo Runner (self-hosted CI for /=git working tree) |
 | `mios-framerate.service` | `usr/lib/systemd/user` | MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates) |
 | `mios-freeipa-enroll.service` | `usr/lib/systemd/system` | MiOS' FreeIPA Zero-Touch Enrollment |
-| `mios-gamepad-hypr3d.service` | `usr/lib/systemd/user` | MiOS universal USB/Bluetooth gamepad daemon for Hypr3D |
+| `mios-gamemode-end.service` | `usr/lib/systemd/system` | MiOS GameMode end (remove offload overlay and restore previously healthy paused services) |
+| `mios-gamemode-start.service` | `usr/lib/systemd/system` | MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay) |
+| `mios-gamemode-watch.service` | `usr/lib/systemd/user` | MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection) |
 | `mios-gdm-remote.service` | `usr/lib/systemd/system` | GNOME Display Manager for GNOME remote login only ([remote.gnome]) |
 | `mios-git-root-init.service` | `usr/lib/systemd/system` | MiOS root source: activate verified image Git seed and local Forge remote |
 | `mios-gpu-amd.service` | `usr/lib/systemd/system` | MiOS' AMD GPU container plumbing (ROCm/KFD + DRI) |
@@ -307,5 +310,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (299 unit(s)) -->
+<!-- derived from tracked unit files (302 unit(s)) -->
 <!-- /MIOS-GEN:units -->
