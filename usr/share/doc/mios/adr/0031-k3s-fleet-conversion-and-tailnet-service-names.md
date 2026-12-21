@@ -28,6 +28,22 @@ The operator wants every service hosted as k3s across all Blades with failover, 
 
 1. **Classes.** Each service is K (k3s, guest-plane), B (per-Blade, hardware-bound) or S (singleton with election). Ceph, adguard, tailscaled, headscale, pxe-hub, ssh-ca, the GPU lanes (fronted by a k3s Service at first) and the host consoles are not K.
 2. **Cluster.** k3s embedded etcd, started with one server (`--cluster-init`) and grown to three servers on three Blades as qualifying Blades join; two servers is never a resting state. Server eligibility is a measured storage gate (p99 WAL fsync under 10 ms); other nodes are agents. mios-ps5 and the X570/MiOS-DEV (WSL2, `!wsl` lifted for the agent role) are members from day one. Mesh is tailnet-only: node IPs on tailscale0, flannel wireguard-native. Cloud nodes are first-class by capability; they are agents because of latency, and currently blocked only by the egress proxy for cloud sessions.
+
+   A native WSL worker using Windows' mirrored tailnet interface can opt in
+   with `[k3s.cluster].flannel_iface = "wsl-mirrored-node-ip"` in its host
+   SSOT. On startup, the native agent guard reads the existing root-owned
+   K3s config and requires WSL mirrored mode, exactly one UP interface carrying
+   the configured node IPv4 /32, and a route to the existing literal
+   tailnet IPv4 join host using that interface and source, without linkdown.
+   A DNS join host
+   is not supported by this mode. No other address or default interface is
+   substituted; native blades and the ordinary K3s projector are unchanged.
+   The installer uses the guard's `--start` entry point only when opted in. To adopt
+   on an existing locally provisioned unit, preserve its current conditions
+   and replace only `ExecStart` with
+   `/usr/libexec/mios/mios-k3s-agent-guard --start` after review. Its node
+   identity, credentials, and join server remain in the existing config.
+
 3. **Failover.** Stateless: Deployments, at least two replicas where nodes allow, spread, PDBs, shortened `tolerationSeconds`. Stateful: SSOT records `data = replicate|pin` per service; pgvector and forge are pinned to one node with scheduled backups to another Blade, replicating once 3 good nodes exist. Inference: a per-node extended resource `mios.dev/granite-slot` makes two lanes on one small node unschedulable; memory comes from SSOT budgets.
 4. **Names.** On Tailscale SaaS (operator decision; headscale stays off), at most 10 Tailscale Services (`svc:`) as function-named front doors with paths or ports beneath, published by the Tailscale Kubernetes operator's HA ProxyGroup for K-class services; per-node `tailscale serve` only for B-class; one publisher per name.
 5. **Generation.** One `[k3s.workloads.<name>]` SSOT group plus `[containers.<name>]` feed both the Quadlet and the manifests; a Rust `mios-gen k3s` replaces `generate-k3s-manifests.*`; one `k3s-manifest` template; a regenerate-and-diff drift gate; secrets never in manifests.

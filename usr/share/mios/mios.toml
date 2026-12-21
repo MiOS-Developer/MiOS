@@ -4207,6 +4207,8 @@ node_ip = ""
 role                    = ""
 server_url              = ""
 token_file              = "/etc/rancher/k3s/cluster-token"
+# Explicit native WSL worker opt-in: "wsl-mirrored-node-ip" resolves the interface
+# owning the existing base K3s config node-ip tailnet IPv4 /32 at each guarded launch.
 flannel_iface           = "tailscale0"
 tls_san                 = []
 etcd_snapshot_retention = 14
