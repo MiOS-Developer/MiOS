@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import subprocess
 import sys
 import types
 
@@ -39,7 +40,13 @@ def t_config_dsn() -> None:
     _check("config: parsed", c == {"host": "h", "port": 5544, "user": "u",
                                    "password": "p", "dbname": "d"}, str(c))
     _check("dsn: built", P.dsn(c) == "postgresql://u:p@h:5544/d", P.dsn(c))
-    d = P.pg_config({})
+    import mios_db_login
+    original_role = mios_db_login._role
+    try:
+        mios_db_login._role = lambda: None
+        d = P.pg_config({})
+    finally:
+        mios_db_login._role = original_role
     want = _ssot_pgvector_port()
     _check("config: local defaults", d["host"] == "localhost" and d["port"] == want
            and d["user"] == "mios" and d["dbname"] == "mios", "%s (SSOT port %d)" % (d, want))
@@ -485,6 +492,18 @@ class TestDbTransport(unittest.TestCase):
         transport = _FakeTransport(outcome)
         _db.client = lambda: transport
         return transport
+
+    def test_legacy_url_default_tracks_pgvector_port_env(self):
+        env = dict(os.environ)
+        env.pop("MIOS_DB_URL", None)
+        pg_port = str(_ssot_pgvector_port() + 17)
+        env["MIOS_PORTS_PGVECTOR"] = pg_port
+        result = subprocess.run(
+            [sys.executable, "-c", "from mios_pipe.db import DB_URL; print(DB_URL)"],
+            cwd=os.path.dirname(os.path.abspath(__file__)), env=env,
+            capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"http://localhost:{pg_port}")
 
     def test_post_frames_the_statement_for_the_configured_namespace(self):
         transport = self._wire(_FakeReply(200, [{"result": [1]}]))
