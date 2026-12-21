@@ -21,7 +21,7 @@ public final class BrowserChromeIcons {
 
     public enum Kind {
         BACK, FORWARD, HOME, RELOAD, STOP, CLOSE, PLUS, SETTINGS,
-        LOCK, GLOBE, WARNING, ERROR, TABS, TOOLS, CAMERA, MICROPHONE
+        LOCK, GLOBE, WARNING, ERROR, TABS, TOOLS, CAMERA, CAMERA_STOP, MICROPHONE, VIEWFINDER
     }
 
     private BrowserChromeIcons() {
@@ -202,11 +202,25 @@ public final class BrowserChromeIcons {
                     canvas.drawLine(cx, cy - r * 0.62f, cx, cy + r * 0.62f, stroke);
                     break;
                 case CAMERA:
+                case CAMERA_STOP:
                     box.set(cx - r * 0.82f, cy - r * 0.46f, cx + r * 0.82f, cy + r * 0.61f);
                     canvas.drawRoundRect(box, r * 0.22f, r * 0.22f, stroke);
-                    canvas.drawCircle(cx, cy + r * 0.08f, r * 0.28f, stroke);
+                    if (kind == Kind.CAMERA_STOP) {
+                        canvas.drawRect(cx - r * 0.23f, cy - r * 0.15f,
+                                cx + r * 0.23f, cy + r * 0.31f, fill);
+                    } else {
+                        canvas.drawCircle(cx, cy + r * 0.08f, r * 0.28f, stroke);
+                    }
                     canvas.drawLine(cx - r * 0.33f, cy - r * 0.68f,
                             cx + r * 0.33f, cy - r * 0.68f, stroke);
+                    break;
+                case VIEWFINDER:
+                    for (int sx : new int[]{-1, 1}) for (int sy : new int[]{-1, 1}) {
+                        path.moveTo(cx + sx * r * 0.30f, cy + sy * r * 0.72f);
+                        path.lineTo(cx + sx * r * 0.80f, cy + sy * r * 0.72f);
+                        path.lineTo(cx + sx * r * 0.80f, cy + sy * r * 0.22f);
+                    }
+                    canvas.drawPath(path, stroke);
                     break;
                 case MICROPHONE:
                     box.set(cx - r * 0.28f, cy - r * 0.77f, cx + r * 0.28f, cy + r * 0.28f);

@@ -39,6 +39,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.Collections;
@@ -81,9 +82,11 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "mios-mic-meter"));
     private final TextView cameraState, micState;
     private final ProgressBar meter;
-    private final Button cameraToggle, micToggle, lens, torchToggle, zoomOut, zoomIn, zoomReset;
+    private final Button cameraToggle, micToggle, lens, frameMode, compactFrameMode, zoomOut, zoomIn, zoomReset;
+    private final Switch torchToggle, exposureLock;
+    private boolean fillFrame = true;
     private final LinearLayout zoomControls, exposurePanel, exposureSteps;
-    private final Button exposureDown, exposureAuto, exposureUp, exposureLock;
+    private final Button exposureDown, exposureAuto, exposureUp;
     private final TextView exposureValue;
     private int exposureIndex;
     private boolean exposureLocked;
@@ -163,9 +166,16 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
                 openCamera();
             }
         });
-        lens = button(R.string.portal_media_camera_pick, v -> pickCamera());
+        lens = button(R.string.portal_media_lens, v -> pickCamera());
+        lens.setContentDescription(owner.getString(R.string.portal_media_camera_pick));
         column.addView(lens);
-        torchToggle = button(R.string.portal_media_torch_on, v -> toggleTorch());
+        compactFrameMode = button(R.string.portal_media_full_frame, v -> toggleFrameMode());
+        compactFrameMode.setVisibility(GONE);
+        column.addView(compactFrameMode);
+        torchToggle = onOffSwitch(R.string.portal_media_torch);
+        torchToggle.setOnCheckedChangeListener((v, checked) -> {
+            if (checked != torchOn) toggleTorch();
+        });
         torchToggle.setVisibility(GONE);
         column.addView(torchToggle);
         zoomControls = new LinearLayout(owner);
@@ -189,7 +199,10 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         exposureSteps.addView(exposureAuto, buttonParams(true));
         exposureSteps.addView(exposureUp, buttonParams(false));
         exposurePanel.addView(exposureSteps);
-        exposureLock = button(R.string.portal_media_exposure_lock, v -> toggleExposureLock());
+        exposureLock = onOffSwitch(R.string.portal_media_exposure_lock);
+        exposureLock.setOnCheckedChangeListener((v, checked) -> {
+            if (checked != exposureLocked) toggleExposureLock();
+        });
         exposurePanel.addView(exposureLock);
         exposurePanel.setVisibility(GONE);
         column.addView(exposurePanel);
@@ -212,12 +225,20 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         dockRow.setOrientation(LinearLayout.HORIZONTAL);
         dockRow.setGravity(Gravity.CENTER_VERTICAL);
         dockRow.setVisibility(GONE);
+        frameMode = button(R.string.portal_media_frame_short, v -> toggleFrameMode());
+        dockRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int width = r - l;
+            if (width <= 0) return;
+            boolean fits = width >= 5 * Math.max(tokens.touchTargetPx, tokens.dp(48f));
+            frameMode.setVisibility(fits ? VISIBLE : GONE);
+            compactFrameMode.setVisibility(fits ? GONE : VISIBLE);
+        });
         more = button(R.string.portal_media_dock_more, v -> setControlsCollapsed(controls.isShown()));
         closeDock = button(R.string.action_close, v -> close());
         dockAction(closeDock, R.string.action_close, R.string.portal_media_close);
         dockAction(cameraToggle, R.string.portal_media_dock_camera, R.string.portal_media_camera_start);
         dockAction(micToggle, R.string.portal_media_dock_mic, R.string.portal_media_mic_start);
-        for (Button action : new Button[]{cameraToggle, micToggle, more, closeDock}) {
+        for (Button action : new Button[]{cameraToggle, micToggle, frameMode, more, closeDock}) {
             dockRow.addView(action, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
         }
         setControlsCollapsed(true);
@@ -232,16 +253,34 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         target.setContentDescription(target.getContext().getString(description));
         BrowserChromeIcons.Kind icon;
         if (label == R.string.portal_media_dock_camera) icon = BrowserChromeIcons.Kind.CAMERA;
-        else if (label == R.string.portal_media_dock_camera_stop) icon = BrowserChromeIcons.Kind.STOP;
+        else if (label == R.string.portal_media_dock_camera_stop) icon = BrowserChromeIcons.Kind.CAMERA_STOP;
         else if (label == R.string.portal_media_dock_mic || label == R.string.portal_media_dock_mute)
             icon = BrowserChromeIcons.Kind.MICROPHONE;
+        else if (label == R.string.portal_media_frame_short || label == R.string.portal_media_fill)
+            icon = BrowserChromeIcons.Kind.VIEWFINDER;
         else if (label == R.string.action_close) icon = BrowserChromeIcons.Kind.CLOSE;
         else icon = BrowserChromeIcons.Kind.SETTINGS;
         boolean running = label == R.string.portal_media_dock_camera_stop || label == R.string.portal_media_dock_mute;
+        target.setSelected(running);
+        target.setTextColor(running ? tokens.accent : tokens.textPrimary);
         android.graphics.drawable.Drawable glyph = BrowserChromeIcons.of(icon, running ? tokens.accent : tokens.textPrimary);
         int size = Math.round(tokens.portalRadiusPx);
         glyph.setBounds(0, 0, size, size);
         target.setCompoundDrawablesRelative(null, glyph, null, null);
+    }
+
+    private void toggleFrameMode() {
+        fillFrame = !fillFrame;
+        updateFrameAction();
+        orientPreview();
+        clearGlassFrame();
+    }
+
+    private void updateFrameAction() {
+        int description = fillFrame ? R.string.portal_media_use_full_frame : R.string.portal_media_use_fill;
+        dockAction(frameMode, fillFrame ? R.string.portal_media_frame_short : R.string.portal_media_fill, description);
+        compactFrameMode.setText(fillFrame ? R.string.portal_media_full_frame : R.string.portal_media_fill);
+        compactFrameMode.setContentDescription(owner.getString(description));
     }
 
     private void setControlsCollapsed(boolean collapse) {
@@ -266,7 +305,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         column.setBackground(controlGlass);
         int inset = Math.round(value.insetPx);
         int touch = Math.min(value.dockHeightPx, Math.max(value.touchTargetPx, value.dp(48f)));
-        for (Button action : new Button[]{cameraToggle, micToggle, more, closeDock}) {
+        for (Button action : new Button[]{cameraToggle, micToggle, frameMode, more, closeDock}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, touch, 1f);
             action.setLayoutParams(lp);
             action.setMinHeight(touch);
@@ -286,6 +325,9 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         dockAction(micToggle, micRequested ? R.string.portal_media_dock_mute : R.string.portal_media_dock_mic,
                 micRequested ? R.string.portal_media_mic_stop : R.string.portal_media_mic_start);
         dockAction(closeDock, R.string.action_close, R.string.portal_media_close);
+        updateFrameAction();
+        styleSwitch(torchToggle);
+        styleSwitch(exposureLock);
         setControlsCollapsed(controls.getVisibility() != VISIBLE);
         previewCover.setBackgroundColor(value.pageBg);
         setBackgroundColor(value.pageBg);
@@ -375,6 +417,25 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         return result;
     }
 
+    private Switch onOffSwitch(int label) {
+        Switch control = new Switch(owner);
+        control.setText(label);
+        control.setShowText(false);
+        styleSwitch(control);
+        return control;
+    }
+
+    private void styleSwitch(Switch control) {
+        control.setTextColor(tokens.textPrimary);
+        control.setTextSize(tokens.fsSmSp);
+        control.setMinHeight(Math.max(tokens.touchTargetPx, tokens.dp(48f)));
+        control.setPaddingRelative(tokens.gapPx, 0, tokens.gapPx, 0);
+        int[][] states = new int[][]{new int[]{android.R.attr.state_checked}, new int[0]};
+        control.setThumbTintList(new ColorStateList(states, new int[]{tokens.accent, tokens.textSecondary}));
+        control.setTrackTintList(new ColorStateList(states,
+                new int[]{MiOSGlassGeometry.withAlpha(tokens.accent, 0.5f), tokens.glassOutline}));
+    }
+
     private LinearLayout.LayoutParams buttonParams(boolean first) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1);
         if (first) params.setMarginEnd(tokens.gapPx);
@@ -385,9 +446,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     boolean isOpen() { return active; }
 
     void setSafeInsets(int left, int top, int right, int bottom, int dockClearance) {
-        LayoutParams stageParams = (LayoutParams) viewfinder.getLayoutParams();
-        stageParams.setMargins(left, top, right, bottom);
-        viewfinder.setLayoutParams(stageParams);
+        // Camera content remains full-bleed; only touchable surfaces obey cutout and gesture insets.
         LayoutParams overlayParams = (LayoutParams) controls.getLayoutParams();
         overlayParams.setMargins(left + spacing, top + spacing, right + spacing,
                 bottom + dockClearance + spacing);
@@ -721,7 +780,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         exposureUp.setEnabled(!exposureLocked && exposureIndex < exposure.max);
         exposureAuto.setEnabled(exposureLocked || exposureIndex != 0);
         exposureLock.setVisibility(exposure.lock ? VISIBLE : GONE);
-        exposureLock.setText(exposureLocked ? R.string.portal_media_exposure_unlock : R.string.portal_media_exposure_lock);
+        exposureLock.setChecked(exposureLocked);
         exposureValue.setText(owner.getString(exposureLocked ? R.string.portal_media_exposure_locked
                 : R.string.portal_media_exposure_value, exposure.ev(exposureIndex)));
     }
@@ -737,7 +796,10 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     }
 
     void resetExposure() { applyExposure(0, false); }
-    void toggleExposureLock() { applyExposure(exposureIndex, !exposureLocked); }
+    void toggleExposureLock() {
+        applyExposure(exposureIndex, !exposureLocked);
+        exposureLock.setChecked(exposureLocked);
+    }
 
     void stepExposure(int direction) {
         if (selectedCamera == null || selectedCamera.exposure == null || exposureLocked) return;
@@ -769,13 +831,16 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
 
     private void toggleTorch() {
         if (!active || !foreground || session == null || cameraRequest == null || selectedCamera == null
-                || !selectedCamera.flash) return;
+                || !selectedCamera.flash) {
+            torchToggle.setChecked(torchOn);
+            return;
+        }
         try {
             cameraRequest.set(CaptureRequest.FLASH_MODE, torchOn
                     ? CaptureRequest.FLASH_MODE_OFF : CaptureRequest.FLASH_MODE_TORCH);
             session.setRepeatingRequest(cameraRequest.build(), null, ui);
             torchOn = !torchOn;
-            torchToggle.setText(torchOn ? R.string.portal_media_torch_off : R.string.portal_media_torch_on);
+            torchToggle.setChecked(torchOn);
         } catch (Exception failure) {
             cameraError(cameraGeneration);
         }
@@ -789,7 +854,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
                 : rotation == Surface.ROTATION_270 ? 270 : 0;
         int w = preview.getWidth(), h = preview.getHeight();
         PortalCameraFit fit = PortalCameraFit.forPreview(w, h, previewSize.getWidth(), previewSize.getHeight(),
-                orientation, degrees);
+                orientation, degrees, fillFrame);
         Matrix transform = new Matrix();
         transform.setScale(fit.scaleX, fit.scaleY, w / 2f, h / 2f);
         transform.postRotate(fit.rotation, w / 2f, h / 2f);
@@ -814,7 +879,8 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         updateExposureControls(null);
         torchOn = false;
         torchToggle.setVisibility(GONE);
-        torchToggle.setText(R.string.portal_media_torch_on);
+        torchToggle.setChecked(false);
+        exposureLock.setChecked(false);
         if (session != null) { session.close(); session = null; }
         if (device != null) { device.close(); device = null; }
         if (cameraTarget != null) { cameraTarget.release(); cameraTarget = null; }

@@ -37,13 +37,19 @@ public class PortalBrowserInstrumentedTest {
                 activity.openMediaForTest();
                 assertEquals(View.GONE, browser.getVisibility());
                 assertEquals(View.VISIBLE, camera.getVisibility());
-                assertEquals(4, camera.getChildCount());
+                assertEquals(5, camera.getChildCount());
+                View frame = camera.getChildAt(2);
+                assertEquals(activity.getString(R.string.portal_media_use_full_frame), frame.getContentDescription());
+                frame.performClick();
+                assertEquals(activity.getString(R.string.portal_media_use_fill), frame.getContentDescription());
+                frame.performClick();
+                assertEquals(activity.getString(R.string.portal_media_use_full_frame), frame.getContentDescription());
                 assertEquals(activity.getString(R.string.portal_media_show_controls),
-                        camera.getChildAt(2).getContentDescription());
-                camera.getChildAt(2).performClick();
-                assertEquals(activity.getString(R.string.portal_media_hide_controls),
-                        camera.getChildAt(2).getContentDescription());
+                        camera.getChildAt(3).getContentDescription());
                 camera.getChildAt(3).performClick();
+                assertEquals(activity.getString(R.string.portal_media_hide_controls),
+                        camera.getChildAt(3).getContentDescription());
+                camera.getChildAt(4).performClick();
                 assertEquals(View.GONE, camera.getVisibility());
                 assertEquals(View.VISIBLE, browser.getVisibility());
             });

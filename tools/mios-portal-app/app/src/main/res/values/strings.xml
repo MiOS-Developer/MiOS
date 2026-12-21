@@ -127,6 +127,12 @@
     <string name="portal_media_camera_off">Camera off</string>
     <string name="portal_media_camera_start">Start camera</string>
     <string name="portal_media_camera_stop">Stop camera</string>
+    <string name="portal_media_lens">Lens</string>
+    <string name="portal_media_frame_short">Frame</string>
+    <string name="portal_media_full_frame">Full frame</string>
+    <string name="portal_media_fill">Fill</string>
+    <string name="portal_media_use_full_frame">Fill is on. Show full camera frame.</string>
+    <string name="portal_media_use_fill">Full frame is on. Fill the screen.</string>
     <string name="portal_media_camera_pick">Choose camera</string>
     <string name="portal_media_camera_selected">%1$s selected. Tap Start camera.</string>
     <string name="portal_media_camera_live_named">Preview: %1$s</string>
@@ -147,9 +153,7 @@
     <string name="portal_media_exposure_brighter">Brighter</string>
     <string name="portal_media_exposure_auto">Reset auto</string>
     <string name="portal_media_exposure_lock">Lock exposure</string>
-    <string name="portal_media_exposure_unlock">Unlock exposure</string>
-    <string name="portal_media_torch_on">Turn torch on</string>
-    <string name="portal_media_torch_off">Turn torch off</string>
+    <string name="portal_media_torch">Torch</string>
     <string name="portal_media_mic_off">Microphone off</string>
     <string name="portal_media_mic_start">Start microphone</string>
     <string name="portal_media_mic_stop">Stop microphone</string>

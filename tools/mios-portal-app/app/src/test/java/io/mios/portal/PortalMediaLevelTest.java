@@ -43,7 +43,10 @@ public final class PortalMediaLevelTest {
         int stage = preview.indexOf("addView(viewfinder, new LayoutParams(MATCH_PARENT, MATCH_PARENT))");
         int controls = preview.indexOf("addView(controls, new LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))");
         assertTrue(stage >= 0 && controls > stage);
-        assertTrue(preview.contains("stageParams.setMargins(left, top, right, bottom);"));
+        assertFalse(preview.contains("stageParams.setMargins"));
+        assertTrue(preview.contains("private boolean fillFrame = true;"));
+        assertTrue(preview.contains("orientation, degrees, fillFrame"));
+        assertTrue(preview.contains("overlayParams.setMargins(left + spacing, top + spacing, right + spacing,"));
         assertTrue(preview.contains("bottom + dockClearance + spacing"));
         assertTrue(preview.contains("MiOSGlassDrawable.Variant.RAISED, value.cornerRadiusPx, this"));
     }
