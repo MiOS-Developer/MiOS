@@ -1,0 +1,38 @@
+{
+  "colors": [
+    {
+      "color": {
+        "color-space": "srgb",
+        "components": {
+          "alpha": "1.000000",
+          "blue": "0.921569",
+          "green": "0.929412",
+          "red": "0.937255"
+        }
+      },
+      "idiom": "universal"
+    },
+    {
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
+      "color": {
+        "color-space": "srgb",
+        "components": {
+          "alpha": "1.000000",
+          "blue": "0.376471",
+          "green": "0.250980",
+          "red": "0.227451"
+        }
+      },
+      "idiom": "universal"
+    }
+  ],
+  "info": {
+    "author": "mios-ssot",
+    "version": 1
+  }
+}
