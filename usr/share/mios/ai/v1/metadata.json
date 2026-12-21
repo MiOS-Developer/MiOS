@@ -33336,7 +33336,7 @@
       "hint": "Retry incomplete verified Day-0 model provisioning without blocking boot.",
       "related": [
         "mios-models-firstboot.service",
-        "/var/lib/mios/.models-firstboot-done"
+        "/var/lib/mios/.models-firstboot-done-v2"
       ],
       "functions": [],
       "doc": null,

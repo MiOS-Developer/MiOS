@@ -93,7 +93,7 @@ for entry in "${_entries[@]}"; do
             if [[ "$_live" == 1 ]]; then
                 mios_warn "No LICENSE for ${dest} (${_licence}) from ${repo}"
             else
-                mios_err "${dest} is under ${_licence} and ${repo} gave no LICENSE; refusing to bake it without one"
+                mios_err "${dest} is under ${_licence} and ${repo} gave no LICENSE; refusing to bake it without one (supply /usr/share/mios/vendored/models/${dest}.LICENSE)"
                 exit 1
             fi
         fi

@@ -4,7 +4,7 @@
 Description=First-boot model provisioner
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=!/var/lib/mios/.models-firstboot-done
+ConditionPathExists=!/var/lib/mios/.models-firstboot-done-v2
 
 [Service]
 Type=oneshot

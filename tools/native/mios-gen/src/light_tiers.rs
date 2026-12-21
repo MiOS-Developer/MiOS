@@ -1783,20 +1783,20 @@ mod tier_tests {
             };
             plan(&d, &m, &all_present).unwrap()
         };
-        // 16 GB card: 14588 -> gpu-16g-long (gpt-oss 128k); the cpu-node's biggest fit, ram-32g, is
+        // 16 GB card: 14588 -> gpu-24g (gpt-oss 128k); the cpu-node's biggest fit, ram-32g, is
         // gpt-oss too, so the family mix takes ram-20g (LFM2.5-8B-A1B, lfm)
         let p = on(16380);
         assert_eq!(
             pick(&p),
-            (Some("gpu-16g-long".into()), Some("ram-20g".into())),
+            (Some("gpu-24g".into()), Some("ram-20g".into())),
             "{:?}",
             p
         );
-        // 24 GB card: 22772 -> gpu-24g (Muse), so the cpu-node may keep ram-32g (gpt-oss)
+        // 24 GB card: 22772 -> gpu-24g-dense (Muse), so the cpu-node may keep ram-32g (gpt-oss)
         let p = on(24564);
         assert_eq!(
             pick(&p),
-            (Some("gpu-24g".into()), Some("ram-32g".into())),
+            (Some("gpu-24g-dense".into()), Some("ram-32g".into())),
             "{:?}",
             p
         );
@@ -1818,9 +1818,9 @@ mod tier_tests {
             (6144, "gpu-4g"), // 4352 usable
             (8192, "gpu-6g"),
             (12282, "gpu-10g"),
-            (16380, "gpu-16g-long"),
-            (24564, "gpu-24g"),
-            (32607, "gpu-32g"),
+            (16380, "gpu-24g"),
+            (24564, "gpu-24g-dense"),
+            (32607, "gpu-32g-dense"),
         ] {
             let e = heavy_on(&d, 65000, gpu(GpuKind::Cuda, vram, 0, false));
             assert_eq!(e.name, want, "{vram} MiB");
@@ -1834,7 +1834,7 @@ mod tier_tests {
         // 64 GB: share 25720 covers the Q4 row; 128 GB: share 51400 covers the Q8 one.
         for (ram, gtt) in [(64300, 32150), (128500, 64250)] {
             let apu = gpu(GpuKind::Vulkan, 512, gtt, true);
-            assert_eq!(heavy_on(&d, ram, apu.clone()).name, "gpu-16g-long", "{ram}");
+            assert_eq!(heavy_on(&d, ram, apu.clone()).name, "gpu-24g", "{ram}");
             // The same budget on a dGPU does take it.
             let dgpu = gpu(GpuKind::Vulkan, gtt, 0, false);
             assert_eq!(heavy_on(&d, ram, dgpu).family, "muse", "{ram}");
@@ -1848,16 +1848,16 @@ mod tier_tests {
         let muse = |f: &str| f.starts_with("Muse-");
         assert!(plan(&d, &m, &muse).unwrap().heavy.entry.is_none());
         // A pin selects it; a pin whose GGUF is missing falls back to the ordinary pick.
-        d["llamacpp"]["tier_pin"]["heavy"] = Value::String("gpu-24g".into());
+        d["llamacpp"]["tier_pin"]["heavy"] = Value::String("gpu-24g-dense".into());
         let apu = gpu(GpuKind::Vulkan, 512, 32150, true);
-        assert_eq!(heavy_on(&d, 64300, apu.clone()).name, "gpu-24g");
+        assert_eq!(heavy_on(&d, 64300, apu.clone()).name, "gpu-24g-dense");
         let m = Measured {
             ram_mib: 64300,
             cpus: 16,
             gpu: apu,
         };
         let p = plan(&d, &m, &|f| !muse(f)).unwrap();
-        assert_eq!(p.heavy.entry.unwrap().name, "gpu-16g-long");
+        assert_eq!(p.heavy.entry.unwrap().name, "gpu-24g");
         assert!(!p.heavy.pinned);
         // Only a boolean is a discrete_only.
         d["llamacpp"]["tiers"]["heavy"][0]

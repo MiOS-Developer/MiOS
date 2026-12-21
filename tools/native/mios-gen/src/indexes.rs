@@ -644,7 +644,7 @@ pub mod gate_index {
             .map(|offset| main_start + 1 + offset)
             .ok_or_else(|| ("ERROR: main() function is not closed".to_string(), 1))?;
         let main_body = lines[main_start + 1..main_end].join("\n");
-        let check_re = Regex::new(r"(?m)^\s*(check_[a-z0-9_]+)\s*$").unwrap();
+        let check_re = Regex::new(r"(?m)^\s*(?:_run_check\s+)?(check_[a-z0-9_]+)\s*$").unwrap();
         let check_names: Vec<String> = check_re
             .captures_iter(&main_body)
             .map(|c| c.get(1).unwrap().as_str().to_string())
@@ -1322,7 +1322,7 @@ pub mod roadmap_index {
             .and_then(|script| {
                 let mut lines = script.lines();
                 lines.find(|line| *line == "main() {")?;
-                let check = Regex::new(r"^\s*check_[a-z0-9_]+\s*$").unwrap();
+                let check = Regex::new(r"^\s*(?:_run_check\s+)?check_[a-z0-9_]+\s*$").unwrap();
                 let mut count = 0;
                 for line in lines {
                     if line == "}" {
@@ -1824,11 +1824,11 @@ pub mod roadmap_index {
             fs::create_dir(repo.path().join("automation")).unwrap();
             fs::write(
                 repo.path().join("automation/98-drift-checks.sh"),
-                "echo 'main() {'\nmain() {\n    check_scheduled\n}\nhelper() {\n    check_helper\n}\n",
+                "echo 'main() {'\nmain() {\n    _run_check check_scheduled\n    check_direct\n}\nhelper() {\n    check_helper\n}\n",
             )
             .unwrap();
             let table = generate_metrics_table(repo.path()).unwrap();
-            assert!(table.contains("| Drift checks | 1 |"), "{table}");
+            assert!(table.contains("| Drift checks | 2 |"), "{table}");
             // Both pipes must overflow for the deadlock: many small requests (input > 64 KiB) whose answers
             // (> 64 KiB) git cannot write while nobody reads.
             let oid = Command::new("git")

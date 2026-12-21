@@ -310,13 +310,13 @@ Heavy lane (CUDA `llamacpp` or Vulkan `llamacpp-vulkan` engine):
 | `gpu-6g` | `Qwen3.5-4B-Q4_K_M.gguf` | 65536 | q8_0 | 4847 |
 | `gpu-10g` | `Qwen3.5-4B-Q8_0.gguf` | 131072 | q8_0 | 7318 |
 | `gpu-16g` | `gpt-oss-20b-MXFP4.gguf` | 65536 | q8_0 | 13185 |
-| `gpu-16g-long` | `gpt-oss-20b-MXFP4.gguf` | 131072 | q8_0 | 14104 |
-| `gpu-24g` | `Muse-Glimmer-1.5-30B-Q4_K_M.gguf` | 131072 | q8_0 | 20110 |
-| `gpu-32g` | `Muse-Glimmer-1.5-30B-Q8_0.gguf` | 131072 | q8_0 | 29997 |
+| `gpu-24g` | `gpt-oss-20b-MXFP4.gguf` | 131072 | q8_0 | 14104 |
+| `gpu-24g-dense` | `Muse-Glimmer-1.5-30B-Q4_K_M.gguf` | 131072 | q8_0 | 20110 |
+| `gpu-32g-dense` | `Muse-Glimmer-1.5-30B-Q8_0.gguf` | 131072 | q8_0 | 29997 |
 
 A 6 GB card takes `gpu-4g`, an 8 GB card or the console APU `gpu-6g`, a 12 GB card
-`gpu-10g`, a 16 GB card `gpu-16g-long`, and 24 GB and 32 GB cards the rows of that name.
-`gpu-24g` and `gpu-32g` are `discrete_only`: an APU skips them even when its memory
+`gpu-10g`, a 16 GB card `gpu-24g`, and 24 GB and 32 GB cards the rows of that name.
+`gpu-24g-dense` and `gpu-32g-dense` are `discrete_only`: an APU skips them even when its memory
 budget would hold them, unless the host pins one.
 
 `mios-cpu-node`:
@@ -408,7 +408,7 @@ The arithmetic below is taken from the `light_tiers` tests:
 | PS5 APU: gfx1013, 1 GiB VRAM + 6.8 GiB GTT, 13.6 GiB | min(7989, 0.40 x 13931 = 5572) → `gpu-6g`, Qwen3.5-4B Q4_K_M, 64k on Vulkan | min(9055, 13931 - 3482 - 2560 - 4847) = 3042 → `ram-floor`, LFM3-1.7B Q8_0, 32k |
 | B550: Renoir Vega APU, 30.7 GiB | min(16220, 12566) → `gpu-10g`, Qwen3.5-4B Q8_0, 128k on Vulkan | min(20420, 31416 - 7854 - 2560 - 7318) = 13684 → `ram-32g`, gpt-oss-20b, 64k |
 | 64 GB CPU host | none | min(41795, 45665) → `ram-64g`, Qwen3.6-35B-A3B Q8_0, 64k |
-| 24 GB dGPU host, 32 GB RAM | 24564 - 1792 = 22772 → `gpu-24g`, Muse-Glimmer-1.5-30B Q4_K_M, 128k | 20865 → `ram-32g`, gpt-oss-20b, 64k, another family than the heavy lane's |
+| 24 GB dGPU host, 32 GB RAM | 24564 - 1792 = 22772 → `gpu-24g-dense`, Muse-Glimmer-1.5-30B Q4_K_M, 128k | 20865 → `ram-32g`, gpt-oss-20b, 64k, another family than the heavy lane's |
 
 The X570 is a 32 GB host, so MiOS specs its VM at `memory=16GB` (32 minus the larger
 of 8 and 50% of 32). Its live `.wslconfig` says `memory=24GB`, set by hand, which

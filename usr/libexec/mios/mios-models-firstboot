@@ -14,18 +14,18 @@ import stat
 import errno
 
 MODELS_DIR = pathlib.Path("/var/lib/mios/llamacpp/models")
-SENTINEL = pathlib.Path("/var/lib/mios/.models-firstboot-done")
+SENTINEL = pathlib.Path("/var/lib/mios/.models-firstboot-done-v2")
 PROGRESS = pathlib.Path("/var/lib/mios/.models-firstboot-progress")
 
 if os.name == 'nt':
     MODELS_DIR = pathlib.Path("C:/var/lib/mios/llamacpp/models")
-    SENTINEL = pathlib.Path("C:/var/lib/mios/.models-firstboot-done")
+    SENTINEL = pathlib.Path("C:/var/lib/mios/.models-firstboot-done-v2")
     PROGRESS = pathlib.Path("C:/var/lib/mios/.models-firstboot-progress")
 if os.environ.get("MIOS_MODELS_DIR"):
     MODELS_DIR = pathlib.Path(os.environ["MIOS_MODELS_DIR"])
 if os.environ.get("MIOS_MODELS_STATE_DIR"):
     _state = pathlib.Path(os.environ["MIOS_MODELS_STATE_DIR"])
-    SENTINEL = _state / ".models-firstboot-done"
+    SENTINEL = _state / ".models-firstboot-done-v2"
     PROGRESS = _state / ".models-firstboot-progress"
 HF_ENDPOINT = os.environ.get("MIOS_HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 LEDGER_NAME = "models.tsv"
