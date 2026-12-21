@@ -16620,11 +16620,11 @@ open_webui         = "ghcr.io/open-webui/open-webui:main"
 # hermes-agent's built-in dashboard at port 9119.
 code_server        = "ghcr.io/coder/code-server:4.139.1"   # pinned (-> MIOS_CODE_SERVER_VERSION): the workbench bake patches are release-bound; a bump that moves an anchor FAILS the build
 devpod             = "ghcr.io/loft-sh/devpod:v${MIOS_RDE_DEVPOD_VERSION}"      # DevPod workspace container image (MPL-2.0); the tag derives from [rde].devpod_version, the one literal
-guacamole          = "docker.io/guacamole/guacamole:latest"
+guacamole          = "docker.io/guacamole/guacamole:1.6.0"
 forge_runner       = "code.forgejo.org/forgejo/runner:latest"
 crowdsec           = "docker.io/crowdsecurity/crowdsec:latest"
 postgres           = "docker.io/library/postgres:latest"
-guacd              = "docker.io/guacamole/guacd:latest"
+guacd              = "docker.io/guacamole/guacd:1.6.0"
 pxe_hub            = "quay.io/poseidon/matchbox:latest"
 bib_alpine         = "docker.io/library/alpine:latest"
 pgvector           = "docker.io/pgvector/pgvector:pg18"   # pgvector floats per PostgreSQL MAJOR (pgNN); no :latest tag exists. mios-pgvector-major-upgrade migrates PGDATA across majors
@@ -17352,8 +17352,8 @@ core = [
   "localhost/mios-forge:latest",
   "docker.io/adguard/adguardhome:latest",
   "docker.io/headscale/headscale:latest",
-  "docker.io/guacamole/guacamole:latest",
-  "docker.io/guacamole/guacd:latest",
+  "docker.io/guacamole/guacamole:1.6.0",
+  "docker.io/guacamole/guacd:1.6.0",
   "docker.io/jaegertracing/jaeger:2.11.0",
   "localhost/mios-sunshine:latest",
   "localhost/mios-login-db:latest",
@@ -22571,7 +22571,7 @@ Environment = [
 ]
 EnvironmentFile = "/etc/mios/install.env"
 Group = "${MIOS_GUACAMOLE_GID:-810}"
-Image = "${MIOS_GUACAMOLE_IMAGE:-docker.io/guacamole/guacamole:latest}"
+Image = "${MIOS_GUACAMOLE_IMAGE:-docker.io/guacamole/guacamole:1.6.0}"
 Label = [
   "org.opencontainers.image.url=http://localhost:${MIOS_PORTS_GUACAMOLE_WEB:-8220}/guacamole/",
   "org.opencontainers.image.documentation=https://guacamole.apache.org/doc/",
@@ -22598,6 +22598,8 @@ RuntimeDirectory = "${MIOS_GUACAMOLE_RUNTIME_DIR:-mios-guacamole}"
 RuntimeDirectoryMode = "0755"
 
 [containers.mios-guacamole.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 # After mios-rdp-gnome.service: the render reads the GNOME sign-in it generates on a first boot.
 After = "network-online.target mios-pgvector.service mios-rdp-gnome.service"
 ConditionVirtualization = ["|!container", "|wsl"]
@@ -22609,7 +22611,7 @@ ContainerName = "mios-guacd"
 Exec = "-l ${MIOS_PORTS_GUACD:-8560}"
 HealthCmd = "nc -z 127.0.0.1 ${MIOS_PORTS_GUACD:-8560} || exit 1"
 Group = "${MIOS_GUACD_GID:-811}"
-Image = "${MIOS_GUACD_IMAGE:-docker.io/guacamole/guacd:latest}"
+Image = "${MIOS_GUACD_IMAGE:-docker.io/guacamole/guacd:1.6.0}"
 Pod = "mios-system.pod"
 User = "${MIOS_GUACD_UID:-811}"
 
@@ -22660,6 +22662,7 @@ StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service"
 # [k3s.cluster].role = "agent" runs k3s-agent.service instead; the marker is written by
 # mios-k3s-cluster-config.service, ordered before this so the condition sees this boot's role.
+ConditionMemory = ">=8G"
 ConditionPathExists = "!/etc/rancher/k3s/mios-agent-role"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' K3s Service (Podman-native)"
@@ -23647,6 +23650,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-whisper.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-cdi-detect.service"
 Description = "'MiOS' Whisper Streaming STT Engine (whisper.cpp)"
 Documentation = "https://github.com/ggml-org/whisper.cpp"
@@ -37197,6 +37202,9 @@ preset_comment = '''
 enable = true
 
 [units."mios-registry.service"]
+enable = true
+
+[units."mios-edge-vm-tuning.service"]
 enable = true
 
 [units."mios-secret-init.service"]

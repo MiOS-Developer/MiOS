@@ -8,6 +8,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 
 [Unit]
 After=network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service
+ConditionMemory=>=8G
 ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
