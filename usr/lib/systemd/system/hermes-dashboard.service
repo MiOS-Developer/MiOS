@@ -1,6 +1,8 @@
 # AI-hint: Systemd unit file managing the Hermes-Agent dashboard service, hosting the FastAPI web server on port 9119 to provide the kanban, chat, and skills UI for the MiOS agent system.
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
+StartLimitIntervalSec=900
+StartLimitBurst=5
 Description='MiOS' Hermes-Agent Dashboard (kanban board + chat + skills UI)
 Documentation=https://github.com/NousResearch/hermes-agent
 # R8: dropped After=mios-ai-firstboot.service -- the dashboard shares the gateway's
@@ -50,7 +52,7 @@ EnvironmentFile=-/etc/mios/install.env
 ExecStart=/usr/lib/mios/agents/.venv/bin/hermes dashboard \
     --skip-build \
     --no-open \
-    --host ${MIOS_NETWORK_LOOPBACK:-127.0.0.1} \
+    --host 127.0.0.1 \
     --port ${MIOS_PORTS_HERMES_DASHBOARD} \
     --tui
 

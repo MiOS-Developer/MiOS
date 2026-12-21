@@ -231,12 +231,12 @@ jobs:
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           cd ./src/mios-rs
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
           cd ../../tools/native
           cargo fmt --all --check
-          cargo clippy --workspace --exclude mios-wallpaperd --all-targets -- -D warnings
-          cargo test --workspace --exclude mios-wallpaperd
+          cargo clippy --workspace --exclude mios-wallpaperd --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude mios-wallpaperd --locked
 
       - name: Drift-gate tier
         run: bash ./tests/run-suites.sh gate
@@ -481,6 +481,18 @@ jobs:
           source ./tools/lib/ci-runtime.sh
           mios_ci_verify_devcontainer_account . localhost/mios:latest "$RUNNER_TEMP/mios-devcontainer-account"
 
+      - name: Verify SBOM artifacts before publishing the image
+        if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/mios-sbom-publish.XXXXXX")"
+          mkdir -p "$root/usr/share/mios/artifacts"
+          container="$(sudo podman create localhost/mios:latest)"
+          trap 'sudo podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          sudo podman cp "$container:/usr/share/mios/artifacts/sbom" "$root/usr/share/mios/artifacts/"
+          PUBLISH=true bash -c 'source "$1"; mios_postcheck_sbom_publish "$2"' \
+              _ automation/99-postcheck.sh "$root"
+
       - name: Resolve the registry tags
         id: meta
         if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
@@ -659,6 +671,18 @@ jobs:
               || { echo "::error::image records profile '${recorded}', built as '${{ steps.core.outputs.profile }}'" >&2; exit 1; }
           echo "profile recorded: ${recorded}"
           sudo podman image inspect "localhost/mios:${{ steps.core.outputs.core_tag }}" --format 'core image size: {{.Size}} bytes'
+
+      - name: Verify SBOM artifacts before publishing the core image
+        if: env.PUBLISH == 'true' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/mios-core-sbom-publish.XXXXXX")"
+          mkdir -p "$root/usr/share/mios/artifacts"
+          container="$(sudo podman create "localhost/mios:${{ steps.core.outputs.core_tag }}")"
+          trap 'sudo podman rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          sudo podman cp "$container:/usr/share/mios/artifacts/sbom" "$root/usr/share/mios/artifacts/"
+          PUBLISH=true bash -c 'source "$1"; mios_postcheck_sbom_publish "$2"' \
+              _ automation/99-postcheck.sh "$root"
 
       - name: Resolve the registry tags
         id: meta

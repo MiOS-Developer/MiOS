@@ -199,6 +199,8 @@ def render(section, node_ip=""):
     lines.append(f"token-file: {_q(token_file)}")
 
     iface = _str(section, "flannel_iface")
+    if iface == "wsl-mirrored-node-ip":
+        raise ConfigError("mirrored WSL Flannel is supported only by the native K3s agent guard")
     if iface:
         if "/" in iface or " " in iface:
             raise ConfigError("[k3s.cluster].flannel_iface must be an interface name")

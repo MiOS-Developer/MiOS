@@ -184,7 +184,8 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                                   push, allow_write: bool = False, tool_choice=None,
                                   session_id: Optional[str] = None,
                                   terminal_response: Optional[dict] = None, max_tokens=None,
-                                  action_steps: int = 0, on_delta=None, chat_template_kwargs=None) -> list:
+                                  action_steps: int = 0, on_delta=None, chat_template_kwargs=None,
+                                  keep_thinking: bool = False) -> list:
     import sys
     import time
     msgs = list(messages)
@@ -290,7 +291,7 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             nb.pop("chat_template_kwargs", None)  # inherited helper default, not caller policy
             nb = visible_thinking_payload(nb, caller_template=chat_template_kwargs)
         # A processor's few tokens go to the tool call: a model that thinks first is cut off before it names a tool.
-        if _cpu_ep and iter_tools:
+        if _cpu_ep and iter_tools and not keep_thinking:
             nb["chat_template_kwargs"] = {**(nb.get("chat_template_kwargs") or {}), "enable_thinking": False}
         if not iter_tools and _cpu_ep and _seen and not (on_delta is not None and nb["chat_template_kwargs"]["enable_thinking"]):
             nb["max_tokens"] = min(int(max_tokens or 150), 150)
@@ -451,6 +452,13 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
         _tmsgs = []
         ran_read = False
         if active_tcs:
+            if on_delta is not None:
+                # Every lane shows its tool use where its thinking shows, under its own heading.
+                from mios_sse import emit_stream_event
+                for tc in active_tcs:
+                    fn = tc.get("function") or {}
+                    await emit_stream_event(on_delta, {"kind": "reasoning", "model": model, "round": _,
+                        "text": f"\n\U0001f527 {fn.get('name') or '?'}({str(fn.get('arguments') or '')[:400]})\n"})
             _tmsgs, ran_read = await _exec_tool_calls(active_tcs, push, allow_write=allow_write)
         _tmsgs.extend(blacklisted_tmsgs)
         msgs.extend(_tmsgs)

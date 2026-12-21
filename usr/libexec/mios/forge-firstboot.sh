@@ -29,6 +29,11 @@ if [[ -z "$admin_user" || -z "$initial_repo" || -z "$forge_home" || -z "$forge_i
     _log "DEGRADED: Forgejo SSOT identity or runner configuration is incomplete"
     exit 1
 fi
+# Firstboot must never create credentials or advertise an empty replacement DB.
+"${MIOS_SHARED_DATA_BIN:-/usr/libexec/mios/mios-shared-data}" admit-forge forge || {
+    _log "DEGRADED: Forge image or pre-existing shared database failed admission"
+    exit 1
+}
 # Every credential is consumed by the canonical reconciler. It creates only an
 # absent configured account, verifies the actual login and intended repository,
 # and never authorizes a CLI token or adopts an unrelated existing account.

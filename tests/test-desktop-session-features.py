@@ -156,12 +156,15 @@ class SessionServices(unittest.TestCase):
         self.assertIn("mios-shell.service", members)
         self.assertEqual([name for name in members if name not in wanted], [])
 
-    @unittest.skipUnless(shutil.which("hyprctl"), "the compositor is not installed")
     def test_the_shell_is_skipped_while_no_compositor_runs(self):
         """Exit codes 1 to 254 of ExecCondition skip the unit; anything else starts it or counts as a failure to retry."""
         condition = SSOT["user_units"]["mios-shell.service"]["Service"].get("ExecCondition", "/usr/bin/true").split()
+        candidate = ROOT / condition[0].lstrip("/")
+        if candidate.is_file():
+            condition = ["/bin/sh", str(candidate), *condition[1:]]
+        self.assertNotIn("hyprctl", condition[0], "ExecCondition must not block on hyprctl IPC")
         with tempfile.TemporaryDirectory(prefix="mios-no-session-") as runtime:
-            ended = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "ended_1_1"}
+            ended = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime, "WAYLAND_DISPLAY": "wayland-missing"}
             for env in (ended, {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime}):
                 self.assertIn(subprocess.run(condition, env=env, capture_output=True, timeout=20).returncode, range(1, 255))
 
@@ -193,7 +196,8 @@ class OnScreenKeyboard(unittest.TestCase):
     """The on-screen keyboard types into other applications; the shell's own functions run here under node."""
 
     def functions(self, *names: str) -> str:
-        text = (ROOT / "usr/share/mios/quickshell/VirtualKeyboard.qml").read_text(encoding="utf-8")
+        qs = ROOT / "usr/share/mios/quickshell"
+        text = "\n".join((qs / name).read_text(encoding="utf-8") for name in ("VirtualKeyboard.qml", "KeyboardLayout.qml"))
         out = []
         for name in names:
             found = re.search(rf"^    function {name}\(.*?^    \}}$", text, re.S | re.M)
@@ -210,10 +214,69 @@ class OnScreenKeyboard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_simultaneous_contacts_and_release(self):
+        code = self.functions("modifierName", "beginContacts", "endContacts", "markModifiers", "restoreHeld", "releaseContacts")
+        code += """
+const assert = require("node:assert/strict")
+const keyboardRoot = {ctrlActive:false, altActive:false, superActive:false, shiftActive:false}
+const keyAt = point => point.button
+const compact = true, Qt={styleHints:{mousePressAndHoldInterval:600}}
+let contacts={},touchCount=0,maxConcurrent=0,letters=[]
+const ctrl = {key:"Control_L",heldCount:0,clicked(){keyboardRoot.ctrlActive=!keyboardRoot.ctrlActive}}
+const c = {key:"c",heldCount:0,clicked(){letters.push(keyboardRoot.ctrlActive?"Ctrl+C":"c");keyboardRoot.ctrlActive=false}}
+const first={pointId:7,button:ctrl},second={pointId:2,button:c}
+beginContacts([second,first]); assert.equal(maxConcurrent,2)
+endContacts([second],false);beginContacts([second]);endContacts([first,second],false)
+assert.deepEqual(letters,["Ctrl+C","Ctrl+C"])
+assert.equal(keyboardRoot.ctrlActive,false);assert.equal(touchCount,0)
+beginContacts([first]);endContacts([first],true);assert.equal(keyboardRoot.ctrlActive,false)
+beginContacts([first]);releaseContacts()
+assert.equal(ctrl.heldCount,0);assert.equal(keyboardRoot.ctrlActive,false)
+let sent=0
+const enter={pointId:9,button:{key:"Return",heldCount:0,clicked(){sent++}}}
+beginContacts([enter]);endContacts([enter],true);assert.equal(sent,0)
+beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
+"""
+        result = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_compact_layout_and_touch_menus(self):
+        shell = ROOT / "usr/share/mios"
+        self.assertIn("KeyboardLayout {", (shell / "quickshell/VirtualKeyboard.qml").read_text())
+        keys = (shell / "quickshell/KeyboardLayout.qml").read_text()
+        host = (shell / "portal/Host.qml").read_text()
+        self.assertIn("MultiPointTouchArea {", keys)
+        self.assertIn("onCanceled: points => keyboardRoot.endContacts(points, true)", keys)
+        self.assertIn("onTouchSelectionMenuRequested:", host)
+        self.assertIn("onContextMenuRequested:", host)
+        self.assertIn("view.mobileSurface &&", host)
+        self.assertIn("mobile_breakpoint=", (ROOT / "usr/bin/mios-portal").read_text())
+        self.assertIn("Text.HorizontalFit", keys)
+
+    def test_mobile_dock_reserves_the_keyboard_height(self):
+        base = ROOT / "usr/share/mios/quickshell"
+        for entry in ("Config.qml", "Nested.qml"):
+            self.assertIn("MiOS.Sidebar", (base / entry).read_text())
+        dock = (base / "Sidebar.qml").read_text()
+        self.assertIn("keyboardSeat: root.mobile && DockConfig.oskEnabled", dock)
+        self.assertIn("compactHeight: theme.dockHeight + keyboardHeight", dock)
+        # At output recreation there is no reliable client or active workspace yet.
+        seat = dock.split("readonly property bool keyboardSeat:", 1)[1].split("readonly property real compactHeight:", 1)[0]
+        self.assertIn("keyboardHeight: keyboardSeat && root.oskWanted", seat)
+        self.assertIn("QS.Quickshell.screens.length === 1", seat)
+        self.assertNotIn("toplevels", seat)
+        self.assertNotIn("activeWorkspace", seat)
+        self.assertIn("dockKeyboardVisible: dock.keyboardHeight > 0", dock)
+        self.assertEqual(dock.count("zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)"), 2)
+        self.assertIn("height: dock.keyboardHeight", dock)
+        self.assertIn("anchors.bottom: tiles.top", dock)
+        self.assertIn("running: !root.mobile && DockConfig.oskEnabled", dock)
+        self.assertIn("oskShown: root.oskWanted && !dock.keyboardHeight", dock)
+
     def test_keys_name_the_active_window(self):
         """The dock around the keyboard takes the keyboard focus, and a key sent to no window goes to the focused surface."""
         dock = (ROOT / "usr/share/mios/quickshell/Sidebar.qml").read_text(encoding="utf-8")
-        self.assertIn("keyboardFocus: expanded ? WlrKeyboardFocus.Exclusive", dock)
+        self.assertIn("keyboardFocus: expanded && !expandedPanel.loginWindow ? WlrKeyboardFocus.Exclusive", dock)
         cases = [
             ("a", "a", {}, "", "a"), ("A", "a", {"shiftActive": True}, "SHIFT", "a"), ("A", "a", {"capsActive": True}, "SHIFT", "a"),
             ("!", "1", {"shiftActive": True}, "SHIFT", "1"), ("@", "@", {"symbolsActive": True}, "SHIFT", "2"),

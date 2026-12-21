@@ -1,15 +1,85 @@
-#!/usr/bin/env bash
-# AI-hint: Provides a shell-compatible entry point for the MiOS agent, mapping the @ symbol to the mios CLI to unify interactive and piped command inputs into a single agent interface.
-# AI-related: mios-agent
+#!/usr/bin/env python3
+# AI-hint: Shell entry point for MiOS AI: "@ <prompt>" always asks MiOS AI (never a mios verb); "@<agent> <prompt>" (no space after @) hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.
+# AI-related: /usr/bin/mios, /etc/profile.d/50-mios.sh, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/mios_toml.py
+"""@ -- type "@ <prompt>" at any MiOS shell prompt.
 
-set -euo pipefail
+  @ why is the fan loud           -> MiOS AI (every mesh lane), never a verb
+  @ claude shannon did what?      -> MiOS AI: "@ " never names an agent
+  @claude review this diff        -> the claude agent CLI with that prompt
+  @hello there                    -> MiOS AI ("hello" is no agent)
+  echo question | @               -> MiOS AI, prompt from stdin
 
-prompt="$*"
-if [ -z "$prompt" ] && [ ! -t 0 ]; then
-    prompt="$(cat)"
-fi
-if [ -z "$prompt" ]; then
-    echo "@: empty prompt. Usage: @ <query>  or  echo Q | @" >&2
-    exit 2
-fi
-exec /usr/bin/mios "$prompt"
+The interactive shell (etc/profile.d/50-mios.sh) rewrites "@name prompt"
+to "@ --agent=name prompt" and "@ prompt" to "@ prompt", each prompt one
+quoted argument.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+MIOS = os.environ.get("MIOS_AT_MIOS_BIN", "/usr/bin/mios")
+# The shell rewrites "@name prompt" (no space after @) to: @ --agent=name prompt
+AGENT_FLAG = "--agent="
+
+
+def _lib_dirs() -> list[str]:
+    here = os.path.dirname(os.path.abspath(__file__))
+    return [os.path.normpath(os.path.join(here, "..", "lib", "mios")), "/usr/lib/mios"]
+
+
+def third_party_agents() -> set[str]:
+    """Names of the [agent_cli].tools rows that are not MiOS's own."""
+    for path in _lib_dirs():
+        if os.path.isdir(path) and path not in sys.path:
+            sys.path.insert(0, path)
+    try:
+        import mios_toml  # type: ignore
+
+        cfg = mios_toml.load_merged().get("agent_cli") or {}
+    except Exception:
+        return set()
+    if not cfg.get("enabled", True):
+        return set()
+    return {
+        str(row["name"]).lower()
+        for row in cfg.get("tools") or []
+        if isinstance(row, dict) and row.get("name") and not row.get("system_owned")
+    }
+
+
+def route(prompt: str, agents: set[str], agent: str = "") -> list[str]:
+    """argv to exec for one typed prompt.
+
+    Only a name typed against the @ ("@claude ...", passed here as `agent`)
+    can reach a third-party agent CLI. "@ <prompt>" always asks MiOS AI, even
+    when the prompt's first word is an agent's name ("@ Claude Shannon ...").
+    """
+    name = agent.strip().lower()
+    if name in agents:
+        task = prompt.strip()
+        return [MIOS, "agent", name] + ([task] if task else [])
+    text = " ".join(part for part in (agent.strip(), prompt.strip()) if part)
+    # --no-tools is MiOS AI's plain chat path; passing it first keeps a prompt
+    # such as "status" or "update" from being taken for a mios verb.
+    return [MIOS, "--no-tools", text]
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    agent = ""
+    if args and args[0].startswith(AGENT_FLAG):
+        agent = args.pop(0)[len(AGENT_FLAG):]
+    prompt = " ".join(args).strip()
+    if not prompt and not agent and not sys.stdin.isatty():
+        prompt = sys.stdin.read().strip()
+    if not prompt and not agent:
+        sys.stderr.write("@: empty prompt. Usage: @ <prompt>  |  @<agent> <prompt>  |  echo Q | @\n")
+        return 2
+    cmd = route(prompt, third_party_agents() if agent else set(), agent)
+    os.execv(cmd[0], cmd)
+    return 127
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

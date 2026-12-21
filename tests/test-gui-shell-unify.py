@@ -69,10 +69,11 @@ def contract_defect0_layer_keyboard_focus(ref: str = None) -> list[str]:
         problems.append("Sidebar.qml keyboard focus binding missing")
     else:
         script = """
-const focus = new Function("expanded", "root", "WlrKeyboardFocus", "return (" + EXPR + ")");
+const focus = new Function("expanded", "root", "WlrKeyboardFocus", "expandedPanel", "return (" + EXPR + ")");
 const modes = {Exclusive: 1, None: 0, OnDemand: 2};
 for (const expanded of [false, true]) for (const oskWanted of [false, true]) {
-    if (focus(expanded, {oskWanted}, modes) !== (expanded ? modes.Exclusive : modes.None))
+    if (focus(expanded, {oskWanted}, modes, {loginWindow:null}) !== (expanded ? modes.Exclusive : modes.None) ||
+        focus(expanded, {oskWanted}, modes, {loginWindow:{}}) !== modes.None)
         throw Error("dock keyboard ownership must follow expansion independently of OSK");
 }
 """.replace("EXPR", json.dumps(focus.group(1)))
@@ -450,9 +451,10 @@ def contract_defect2_virtual_keyboard_osk(ref: str = None) -> list[str]:
     if not vk:
         problems.append("VirtualKeyboard.qml does not exist")
     else:
+        layout = read(f"{QS}/KeyboardLayout.qml", ref) if "KeyboardLayout {" in vk else vk
         # Check for Phosh-styled terminal/navigation header keys
         for key in ["Esc", "Tab", "Ctrl", "Alt", "Super", "←", "↑", "↓", "→", "|", "/", "-"]:
-            if f'text: "{key}"' not in vk and f'"{key}"' not in vk:
+            if f'text: "{key}"' not in layout and f'"{key}"' not in layout:
                 problems.append(f"VirtualKeyboard.qml missing header key '{key}'")
         # Check for dispatch logic: direct targetInput text insertion + send_shortcut to the active window
         if "dispatchChar" not in vk or "sendHyprShortcut" not in vk:
@@ -690,6 +692,15 @@ class TestGuiShellUnify(unittest.TestCase):
         with patch.dict(globals(), {"read": lambda rel, ref=None: mutated if rel == path and ref is None else original(rel, ref)}):
             self.assertIn("mios-desktop-launch does not bypass DBusActivatable=true headless daemon invocation (Calls fails to open GUI window)",
                           contract_gnome_phosh_app_launching())
+
+    def test_search_symbol_uses_native_theme_and_text_fallback(self):
+        source = read(f"{QS}/Search.qml")
+        self.assertIn("/usr/share/icons/hicolor/scalable/actions/mios-app-search-symbolic.svg", source)
+        self.assertIn("visible: status === Image.Ready", source)
+        self.assertIn("searchGlyph.width + Glass.gap : 0", source)
+        self.assertIn("Accessible.name: placeholder.text", source)
+        self.assertIn("Accessible.ignored: true", source)
+        self.assertIn("colorizationColor: searchWindow.theme.subtle", source)
 
     def test_regression_search_glass_must_stay_the_shared_surface(self):
         """Planted Search glass defects (each a per-surface variant of the one glass) are each caught by name."""

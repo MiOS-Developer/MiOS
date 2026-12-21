@@ -20,20 +20,29 @@ Window {
         }
         return out;
     }
-    readonly property int pageAlpha: Math.max(0, Math.min(100, parseInt(opts.page_opacity_pct)))
-    readonly property int surfaceAlpha: Math.max(0, Math.min(100, parseInt(opts.surface_opacity_pct)))
+    readonly property int pageAlpha: {
+        const v = parseInt(opts.page_opacity_pct);
+        return isNaN(v) ? 100 : Math.max(0, Math.min(100, v));
+    }
+    readonly property int surfaceAlpha: {
+        const v = parseInt(opts.surface_opacity_pct);
+        return isNaN(v) ? 100 : Math.max(0, Math.min(100, v));
+    }
 
-    // The page keeps its own palette; only its opaque surfaces become alpha-blended copies of the
-    // same colours. The surface variables are read back from the page (whatever its theme resolved
-    // them to) so no Portal colour is restated here. !important beats the page's inline <style>.
+    // The page keeps its own palette (dark or light via --c-page); only its opaque surfaces become
+    // alpha-blended copies of the same colours when reduced-transparency and forced-colors are off.
+    // The surface variables are read back from the page (whatever its theme resolved them to) so
+    // no Portal colour is restated here. !important beats the page's inline <style>.
     readonly property string glassScript: "(function(){"
-        + "var r=document.documentElement,cs=getComputedStyle(r),a=" + surfaceAlpha + ";"
-        + "var css='html{background:transparent!important}"
-        + "body{background-color:color-mix(in srgb,var(--bg) " + pageAlpha + "%,transparent)!important;background-attachment:scroll!important}"
-        + ".bar{background:color-mix(in srgb,var(--bg) '+a+'%,transparent)!important}';"
+        + "var r=document.documentElement,cs=getComputedStyle(r),a=" + surfaceAlpha + ",p=" + pageAlpha + ";"
         + "var d=['--card','--card2'].map(function(n){var v=cs.getPropertyValue(n).trim();"
         + "return v?n+':color-mix(in srgb,'+v+' '+a+'%,transparent)!important':'';}).filter(Boolean);"
+        + "var css='@media (prefers-reduced-transparency:no-preference) and (forced-colors:none){"
+        + "html{background:transparent!important}"
+        + "body{background-color:color-mix(in srgb,var(--c-page,var(--bg)) '+p+'%,transparent)!important;background-attachment:scroll!important}"
+        + ".bar{background:color-mix(in srgb,var(--c-page,var(--bg)) '+a+'%,transparent)!important}';"
         + "if(d.length)css+=':root{'+d.join(';')+'}';"
+        + "css+='}';"
         + "var s=document.createElement('style');s.id='mios-portal-glass';s.textContent=css;"
         + "(document.head||r).appendChild(s);})();"
 
@@ -60,6 +69,22 @@ Window {
             storageName: "mios-portal"
         }
         settings.playbackRequiresUserGesture: true
+        // WebEngine otherwise puts a desktop edit menu over the mobile sign-in fields.
+        // A passive handler observes touch without consuming clicks, drags or pinch.
+        readonly property bool mobileSurface: root.screen && Math.min(root.screen.width, root.screen.height) <= Number(root.opts.mobile_breakpoint)
+        property double lastTouchMs: 0
+        PointHandler {
+            acceptedDevices: PointerDevice.TouchScreen
+            onActiveChanged: view.lastTouchMs = Date.now()
+        }
+        onTouchSelectionMenuRequested: function(request) {
+            if (view.mobileSurface) request.accepted = true
+        }
+        onContextMenuRequested: function(request) {
+            if (view.mobileSurface && (request.isContentEditable ||
+                    Date.now() - view.lastTouchMs < Qt.styleHints.mousePressAndHoldInterval * 2))
+                request.accepted = true
+        }
         userScripts.collection: [{
             name: "mios-portal-glass",
             injectionPoint: WebEngineScript.DocumentReady,

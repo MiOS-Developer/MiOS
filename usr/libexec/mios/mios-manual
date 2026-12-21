@@ -1597,6 +1597,16 @@ def _derive_remote_access(ssot: dict, arg: str) -> str:
     sshd = next((t for t in (at("remote.transports") or {}).values()
                  if isinstance(t, dict) and t.get("port") == term["port"]), {})
     host = "<node>.<tailnet>.ts.net"
+    # The shared address leads, as miosd's IDE tile does (remote_sessions.rs service_of): the
+    # enabled [tailscale.services] name whose first route is this one answers on
+    # https://<name>.<tailnet>.ts.net, on the tailnet HTTPS port. The node's own address is the fallback.
+    services = at("tailscale.services") or {}
+    shared = next((name for name, s in services.items()
+                   if services.get("enabled") is True and isinstance(s, dict) and s.get("enabled") is True
+                   and (s.get("routes") or [None])[0] == route_id), None)
+    front = ports.get("tailnet_https")
+    shared_origin = (f"https://{shared}.<tailnet>.ts.net" + ("" if front in (None, 443) else f":{front}")
+                     if shared else None)
 
     def client(url):
         return f"`{client_command.replace('{url}', url)}`" if client_command else f"`{url}`"
@@ -1611,6 +1621,9 @@ def _derive_remote_access(ssot: dict, arg: str) -> str:
         tag = f"`{role['tailscale_tag']}`" if role.get("tailscale_tag") else "untagged (the default role)"
         if wsl:
             tailnet = "tunnel only: a WSL guest runs no `tailscale serve`"
+        elif on and shared_origin:
+            tailnet = (f"{client(f'{shared_origin}{path}')} (shared, on every host); "
+                       f"this node's own while that does not answer: `https://{host}:{route_port}{path}`")
         elif on:
             tailnet = client(f"https://{host}:{route_port}{path}")
         else:

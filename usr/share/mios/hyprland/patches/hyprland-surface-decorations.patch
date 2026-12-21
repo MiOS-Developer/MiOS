@@ -1,0 +1,115 @@
+diff --git a/src/render/SurfaceDecorations.hpp b/src/render/SurfaceDecorations.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/render/SurfaceDecorations.hpp
+@@ -0,0 +1,50 @@
++#pragma once
++
++#include "../desktop/DesktopTypes.hpp"
++#include "../helpers/signal/Signal.hpp"
++#include <functional>
++
++class IPassElement;
++
++namespace Render {
++    class CRenderContext;
++
++    // Borrowed for one synchronous emission. An effect can claim the layer by
++    // taking submit and bracketing that operation with its own pass elements.
++    struct SLayerDecoration {
++        CRenderContext&       context;
++        const PHLLS&          layer;
++        const PHLMONITOR&     monitor;
++        bool                  popups;
++        bool                  lockscreen;
++        bool                  workspaceScene;
++        std::function<void()> submit;
++    };
++
++    // append inserts directly into this pass, without re-emitting the event.
++    // Leaving element intact lets the renderer enqueue it in the ordinary way.
++    struct SSurfaceDecoration {
++        UP<IPassElement>&                         element;
++        std::function<void(UP<IPassElement>&&)>  append;
++    };
++
++    struct SSurfaceDecorations {
++        CSignalT<SLayerDecoration&>   layer;
++        CSignalT<SSurfaceDecoration&> surface;
++
++        void submitLayer(SLayerDecoration request) {
++            layer.emit(request);
++            if (request.submit)
++                request.submit();
++        }
++
++        void submitSurface(SSurfaceDecoration request) {
++            surface.emit(request);
++            if (request.element)
++                request.append(std::move(request.element));
++        }
++    };
++
++    // Kept outside CEventBus and the renderer so their public layouts do not change.
++    SSurfaceDecorations& surfaceDecorations();
++}
+diff --git a/src/render/Renderer.hpp b/src/render/Renderer.hpp
+--- a/src/render/Renderer.hpp
++++ b/src/render/Renderer.hpp
+@@ -296,6 +296,7 @@
+         void renderWindow(CRenderContext& ctx, PHLWINDOW, PHLMONITOR, const SWindowRenderPresentation&, const Time::steady_tp&, bool, eRenderPassMode, bool ignorePosition = false,
+                           bool standalone = false);
+         void renderLayer(CRenderContext& ctx, PHLLS, PHLMONITOR, const Time::steady_tp&, bool popups = false, bool lockscreen = false, bool workspaceScene = false);
++        void enqueueLayer(CRenderContext&, PHLLS, PHLMONITOR, const Time::steady_tp&, bool popups, bool workspaceScene);
+         void renderSessionLockSurface(CRenderContext& ctx, WP<SSessionLockSurface>, PHLMONITOR, const Time::steady_tp&);
+         void renderDragIcon(CRenderContext& ctx, PHLMONITOR, const Time::steady_tp&);
+         void renderIMEPopup(CRenderContext& ctx, CInputPopup*, PHLMONITOR, const Time::steady_tp&);
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -1,4 +1,5 @@
+ #include "Renderer.hpp"
++#include "SurfaceDecorations.hpp"
+ #include "../Compositor.hpp"
+ #include "../helpers/math/Math.hpp"
+ #include <algorithm>
+@@ -1037,6 +1038,11 @@
+         addPassElement(ctx, makeUnique<CRectPassElement>(data));
+     }
+ 
++    surfaceDecorations().submitLayer({ctx, pLayer, pMonitor, popups, lockscreen, workspaceScene,
++                                      [&] { enqueueLayer(ctx, pLayer, pMonitor, time, popups, workspaceScene); }});
++}
++
++void IHyprRenderer::enqueueLayer(CRenderContext& ctx, PHLLS pLayer, PHLMONITOR pMonitor, const Time::steady_tp& time, bool popups, bool workspaceScene) {
+     TRACY_GPU_ZONE("RenderLayer");
+ 
+     const auto                       REALPOS = pLayer->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+diff --git a/src/render/pass/Pass.cpp b/src/render/pass/Pass.cpp
+--- a/src/render/pass/Pass.cpp
++++ b/src/render/pass/Pass.cpp
+@@ -1,4 +1,5 @@
+ #include "Pass.hpp"
++#include "../SurfaceDecorations.hpp"
+ #include "../SceneResources.hpp"
+ #include "../OpenGL.hpp"
+ #include <algorithm>
+@@ -34,8 +35,17 @@
+     return std::ranges::any_of(m_passElements, [&ctx](const auto& el) { return el.element->needsPrecomputeBlur(ctx); });
+ }
+ 
++SSurfaceDecorations& Render::surfaceDecorations() {
++    static SSurfaceDecorations events;
++    return events;
++}
++
+ void CRenderPass::add(UP<IPassElement>&& el) {
+-    m_passElements.emplace_back(SPassElementData{.element = std::move(el)});
++    auto append = [this](UP<IPassElement>&& item) { m_passElements.emplace_back(SPassElementData{.element = std::move(item)}); };
++    if (el && el->type() == EK_SURFACE)
++        surfaceDecorations().submitSurface({el, append});
++    else
++        append(std::move(el));
+ }
+ 
+ void CRenderPass::simplify(CRenderContext& ctx, bool willBlur, const CRegion& liveBlurRegion) {

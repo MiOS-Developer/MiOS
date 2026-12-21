@@ -3436,7 +3436,7 @@ def _project_agent_wrappers(cfg=None):
         name = row["name"]
         real = prefix / ("npm/bin" if row["kind"] == "npm" else "native" if row["kind"] == "native" else "bin") / name
         if not os.access(real, os.X_OK):
-            raise RuntimeError(f"Agent installer did not produce executable {real}")
+            print(f"WARNING: no {real}: {name} gets no /usr/bin entry", file=sys.stderr); continue
         wrapper = Path("/usr/bin") / name
         content = (
             "#!/bin/sh\n# AI-hint: Global SSOT agent entry; caller-owned native MCP configuration.\n"
@@ -3606,31 +3606,48 @@ def _install_agent_clis():
     node = subprocess.check_output(["node", "--version"], text=True).strip()
     if int(node.lstrip("v").split(".")[0]) < cfg["node_min_major"]:
         raise RuntimeError("Node is older than [agent_cli].node_min_major")
+    # Each CLI installs on its own: one that fails warns and the rest go on, unless its row says required = true.
+    failed, required = [], {r.get("package", r["name"]) for r in cfg["tools"] if r.get("required") is True}
+    def attempt(what, run):
+        try:
+            run()
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            failed.append(what); print(f"WARNING: agent CLI {what} not installed: {exc}", file=sys.stderr)
     packages = [row["package"] for row in cfg["tools"] if row["kind"] == "npm" and "package" in row]
-    subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"), *packages], check=True)
+    # A cloud row's own npm package (jules) installs beside them, linked into /usr/bin (never /usr/local).
+    cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"] if r["kind"] == "cloud" and r.get("package", packages[0]) not in packages}
+    for package in dict.fromkeys([*packages, *cloud.values()]):
+        attempt(package, lambda: subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"), package], check=True))
+    for command in cloud:
+        if (prefix / "npm/bin" / command).is_file():
+            (link := Path("/usr/bin") / command).unlink(missing_ok=True); link.symlink_to(prefix / "npm/bin" / command)
     python = shutil.which(cfg["python"])
     if not python:
         raise RuntimeError("[packages.agent_cli] Python is missing")
     subprocess.run([python, "-m", "venv", str(prefix / "uv")], check=True)
-    subprocess.run([str(prefix / "uv/bin/python"), "-m", "pip", "install", cfg["uv_package"]], check=True)
+    subprocess.run([str(prefix / "uv/bin/python"), "-m", "pip", "install", "--no-cache-dir", cfg["uv_package"]], check=True)
     env = {**os.environ, "UV_TOOL_DIR": str(prefix / "tools"), "UV_TOOL_BIN_DIR": str(prefix / "bin"), "UV_CACHE_DIR": str(prefix / "cache")}
     for package in _python_agent_packages(cfg):
-        subprocess.run([str(prefix / "uv/bin/uv"), "tool", "install", "--python", python, package], env=env, check=True)
+        attempt(package, lambda: subprocess.run([str(prefix / "uv/bin/uv"), "tool", "install", "--python", python, package], env=env, check=True))
     native = prefix / "native"
     native.mkdir(exist_ok=True)
-    if not (native / "agy").exists():
+    def agy():
         with tempfile.TemporaryDirectory(prefix="mios-agy-install-") as temporary:
             script = Path(temporary) / "install.sh"
             with urllib.request.urlopen(cfg["antigravity_linux_installer"], timeout=60) as reply:
                 script.write_bytes(reply.read())
             subprocess.run(["bash", str(script), "--dir", str(native)], check=True,
                            env={**os.environ, "HOME": temporary})
+    if not (native / "agy").exists():
+        attempt("agy", agy)
     if any(row["name"] == "zcode" for row in cfg["tools"]):
-        _install_zcode(cfg)
+        attempt("zcode", lambda: _install_zcode(cfg))
+    if required & set(failed):
+        raise RuntimeError("Required agent CLIs failed to install: " + ", ".join(sorted(required & set(failed))))
     _project_agent_wrappers(cfg)
     # Linked tool interpreters must also be traversable by every runtime user.
     subprocess.run(["chmod", "-R", "a+rX", str(prefix)], check=True)
-    print("Installed global agent CLIs: " + ", ".join(row["name"] for row in cfg["tools"]))
+    print("Installed global agent CLIs" + (f"; not installed: {', '.join(failed)}" if failed else ""))
 
 
 def _validate_native_executable(raw: object, source: str, name: str) -> str:
@@ -4374,6 +4391,10 @@ def _clear_mios_openai_override(env, endpoint):
             env.pop(key, None)
 
 
+class LocalInferenceUnavailable(RuntimeError):
+    """A local launch failed its preflight before any client or provider change."""
+
+
 def main() -> int:
     from importlib.metadata import version
 
@@ -4562,10 +4583,16 @@ def main() -> int:
             readiness_timeout = mios_toml.load_merged()["mcp"]["tmux"]["timeout_s"]
             if type(readiness_timeout) is not int or readiness_timeout <= 0:
                 raise ValueError("[mcp.tmux].timeout_s must be a positive integer")
-            readiness = subprocess.run(["/usr/bin/mios-ai-config", "--root", "/", "--probe-inference"],
-                                       capture_output=True, text=True, timeout=readiness_timeout + 10)
+            try:
+                readiness = subprocess.run(["/usr/bin/mios-ai-config", "--root", "/", "--probe-inference"],
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, timeout=readiness_timeout + 10)
+            except subprocess.TimeoutExpired:
+                raise LocalInferenceUnavailable("The local inference check timed out.") from None
+            except OSError:
+                raise LocalInferenceUnavailable("Could not run the local inference check.") from None
             if readiness.returncode:
-                raise RuntimeError(readiness.stderr.strip() or "Local AI route is not ready")
+                raise LocalInferenceUnavailable("The selected local inference service is unavailable.")
         if backend == "local":
             os.environ.setdefault("OPENAI_BASE_URL", endpoint)
             os.environ.setdefault("OPENAI_API_BASE", endpoint)
@@ -4708,5 +4735,17 @@ def main() -> int:
     return 0
 
 
+def _entrypoint():
+    try:
+        return main()
+    except LocalInferenceUnavailable as exc:
+        # Do not echo endpoints, probe stderr, or the command line.
+        print(f"{exc} Check MiOS Agent Pipe and its inference backend. "
+              "Your provider selection is unchanged.", file=sys.stderr)
+        return 69  # EX_UNAVAILABLE
+    except KeyboardInterrupt:
+        return 130
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_entrypoint())

@@ -259,9 +259,10 @@ const monitor={x:100,y:200,activeWorkspace:{toplevels:{values:windows}}};
 const result=JSON.parse(JSON.stringify(visible(monitor,1920,1080)));
 assert.deepStrictEqual(result,[{address:'0x1',x:10,y:20,width:200,height:100}]);
 assert.deepStrictEqual(Array.from(visible(null,1920,1080)),[]);
-const ctx=vm.createContext({expanded:true,root:{oskWanted:true},WlrKeyboardFocus:{Exclusive:'exclusive',None:'none'}});
+const ctx=vm.createContext({expanded:true,expandedPanel:{loginWindow:null},root:{oskWanted:true},WlrKeyboardFocus:{Exclusive:'exclusive',None:'none'}});
 assert.equal(vm.runInContext(FOCUS,ctx),'exclusive');
-ctx.expanded=false;assert.equal(vm.runInContext(FOCUS,ctx),'none');
+ctx.expandedPanel.loginWindow={};assert.equal(vm.runInContext(FOCUS,ctx),'none');
+ctx.expandedPanel.loginWindow=null;ctx.expanded=false;assert.equal(vm.runInContext(FOCUS,ctx),'none');
 """.replace("METHOD", json.dumps(config[start:end])).replace("FOCUS", json.dumps(focus.group(1)))
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     if result.returncode:

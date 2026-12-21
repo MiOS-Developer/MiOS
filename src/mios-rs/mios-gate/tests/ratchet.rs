@@ -105,6 +105,87 @@ fn base_merge_allows_inherited_lines_but_rejects_one_branch_line() {
 }
 
 #[test]
+fn base_merge_growth_does_not_spend_a_saturated_branch_ceiling() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::write(root.join("tool.py"), "base = 1\n").unwrap();
+    let ssot = format!(
+        "{BASE}[legibility]\nmax_tooling_python_lines = 3\npython_ai_plane_prefixes = [\"ai/\"]\n"
+    );
+    repo(root, &ssot, &ssot);
+
+    git(root, &["switch", "-qc", "upstream-pr"]);
+    fs::write(root.join("upstream-pr.py"), "upstream_pr = 1\n").unwrap();
+    git(root, &["add", "--", "upstream-pr.py"]);
+    git(root, &["commit", "-qm", "upstream PR adds a tooling line"]);
+
+    git(root, &["switch", "-qc", "main", "topic"]);
+    git(
+        root,
+        &[
+            "merge",
+            "--no-ff",
+            "-qm",
+            "main's earlier merge",
+            "upstream-pr",
+        ],
+    );
+    git(root, &["switch", "-q", "topic"]);
+    git(root, &["merge", "--ff-only", "main"]);
+
+    fs::write(root.join("branch.py"), "branch = 1\n").unwrap();
+    git(root, &["add", "--", "branch.py"]);
+    git(root, &["commit", "-qm", "topic reaches its ceiling"]);
+
+    git(root, &["switch", "-q", "main"]);
+    fs::write(root.join("upstream.py"), "upstream = 1\n").unwrap();
+    git(root, &["add", "--", "upstream.py"]);
+    git(root, &["commit", "-qm", "upstream adds one tooling line"]);
+    let base_commit = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "main"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    git(root, &["switch", "-q", "topic"]);
+    git(
+        root,
+        &["merge", "--no-ff", "-qm", "merge upstream growth", "main"],
+    );
+
+    for baseline in [None, Some("main")] {
+        let (code, text) = run_with_base(root, baseline);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains(&format!("the merge base {}", &base_commit[..12])),
+            "ratchet provenance did not name the base commit {base_commit}: {text}"
+        );
+        assert!(text.contains("effective allowance 4"), "{text}");
+        assert!(text.contains("3 lines inherited from the merge base"), "{text}");
+    }
+
+    fs::write(root.join("branch-over.py"), "extra = 1\n").unwrap();
+    git(root, &["add", "--", "branch-over.py"]);
+    git(
+        root,
+        &["commit", "-qm", "topic exceeds its ceiling by one line"],
+    );
+    for baseline in [None, Some("main")] {
+        let (code, text) = run_with_base(root, baseline);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("effective allowance 4"), "{text}");
+        assert!(text.contains("2 added on this branch"), "{text}");
+    }
+}
+
+#[test]
 fn unmerged_upstream_lines_do_not_mask_a_branch_line() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();

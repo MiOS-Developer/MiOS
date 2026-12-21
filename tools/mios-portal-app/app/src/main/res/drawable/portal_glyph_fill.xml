@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from usr/share/mios/theme/application-glyphs.json. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M8 8L3 3 M16 8L21 3 M16 16L21 21 M8 16L3 21" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+</vector>

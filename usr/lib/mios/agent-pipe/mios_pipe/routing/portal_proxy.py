@@ -139,8 +139,17 @@ _TERMINAL_SCRIPT = r"""(function() {
   var term = new Terminal({ cursorBlink: true, __SIZE__allowTransparency: true, theme: __THEME__ });
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
-  term.open(document.getElementById("term"));
-  fitAddon.fit();
+  var pane = document.getElementById("term"), viewport = window.visualViewport;
+  var osk = null, glassHeight = 0, ready = false;
+  term.open(pane);
+  function fitTerminal() {
+    if (viewport && viewport.scale !== 1) return; // pinch zoom leaves the remote grid alone
+    var height = window.innerHeight;
+    if (viewport && viewport.height > 0) height = Math.min(height, Math.floor(viewport.height));
+    if (height > 0) pane.style.height = Math.max(1, height - glassHeight) + "px";
+    fitAddon.fit();
+  }
+  fitTerminal();
   var enc = new TextEncoder();
   var dec = new TextDecoder();
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -210,6 +219,7 @@ _TERMINAL_SCRIPT = r"""(function() {
       send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
     }
     had = true;
+    ready = true;
     term.focus();
   }
   function connect() {
@@ -218,6 +228,7 @@ _TERMINAL_SCRIPT = r"""(function() {
     opened = false;
     var sock = new WebSocket(cfg ? base + "?resume=" + encodeURIComponent(stored()) : base, ["tty"]);
     ws = sock;
+    ready = false;
     sock.binaryType = "arraybuffer";
     sock.onopen = function() {
       if (ws !== sock) return;
@@ -225,6 +236,7 @@ _TERMINAL_SCRIPT = r"""(function() {
       lastSeen = Date.now();
       if (!cfg) {
         send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
+        ready = true;
         term.focus();
       }
     };
@@ -267,10 +279,57 @@ _TERMINAL_SCRIPT = r"""(function() {
     document.addEventListener("visibilitychange", function() { if (document.visibilityState === "visible") check(false); });
     window.addEventListener("online", function() { check(true); });
   }
+  // A phone keyboard must not start ttyd before its hello. Give named and modified
+  // keys to xterm so cursor/application modes and function keys use its normal encoding.
+  function input(d) { if (ready) send("0" + d); }
+  term.onData(input);
+  term.onResize(function() { if (ready) size(term.cols, term.rows); });
+  window.addEventListener("resize", fitTerminal);
+  if (viewport) viewport.addEventListener("resize", fitTerminal);
+  var keys = window.MiosOsk;
+  if (keys && keys.mobile && keys.mobile(window) && term.textarea) {
+    var K = keys.KEYSYMS, held = {}, names = {};
+    Object.keys(K).forEach(function(id) { names[K[id]] = id; });
+    var codes = { Esc:27, Tab:9, Enter:13, Bksp:8, Del:46, Ins:45, Home:36, End:35, PgUp:33,
+                  PgDn:34, Left:37, Up:38, Right:39, Down:40, Space:32, PrtSc:44, Menu:93 };
+    for (var n=1; n<=12; n++) codes["F"+n] = 111+n;
+    function terminalKey(k, down) {
+      var id = names[k];
+      if (keys.MODIFIERS.indexOf(id) >= 0) { held[id] = down; return; }
+      if (!down || !ready) return;
+      var ch = id === "Space" ? " " : id || String.fromCodePoint(k & 0xffffff);
+      if ((!id || id === "Space") && !held.Ctrl && !held.Alt && !held.Super) { input(ch); return; }
+      var code = codes[id] || ch.toUpperCase().charCodeAt(0);
+      var opts = { key:ch, keyCode:code, which:code, ctrlKey:!!held.Ctrl, altKey:!!held.Alt,
+                   shiftKey:!!held.Shift, metaKey:!!held.Super, bubbles:true, cancelable:true };
+      term.textarea.dispatchEvent(new KeyboardEvent("keydown", opts));
+      term.textarea.dispatchEvent(new KeyboardEvent("keyup", opts));
+    }
+    var device = false;
+    function showGlass() {
+      device = false;
+      term.textarea.inputMode = "none";
+      osk.show();
+    }
+    osk = keys.mount(document.body, {
+      send:terminalKey,
+      onLayout:function(o) { glassHeight = o.docked ? o.height : 0; fitTerminal(); },
+      onAction:function(action) {
+        if (action === "device") {
+          device = true;
+          osk.hide();
+          term.blur();
+          term.textarea.inputMode = "text";
+          term.focus();
+        }
+      }
+    });
+    showGlass();
+    pane.addEventListener("pointerdown", function() {
+      if (!device && !osk.visible()) showGlass();
+    });
+  }
   connect();
-  term.onData(function(d) { send("0" + d); });
-  term.onResize(function() { size(term.cols, term.rows); });
-  window.addEventListener("resize", function() { fitAddon.fit(); });
 })();"""
 
 
@@ -343,6 +402,7 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
 <div id="closed" class="mios-glass" role="status" hidden><span id="closed-text">Disconnected</span><button type="button" id="reconnect">Reconnect</button></div>
 <script src="/portal/xterm.js"></script>
 <script src="/portal/addon-fit.js"></script>
+<script src="/portal/osk.js"></script>
 <script>
 __SCRIPT__
 </script></body></html>"""

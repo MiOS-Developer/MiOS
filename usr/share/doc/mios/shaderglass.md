@@ -84,6 +84,22 @@ An explicit `mios-shaderglass stop` forgets the attached panes, so there is
 nothing to resume after it. A clean *File > Exit* in ShaderGlass is your choice
 and is not relaunched.
 
+## Steam compatibility boundary
+
+[Valve Proton](https://github.com/ValveSoftware/Proton) and its matching
+[Steam Linux Runtime](https://github.com/ValveSoftware/steam-runtime) are
+selected and updated by Steam for the **captured game**. The desktop pane can
+capture a Steam game regardless of that game's runtime selection. The optional
+[Gamescope](https://github.com/ValveSoftware/gamescope) compositor is not a
+Wine runtime.
+
+ShaderGlass runs separately in its own host Wine prefix. Its native WineCap
+module is built against the Fedora Wine, PipeWire and GLib stack. Copying
+Proton binaries into the ShaderGlass prefix or setting its Wine path to
+Proton does not provide a matched WineCap build. ShaderGlass clears inherited
+game runtime loader and prefix routing overrides when it starts its own
+Wine processes. It does not change Steam's game, compatibility tool, or prefix.
+
 ## Installed trees and updates
 
 A runnable tree is `ShaderGlass.exe` and `WineCap.dll` side by side with the

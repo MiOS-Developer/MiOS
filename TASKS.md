@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1767 |
+| pending | 1769 |
 | in_progress | 78 |
 | completed | 1937 |
 | incomplete | 20 |
 | cancelled | 23 |
-| total | 3825 |
+| total | 3827 |
 
 48 record(s) carry at least one override.
 
@@ -3221,6 +3221,13 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_2253` Prove every generator is host-independent -- completed · P0 · size L
+
+## WS-PORTAL
+
+### No epic
+
+- `task_3826` Build the native Android MiOS Portal browser and qualify it on Pixel -- pending · P0 · size L
+- `task_3827` Bring the native MiOS Portal browser to iPhone after Android qualification -- pending · P1 · size L · depends_on task_3826
 
 ## WS-PORTFLOAT
 

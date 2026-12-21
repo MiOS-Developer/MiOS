@@ -552,6 +552,16 @@ etc/sysctl.d/*
 !/usr/share/doc/mios/reference/orchestration.md
 !/usr/share/mios/
 !/usr/share/mios/**
+# Namespaced application controls only; do not vendor the system icon theme.
+!/usr/share/icons/
+/usr/share/icons/*
+!/usr/share/icons/hicolor/
+/usr/share/icons/hicolor/*
+!/usr/share/icons/hicolor/scalable/
+/usr/share/icons/hicolor/scalable/*
+!/usr/share/icons/hicolor/scalable/actions/
+/usr/share/icons/hicolor/scalable/actions/*
+!/usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg
 !/usr/share/applications/
 !/usr/share/applications/mios-*.desktop
 !/usr/share/applications/hyprland-mimeapps.list

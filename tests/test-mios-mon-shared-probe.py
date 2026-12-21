@@ -3,6 +3,7 @@
 # AI-related: /usr/libexec/mios/mios-mon.py, usr/share/mios/mios.toml, mios.toml [terminal.monitor].git_poll_s agent_poll_s
 
 import ast
+import io
 import types
 import fcntl
 import importlib.machinery
@@ -38,6 +39,112 @@ INTERVALS = {"terminal": {"monitor": {"git_poll_s": 60, "agent_poll_s": 60}}}
 def _expire(path):
     old = time.time() - 120
     os.utime(path, (old, old))
+
+
+class MonitorLauncher(unittest.TestCase):
+    def test_only_unsupported_native_options_select_textual(self):
+        probe = types.SimpleNamespace(stdout='{"observation_command":["probe"],"observation_request":{"config":{}}}')
+        for status, expected in ((0, 0), (64, None), (1, 1)):
+            with (
+                self.subTest(status=status),
+                patch.object(sys, "argv", ["mios-mon.py", "--monitor"]),
+                patch.dict(os.environ, {"TMUX_PANE": "%17", "MIOS_COMPACT": "0", "MIOS_DASH_SERVICES": "0"}),
+                patch.object(sys.stdout, "isatty", return_value=True),
+                patch.object(monitor, "TEXTUAL_AVAILABLE", True),
+                patch.object(monitor, "monitor_config", return_value={}),
+                patch.object(monitor.os, "access", return_value=True),
+                patch.object(monitor.subprocess, "run", return_value=probe),
+                patch.object(monitor, "run_workspace_monitor", return_value=status) as native,
+                patch.object(monitor, "_run_monitor_app", return_value=None) as fallback,
+            ):
+                self.assertEqual(monitor.main(), expected)
+                native.assert_awaited_once()
+                self.assertEqual(fallback.call_count, int(status == 64))
+
+    def test_failed_client_can_retry_without_redirecting_login(self):
+        child = types.SimpleNamespace(returncode=1)
+        success = types.SimpleNamespace(returncode=0)
+        display = {"BROWSER": "/fixture/open-link", "DISPLAY": ":9", "WAYLAND_DISPLAY": "wayland-8"}
+        for windows in (False, True):
+            with (
+                self.subTest(windows=windows),
+                patch.object(monitor, "IS_WINDOWS", windows),
+                patch.dict(os.environ, display, clear=True),
+                patch.object(monitor.subprocess, "run", side_effect=[child, success]) as launch,
+                patch.object(sys.stdin, "isatty", return_value=True),
+                patch.object(sys.stdout, "isatty", return_value=True),
+                patch.object(sys, "stderr", io.StringIO()) as errors,
+                patch("builtins.input", return_value="R") as prompt,
+            ):
+                monitor._launch_workspace_head("fixture")
+                self.assertEqual(launch.call_count, 2)
+                prompt.assert_called_once()
+                self.assertIn("status 1", errors.getvalue())
+                for call in launch.call_args_list:
+                    self.assertEqual(call.args[0][-3:], ["/usr/bin/mios", "agent", "fixture"])
+                    if windows:
+                        self.assertIn("MIOS_AGENT_ROLE=head", call.args[0])
+                    self.assertEqual(call.kwargs, {"check": False, "env": dict(display, MIOS_AGENT_ROLE="head")})
+                self.assertNotIn("MIOS_AGENT_ROLE", os.environ)
+
+    def test_head_failure_never_reads_piped_input_or_replays_output(self):
+        for tty_in, tty_out in ((False, False), (False, True), (True, False)):
+            with (
+                self.subTest(tty_in=tty_in, tty_out=tty_out),
+                patch.object(sys.stdin, "isatty", return_value=tty_in),
+                patch.object(sys.stdout, "isatty", return_value=tty_out),
+                patch.object(sys, "stderr", io.StringIO()) as errors,
+                patch.object(monitor.subprocess, "run", side_effect=OSError("private-value")),
+                patch("builtins.input") as prompt,
+            ):
+                monitor._launch_workspace_head("fixture")
+                prompt.assert_not_called()
+                self.assertIn("Could not start fixture", errors.getvalue())
+                self.assertNotIn("private-value", errors.getvalue())
+
+    def test_interrupt_success_and_eof_do_not_relaunch(self):
+        for result, pause in ((0, False), (130, False), (-2, False), (KeyboardInterrupt(), False),
+                              (69, EOFError()), (-9, KeyboardInterrupt()), (1, "")):
+            with (
+                self.subTest(result=result),
+                patch.object(sys.stdin, "isatty", return_value=True),
+                patch.object(sys.stdout, "isatty", return_value=True),
+                patch.object(sys, "stderr", io.StringIO()),
+                patch.object(monitor.subprocess, "run", side_effect=[
+                    result if isinstance(result, BaseException) else types.SimpleNamespace(returncode=result)
+                ]) as launch,
+                patch("builtins.input", side_effect=[pause]) as prompt,
+            ):
+                monitor._launch_workspace_head("fixture")
+                self.assertEqual(launch.call_count, 1)
+                self.assertEqual(prompt.call_count, int(pause is not False))
+
+    def test_head_failure_returns_to_chooser_after_acknowledgement(self):
+        request = {"agents": [{"name": "fixture", "installed": True}]}
+        events = []
+
+        def choose(**kwargs):
+            events.append("chooser")
+            return "fixture" if len(events) == 1 else None
+
+        def acknowledge(prompt):
+            events.append("acknowledged")
+            return ""
+
+        with (
+            patch.object(sys, "argv", ["mios-mon.py", "--client-chooser"]),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=True),
+            patch.object(sys, "stderr", io.StringIO()) as errors,
+            patch.object(monitor, "TEXTUAL_AVAILABLE", True),
+            patch.object(monitor, "_monitor_request", return_value=request),
+            patch.object(monitor, "_run_monitor_app", side_effect=choose),
+            patch.object(monitor.subprocess, "run", return_value=types.SimpleNamespace(returncode=69)),
+            patch("builtins.input", side_effect=acknowledge),
+        ):
+            self.assertIsNone(monitor.main())
+            self.assertEqual(events, ["chooser", "acknowledged", "chooser"])
+            self.assertIn("status 69", errors.getvalue())
 
 
 class WorkspaceTurns(unittest.TestCase):

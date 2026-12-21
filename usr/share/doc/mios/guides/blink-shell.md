@@ -84,9 +84,9 @@ Blade, MiOS-DEV and a hosted node. A Windows host runs no IDE, so it has no row.
 <!-- MIOS-GEN:remote-access:ide -->
 | Host role | Tailnet tag | Sign in | IDE on the tailnet | IDE through an ssh tunnel |
 |---|---|---|---|---|
-| MiOS Blade | `tag:mios-blade` | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | `code https://<node>.<tailnet>.ts.net:8900/` | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
+| MiOS Blade | `tag:mios-blade` | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | `code https://code-server.<tailnet>.ts.net/` (shared, on every host); this node's own while that does not answer: `https://<node>.<tailnet>.ts.net:8900/` | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
 | MiOS-DEV | `tag:mios-dev` | `ssh -p 22 user@<node>.<tailnet>.ts.net` (its Windows host forwards `[ports].ssh_wsl`) | tunnel only: a WSL guest runs no `tailscale serve` | `ssh -L 8900:127.0.0.1:8900 -p 22 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
-| Hosted node | untagged (the default role) | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | `code https://<node>.<tailnet>.ts.net:8900/` | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
+| Hosted node | untagged (the default role) | `ssh -p 8100 user@<node>.<tailnet>.ts.net` | `code https://code-server.<tailnet>.ts.net/` (shared, on every host); this node's own while that does not answer: `https://<node>.<tailnet>.ts.net:8900/` | `ssh -L 8900:127.0.0.1:8900 -p 8100 user@<node>.<tailnet>.ts.net`, then `code http://localhost:8900/` |
 
 The IDE commands run in Blink Shell; any browser opens the same URLs.
 

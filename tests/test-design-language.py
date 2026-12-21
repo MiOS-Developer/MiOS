@@ -223,7 +223,7 @@ def web_glass_errors(root: Path, d: dict) -> list[str]:
     1. home.js / styles.ts / portal_glass.py consume only design tokens (--mh-rad, --mh-rad-in, --mh-pill, 50%, 0)
        with no hardcoded border-radius literals.
     2. Fallback radius matches the SSOT panel radius min(R, bar/2 + inset).
-    3. Inner radius rule '--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));' is present and consistent.
+    3. Inner radius rule '--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));' is present and consistent.
     """
     e: list[str] = []
     dec = d.get("desktop", {}).get("hyprland", {}).get("config", {}).get("decoration", {})
@@ -261,17 +261,17 @@ def web_glass_errors(root: Path, d: dict) -> list[str]:
 
         if expected_rad is not None:
             if rel.endswith("portal_glass.py"):
-                m_rad = re.search(r"_bounded\([^,]+,\s*0,\s*40,\s*(\d+)\)", text)
+                m_rad = re.search(r"_bounded\([^,]+,\s*0,\s*4096,\s*(\d+)\)", text)
                 if m_rad and int(m_rad.group(1)) != expected_rad:
                     e.append(f"{rel}: fallback radius {m_rad.group(1)} disagrees with SSOT radius {expected_rad}")
             elif rel.endswith("styles.ts"):
-                m_rad = re.search(r"bounded\([^,]+,\s*0,\s*40,\s*(\d+)\)", text)
+                m_rad = re.search(r"bounded\([^,]+,\s*0,\s*4096,\s*(\d+)\)", text)
                 if m_rad and int(m_rad.group(1)) != expected_rad:
                     e.append(f"{rel}: fallback radius {m_rad.group(1)} disagrees with SSOT radius {expected_rad}")
 
         if rel.endswith("portal_glass.py") or rel.endswith("styles.ts"):
-            if "--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));" not in text:
-                e.append(f"{rel}: missing inner radius rule '--mh-rad-in:calc(var(--mh-rad) - var(--mh-inset));'")
+            if "--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));" not in text:
+                e.append(f"{rel}: missing inner radius rule '--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));'")
 
     return e
 
@@ -343,7 +343,7 @@ class TestDesignLanguage(unittest.TestCase):
             ts_dir = root / "usr/lib/mios/ts/portal"
             ts_dir.mkdir(parents=True)
             bad_ts = ts_dir / "styles.ts"
-            bad_ts.write_text(".bad { border-radius: 12px; }\nconst rad = bounded(g, 0, 40, 99);\n")
+            bad_ts.write_text(".bad { border-radius: 12px; }\nconst rad = bounded(g, 0, 4096, 99);\n")
             we = web_glass_errors(root, d)
             self.assertTrue(any("hardcoded border-radius" in x for x in we), f"must catch literal border-radius: {we}")
             self.assertTrue(any("fallback radius 99 disagrees" in x for x in we), f"must catch disagreeing fallback: {we}")

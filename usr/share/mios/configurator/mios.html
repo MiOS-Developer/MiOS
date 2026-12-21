@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. -->
+<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,application-glyphs-generated.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MiOS Settings</title>
 </head><body><div id="ms-root"></div>
@@ -638,7 +638,7 @@ sha256 = "d6ccda733179ae4fca040815e2e6e570a690bd7454321190cff75f74b20dd98d"
 [build.bake]
 runner_disk_budget_gb = 40
 additional_image_store = "/usr/lib/bootc/storage"
-core = ["docker.io/library/registry:3.1.2", "localhost/mios-sys", "localhost/mios-cuda", "localhost/mios-piper:latest", "localhost/mios-agent-bridge:latest", "localhost/mios-crawl4ai-slim:latest", "localhost/mios-firecrawl:v1.0.0", "localhost/mios-ide:latest", "localhost/mios-coderun-sandbox:latest", "code.forgejo.org/forgejo/runner:latest", "localhost/mios-forge:latest", "docker.io/adguard/adguardhome:latest", "docker.io/headscale/headscale:latest", "docker.io/guacamole/guacamole:latest", "docker.io/guacamole/guacd:latest", "docker.io/jaegertracing/jaeger:2.11.0", "localhost/mios-sunshine:latest", "localhost/mios-login-db:latest", "docker.io/pgvector/pgvector:pg18", "gcr.io/etcd-development/etcd:v3.6.17", "docker.io/rancher/k3s:latest", "docker.io/searxng/searxng:latest", "docker.io/valkey/valkey:latest", "ghcr.io/ggml-org/whisper.cpp:main", "ghcr.io/mostlygeek/llama-swap:cpu", "ghcr.io/mostlygeek/llama-swap:cuda", "ghcr.io/mostlygeek/llama-swap:vulkan", "localhost/mios-node:latest", "localhost/mios-llamacpp-native:latest", "ghcr.io/mios-dev/mios-micro:latest", "ghcr.io/open-webui/open-webui:main", "quay.io/centos-bootc/bootc-image-builder:latest", "quay.io/ceph/ceph:v21", "quay.io/cilium/tetragon:v1.8.0", "quay.io/poseidon/matchbox:latest"]
+core = ["docker.io/library/registry:3.1.2", "localhost/mios-sys", "localhost/mios-cuda", "localhost/mios-piper:latest", "localhost/mios-agent-bridge:latest", "localhost/mios-crawl4ai-slim:latest", "localhost/mios-firecrawl:v1.0.0", "localhost/mios-ide:latest", "localhost/mios-coderun-sandbox:latest", "code.forgejo.org/forgejo/runner:latest", "localhost/mios-forge:latest", "docker.io/adguard/adguardhome:latest", "docker.io/headscale/headscale:latest", "docker.io/guacamole/guacamole:1.6.0", "docker.io/guacamole/guacd:1.6.0", "docker.io/jaegertracing/jaeger:2.11.0", "localhost/mios-sunshine:latest", "localhost/mios-login-db:latest", "docker.io/pgvector/pgvector:pg18", "gcr.io/etcd-development/etcd:v3.6.17", "docker.io/rancher/k3s:latest", "docker.io/searxng/searxng:latest", "docker.io/valkey/valkey:latest", "ghcr.io/ggml-org/whisper.cpp:main", "ghcr.io/mostlygeek/llama-swap:cpu", "ghcr.io/mostlygeek/llama-swap:cuda", "ghcr.io/mostlygeek/llama-swap:vulkan", "localhost/mios-node:latest", "localhost/mios-llamacpp-native:latest", "ghcr.io/mios-dev/mios-micro:latest", "ghcr.io/open-webui/open-webui:main", "quay.io/centos-bootc/bootc-image-builder:latest", "quay.io/ceph/ceph:v21", "quay.io/cilium/tetragon:v1.8.0", "quay.io/poseidon/matchbox:latest"]
 groups = ["sys", "cuda", "heavy", "extra"]
 firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-sandbox"]
 [build.bake.registry_proof]
@@ -2089,10 +2089,15 @@ fields = [
 { key = "dispatch.mode", text = "Council = equal-weight all eligible · relevance = model-picked subset" },
 { key = "dispatch.council_default", text = "Substantive turns engage the council by default" },
 { key = "dispatch.council_review_max_tokens", text = "Concise reasoning per reviewer" },
+{ key = "dispatch.council_tools", label = "Machines that think along may look things up", text = "Each may call the read-only tools (search, read, recall); its tool use shows in its thinking. Only the answer may change anything." },
+{ key = "dispatch.council_thinking_max_tokens", label = "Thinking room per machine that thinks along (tokens)", text = "On top of its reply, so its thinking is not cut off.", min = 0 },
 { key = "dispatch.council_max", label = "Processors that think along", text = "How many per question. 0: all of all machines.", min = 0 },
 { key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
+{ key = "dispatch.council_quiet_s", label = "A lane still talking keeps thinking (seconds of silence that end it)", text = "No window cuts off a lane that said a word this recently.", min = 0 },
+{ key = "dispatch.council_talk_max_s", label = "Longest a lane may keep thinking (seconds)", min = 0 },
 { key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
 { key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
+{ key = "dispatch.answer_handoff_s", label = "Hand the answer to a faster machine after (seconds)", text = "When the machine writing it has said no word by then and another one has.", min = 0 },
 { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
 { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
 { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
@@ -2480,7 +2485,10 @@ token_file = "/etc/rancher/k3s/cluster-token"
 flannel_iface = "tailscale0"
 tls_san = []
 etcd_snapshot_retention = 14
+storage_classes = ["nvme", "ssd", "hdd", "usb-storage"]
 server_storage = ["nvme", "ssd"]
+unlisted_storage = "ssd"
+servers = 3
 [k3s.tailscale_operator]
 enabled = false
 repo = "https://pkgs.tailscale.com/helmcharts"
@@ -2496,7 +2504,6 @@ oauth_secret_dir = "/etc/rancher/k3s/tailscale-operator-oauth"
 enabled = false
 kind = "ingress"
 workload = "open-webui"
-namespace = "default"
 port_key = "open_webui"
 [k3s.manifests]
 output_dir = "usr/share/mios/k3s-workloads"
@@ -3170,12 +3177,17 @@ fanout_min = 1
 fanout_max = 3
 fanout_select_mode = "model"
 fanout_select_timeout_s = 8
-council_review_timeout_s = 15.0
+council_review_timeout_s = 60.0
 council_review_max_tokens = 96
-council_settle_s = 1.0
+council_thinking_max_tokens = 1024
+council_tools = true
+council_settle_s = 30.0
+council_quiet_s = 20.0
+council_talk_max_s = 600.0
 council_additions = true
-council_beside_answer = false
+council_beside_answer = true
 answer_first_word_s = 90.0
+answer_handoff_s = 8.0
 compact_context = 65536
 max_sources = 8
 sources_registry_cap = 64
@@ -3624,6 +3636,8 @@ open = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
 system_root = "/workspaces/system"
 podman_dir = "/run/mios-ide/podman"
 web_dir = "/run/mios-ide-web"
+home = "/var/home/${MIOS_IDENTITY_USERNAME}"
+home_volume = "mios-ide-home"
 settings = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
 keybindings = ["etc/skel/.local/share/code-server/User/keybindings.json"]
 migrate_from = "${MIOS_PATHS_VAR_AGENTS_DIR}"
@@ -6243,9 +6257,10 @@ windowshade_open = "none-open"
 hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch"]
-release_tag = "mios3"
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch"]
+release_tag = "mios5"
 [desktop.hyprland.hyprglass]
+layer_blur_fallback = false
 enabled = true
 version = "0.9.0"
 hyprland_version = "0.57.2"
@@ -6253,7 +6268,7 @@ hyprland_repository = "https://github.com/hyprwm/Hyprland.git"
 source_repository = "https://github.com/hyprnux/hyprglass.git"
 build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
-patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch"]
+patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch"]
 layers = []
 [desktop.hyprland.hyprglass.config]
 fade_gamma = 6.0
@@ -7548,11 +7563,11 @@ hermes = "docker.io/nousresearch/hermes-agent:latest"
 open_webui = "ghcr.io/open-webui/open-webui:main"
 code_server = "ghcr.io/coder/code-server:4.139.1"
 devpod = "ghcr.io/loft-sh/devpod:v${MIOS_RDE_DEVPOD_VERSION}"
-guacamole = "docker.io/guacamole/guacamole:latest"
+guacamole = "docker.io/guacamole/guacamole:1.6.0"
 forge_runner = "code.forgejo.org/forgejo/runner:latest"
 crowdsec = "docker.io/crowdsecurity/crowdsec:latest"
 postgres = "docker.io/library/postgres:latest"
-guacd = "docker.io/guacamole/guacd:latest"
+guacd = "docker.io/guacamole/guacd:1.6.0"
 pxe_hub = "quay.io/poseidon/matchbox:latest"
 bib_alpine = "docker.io/library/alpine:latest"
 pgvector = "docker.io/pgvector/pgvector:pg18"
@@ -7587,6 +7602,7 @@ root_padding_gb = 1
 root_label = "root"
 root_verity = true
 [deployment]
+device_class = "desktop"
 target_qcow2 = true
 target_iso = true
 target_anaconda_iso = true
@@ -7887,6 +7903,21 @@ output_storage = "default"
 output_network = "default"
 output_format = "qcow2"
 default_input = "disk"
+[gaming.offload]
+enabled = true
+overlay_path = "/etc/mios/mios.d/98-gamemode-offload.toml"
+mesh_lanes_path = "/etc/mios/mios.d/67-mesh-lanes.toml"
+state_dir = "/run/mios-power"
+active_marker = "/run/mios-power/gamemode.active"
+paused_units_file = "/run/mios-power/gamemode-paused-units.json"
+status_file = "/run/mios-power/gamemode-status.json"
+probe_timeout_s = 1.5
+drop_caches = true
+compact_memory = true
+game_oom_score_adj = -500
+bg_oom_score_adj = 300
+bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+quiesce_system_units = ["mios-cpu-node.service", "mios-llm-igpu.service", "mios-llm-light.service", "mios-searxng.service", "mios-webtools-crawl4ai.service", "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-redis.service", "mios-whisper.service", "mios-piper.service", "mios-guacamole.service", "mios-guacd.service", "mios-forge.service", "mios-agents.service", "hermes-dashboard.service", "mios-hermes-browser.service", "mios-otelcol.service"]
 [boot.grub]
 enabled = true
 timeout_s = 10
@@ -8643,7 +8674,7 @@ timeout_s = 20
 [tailscale.ai_lanes]
 enabled = true
 hosts = "mios-*"
-nodes = ["local-heavy", "local-cpu", "local-llamaswap"]
+nodes = []
 timeout_s = 4
 [tailscale.exit_node_health]
 enabled = true
@@ -9913,6 +9944,7 @@ keys_color = "yellow"
 title_color = "white"
 output_color = "cyan"
 [theme.wallpaper]
+edge_mobile_fps = 15
 html_path = "/usr/share/mios/branding/living-wallpaper.html"
 windows_html_path = "C:/Windows/Web/MiOS/living-wallpaper.html"
 renderer = "native"
@@ -9942,7 +9974,7 @@ result_limit = 40
 debounce_ms = 120
 file_min_chars = 2
 [branding]
-logo_ascii = "fastfetch/mios.txt"
+logo_ascii = "branding/mios.txt"
 logo_image = "branding/mios-logo.png"
 icon_ico = "branding/mios.ico"
 fastfetch_config = "fastfetch/config.jsonc"
@@ -11505,6 +11537,76 @@ matrix = [
 { tz = "America/St_Johns", lang = "de_DE.UTF-8", hash_seed = "4242" },
 { tz = "Asia/Kolkata", lang = "POSIX", hash_seed = "random" },
 ]
+[layers]
+order = ["l0", "l1", "l2"]
+rulings = [
+{ topic = "Layer-0 image name", target = "MiOS-Core: one image on the metal, the former MiOS-Metal", now = "variants.entries.mios-metal.title", aligned = "MiOS-Core" },
+{ topic = "Layer-0 image status", target = "MiOS-Core ships: built by the same pipeline, published beside the full image", now = "variants.entries.mios-metal.status", aligned = "shipping" },
+{ topic = "MiOS-Field", target = "installer only: writes MiOS-Core to disk; not a live layer-0 hypervisor flavour", now = "metal.l1.default", aligned = "metal" },
+{ topic = "Mesh control plane", target = "headscale self-hosted on MiOS-Core (supersedes ADR-0031's hosted tailnet)", now = "headscale.enabled", aligned = "true" },
+{ topic = "Core firewall", target = "nftables only, no firewalld", now = "blade.planes.router.markers", aligned = "" },
+{ topic = "Guest DNS on a Blade", target = "AdGuard on core + headscale MagicDNS, in place of dnsmasq", now = "blade.planes.router.markers", aligned = "" },
+{ topic = "WAN uplink", target = "every Blade has its own uplink and exit gateway, not one singleton gateway", now = "blade.shapes.singleton-across-blades.roles", aligned = "" },
+{ topic = "Wi-Fi AP", target = "only Blades with an AP-capable radio run one", now = "blade.optional_planes", aligned = "" },
+{ topic = "k3s servers", target = "on MiOS-Core; image services run in layer-1 guests", now = "blade.planes.orchestrator.owner", aligned = "mini" },
+{ topic = "etcd voters", target = "any layer, at most one voter per physical machine", now = "blade.cluster.localhost_hosts", aligned = "1" },
+{ topic = "Pacemaker VM failover", target = "runs on the MiOS-Core hosts", now = "blade.planes.ha.owner", aligned = "mini" },
+{ topic = "Ceph OSDs", target = "served from MiOS-Core", now = "blade.planes.storage.owner", aligned = "mini" },
+{ topic = "Layer-0 root disk", target = "256 GB root; the rest of the disk for backends and guests", now = "bootc_install.root_min_gb", aligned = "" },
+{ topic = "Layer-1 hosting", target = "VM or systemd container on core, chosen per guest", now = "metal.l1.flavours", aligned = "" },
+{ topic = "Layer-1 tailnet identity", target = "each layer-1 guest is its own tailnet node, egress via core", now = "", aligned = "" },
+{ topic = "Accounts on core", target = "MiOS-Core carries every person from the global login DB", now = "", aligned = "" },
+{ topic = "Third etcd voter", target = "the PS5 (full image on metal) until a third Blade exists", now = "k3s.machines", aligned = "" },
+{ topic = "Variants", target = "one full image plus thin editions on MiOS-Core, not an image per variant", now = "variants.max_design_variants", aligned = "" },
+{ topic = "Core builds while hosted CI is locked", target = "the Forgejo runner on the Blades builds MiOS-Core; both registries from the start", now = "image.core_ref", aligned = "" },
+]
+[layers.l0]
+title = "MiOS-Core"
+key = "mios-core"
+layer = 0
+runs_on = "bare metal: a Blade owns its NICs, radio, TPM, boot chain, disks and dGPUs"
+summary = "the fully featured MiOS base on the metal: hypervisor, router, mesh control plane, Ceph OSDs, k3s servers and Pacemaker, hosting every layer-1 guest"
+image_ref = "image.core_ref"
+profile = "core"
+planes = ["hypervisor", "router", "radio", "mesh", "storage", "orchestrator", "ha"]
+services = ["mios-headscale", "mios-adguard", "mios-mdns-mesh", "mios-hostapd", "mios-wan-gateway", "mios-mesh-coordinator", "mios-ceph", "mios-radosgw", "k3s", "mios-k3s", "mios-pxe-hub", "mios-k3s-master", "mios-ssh-ca", "mios-attest", "mios-login-db", "mios-login-vote", "mios-registry", "mios-forgejo-runner", "mios-thermald", "mios-powerd", "mios-power-sampler", "ventulusd", "mios-fhs-sync", "mios-wol-proxy", "mios-self-heal"]
+firewall = "nftables"
+dns = "AdGuard on core answers the guests and forwards tailnet names to headscale's MagicDNS"
+root_disk = "256G"
+updates = "on its own cadence, never in lockstep with the guests"
+rollback = "a core bootc rollback never touches its guests: guest disks and state in /var are guarded"
+publish = ["local Forgejo registry", "GHCR"]
+accounts = "every person from the global login DB (core runs the login-DB client)"
+[layers.l1]
+title = "MiOS (full image)"
+key = "mios"
+layer = 1
+runs_on = "MiOS-Core, as a VM or a systemd container chosen per guest; or directly on metal where there is no Blade (single-GPU desktops, the PS5)"
+summary = "the one full MiOS image (desktop, AI plane, agents, Portal) built FROM MiOS-Core, plus thin editions layered on it"
+image_ref = "image.ref"
+profile = "full"
+built_from = "l0"
+hosting = ["vm", "systemd-container", "metal"]
+tailnet = "own node, egress via the hosting core"
+editions = ["mios-xbox", "mios-xbox-arm", "mios-ps5"]
+builder = "one builder in the fleet builds the full image; every other node pulls it from the registry"
+[layers.l2]
+title = "Nested"
+key = "nested"
+layer = 2
+runs_on = "inside a layer-1 guest"
+summary = "workloads a full image hosts in turn: k3s pods, Quadlet sidecars, devcontainers, nested VMs (Windows guests) and further MiOS guests"
+examples = ["k3s pods", "Quadlet sidecars", "devcontainers", "nested Windows guest", "nested MiOS guest"]
+[atlas]
+output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"
+block_id = "mios-ssot"
+global = "MIOS_SSOT"
+sources = ["layers", "variants.entries", "profiles", "image.ref", "image.core_ref", "image.base", "deploy.formats", "blades", "blade.type", "blade.fallback", "blade.optional_planes", "blade.placement", "blade.collapse", "blade.discovery", "blade.reconcile", "blade.mesh", "blade.cluster", "blade.fencing", "blade.storage", "blade.uplink", "blade.hardware", "blade.planes", "blade.node_kinds", "blade.shapes", "blade.shape_services", "blade.archetypes", "blade.role_shapes", "blade.capability_shapes", "blade.hardware_caps", "blade.requires", "blade.any_of", "blade.cpu_fallbacks", "blade.seat_side", "k3s.cluster", "k3s.manifests", "k3s.workloads", "k3s.stateful", "k3s.tailscale_operator.enabled", "tailscale.services", "tailscale.serve.routes", "headscale", "metal", "ports", "nodes", "lanes", "ai.endpoint", "ai.agent_model", "ai.available_models", "laws.laws", "storage.cephfs.enable", "storage.backup", "bootc_install.root_min_gb", "colors", "theme.shell", "theme.font.size", "theme.font.family"]
+reference_blades = "blades.typical_nodes"
+reference_extras = ["edge", "node"]
+[atlas.env]
+MIOS_MICRO_MODEL = "ai.micro_model"
+MIOS_LLAMACPP_DISTRIBUTED_MODEL_NAME = "llamacpp.distributed.model_name"
 [variants]
 max_design_variants = 2
 [variants.naming]
@@ -11619,7 +11721,7 @@ floor = true
 summary = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs"
 targets = ["cloud"]
 bake = 0
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical", "agent_cli", "agent_cli_build"]
 phases = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme", "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets", "render-ports", "services", "mios-dropin-fanout", "tools", "finalize", "cleanup", "ssot-lint", "drift-checks", "postcheck"]
 [profiles.dev]
 summary = "the floor plus the development userspace"
@@ -12574,6 +12676,11 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const size = real(look.bevel_size, 0, 64, 0);
   const width = real(edgeWidth, 0, 256, 0) || size;
   const spec = (real(look.specular_angle, 0, 360, 0) + 180) % 360;
+  const lightAngle = spec * Math.PI / 180;
+  const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
+  const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
+  const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v        ) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -12583,7 +12690,7 @@ function glassLook(look            , edgePass        , edgeWidth        )       
   const streak = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.specular_strength, 0, 4, 0) }, gain, "fg");
   return `--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px))) saturate(${real(look.saturation, 0, 4, 1)}) brightness(${real(look.brightness, 0, 4, 1)}) contrast(${real(look.contrast, 0, 4, 1)});` +
     `--mh-g-tint:${pigment(look.tint, 1, "bg")};` +
-    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px);` +
+    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px),radial-gradient(ellipse ${rimAxes} at ${rimX}% ${rimY}%,${rim},transparent);` +
     `--mh-g-edge:inset ${dx}px ${dy}px ${soft}px ${lit},inset ${-dx + 0}px ${-dy + 0}px ${soft}px ${shade},inset 0 0 ${width}px ${rim}`;
 }
 
@@ -12595,7 +12702,7 @@ function glassSurfaces(css        )           {
   return out;
 }
 
-const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page)}
+const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid);--mh-raised:var(--mh-solid);--mh-backdrop:var(--c-page);--mh-g-edge:0 0 transparent}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 @media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas;--mh-raised:Canvas;--mh-backdrop:Canvas}
 *,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
@@ -12611,6 +12718,8 @@ function glassCss(glass        , style        )         {
   const rad = bounded(gRad          , 0, 4096, 20), inset = bounded(gInset          , 0, 24, 6);
   const fill = bounded(gFill          , 0, 100, 22), line = bounded(gLine          , 0, 100, 14);
   const page = bounded(glass?.page, 0, 100, 62);
+  const dock = bounded(glass?.dock_height, 0, 128, 56), margin = bounded(glass?.edge_margin, 0, 64, 8);
+  const corner = Math.round(Math.log2(real(glass?.corner_power, 2, 10, 2)) * 1e4) / 1e4;
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
   const desk = dark && light
     ? `:root{${glassLook(dark, glass .edge_pass          , glass .edge_width          )};
@@ -12621,7 +12730,7 @@ function glassCss(glass        , style        )         {
 ` : "";
   return `
 :root{color-scheme:dark;${styleVars(style)}--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-fill:${fill}%;--mh-outline:${line}%;--mh-page-alpha:${page}%;
---mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
+--mh-dock-height:${dock}px;--mh-edge-margin:${margin}px;--mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));
 --c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}
@@ -12635,6 +12744,7 @@ function glassCss(glass        , style        )         {
 --mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);
 --mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}
 .mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+@supports (corner-shape:superellipse(1)){:where(.mios-glass,.mh-top,.mh-ask-row,.mh-ask-row .mh-btn,.mh-drop,.mh-side,.mh-card,.mh-wrap,.mh-banner,.mh-frame){corner-shape:superellipse(var(--mh-corner-k))}}
 ${desk}${ACCESS_CSS}`;
 }
 
@@ -12655,7 +12765,7 @@ html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -12664,7 +12774,21 @@ html{background:var(--c-page);overscroll-behavior:none}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:var(--mh-backdrop);
 color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%}
+/* Wallpaper is a noninteractive scene behind content, not a frosted or opaque page panel. */
+#mh-root{position:relative;z-index:1}
+#mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
+#mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
+:root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
+#mh-living-wallpaper{display:none}}
+@media (prefers-reduced-motion:reduce){
+:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+@media (prefers-reduced-transparency:reduce){
+:root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
+@media (forced-colors:active){
+:root:not([data-embed]),:root:not([data-embed]) body{background:Canvas}}
 h1,h2,h3,p{margin:0}
 a{color:var(--c-link);text-decoration:none}
 a:hover{text-decoration:underline}
@@ -12677,19 +12801,30 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
 .mh-shell[data-embed="true"]{--mh-shell-gap:0px;grid-template-rows:0 minmax(0,1fr)}
+.mh-shell[data-portal-dock]{grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"top top" "side main" "dock dock"}
+.mh-shell[data-portal-dock][data-nav-hidden="true"]{grid-template-areas:"top" "main" "dock"}
+.mh-shell[data-portal-dock][data-embed="true"]{grid-template-rows:0 minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-embed="true"] .mh-portal-dock,:root[data-mios-native-dock="true"] .mh-portal-dock{display:none}
+[data-native-menu]{display:contents}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
+.mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
+.mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
+.mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
-margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line);border-radius:var(--mh-rad);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
+margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-.mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
-.mh-burger::before{content:"";width:var(--mh-fs-icon);height:var(--mh-sp-7);border-block:var(--mh-focus) solid currentColor;
-background:linear-gradient(currentColor,currentColor) center/100% var(--mh-focus) no-repeat}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
-.mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
+[data-native-menu] .mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
 .mh-menu{position:relative;min-width:0}
 .mh-menu>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:var(--mh-touch);padding:0 var(--mh-sp-6);border-radius:var(--mh-pill)}
 .mh-menu>summary::-webkit-details-marker,.mh-hostcard>summary::-webkit-details-marker{display:none}
@@ -12736,7 +12871,7 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-grid.wide{grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-wide-min)),1fr));align-items:stretch}
 .mh-grid+.mh-section,.mh-actions+.mh-grid{margin-top:var(--mh-sp-10)}
 .mh-actions+:is(.mh-grid,.mh-hostcard){margin-top:var(--mh-sp-7);align-items:start}
-.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
+.mh-card{padding:var(--mh-sp-8) var(--mh-sp-9);min-width:0;container:card/inline-size}
 .mh-card.full{grid-column:1/-1}
 .mh-card>h2{font-size:var(--mh-fs-xl);font-weight:600;margin:0 0 var(--mh-sp-6)}
 .mh-card.down{border-color:color-mix(in srgb,var(--c-bad) var(--mh-down-mix),var(--mh-line))}
@@ -12831,6 +12966,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
@@ -12840,10 +12978,11 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-home{max-width:var(--mh-home-width);margin:0 auto;padding-top:var(--mh-home-top);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-9)}
 .mh-home h1{font-size:clamp(var(--mh-fs-2xl),calc(var(--mh-fs-xl) + var(--mh-fluid) * 2),var(--mh-fs-hero));font-weight:600;line-height:var(--mh-line-height-tight);text-align:center;text-wrap:balance}
 .mh-ask{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--mh-sp-7);justify-items:center}
-.mh-ask-row{display:flex;gap:var(--mh-sp-4);width:100%;padding:var(--mh-sp-4);border:1px solid var(--mh-line);border-radius:var(--mh-pill);background:var(--mh-raised);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
+.mh-ask-row{display:flex;align-items:center;gap:var(--mh-inset);width:100%;padding:var(--mh-inset)}
 .mh-ask-row:focus-within{border-color:var(--c-link)}
-.mh-ask-row input{flex:1;min-width:0;min-height:var(--mh-hero);padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
-.mh-ask-row .mh-btn{min-height:var(--mh-hero);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
+.mh-ask-row input{flex:1;min-width:0;min-height:max(var(--mh-hero),var(--mh-touch));padding:0 var(--mh-sp-9);border:0;background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-brand);outline:none}
+.mh-ask-row input::placeholder{color:var(--mh-dim);opacity:1}
+.mh-ask-row .mh-btn{min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in);padding:0 var(--mh-sp-10);font-size:var(--mh-fs-lg)}
 .mh-chips{display:flex;flex-wrap:wrap;gap:var(--mh-sp-4)}
 .mh-chip{display:inline-flex;align-items:center;min-height:var(--mh-field);padding:0 var(--mh-sp-8);border-radius:var(--mh-pill);border:1px solid var(--mh-line);background:var(--mh-glass);color:var(--c-text);font-size:var(--mh-fs-md)}
 .mh-chip.off{color:var(--mh-dim)}
@@ -12992,8 +13131,10 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-frame.tall iframe{min-height:0}
 }\n`}@media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main" "dock"}
+:root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-top{padding-left:calc(var(--mh-sp-2) + var(--mh-safe-left));padding-right:calc(var(--mh-sp-3) + var(--mh-safe-right));gap:var(--mh-sp-1)}
-.mh-burger{display:inline-flex}
+[data-native-menu] .mh-burger{display:inline-flex}
 .mh-brand{display:none}
 .mh-hostswitch{flex:1;position:static}
 .mh-hostswitch .mh-drop{max-width:100%}
@@ -13009,10 +13150,36 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-raised);box-sh
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:var(--mh-touch)}
 .mh-home{padding-top:var(--mh-home-top-short);gap:var(--mh-sp-7)}
-.mh-ask-row .mh-btn{padding:0 var(--mh-sp-9)}
+.mh-ask-row input{padding:0 var(--mh-sp-5)}
+.mh-ask-row .mh-btn{padding:0 var(--mh-sp-7)}
 }
 `;
 }
+
+// ---- application-glyphs-generated.ts
+const GLYPHS = {
+  "back": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M15 5L8 12L15 19\"/></svg>",
+  "camera": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V8A2 2 0 0 1 4 6Z\"/><path d=\"M16 13A4 4 0 1 1 8 13A4 4 0 0 1 16 13Z\"/></svg>",
+  "camera-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M2 9V18A2 2 0 0 0 4 20H17\"/><path d=\"M7 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V17\"/><path d=\"M15.5 14.5A4 4 0 0 0 10.5 9.5\"/><path d=\"M8 13A4 4 0 0 0 12 17\"/></svg>",
+  "capture-photo": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M17 12A5 5 0 1 1 7 12A5 5 0 0 1 17 12Z\"/></svg>",
+  "close": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M6 6L18 18 M18 6L6 18\"/></svg>",
+  "fill": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8L3 3 M16 8L21 3 M16 16L21 21 M8 16L3 21\"/></svg>",
+  "forward": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 5L16 12L9 19\"/></svg>",
+  "frame": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8H16V16H8Z\"/></svg>",
+  "home": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 10L12 3L21 10 M5 9V20H10V14H14V20H19V9\"/></svg>",
+  "menu": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H20 M4 12H20 M4 18H20\"/></svg>",
+  "mic": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 6A3 3 0 0 1 15 6V12A3 3 0 0 1 9 12Z\"/><path d=\"M5 11V12A7 7 0 0 0 19 12V11 M12 19V22 M9 22H15\"/></svg>",
+  "mic-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M9 9V12A3 3 0 0 0 13 14.8 M9.5 4.4A3 3 0 0 1 15 6V10\"/><path d=\"M5 11V12A7 7 0 0 0 16.4 17.4 M19 11V12 M12 19V22 M9 22H15\"/></svg>",
+  "record": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M14 12A2 2 0 1 1 10 12A2 2 0 0 1 14 12Z\"/></svg>",
+  "reload": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M19 8A8 8 0 1 0 20 14 M19 4V8H15\"/></svg>",
+  "search": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M16.5 10.5A6 6 0 1 1 4.5 10.5A6 6 0 0 1 16.5 10.5Z M15 15L20 20\"/></svg>",
+  "settings": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 6H9 M13 6H21 M3 12H14 M18 12H21 M3 18H6 M10 18H21\"/><path d=\"M9 4V8H13V4Z M14 10V14H18V10Z M6 16V20H10V16Z\"/></svg>",
+  "stop": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M7 5H17A2 2 0 0 1 19 7V17A2 2 0 0 1 17 19H7A2 2 0 0 1 5 17V7A2 2 0 0 1 7 5Z\"/></svg>",
+  "switch-lens": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 8H8L10 6H14L16 8H19A2 2 0 0 1 21 10V17A2 2 0 0 1 19 19H5A2 2 0 0 1 3 17V10A2 2 0 0 1 4 8Z\"/><path d=\"M9 12A3.4 3.4 0 0 1 15 12L16.5 10.5 M15 10.5H16.5V12\"/><path d=\"M15 15A3.4 3.4 0 0 1 9 15L7.5 16.5 M9 16.5H7.5V15\"/></svg>",
+  "tabs": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M8 4H19A1 1 0 0 1 20 5V16 M4 8H15A1 1 0 0 1 16 9V20H4Z\"/></svg>"
+};
+
+function applicationGlyph(name                  )         { return GLYPHS[name]; }
 
 // ---- render.ts
 function esc(value         )         {
@@ -13168,13 +13335,16 @@ function renderHostTitle(view      , place       )         {
   return dot(t.tone) + '<span class="mh-hostname"><b>' + esc(t.name) + "</b><small>" + esc(t.sub) + '</small></span><span class="mh-caret" aria-hidden="true"></span>';
 }
 
+function dockContext(page        )                                        {
+  return page === "home" ? { search: "Search", showHome: false } : { search: "Find", showHome: true };
+}
+
 function renderShell(view      , place       )         {
   const pages = view.nav.map((n, i) => '<section class="mh-page" data-page="' + esc(n.id) + '"' + (n.id === place.page ? "" : " hidden") + ">" +
     (i ? '<header class="mh-page-head"><h1 tabindex="-1">' + esc(n.label) + '</h1><span class="mh-head" data-head="' + esc(n.id) + '"></span></header>' : "") +
     (n.id === "logs" ? persistent(n.id) : "") + '<div data-slot="' + esc(n.id) + '"></div>' + (n.id === "logs" ? "" : persistent(n.id)) + "</section>").join("");
-  return '<div class="mh-shell" data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
-    '<header class="mh-top">' +
-    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"></button>' +
+  return '<div class="mh-shell" data-portal-dock data-nav-open="false" data-nav-hidden="false"><a class="mh-skip" href="#mh-main" data-act="skip">Skip to the page</a>' +
+    '<header class="mh-top"><span data-native-menu></span>' +
     '<a class="mh-brand" href="' + esc(routeHref(place.host, view.nav.length ? view.nav[0].id : "")) + '">' + esc(view.title).replace(/OS$/, "<b>OS</b>") + "</a>" +
     '<details class="mh-menu mh-hostswitch"><summary data-host-title>' + renderHostTitle(view, place) + "</summary>" +
     '<div class="mh-drop"><h2>Show the pages of</h2><ul class="mh-hostlist">' + renderHostList(view, place) + "</ul></div></details>" +
@@ -13195,6 +13365,12 @@ function renderShell(view      , place       )         {
     '<section class="mh-page" data-page="@peer" hidden><header class="mh-page-head"><h1 tabindex="-1" data-peer-title></h1><span class="mh-head" data-peer-head></span></header>' +
     '<div data-peer-state></div><div class="mh-frame" data-peer-frame hidden></div></section>' +
     '<div class="mh-foot" data-foot></div></main>' +
+    '<nav class="mh-portal-dock mios-glass" aria-label="Portal quick actions">' +
+    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side" title="Navigation">' + applicationGlyph("menu") + "</button>" +
+    '<button type="button" data-act="dock-find" aria-label="' + dockContext(place.page).search +
+    '" title="' + dockContext(place.page).search + '">' + applicationGlyph("search") + '</button>' +
+    '<a data-dock-home aria-label="Home" title="Home" href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
+    (dockContext(place.page).showHome ? '' : ' hidden') + '>' + applicationGlyph("home") + '</a></nav>' +
     '<div class="mh-toast" data-toast role="status"></div></div>';
 }
 

@@ -1,0 +1,492 @@
+diff --git a/src/managers/SeatManager.cpp b/src/managers/SeatManager.cpp
+index 8e91638..804f721 100644
+--- a/src/managers/SeatManager.cpp
++++ b/src/managers/SeatManager.cpp
+@@ -19,6 +19,7 @@
+ #include <algorithm>
+ #include <hyprutils/utils/ScopeGuard.hpp>
+ #include <ranges>
++#include "input/TouchContacts.hpp"
+ 
+ using namespace Hyprutils::Utils;
+ 
+@@ -506,140 +507,57 @@ void CSeatManager::sendPointerAxis(uint32_t timeMs, wl_pointer_axis axis, double
+ }
+ 
+ void CSeatManager::sendTouchDown(SP<CWLSurfaceResource> surf, uint32_t timeMs, int32_t id, const Vector2D& local) {
+-    m_listeners.touchSurfaceDestroy.reset();
+-
+-    m_state.touchFocusResource.reset();
+-    m_state.touchFocus = surf;
++    auto route = MiosTouch::routes.byId(id);
++    if (!route || !surf || route->surface.lock() != surf)
++        return;
+ 
+-    auto client = surf->client();
+-    for (auto const& r : m_seatResources | std::views::reverse) {
+-        if (r->resource->client() != client)
++    for (const auto& r : m_seatResources | std::views::reverse) {
++        auto seat = r->resource.lock();
++        if (!seat || seat->client() != route->client)
+             continue;
+-
+-        m_state.touchFocusResource = r->resource;
+-        for (auto const& t : r->resource->m_touches) {
++        for (const auto& t : seat->m_touches) {
+             if (!t)
+                 continue;
+-
+-            t->sendDown(surf, timeMs, id, local);
++            route->seat = seat;
++            route->receivers.push_back(t);
+         }
+     }
+ 
+-    m_listeners.touchSurfaceDestroy = surf->m_events.destroy.listen([this, timeMs, id] { sendTouchUp(timeMs + 10, id); });
+-
+-    m_touchLocks++;
+-
+-    if (m_touchLocks <= 1)
+-        m_events.touchFocusChange.emit();
+-}
+-
+-void CSeatManager::sendTouchUp(uint32_t timeMs, int32_t id) {
+-    if (!m_state.touchFocusResource || m_touchLocks <= 0)
++    if (route->receivers.empty()) {
++        MiosTouch::routes.end(id);
+         return;
+-
+-    auto client = m_state.touchFocusResource->client();
+-    for (auto const& r : m_seatResources | std::views::reverse) {
+-        if (r->resource->client() != client)
+-            continue;
+-
+-        m_state.touchFocusResource = r->resource;
+-        for (auto const& t : r->resource->m_touches) {
+-            if (!t)
+-                continue;
+-
+-            t->sendUp(timeMs, id);
+-        }
+     }
++    MiosTouch::routes.dispatch(id, [&](const auto& t) { t->sendDown(surf, timeMs, id, local); });
++    MiosTouch::updateFocus();
++}
+ 
+-    m_touchLocks--;
+-
+-    if (m_touchLocks <= 0)
+-        m_events.touchFocusChange.emit();
++void CSeatManager::sendTouchUp(uint32_t timeMs, int32_t id) {
++    MiosTouch::routes.dispatch(id, [&](const auto& t) { t->sendUp(timeMs, id); });
++    MiosTouch::routes.end(id);
++    MiosTouch::updateFocus();
+ }
+ 
+ void CSeatManager::sendTouchMotion(uint32_t timeMs, int32_t id, const Vector2D& local) {
+-    if (!m_state.touchFocusResource)
+-        return;
+-
+-    for (auto const& s : m_seatResources) {
+-        if (s->resource->client() != m_state.touchFocusResource->client())
+-            continue;
+-
+-        for (auto const& t : s->resource->m_touches) {
+-            if (!t)
+-                continue;
+-
+-            t->sendMotion(timeMs, id, local);
+-        }
+-    }
++    MiosTouch::routes.dispatch(id, [&](const auto& t) { t->sendMotion(timeMs, id, local); });
+ }
+ 
+ void CSeatManager::sendTouchFrame() {
+-    if (!m_state.touchFocusResource)
+-        return;
+-
+-    for (auto const& s : m_seatResources) {
+-        if (s->resource->client() != m_state.touchFocusResource->client())
+-            continue;
+-
+-        for (auto const& t : s->resource->m_touches) {
+-            if (!t)
+-                continue;
+-
+-            t->sendFrame();
+-        }
+-    }
++    MiosTouch::routes.frame();
+ }
+ 
+ void CSeatManager::sendTouchCancel() {
+-    if (!m_state.touchFocusResource)
+-        return;
+-
+-    for (auto const& s : m_seatResources) {
+-        if (s->resource->client() != m_state.touchFocusResource->client())
+-            continue;
+-
+-        for (auto const& t : s->resource->m_touches) {
+-            if (!t)
+-                continue;
+-
+-            t->sendCancel();
+-        }
+-    }
++    auto& active = MiosTouch::routes.active;
++    while (!active.empty())
++        MiosTouch::routes.cancel(active.front().id);
++    MiosTouch::updateFocus();
+ }
+ 
+ void CSeatManager::sendTouchShape(int32_t id, const Vector2D& shape) {
+-    if (!m_state.touchFocusResource)
+-        return;
+-
+-    for (auto const& s : m_seatResources) {
+-        if (s->resource->client() != m_state.touchFocusResource->client())
+-            continue;
+-
+-        for (auto const& t : s->resource->m_touches) {
+-            if (!t)
+-                continue;
+-
+-            t->sendShape(id, shape);
+-        }
+-    }
++    MiosTouch::routes.dispatch(id, [&](const auto& t) { t->sendShape(id, shape); });
+ }
+ 
+ void CSeatManager::sendTouchOrientation(int32_t id, double angle) {
+-    if (!m_state.touchFocusResource)
+-        return;
+-
+-    for (auto const& s : m_seatResources) {
+-        if (s->resource->client() != m_state.touchFocusResource->client())
+-            continue;
+-
+-        for (auto const& t : s->resource->m_touches) {
+-            if (!t)
+-                continue;
+-
+-            t->sendOrientation(id, angle);
+-        }
+-    }
++    MiosTouch::routes.dispatch(id, [&](const auto& t) { t->sendOrientation(id, angle); });
+ }
+ 
+ void CSeatManager::refocusGrab() {
+diff --git a/src/managers/input/Touch.cpp b/src/managers/input/Touch.cpp
+index 92c1fe9..8dbcbc7 100644
+--- a/src/managers/input/Touch.cpp
++++ b/src/managers/input/Touch.cpp
+@@ -13,6 +13,7 @@
+ #include "../../protocols/core/DataDevice.hpp"
+ #include "debug/log/Logger.hpp"
+ #include "UnifiedWorkspaceSwipeGesture.hpp"
++#include "TouchContacts.hpp"
+ 
+ void CInputManager::onTouchDown(ITouch::SDownEvent e) {
+     m_lastInputTouch = true;
+@@ -33,6 +34,9 @@ void CInputManager::onTouchDown(ITouch::SDownEvent e) {
+     if (!e.device)
+         return;
+ 
++    if (const auto previous = MiosTouch::routes.find(e.device, e.touchID))
++        MiosTouch::cancel(previous->id);
++
+     std::erase_if(m_touchData.consumedTouches, [](const auto& touch) { return touch.device.expired(); });
+ 
+     // Keep every suppressed finger consumed through its up or hardware cancel, even if the swipe is cancelled internally.
+@@ -111,10 +115,9 @@ void CInputManager::onTouchDown(ITouch::SDownEvent e) {
+     // could have abovelock surface, thus only use lock if no ls found
+     if (g_pSessionLockManager->isSessionLocked() && m_foundLSToFocus.expired()) {
+         m_touchData.touchFocusLockSurface = g_pSessionLockManager->getSessionLockSurfaceForMonitor(PMONITOR->m_id);
+-        if (!m_touchData.touchFocusLockSurface)
+-            LOG(Log::WARN, "The session is locked but can't find a lock surface");
+-        else
+-            m_touchData.touchFocusSurface = m_touchData.touchFocusLockSurface->surface->surface();
++        if (!m_touchData.touchFocusLockSurface || !m_touchData.touchFocusLockSurface->surface)
++            return;
++        m_touchData.touchFocusSurface = m_touchData.touchFocusLockSurface->surface->surface();
+     } else {
+         m_touchData.touchFocusLockSurface.reset();
+         m_touchData.touchFocusWindow  = m_foundWindowToFocus;
+@@ -149,7 +152,26 @@ void CInputManager::onTouchDown(ITouch::SDownEvent e) {
+     } else
+         return; // oops, nothing found.
+ 
+-    g_pSeatManager->sendTouchDown(m_touchData.touchFocusSurface.lock(), e.timeMs, e.touchID, local);
++    const auto target = m_touchData.touchFocusSurface.lock();
++    if (!target || !target->good())
++        return;
++
++    auto& contact   = MiosTouch::routes.begin(e.device, e.touchID);
++    contact.client  = target->client();
++    contact.surface = target;
++    contact.monitor = PMONITOR;
++    contact.origin  = m_touchData.touchSurfaceOrigin;
++    if (!m_touchData.touchFocusLockSurface && m_touchData.touchFocusWindow && m_touchData.touchFocusWindow->backend().isX11())
++        contact.x11 = m_touchData.touchFocusWindow;
++
++    const auto cancel = [id = contact.id] { MiosTouch::cancel(id); };
++    contact.unmap      = target->m_events.unmap.listen(cancel);
++    contact.destroy    = target->m_events.destroy.listen(cancel);
++    contact.unplug     = e.device->m_events.destroy.listen(cancel);
++    contact.disconnect = PMONITOR->m_events.disconnect.listen(cancel);
++    contact.lock       = g_pSessionLockManager->m_events.lock.listen(cancel);
++    contact.unlock     = g_pSessionLockManager->m_events.unlock.listen(cancel);
++    g_pSeatManager->sendTouchDown(target, e.timeMs, contact.id, local);
+ }
+ 
+ void CInputManager::onTouchUp(ITouch::SUpEvent e, SP<ITouch> device) {
+@@ -172,18 +194,20 @@ void CInputManager::onTouchUp(ITouch::SUpEvent e, SP<ITouch> device) {
+         return;
+     }
+ 
+-    if (info.cancelled)
+-        return;
+-
+-    if (m_touchData.touchFocusSurface)
+-        g_pSeatManager->sendTouchUp(e.timeMs, e.touchID);
++    if (const auto route = MiosTouch::routes.find(device, e.touchID)) {
++        if (info.cancelled)
++            MiosTouch::cancel(route->id);
++        else
++            g_pSeatManager->sendTouchUp(e.timeMs, route->id);
++    }
+ }
+ 
+ void CInputManager::onTouchCancel(ITouch::SCancelEvent e, SP<ITouch> device) {
+     if (!device)
+         return;
+ 
+-    // Aquamarine forwards libinput's seat slot for cancel, so this terminates one contact, just like up.
++    if (const auto route = MiosTouch::routes.find(device, e.touchID))
++        MiosTouch::cancel(route->id);
+     std::erase_if(m_touchData.consumedTouches, [&e, &device](const auto& touch) { return touch.device == device && touch.id == e.touchID; });
+     if (!m_touchData.workspaceSwipe || m_touchData.workspaceSwipe->device != device || m_touchData.workspaceSwipe->id != e.touchID)
+         return;
+@@ -235,24 +259,17 @@ void CInputManager::onTouchMove(ITouch::SMotionEvent e, SP<ITouch> device) {
+         refocus(m_touchData.lastTouchPos);
+         return;
+     }
+-    if (m_touchData.touchFocusLockSurface) {
+-        const auto PMONITOR     = State::monitorState()->query().id(m_touchData.touchFocusLockSurface->iMonitorID).run();
+-        const auto TOUCH_COORDS = PMONITOR->m_position + (e.pos * PMONITOR->m_size);
+-        const auto LOCAL        = TOUCH_COORDS - PMONITOR->m_position;
+-        g_pSeatManager->sendTouchMotion(e.timeMs, e.touchID, LOCAL);
+-    } else if (validMapped(m_touchData.touchFocusWindow)) {
+-        const auto PMONITOR     = m_touchData.touchFocusWindow->m_monitor.lock();
+-        const auto TOUCH_COORDS = PMONITOR->m_position + (e.pos * PMONITOR->m_size);
+-        auto       local        = TOUCH_COORDS - m_touchData.touchSurfaceOrigin;
+-        if (m_touchData.touchFocusWindow->backend().isX11())
+-            local = m_touchData.touchFocusWindow->backend().surfaceLocalToBuffer(local);
+-
+-        g_pSeatManager->sendTouchMotion(e.timeMs, e.touchID, local);
+-    } else if (validMapped(m_touchData.touchFocusLS)) {
+-        const auto PMONITOR     = m_touchData.touchFocusLS->m_monitor.lock();
+-        const auto TOUCH_COORDS = PMONITOR->m_position + (e.pos * PMONITOR->m_size);
+-        const auto LOCAL        = TOUCH_COORDS - m_touchData.touchSurfaceOrigin;
+-
+-        g_pSeatManager->sendTouchMotion(e.timeMs, e.touchID, LOCAL);
++    auto route = MiosTouch::routes.find(device, e.touchID);
++    if (!route)
++        return;
++    auto monitor = route->monitor.lock();
++    auto surface = route->surface.lock();
++    if (!monitor || !surface || !surface->m_mapped) {
++        MiosTouch::cancel(route->id);
++        return;
+     }
++    auto local = monitor->m_position + (e.pos * monitor->m_size) - route->origin;
++    if (auto window = route->x11.lock())
++        local = window->backend().surfaceLocalToBuffer(local);
++    g_pSeatManager->sendTouchMotion(e.timeMs, route->id, local);
+ }
+diff --git a/src/managers/input/TouchContacts.hpp b/src/managers/input/TouchContacts.hpp
+new file mode 100644
+index 0000000..e978010
+--- /dev/null
++++ b/src/managers/input/TouchContacts.hpp
+@@ -0,0 +1,45 @@
++#pragma once
++
++#include "TouchRoutes.hpp"
++#include "../../protocols/core/Seat.hpp"
++#include "../../protocols/core/Compositor.hpp"
++#include "../../devices/ITouch.hpp"
++
++namespace MiosTouch {
++    struct Contact {
++        int32_t                             id = 0, slot = 0;
++        WP<ITouch>                          device;
++        WP<CWLSurfaceResource>              surface;
++        WP<CWLSeatResource>                 seat;
++        PHLMONITORREF                       monitor;
++        PHLWINDOWREF                        x11;
++        Vector2D                            origin;
++        wl_client*                          client = nullptr; // identity only
++        std::vector<WP<CWLTouchResource>>   receivers;
++        CHyprSignalListener                 unmap, destroy, unplug, disconnect, lock, unlock;
++    };
++
++    // Hyprland has one seat. Keep this state private to the implementation
++    // so existing desktop plugins see the same manager layouts.
++    inline Routes<Contact, WP<CWLTouchResource>> routes;
++
++    inline void updateFocus() {
++        if (!g_pSeatManager)
++            return;
++        auto& state = g_pSeatManager->m_state;
++        const auto old = state.touchFocus.lock();
++        state.touchFocus.reset();
++        state.touchFocusResource.reset();
++        if (!routes.active.empty()) {
++            state.touchFocus = routes.active.back().surface;
++            state.touchFocusResource = routes.active.back().seat;
++        }
++        if (state.touchFocus.lock() != old)
++            g_pSeatManager->m_events.touchFocusChange.emit();
++    }
++
++    inline void cancel(int32_t id) {
++        routes.cancel(id);
++        updateFocus();
++    }
++}
+diff --git a/src/managers/input/TouchRoutes.hpp b/src/managers/input/TouchRoutes.hpp
+new file mode 100644
+index 0000000..dc8538a
+--- /dev/null
++++ b/src/managers/input/TouchRoutes.hpp
+@@ -0,0 +1,94 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <list>
++#include <vector>
++
++// A touch ID belongs to one device on input and to one seat on the wire.
++// Keep only the wl_touch objects that actually received down. A client
++// binding another object mid-gesture must not see orphan motion or up.
++namespace MiosTouch {
++    template <class Contact, class Receiver>
++    struct Routes {
++        std::list<Contact>    active;
++        std::vector<Receiver> pending;
++
++        Contact* byId(int32_t id) {
++            for (auto& route : active)
++                if (route.id == id)
++                    return &route;
++            return nullptr;
++        }
++
++        Contact* find(const auto& device, int32_t slot) {
++            for (auto& route : active)
++                if (route.slot == slot && route.device == device)
++                    return &route;
++            return nullptr;
++        }
++
++        Contact& begin(const auto& device, int32_t slot) {
++            int32_t id = std::max(slot, 0);
++            if (byId(id)) {
++                id = 0;
++                while (byId(id))
++                    ++id;
++            }
++            auto& route  = active.emplace_back();
++            route.device = device;
++            route.slot   = slot;
++            route.id     = id;
++            return route;
++        }
++
++        void dispatch(int32_t id, auto send) {
++            if (const auto route = byId(id)) {
++                for (const auto& weak : route->receivers) {
++                    if (auto target = weak.lock()) {
++                        send(target);
++                        if (std::ranges::none_of(pending, [&](const auto& p) { return p.lock() == target; }))
++                            pending.push_back(weak);
++                    }
++                }
++            }
++        }
++
++        void end(int32_t id) {
++            active.remove_if([id](const auto& route) { return route.id == id; });
++        }
++
++        // wl_touch.cancel terminates *all* contacts of that client, never those
++        // of another client. A cancel is final and requires no trailing frame.
++        void cancel(int32_t id) {
++            const auto route = byId(id);
++            if (!route)
++                return;
++            const auto owner = route->client;
++            std::vector<Receiver> cancelled;
++            active.remove_if([&](const auto& r) {
++                if (r.client != owner)
++                    return false;
++                for (const auto& weak : r.receivers) {
++                    if (auto target = weak.lock()) {
++                        if (std::ranges::none_of(cancelled, [&](const auto& p) { return p.lock() == target; })) {
++                            target->sendCancel();
++                            cancelled.push_back(weak);
++                        }
++                    }
++                }
++                return true;
++            });
++            std::erase_if(pending, [&](const auto& p) {
++                return p.expired() || std::ranges::any_of(cancelled, [&](const auto& c) { return c.lock() == p.lock(); });
++            });
++        }
++
++        void frame() {
++            for (const auto& weak : pending)
++                if (auto target = weak.lock())
++                    target->sendFrame();
++            pending.clear();
++        }
++    };
++}
+diff --git a/src/protocols/core/Seat.cpp b/src/protocols/core/Seat.cpp
+index 9ad5dca..0075e72 100644
+--- a/src/protocols/core/Seat.cpp
++++ b/src/protocols/core/Seat.cpp
+@@ -33,8 +33,8 @@ void CWLTouchResource::sendDown(SP<CWLSurfaceResource> surface, uint32_t timeMs,
+ 
+     ASSERT(surface->client() == m_owner->client());
+ 
+-    m_currentSurface           = surface;
+-    m_listeners.destroySurface = surface->m_events.destroy.listen([this, timeMs, id] { sendUp(timeMs + 10 /* hack */, id); });
++    // Each contact already has its own destroy listener in the input manager.
++    m_currentSurface = surface;
+ 
+     m_resource->sendDown(g_pSeatManager->nextSerial(m_owner.lock()), timeMs, surface->getResource().get(), id, wl_fixed_from_double(local.x), wl_fixed_from_double(local.y));
+ 
+@@ -78,13 +78,11 @@ void CWLTouchResource::sendFrame() {
+ }
+ 
+ void CWLTouchResource::sendCancel() {
+-    if (!m_owner || !m_currentSurface)
+-        return;
+-
+-    if (!(PROTO::seat->m_currentCaps & eHIDCapabilityType::HID_INPUT_CAPABILITY_TOUCH))
+-        return;
+-
+-    m_resource->sendCancel();
++    if (m_owner && m_fingers > 0)
++        m_resource->sendCancel();
++    m_fingers = 0;
++    m_currentSurface.reset();
++    m_listeners.destroySurface.reset();
+ }
+ 
+ void CWLTouchResource::sendShape(int32_t id, const Vector2D& shape) {

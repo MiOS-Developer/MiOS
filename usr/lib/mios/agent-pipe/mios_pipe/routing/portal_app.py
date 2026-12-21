@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from mios_pipe.routing import portal_assets
+from mios_pipe.routing.portal_glyphs_generated import MIC_ACTIVE_GLYPH
 
 Json = dict[str, Any]
 
@@ -257,6 +258,7 @@ _PAGE_CSS = (
     "body[data-wide] #bar #more button{background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     "#mic{color:var(--c-bad);align-self:center;padding:0 var(--mh-sp-4)}"
+    "#mic svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);vertical-align:middle}"
     "#kbd{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:var(--mh-fs-lg)}"
     "#files{display:none}"
     # View-only embed (a live tile on another Portal page of this origin): the stream only, no input reaches it, and a
@@ -270,18 +272,16 @@ _PAGE_CSS = (
 # The page script that every mode runs: fit the stream, say what is happening until the first picture, reconnect.
 _PAGE_JS = """
 var cfg=JSON.parse(document.getElementById("cfg").textContent),$=function(id){return document.getElementById(id);},
-    f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,lastO=0,asked=Date.now(),loaded=false,done=false,
+    f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,asked=Date.now(),loaded=false,done=false,
     onReady=function(){};
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
 // The glass' frost is in device pixels, as the desktop and the Portal home draw it (--mh-device-px, set on each fit).
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
-// is out of flow, so its size never feeds back into what is measured. A soft keyboard or a pinch does not resize it.
+// is out of flow, so its size never feeds back into what is measured. A device keyboard reduces the visual viewport. A pinch keeps the last canvas.
 function size(){raf=0;
   var c=canvasSize(view.clientWidth,view.clientHeight,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
   if(w<1||h<1)return;
-  var o=w>h?1:(h>w?-1:lastO);
-  if(kbd&&document.activeElement===kbd&&w===lastW&&h<lastH&&o===lastO)return;
-  lastO=o;lastW=w;lastH=h;
+  lastW=w;lastH=h;
   var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr;
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
@@ -354,7 +354,13 @@ function apply(g){try{g.scope.$applyAsync();}catch(e){}}
 var mode=store("mios.desktop.mode")||cfg.mode;
 function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchpad";
   var g=guac();if(g&&g.managed.clientProperties){g.managed.clientProperties.emulateAbsoluteMouse=(mode==="direct");apply(g);}}
-onReady=showMode;
+// Only the interactive phone session starts with keys. A later rotation, redraw or
+// reconnect must not undo an explicit choice made while the first frame loaded.
+var choseKeys=false;
+onReady=function(){
+  showMode();
+  if(!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+};
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.
 function key(k,down){var g=guac();if(!g)return;g.managed.client.sendKeyEvent(down?1:0,k);}
@@ -369,6 +375,7 @@ function glassKeys(on){if(!osk)return;if(on){kbd.blur();osk.show();}else osk.hid
 // The phone's own keyboard: a hidden field takes the typing and every character goes to the desktop as its keysym.
 function deviceKeys(on){if(on){if(osk)osk.hide();kbd.value="";kbd.focus();}else kbd.blur();pressed();}
 $("keys").addEventListener("click",function(){
+  choseKeys=true;
   if((osk&&osk.visible())||document.activeElement===kbd){glassKeys(false);deviceKeys(false);menus("");return;}
   var m=$("kmenu"),open=m.hidden;menus("kmenu");m.hidden=!open;$("keys").setAttribute("aria-expanded",String(open));});
 $("keys").addEventListener("pointerdown",function(e){if(document.activeElement===kbd)e.preventDefault();});
@@ -397,7 +404,7 @@ var live=0;function light(){$("mic").hidden=live<=0;}
 function watchMic(w){try{var md=w.navigator.mediaDevices;if(!md||md.__mios)return;var gum=md.getUserMedia.bind(md);md.__mios=1;
   md.getUserMedia=function(c){return gum(c).then(function(st){st.getAudioTracks().forEach(function(tr){live++;light();
     tr.addEventListener("ended",function(){live--;light();});var stop=tr.stop.bind(tr);tr.stop=function(){if(tr.readyState!=="ended"){live--;light();}stop();};});return st;});};}catch(e){}}
-f.addEventListener("load",function(){watchMic(f.contentWindow);try{f.contentWindow.focus();}catch(e){}});
+f.addEventListener("load",function(){watchMic(f.contentWindow);if(document.activeElement!==kbd)try{f.contentWindow.focus();}catch(e){}});
 // A browser tab on Android can still hide its bars; the installed app and the iPhone Home Screen app already have none.
 var installed=window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches||navigator.standalone;
 if(!installed&&document.fullscreenEnabled&&document.documentElement.requestFullscreen){full.hidden=false;
@@ -416,6 +423,8 @@ _OSK_CSS = (
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter);font:var(--mh-fs-lg)/var(--mh-line-height-tight) var(--mh-font-sans);"
     "touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}"
     ".mios-osk[hidden]{display:none}"
+    # A short embedded console can be smaller than the keyboard's normal row minimums.
+    ".mios-osk[data-compact],.mios-osk[data-compact] :is(.mios-osk-rows,.mios-osk-row){min-height:0}"
     ".mios-osk[data-float=true]{left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 2 * var(--mh-sp-8));"
     "bottom:calc(env(safe-area-inset-bottom) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}"
     ".mios-osk-head{display:flex;align-items:center;gap:var(--mh-sp-3);min-height:var(--mh-compact)}"
@@ -508,6 +517,12 @@ function engine(send,o){o=o||{};
   e.tap=function(id){e.down(id);e.up();};
   return e;}
 function clamp(x,a,b){return Math.min(b,Math.max(a,x));}
+// Use the same short-side breakpoint for a phone in either orientation. A narrow
+// browser window with a mouse keeps the wide client's manual keyboard controls.
+function mobile(win){
+  return !!(win.matchMedia&&win.matchMedia("(pointer:coarse)").matches&&
+    Math.min(win.innerWidth,win.innerHeight)<=DEFAULTS.floatAt);
+}
 function mount(container,o){o=o||{};
   if(typeof o.send!=="function")throw new TypeError("MiosOsk.mount needs send(keysym, pressed)");
   var doc=container.ownerDocument||document,win=doc.defaultView||window,dvh=o.dvh||DEFAULTS.dvh,px=o.px||DEFAULTS.px,
@@ -539,7 +554,10 @@ function mount(container,o){o=o||{};
   function floating(){return Math.min(win.innerWidth,win.innerHeight)>floatAt;}
   function layout(){var fl=floating();el.setAttribute("data-float",String(fl));
     hPct=clamp(hPct,dvh[1],dvh[2]);wPx=clamp(wPx,px[1],px[2]);
+    el.removeAttribute("data-compact");
     el.style.height=Math.round(hPct*win.innerHeight/100)+"px";el.style.width=fl?Math.round(wPx)+"px":"";
+    var maxDock=Math.floor(dvh[2]*win.innerHeight/100);
+    if(!fl&&el.offsetHeight>maxDock){el.setAttribute("data-compact","");el.style.height=maxDock+"px";}
     if(o.onLayout)o.onLayout({visible:!el.hidden,docked:!fl,height:el.hidden?0:el.offsetHeight});}
   function save(){store("h",String(Math.round(hPct*10)/10));store("w",String(Math.round(wPx)));}
   function resize(ev,axis){var t=ev.currentTarget,y0=ev.clientY,x0=ev.clientX,h0=hPct,w0=el.offsetWidth;
@@ -571,7 +589,7 @@ function mount(container,o){o=o||{};
     destroy:function(){api.hide();win.removeEventListener("resize",onResize);el.remove();}};
   render();
   return api;}
-root.MiosOsk={version:1,KEYSYMS:K,LAYERS:LAYERS,LABELS:LABELS,MODIFIERS:MODS,DEFAULTS:DEFAULTS,keysym:keysym,cell:cell,engine:engine,mount:mount};
+root.MiosOsk={version:1,KEYSYMS:K,LAYERS:LAYERS,LABELS:LABELS,MODIFIERS:MODS,DEFAULTS:DEFAULTS,keysym:keysym,cell:cell,engine:engine,mount:mount,mobile:mobile};
 if(typeof module==="object"&&module&&module.exports)module.exports=root.MiosOsk;
 })(typeof window!=="undefined"?window:globalThis);
 """
@@ -634,7 +652,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
             '<button type="button" id="full" hidden>Full screen</button></div>'
-            '<span id="mic" hidden role="status">&#9679; Microphone</span></nav>'
+            '<span id="mic" hidden role="status">' + MIC_ACTIVE_GLYPH + ' Microphone</span></nav>'
             '<textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the desktop"></textarea>'
             '<input type="file" id="files" multiple>'
             '<script src="/portal/osk.js"></script>'

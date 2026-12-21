@@ -160,6 +160,7 @@ impl Harness {
             project: false,
             console_sink: Some(std::fs::File::create(dir.path().join("console")).unwrap()),
             nested: false,
+            greeter: false,
         };
         Self {
             dir,

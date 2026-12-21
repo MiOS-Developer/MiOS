@@ -400,9 +400,15 @@ class Projection(unittest.TestCase):
         # over the pane rule's float + pin); a disabled overlay leaves the rule as it was.
         exclusion = ', class = "negative:^(shaderglass\\\\.exe)$"'
         self.assertIn("match = {workspace = sel, float = false" + exclusion + "}, tile = true", on)
-        # Negative control: the rules are gone again when disabled, everything else is identical.
-        self.assertEqual(off, on.replace(section + "\nend)\n", "").replace(exclusion, ""),
-                         "enabling must add exactly the shaderglass section and the mobile tile exclusion")
+        # The plugin-owned rule is emitted separately, after hyprbars loads.
+        bars = [line for line in on.splitlines() if '"mios-shaderglass-bars"' in line]
+        self.assertEqual(len(bars), 1)
+        self.assertIn('["hyprbars:no_bar"] = true', bars[0])
+        self.assertGreater(on.index(bars[0]), on.index("if mios_state.hyprbars_loaded then"))
+        self.assertNotIn(bars[0], section)
+        without_overlay = on.replace(section + "\nend)\n", "", 1).replace(exclusion, "", 1)
+        self.assertEqual(off, without_overlay.replace(bars[0] + "\n", "", 1),
+                         "only ShaderGlass, the mobile tile exclusion and its hyprbars rule may change")
 
     def test_live_resample_fps_reaches_hg_config(self) -> None:
         with tempfile.TemporaryDirectory() as t:

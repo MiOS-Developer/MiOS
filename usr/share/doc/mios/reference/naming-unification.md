@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14236 keys.
+Registry total: 14343 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -98,7 +98,7 @@ Registry total: 14236 keys.
 | `ai_tag` | 3 | `MIOS_AI_TAG_` |
 | `aihints` | 3 | `MIOS_AIHINTS_` |
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
-| `shared_login` | 24 | `MIOS_SHARED_LOGIN_` |
+| `shared_login` | 25 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
 | `mcp` | 186 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
@@ -120,7 +120,7 @@ Registry total: 14236 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 33 | `MIOS_LAWS_` |
+| `laws` | 34 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
@@ -145,7 +145,7 @@ Registry total: 14236 keys.
 | `powershell` | 8 | `MIOS_POWERSHELL_` |
 | `consensus` | 7 | `MIOS_CONSENSUS_` |
 | `drift` | 101 | `MIOS_DRIFT_` |
-| `dispatch` | 112 | `MIOS_DISPATCH_` |
+| `dispatch` | 117 | `MIOS_DISPATCH_` |
 | `council` | 4 | `MIOS_COUNCIL_` |
 | `web_research` | 12 | `MIOS_WEB_RESEARCH_` |
 | `knowledge` | 26 | `MIOS_KNOWLEDGE_` |
@@ -167,7 +167,7 @@ Registry total: 14236 keys.
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
 | `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 53 | `MIOS_IDE_` |
+| `ide` | 55 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 574 | `MIOS_KEYBINDINGS_` |
@@ -183,7 +183,7 @@ Registry total: 14236 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 776 | `MIOS_CONTAINERS_` |
+| `containers` | 804 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -191,16 +191,17 @@ Registry total: 14236 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1263 | `MIOS_DESKTOP_` |
+| `desktop` | 1264 | `MIOS_DESKTOP_` |
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
-| `deployment` | 60 | `MIOS_DEPLOYMENT_` |
+| `deployment` | 61 | `MIOS_DEPLOYMENT_` |
 | `hwcaps` | 3 | `MIOS_HWCAPS_` |
 | `packages` | 143 | `MIOS_PACKAGES_` |
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
 | `orchestration` | 3 | `MIOS_ORCHESTRATION_` |
 | `virt` | 5 | `MIOS_VIRT_` |
+| `gaming` | 14 | `MIOS_GAMING_` |
 | `boot` | 38 | `MIOS_BOOT_` |
 | `sbom` | 8 | `MIOS_SBOM_` |
 | `ports` | 173 | `MIOS_PORTS_` |
@@ -223,7 +224,7 @@ Registry total: 14236 keys.
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 57 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 556 | `MIOS_THEME_` |
+| `theme` | 557 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
@@ -271,6 +272,8 @@ Registry total: 14236 keys.
 | `ci` | 147 | `MIOS_CI_` |
 | `tests` | 12 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
+| `layers` | 36 | `MIOS_LAYERS_` |
+| `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
 | `spec` | 83 | `MIOS_SPEC_` |
@@ -303,7 +306,7 @@ Registry total: 14236 keys.
 | `presets` | 4 | `MIOS_PRESETS_` |
 | `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
 | `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 505 | `MIOS_USER_UNITS_` |
+| `user_units` | 514 | `MIOS_USER_UNITS_` |
 | `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->

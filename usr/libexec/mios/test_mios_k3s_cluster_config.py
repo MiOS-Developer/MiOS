@@ -18,14 +18,19 @@ fail on that tree.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import importlib.machinery
 import importlib.util
+import json
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -41,6 +46,17 @@ def load_projector():
 
 
 P = load_projector()
+
+def load_agent_guard():
+    path = os.path.join(HERE, "mios-k3s-agent-guard")
+    loader = importlib.machinery.SourceFileLoader("mios_k3s_agent_guard", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+G = load_agent_guard()
 
 
 def vendor_cluster():
@@ -168,6 +184,231 @@ def run_cli(host_toml, config_dir, *args):
         MIOS_K3S_CONFIG_DIR=config_dir,
     )
     return subprocess.run([sys.executable, SCRIPT, *args], env=env, capture_output=True, text=True)
+
+
+
+
+class TestMirroredWslFlannel(unittest.TestCase):
+    ip = "100.90.1.7"
+    host = "100.91.1.8"
+    config = {"node-ip": ip, "node-name": "wsl-agent", "flannel-iface": "eth1"}
+    opt_in = "wsl-mirrored-node-ip"
+
+    @staticmethod
+    def nic(name, address, prefix=32, flags=("UP",)):
+        return {"ifname": name, "flags": list(flags), "addr_info": [
+            {"family": "inet", "local": address, "prefixlen": prefix},
+        ]}
+
+    def mock_probe(self, iface, links=None, mode="mirrored", preferred=None, forced=None):
+        if links is None:
+            links = [self.nic("eth0", self.ip + "0"), self.nic(iface, self.ip)]
+        if preferred is None:
+            preferred = [{"dev": iface, "prefsrc": self.ip}]
+        if forced is None:
+            forced = [{"dev": iface, "from": self.ip}]
+
+        def run(args):
+            if args[0].endswith("wslinfo"):
+                return mode
+            if "address" in args:
+                return json.dumps(links)
+            if "route" in args:
+                return json.dumps(forced if "from" in args else preferred)
+            raise AssertionError(f"unexpected probe: {args}")
+
+        return mock.patch.object(G, "_probe", side_effect=run)
+
+    def test_renumbering_keeps_configured_identity(self):
+        for iface in ("eth1", "eth2"):
+            with self.subTest(iface=iface), self.mock_probe(iface):
+                self.assertEqual(G.mirrored_flannel_iface(self.config, self.host), iface)
+                self.assertEqual(self.config["node-ip"], self.ip)
+                self.assertEqual(self.config["flannel-iface"], "eth1")
+
+    def test_missing_duplicate_and_wrong_prefix_fail_closed(self):
+        for links in (
+            [self.nic("eth0", self.ip + "0")],
+            [self.nic("eth1", self.ip), self.nic("eth2", self.ip)],
+            [self.nic("eth2", self.ip, 24)],
+            [self.nic("eth2", self.ip, flags=())],
+        ):
+            with self.subTest(links=links), self.mock_probe("eth2", links=links):
+                with self.assertRaises(ValueError):
+                    G.mirrored_flannel_iface(self.config, self.host)
+
+    def test_wrong_route_source_and_device_fail_closed(self):
+        for preferred, forced in (
+            ([{"dev": "eth0", "prefsrc": self.ip}], None),
+            ([{"dev": "eth2", "prefsrc": self.ip + "0"}], None),
+            ([], None),
+            (None, [{"dev": "eth0", "from": self.ip}]),
+            (None, [{"dev": "eth2", "from": self.ip + "0"}]),
+            ([{"dev": "eth2", "prefsrc": self.ip, "flags": ["linkdown"]}], None),
+            (None, [{"dev": "eth2", "from": self.ip, "linkdown": True}]),
+        ):
+            with self.subTest(preferred=preferred, forced=forced):
+                with self.mock_probe("eth2", preferred=preferred, forced=forced), self.assertRaises(ValueError):
+                    G.mirrored_flannel_iface(self.config, self.host)
+
+    def test_refuses_nonmirrored_or_unsupported_join_addresses(self):
+        with self.mock_probe("eth2", mode="nat"), self.assertRaises(ValueError):
+            G.mirrored_flannel_iface(self.config, self.host)
+        for value in ("", "join.example.test", "10.0.1.2", self.ip):
+            with self.subTest(value=value), self.mock_probe("eth2"), self.assertRaises(ValueError):
+                G.mirrored_flannel_iface(self.config, value)
+
+    def test_native_units_keep_original_execstart_and_opt_in_preserves_guard(self):
+        with mock.patch.object(G, "_probe", side_effect=AssertionError("unexpected probe")):
+            self.assertEqual(G.render_service("tailscale0"), G.SERVICE)
+            self.assertEqual(G.render_service("eth1"), G.SERVICE)
+            self.assertIn("ExecStart=/usr/bin/k3s agent", G.SERVICE)
+            mirrored = G.render_service(self.opt_in)
+            self.assertEqual(mirrored.replace(
+                "ExecStart=/usr/libexec/mios/mios-k3s-agent-guard --start",
+                "ExecStart=/usr/bin/k3s agent",
+            ), G.SERVICE)
+            self.assertIn("ExecCondition=/usr/libexec/mios/mios-k3s-agent-guard", mirrored)
+        with mock.patch.object(G, "check_agent", return_value=(self.config, self.host)), \
+                mock.patch.object(G, "_flannel_mode", return_value="tailscale0"), \
+                mock.patch.object(os, "execv") as execute, self.assertRaises(ValueError):
+            G.start_agent()
+        execute.assert_not_called()
+
+    def test_rejects_config_and_identity_environment_overrides(self):
+        for key, value in (("K3S_CONFIG_FILE", "/other.yaml"), ("K3S_URL", "https://other"),
+                           ("K3S_NODE_IP", "100.64.0.1"), ("K3S_NODE_NAME", "other-node")):
+            with self.subTest(key=key), mock.patch.dict(os.environ, {key: value}, clear=True), \
+                    mock.patch.object(G, "check_agent", return_value=(self.config, self.host)), \
+                    mock.patch.object(G, "_flannel_mode", return_value=self.opt_in), \
+                    mock.patch.object(os, "execv") as execute, self.assertRaises(ValueError):
+                G.start_agent()
+                execute.assert_not_called()
+
+    def test_general_projector_refuses_native_opt_in_without_writes(self):
+        for role in (AGENT, INIT, SERVER):
+            with self.subTest(role=role), self.assertRaisesRegex(P.ConfigError, "native K3s agent guard"):
+                P.render(dict(C, role=role, server_url=f"https://{self.host}:8450",
+                              flannel_iface=self.opt_in), self.ip)
+
+    def test_opted_in_start_forwards_only_interface_and_refuses_guard_failure(self):
+        with mock.patch.object(G, "check_agent", return_value=(self.config, self.host)), \
+                mock.patch.object(G, "_flannel_mode", return_value=self.opt_in), self.mock_probe("eth2"), \
+                mock.patch.object(os, "execv") as execute:
+            G.start_agent()
+            execute.assert_called_once_with("/usr/bin/k3s", ["k3s", "agent", "--flannel-iface", "eth2"])
+        with mock.patch.object(G, "check_agent", side_effect=ValueError("unsafe state")), \
+                mock.patch.object(os, "execv") as execute, self.assertRaises(ValueError):
+            G.start_agent()
+        execute.assert_not_called()
+
+
+
+class TestNativeProjectorOwner(unittest.TestCase):
+    guard = str(G.GUARD)
+    object_path = "/org/freedesktop/systemd1/unit/mios_2dk3s_2eservice"
+    safe_dropin = "/etc/systemd/system/mios-k3s.service.d/99-native-flannel.conf"
+
+    @staticmethod
+    def command(path, *args, ignore=False):
+        return [path, [path, *args], ignore, 0, 0, 0, 0, 0, 0, 0]
+
+    def condition(self, properties=None, *, same_inode=True, text=None, network="mirrored", check=None):
+        props = {
+            "GetUnit": [self.object_path],
+            "FragmentPath": str(G.UNIT),
+            "NeedDaemonReload": False,
+            "DropInPaths": [self.safe_dropin],
+            "ExecCondition": [self.command(self.guard)],
+            "ExecStart": [self.command(self.guard, "--start")],
+            "ExecStartPre": [
+                self.command("/sbin/modprobe", "br_netfilter", ignore=True),
+                self.command("/sbin/modprobe", "overlay", ignore=True),
+            ],
+            "ExecStartPost": [],
+            **(properties or {}),
+        }
+
+        def read_bus(args, _type):
+            return props["GetUnit" if args[0] == "call" else args[-1]]
+
+        with ExitStack() as ctx:
+            ctx.enter_context(mock.patch.object(G, "_flannel_mode", return_value=G.WSL_MIRRORED_IFACE))
+            files = ctx.enter_context(mock.patch.object(G, "_root_owned_regular"))
+            ctx.enter_context(mock.patch.object(Path, "samefile", return_value=same_inode))
+            ctx.enter_context(mock.patch.object(Path, "read_text", return_value=(
+                G.PROJECTOR_CONDITION if text is None else text
+            )))
+            ctx.enter_context(mock.patch.object(G, "check_agent", side_effect=check))
+            ctx.enter_context(mock.patch.object(G, "_probe", return_value=network))
+            bus = ctx.enter_context(mock.patch.object(G, "_bus_value", side_effect=read_bus))
+            with mock.patch("builtins.print"):
+                status = G.allow_role_projection()
+        return status, files, bus
+
+    def test_non_opt_in_continues_without_local_owner_or_bus_probe(self):
+        for iface in ("tailscale0", "eth1", ""):
+            with self.subTest(iface=iface), mock.patch.object(G, "_flannel_mode", return_value=iface):
+                with mock.patch.object(G, "_verify_native_projection_owner") as owner:
+                    self.assertEqual(G.allow_role_projection(), 0)
+                    owner.assert_not_called()
+
+    def test_proven_exact_native_owner_skips_projector(self):
+        status, files, bus = self.condition()
+        self.assertEqual(status, 1)
+        self.assertEqual([c.args[0] for c in files.call_args_list],
+                         [G.UNIT, G.GUARD, G.PROJECTOR_DROPIN, Path(self.safe_dropin)])
+        self.assertEqual(bus.call_args_list[0].args[0][0], "call")
+        self.assertTrue(all(c.args[0][0] == "get-property" for c in bus.call_args_list[1:]))
+
+    def test_unproven_opt_in_fails_closed(self):
+        for kwargs in (
+            {"same_inode": False},
+            {"text": G.PROJECTOR_CONDITION + "\n"},
+            {"network": "nat"},
+            {"check": ValueError("conflicting projected role")},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(self.condition(**kwargs)[0], 255)
+        for prop, value in (
+            ("GetUnit", "not the typed object-path array"),
+            ("GetUnit", ["not/a/loaded/unit"]),
+            ("FragmentPath", "/run/systemd/generator/mios-k3s.service"),
+            ("NeedDaemonReload", True),
+            ("DropInPaths", ["/run/systemd/system/mios-k3s.service.d/override.conf"]),
+            ("ExecCondition", [self.command(self.guard, ignore=True)]),
+            ("ExecStart", [self.command("/usr/bin/k3s", "agent")]),
+            ("ExecStart", [self.command(self.guard, "--start"), self.command("/bin/false")]),
+            ("ExecStartPre", [self.command("/usr/libexec/mios/mios-k3s-cluster-config")]),
+            ("ExecStartPost", [self.command("/usr/libexec/mios/mios-k3s-cluster-config")]),
+        ):
+            with self.subTest(prop=prop):
+                self.assertEqual(self.condition({prop: value})[0], 255)
+
+    def test_root_owned_regular_path_must_not_be_symlink_writable_or_empty(self):
+        path = mock.Mock(spec=Path)
+        path.resolve.return_value = path
+        trusted = dict(st_mode=stat.S_IFREG | 0o644, st_uid=0, st_size=120)
+        path.lstat.return_value = SimpleNamespace(**trusted)
+        G._root_owned_regular(path)
+        for changes in (
+            {"st_mode": stat.S_IFLNK | 0o777},
+            {"st_mode": stat.S_IFREG | 0o664},
+            {"st_uid": 1000},
+            {"st_size": 0},
+        ):
+            path.lstat.return_value = SimpleNamespace(**{**trusted, **changes})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                G._root_owned_regular(path)
+        path.lstat.return_value = SimpleNamespace(**trusted)
+        path.resolve.return_value = Path("/other/owner")
+        with self.assertRaises(ValueError):
+            G._root_owned_regular(path)
+
+    def test_projection_dropin_is_single_condition_and_default_unit_is_untouched(self):
+        output = subprocess.check_output([sys.executable, G.__file__, "--render-projector-dropin"], text=True)
+        self.assertEqual(output, "[Service]\nExecCondition=" + self.guard + " --allow-role-projection\n")
+        self.assertIn("ExecStart=/usr/bin/k3s agent", G.SERVICE)
 
 
 class TestRender(unittest.TestCase):
