@@ -12,6 +12,8 @@ ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' K3s Service (Podman-native)
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target mios-k3s-cluster-config.service
 
 [Container]

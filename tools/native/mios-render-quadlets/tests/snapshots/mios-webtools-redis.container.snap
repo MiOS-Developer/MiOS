@@ -9,6 +9,8 @@ expression: "std::fs::read_to_string(u).unwrap()"
 [Unit]
 After=network-online.target mios-webtools-firstboot.service
 Description='MiOS' web-tools redis (firecrawl queue + ratelimit store)
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target
 
 [Container]

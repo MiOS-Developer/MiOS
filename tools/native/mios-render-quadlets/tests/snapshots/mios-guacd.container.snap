@@ -11,6 +11,8 @@ After=network-online.target mios-webtools-firstboot.service
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Apache Guacamole Daemon
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target
 
 [Container]

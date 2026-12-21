@@ -9,6 +9,8 @@ expression: "std::fs::read_to_string(u).unwrap()"
 [Unit]
 After=mios-webtools-redis.service mios-webtools-firstboot.service
 Description='MiOS' web-tools firecrawl worker (Bull queue processor)
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=mios-webtools-redis.service
 
 [Container]

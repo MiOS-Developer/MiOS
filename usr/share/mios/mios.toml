@@ -22469,8 +22469,7 @@ Environment = [
   "FORGEJO__log__LEVEL=Info",
   "FORGEJO__log__MODE=console",
   "FORGEJO__git_0X2E_timeout__MIGRATE=${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S}",
-  "FORGEJO__git_0X2E_timeout__MIRROR=${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S}",
-  "USER=git"
+  "FORGEJO__git_0X2E_timeout__MIRROR=${MIOS_SERVICES_FORGE_GIT_TIMEOUT_S}"
 ]
 EnvironmentFile = "/etc/mios/install.env"
 Exec = "forgejo web"
@@ -22500,6 +22499,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-forge.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service mios-shared-data@forge.service"
 Requires = "mios-shared-data@forge.service"
 ConditionPathIsDirectory = "/etc/mios/forge"
@@ -22621,6 +22622,8 @@ Restart = "on-failure"
 RestartSec = "10"
 
 [containers.mios-guacd.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' Apache Guacamole Daemon"
@@ -22652,6 +22655,8 @@ Restart = "always"
 RestartSec = "10s"
 
 [containers.mios-k3s.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service"
 # [k3s.cluster].role = "agent" runs k3s-agent.service instead; the marker is written by
 # mios-k3s-cluster-config.service, ordered before this so the condition sees this boot's role.
@@ -23377,6 +23382,8 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-searxng.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathIsDirectory = "/etc/mios/searxng"
 Description = "'MiOS' SearXNG metasearch (privacy-respecting search proxy)"
@@ -23413,6 +23420,8 @@ RestartSec = "10s"
 TimeoutStartSec = "120s"
 
 [containers.mios-webtools-crawl4ai.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 Description = "'MiOS' web-tools crawl4ai slim engine (Chrome-CDP primary + camoufox fallback)"
 After = "mios-webtools-firstboot.service"
 
@@ -23457,6 +23466,8 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-webtools-firecrawl-api.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "mios-webtools-redis.service mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools firecrawl API (v1.0.0, self-host no-auth)"
 Wants = "mios-webtools-redis.service"
@@ -23499,6 +23510,8 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-webtools-firecrawl-worker.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "mios-webtools-redis.service mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools firecrawl worker (Bull queue processor)"
 Wants = "mios-webtools-redis.service"
@@ -23523,6 +23536,8 @@ RestartSec = "10s"
 TimeoutStartSec = "60s"
 
 [containers.mios-webtools-redis.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools redis (firecrawl queue + ratelimit store)"
 Wants = "network-online.target"
@@ -23561,6 +23576,8 @@ Description = "'MiOS' OpenTelemetry Collector and Jaeger Trace Viewer"
 Wants = "network-online.target"
 
 [containers.mios-piper.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 # Image=localhost/: ordered behind the firstboot that guarantees local images
 # are present, like every other local-image system Quadlet (check_dag_integrity).
 After = "network-online.target mios-cdi-detect.service mios-webtools-firstboot.service"

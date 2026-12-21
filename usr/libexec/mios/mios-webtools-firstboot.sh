@@ -37,7 +37,7 @@ build_image_retry() {
         log "WARN: $img build attempt $a/$attempts failed"
         podman image prune --force >/dev/null 2>&1 || true
         if [ "$a" -lt "$attempts" ]; then
-            log "Retrying in $)s"
+            log "Retrying in $((a*10))s"
             sleep $((a*10))
         fi
     done

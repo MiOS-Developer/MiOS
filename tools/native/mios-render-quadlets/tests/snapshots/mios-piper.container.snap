@@ -10,6 +10,8 @@ expression: "std::fs::read_to_string(u).unwrap()"
 After=network-online.target mios-cdi-detect.service mios-webtools-firstboot.service
 Description='MiOS' Piper Streaming TTS Engine (piper1-gpl http_server)
 Documentation=https://github.com/OHF-Voice/piper1-gpl
+StartLimitBurst=5
+StartLimitIntervalSec=900
 Wants=network-online.target
 
 [Container]
