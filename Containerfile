@@ -41,6 +41,7 @@ RUN command -v musl-gcc >/dev/null || { \
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends musl-tools && \
         rm -rf /var/lib/apt/lists/*; }
 ENV CARGO_TARGET_DIR=/build/tools/native/target
+ENV MIOS_NATIVE_BOOTSTRAP_TARGET=x86_64-unknown-linux-musl
 COPY src/mios-rs /build/src/mios-rs
 COPY tools/native /build/tools/native
 COPY usr/share/mios/mios.toml /build/usr/share/mios/mios.toml
@@ -56,8 +57,11 @@ ARG SOURCE_DATE_EPOCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mios-rustup-downloads,target=/usr/local/rustup/downloads \
     --mount=type=cache,id=mios-native-target-03827297436c-isolated-v1,target=/build/tools/native/target,sharing=locked \
+    rustup target add x86_64-unknown-linux-musl && \
     cargo fetch --locked --target host-tuple --manifest-path /build/src/mios-rs/Cargo.toml && \
+    cargo fetch --locked --target x86_64-unknown-linux-musl --manifest-path /build/src/mios-rs/Cargo.toml && \
     cargo fetch --locked --target host-tuple --manifest-path /build/tools/native/Cargo.toml && \
+    cargo fetch --locked --target x86_64-unknown-linux-musl --manifest-path /build/tools/native/Cargo.toml && \
     cargo install --locked cargo-auditable && \
     MIOS_NATIVE_INSTALL_ROOT=/out bash /build/automation/55-native-build.sh && \
     install -d /out/usr/share/mios/artifacts/sbom && \

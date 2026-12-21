@@ -161,7 +161,8 @@ jobs:
         run: |
           set -euo pipefail
           native_root="${RUNNER_TEMP:?}/mios-native"
-          MIOS_NATIVE_INSTALL_ROOT="$native_root" bash ./automation/55-native-build.sh
+          MIOS_NATIVE_BOOTSTRAP_TARGET=x86_64-unknown-linux-musl \
+            MIOS_NATIVE_INSTALL_ROOT="$native_root" bash ./automation/55-native-build.sh
           printf '%s\n' "${CARGO_HOME:-$HOME/.cargo}/bin" "$native_root/usr/libexec/mios" "$native_root/usr/bin" >> "$GITHUB_PATH"
           export PATH="$native_root/usr/bin:$native_root/usr/libexec/mios:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           # Host fixture paths remain part of the existing daemon unit suites.
@@ -975,7 +976,25 @@ jobs:
           sudo chmod 0666 /dev/kvm
 
       - name: Build miosd
-        run: cargo build --locked --release --manifest-path ./src/mios-rs/Cargo.toml -p miosd
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-musl
+          rustup target add "$target"
+          dependency_tree="$(cargo tree --locked --manifest-path ./src/mios-rs/Cargo.toml -p miosd --target "$target")"
+          if grep -E '(^|[[:space:]])(openssl|openssl-sys|native-tls|hyper-tls) v' <<<"$dependency_tree"; then
+            echo "::error::miosd must not pull an OpenSSL/native-tls backend" >&2
+            exit 1
+          fi
+          cargo build --locked --release --manifest-path ./src/mios-rs/Cargo.toml --target "$target" -p miosd
+          binary="./src/mios-rs/target/${target}/release/miosd"
+          ldd_out="$(ldd "$binary" 2>&1 || true)"
+          [[ "$ldd_out" == *"statically linked"* || "$ldd_out" == *"not a dynamic executable"* ]] \
+            || { echo "::error::miosd is dynamically linked: $ldd_out" >&2; exit 1; }
+          env -i "$binary" --help >/dev/null
+          firstboot_root="$(mktemp -d "${RUNNER_TEMP:?}/miosd-firstboot.XXXXXX")"
+          sudo install -D -m 0755 "$binary" "$firstboot_root/usr/libexec/mios/miosd"
+          sudo chroot "$firstboot_root" /usr/libexec/mios/miosd --help >/dev/null
 
       - name: Download the verified Portal build context
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1026,7 +1045,7 @@ jobs:
       - name: Build the ${{ matrix.format }} disk
         run: |
           set -euo pipefail
-          sudo -E ./src/mios-rs/target/release/miosd artifact-build "${{ matrix.format }}" \
+          sudo -E ./src/mios-rs/target/x86_64-unknown-linux-musl/release/miosd artifact-build "${{ matrix.format }}" \
               --root . --output "/mnt/artifacts/${{ matrix.format }}"
           ls -la "/mnt/artifacts/${{ matrix.format }}"
 
@@ -1035,7 +1054,7 @@ jobs:
           set -euo pipefail
           disk="$(find "/mnt/artifacts/${{ matrix.format }}" -maxdepth 2 -type f -name "*.${{ matrix.format }}" | head -n 1)"
           [[ -n "$disk" ]] || { echo "::error::no .${{ matrix.format }} disk was built" >&2; exit 1; }
-          ./src/mios-rs/target/release/miosd artifact-boot-test "${{ matrix.format }}" --root . \
+          ./src/mios-rs/target/x86_64-unknown-linux-musl/release/miosd artifact-boot-test "${{ matrix.format }}" --root . \
               --disk "$disk" --identity "${RUNNER_TEMP}/boot-key" \
               --serial-log "${RUNNER_TEMP}/boot-serial.log"
 
