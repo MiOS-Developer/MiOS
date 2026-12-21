@@ -1010,10 +1010,9 @@ fn bind_handoff(
     registry: &Json,
     unchanged: impl FnOnce() -> Res<bool>,
 ) -> Res<Option<Json>> {
-    let row = ledger.get(launch)?;
+    let mut row = ledger.get(launch)?.unwrap_or(Json::Null);
     let state = relay_state(ledger)?;
     let time = now().floor();
-    let row = row.unwrap_or(Json::Null);
     let change = fleet::handoff_check(&row, ctx, item, registry, &state, time, claim)?.truthy();
     if !under_head(agent(&state, text_at(ctx, "head_id")?))? {
         return blocked("handoff_head_changed");
@@ -1025,7 +1024,6 @@ fn bind_handoff(
         return blocked("handoff_registry_changed");
     }
     let target = item.s("task_id");
-    let mut row = row;
     if change {
         let rows = items(registry).get(1).unwrap_or(&Json::Null);
         if claim && !rows.get(target).is_some_and(|task| truth(task, "owner")) {
@@ -1242,6 +1240,88 @@ mod tests {
             code(repair_proposal(&row, &[right], old)),
             "repair_requires_wrong_task_token"
         );
+    }
+
+    struct Server(String);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = tmux(&self.0, &["kill-server"]);
+        }
+    }
+
+    #[test]
+    fn a_reviewed_handoff_binds_once_to_the_live_pane() {
+        let place = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(&place.path().join("launches"), 2).unwrap();
+        let server = Server(place.path().join("s").display().to_string());
+        let new = "-f /dev/null new-session -d -P -F #{pane_id}|#{pane_pid} sleep 60";
+        let made = tmux(&server.0, &new.split(' ').collect::<Vec<_>>()).unwrap();
+        let (pane, pid) = made.split_once('|').unwrap();
+        let pid: i64 = pid.parse().unwrap();
+        let start = |pid| ledger::process_identity(pid).unwrap().1;
+        let id = "a".repeat(64);
+        let row = launch(&obj! {
+            "launch_id" => id, "worker_id" => "w", "task_id" => "old", "execution" => "headless", "pane" => pane, "head_pane" => "%99",
+            "cli_pid" => pid, "handoff_capable_pid" => pid, "verified_reviewer_pid" => pid,
+            "bootstrap_pid" => pid, "bootstrap_start" => start(pid),
+        });
+        ledger.write(&row).unwrap();
+        let own = i64::from(std::process::id());
+        let mut state = parse(
+            r#"{"agents":{"w":{"parent_agent_id":"h","expires":9000000000}},"messages":[{"from":"w","to":"h","message_id":"r","status":"received","created":9}]}"#,
+        );
+        let save = |state: &Json, start: u64| {
+            let head = obj! { "expires" => 9_000_000_000_i64, "runtime_pid" => own, "runtime_start" => start };
+            let agents = state
+                .get("agents")
+                .unwrap()
+                .clone()
+                .with(&obj! { "h" => head });
+            let state = state.clone().with(&obj! { "agents" => agents });
+            let path = place.path().join("state.json");
+            std::fs::write(path, state.compact(false, true)).unwrap();
+        };
+        let ctx = obj! {
+            "head_id" => "h", "generation" => "g", "visible" => true, "head_pane" => "%99",
+            "ui" => obj! { "socket" => server.0 },
+        };
+        let item = obj! {
+            "launch_id" => id, "worker_id" => "w", "from_task_id" => "old", "task_id" => "new", "report_id" => "r",
+        };
+        let registry = |owner: &str| {
+            let task = obj! { "id" => "new", "owner" => owner, "status" => "pending" };
+            arr![arr![task], obj! { "new" => task }]
+        };
+        let bind = |owner: &str, claim, same| {
+            bind_handoff(&ledger, &ctx, &item, &id, claim, &registry(owner), || {
+                Ok(same)
+            })
+        };
+        save(&state, 1);
+        assert_eq!(code(bind("w", false, true)), "handoff_head_changed");
+        save(&state, start(own));
+        assert_eq!(code(bind("w", false, true)), "handoff_worker_changed");
+        for (tag, value) in [
+            ("@mios-workspace-worker", "%99"),
+            ("@mios-worker-launch-id", &id),
+            ("@mios-mcp-owner", &id),
+        ] {
+            tmux(&server.0, &["set-option", "-pt", pane, tag, value]).unwrap();
+        }
+        assert_eq!(code(bind("w", false, false)), "handoff_registry_changed");
+        assert_eq!(code(bind("", false, true)), "handoff_claim_unavailable");
+        assert_eq!(bind("", true, true), Ok(None));
+        assert!(!ledger.get(&id).unwrap().unwrap().has("current_task_id"));
+        let bound = |duplicate| {
+            obj! { "worker_id" => "w", "current_task_id" => "new", "duplicate" => duplicate, "dispatch_mode" => "legacy" }
+        };
+        assert_eq!(bind("w", false, true), Ok(Some(bound(false))));
+        assert_eq!(bind("w", true, true), Ok(Some(bound(true))));
+        let saved = ledger.get(&id).unwrap().unwrap();
+        assert_eq!(saved.s("handoff_digest"), ledger::digest(&item));
+        state.put("messages", Json::Null);
+        save(&state, start(own));
+        assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));
     }
 
     #[test]
