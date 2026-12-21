@@ -144,6 +144,35 @@ def _resolve_api_key() -> str:
     return key
 
 
+def _hermes_web_defaults() -> dict[str, str]:
+    """Resolve Hermes's local web-tool endpoints from the layered MiOS SSOT."""
+    try:
+        _, _, exports = _ai_configuration()
+    except Exception:
+        return {}
+    values: dict[str, str] = {
+        "SEARXNG_URL": str(exports.get("MIOS_URLS_SEARXNG") or ""),
+    }
+    loopback = str(exports.get("MIOS_NETWORK_LOOPBACK") or "").strip()
+    for env_name, port_name in (("FIRECRAWL_API_URL", "MIOS_PORTS_FIRECRAWL"),
+                                ("MIOS_CRAWL_SERVICE_URL", "MIOS_PORTS_CRAWL4AI")):
+        port = str(exports.get(port_name) or "").strip()
+        if loopback and port:
+            values[env_name] = f"http://{loopback}:{port}"
+    return {name: value for name, value in values.items()
+            if value.startswith("http") and not value.endswith(":")}
+
+
+def _configure_hermes_environment() -> None:
+    """Set Hermes web-tool defaults without overriding the caller's values."""
+    names = ("SEARXNG_URL", "FIRECRAWL_API_URL", "MIOS_CRAWL_SERVICE_URL")
+    if all(os.environ.get(name) for name in names):
+        return
+    for name, value in _hermes_web_defaults().items():
+        if not os.environ.get(name):
+            os.environ[name] = value
+
+
 API_KEY = ""
 
 
@@ -488,6 +517,7 @@ def _native_vfio():
 
 
 KNOWN_VERBS = {
+    "hermes": ["/usr/lib/mios/agents/.venv/bin/hermes"],
     "desktop": ["/usr/bin/miosd", "desktop"],
     "terminal": ["/usr/libexec/mios/mios-terminal"],
     "ai-terminal": ["/usr/libexec/mios/mios-ai-terminal"],
@@ -788,6 +818,7 @@ def main(argv: list[str]) -> int:
             "  mios desktop                       native TTY desktop with floating windows and dock\n"
             "  mios ai-terminal                     mobile text interface to MiOS AI\n"
             "  mios mcp                             combined MiOS + terminal MCP stdio\n"
+            "  mios hermes [ARGS...]                Hermes CLI with layered MiOS web-tool defaults\n"
             "  mios agents [--install | --update]   global SSOT agent CLI catalog / install / Day-N update\n"
             "  mios agent NAME [ARGS...]            launch a globally installed agent with native MCP\n"
             "  mios build                           run the MiOS OCI build pipeline (unattended on a non-TTY)\n"
@@ -983,10 +1014,25 @@ def main(argv: list[str]) -> int:
                     if pathlib.Path(cand).is_file():
                         resolved_target = cand
                         break
-        if pathlib.Path(target).is_file() or (root and pathlib.Path(resolved_target).is_file()) or subprocess.run(
-            ["sh", "-c", f"command -v {target}"], capture_output=True, text=True
-        ).returncode == 0:
+        target_is_file = pathlib.Path(target).is_file()
+        resolved_is_file = bool(root and pathlib.Path(resolved_target).is_file())
+        if first == "hermes":
+            target_available = ((target_is_file and os.access(target, os.X_OK))
+                                or (resolved_is_file and os.access(resolved_target, os.X_OK)))
+        else:
+            target_available = target_is_file or resolved_is_file
+            if not target_available:
+                target_available = subprocess.run(
+                    ["sh", "-c", f"command -v {target}"], capture_output=True, text=True
+                ).returncode == 0
+        if first == "hermes" and not target_available:
+            sys.stderr.write(f"Hermes: direct install not found at {target}\n")
+            sys.stderr.write("  the Hermes-Agent host install hasn't run\n\n")
+            return 127
+        if target_available:
             exec_target = target if pathlib.Path(target).is_file() else (resolved_target if root and pathlib.Path(resolved_target).is_file() else target)
+            if first == "hermes":
+                _configure_hermes_environment()
             os.execvp(exec_target, [exec_target] + cmd[1:] + argv[2:])
 
         sys.stderr.write(f"mios: required entrypoint is unavailable: {target}\n")
