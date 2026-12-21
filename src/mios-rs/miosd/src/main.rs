@@ -15,6 +15,8 @@ mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod env;
+#[cfg(target_os = "linux")]
+mod folded;
 mod summary;
 mod drift;
 mod healthcheck;
@@ -2123,7 +2125,14 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
+        return code;
+    }
+    #[cfg(unix)]
+    let args = mios_runtime::arguments();
+    #[cfg(not(unix))]
     let args: Vec<String> = std::env::args().collect();
     // Before the async runtime starts, so a small ported daemon carries no worker threads.
     #[cfg(unix)]
@@ -2131,6 +2140,7 @@ fn main() {
         std::process::exit(rc);
     }
     run(args);
+    std::process::ExitCode::SUCCESS
 }
 
 #[tokio::main]

@@ -3,7 +3,7 @@
 
 use miette::{IntoDiagnostic, MietteHandlerOpts, Result};
 
-fn main() -> Result<()> {
+pub fn main() -> Result<()> {
     miette::set_hook(Box::new(|_| {
         Box::new(MietteHandlerOpts::new().color(false).unicode(false).width(100).build())
     }))?;

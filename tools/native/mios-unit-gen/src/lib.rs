@@ -1,6 +1,12 @@
 // AI-hint: Unified systemd and deployment projection library: units, blade capabilities, kernel cmdline, Cockpit, and FreeIPA settings from SSOT.
 //! MiOS Systemd Unit Generator & Golden Master Deviance Oracle.
 
+// main.rs names this crate by its public name in both builds.
+extern crate self as mios_unit_gen;
+/// The program itself, for the binary that hosts it ([build.native.folded]).
+#[path = "main.rs"]
+pub mod cli;
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

@@ -1,5 +1,11 @@
 // AI-hint: Crate root for mios-resolver -- the native layered mios.toml resolver that subsumes mios_toml.py / userenv.sh / globals.ps1.
 // AI-related: usr/lib/mios/mios_toml.py, usr/lib/mios/userenv.sh, tools/native/mios-ssot-walk, usr/share/mios/mios.toml
+// main.rs names this crate by its public name in both builds.
+extern crate self as mios_resolver;
+/// The program itself, for the binary that hosts it ([build.native.folded]).
+#[path = "main.rs"]
+pub mod cli;
+
 #[cfg(target_os = "linux")]
 pub mod app_input;
 pub mod atomic_write;
@@ -8,6 +14,7 @@ pub mod popup;
 // Public compatibility path; all name definitions live in the same module.
 pub use names as aliases;
 pub mod db_overlay;
+pub mod folded;
 pub mod emit;
 pub use emit::{emit_build, emit_install_env, emit_json, emit_ps, emit_repos, emit_shell};
 pub mod error {

@@ -62,6 +62,8 @@ mod tmux_os;
 mod wl_device_proxy;
 mod wl_screenless;
 mod wsl_kernel;
+#[cfg(target_os = "linux")]
+mod folded;
 
 use ai::{ai_manifest, pipe_boundaries};
 use docs::{standardize_docs, sync_wiki};
@@ -1819,6 +1821,10 @@ fn run_egress_firewall(root: &Path, check: bool) -> Result<(), (String, i32)> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
+        return code;
+    }
     let cli = Cli::parse();
     let (subcommand, target, result) = match cli.command {
         Commands::Hyprland3dSpawn {

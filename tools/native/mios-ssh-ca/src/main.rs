@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const USAGE: &str =
     "usage: mios-ssh-ca [--root DIR] <init|pubkey|init-host|pubkey-host|serve|request --dir DIR [--socket PATH] [--force] [--quiet]|host-cert [--socket PATH] [--force] [--quiet] [--reload-sshd]|mesh-identity [--quiet]|mesh-share|mesh-login --identity PATH --key-type TYPE --comment TEXT [--authorize LINE]...>";
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -530,7 +530,7 @@ fn mesh_identity(root: Option<&Path>, rest: &[String]) -> Result<(), String> {
     let hostname = hostname.trim();
     let plan = mesh::Plan::from_doc(&doc, base, wsl, hostname)?;
     let account = mesh::Account::lookup(&plan.login)?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = mios_resolver::folded::own_path().map_err(|e| e.to_string())?;
     let login = |identity: &Path, comment: &str, extra: &[String]| {
         mesh::spawn_login(&exe, &account, identity, &plan.key_type, comment, extra)
     };

@@ -125,6 +125,10 @@ def native_install_paths(root: str) -> dict[str, str]:
                 or route.get("binary") not in expected or route.get("platform") != "linux"
                 or not isinstance(route.get("command"), str) or not route["command"]):
             raise NativeCatalogError("malformed native alias declaration")
+    folded = native.get("folded", {})
+    if (not isinstance(folded, dict) or not set(folded).issubset(expected)
+            or any(not isinstance(names, list) or not set(names).issubset(expected) for names in folded.values())):
+        raise NativeCatalogError("malformed folded native declaration")
     observed, paths = set(), {}
     for row in rows:
         if not isinstance(row, dict):
@@ -155,6 +159,14 @@ def native_install_paths(root: str) -> dict[str, str]:
         for directory in directories:
             for name in [binary, *declared_aliases]:
                 paths[directory + "/" + name] = binary
+        inside = set(folded.get(binary, []))
+        links = row.get("folded_links", [])
+        if (not isinstance(links, list) or {link.rpartition("/")[2] for link in links} != inside
+                or any(link.rpartition("/")[0] not in ("/usr/bin", "/usr/libexec/mios") for link in links)):
+            raise NativeCatalogError(f"inconsistent folded programs for {binary}")
+        observed.update(inside)
+        for link in links:
+            paths[link] = binary
     if observed != expected:
         raise NativeCatalogError("native installation metadata does not cover the declared Linux catalog")
     return paths

@@ -908,7 +908,7 @@ fn window_command() -> Result<(), String> {
     println!("{result}");
     Ok(())
 }
-fn main() {
+pub fn main() {
     if matches!(
         std::env::args().nth(1).as_deref(),
         Some("toggle" | "on" | "off" | "status" | "pin" | "enable")

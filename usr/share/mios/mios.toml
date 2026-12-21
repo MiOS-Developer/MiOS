@@ -2494,6 +2494,25 @@ install_dir = "/usr/libexec/mios"
 expose_bin = true
 compat_dirs = []
 
+# Host program -> programs built into it. On Linux each folded name ships as a link to its host at every
+# path its category lists, and the host runs the program it was started as. Windows still builds them apart.
+[build.native.folded]
+miosd = [
+  "mios-browser", "mios-compositor-exec", "mios-diagnostics", "mios-displays", "mios-edge-status",
+  "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-open-terminal-shell",
+  "mios-pip-gravity", "mios-probe", "mios-resolver", "mios-security-enroll", "mios-shot", "mios-ssh-ca",
+  "mios-task", "mios-toml-get",
+]
+mios-gate = [
+  "mios-aiplane-lint", "mios-ascii-sweep", "mios-comment-lex", "mios-drift-runner", "mios-hardcode-lint",
+  "mios-oscap-gate", "mios-size-ceiling", "mios-ssot-lint", "mios-template-conform", "mios-toolchain-pin",
+  "mios-unit-sandbox-lint", "mios-version-check",
+]
+mios-gen = [
+  "generate-names-registry", "mios-ai-config", "mios-bake-plan", "mios-render-quadlets",
+  "mios-template-compile", "mios-unit-gen",
+]
+
 # Named routes remain one static executable, with public and FHS compatibility links.
 [build.native.aliases.mios-build-status]
 binary = "miosd"

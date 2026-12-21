@@ -1,6 +1,12 @@
 // AI-hint: Shared diagnostics for the native projectors: maps a failing [section].key of mios.toml to its BYTE range (UTF-8 safe) and renders it as a miette diagnostic with label and help.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-resolver/src/sigstore.rs, tools/native/mios-diagnostics/src/main.rs
 
+// main.rs names this crate by its public name in both builds.
+extern crate self as mios_diagnostics;
+/// The program itself, for the binary that hosts it ([build.native.folded]).
+#[path = "main.rs"]
+pub mod cli;
+
 use miette::{Diagnostic, NamedSource, SourceSpan};
 use std::ops::Range;
 use thiserror::Error;
