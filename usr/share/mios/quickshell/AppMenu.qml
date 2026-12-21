@@ -152,13 +152,22 @@ QS.PanelWindow {
     }
     // Hyprland focuses a layer surface with any keyboard interactivity when it maps, so each time the bar came back (a new
     // app, leaving fullscreen) it took the keyboard from the app, and controller keys reached nothing until a click (PS5,
-    // 2026-12-21). With no dropdown open, the keyboard goes straight back to the active window once the bar has mapped.
+    // 2026-12-21). With no dropdown open, the keyboard goes straight back to the active window once the bar has mapped --
+    // only when that window is on the focused monitor's active workspace: on an empty workspace the bar can still name
+    // the last app, and focusing it switched back to its workspace (PS5 retest, 3 of 3).
     Timer {
         id: giveKeysBack
         interval: 150
         onTriggered: {
             const a = DockLamp.normAddress(menus.appAddress)
-            if (menus.visible && menus.openMenu < 0 && a) Hyprland.dispatch("hl.dsp.focus({window = \"address:" + a + "\"})")
+            if (!menus.visible || menus.openMenu >= 0 || !a) return
+            const t = Hyprland.activeToplevel
+            const mon = Hyprland.focusedMonitor
+            const ws = mon && mon.activeWorkspace ? mon.activeWorkspace.id : null
+            const o = t && t.lastIpcObject ? t.lastIpcObject : null
+            const tws = t && t.workspace ? t.workspace.id : (o && o.workspace ? o.workspace.id : undefined)
+            if (!t || DockLamp.normAddress(DockLamp.addressOf(t)) !== a || ws === null || tws !== ws) return
+            Hyprland.dispatch("hl.dsp.focus({window = \"address:" + a + "\"})")
         }
     }
     WlrLayershell.namespace: "mios-appmenu"
