@@ -261,17 +261,21 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
         for entry in ("Config.qml", "Nested.qml"):
             self.assertIn("MiOS.Sidebar", (base / entry).read_text())
         dock = (base / "Sidebar.qml").read_text()
-        self.assertIn("keyboardSeat: root.mobile && DockConfig.oskEnabled", dock)
+        self.assertIn("keyboardSeat: (root.mobile || root.fieldKeyboard) && DockConfig.oskEnabled", dock)
         self.assertIn("compactHeight: theme.dockHeight + keyboardHeight", dock)
         # At output recreation there is no reliable client or active workspace yet.
         seat = dock.split("readonly property bool keyboardSeat:", 1)[1].split("readonly property real compactHeight:", 1)[0]
-        self.assertIn("keyboardHeight: keyboardSeat && root.oskWanted", seat)
+        self.assertIn("keyboardOpen: keyboardSeat && ((root.mobile && root.oskWanted) || root.fieldKeyboard)", seat)
+        self.assertIn("keyboardHeight: keyboardOpen", seat)
         self.assertIn("QS.Quickshell.screens.length === 1", seat)
         self.assertNotIn("toplevels", seat)
         self.assertNotIn("activeWorkspace", seat)
         self.assertIn("dockKeyboardVisible: dock.keyboardHeight > 0", dock)
-        self.assertEqual(dock.count("zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)"), 2)
-        self.assertIn("height: dock.keyboardHeight", dock)
+        # The zone takes the keyboard's target height (windows reflow once); auto-hide reserves it while it is open.
+        self.assertIn("reserveNone: (root.autohide && !keyboardOpen) || !visible || root.fullscreen", dock)
+        self.assertEqual(dock.count("zoneFor(reserveNone, compactHeight, Glass.gap, ui)"), 2)
+        self.assertIn("height: dock.keyboardHeldHeight", dock)
+        self.assertIn("Behavior on keyboardReveal", dock)
         self.assertIn("anchors.bottom: tiles.top", dock)
         # The dock's keyboard is the glass VirtualKeyboard; the Stevia keyboard is no longer started next to it.
         self.assertNotIn('"dock", "osk"', dock)

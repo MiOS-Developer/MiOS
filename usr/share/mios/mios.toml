@@ -31227,13 +31227,10 @@ live = true                       # live frames; false = one frame each time the
 max = 16                          # previews shown at most
 
 [desktop.dock.osk]
-enabled = true                    # the MiOS glass keyboard (KeyboardLayout.qml, the one the Portal Android app ports): in the expanded dock behind a toggle, and over a focused text field
+enabled = true                    # the MiOS glass keyboard (KeyboardLayout.qml, the one the Portal Android app ports), always in the dock: behind its toggle, on mobile outputs, and over a focused text field (it slides out of the dock bar, which reserves its height so tiled windows shrink above it)
 show = "expanded+touch"           # default of the toggle per output until the user flips it (remembered per output in $XDG_STATE_HOME/mios/dock-state.json): expanded | touch | expanded+touch
 height_px = 220                   # keyboard height inside the dock
-auto = false                      # open the keyboard when a text field takes focus on the local seat and no typing keyboard is attached (off until the live controller test passes; `quickshell ipc call osk toggle` works either way)
-overlay_height_fraction = 0.36    # the text-field keyboard's height as a fraction of its output's logical height
-overlay_max_width_px = 1400       # and its widest, centred on the output
-overlay_reserves_space = true     # windows move up above the keyboard so the field stays visible (false: it floats over them)
+auto = false                      # open the dock keyboard when a text field takes focus on the local seat and no typing keyboard is attached (off until the live controller test passes; `quickshell ipc call osk toggle` works either way)
 nav_repeat_ms = [450, 45]         # a held d-pad direction on the keyboard: first repeat after, then every
 command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # retired: `mios-gen dock osk` (Stevia nested in the dock) is no longer started by the shell
 layer = "overlay"                 # the dock's layer

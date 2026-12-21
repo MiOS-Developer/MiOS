@@ -66,8 +66,7 @@ def config_fallbacks_match_ssot(ref=None):
                 "label_lines", "label_min_font_px", "tooltip_delay_ms"]:
         if str(fb("table", key)) != str(d[key]).lower():
             p.append(f"{key}: fallback {fb('table', key)} != SSOT {d[key]}")
-    for sub, keys in {"previews": ["enabled", "include", "height_px", "live", "max"], "osk": ["enabled", "show", "height_px", "auto", "overlay_height_fraction",
-                                                                                         "overlay_max_width_px", "overlay_reserves_space"],
+    for sub, keys in {"previews": ["enabled", "include", "height_px", "live", "max"], "osk": ["enabled", "show", "height_px", "auto"],
                       "targets": ["enabled", "poll_ms"]}.items():
         for key in keys:
             if str(fb(sub, key)) != str(d[sub][key]).lower():
@@ -172,15 +171,18 @@ def osk_toggle_user_tier(ref=None):
     # The dock and the text-field keyboard are the MiOS glass keyboard (KeyboardLayout.qml); Stevia is not started.
     if '"dock", "osk"' in sb or "sm.puri.OSK0" in sb:
         p.append("the dock still starts the Stevia keyboard")
-    osk = read(f"{QS}/Osk.qml", ref)
+    # The text-field keyboard is the dock's own (Kabu 2026-12-21: "the dock is everything"): it opens in the dock, which
+    # keeps its glass and reserves the keyboard's height; there is no second keyboard surface beside the dock.
     bridge = read(f"{QS}/OskBridge.qml", ref)
     config = read(f"{QS}/Config.qml", ref)
-    if "VirtualKeyboard" not in osk or "WlrKeyboardFocus.None" not in osk:
-        p.append("the text-field keyboard is not the glass keyboard, or it takes the text field's focus")
+    if "imBridge: root.oskBridge" not in sb or "keyboardSeat: (root.mobile || root.fieldKeyboard)" not in sb:
+        p.append("the text-field keyboard is not the dock's glass keyboard")
+    if "zoneFor(reserveNone, compactHeight" not in sb or "(root.autohide && !keyboardOpen)" not in sb:
+        p.append("the open keyboard does not reserve its height, so tiled windows do not make room")
     if '"osk", "serve"' not in bridge or "commit:" not in bridge:
         p.append("the text-field keyboard does not type through the input-method bridge")
-    if 'target: "osk"' not in config or "MiOS.Osk" not in config:
-        p.append("no manual toggle (quickshell ipc call osk toggle) or no keyboard per output")
+    if 'target: "osk"' not in config or "fieldKeyboard: shellRoot.oskShown" not in config or "MiOS.Osk " in config:
+        p.append("no manual toggle (quickshell ipc call osk toggle), the docks do not get the keyboard, or a separate keyboard panel is back")
     return p
 
 

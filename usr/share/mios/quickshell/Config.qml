@@ -378,14 +378,23 @@ QS.ShellRoot {
         function logout(): void { MiOS.PortalLogin.logout() }
     }
     MiOS.Keymap {}
-    // ---- the glass keyboard over a focused text field ([desktop.dock.osk], Osk.qml) ----------------------------------
+    // ---- the dock's glass keyboard over a focused text field ([desktop.dock.osk], Sidebar.qml) -------------------------
     // Shown by the manual toggle (`quickshell ipc call osk toggle`), or with [desktop.dock.osk].auto when a text field
-    // on this active local session takes the input method and no typing keyboard is attached. Close (controller East
-    // or the toggle) holds it hidden until that field lets go of the input method.
+    // on this active local session takes the input method and no typing keyboard is attached. It opens in the dock of
+    // the focused output (the dock grows, windows make room). Close (controller East, the dock's keyboard tile or the
+    // toggle) holds it hidden until that field lets go of the input method. The bridge counts the keyboard as visible
+    // only while a dock actually shows it (oskDocks), so a dock hidden by fullscreen never takes the d-pad.
+    property var oskDocks: ({})
+    function setDockKeyboard(output, open) {
+        const next = Object.assign({}, oskDocks)
+        if (open) next[output] = true
+        else delete next[output]
+        oskDocks = next
+    }
     MiOS.OskBridge {
         id: oskBridge
         serving: MiOS.DockConfig.loaded && MiOS.DockConfig.oskEnabled
-        keyboardVisible: shellRoot.oskShown && Hyprland.focusedMonitor !== null
+        keyboardVisible: Object.keys(shellRoot.oskDocks).length > 0
         onActiveChanged: shellRoot.oskDismissed = false   // a close holds only while the same field has focus
     }
     property bool oskManual: false
@@ -405,6 +414,7 @@ QS.ShellRoot {
         function state(): string {
             return JSON.stringify({ shown: shellRoot.oskShown, manual: shellRoot.oskManual, auto: shellRoot.oskAuto,
                                     dismissed: shellRoot.oskDismissed, auto_enabled: MiOS.DockConfig.oskAuto,
+                                    docks: Object.keys(shellRoot.oskDocks),
                                     bridge: { running: oskBridge.running, available: oskBridge.available,
                                               active: oskBridge.active, purpose: oskBridge.purpose,
                                               physical_keyboard: oskBridge.physicalKeyboard, local: oskBridge.local,
@@ -511,7 +521,16 @@ QS.ShellRoot {
             MiOS.EdgeReveal { id: edgeReveal; screen: modelData }
             MiOS.AppMenu { screen: modelData; shellState: workspaceState; reveal: edgeReveal }
             MiOS.PanelWindow { screen: modelData; shellState: workspaceState; reveal: edgeReveal }
-            MiOS.Sidebar { screen: modelData; shellState: workspaceState; reveal: edgeReveal }
+            MiOS.Sidebar {
+                screen: modelData
+                shellState: workspaceState
+                reveal: edgeReveal
+                oskBridge: oskBridge
+                fieldKeyboard: shellRoot.oskShown
+                onFieldKeyboardClosed: shellRoot.setOsk(false)
+                onKeyboardShownChanged: shellRoot.setDockKeyboard(outputScope.outputName, keyboardShown)
+                Component.onDestruction: shellRoot.setDockKeyboard(outputScope.outputName, false)
+            }
             MiOS.PortalLoginPopup {
                 screen: modelData
                 portalData: shellRoot.portalData
@@ -519,12 +538,6 @@ QS.ShellRoot {
             }
             MiOS.Notifications { screen: modelData; bus: notifBus; reveal: edgeReveal }
             MiOS.Search { screen: modelData; outputName: modelData.name; shellState: workspaceState }
-            MiOS.Osk {
-                screen: modelData
-                bridge: oskBridge
-                shown: shellRoot.oskShown
-                onCloseRequested: shellRoot.setOsk(false)
-            }
             // One input-transparent feedback surface per local output; window borders are native shapes.
             QS.PanelWindow {
                 id: captureGlow

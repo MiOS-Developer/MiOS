@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5749,
-  "total_metadata_entries": 4369,
-  "total_hints": 4363,
+  "total_files_scanned": 5748,
+  "total_metadata_entries": 4368,
+  "total_hints": 4362,
   "total_functions_indexed": 3572,
-  "total_related_links": 9697,
+  "total_related_links": 9693,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -20461,7 +20461,7 @@
       "hint": "`mios-inputd osk serve`: the MiOS glass keyboard's link to the focused text field. It holds the session's",
       "related": [
         "usr/share/mios/quickshell/OskBridge.qml",
-        "usr/share/mios/quickshell/Osk.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
         "src/runtime.rs (PadRoute)"
       ],
       "functions": [],
@@ -54170,25 +54170,11 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/quickshell/Osk.qml",
-      "hint": "The MiOS glass keyboard over a focused text field: one bottom overlay per output, shown on the focused output",
-      "related": [
-        "usr/share/mios/quickshell/OskBridge.qml",
-        "KeyboardLayout.qml",
-        "VirtualKeyboard.qml",
-        "Config.qml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/quickshell/OskBridge.qml",
       "hint": "The glass keyboard's link to the focused text field: runs `mios-inputd osk serve`, which holds the seat's",
       "related": [
         "tools/native/mios-inputd/src/osk.rs",
-        "usr/share/mios/quickshell/Osk.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
         "VirtualKeyboard.qml",
         "Config.qml"
       ],

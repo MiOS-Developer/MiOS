@@ -31,6 +31,12 @@ QS.Scope {
     property real viewportWidth: 0 // optional native nested output width
     property QtObject theme: Theme {}
     property QtObject reveal: null
+    // The keyboard over a focused text field lives in the dock ([desktop.dock.osk]; Config.qml decides when): it slides
+    // out of the bar, sits in the dock's glass, and the dock's reserved zone grows so tiled windows make room.
+    property QtObject oskBridge: null
+    property bool fieldKeyboard: false
+    signal fieldKeyboardClosed()
+    readonly property bool keyboardShown: dock.keyboardOpen
     readonly property var dockWindow: dock
     readonly property var phoneRect: dock.lampGeometry.phone_rect || [root.monX, root.monY, 48, 48]
 
@@ -223,6 +229,47 @@ QS.Scope {
         dockState = next
         stateFile.setText(JSON.stringify(next, null, 1) + "\n")
     }
+    // The text-field keyboard closes through Config (it holds the dismissal); the dock's own toggle is per output.
+    function closeOrToggleKeyboard() {
+        if (root.fieldKeyboard) root.fieldKeyboardClosed()
+        else root.setOskWanted(!root.oskWanted)
+    }
+    // Controller presses mios-inputd routed to the keyboard (OskBridge.control): only the dock whose keyboard is open
+    // takes them. Held directions and Backspace repeat with [desktop.dock.osk].nav_repeat_ms; a release or closing
+    // stops them. Nothing here sends arrow keys to the window behind the keyboard.
+    property string oskHeld: ""
+    function oskStep(name) {
+        if (name === "backspace") mobileKeys.backspace()
+        else mobileKeys.navigate(name)
+    }
+    Timer {
+        id: oskRepeater
+        repeat: true
+        onTriggered: {
+            if (!dock.keyboardOpen || !root.oskHeld) { stop(); root.oskHeld = ""; return }
+            root.oskStep(root.oskHeld)
+            interval = DockConfig.oskRepeat[1]
+        }
+    }
+    onKeyboardShownChanged: if (!keyboardShown) { oskRepeater.stop(); oskHeld = "" }
+    Connections {
+        target: root.oskBridge
+        function onControl(name, pressed) {
+            if (!dock.keyboardOpen) return
+            if (!pressed) {
+                if (name === root.oskHeld) { oskRepeater.stop(); root.oskHeld = "" }
+                return
+            }
+            if (["up", "down", "left", "right", "backspace"].indexOf(name) >= 0) {
+                root.oskStep(name)
+                root.oskHeld = name
+                oskRepeater.interval = DockConfig.oskRepeat[0]
+                oskRepeater.restart()
+            } else if (name === "activate") mobileKeys.activateFocused()
+            else if (name === "space") mobileKeys.character(" ", "space")
+            else if (name === "close") root.closeOrToggleKeyboard()
+        }
+    }
     FileView {
         id: stateFile
         path: (QS.Quickshell.env("XDG_STATE_HOME") || (QS.Quickshell.env("HOME") + "/.local/state")) + "/mios/dock-state.json"
@@ -231,8 +278,8 @@ QS.Scope {
         preload: true
         onLoaded: { try { root.dockState = JSON.parse(text()) || ({}) } catch (e) { root.dockState = ({}) } }
     }
-    // The dock's keyboard is the MiOS glass keyboard (VirtualKeyboard in DockExpanded.qml, KeyboardLayout.qml), the
-    // same layout and glass as the keyboard over a focused text field (Osk.qml) and the Portal Android app's keyboard.
+    // The dock's keyboard is the MiOS glass keyboard (VirtualKeyboard, KeyboardLayout.qml): one keyboard for the dock
+    // toggle, mobile outputs and a focused text field, with the same layout and glass as the Portal Android app's.
     function openAppMenu(entry, item) {
         const pt = item.mapToItem(null, item.width / 2, 0)
         const winLeft = Math.round((dock.screen.width - dock.width) / 2)
@@ -265,13 +312,24 @@ QS.Scope {
         // Android replaces the output on each fullscreen change. Its workspace and
         // toplevel records can lag the output. The dock owns the keyboard irrespective
         // of client focus, and on multi-output seats only the active output gets keys.
-        readonly property bool keyboardSeat: root.mobile && DockConfig.oskEnabled && !root.fullscreen
+        readonly property bool keyboardSeat: (root.mobile || root.fieldKeyboard) && DockConfig.oskEnabled && !root.fullscreen
                 && (QS.Quickshell.screens.length === 1
                     || (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name === root.outputName))
-        readonly property int keyboardHeight: keyboardSeat && root.oskWanted
+        readonly property bool keyboardOpen: keyboardSeat && ((root.mobile && root.oskWanted) || root.fieldKeyboard)
+        readonly property int keyboardHeight: keyboardOpen
                 ? Math.max(0, Math.min(DockConfig.oskHeight + theme.dockHeight,
                     Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) * (screenW > screenH ? 0.6 : 0.5)))) : 0
         readonly property real compactHeight: theme.dockHeight + keyboardHeight
+        // The keyboard slides out of the bar (and back) over [desktop.dock].expand_ms; the reserved zone takes the
+        // target height at once, so windows reflow once rather than every frame.
+        property real keyboardReveal: keyboardHeight
+        Behavior on keyboardReveal {
+            NumberAnimation { duration: DockConfig.expandMs; easing.type: Easing.OutCubic }
+        }
+        property int keyboardHeldHeight: 0
+        onKeyboardHeightChanged: if (keyboardHeight > 0) keyboardHeldHeight = keyboardHeight
+        readonly property real compactVisualHeight: theme.dockHeight + keyboardReveal
+        readonly property bool reserveNone: (root.autohide && !keyboardOpen) || !visible || root.fullscreen
         readonly property real tileWidth: {
             const usual = theme.dockHeight - Glass.gap
             if (!root.mobile) return usual
@@ -343,25 +401,26 @@ QS.Scope {
         WlrLayershell.keyboardFocus: expanded && !expandedPanel.loginWindow ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         anchors.bottom: true
         margins.bottom: Math.round(Glass.gap * ui)
-        visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0)
+        visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0
+                                     || keyboardReveal > 0)
         // Expanding keeps the bar's width ([desktop.dock].expand_min_width_px floor) and grows the panel upward from the
         // bar to DockConfig.expandedHeight (an SSOT fraction of the output, clamped, never past the top bar).
-        readonly property real barWidth: keyboardHeight > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
+        readonly property real barWidth: keyboardReveal > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
         readonly property real expandedWidth: Math.min(screenW - 2 * Glass.gap, Math.max(barWidth, DockConfig.expandMinWidth))
         readonly property real expandedHeight: DockConfig.expandedHeight(screenH, theme.topHeight + 4 * Glass.gap)
         implicitWidth: Math.round(ui * (barWidth + (expandedWidth - barWidth) * drawerProgress))
-        implicitHeight: Math.round(ui * (compactHeight + Math.max(0, expandedHeight - compactHeight) * drawerProgress))
-        // Windows sit above the dock; the drawer morph overlays them (the zone never grows, so nothing reflows).
-        // Auto-hide reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
+        implicitHeight: Math.round(ui * (compactVisualHeight + Math.max(0, expandedHeight - compactVisualHeight) * drawerProgress))
+        // Windows sit above the dock; the drawer morph overlays them (the drawer never grows the zone). The keyboard
+        // does: while it is open the zone covers it, auto-hide included, so tiled windows shrink above it.
+        // Auto-hide otherwise reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
         // EdgeReveal's reserved-rows guard re-asserts the zone (reserveNudge, reserveRebuild) when the compositor lost it.
-        exclusiveZone: zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)
-                       + (reserveNudge > 0 && !(root.autohide || !visible || root.fullscreen) ? reserveNudge : 0)
+        exclusiveZone: zoneFor(reserveNone, compactHeight, Glass.gap, ui) + (reserveNudge > 0 && !reserveNone ? reserveNudge : 0)
         function zoneFor(none, h, margin, scale) { return none ? 0 : Math.round((h + margin) * scale) }
         property int reserveNudge: 0
         property bool reserveRebuild: false
         // What the compositor then reserves on the bottom edge (the zone plus margins.bottom), from the current inputs.
         function reserveExpectedNow() {
-            const z = zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)
+            const z = zoneFor(reserveNone, compactHeight, Glass.gap, ui)
             return z > 0 ? z + Math.round(Glass.gap * ui) : 0
         }
         function reserveDiag() {
@@ -558,10 +617,13 @@ QS.Scope {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: tiles.top
-                    height: dock.keyboardHeight
-                    visible: height > 0
+                    height: dock.keyboardHeldHeight
+                    visible: dock.keyboardReveal > 0
                     theme: dock.theme
                     targetInput: dock.expanded ? expandedPanel.keyboardTarget : null
+                    imBridge: root.oskBridge
+                    // The controller moves this highlight only through presses mios-inputd routed to the keyboard.
+                    navActive: dock.keyboardOpen && !!root.oskBridge && root.oskBridge.routed
                 }
 
                 Row {
@@ -605,11 +667,11 @@ QS.Scope {
                             text: "\u{f030c}"
                             font.family: dock.theme.fontFamily
                             font.pixelSize: Math.min(parent.width, dock.theme.appIcon)
-                            color: root.oskWanted ? dock.theme.cursor : dock.theme.fg
+                            color: dock.keyboardOpen ? dock.theme.cursor : dock.theme.fg
                         }
                         MouseArea {
                             anchors.fill: parent
-                            onClicked: root.setOskWanted(!root.oskWanted)
+                            onClicked: root.closeOrToggleKeyboard()
                         }
                     }
                     ModelProvision {

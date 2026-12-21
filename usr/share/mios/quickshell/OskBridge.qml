@@ -3,7 +3,7 @@
 // whether a typing keyboard is attached and whether this session is the active local one; it commits the keyboard's
 // text into the field and relays the controller's keyboard presses (control) that mios-inputd routed to it. The bridge
 // never reads the field's text; this object never logs what is typed.
-// AI-related: tools/native/mios-inputd/src/osk.rs, usr/share/mios/quickshell/Osk.qml, VirtualKeyboard.qml, Config.qml,
+// AI-related: tools/native/mios-inputd/src/osk.rs, usr/share/mios/quickshell/Sidebar.qml, VirtualKeyboard.qml, Config.qml,
 // usr/share/mios/mios.toml [desktop.dock.osk] [keybindings.global.controller.osk]
 import QtQuick
 import Quickshell as QS

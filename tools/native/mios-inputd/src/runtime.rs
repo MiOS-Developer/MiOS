@@ -6557,9 +6557,11 @@ pub fn run(
                                     // The visible glass keyboard over a focused text field takes the d-pad (and the
                                     // HAT) and its face buttons; a captured app, the Guide layer and the console keep
                                     // theirs. The bridge answers per press; no answer leaves the button to the router.
+                                    // bridge_owns_input() is true on the desktop and false only while a raw captured
+                                    // app reads the pad itself (PS5 canary 2026-12-21: the negated form never routed).
                                     let eligible = dev.session.is_none()
                                         && !dev.suspended
-                                        && !dev.router.bridge_owns_input()
+                                        && dev.router.bridge_owns_input()
                                         && !dev.router.system_layer_held()
                                         && !dev.router.console();
                                     let mut ask = |c, p| crate::osk::request(&route.socket, c, p, route.timeout);

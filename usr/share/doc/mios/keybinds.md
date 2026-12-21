@@ -155,9 +155,11 @@ overlap of L3 and R3 cancels both single clicks. L3 and R3 act on release, becau
 might still become the L3+R3 chord. Select and Start act on release for the same reason:
 together they are the Select+Start zoom chord.
 
-**The glass keyboard over a text field.** While the MiOS glass keyboard (`Osk.qml`, the
-layout the Portal Android app uses) is shown and a text field holds the seat's input method,
-the controller types on the keyboard instead of driving the desktop:
+**The glass keyboard over a text field.** The MiOS glass keyboard (the layout the Portal
+Android app uses) lives in the dock: for a text field it slides out of the dock bar on the
+focused output, and the dock reserves its height so tiled windows shrink above it until it
+closes. While it is shown and a text field holds the seat's input method, the controller
+types on the keyboard instead of driving the desktop:
 
 | Control | On the keyboard |
 |---|---|

@@ -3,7 +3,7 @@
 // field takes or loses focus and what kind of field it is, commits the keyboard's text (JSON lines on stdin), and
 // answers mios-inputd's routing question on $XDG_RUNTIME_DIR/<[keybindings.global.controller.osk].socket>: does this
 // controller press belong to the keyboard right now. Surrounding text is never read into memory we keep, never logged.
-// AI-related: usr/share/mios/quickshell/OskBridge.qml, usr/share/mios/quickshell/Osk.qml, src/runtime.rs (PadRoute),
+// AI-related: usr/share/mios/quickshell/OskBridge.qml, usr/share/mios/quickshell/Sidebar.qml, src/runtime.rs (PadRoute),
 // usr/share/mios/mios.toml [keybindings.global.controller.osk] [desktop.dock.osk]
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
