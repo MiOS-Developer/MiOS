@@ -328,6 +328,15 @@ class InventoryDetails(ModalScreen):
         self.dismiss()
 
 
+# Only broker-owned receipt enums are displayable. Keep this out of task
+# title/state and never label disappearance from the queue as acknowledgment.
+PEER_MAIL_DETAIL = {
+    "submitted": "Peer mail: turn submitted",
+    "terminal_unacked": "Peer mail: still unacked",
+    "terminal_not_in_queue": "Peer mail: no longer queued",
+}
+
+
 def workspace_labels(directory):
     """Join visible worker panes to their own current launch receipts only."""
     if not directory:
@@ -363,6 +372,10 @@ def workspace_labels(directory):
                                       checkpoint=clean(receipt.get("checkpoint_revision") or "", 16),
                                       worktree=clean(receipt.get("worktree") or "", 180),
                                       blocker=clean(receipt.get("blocker") or "", 160))
+                peer_status = receipt.get("peer_wake_status")
+                if (receipt.get("state") == "cli_started" and isinstance(peer_status, str)
+                        and peer_status in PEER_MAIL_DETAIL):
+                    labels[worker]["peer_mail"] = PEER_MAIL_DETAIL[peer_status]
         except (OSError, ValueError):
             continue
     return labels
@@ -716,6 +729,10 @@ class AgentView(Vertical):
                     meta = self.worker_labels[row["agent_id"]]
                     name, work = meta["name"], meta["state"]
                     detail += f" · turn: {work}"
+                    if meta.get("peer_mail") in PEER_MAIL_DETAIL.values():
+                        # Put the short secondary detail first so it survives
+                        # the compact Agents detail strip without resizing it.
+                        detail = meta["peer_mail"] + " · " + detail
                 rows[row_key] = {"work": work, "cells": (name, state, kind), "detail": detail, "scopes": scopes, "search": f"{name} {detail}".casefold()}
         self.inventory = rows
         wanted = [(key, row["cells"]) for key, row in rows.items()
