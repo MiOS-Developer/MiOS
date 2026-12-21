@@ -861,8 +861,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(mainColumn, matchParent());
-        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this,
-                this::closeLauncherPortal, this::openUrlInPortal);
+        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this, this::openUrlInPortal);
         root.addView(portalPanel, matchParent());
         root.addView(buildDrawerOverlay(), matchParent());
         root.addView(buildQuickOverlay(), matchParent());
@@ -2911,6 +2910,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     boolean isDrawerVisibleForTest() { return drawerOverlay.getVisibility() == View.VISIBLE; }
     boolean isQuickControlVisibleForTest() { return quickOverlay.getVisibility() == View.VISIBLE; }
     boolean isLauncherPortalOpenForTest() { return portalPanel.isOpen(); }
+    ViewGroup getLauncherPortalPanelForTest() { return portalPanel; }
     void openLauncherPortalForTest() { launchPortalBrowser(); }
     void openDrawerForTest() { showDrawer(); }
     void closeDrawerForTest() { hideDrawer(); }

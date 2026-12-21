@@ -42,7 +42,7 @@ final class LauncherPortalPanel extends LinearLayout {
     private final View rootReference;
     private final MiOSGlassLayerDrawable.BackdropProvider backdrop;
     private final Consumer<String> externalNavigation;
-    private final Button home, retry;
+    private final Button retry;
     private final TextView status;
     private final FrameLayout page, statusCover;
     private MiOSThemeTokens tokens;
@@ -60,7 +60,7 @@ final class LauncherPortalPanel extends LinearLayout {
 
     LauncherPortalPanel(Activity owner, PortalPreferences prefs, MiOSThemeTokens tokens,
                         View rootReference, MiOSGlassLayerDrawable.BackdropProvider backdrop,
-                        Runnable goHome, Consumer<String> externalNavigation) {
+                        Consumer<String> externalNavigation) {
         super(owner);
         this.owner = owner;
         this.prefs = prefs;
@@ -72,15 +72,6 @@ final class LauncherPortalPanel extends LinearLayout {
         setVisibility(GONE);
         setBackgroundColor(Color.TRANSPARENT);
         setClickable(true);
-
-        home = new Button(owner);
-        home.setText(R.string.launcher_portal_return_home);
-        home.setAllCaps(false);
-        home.setOnClickListener(v -> goHome.run());
-        addView(home, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT, 0f));
-        LayoutParams header = (LayoutParams) home.getLayoutParams();
-        header.gravity = Gravity.CENTER_HORIZONTAL;
-        home.setLayoutParams(header);
 
         page = new FrameLayout(owner);
         addView(page, new LayoutParams(MATCH_PARENT, 0, 1f));
@@ -110,18 +101,15 @@ final class LauncherPortalPanel extends LinearLayout {
     boolean isOpen() { return open; }
 
     void setSafeInsets(int left, int top, int right, int bottom) {
-        int edge = Math.round(tokens.edgeMarginPx);
-        setPadding(left, top + edge, right, bottom);
+        setPadding(left, top, right, bottom);
     }
 
     void applyTokens(MiOSThemeTokens updated) {
         tokens = updated;
-        for (Button button : new Button[]{home, retry}) {
-            button.setTextColor(tokens.textPrimary);
-            button.setMinHeight(Math.max(tokens.touchTargetPx, tokens.dp(48f)));
-            button.setBackground(new MiOSGlassLayerDrawable(button, rootReference, tokens,
-                    MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, backdrop));
-        }
+        retry.setTextColor(tokens.textPrimary);
+        retry.setMinHeight(Math.max(tokens.touchTargetPx, tokens.dp(48f)));
+        retry.setBackground(new MiOSGlassLayerDrawable(retry, rootReference, tokens,
+                MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, backdrop));
         status.setTextColor(tokens.textPrimary);
         status.setTextSize(tokens.fsBaseSp);
         status.setPadding(tokens.gapPx, tokens.gapPx, tokens.gapPx, tokens.gapPx);
@@ -170,7 +158,7 @@ final class LauncherPortalPanel extends LinearLayout {
 
     private void scheduleContent() {
         removeCallbacks(ensureContent);
-        // The Home button/loading indicator and current wallpaper are allowed to draw first.
+        // The loading indicator and current wallpaper are allowed to draw first.
         postDelayed(ensureContent, Math.max(32, tokens.panelTransitionMs));
     }
 

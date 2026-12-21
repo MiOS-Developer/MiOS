@@ -92,6 +92,9 @@ public class MiOSLauncherInstrumentedTest {
                 MiOSBackdropView backdrop = activity.getBackdropViewForTest();
                 activity.openLauncherPortalForTest();
                 org.junit.Assert.assertTrue(activity.isLauncherPortalOpenForTest());
+                android.view.ViewGroup panel = activity.getLauncherPortalPanelForTest();
+                org.junit.Assert.assertEquals(1, panel.getChildCount());
+                org.junit.Assert.assertTrue(panel.getChildAt(0) instanceof android.widget.FrameLayout);
                 org.junit.Assert.assertSame(backdrop, activity.getBackdropViewForTest());
                 org.junit.Assert.assertTrue(activity.handleBackPressForTest());
                 org.junit.Assert.assertFalse(activity.isLauncherPortalOpenForTest());

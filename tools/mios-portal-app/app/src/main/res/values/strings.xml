@@ -24,11 +24,10 @@
     </plurals>
     <string name="action_tools">Tools</string>
     <string name="action_new_tab">New tab</string>
-    <string name="launcher_portal_return_home">Launcher Home</string>
-    <string name="launcher_portal_loading">Opening MiOS Portal…</string>
+    <string name="launcher_portal_loading">Opening MiOS Portal</string>
     <string name="launcher_portal_error">Could not open the configured Portal.</string>
     <string name="launcher_portal_error_timeout">The Portal did not finish loading.</string>
-    <string name="launcher_portal_error_tls">Could not verify the Portal’s secure connection.</string>
+    <string name="launcher_portal_error_tls">Could not verify the Portal secure connection.</string>
     <string name="launcher_portal_error_navigation">The page left the configured Portal.</string>
     <string name="launcher_portal_home_tab_limit">Close a tab to open Portal Home.</string>
     <string name="action_close_tab">Close tab</string>
