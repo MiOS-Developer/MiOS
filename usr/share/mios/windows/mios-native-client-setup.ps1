@@ -39,6 +39,41 @@ function Resolve-MiosNativeProfilePath([string]$Scope, [string]$ProfilePath) {
     if (Test-Path -LiteralPath 'M:\MiOS\powershell\profile.ps1') { return 'M:\MiOS\powershell\profile.ps1' }
     return [string]$PROFILE.CurrentUserAllHosts
 }
+# Store updates replace the versioned package directory. Verify the AppExecLink's
+# registered family and exact executable without launching a user-writable path.
+function Get-MiosAliasReparseData([string]$AliasPath) {
+    if (-not (Test-Path -LiteralPath $AliasPath -PathType Leaf)) { return }
+    try {
+        $dump = & (Join-Path $env:SystemRoot 'System32\fsutil.exe') reparsepoint query $AliasPath 2>$null
+        if ($LASTEXITCODE -eq 0) { return $dump }
+    } catch { Write-Verbose "PowerShell alias verification unavailable: $_" }
+}
+function Test-MiosPowerShellAliasTarget([string[]]$Dump, [string]$Engine) {
+    if (-not ($Dump -match '\b0x8000001b\b')) { return $false }
+    # fsutil localizes the headings. Read only the hex bytes in its offset rows.
+    [byte[]]$data = @(
+        foreach ($line in $Dump) {
+            if ($line -match '^[0-9a-f]+:\s+((?:[0-9a-f]{2}\s+){1,16})') {
+                foreach ($octet in $Matches[1].Trim() -split '\s+') { [Convert]::ToByte($octet, 16) }
+            }
+        }
+    )
+    if ($data.Length -le 4) { return $false }
+    $fields = [Text.Encoding]::Unicode.GetString($data, 4, $data.Length - 4).Split([char]0)
+    return $fields[0] -eq 'Microsoft.PowerShell_8wekyb3d8bbwe' -and $fields[2] -eq $Engine
+}
+function Resolve-MiosNativeEngine([string]$Scope, [string]$Engine, $Package) {
+    # Preserve the machine selection, standalone installations and custom bindings.
+    if ($Scope -ne 'User' -or $Engine -notmatch '^[a-z]:\\(?:Program Files\\)?WindowsApps\\Microsoft\.PowerShell_(?:\d+\.){3}\d+_(?:x64|x86|arm64)__8wekyb3d8bbwe\\pwsh\.exe$') { return $Engine }
+    if (-not $Package) { $Package = Get-AppxPackage Microsoft.PowerShell -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($Package.PackageFamilyName -ne 'Microsoft.PowerShell_8wekyb3d8bbwe' -or -not $Package.InstallLocation) { return $Engine }
+    $current = Join-Path $Package.InstallLocation 'pwsh.exe'
+    if (-not (Test-Path -LiteralPath $current -PathType Leaf)) { return $Engine }
+    $aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe'
+    if (Test-MiosPowerShellAliasTarget (Get-MiosAliasReparseData $aliasPath) $current) { return $aliasPath }
+    # A disabled, unverified or conflicting alias must not replace the current package.
+    return $current
+}
 function Get-MiosScopedVariable([string]$Name, [string]$Target) { return [Environment]::GetEnvironmentVariable($Name, $Target) }
 function Set-MiosScopedVariable([string]$Name, [string]$Value, [string]$Target) { [Environment]::SetEnvironmentVariable($Name, $Value, $Target) }
 # PATH and MIOS_NATIVE_BIN for the scope's own target (User or Machine), each written only when its value changes.
@@ -353,6 +388,7 @@ Save-MiosJson (Join-Path $env:LOCALAPPDATA 'MiOS\themes\ssot.json') $config
 if ($RuntimeOnly -and $binding) {
     $binding.distro = $Distro
     $binding.linuxUser = $LinuxUser
+    if ($binding.engine) { $binding.engine = Resolve-MiosNativeEngine $Scope $binding.engine }
     $binding | Add-Member -NotePropertyName mcpPython -NotePropertyValue $mcpPython -Force
     $binding | Add-Member -NotePropertyName terminalDirectory -NotePropertyValue $config['terminal']['start_directory'] -Force
     $binding | Add-Member -NotePropertyName loginHandoff -NotePropertyValue $loginHandoff -Force
@@ -420,7 +456,7 @@ foreach ($cpPath in @('HKCU:\Software\Microsoft\Command Processor', 'HKLM:\Softw
 $engine = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
 if (-not (Test-Path -LiteralPath $engine)) {
     $pwshPackage = Get-AppxPackage Microsoft.PowerShell | Select-Object -First 1
-    if ($pwshPackage) { $engine = Join-Path $pwshPackage.InstallLocation 'pwsh.exe' }
+    if ($pwshPackage) { $engine = Resolve-MiosNativeEngine $Scope (Join-Path $pwshPackage.InstallLocation 'pwsh.exe') $pwshPackage }
 }
 if (-not (Test-Path -LiteralPath $engine)) { $engine = (Get-Command pwsh.exe -ErrorAction Stop).Source }
 $hub = @((Join-Path $BinDirectory 'mios.ps1'), 'M:\MiOS\bin\mios.ps1', 'C:\MiOS\bin\mios.ps1') |
