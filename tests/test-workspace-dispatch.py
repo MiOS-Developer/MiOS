@@ -565,8 +565,11 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(mod["idle"]("output\n" + glyph + "Try \"fix lint errors\""))
         self.assertFalse(mod["idle"]("output\n" + glyph + "typed\x1b[2m ghost\x1b[0m"))
         self.assertFalse(mod["idle"]("output\n" + glyph + "\x1b[2mghost\x1b[22m typed"))
-        # Without the faint handling the hint reads as a typed draft: the control.
-        self.assertFalse(mod["idle"]("output\n" + mod["screen_text"](ghost)))
+        # Without the faint handling a hint in no known wording reads as a typed
+        # draft: the control (the wording fallback only covers known hints).
+        odd = glyph + "\x1b[2mrefactor the parser\x1b[22m"
+        self.assertTrue(mod["idle"]("output\n" + odd))
+        self.assertFalse(mod["idle"]("output\n" + mod["screen_text"](odd)))
         # A busy marker vetoes idle even when it is itself dimmed.
         for marker in cfg["mcp"]["tmux"]["workspace"]["dispatch"]["busy_markers"]:
             self.assertFalse(mod["idle"]("\x1b[2m" + marker + "\x1b[0m\n" + ghost), marker)

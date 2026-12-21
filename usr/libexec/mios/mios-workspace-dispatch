@@ -104,8 +104,11 @@ def idle(raw):
     # Busy markers, the idle hint and the Codex placeholder read every captured cell.
     # Only the empty-prompt match ignores SGR-faint text: a dimmed suggestion after
     # the prompt glyph is a hint, not a typed draft (task 3856).
+    # A capture with SGR escapes (-e) carries the faint attribute, so the faint rule
+    # alone decides; a plain capture falls back to the known hint wordings.
     shown = [line for line in screen_text(raw).splitlines() if line.strip()]
-    tail, hint = shown[-8:], any(IDLE_HINT_RE.search(line) for line in shown[-8:])
+    plain = ESC.search(raw) is None
+    tail, hint = shown[-8:], plain and any(IDLE_HINT_RE.search(line) for line in shown[-8:])
     cleaned = [re.sub(r"(?i)what would you like", "", ln) if IDLE_HINT_RE.search(ln) else ln for ln in tail]
     check = " ".join(" ".join(shown[:-8] + cleaned).lower().split())
     if any(word in check for word in (*BUSY_MARKERS, *NON_CODEX_BUSY)):
