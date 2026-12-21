@@ -256,8 +256,18 @@ if [[ -f "$SERVICE_FILE" ]]; then
     if grep -q "ExecStart=/usr/libexec/mios/mios-attest-server serve" "$SERVICE_FILE" && \
        grep -q "Restart=always" "$SERVICE_FILE" && \
        grep -q "StandardOutput=journal" "$SERVICE_FILE" && \
-       ! grep -q "WantedBy=" "$SERVICE_FILE" && \
-       grep -q "ConditionPathExists=/usr/share/doc/mios/keylime-ready" "$SERVICE_FILE"; then
+       awk '
+           { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+           /^\[/ { in_unit = ($0 == "[Unit]"); next }
+           /^WantedBy[[:space:]]*=/ { wanted = 1 }
+           in_unit && /^ConditionPathExists[[:space:]]*=/ {
+               if ($0 == "ConditionPathExists=/usr/share/doc/mios/keylime-ready")
+                   gated = 1
+               else
+                   wrong_condition = 1
+           }
+           END { exit !(gated && !wrong_condition && !wanted) }
+       ' "$SERVICE_FILE"; then
         assert_pass "Systemd unit mios-attest.service is valid, has no WantedBy, and is conditioned off until Keylime"
     else
         assert_fail "Systemd unit content mismatch" "$(cat "$SERVICE_FILE")"
