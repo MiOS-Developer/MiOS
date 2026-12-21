@@ -5433,6 +5433,7 @@ main() {
     _run_check check_pipeline_numbering
     _run_check check_value_aliases
     _run_check check_alias_derivation_parity
+    _run_check check_shared_address_ha
 
     _run_check check_no_hardcoded_ssot_literal
     _run_check check_bash_phase_ratchet
@@ -6439,6 +6440,21 @@ check_no_inert_ssot_tables() {
         echo "[98-drift-checks]   every mios.toml SSOT table has an access-shaped consumer or sits in the shrink-only [ssot_tables] register"
     else
         _violations_from "" "$out"
+    fi
+}
+
+# --- every shared svc: name declares how it stays available ([tailscale.availability]) ---
+check_shared_address_ha() {
+    local bin; bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_shared_address_ha could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    local out
+    if out="$("$bin" shared-address-ha --root "$ROOT" 2>&1)"; then
+        echo "[98-drift-checks]   ${out}"
+    else
+        _violations_from "check_shared_address_ha: " "$out"
     fi
 }
 
