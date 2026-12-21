@@ -5,7 +5,7 @@
     <color name="mios_system_bar_bg">#363450</color>
     <color name="mios_surface_tint">#425780</color>
     <color name="mios_surface_solid">#3A4060</color>
-    <color name="mios_surface_raised">#C2393D5C</color>
+    <color name="mios_surface_raised">#423B4466</color>
     <color name="mios_text_primary">#E7DFD3</color>
     <color name="mios_text_secondary">#B9B3B1</color>
     <color name="mios_link">#DBBEA9</color>
@@ -16,7 +16,7 @@
     <color name="mios_ok">#82B2A3</color>
     <color name="mios_warn">#D9B7A1</color>
     <color name="mios_error">#D0B2AE</color>
-    <color name="mios_info">#425780</color>
+    <color name="mios_info">#989EAB</color>
     <color name="mios_subtle">#B7C9D7</color>
     <color name="mios_silver">#D8D5D0</color>
     <color name="mios_glass_fill">#38425780</color>

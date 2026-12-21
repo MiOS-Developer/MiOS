@@ -8,9 +8,6 @@ import android.util.TypedValue;
 /**
  * Runtime view of ALL SSOT-generated MiOS theme, layout, and desktop-matched hyprglass tokens
  * produced by {@code tools/render-android-portal-themes.py} from {@code usr/share/mios/mios.toml}.
- *
- * Supports live Day / Night / System switching via {@link Context#createConfigurationContext}
- * with zero hard-coded color literals.
  */
 public final class MiOSThemeTokens {
 
@@ -81,17 +78,36 @@ public final class MiOSThemeTokens {
     public final float fsBrandSp;
     public final float fsH1Sp;
 
+    // Exact hyprglass + decoration.blur SSOT optical parameters
     public final float edgePass;
     public final float edgePassWidthPx;
+    public final float edgeThickness;
     public final float bevelSizePx;
     public final float bevelAngleDeg;
+    public final float bevelStrength;
+    public final float bevelShadow;
+    public final float fresnelStrength;
     public final float specularAngleDeg;
+    public final float specularStrength;
     public final float chromaticAberration;
     public final float refractionStrength;
+    public final float refractionFlow;
+    public final float refractionSpread;
+    public final float lensDistortion;
+    public final float glassOpacity;
+    public final float adaptiveDim;
+    public final float tintAlpha;
+    public final float blurNoise;
+    public final float blurVibrancy;
+    public final float blurContrast;
+    public final float blurBrightness;
     public final float frostSigmaPx;
     public final float saturation;
     public final float brightness;
     public final float contrast;
+    public final int fillPct;
+    public final int outlinePct;
+    public final int drawerFillPct;
 
     private MiOSThemeTokens(Resources res, boolean reducedTransparency) {
         this.reducedTransparency = reducedTransparency;
@@ -163,15 +179,33 @@ public final class MiOSThemeTokens {
 
         this.edgePass = getFloat(res, R.dimen.mios_edge_pass);
         this.edgePassWidthPx = res.getDimension(R.dimen.mios_edge_pass_width);
+        this.edgeThickness = getFloat(res, R.dimen.mios_edge_thickness);
         this.bevelSizePx = res.getDimension(R.dimen.mios_bevel_size);
         this.bevelAngleDeg = getFloat(res, R.dimen.mios_bevel_angle_deg);
+        this.bevelStrength = getFloat(res, R.dimen.mios_bevel_strength);
+        this.bevelShadow = getFloat(res, R.dimen.mios_bevel_shadow);
+        this.fresnelStrength = getFloat(res, R.dimen.mios_fresnel_strength);
         this.specularAngleDeg = getFloat(res, R.dimen.mios_specular_angle_deg);
+        this.specularStrength = getFloat(res, R.dimen.mios_specular_strength);
         this.chromaticAberration = getFloat(res, R.dimen.mios_chromatic_aberration);
         this.refractionStrength = getFloat(res, R.dimen.mios_refraction_strength);
+        this.refractionFlow = getFloat(res, R.dimen.mios_refraction_flow);
+        this.refractionSpread = getFloat(res, R.dimen.mios_refraction_spread);
+        this.lensDistortion = getFloat(res, R.dimen.mios_lens_distortion);
+        this.glassOpacity = getFloat(res, R.dimen.mios_glass_opacity);
+        this.adaptiveDim = getFloat(res, R.dimen.mios_adaptive_dim);
+        this.tintAlpha = getFloat(res, R.dimen.mios_tint_alpha);
+        this.blurNoise = getFloat(res, R.dimen.mios_blur_noise);
+        this.blurVibrancy = getFloat(res, R.dimen.mios_blur_vibrancy);
+        this.blurContrast = getFloat(res, R.dimen.mios_blur_contrast);
+        this.blurBrightness = getFloat(res, R.dimen.mios_blur_brightness);
         this.frostSigmaPx = getFloat(res, R.dimen.mios_glass_frost_sigma);
         this.saturation = getFloat(res, R.dimen.mios_glass_saturation);
         this.brightness = getFloat(res, R.dimen.mios_glass_brightness);
         this.contrast = getFloat(res, R.dimen.mios_glass_contrast);
+        this.fillPct = res.getInteger(R.integer.mios_glass_fill_pct);
+        this.outlinePct = res.getInteger(R.integer.mios_glass_outline_pct);
+        this.drawerFillPct = res.getInteger(R.integer.mios_drawer_fill_pct);
     }
 
     public static MiOSThemeTokens resolve(Context base, PortalPreferences.ThemeMode mode, boolean reducedTransparency) {

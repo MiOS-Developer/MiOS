@@ -31,6 +31,22 @@
     <item name="mios_specular_angle_deg" format="float" type="dimen">0</item>
     <item name="mios_chromatic_aberration" format="float" type="dimen">0.35</item>
     <item name="mios_refraction_strength" format="float" type="dimen">1</item>
+    <item name="mios_refraction_flow" format="float" type="dimen">0.6</item>
+    <item name="mios_refraction_spread" format="float" type="dimen">0.85</item>
+    <item name="mios_lens_distortion" format="float" type="dimen">0.8</item>
+    <item name="mios_edge_thickness" format="float" type="dimen">0.12</item>
+    <item name="mios_bevel_strength" format="float" type="dimen">0.12</item>
+    <item name="mios_bevel_shadow" format="float" type="dimen">0.12</item>
+    <item name="mios_fresnel_strength" format="float" type="dimen">0.18</item>
+    <item name="mios_specular_strength" format="float" type="dimen">0.25</item>
+    <item name="mios_glass_opacity" format="float" type="dimen">1</item>
+    <item name="mios_adaptive_dim" format="float" type="dimen">0.1</item>
+    <item name="mios_tint_alpha" format="float" type="dimen">0</item>
+    <item name="mios_blur_noise" format="float" type="dimen">0.01</item>
+    <item name="mios_blur_vibrancy" format="float" type="dimen">0.25</item>
+    <item name="mios_blur_contrast" format="float" type="dimen">1.08</item>
+    <item name="mios_blur_brightness" format="float" type="dimen">0.88</item>
+    <item name="mios_drawer_fill_pct" format="integer" type="integer">55</item>
     <item name="mios_glass_frost_sigma" format="float" type="dimen">1.4142</item>
     <item name="mios_glass_saturation" format="float" type="dimen">0.85</item>
     <item name="mios_glass_brightness" format="float" type="dimen">1.12</item>

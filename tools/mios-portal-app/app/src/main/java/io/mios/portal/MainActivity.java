@@ -3,6 +3,8 @@ package io.mios.portal;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -10,6 +12,8 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.SparseArray;
@@ -48,29 +52,34 @@ import android.window.OnBackInvokedDispatcher;
 
 /**
  * Multi-tab native Android WebView browser for the MiOS Portal with full SSOT-driven
- * day/night theming and desktop-matched glass surfaces.
+ * day/night theming and live-pixel desktop {@code hyprglass} floating crystal chrome.
  *
- * Security invariants:
- * - Zero JavaScript bridge (no native-to-JS object exposure).
- * - Zero embedded credentials or cross-origin token forwarding.
- * - Third-party cookies disabled; file/content/mixed-content access disabled.
- * - Strict parsed HTTPS exact-origin validation on every navigation and redirect.
- * - TLS errors always cancel and display a recoverable error card.
+ * Layout mirrors the live MiOS desktop (B550 / NanoKVM):
+ * - Full-bleed edge-to-edge living wallpaper + WebView layer behind all chrome.
+ * - Floating crystal capsule address pill at top (API 33+ AGSL RuntimeShader port of
+ *   {@code hyprglass-mios-glass.patch} refracting real blurred pixels behind it).
+ * - Compact centered floating capsule dock at bottom with 44dp touch targets.
+ * - Zero JS bridge, zero embedded credentials, strict HTTPS exact-origin validation.
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements MiOSGlassLayerDrawable.BackdropProvider {
 
     private static final String STATE_TABS = "mios_tab_model";
     private static final String STATE_ACTIVE_WEB = "mios_active_webview";
     private static final int MAX_LIVE_WEBVIEWS = 8;
+    private static final float BACKDROP_SCALE = 0.25f;
 
     private PortalPreferences prefs;
     private MiOSThemeTokens tokens;
     private TabModel tabModel;
     private final SparseArray<WebView> webViews = new SparseArray<>();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     private FrameLayout root;
+    private FrameLayout backdropLayer;
     private MiOSBackdropView backdropView;
-    private LinearLayout mainColumn;
+    private FrameLayout webContainer;
+
+    private LinearLayout chromeOverlay;
     private LinearLayout topBar;
     private LinearLayout addressPill;
     private ImageView securityIcon;
@@ -78,9 +87,9 @@ public class MainActivity extends Activity {
     private TextView originBadge;
     private ImageButton reloadStopBtn;
     private ProgressBar progressBar;
-    private FrameLayout contentFrame;
-    private FrameLayout webContainer;
+
     private LinearLayout errorOverlay;
+    private LinearLayout errorCard;
     private ImageView errorIcon;
     private TextView errorTitle;
     private TextView errorDetail;
@@ -88,6 +97,8 @@ public class MainActivity extends Activity {
     private TextView retryBtn;
     private TextView editAddrBtn;
     private TextView errorHomeBtn;
+
+    private FrameLayout bottomDockWrap;
     private LinearLayout bottomDock;
     private ImageButton backBtn;
     private ImageButton forwardBtn;
@@ -111,9 +122,35 @@ public class MainActivity extends Activity {
     private TextView themeDarkBtn;
     private Switch reducedTransparencySwitch;
 
+    private Bitmap backdropBitmap;
+    private Canvas backdropCanvas;
+    private boolean captureScheduled = false;
+    private float backdropPhase = 0f;
+    private boolean resumed = false;
+
     private boolean addressEditing = false;
     private boolean imeVisible = false;
+    private int insetTop = 0;
+    private int insetBottom = 0;
+    private int insetLeft = 0;
+    private int insetRight = 0;
     private OnBackInvokedCallback backCallback;
+
+    private final Runnable captureRunnable = () -> {
+        captureScheduled = false;
+        captureBackdropNow();
+    };
+
+    private final Runnable livingPulseRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || tokens == null || tokens.reducedTransparency) return;
+            backdropPhase += 0.08f;
+            backdropView.setPhase(backdropPhase);
+            scheduleBackdropCapture(0);
+            uiHandler.postDelayed(this, 120);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -151,6 +188,25 @@ public class MainActivity extends Activity {
             }
         }
         refreshChrome();
+        scheduleBackdropCapture(50);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        uiHandler.removeCallbacks(livingPulseRunnable);
+        if (!tokens.reducedTransparency) {
+            uiHandler.postDelayed(livingPulseRunnable, 120);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        uiHandler.removeCallbacks(livingPulseRunnable);
+        uiHandler.removeCallbacks(captureRunnable);
+        super.onPause();
     }
 
     @Override
@@ -169,6 +225,7 @@ public class MainActivity extends Activity {
         if (tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
             rebuildTabSwitcherList();
         }
+        scheduleBackdropCapture(60);
     }
 
     @Override
@@ -190,6 +247,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
@@ -201,6 +259,11 @@ public class MainActivity extends Activity {
             }
         }
         webViews.clear();
+        if (backdropBitmap != null) {
+            backdropBitmap.recycle();
+            backdropBitmap = null;
+            backdropCanvas = null;
+        }
         super.onDestroy();
     }
 
@@ -210,6 +273,65 @@ public class MainActivity extends Activity {
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public Bitmap getBackdropBitmap() {
+        return backdropBitmap;
+    }
+
+    @Override
+    public float getBackdropScaleX() {
+        if (backdropBitmap == null || backdropLayer.getWidth() <= 0) return BACKDROP_SCALE;
+        return (float) backdropBitmap.getWidth() / (float) backdropLayer.getWidth();
+    }
+
+    @Override
+    public float getBackdropScaleY() {
+        if (backdropBitmap == null || backdropLayer.getHeight() <= 0) return BACKDROP_SCALE;
+        return (float) backdropBitmap.getHeight() / (float) backdropLayer.getHeight();
+    }
+
+    private void scheduleBackdropCapture(long delayMs) {
+        if (tokens == null || tokens.reducedTransparency || captureScheduled) return;
+        captureScheduled = true;
+        uiHandler.postDelayed(captureRunnable, delayMs);
+    }
+
+    private void captureBackdropNow() {
+        if (tokens == null || tokens.reducedTransparency || backdropLayer == null) return;
+        int lw = backdropLayer.getWidth();
+        int lh = backdropLayer.getHeight();
+        if (lw < 16 || lh < 16) return;
+
+        int bw = Math.max(8, Math.round(lw * BACKDROP_SCALE));
+        int bh = Math.max(8, Math.round(lh * BACKDROP_SCALE));
+        if (backdropBitmap == null || backdropBitmap.getWidth() != bw || backdropBitmap.getHeight() != bh) {
+            if (backdropBitmap != null) backdropBitmap.recycle();
+            backdropBitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            backdropCanvas = new Canvas(backdropBitmap);
+        }
+
+        try {
+            backdropCanvas.save();
+            backdropCanvas.scale((float) bw / lw, (float) bh / lh);
+            backdropLayer.draw(backdropCanvas);
+            backdropCanvas.restore();
+        } catch (RuntimeException ignored) {
+            // Safe fallback if a hardware layer rejects software canvas capture.
+        }
+
+        if (addressPill != null) addressPill.invalidate();
+        if (bottomDock != null) bottomDock.invalidate();
+        if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
+            errorCard.invalidate();
+        }
+        if (tabSwitcherOverlay != null && tabSwitcherOverlay.getVisibility() == View.VISIBLE) {
+            tabSwitcherCard.invalidate();
+        }
+        if (settingsOverlay != null && settingsOverlay.getVisibility() == View.VISIBLE) {
+            settingsCard.invalidate();
+        }
     }
 
     private void registerBackHandler() {
@@ -274,12 +396,22 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setFitsSystemWindows(false);
 
+        // Full-bleed layer behind all floating desktop-style glass chrome
+        backdropLayer = new FrameLayout(this);
         backdropView = new MiOSBackdropView(this, tokens);
-        root.addView(backdropView, matchParent());
+        webContainer = new FrameLayout(this);
+        backdropLayer.addView(backdropView, matchParent());
+        backdropLayer.addView(webContainer, matchParent());
+        backdropLayer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) {
+                scheduleBackdropCapture(32);
+            }
+        });
+        root.addView(backdropLayer, matchParent());
 
-        mainColumn = new LinearLayout(this);
-        mainColumn.setOrientation(LinearLayout.VERTICAL);
-        root.addView(mainColumn, matchParent());
+        // Floating glass chrome overlay spanning full screen over the live backdropLayer
+        chromeOverlay = new LinearLayout(this);
+        chromeOverlay.setOrientation(LinearLayout.VERTICAL);
 
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -349,11 +481,12 @@ public class MainActivity extends Activity {
         progressBar.setMax(100);
         progressBar.setVisibility(View.INVISIBLE);
 
-        contentFrame = new FrameLayout(this);
-        webContainer = new FrameLayout(this);
-        contentFrame.addView(webContainer, matchParent());
-        contentFrame.addView(buildErrorOverlay(), matchParent());
+        // Transparent middle spacer lets touches pass directly through to the full-bleed WebView
+        FrameLayout middleHost = new FrameLayout(this);
+        middleHost.addView(buildErrorOverlay(), matchParent());
 
+        // Compact centered floating crystal capsule dock (mirrors live B550 dock!)
+        bottomDockWrap = new FrameLayout(this);
         bottomDock = new LinearLayout(this);
         bottomDock.setOrientation(LinearLayout.HORIZONTAL);
         bottomDock.setGravity(Gravity.CENTER);
@@ -387,17 +520,22 @@ public class MainActivity extends Activity {
         tabsBtn = makeIconButton(getString(R.string.action_tabs), v -> showTabSwitcher());
         settingsBtn = makeIconButton(getString(R.string.action_settings), v -> showSettings());
 
-        bottomDock.addView(backBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottomDock.addView(forwardBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottomDock.addView(homeBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottomDock.addView(tabsBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottomDock.addView(settingsBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bottomDock.addView(backBtn);
+        bottomDock.addView(forwardBtn);
+        bottomDock.addView(homeBtn);
+        bottomDock.addView(tabsBtn);
+        bottomDock.addView(settingsBtn);
 
-        mainColumn.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        mainColumn.addView(progressBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tokens.dp(2.5f)));
-        mainColumn.addView(contentFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        mainColumn.addView(bottomDock, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams dockWrapLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL);
+        bottomDockWrap.addView(bottomDock, dockWrapLp);
 
+        chromeOverlay.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        chromeOverlay.addView(progressBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tokens.dp(2f)));
+        chromeOverlay.addView(middleHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        chromeOverlay.addView(bottomDockWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        root.addView(chromeOverlay, matchParent());
         root.addView(buildTabSwitcherOverlay(), matchParent());
         root.addView(buildSettingsOverlay(), matchParent());
         setContentView(root);
@@ -410,10 +548,9 @@ public class MainActivity extends Activity {
         errorOverlay.setVisibility(View.GONE);
         errorOverlay.setClickable(true);
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setTag("error_card");
+        errorCard = new LinearLayout(this);
+        errorCard.setOrientation(LinearLayout.VERTICAL);
+        errorCard.setGravity(Gravity.CENTER_HORIZONTAL);
 
         errorIcon = new ImageView(this);
         errorIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -445,14 +582,14 @@ public class MainActivity extends Activity {
         actions.addView(retryBtn);
         actions.addView(editAddrBtn);
 
-        card.addView(errorIcon);
-        card.addView(errorTitle);
-        card.addView(errorDetail);
-        card.addView(errorUrl);
-        card.addView(actions);
-        card.addView(errorHomeBtn);
+        errorCard.addView(errorIcon);
+        errorCard.addView(errorTitle);
+        errorCard.addView(errorDetail);
+        errorCard.addView(errorUrl);
+        errorCard.addView(actions);
+        errorCard.addView(errorHomeBtn);
 
-        errorOverlay.addView(card, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        errorOverlay.addView(errorCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return errorOverlay;
     }
 
@@ -551,6 +688,7 @@ public class MainActivity extends Activity {
             tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), isChecked);
             applyThemeAndGlass();
             refreshChrome();
+            scheduleBackdropCapture(0);
         });
         glassRow.addView(glassLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         glassRow.addView(reducedTransparencySwitch);
@@ -600,9 +738,10 @@ public class MainActivity extends Activity {
     private void applyThemeAndGlass() {
         Window window = getWindow();
         if (window != null) {
-            window.setStatusBarColor(tokens.systemBarBg);
-            window.setNavigationBarColor(tokens.systemBarBg);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false);
                 WindowInsetsController ctrl = window.getInsetsController();
                 if (ctrl != null) {
                     int lightFlags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -610,13 +749,10 @@ public class MainActivity extends Activity {
                     ctrl.setSystemBarsAppearance(tokens.isDark ? 0 : lightFlags, lightFlags);
                 }
             } else {
-                int flags = window.getDecorView().getSystemUiVisibility();
-                if (tokens.isDark) {
-                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                    }
-                } else {
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                if (!tokens.isDark) {
                     flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
@@ -632,9 +768,11 @@ public class MainActivity extends Activity {
         int edge = Math.round(tokens.edgeMarginPx);
         int inset = Math.round(tokens.insetPx);
         int touch = tokens.touchTargetPx;
+        float capsuleRadius = tokens.dp(999f);
 
-        topBar.setPadding(edge, inset, edge, inset);
-        addressPill.setBackground(MiOSGlassDrawable.raised(tokens));
+        topBar.setPadding(edge, inset, edge, tokens.dp(4f));
+        addressPill.setBackground(new MiOSGlassLayerDrawable(
+                addressPill, root, tokens, MiOSGlassDrawable.Variant.STANDARD, capsuleRadius, this));
         addressPill.setPadding(tokens.dp(6f), tokens.dp(2f), tokens.dp(4f), tokens.dp(2f));
         addressPill.setMinimumHeight(Math.max(touch, tokens.fieldHeightPx));
 
@@ -655,28 +793,35 @@ public class MainActivity extends Activity {
         progressBar.getProgressDrawable().setColorFilter(
                 tokens.accent, android.graphics.PorterDuff.Mode.SRC_IN);
 
-        bottomDock.setBackground(MiOSGlassDrawable.raised(tokens));
-        LinearLayout.LayoutParams dockLp = (LinearLayout.LayoutParams) bottomDock.getLayoutParams();
-        dockLp.setMargins(edge, inset, edge, edge);
-        bottomDock.setLayoutParams(dockLp);
-        bottomDock.setPadding(inset, tokens.dp(2f), inset, tokens.dp(2f));
+        // Compact centered floating crystal capsule dock matching live B550 desktop!
+        bottomDockWrap.setPadding(edge, tokens.dp(4f), edge, edge);
+        bottomDock.setBackground(new MiOSGlassLayerDrawable(
+                bottomDock, root, tokens, MiOSGlassDrawable.Variant.STANDARD, capsuleRadius, this));
+        bottomDock.setPadding(tokens.dp(8f), tokens.dp(2f), tokens.dp(8f), tokens.dp(2f));
         bottomDock.setMinimumHeight(touch + tokens.dp(4f));
 
         for (ImageButton btn : new ImageButton[]{reloadStopBtn, backBtn, forwardBtn, homeBtn, tabsBtn, settingsBtn}) {
             btn.setMinimumWidth(touch);
             btn.setMinimumHeight(touch);
-            btn.setBackground(MiOSGlassDrawable.pill(tokens, MiOSGlassDrawable.Variant.SUBTLE));
+            btn.setBackgroundColor(Color.TRANSPARENT);
+            if (btn != reloadStopBtn) {
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(touch + tokens.dp(6f), touch);
+                blp.setMarginStart(tokens.dp(2f));
+                blp.setMarginEnd(tokens.dp(2f));
+                btn.setLayoutParams(blp);
+            }
         }
         backBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.BACK, tokens.textPrimary));
         forwardBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.FORWARD, tokens.textPrimary));
         homeBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.HOME, tokens.textPrimary));
         settingsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.SETTINGS, tokens.textPrimary));
 
-        errorOverlay.setBackgroundColor(tokens.glassScrim);
+        // Recoverable live-glass error card
+        errorOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, 0.55f));
         errorOverlay.setPadding(tokens.gapPx, tokens.gapPx, tokens.gapPx, tokens.gapPx);
-        LinearLayout errCard = errorOverlay.findViewWithTag("error_card");
-        errCard.setBackground(MiOSGlassDrawable.raised(tokens));
-        errCard.setPadding(tokens.dp(22f), tokens.dp(22f), tokens.dp(22f), tokens.dp(20f));
+        errorCard.setBackground(new MiOSGlassLayerDrawable(
+                errorCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
+        errorCard.setPadding(tokens.dp(22f), tokens.dp(22f), tokens.dp(22f), tokens.dp(20f));
         LinearLayout.LayoutParams errIconLp = new LinearLayout.LayoutParams(tokens.dp(48f), tokens.dp(48f));
         errIconLp.bottomMargin = tokens.dp(12f);
         errorIcon.setLayoutParams(errIconLp);
@@ -696,18 +841,22 @@ public class MainActivity extends Activity {
         homeErrLp.topMargin = tokens.dp(8f);
         errorHomeBtn.setLayoutParams(homeErrLp);
 
-        tabSwitcherOverlay.setBackgroundColor(tokens.glassScrim);
-        tabSwitcherOverlay.setPadding(edge, tokens.dp(20f), edge, tokens.dp(20f));
-        tabSwitcherCard.setBackground(MiOSGlassDrawable.raised(tokens));
+        // Live-glass tab switcher sheet
+        tabSwitcherOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, 0.55f));
+        tabSwitcherOverlay.setPadding(edge, tokens.dp(28f), edge, tokens.dp(24f));
+        tabSwitcherCard.setBackground(new MiOSGlassLayerDrawable(
+                tabSwitcherCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
         tabSwitcherCard.setPadding(tokens.dp(16f), tokens.dp(14f), tokens.dp(16f), tokens.dp(14f));
         tabSwitcherTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
         tabSwitcherTitle.setTextColor(tokens.textPrimary);
         stylePill(tabNewBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         stylePill(tabDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
 
-        settingsOverlay.setBackgroundColor(tokens.glassScrim);
+        // Live-glass settings sheet
+        settingsOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, 0.55f));
         settingsOverlay.setPadding(tokens.gapPx, tokens.gapPx, tokens.gapPx, tokens.gapPx);
-        settingsCard.setBackground(MiOSGlassDrawable.raised(tokens));
+        settingsCard.setBackground(new MiOSGlassLayerDrawable(
+                settingsCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
         settingsCard.setPadding(tokens.dp(20f), tokens.dp(18f), tokens.dp(20f), tokens.dp(18f));
         TextView sTitle = settingsCard.findViewWithTag("settings_title");
         sTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
@@ -746,7 +895,9 @@ public class MainActivity extends Activity {
         if (save instanceof TextView) {
             stylePill((TextView) save, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         }
-        webContainer.setBackgroundColor(tokens.pageBg);
+
+        // Keep WebView transparent when empty so living wallpaper glows through, tinted otherwise
+        webContainer.setBackgroundColor(Color.TRANSPARENT);
     }
 
     private void stylePill(TextView tv, MiOSGlassDrawable.Variant variant, int textColor) {
@@ -768,30 +919,32 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void setupInsets() {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top, bottom, left, right;
             boolean keyboardOpen;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets sys = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                top = sys.top;
-                left = sys.left;
-                right = sys.right;
+                insetTop = sys.top;
+                insetLeft = sys.left;
+                insetRight = sys.right;
                 keyboardOpen = ime.bottom > sys.bottom;
                 // Count keyboard inset ONCE: either IME bottom OR system nav bar bottom.
-                bottom = Math.max(sys.bottom, ime.bottom);
+                insetBottom = Math.max(sys.bottom, ime.bottom);
             } else {
-                top = insets.getSystemWindowInsetTop();
-                left = insets.getSystemWindowInsetLeft();
-                right = insets.getSystemWindowInsetRight();
-                bottom = insets.getSystemWindowInsetBottom();
-                keyboardOpen = bottom > tokens.dp(120f);
+                insetTop = insets.getSystemWindowInsetTop();
+                insetLeft = insets.getSystemWindowInsetLeft();
+                insetRight = insets.getSystemWindowInsetRight();
+                insetBottom = insets.getSystemWindowInsetBottom();
+                keyboardOpen = insetBottom > tokens.dp(120f);
             }
-            mainColumn.setPadding(left, top, right, bottom);
+            chromeOverlay.setPadding(insetLeft, insetTop, insetRight, insetBottom);
+            // Resize WebView bottom padding cleanly for keyboard while keeping full-bleed behind floating pills!
+            webContainer.setPadding(insetLeft, 0, insetRight, keyboardOpen ? insetBottom : 0);
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
-                bottomDock.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+                bottomDockWrap.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
             }
+            scheduleBackdropCapture(16);
             return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     ? WindowInsets.CONSUMED
                     : insets.consumeSystemWindowInsets();
@@ -851,7 +1004,9 @@ public class MainActivity extends Activity {
         // Isolate cross-origin third-party cookies from the configured Portal session.
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
 
-        wv.setBackgroundColor(tokens.pageBg);
+        wv.setBackgroundColor(Color.TRANSPARENT);
+        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> scheduleBackdropCapture(24));
+
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
@@ -861,6 +1016,7 @@ public class MainActivity extends Activity {
                 t.isLoading = newProgress < 100;
                 if (tabId == tabModel.getActiveTabId()) {
                     refreshChrome();
+                    scheduleBackdropCapture(60);
                 }
             }
 
@@ -923,12 +1079,14 @@ public class MainActivity extends Activity {
                 }
                 if (tabId == tabModel.getActiveTabId()) {
                     refreshChrome();
+                    scheduleBackdropCapture(50);
                 }
             }
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 syncTabNavigationState(tabId, view, url);
+                scheduleBackdropCapture(40);
             }
 
             @Override
@@ -936,6 +1094,7 @@ public class MainActivity extends Activity {
                 TabModel.Tab t = tabModel.findById(tabId);
                 if (t != null) t.isLoading = false;
                 syncTabNavigationState(tabId, view, url);
+                scheduleBackdropCapture(50);
             }
 
             @Override
@@ -949,6 +1108,7 @@ public class MainActivity extends Activity {
                         getString(R.string.error_offline_title), desc, failed);
                 if (tabId == tabModel.getActiveTabId()) {
                     refreshChrome();
+                    scheduleBackdropCapture(0);
                 }
             }
 
@@ -963,6 +1123,7 @@ public class MainActivity extends Activity {
                         getString(R.string.error_tls_title), reason, failed);
                 if (tabId == tabModel.getActiveTabId()) {
                     refreshChrome();
+                    scheduleBackdropCapture(0);
                 }
             }
 
@@ -1011,6 +1172,7 @@ public class MainActivity extends Activity {
             recordPolicyBlock(tabId, ev);
             showActiveTab();
             refreshChrome();
+            scheduleBackdropCapture(0);
             return;
         }
         tabModel.clearError(tabId);
@@ -1104,9 +1266,9 @@ public class MainActivity extends Activity {
         boolean canBack = wv != null && wv.canGoBack();
         boolean canFwd = wv != null && wv.canGoForward();
         backBtn.setEnabled(canBack);
-        backBtn.setAlpha(canBack ? 1f : 0.42f);
+        backBtn.setAlpha(canBack ? 1f : 0.40f);
         forwardBtn.setEnabled(canFwd);
-        forwardBtn.setAlpha(canFwd ? 1f : 0.42f);
+        forwardBtn.setAlpha(canFwd ? 1f : 0.40f);
         tabsBtn.setImageDrawable(BrowserChromeIcons.tabCount(tabModel.count(), tokens.textPrimary));
 
         if (active.errorKind != TabModel.ErrorKind.NONE) {
@@ -1129,8 +1291,8 @@ public class MainActivity extends Activity {
         originBadge.setText(text);
         originBadge.setTextColor(accentColor);
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(MiOSGlassGeometry.withAlpha(accentColor, tokens.isDark ? 0.18f : 0.14f));
-        pill.setStroke(Math.max(1, Math.round(tokens.hairlinePx)), MiOSGlassGeometry.withAlpha(accentColor, 0.45f));
+        pill.setColor(MiOSGlassGeometry.withAlpha(accentColor, tokens.isDark ? 0.16f : 0.12f));
+        pill.setStroke(Math.max(1, Math.round(tokens.hairlinePx)), MiOSGlassGeometry.withAlpha(accentColor, 0.38f));
         pill.setCornerRadius(tokens.dp(99f));
         originBadge.setBackground(pill);
     }
@@ -1163,6 +1325,7 @@ public class MainActivity extends Activity {
 
     private void showTabSwitcher() {
         exitAddressEdit(true);
+        captureBackdropNow();
         rebuildTabSwitcherList();
         tabSwitcherOverlay.setVisibility(View.VISIBLE);
         applyWindowBlur(true);
@@ -1184,9 +1347,10 @@ public class MainActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(tokens.dp(14f), tokens.dp(12f), tokens.dp(8f), tokens.dp(12f));
-            row.setBackground(new MiOSGlassDrawable(tokens,
+            row.setBackground(new MiOSGlassLayerDrawable(
+                    row, root, tokens,
                     isActive ? MiOSGlassDrawable.Variant.ACTIVE_TAB : MiOSGlassDrawable.Variant.STANDARD,
-                    tokens.cornerRadiusSmPx, true));
+                    tokens.cornerRadiusSmPx, this));
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rlp.topMargin = tokens.dp(8f);
@@ -1213,7 +1377,7 @@ public class MainActivity extends Activity {
             sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
             sub.setTextColor(tab.errorKind != TabModel.ErrorKind.NONE ? tokens.error
                     : tab.lookalikeWarning ? tokens.warn
-                    : tab.isPortal ? tokens.ok : tokens.textSecondary);
+                    : tab.isPortal ? tokens.ok : tokens.info);
 
             meta.addView(title);
             meta.addView(sub);
@@ -1235,7 +1399,7 @@ public class MainActivity extends Activity {
             close.setMinimumWidth(tokens.touchTargetPx);
             close.setMinimumHeight(tokens.touchTargetPx);
             close.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.CLOSE, tokens.textPrimary));
-            close.setBackground(MiOSGlassDrawable.pill(tokens, MiOSGlassDrawable.Variant.SUBTLE));
+            close.setBackgroundColor(Color.TRANSPARENT);
 
             row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             row.addView(close);
@@ -1248,6 +1412,7 @@ public class MainActivity extends Activity {
                     showActiveTab();
                     refreshChrome();
                 }
+                scheduleBackdropCapture(32);
             });
             tabListContainer.addView(row);
         }
@@ -1255,6 +1420,7 @@ public class MainActivity extends Activity {
 
     private void showSettings() {
         exitAddressEdit(true);
+        captureBackdropNow();
         settingsUrlInput.setText(prefs.getPortalHomeUrl());
         settingsError.setVisibility(View.GONE);
         reducedTransparencySwitch.setChecked(prefs.isReducedTransparency());
@@ -1294,6 +1460,7 @@ public class MainActivity extends Activity {
         tokens = MiOSThemeTokens.resolve(this, mode, prefs.isReducedTransparency());
         applyThemeAndGlass();
         refreshChrome();
+        scheduleBackdropCapture(0);
     }
 
     private void updateThemeButtons() {
@@ -1312,25 +1479,19 @@ public class MainActivity extends Activity {
     private void applyWindowBlur(boolean open) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && getWindow() != null) {
             getWindow().setBackgroundBlurRadius(open && !tokens.reducedTransparency
-                    ? Math.max(12, tokens.dp(16f)) : 0);
+                    ? Math.max(16, tokens.dp(24f)) : 0);
         }
     }
 
     private String describeSslError(SslError error) {
         if (error == null) return "The server certificate could not be verified.";
         switch (error.getPrimaryError()) {
-            case SslError.SSL_UNTRUSTED:
-                return "The certificate authority is not trusted.";
-            case SslError.SSL_EXPIRED:
-                return "The server certificate has expired.";
-            case SslError.SSL_IDMISMATCH:
-                return "The certificate host name does not match this address.";
-            case SslError.SSL_NOTYETVALID:
-                return "The server certificate is not yet valid.";
-            case SslError.SSL_DATE_INVALID:
-                return "The certificate date is invalid.";
-            default:
-                return "The TLS certificate failed verification.";
+            case SslError.SSL_UNTRUSTED: return "The certificate authority is not trusted.";
+            case SslError.SSL_EXPIRED: return "The server certificate has expired.";
+            case SslError.SSL_IDMISMATCH: return "The certificate host name does not match this address.";
+            case SslError.SSL_NOTYETVALID: return "The server certificate is not yet valid.";
+            case SslError.SSL_DATE_INVALID: return "The certificate date is invalid.";
+            default: return "The TLS certificate failed verification.";
         }
     }
 

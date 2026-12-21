@@ -34,8 +34,13 @@ _HYPRGLASS_GLOBAL = {
     "bevel_shadow": 0.0,
     "specular_angle": 0.0,
     "refraction_strength": 0.0,
+    "refraction_flow": 0.6,
+    "refraction_spread": 0.85,
+    "lens_distortion": 0.8,
+    "edge_thickness": 0.12,
     "chromatic_aberration": 0.0,
     "glass_opacity": 1.0,
+    "adaptive_dim": 0.10,
 }
 _HYPRGLASS_GLASS = {
     "blur_strength": 1.0,
@@ -243,6 +248,12 @@ def resolve_glass(data: dict[str, Any], mode: str, palette: dict[str, str]) -> d
     out["fs_brand"] = pick_num((pstyle.get("fs_brand_px"),), 18.0)
     out["fs_h1"] = pick_num((pstyle.get("fs_h1_px"),), 26.0)
     out["gap_px"] = pick_int((pstyle.get("gap_px"),), 16)
+    blur_cfg = _table(decoration, "blur")
+    out["blur_noise"] = round(pick_num((blur_cfg.get("noise"),), 0.01), 4)
+    out["blur_vibrancy"] = round(pick_num((blur_cfg.get("vibrancy"),), 0.25), 4)
+    out["blur_contrast"] = round(pick_num((blur_cfg.get("contrast"),), 1.08), 4)
+    out["blur_brightness"] = round(pick_num((blur_cfg.get("brightness"),), 0.88), 4)
+    out["drawer_fill_pct"] = pick_int((shell.get("drawer_fill_opacity_pct"),), 55)
     return out
 
 
@@ -272,7 +283,7 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
         c_shade = _with_alpha(fg, glass["light_shade_mix_pct"] / 100.0)
         solid = _mix_hex(c_tint, c_page, glass["solid_mix_pct"])
         fill_tint = _with_alpha(c_tint, max(0.32, glass["fill_pct"] / 100.0))
-        raised_bg = _with_alpha(c_tint, min(0.92, glass["page_pct"] / 100.0 + 0.14))
+        raised_bg = _with_alpha(c_tint, max(0.24, glass["fill_pct"] / 100.0 + 0.08))
         dim_text = _mix_hex(c_text, c_page, glass["dim_mix_pct"])
         line = _with_alpha(c_text, max(0.14, glass["outline_pct"] / 100.0))
         hover = _with_alpha(c_text, glass["hover_pct"] / 100.0)
@@ -303,7 +314,7 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
         c_shade = _with_alpha("#0A0A0A", glass["shade_mix_pct"] / 100.0)
         solid = _mix_hex(c_tint, c_page, glass["solid_mix_pct"])
         fill_tint = _with_alpha(c_tint, glass["fill_pct"] / 100.0)
-        raised_bg = _with_alpha(_mix_hex(c_page, c_tint, 75.0), min(0.88, glass["page_pct"] / 100.0 + 0.14))
+        raised_bg = _with_alpha(_mix_hex(c_page, c_tint, 55.0), max(0.22, glass["fill_pct"] / 100.0 + 0.04))
         dim_text = _mix_hex(c_text, c_page, glass["dim_mix_pct"])
         line = _with_alpha(c_text, glass["outline_pct"] / 100.0)
         hover = _with_alpha(c_text, glass["hover_pct"] / 100.0)
@@ -346,7 +357,7 @@ def derive_theme_colors(palette: dict[str, str], glass: dict[str, Any], mode: st
         "mios_ok": c_ok,
         "mios_warn": c_warn,
         "mios_error": c_bad,
-        "mios_info": info,
+        "mios_info": _mix_hex(info, c_text, 48.0) if mode == "dark" else info,
         "mios_subtle": subtle,
         "mios_silver": silver,
         "mios_glass_fill": fill_tint,
@@ -429,6 +440,22 @@ def _render_glass_xml(glass: dict[str, Any], mode: str) -> str:
             f'    <item name="mios_specular_angle_deg" format="float" type="dimen">{_fmt_float(glass["specular_angle"])}</item>',
             f'    <item name="mios_chromatic_aberration" format="float" type="dimen">{_fmt_float(glass["chromatic_aberration"])}</item>',
             f'    <item name="mios_refraction_strength" format="float" type="dimen">{_fmt_float(glass["refraction_strength"])}</item>',
+            f'    <item name="mios_refraction_flow" format="float" type="dimen">{_fmt_float(glass["refraction_flow"])}</item>',
+            f'    <item name="mios_refraction_spread" format="float" type="dimen">{_fmt_float(glass["refraction_spread"])}</item>',
+            f'    <item name="mios_lens_distortion" format="float" type="dimen">{_fmt_float(glass["lens_distortion"])}</item>',
+            f'    <item name="mios_edge_thickness" format="float" type="dimen">{_fmt_float(glass["edge_thickness"])}</item>',
+            f'    <item name="mios_bevel_strength" format="float" type="dimen">{_fmt_float(glass["bevel_strength"])}</item>',
+            f'    <item name="mios_bevel_shadow" format="float" type="dimen">{_fmt_float(glass["bevel_shadow"])}</item>',
+            f'    <item name="mios_fresnel_strength" format="float" type="dimen">{_fmt_float(glass["fresnel_strength"])}</item>',
+            f'    <item name="mios_specular_strength" format="float" type="dimen">{_fmt_float(glass["specular_strength"])}</item>',
+            f'    <item name="mios_glass_opacity" format="float" type="dimen">{_fmt_float(glass["glass_opacity"])}</item>',
+            f'    <item name="mios_adaptive_dim" format="float" type="dimen">{_fmt_float(glass["adaptive_dim"])}</item>',
+            f'    <item name="mios_tint_alpha" format="float" type="dimen">{_fmt_float(glass["tint_alpha"])}</item>',
+            f'    <item name="mios_blur_noise" format="float" type="dimen">{_fmt_float(glass["blur_noise"])}</item>',
+            f'    <item name="mios_blur_vibrancy" format="float" type="dimen">{_fmt_float(glass["blur_vibrancy"])}</item>',
+            f'    <item name="mios_blur_contrast" format="float" type="dimen">{_fmt_float(glass["blur_contrast"])}</item>',
+            f'    <item name="mios_blur_brightness" format="float" type="dimen">{_fmt_float(glass["blur_brightness"])}</item>',
+            f'    <item name="mios_drawer_fill_pct" format="integer" type="integer">{glass["drawer_fill_pct"]}</item>',
         ])
     # Mode-specific optical terms
     lines.extend([

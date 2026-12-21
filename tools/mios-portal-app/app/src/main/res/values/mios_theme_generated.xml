@@ -5,7 +5,7 @@
     <color name="mios_system_bar_bg">#F2F1EF</color>
     <color name="mios_surface_tint">#F8F7F6</color>
     <color name="mios_surface_solid">#EFEDEB</color>
-    <color name="mios_surface_raised">#C2F8F7F6</color>
+    <color name="mios_surface_raised">#4CF8F7F6</color>
     <color name="mios_text_primary">#363450</color>
     <color name="mios_text_secondary">#656377</color>
     <color name="mios_link">#3D4A6E</color>
