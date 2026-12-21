@@ -62,7 +62,7 @@ QS.Scope {
         stdinEnabled: true
         stdout: SplitParser { onRead: data => bridge.handle(data) }
         // The bridge's own lines (state transitions and errors: flags and purpose, never field text) reach the journal.
-        stderr: SplitParser { onRead: data => console.log(data) }
+        stderr: SplitParser { onRead: data => console.info(data) }   // console.log is debug: Quickshell hides it
         onStarted: bridge.send({ visible: bridge.keyboardVisible })
         onExited: (code, status) => {
             if (code !== 0) console.warn("mios-inputd osk serve exited " + code)

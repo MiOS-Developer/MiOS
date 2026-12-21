@@ -275,7 +275,11 @@ QS.Scope {
     function oskQuery(purpose) {
         if (oskWindows.running || root.viewportHeight > 0) return
         oskWindows.purpose = purpose
-        oskWindows.command = ["hyprctl", "-j", purpose === "lift" ? "activewindow" : "clients"]
+        // The lift reads the monitors too: HyprlandMonitor.lastIpcObject carried no `reserved` on the PS5, so the window
+        // went up behind the top bar (y 0 instead of 44).
+        oskWindows.command = purpose === "lift"
+            ? ["sh", "-c", "printf '{\"window\":'; hyprctl -j activewindow; printf ',\"monitors\":'; hyprctl -j monitors; printf '}'"]
+            : ["hyprctl", "-j", "clients"]
         oskWindows.running = true
     }
     function oskPlace(address, r) {
@@ -287,12 +291,13 @@ QS.Scope {
         let data = null
         try { data = JSON.parse(text) } catch (e) { return }
         if (purpose === "lift") {
-            const w = data
+            const w = data && data.window
             const mon = root.hyprMonitor
             if (!w || !w.address || !w.floating || w.fullscreen || !mon || w.monitor !== mon.id) return
             if (!Array.isArray(w.at) || !Array.isArray(w.size)) return
-            const ipc = mon.lastIpcObject || {}
-            const top = root.monY + (Array.isArray(ipc.reserved) ? (ipc.reserved[1] || 0) : 0)
+            const m = (Array.isArray(data.monitors) ? data.monitors : []).find(x => x.id === mon.id)
+            if (!m || !Array.isArray(m.reserved)) return   // never guess the top bar's rows
+            const top = root.monY + (m.reserved[1] || 0)
             const bottom = root.monY + root.screen.height - dock.reserveExpectedNow()
             if (w.at[1] + w.size[1] <= bottom || bottom <= top) return
             const h = Math.min(w.size[1], bottom - top)
