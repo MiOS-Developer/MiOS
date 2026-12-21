@@ -3,6 +3,7 @@
 [workspace]
 members = [
     "miosd",
+    "mios-runtime",
     "mios-build",
     "mios-config",
     "mios-node",

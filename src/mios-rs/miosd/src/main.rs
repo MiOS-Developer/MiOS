@@ -2123,9 +2123,18 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // Before the async runtime starts, so a small ported daemon carries no worker threads.
+    #[cfg(unix)]
+    if let Some(rc) = mios_runtime::dispatch(&args) {
+        std::process::exit(rc);
+    }
+    run(args);
+}
+
+#[tokio::main]
+async fn run(args: Vec<String>) {
     let prog_name = args
         .first()
         .and_then(|a| std::path::Path::new(a).file_name())
