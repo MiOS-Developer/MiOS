@@ -5141,6 +5141,9 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = mios_agent_relay::front::dispatch(&args) {
+        std::process::exit(code);
+    }
     if args.get(1).is_some_and(|a| a == "--status-segment") {
         status_segment::main(&args);
         return;

@@ -5,7 +5,9 @@
 
 mod apply;
 mod bindmap;
+mod chooser;
 mod devices;
+mod feed;
 mod input;
 mod layout;
 mod model;
@@ -727,6 +729,10 @@ fn quiet_broken_pipe() {
 
 fn main() -> ExitCode {
     quiet_broken_pipe();
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(code) = chooser::dispatch(&argv) {
+        return ExitCode::from(code);
+    }
     if std::env::args().nth(1).as_deref() == Some("--workspace-monitor") {
         return workspace::run().map(ExitCode::from).unwrap_or(ExitCode::FAILURE);
     }

@@ -863,11 +863,8 @@ impl Drop for Restore {
         let _ = terminal::disable_raw_mode();
     }
 }
+/// Frames as JSON lines on stdin, from a monitor process that still feeds this view.
 pub fn run() -> io::Result<u8> {
-    terminal::enable_raw_mode()?;
-    let _restore = Restore;
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
-    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
@@ -878,13 +875,25 @@ pub fn run() -> io::Result<u8> {
             }
         }
     });
+    let start = std::env::var("MIOS_MONITOR_START").unwrap_or_default();
+    let journal = std::env::var_os("MIOS_MONITOR_JOURNAL");
+    show(rx, &start, journal.filter(|s| !s.is_empty()).map(Into::into))
+}
+/// Draw frames until the operator leaves or the sender goes away. START is agents, system or build.
+pub fn show(
+    rx: mpsc::Receiver<Value>,
+    start: &str,
+    journal: Option<std::path::PathBuf>,
+) -> io::Result<u8> {
+    terminal::enable_raw_mode()?;
+    let _restore = Restore;
+    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut ui = Ui::default();
-    ui.journal.path = std::env::var_os("MIOS_MONITOR_JOURNAL")
-        .filter(|s| !s.is_empty())
-        .map(Into::into);
-    let initial = match std::env::var("MIOS_MONITOR_START").as_deref() {
-        Ok("system") => 3,
-        Ok("build") => 4,
+    ui.journal.path = journal;
+    let initial = match start {
+        "system" => 3,
+        "build" => 4,
         _ => 2,
     };
     ui.page(initial);
