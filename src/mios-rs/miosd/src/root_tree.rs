@@ -490,6 +490,22 @@ fn is_hex(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn resolve_forge_url<F>(envf: &[(String, String)], lookup: F) -> Result<String, String>
+where
+    F: Fn(&[&str]) -> Result<String, String>,
+{
+    if let Some(v) = env_or_file("MIOS_URLS_FORGE", envf) {
+        return Ok(v);
+    }
+    if let Ok(v) = lookup(&["get", "urls.forge"]) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err("MIOS_URLS_FORGE does not resolve from the layered mios.toml SSOT".into())
+}
+
 fn git_init() -> Result<(), String> {
     let root = PathBuf::from(cred(&["get", "services.forge.root_path"])?);
     let store = PathBuf::from(cred(&["get", "paths.var_root_git_dir"])?);
@@ -501,7 +517,7 @@ fn git_init() -> Result<(), String> {
     }
     let repo = cred(&["get", "services.forge.initial_repo"])?;
     let envf = read_env_file("/etc/mios/install.env");
-    let forge_url = env_or_file("MIOS_URLS_FORGE", &envf).ok_or("MIOS_URLS_FORGE does not resolve from the layered mios.toml SSOT")?;
+    let forge_url = resolve_forge_url(&envf, cred)?;
     let mut staging: Option<PathBuf> = None;
     let res = git_init_inner(&root, &store, &source, &remote, &user, &repo, &forge_url, &mut staging);
     if let Some(s) = staging {
@@ -727,5 +743,22 @@ mod tests {
         assert!(forge_endpoint("http://u@127.0.0.1:3000").is_err());
         assert!(forge_endpoint("http://127.0.0.1").is_err());
         assert!(forge_endpoint("http://8.8.8.8:3000").is_err());
+    }
+
+    #[test]
+    fn forge_url_resolves_from_env_or_ssot_lookup() {
+        let envf = vec![("MIOS_URLS_FORGE".into(), "http://localhost:9400".into())];
+        let hit = resolve_forge_url(&envf, |_| Err("should not be called".into()));
+        assert_eq!(hit.unwrap(), "http://localhost:9400");
+
+        let empty_env: Vec<(String, String)> = Vec::new();
+        let ssot = resolve_forge_url(&empty_env, |args| {
+            assert_eq!(args, &["get", "urls.forge"]);
+            Ok("http://localhost:8400".into())
+        });
+        assert_eq!(ssot.unwrap(), "http://localhost:8400");
+
+        let missing = resolve_forge_url(&empty_env, |_| Ok(String::new()));
+        assert!(missing.is_err());
     }
 }

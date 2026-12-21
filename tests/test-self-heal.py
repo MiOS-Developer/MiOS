@@ -78,6 +78,19 @@ class TestMiosSelfHealGuard(unittest.TestCase):
         self.assertTrue(self.apply().get("skipped"))
         self.assertEqual([], self.commands)
 
+    def test_accept_socket_instance_is_skipped(self):
+        def accept_run(argv, **kwargs):
+            if argv[:2] == ["systemctl", "show"] and argv[-1] == "mios-rdp-priv.socket":
+                return subprocess.CompletedProcess(argv, 0, "Accept=yes\n")
+            return self.run_command(argv, **kwargs)
+
+        with patch.object(heal.subprocess, "run", side_effect=accept_run):
+            result = self.healer.process_unit("mios-rdp-priv@1-28695-21372_52793-0.service")
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual([], self.commands)
+        self.harvester.harvest.assert_not_called()
+        self.assertEqual({}, self.breaker.attempts)
+
     def test_failed_transient_diagnostic_is_not_replayed(self):
         self.states = [state(transient="yes")]
         result = self.healer.process_unit("mios-test.service")

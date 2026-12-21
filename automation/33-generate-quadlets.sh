@@ -50,6 +50,11 @@ generate_quadlets() {
 # MIOS_UNIT_GEN_BIN keep their meaning.
 generate_units() {
     UNIT_ROOT="${MIOS_ROOT:-$ROOT}"
+    if [[ -z "${MIOS_UNIT_DEST:-}" && -z "${MIOS_ROOT:-}" && -n "${CTX:-}" && "$ROOT" == "$CTX" \
+          && "$ROOT" != "/" && ( -f /run/.containerenv || -n "${container:-}" ) \
+          && -w /usr/lib/systemd/system ]]; then
+        UNIT_ROOT="/"
+    fi
     REF="${MIOS_UNIT_REF:-${SCRIPT_DIR}/../tools/mios-unit-ref.py}"
     DEST="${MIOS_UNIT_DEST:-${UNIT_ROOT}/usr/lib/systemd/system}"
 
