@@ -607,9 +607,10 @@ function miosPanelSheet() {
       overflow: hidden !important;
       border: none !important;
       background: linear-gradient(var(--mios-fill), var(--mios-fill)), var(--mios-tint) !important;
+      background-image: linear-gradient(${(@MIOS:desktop.hyprland.hyprglass.presets.mios.specular_angle@ + 180) % 360}deg, color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_bevel, "@MIOS:fg@")} ${Math.min(100, 100 * (1 + @MIOS:desktop.hyprland.hyprglass.config.edge_pass@) * @MIOS:desktop.hyprland.hyprglass.presets.mios.specular_strength@ * (miosGlassTheme.bevel_alpha ?? 1))}%, transparent), transparent var(--mios-edge-width)), linear-gradient(var(--mios-fill), var(--mios-fill)) !important;
       /* The page's light is limited first: the panel's text is as readable over a white page as over a dark one. */
       backdrop-filter: brightness(${1 / miosPanelOptions.pageLight}) brightness(${miosPanelOptions.pageLight}) blur(${blur}) saturate(var(--mios-glass-saturation, 1)) brightness(var(--mios-glass-brightness, 1)) contrast(var(--mios-glass-contrast, 1)) !important;
-      box-shadow: 0 0 calc(2 * ${spread}) ${spread} ${shadow} !important;
+      box-shadow: inset 0 0 var(--mios-edge-width) color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_fresnel, "@MIOS:subtle@")} ${Math.min(100, 100 * (1 + @MIOS:desktop.hyprland.hyprglass.config.edge_pass@) * @MIOS:desktop.hyprland.hyprglass.presets.mios.fresnel_strength@ * (miosGlassTheme.fresnel_alpha ?? 1))}%, transparent), 0 0 calc(2 * ${spread}) ${spread} ${shadow} !important;
       color: var(--mios-fg) !important;
       opacity: 1 !important;
       transform: none !important;
@@ -641,10 +642,7 @@ function miosPanelSheet() {
       inset: 0 !important;
       z-index: 1 !important;
       border: var(--mios-radius) solid transparent !important;
-      border-radius: var(--mios-radius) !important;
       border-image: url("${miosEdgeLight()}") @MIOS:desktop.hyprland.config.decoration.rounding@ stretch !important;
-      background: linear-gradient(${(@MIOS:desktop.hyprland.hyprglass.presets.mios.specular_angle@ + 180) % 360}deg, color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_bevel, "@MIOS:fg@")} ${Math.min(100, 100 * (1 + @MIOS:desktop.hyprland.hyprglass.config.edge_pass@) * @MIOS:desktop.hyprland.hyprglass.presets.mios.specular_strength@ * (miosGlassTheme.bevel_alpha ?? 1))}%, transparent), transparent var(--mios-edge-width)) border-box !important;
-      box-shadow: inset 0 0 var(--mios-edge-width) color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_fresnel, "@MIOS:subtle@")} ${Math.min(100, 100 * (1 + @MIOS:desktop.hyprland.hyprglass.config.edge_pass@) * @MIOS:desktop.hyprland.hyprglass.presets.mios.fresnel_strength@ * (miosGlassTheme.fresnel_alpha ?? 1))}%, transparent) !important;
       pointer-events: none !important;
     }
 
@@ -736,6 +734,7 @@ function miosPanelSheet() {
         --mios-fill: var(--mios-solid);
         --mios-tint: var(--mios-solid);
       }
+      [mios-side] { background: var(--mios-solid) !important; }
       [mios-side], .mios-ground, *, ::before, ::after {
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
