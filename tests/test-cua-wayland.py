@@ -59,6 +59,62 @@ class TestInvocationSessions(unittest.TestCase):
         self.stack.enter_context(patch.object(CU,"_toml_layered",return_value={"desktop":{"launch":{"overall_timeout_ms":3000}}}))
         self.stack.enter_context(patch.object(CU,"_executor_endpoint",return_value=""))
         self.stack.enter_context(patch.dict(CU.os.environ,{"MIOS_EXECUTION_SESSION":"","HYPRLAND_INSTANCE_SIGNATURE":"operator"}))
+    def test_unbound_wsl_input_does_not_cross_into_windows(self):
+        for discovery in (Mock(return_value=self.inventory),
+                          Mock(side_effect=RuntimeError("discovery failed"))):
+            with (patch.dict(CU.os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": ""}),
+                  patch.object(CU, "_is_wsl", return_value=True),
+                  patch.object(CU, "_invocation_inventory", discovery),
+                  patch.object(CU, "_delegate_pc_control") as windows,
+                  patch.object(CU, "_do_input") as linux,
+                  patch.object(sys, "argv", ["mios-computer-use", "type", "fixture"])):
+                with self.assertRaises(SystemExit):
+                    CU.main()
+                windows.assert_not_called()
+                linux.assert_not_called()
+
+    def test_explicit_local_wsl_input_never_dispatches_elsewhere(self):
+        for endpoint in ("", "http://fixture.invalid"):
+            with (self.subTest(endpoint=endpoint),
+                  patch.dict(CU.os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": ""}),
+                  patch.object(CU, "_is_wsl", return_value=True),
+                  patch.object(CU, "_have_wayland", return_value=False),
+                  patch.object(CU, "_executor_endpoint", return_value=endpoint),
+                  patch.object(CU, "_endpoint_up", return_value=True),
+                  patch.object(CU, "_route_remote") as remote,
+                  patch.object(CU, "_delegate_pc_control") as windows,
+                  patch.object(sys, "argv", ["mios-computer-use", "type", "fixture", "--local-session"])):
+                with self.assertRaises(SystemExit):
+                    CU.main()
+                remote.assert_not_called()
+                windows.assert_not_called()
+
+    def test_wsl_input_can_use_windows_when_no_linux_desktop_is_available(self):
+        empty = dict(self.inventory, sessions=[])
+        with (patch.dict(CU.os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": ""}),
+              patch.object(CU, "_is_wsl", return_value=True),
+              patch.object(CU, "_invocation_inventory", return_value=empty),
+              patch.object(CU, "_delegate_pc_control", return_value=7) as windows,
+              patch.object(CU, "_do_input") as linux,
+              patch.object(sys, "argv", ["mios-computer-use", "type", "fixture"])):
+            self.assertEqual(CU.main(), 7)
+            windows.assert_called_once_with("type", ["fixture"], False)
+            linux.assert_not_called()
+
+    def test_bound_local_wsl_input_does_not_retry_a_negative_verdict(self):
+        with (patch.dict(CU.os.environ, {"MIOS_EXECUTION_SESSION": "operator"}),
+              patch.object(CU, "_is_wsl", return_value=True),
+              patch.object(CU, "_have_wayland", return_value=True),
+              patch.object(CU, "_executor_endpoint", return_value="http://fixture.invalid"),
+              patch.object(CU, "_delegate_pc_control") as windows,
+              patch.object(CU, "_route_remote") as remote,
+              patch.object(CU, "_do_input", return_value=9) as linux,
+              patch.object(sys, "argv", ["mios-computer-use", "type", "fixture"])):
+            self.assertEqual(CU.main(), 9)
+            linux.assert_called_once_with("type", ["fixture"])
+            remote.assert_not_called()
+            windows.assert_not_called()
+
     def capture(self,call):
         import io,contextlib
         output=io.StringIO()
