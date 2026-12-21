@@ -35546,7 +35546,7 @@
     },
     {
       "path": "usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf",
-      "hint": "Give updater subprocesses a private session bus.",
+      "hint": "Give updater subprocesses a private session bus. An image installed from local storage has",
       "related": [],
       "functions": [],
       "doc": null,
