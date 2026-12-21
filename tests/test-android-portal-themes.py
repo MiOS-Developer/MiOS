@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# AI-hint: Tests for the Android MiOS Portal SSOT theme, glass physics, brand, and icon generator.
+# AI-related: tools/render-android-portal-themes.py, usr/share/mios/mios.toml, tools/mios-portal-app/
+import contextlib
+import copy
+import io
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+gen = runpy.run_path(str(ROOT / "tools/render-android-portal-themes.py"))
+resolver = gen["mios_toml"]
+render_all = gen["render_all"]
+resolve_palette = gen["resolve_palette"]
+resolve_glass = gen["resolve_glass"]
+glass_frost = gen["glass_frost"]
+
+
+class AndroidPortalThemes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = resolver.vendor_tree(str(ROOT))
+
+    def test_frost_formula_matches_desktop_portal(self):
+        # 4 * 0.25 * sqrt(2) == 1.4142 (matches portal_home.glass_frost)
+        self.assertEqual(glass_frost(0.25, 2.0), 1.4142)
+        self.assertEqual(glass_frost(0.0, 3.0), 0.0)
+        # Iterations clamped to [1, 5]
+        self.assertEqual(glass_frost(1.0, 0.2), 4.0)
+        self.assertEqual(glass_frost(1.0, 99.0), round(4.0 * (5.0 ** 0.5), 4))
+
+    def test_generated_xml_schema_and_brand(self):
+        files = render_all(self.data, root=ROOT, include_icons=False)
+        self.assertIn("values/mios_theme_generated.xml", files)
+        self.assertIn("values-night/mios_theme_generated.xml", files)
+        self.assertIn("values/mios_glass_generated.xml", files)
+        self.assertIn("values-night/mios_glass_generated.xml", files)
+        self.assertIn("values/mios_brand_generated.xml", files)
+
+        brand = ET.fromstring(files["values/mios_brand_generated.xml"])
+        strings = {el.attrib["name"]: el.text for el in brand.findall("string")}
+        self.assertEqual(strings["app_name"], self.data["desktop"]["portal"]["gecko"]["name"])
+        self.assertEqual(strings["app_short_name"], self.data["desktop"]["portal"]["gecko"]["short_name"])
+
+        light_root = ET.fromstring(files["values/mios_theme_generated.xml"])
+        dark_root = ET.fromstring(files["values-night/mios_theme_generated.xml"])
+        light_colors = {el.attrib["name"]: el.text for el in light_root.findall("color")}
+        dark_colors = {el.attrib["name"]: el.text for el in dark_root.findall("color")}
+        self.assertNotEqual(light_colors["mios_page_bg"], dark_colors["mios_page_bg"])
+        self.assertNotEqual(light_colors["mios_text_primary"], dark_colors["mios_text_primary"])
+        for name in ("mios_glass_fill", "mios_glass_tint", "mios_glass_outline",
+                     "mios_glass_specular", "mios_glass_bevel_light", "mios_glass_bevel_shadow",
+                     "mios_glass_fresnel", "mios_glass_chroma_top", "mios_glass_elevation_shadow",
+                     "mios_backdrop_glow_panel", "mios_backdrop_glow_ok"):
+            self.assertIn(name, light_colors)
+            self.assertIn(name, dark_colors)
+            self.assertRegex(light_colors[name], r"^#([0-9A-F]{6}|[0-9A-F]{8})$")
+            self.assertRegex(dark_colors[name], r"^#([0-9A-F]{6}|[0-9A-F]{8})$")
+
+    def test_named_palette_and_corner_power_flow_through(self):
+        data = copy.deepcopy(self.data)
+        data["theme"]["palette_name"] = "custom"
+        data["theme"]["palettes"] = {
+            "custom": {
+                "bg": "#111827",
+                "fg": "#F9FAFB",
+                "canvas": "#111827",
+                "accent": "#1F2937",
+                "cursor": "#F59E0B",
+                "success": "#10B981",
+                "warning": "#F59E0B",
+                "error": "#EF4444",
+                "info": "#3B82F6",
+                "muted": "#6B7280",
+                "subtle": "#9CA3AF",
+                "silver": "#F3F4F6",
+                "light": {"bg": "colors.silver", "fg": "colors.bg", "canvas": "colors.silver"},
+            }
+        }
+        resolver.apply_named_palette(data)
+        data["theme"]["shell"]["corner_power"] = 3.2
+        dark_pal = resolve_palette(data, "dark")
+        light_pal = resolve_palette(data, "light")
+        self.assertEqual(dark_pal["bg"], "#111827")
+        self.assertEqual(light_pal["bg"], "#F3F4F6")
+        glass = resolve_glass(data, "dark", dark_pal)
+        self.assertEqual(glass["corner_power"], 3.2)
+
+    def test_invalid_inputs_rejected_without_partial_write(self):
+        with self.assertRaises(ValueError):
+            resolve_palette(self.data, "sepia")
+        bad = copy.deepcopy(self.data)
+        bad["theme"]["palette"]["dark"]["bg"] = "not-a-color"
+        with self.assertRaises(ValueError):
+            resolve_palette(bad, "dark")
+        same = copy.deepcopy(self.data)
+        same["theme"]["palette"]["dark"]["fg"] = same["colors"]["bg"]
+        with self.assertRaises(ValueError):
+            resolve_palette(same, "dark")
+
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            main = gen["main"]
+            self.assertEqual(main(["--out", folder, "--no-icons"]), 0)
+            self.assertEqual(main(["--out", folder, "--no-icons", "--check"]), 0)
+            target = Path(folder) / "values/mios_theme_generated.xml"
+            target.write_text("<broken/>")
+            self.assertEqual(main(["--out", folder, "--no-icons", "--check"]), 1)
+            with patch.object(resolver, "vendor_tree", return_value=bad):
+                self.assertEqual(main(["--out", folder, "--no-icons"]), 1)
+            self.assertEqual(target.read_text(), "<broken/>")
+
+    def test_committed_portal_app_res_matches_ssot(self):
+        res_dir = ROOT / "tools/mios-portal-app/app/src/main/res"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gen["main"](["--out", str(res_dir), "--check"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

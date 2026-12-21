@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MiOS" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/mios_system_bar_bg</item>
+        <item name="android:navigationBarColor">@color/mios_system_bar_bg</item>
+        <item name="android:windowBackground">@color/mios_page_bg</item>
+        <item name="android:colorAccent">@color/mios_accent</item>
+        <item name="android:textColorPrimary">@color/mios_text_primary</item>
+        <item name="android:textColorSecondary">@color/mios_text_secondary</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
