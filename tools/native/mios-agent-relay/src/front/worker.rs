@@ -435,4 +435,223 @@ mod tests {
             "f96a9e720b6ae5a19cfc2e1375d5170f841d03e1db51722b83a1e25b48a01719"
         );
     }
+
+    const LEASED: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The calls of one head session: (witnessed and leased, tool, arguments, what the relay does).
+    fn steps(revision: &str) -> Vec<(bool, &'static str, Json, &'static str)> {
+        let ask = obj! {
+            "request_id" => "r1", "generation" => "g1", "worker_id" => "w1", "task_id" => "t1",
+            "agent" => "codex", "worktree" => "auto", "revision" => revision, "task" => "Say hello",
+        };
+        let other = |n: &str| {
+            let ids = obj! { "request_id" => format!("r{n}"), "worker_id" => format!("w{n}") };
+            ask.clone().with(&ids)
+        };
+        vec![
+            (false, SELF, obj! {}, ""),
+            (false, SELF, obj! { "x" => 1 }, ""),
+            (false, ADOPT, obj! {}, ""),
+            (false, CONTEXT, obj! {}, ""),
+            (false, LAUNCH, ask.clone(), ""),
+            (true, CONTEXT, obj! { "x" => 1 }, ""),
+            (true, CONTEXT, obj! {}, ""),
+            (true, ADOPT, obj! {}, ""),
+            (true, "mios_nothing", obj! {}, ""),
+            (
+                true,
+                LAUNCH,
+                ask.clone().with(&obj! { "head_token" => "wrong" }),
+                "",
+            ),
+            (true, LAUNCH, ask.clone(), ""),
+            (true, LAUNCH, ask.clone(), ""),
+            (
+                true,
+                LAUNCH,
+                ask.clone().with(&obj! { "task" => "Changed" }),
+                "",
+            ),
+            (true, LAUNCH, other("2"), "hide"),
+            (true, LAUNCH, other("3"), "break"),
+            (
+                true,
+                LAUNCH,
+                other("4").with(&obj! { "agent" => "nobody" }),
+                "",
+            ),
+            (true, LAUNCH, other("5"), "expire"),
+            (true, STATUS, obj! {}, ""),
+            (true, STATUS, obj! { "launch_id" => "x" }, ""),
+            (true, STATUS, obj! { "launch_id" => "0".repeat(64) }, ""),
+            (true, STATUS, obj! { "launch_id" => "R3" }, ""),
+            (true, STOP_WORKER, obj! {}, ""),
+        ]
+    }
+
+    /// Runs inside the pane that `a_head_session_answers_as_the_python_did` opens.
+    #[test]
+    #[ignore = "needs the pane the next test makes"]
+    fn drive() {
+        let dir = std::path::PathBuf::from(env("WORKER_FIXTURE").unwrap());
+        let revision = std::fs::read_to_string(dir.join("revision")).unwrap();
+        let mut answers: Vec<Json> = Vec::new();
+        for (leased, name, mut args, relay) in steps(&revision) {
+            set_verified_workspace(leased.then(|| "workspace_head".into()));
+            if leased {
+                let head = answers[3].s("head_id").to_owned();
+                let key = (
+                    head,
+                    "g1".into(),
+                    dir.join("mux").to_string_lossy().into_owned(),
+                    "%0".into(),
+                );
+                lock(&mail::HEAD_LEASES).insert(key, LEASED.into());
+            }
+            if args.s("launch_id") == "R3" {
+                args = obj! { "launch_id" => answers[14].s("launch_id") };
+            }
+            std::fs::write(dir.join("mode"), relay).unwrap();
+            answers.push(call(name, &args));
+        }
+        std::fs::write(
+            dir.join("answers.part"),
+            Json::List(answers).dumps(false, true),
+        )
+        .unwrap();
+        std::fs::rename(dir.join("answers.part"), dir.join("answers")).unwrap();
+    }
+
+    #[test]
+    fn a_head_session_answers_as_the_python_did() {
+        if which("tmux").is_none() || which("git").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mios-worker-{}", token_hex(6).unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let here = dir.to_string_lossy().into_owned();
+        let script = r#"set -e; chmod 700 .; mkdir bin head state cli cli/npm cli/npm/bin
+git init -q -b main head
+GIT_AUTHOR_DATE='@0 +0000' GIT_COMMITTER_DATE='@0 +0000' git -C head -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+git -C head rev-parse HEAD | tr -d '\n' > revision
+cat > bin/relay <<'S'
+#!/bin/sh
+cd "$WORKER_FIXTURE"; ask=$(cat); mode=$(cat mode)
+case "$1$ask" in
+  --state*) [ "$mode" != expire ] || { echo '{"ok":false,"error":"expired"}'; exit 1; }
+    id=$(printf %s "$ask" | sed 's/.*"agent_id": *"\([^"]*\)".*/\1/'); result="{\"agent_id\":\"$id\",\"messages\":[]}" ;;
+  *launch-context*) result='{"managed":true,"head":"%0","window":"@0","generation":"g1","visible":true}' ;;
+  *launch-worker*) [ "$mode" != break ] || { echo '{"ok":false,"error":"broken"}'; exit 1; }
+    result='{"managed":true,"pane":"%5"}' ;;
+  *) result='{"managed":true}'; [ "$mode" != hide ] || result='{"managed":false}' ;;
+esac
+printf '{"ok":true,"result":%s}\n' "$result"
+S
+printf '#!/bin/sh\necho "me:x:0:0::%s:/bin/sh"\n' "$PWD" > bin/getent
+printf '#!/bin/sh\n' > cli/npm/bin/codex; chmod 755 bin/* cli/npm/bin/codex
+cat > mios.toml <<S
+[mcp.agents]
+binary = "$PWD/bin/relay"
+[agent_cli]
+linux_prefix = "$PWD/cli"
+[mcp.tmux.workspace.worktrees]
+root = "$PWD/trees"
+S
+tmux -f /dev/null -S "$PWD/mux" new-session -d -x 80 -y 24 -c "$PWD/head" "$RUN; sleep 60"
+tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p -t %0 @mios-agent-role head \; wait-for -S tagged
+"#;
+        let exe = std::env::current_exe().unwrap();
+        let run = format!(
+            "tmux -S {here}/mux wait-for tagged; {} --ignored --exact front::worker::tests::drive >{here}/log 2>&1",
+            exe.display()
+        );
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script]).current_dir(&dir).env_clear();
+        let path = format!("{here}/bin:{}", std::env::var("PATH").unwrap());
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        for (key, value) in [
+            ("RUN", run.as_str()),
+            ("PATH", &path),
+            ("HOME", &here),
+            ("WORKER_FIXTURE", &here),
+            ("XDG_CONFIG_HOME", &here),
+            ("XDG_STATE_HOME", &here),
+            ("MIOS_AGENT_RELAY_STATE", &format!("{here}/state")),
+            ("MIOS_VENDOR_TOML", vendor),
+            ("MIOS_HOST_TOML", ""),
+            ("MIOS_USER_TOML", &format!("{here}/mios.toml")),
+        ] {
+            cmd.env(key, value);
+        }
+        let made = capture(cmd, None, std::time::Duration::from_secs(20)).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while made.code == 0 && !dir.join("answers").exists() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let answers = std::fs::read_to_string(dir.join("answers"));
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        let mut kept = String::new();
+        for entry in std::fs::read_dir(dir.join("state/worker-launches"))
+            .into_iter()
+            .flatten()
+        {
+            kept += &std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
+        }
+        let _ = tmux(&format!("{here}/mux"), &["kill-server"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let answers = answers.unwrap_or_else(|_| panic!("{}{log}", text(&made.stderr)));
+        assert!(!kept.is_empty() && !kept.contains(LEASED));
+        let Ok(Json::List(answers)) = Json::parse(&answers) else {
+            panic!("{log}");
+        };
+        // The Python launcher's own answers to these calls on this fixture.
+        let brief = |a: &Json| match (a.s("state"), a.s("blocker")) {
+            ("blocked", code) if !a.has("launch_id") => code.to_owned(),
+            (state, code) => format!("{state} {code} {}", a.is_true("duplicate")),
+        };
+        assert_eq!(
+            answers.iter().map(brief).collect::<Vec<_>>(),
+            [
+                "worker_context_unavailable",
+                "invalid_worker_context_arguments",
+                "verified_head_required",
+                "  false",
+                "invalid_launch_arguments",
+                "invalid_context_arguments",
+                "  false",
+                "invalid_adopt_arguments",
+                "unknown_worker_tool",
+                "head_registration_required",
+                "admitted  false",
+                "admitted  true",
+                "request_id_conflict",
+                "blocked workspace_not_visible false",
+                "outcome_unknown post_dispatch_outcome_unknown false",
+                "harness_not_catalogued",
+                "head_relay_auth_required",
+                "invalid_status_arguments",
+                "invalid_launch_id",
+                "receipt_not_in_workspace",
+                "outcome_unknown post_dispatch_outcome_unknown false",
+                "invalid_worker_stop_arguments",
+            ]
+        );
+        assert_eq!(
+            answers[6].rows()[3..]
+                .iter()
+                .map(|row| row.1.dumps(false, true))
+                .collect::<Vec<_>>(),
+            [
+                r#"["codex"]"#.to_owned(),
+                format!("\"{here}/head\""),
+                r#""b48aabd96c3cda99d45c42de387a381d0a92991e""#.into(),
+                "true".into(),
+                "true".into(),
+            ]
+        );
+        assert!(!answers[3].is_true("witnessed") && answers[3].list("missing_tools").len() == 2);
+    }
 }
