@@ -574,10 +574,15 @@ def _do_input(action: str, args: list[str]) -> int:
         else:
             _die(f"input backend '{backend}' init failed: {e}")
     try:
-        dev.dispatch(action, args)
+        pointer_position = dev.dispatch(action, args)
+    except ValueError as error:
+        _die(str(error))
     finally:
         dev.close()
-    print(json.dumps({"ok": True, "action": action, "backend": backend}))
+    receipt = {"ok": True, "action": action, "backend": backend}
+    if pointer_position in ("already_positioned", "position_observed"):
+        receipt["pointer_position"] = pointer_position
+    print(json.dumps(receipt))
     return 0
 
 
@@ -639,12 +644,16 @@ class _InputUinput:
         self._syn()
 
     def dispatch(self, action, a):
-        if action == "mouse-move":
-            self._move(a[0], a[1])
-        elif action == "click":
-            self._move(a[0], a[1]); self._btn(a[2] if len(a) > 2 else "left")
-        elif action == "double-click":
-            self._move(a[0], a[1]); self._btn("left"); self._btn("left")
+        if action in ("mouse-move", "click", "double-click"):
+            if len(a) < 2:
+                raise ValueError("Pointer action requires x and y")
+            position = self._move(a[0], a[1])
+            if action == "click":
+                self._btn(a[2] if len(a) > 2 else "left")
+            elif action == "double-click":
+                self._btn("left")
+                self._btn("left")
+            return position
         elif action == "type":
             self._type(" ".join(a))
         elif action == "key":
