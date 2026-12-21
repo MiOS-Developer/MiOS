@@ -65,10 +65,14 @@ def certificate(folder, name):
 
 
 def voters(view):
-    """The three machines that vote, or [] while the login database stays in script mode. The same rule as mios-k3s
-    (ADR-0032): the first three of [k3s].machines once it has three. Patroni needs all three to hold the database."""
+    """The three machines that vote, or [] while the login database stays in script mode. Only with
+    [shared_login].use_patroni = true; then the same rule as mios-k3s (ADR-0032): the first three of [k3s].machines once it
+    has three. Patroni needs all three to hold the database."""
+    login = view.get("shared_login") or {}
+    if login.get("use_patroni") is not True:    # script mode until [shared_login].use_patroni says otherwise
+        return []
     cluster = list((view.get("k3s") or {}).get("machines") or [])[:3]
-    machines = (view.get("shared_login") or {}).get("machines") or {}
+    machines = login.get("machines") or {}
     return cluster if len(cluster) == 3 and all(name in machines for name in cluster) else []
 
 
