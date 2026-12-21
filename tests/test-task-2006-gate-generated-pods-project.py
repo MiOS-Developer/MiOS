@@ -211,6 +211,38 @@ class PodsProjectToK3s(unittest.TestCase):
         self.t.edit("k3s.pod_projection.not_projected", rf'^"?{re.escape(member)}"?[ \t]*=.*\n', "")
         self.fails_naming(member, "is not declared")
 
+    def test_every_shared_name_is_placed_and_the_clean_tree_places_all_of_them(self):
+        k3s = self.t.cfg["k3s"]
+        placed = ([w["tailscale_service"] for w in k3s["workloads"].values()] + list(k3s["per_blade"])
+                  + [r["service"] for r in k3s["stateful"].values() if isinstance(r, dict) and "service" in r])
+        shared = [n for n, v in self.t.cfg["tailscale"]["services"].items() if isinstance(v, dict)]
+        self.assertEqual(sorted(n for n in placed if n in shared), sorted(shared), "each shared name is placed exactly once")
+        # Taking a per-Blade name out of its table leaves it placed nowhere.
+        name = next(iter(k3s["per_blade"]))
+        self.t.edit("k3s.per_blade", rf"^{re.escape(name)}[ \t]*=.*\n", "")
+        code, out = self.t.gen("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"shared name {name} is placed nowhere", out)
+
+    def test_a_per_blade_name_is_refused_as_a_workload(self):
+        k3s = self.t.cfg["k3s"]
+        name = next(iter(k3s["per_blade"]))
+        # Both kinds of record are refused: the one that renders and one that does not yet.
+        records = [self.t.workload, next(w for w, r in k3s["workloads"].items() if not r["image_key"])]
+        for record in records:
+            tree = Tree(self)
+            tree.edit(f"k3s.workloads.{record}", r'^(tailscale_service[ \t]*=[ \t]*)".*"', rf'\1"{name}"')
+            code, out = tree.gen("--check")
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"k3s.workloads.{record}: shared name {name} is per-Blade", out)
+
+    def test_a_record_that_does_not_render_says_why(self):
+        record = next(w for w, r in self.t.cfg["k3s"]["workloads"].items() if not r["image_key"])
+        self.t.edit(f"k3s.workloads.{record}", r"^not_rendered[ \t]*=.*\n", "")
+        code, out = self.t.gen("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"k3s.workloads.{record}: image_key is empty, so not_rendered must say why", out)
+
     def test_the_checkout_is_never_changed(self):
         before = (ROOT / SSOT).read_bytes()
         self.t.move_port(self.t.ports_of(self.t.rendered)[-1])
