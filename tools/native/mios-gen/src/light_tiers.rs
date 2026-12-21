@@ -355,10 +355,35 @@ pub struct TierEntry {
     pub need_mib: u64,
     pub min_ram_mib: u64,
     pub enable: bool,
+    /// Heavy rows: never picked on an APU, the floor fallback included; only a pin selects it there.
+    pub discrete_only: bool,
     /// [llamacpp.gguf."<model_file>"].family.
     pub family: String,
     /// Optional fraction of detected CPUs (cpu_node tiers) scaled at start.
     pub threads_fraction: Option<f64>,
+}
+
+/// Every file of the GGUF `file` names: all shards of a split set (name-00001-of-0000N.gguf),
+/// or just the file itself.
+pub fn gguf_files(file: &str) -> Vec<String> {
+    let five = |s: &str| (s.len() == 5).then(|| s.parse::<u32>().ok()).flatten();
+    let split = file.strip_suffix(".gguf").and_then(|stem| {
+        let (rest, total) = stem.rsplit_once("-of-")?;
+        let (base, shard) = rest.rsplit_once('-')?;
+        let (shard, total) = (five(shard)?, five(total)?);
+        (1..=total).contains(&shard).then_some((base, total))
+    });
+    match split {
+        Some((base, total)) => (1..=total)
+            .map(|n| format!("{base}-{n:05}-of-{total:05}.gguf"))
+            .collect(),
+        None => vec![file.to_owned()],
+    }
+}
+
+/// Whether the GGUF is complete under `models`: a split set needs every shard.
+fn on_disk(models: &Path, file: &str) -> bool {
+    gguf_files(file).iter().all(|f| models.join(f).is_file())
 }
 
 pub fn tier_entries(data: &Value, lane: &str) -> Result<Vec<TierEntry>, String> {
@@ -394,6 +419,12 @@ pub fn tier_entries(data: &Value, lane: &str) -> Result<Vec<TierEntry>, String> 
                     None => 0,
                 },
                 enable: row.get("enable").and_then(Value::as_bool).unwrap_or(true),
+                discrete_only: match row.get("discrete_only") {
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| format!("{ctx}.discrete_only must be a boolean"))?,
+                    None => false,
+                },
                 family,
                 threads_fraction: match row.get("threads_fraction") {
                     Some(_) => {
@@ -966,15 +997,21 @@ pub fn plan(
             None
         }
     };
+    let heavy_pin = pin("heavy");
+    let mut heavy_rows = tier_entries(data, "heavy")?;
+    if measured.gpu.as_ref().is_some_and(|g| g.apu) {
+        // The pinned row stays: choose() takes it or, when it is unusable, can never pick it.
+        heavy_rows.retain(|e| !e.discrete_only || e.name == heavy_pin);
+    }
     let heavy = match budget {
         Some(budget) => choose(
             "heavy",
-            &tier_entries(data, "heavy")?,
+            &heavy_rows,
             budget,
             ram,
             present,
             None,
-            &pin("heavy"),
+            &heavy_pin,
             notes,
         ),
         None => LaneChoice {
@@ -1159,7 +1196,7 @@ pub fn run_model_tier(root: &Path, lane: &str, apply: bool) -> Result<Json, Stri
         "llamacpp",
     )?;
     let models = root.join(models_dir.trim_start_matches('/'));
-    let present = |file: &str| models.join(file).is_file();
+    let present = |file: &str| on_disk(&models, file);
     let plan = plan(&data, &measured, &present)?;
     let choice = if lane == "heavy" {
         &plan.heavy
@@ -1306,11 +1343,14 @@ pub fn tool_safe_violations(data: &Value, source_map: &str) -> Result<Vec<String
                 ));
             }
             judge(&mut out, &what, &e.model_file, embedding);
-            if e.enable && !fetched.contains(&e.model_file) {
-                out.push(format!(
-                    "{what}: {} is in neither [[ai.firstboot_models]] nor [llamacpp].bake_models, so no host can select it",
-                    e.model_file
-                ));
+            if e.enable {
+                for file in gguf_files(&e.model_file) {
+                    if !fetched.contains(&file) {
+                        out.push(format!(
+                            "{what}: {file} is in neither [[ai.firstboot_models]] nor [llamacpp].bake_models, so no host can select it"
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1579,6 +1619,7 @@ mod tier_tests {
             need_mib,
             min_ram_mib: 0,
             enable: true,
+            discrete_only: false,
             family: family.into(),
             threads_fraction: None,
         }
@@ -1732,22 +1773,163 @@ mod tier_tests {
     }
 
     #[test]
-    fn a_24gb_dgpu_host_avoids_loading_one_gguf_twice() {
+    fn a_dgpu_host_avoids_loading_one_gguf_twice() {
         let d = with_engine("llamacpp");
-        let m = Measured {
-            ram_mib: 32100,
-            cpus: 16,
-            gpu: gpu(GpuKind::Cuda, 24564, 0, false),
+        let on = |vram_mib: u64| {
+            let m = Measured {
+                ram_mib: 32100,
+                cpus: 16,
+                gpu: gpu(GpuKind::Cuda, vram_mib, 0, false),
+            };
+            plan(&d, &m, &all_present).unwrap()
         };
-        let p = plan(&d, &m, &all_present).unwrap();
-        // heavy: 22772 -> gpu-24g (gpt-oss 128k); the cpu-node's biggest fit, ram-32g, is gpt-oss
-        // too, so the family mix takes ram-20g (LFM2.5-8B-A1B, lfm)
+        // 16 GB card: 14588 -> gpu-24g (gpt-oss 128k); the cpu-node's biggest fit, ram-32g, is
+        // gpt-oss too, so the family mix takes ram-20g (LFM2.5-8B-A1B, lfm)
+        let p = on(16380);
         assert_eq!(
             pick(&p),
             (Some("gpu-24g".into()), Some("ram-20g".into())),
             "{:?}",
             p
         );
+        // 24 GB card: 22772 -> gpu-24g-dense (Muse), so the cpu-node may keep ram-32g (gpt-oss)
+        let p = on(24564);
+        assert_eq!(
+            pick(&p),
+            (Some("gpu-24g-dense".into()), Some("ram-32g".into())),
+            "{:?}",
+            p
+        );
+    }
+
+    fn heavy_on(d: &Value, ram_mib: u64, gpu: Option<GpuMeasure>) -> TierEntry {
+        let m = Measured {
+            ram_mib,
+            cpus: 16,
+            gpu,
+        };
+        plan(d, &m, &all_present).unwrap().heavy.entry.unwrap()
+    }
+
+    #[test]
+    fn each_dgpu_class_gets_its_heavy_row() {
+        let d = with_engine("llamacpp");
+        for (vram, want) in [
+            (6144, "gpu-4g"), // 4352 usable
+            (8192, "gpu-6g"),
+            (12282, "gpu-10g"),
+            (16380, "gpu-24g"),
+            (24564, "gpu-24g-dense"),
+            (32607, "gpu-32g-dense"),
+        ] {
+            let e = heavy_on(&d, 65000, gpu(GpuKind::Cuda, vram, 0, false));
+            assert_eq!(e.name, want, "{vram} MiB");
+            assert_eq!(e.family == "muse", vram > 20000, "{vram} MiB");
+        }
+    }
+
+    #[test]
+    fn an_apu_never_gets_a_discrete_only_row_unless_pinned() {
+        let mut d = with_engine("llamacpp-vulkan");
+        // 64 GB: share 25720 covers the Q4 row; 128 GB: share 51400 covers the Q8 one.
+        for (ram, gtt) in [(64300, 32150), (128500, 64250)] {
+            let apu = gpu(GpuKind::Vulkan, 512, gtt, true);
+            assert_eq!(heavy_on(&d, ram, apu.clone()).name, "gpu-24g", "{ram}");
+            // The same budget on a dGPU does take it.
+            let dgpu = gpu(GpuKind::Vulkan, gtt, 0, false);
+            assert_eq!(heavy_on(&d, ram, dgpu).family, "muse", "{ram}");
+        }
+        // Nothing fits and only a discrete_only GGUF is on disk: no floor fallback to it.
+        let m = Measured {
+            ram_mib: 4096,
+            cpus: 4,
+            gpu: gpu(GpuKind::Vulkan, 512, 2048, true),
+        };
+        let muse = |f: &str| f.starts_with("Muse-");
+        assert!(plan(&d, &m, &muse).unwrap().heavy.entry.is_none());
+        // A pin selects it; a pin whose GGUF is missing falls back to the ordinary pick.
+        d["llamacpp"]["tier_pin"]["heavy"] = Value::String("gpu-24g-dense".into());
+        let apu = gpu(GpuKind::Vulkan, 512, 32150, true);
+        assert_eq!(heavy_on(&d, 64300, apu.clone()).name, "gpu-24g-dense");
+        let m = Measured {
+            ram_mib: 64300,
+            cpus: 16,
+            gpu: apu,
+        };
+        let p = plan(&d, &m, &|f| !muse(f)).unwrap();
+        assert_eq!(p.heavy.entry.unwrap().name, "gpu-24g");
+        assert!(!p.heavy.pinned);
+        // Only a boolean is a discrete_only.
+        d["llamacpp"]["tiers"]["heavy"][0]
+            .as_table_mut()
+            .unwrap()
+            .insert("discrete_only".into(), Value::String("yes".into()));
+        assert!(tier_entries(&d, "heavy")
+            .unwrap_err()
+            .contains("discrete_only"));
+    }
+
+    #[test]
+    fn a_split_gguf_is_present_only_with_every_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = "big-00001-of-00003.gguf";
+        assert_eq!(gguf_files(first).len(), 3);
+        for n in 1..=3 {
+            assert!(!on_disk(dir.path(), first), "{n}");
+            fs::write(dir.path().join(format!("big-0000{n}-of-00003.gguf")), "x").unwrap();
+        }
+        assert!(on_disk(dir.path(), first));
+
+        // The lane itself: a set short of one shard is passed over for the next row down.
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("usr/share/mios/llamacpp/models");
+        fs::create_dir_all(&models).unwrap();
+        fs::create_dir_all(root.path().join("proc")).unwrap();
+        fs::write(root.path().join("proc/meminfo"), "MemTotal: 65843200 kB\n").unwrap();
+        let mut d = vendor();
+        let facts = d["llamacpp"]["gguf"]["Qwen3.6-35B-A3B-Q8_0.gguf"].clone();
+        let gguf = d["llamacpp"]["gguf"].as_table_mut().unwrap();
+        gguf.insert(first.into(), facts);
+        let rows = d["llamacpp"]["tiers"]["cpu_node"].as_array_mut().unwrap();
+        rows.last_mut().unwrap()["model_file"] = Value::String(first.into());
+        let floor = rows[0]["model_file"].as_str().unwrap().to_owned();
+        let ssot = root.path().join("usr/share/mios/mios.toml");
+        fs::write(ssot, toml::to_string(&d).unwrap()).unwrap();
+        fs::write(models.join(&floor), "x").unwrap();
+        let picked = || {
+            let out = run_model_tier(root.path(), "cpu-node", false).unwrap();
+            out["choice"]["entry"]["model_file"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        for n in 1..=3 {
+            assert_eq!(picked(), floor, "{n}");
+            fs::write(models.join(format!("big-0000{n}-of-00003.gguf")), "x").unwrap();
+        }
+        assert_eq!(picked(), first);
+        // Not a shard name: one file.
+        for f in ["a.gguf", "a-1-of-3.gguf", "a-00004-of-00003.gguf"] {
+            assert_eq!(gguf_files(f), [f]);
+        }
+    }
+
+    #[test]
+    fn a_split_tier_row_must_have_every_shard_in_the_fetch_list() {
+        let mut d = vendor();
+        let map = include_str!("../../../../usr/share/mios/llamacpp/mios-llm-light.yaml");
+        let first = "big-00001-of-00002.gguf";
+        let facts = d["llamacpp"]["gguf"]["Muse-Glimmer-1.5-30B-Q8_0.gguf"].clone();
+        let gguf = d["llamacpp"]["gguf"].as_table_mut().unwrap();
+        gguf.insert(first.into(), facts);
+        d["llamacpp"]["tiers"]["heavy"][0]["model_file"] = Value::String(first.into());
+        let mut entry = d["ai"]["firstboot_models"][0].clone();
+        entry["name"] = Value::String(first.into());
+        let list = d["ai"]["firstboot_models"].as_array_mut().unwrap();
+        list.push(entry);
+        let v = tool_safe_violations(&d, map).unwrap();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("big-00002-of-00002.gguf"), "{v:?}");
     }
 
     #[test]
@@ -1770,14 +1952,20 @@ mod tier_tests {
     }
 
     #[test]
-    fn the_static_cpu_node_fallback_is_the_baked_tool_safe_floor() {
+    fn the_static_cpu_node_fallback_is_a_baked_tool_safe_micro_row() {
         let d = vendor();
         let llama = &d["llamacpp"];
-        let floor = &tier_entries(&d, "cpu_node").unwrap()[0];
-        assert_eq!(floor.name, "ram-floor");
+        let file = llama["cpu_node_model_file"].as_str().unwrap();
+        let micro = tier_entries(&d, "micro").unwrap();
+        let floor = micro
+            .iter()
+            .find(|e| e.model_file == file)
+            .unwrap_or_else(|| panic!("{file} is no [[llamacpp.tiers.micro]] row"));
+        let safe = Floor::from_ssot(&d).unwrap();
+        assert!(safe.chat_kv.contains(&floor.cache_type));
         assert_eq!(
-            llama["cpu_node_model_file"].as_str(),
-            Some(floor.model_file.as_str())
+            safe.quant_violation(file, &gguf_facts(&d).unwrap()[file]),
+            None
         );
         assert_eq!(
             llama["cpu_node_context"].as_integer(),

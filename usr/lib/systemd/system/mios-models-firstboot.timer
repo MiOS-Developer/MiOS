@@ -1,8 +1,8 @@
 # AI-hint: Retry incomplete verified Day-0 model provisioning without blocking boot.
-# AI-related: mios-models-firstboot.service, /var/lib/mios/.models-firstboot-done
+# AI-related: mios-models-firstboot.service, /var/lib/mios/.models-firstboot-done-v2
 [Unit]
 Description=Retry first-boot model provisioning
-ConditionPathExists=!/var/lib/mios/.models-firstboot-done
+ConditionPathExists=!/var/lib/mios/.models-firstboot-done-v2
 
 [Timer]
 OnBootSec=2min

@@ -238,7 +238,7 @@ refine/critic/polish.
 ## History (superseded snapshot)
 
 This file began as a 2026-05-16 snapshot describing an Ollama-backed chain in
-which the prefilter did the refinement and `mistral-magistral-small-2509` ran on the retired
+which the prefilter did the refinement and a 24B reasoning model ran on the retired
 Ollama lane under a tight VRAM budget. That topology has since changed:
 
 - Inference moved off **Ollama** to the function-named lanes

@@ -165,15 +165,9 @@ tokens over socket with sub-100ms latency.
 
 <!-- mios-src:4e382e754534 from usr/libexec/mios/ai/mios_asr.py:5-12 -->
 
-### WS-AI (task_515): Hardware-Tiered Modern Model Matrix...
+### Model per host
 
-WS-AI (task_515): Hardware-Tiered Modern Model Matrix Allocator for Consumer, Prosumer, and Poweruser.
-Dynamically detects host GPU VRAM and System RAM to assign modern open-weight models
-(Qwen2.5-Coder, DeepSeek-R1-Distill, nomic-embed-text) across function-named inference lanes
-(mios-llm-light, mios-llm-heavy). Enforces strict VRAM headroom reservation (<=90%) and projects
-configurations into llama-swap.yaml for zero-downtime multi-model auto-swapping.
-
-<!-- mios-src:ca7edf7210b3 from usr/libexec/mios/ai/model_matrix_alloc.py:5-11 -->
+`mios-gen model-tier` picks each lane's model for the host from `[[llamacpp.tiers.*]]` (chapter 10, "Model tiers").
 
 ### quant_dispatch.py — task_701 WS-AI Dynamic quantization kernel...
 

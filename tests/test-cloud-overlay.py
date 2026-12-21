@@ -155,7 +155,7 @@ class Harness(unittest.TestCase):
             f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_COMMIT}/{MODEL_FILE}",
             MODEL_COMMIT, self.digest])
         self.assertTrue(os.path.isfile(os.path.join(self.models, ".ready")))
-        self.assertTrue(os.path.isfile(os.path.join(self.state, ".models-firstboot-done")))
+        self.assertTrue(os.path.isfile(os.path.join(self.state, ".models-firstboot-done-v2")))
 
     def stub(self, name, body=""):
         _write(os.path.join(self.bin, name), STUB + body, 0o755)
@@ -323,7 +323,7 @@ class TestFirstbootPulls(Harness):
         self.assertEqual(0, r.returncode, r.stderr)
         for pulled in ("curl ", "venv-python3", "pull docker.io"):
             self.assertNotIn(pulled, calls)
-        for name in (".ai-firstboot-done", ".models-firstboot-done"):
+        for name in (".ai-firstboot-done", ".models-firstboot-done-v2"):
             self.assertFalse(os.path.exists(os.path.join(self.state, name)),
                              "a skipped run must not retire the unit")
         self.assertFalse(os.path.exists(os.path.join(self.models, ".ready")))
@@ -347,7 +347,7 @@ class TestFirstbootPulls(Harness):
 
     def test_models_and_bound_images_both_ways(self):
         for rel, pulled, marker in (
-            ("usr/libexec/mios/mios-models-firstboot", f"/resolve/{MODEL_COMMIT}/{MODEL_FILE}", ".models-firstboot-done"),
+            ("usr/libexec/mios/mios-models-firstboot", f"/resolve/{MODEL_COMMIT}/{MODEL_FILE}", ".models-firstboot-done-v2"),
             ("usr/libexec/mios/mios-bound-images-firstboot", "podman pull docker.io/example/bound", ".bound-images-firstboot-done"),
         ):
             with self.subTest(rel=rel):
@@ -380,7 +380,7 @@ class TestFirstbootPulls(Harness):
         self.assertFalse(os.path.exists(os.path.join(self.models, MODEL_FILE)))
         self.assertFalse(os.path.exists(os.path.join(self.models, MODEL_FILE + ".part")))
         self.assertFalse(os.path.exists(os.path.join(self.models, ".ready")))
-        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done-v2")))
 
     def test_unpublished_model_digest_refuses_blob_download(self):
         self.serve_model(published_digest="")
@@ -389,7 +389,7 @@ class TestFirstbootPulls(Harness):
         self.assertIn("upstream digest unavailable", r.stdout)
         self.assertNotIn(f"/resolve/{MODEL_COMMIT}/", self.calls())
         self.assertFalse(os.path.exists(os.path.join(self.models, ".ready")))
-        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, ".models-firstboot-done-v2")))
 
     def test_ai_orchestrator_preserves_failed_model_readiness(self):
         self.serve_model(payload=b"corrupted transport payload")
