@@ -947,6 +947,7 @@
     "_dispatch_priority",
     "_dispatch_sandbox_profile",
     "_dispatch_toml",
+    "_dock_pins",
     "_drift_baseline",
     "_drift_live_window",
     "_drift_payload",
@@ -1536,6 +1537,6 @@
   ],
   "counts": {
     "routes": 137,
-    "provided": 1394
+    "provided": 1395
   }
 }
