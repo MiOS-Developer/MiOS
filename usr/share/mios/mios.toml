@@ -90,6 +90,8 @@ root = [
   "mios-registry-config.service",
   "mios-sigpolicy-firstboot.service",
   "mios-userdb-render.service",
+  "mios-stateful-backup-pgvector.service",
+  "mios-stateful-backup-forge.service",
 ]
 
 # Shrink-only baseline: root .service units that predate the roster and still need a justification
@@ -233,6 +235,8 @@ legacy_root = [
 "mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
 "mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
+"mios-stateful-backup-pgvector.service" = "Archives the root-owned pgvector dump directory and prunes the root-owned snapshot store under /var/lib/mios; an unprivileged account cannot read either."
+"mios-stateful-backup-forge.service" = "Archives the forge state directory under /srv/mios with its ownership and modes intact, and prunes the root-owned snapshot store; reading every file there needs root."
 "mios-k3s-init.service" = "Joins or seeds the k3s cluster: writes /etc/rancher and /var/lib/rancher and starts k3s, which are root-owned."
 "mios-libvirtd-setup.service" = "Defines libvirt networks and storage pools and adjusts group membership for the KVM stack; needs the system libvirt socket."
 "mios-ha-bootstrap.service" = "Bootstraps Pacemaker/corosync, which writes cluster configuration under /etc and /var/lib and uses privileged cluster ports."
@@ -4520,23 +4524,41 @@ exec     = []
 #                         replicas). A drain of the pinned node restores from the newest backup on a surviving
 #                         node (on_drain = "restore"); with data = "replicate" it promotes a standby ("promote").
 #   service               the [services.<service>] identity whose state this is.
-#   state_path            the persistent path (/var) the backup covers.
-#   backup_schedule       systemd OnCalendar expression; backup_keep = snapshots retained.
-#   backup_target         "other-blade": never the Blade that holds the live data.
+#   state_path            the persistent path (/var) the service's live data is in.
+#   backup_source         the directory `miosd stateful-backup` archives. pgvector: the dump directory
+#                         mios-backup-pgvector.service writes, never the live data directory (a file copy
+#                         of a running database does not restore); a restore places the newest verified
+#                         dump there and leaves loading it to the database tooling. forge: its state_path,
+#                         a file copy taken while forge runs, so it is crash-consistent only.
+#   backup_schedule       systemd OnCalendar expression; backup_keep = verified snapshots retained on the
+#                         receiving Blade (the last good one is never removed).
+#   backup_target         "other-blade": never the Blade that holds the live data. It resolves to the first
+#                         [k3s].machines entry other than [k3s].machine_name that has an [ssh.mesh.peers]
+#                         table. A standalone node has none: the service is reported UNPROTECTED and
+#                         nothing is written. `miosd stateful-backup plan --check` fails on a same-Blade
+#                         target, naming the service.
+#   backup_peer           "" = the first eligible Blade; a [k3s].machines name pins the target.
+#   store_dir             where a Blade keeps the snapshots it RECEIVES, one directory per service.
+#   transport             how a snapshot reaches the peer: "rsync-ssh" over the mesh SSH trust
+#                         ([ssh.mesh.peers]) is the only one.
 #   replicate_min_good_nodes  switch data to "replicate" only once this many good nodes exist.
 #   block_storage         ceph-csi is not used until task_933 (Ceph on the HCI mesh) lands; "" = none.
 [k3s.stateful]
 replicate_min_good_nodes = 3
 block_storage            = ""
+store_dir                = "/var/lib/mios/stateful-backups"
+transport                = "rsync-ssh"
 
 [k3s.stateful.pgvector]
 service         = "pgvector"
 data            = "pin"
 on_drain        = "restore"
 state_path      = "/var/lib/mios/pgvector"
+backup_source   = "/var/lib/mios/backups/pgvector"
 backup_schedule = "*-*-* 03:15:00"
 backup_keep     = 7
 backup_target   = "other-blade"
+backup_peer     = ""
 replicated_by   = "streaming-standby"
 
 [k3s.stateful.forge]
@@ -4544,9 +4566,11 @@ service         = "forge"
 data            = "pin"
 on_drain        = "restore"
 state_path      = "/srv/mios/forge"
+backup_source   = "/srv/mios/forge"
 backup_schedule = "*-*-* 03:45:00"
 backup_keep     = 7
 backup_target   = "other-blade"
+backup_peer     = ""
 replicated_by   = "git-mirror"
 
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
@@ -32825,6 +32849,68 @@ RandomizedDelaySec = '600'
 [units."mios-backup-remote.timer".Install]
 WantedBy = 'timers.target'
 
+[units."mios-stateful-backup-pgvector.service".Unit]
+comment = "# AI-hint: Sends a snapshot of the pgvector dump directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.pgvector]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
+Description = 'MiOS off-Blade backup of pgvector state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+After = 'network-online.target mios-backup-pgvector.service'
+Wants = 'network-online.target'
+
+[units."mios-stateful-backup-pgvector.service".Service]
+Type = 'oneshot'
+EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
+ExecStart = ['/usr/bin/miosd stateful-backup backup pgvector', '/usr/bin/miosd stateful-backup prune pgvector']
+User = 'root'
+StandardOutput = 'journal'
+StandardError = 'journal'
+
+[units."mios-stateful-backup-pgvector.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-stateful-backup-pgvector.timer".Unit]
+comment = "# AI-hint: Schedules the off-Blade backup of pgvector state at [k3s.stateful.pgvector].backup_schedule.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.service, usr/share/mios/mios.toml\n\n"
+Description = 'Scheduled off-Blade backup of pgvector state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+
+[units."mios-stateful-backup-pgvector.timer".Timer]
+OnCalendar = '${MIOS_K3S_STATEFUL_PGVECTOR_BACKUP_SCHEDULE}'
+Persistent = 'true'
+RandomizedDelaySec = '300'
+
+[units."mios-stateful-backup-pgvector.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-stateful-backup-forge.service".Unit]
+comment = "# AI-hint: Sends a snapshot of the forge state directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.forge]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
+Description = 'MiOS off-Blade backup of forge state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+After = 'network-online.target'
+Wants = 'network-online.target'
+
+[units."mios-stateful-backup-forge.service".Service]
+Type = 'oneshot'
+EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
+ExecStart = ['/usr/bin/miosd stateful-backup backup forge', '/usr/bin/miosd stateful-backup prune forge']
+User = 'root'
+StandardOutput = 'journal'
+StandardError = 'journal'
+
+[units."mios-stateful-backup-forge.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-stateful-backup-forge.timer".Unit]
+comment = "# AI-hint: Schedules the off-Blade backup of forge state at [k3s.stateful.forge].backup_schedule.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.service, usr/share/mios/mios.toml\n\n"
+Description = 'Scheduled off-Blade backup of forge state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+
+[units."mios-stateful-backup-forge.timer".Timer]
+OnCalendar = '${MIOS_K3S_STATEFUL_FORGE_BACKUP_SCHEDULE}'
+Persistent = 'true'
+RandomizedDelaySec = '300'
+
+[units."mios-stateful-backup-forge.timer".Install]
+WantedBy = 'timers.target'
+
 [units."mios-boot-diag.service".Unit]
 comment = "# AI-hint: Systemd unit file defining a one-shot service that executes /usr/libexec/mios-boot-diag to output boot status to the console and journal during the transition from basic.target to graphical.target.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Boot Diagnostic -- prints service status to console"
@@ -37563,6 +37649,18 @@ enable = true
 [units."mios-backup-remote.service"]
 enable = false
 
+[units."mios-stateful-backup-pgvector.timer"]
+enable = true
+
+[units."mios-stateful-backup-pgvector.service"]
+enable = false
+
+[units."mios-stateful-backup-forge.timer"]
+enable = true
+
+[units."mios-stateful-backup-forge.service"]
+enable = false
+
 [units."mios-ceph-snap.timer"]
 enable = true
 
@@ -38175,6 +38273,10 @@ order = [
   "mios-backup-pgvector.service",
   "mios-backup-remote.timer",
   "mios-backup-remote.service",
+  "mios-stateful-backup-pgvector.timer",
+  "mios-stateful-backup-pgvector.service",
+  "mios-stateful-backup-forge.timer",
+  "mios-stateful-backup-forge.service",
   "mios-ceph-snap.timer",
   "mios-ceph-snap.service",
   "mios-cephfs-quota.timer",
