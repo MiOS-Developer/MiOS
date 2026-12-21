@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.net.http.SslError;
 import android.os.Build;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -22,6 +23,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.EnumSet;
 import java.util.function.Consumer;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -30,6 +32,10 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 /** One lazy, ordinary WebView layered over the launcher's existing wallpaper. */
 final class LauncherPortalPanel extends LinearLayout {
     enum State { IDLE, LOADING, READY, ERROR }
+    private enum Failure { ADDRESS, STARTUP, TIMEOUT, NAVIGATION, NETWORK, TLS, HTTP, RENDERER }
+    private final LauncherPanelNavigation navigation = new LauncherPanelNavigation();
+    private Failure lastFailure;
+    private final EnumSet<Failure> loggedIgnored = EnumSet.noneOf(Failure.class);
 
     private final Activity owner;
     private final PortalPreferences prefs;
@@ -49,7 +55,7 @@ final class LauncherPortalPanel extends LinearLayout {
     private final Runnable loadTimeout = () -> {
         if (state != State.LOADING || browser == null) return;
         browser.stopLoading();
-        setState(State.ERROR);
+        fail(Failure.TIMEOUT);
     };
 
     LauncherPortalPanel(Activity owner, PortalPreferences prefs, MiOSThemeTokens tokens,
@@ -167,8 +173,14 @@ final class LauncherPortalPanel extends LinearLayout {
     private void ensureContent() {
         if (!open || !hostResumed) return;
         PortalUriPolicy.Evaluation requested = PortalUriPolicy.evaluate(prefs.getPortalHomeUrl(), null);
-        if (!requested.isAllowed()) { setState(State.ERROR); return; }
+        if (!requested.isAllowed()) { fail(Failure.ADDRESS); return; }
         boolean changed = !requested.normalizedUrl.equals(homeUrl);
+        if (state == State.ERROR && !changed) return; // Reopen never retries a failed or crashed panel.
+        if (state == State.READY && !changed) {
+            if (browser != null) updateBackdrop(browser, browser.getUrl());
+            return;
+        }
+        homeUrl = requested.normalizedUrl;
         try {
             if (browser == null) {
                 browser = new WebView(owner);
@@ -178,19 +190,46 @@ final class LauncherPortalPanel extends LinearLayout {
                 changed = true;
             }
             if (changed || state == State.IDLE) {
-                homeUrl = requested.normalizedUrl;
                 presentationGeneration++;
+                navigation.reset();
+                navigation.begin(homeUrl);
+                lastFailure = null;
+                loggedIgnored.clear();
                 setState(State.LOADING);
                 browser.setBackgroundColor(tokens.pageBg | 0xff000000);
                 browser.loadUrl(homeUrl); // Retry starts a new explicit GET, never resubmits a form.
                 removeCallbacks(loadTimeout);
                 postDelayed(loadTimeout, 20_000L);
-            } else if (state == State.READY) {
-                updateBackdrop(browser, browser.getUrl());
             }
         } catch (RuntimeException unavailable) {
             destroyBrowser();
-            setState(State.ERROR);
+            fail(Failure.STARTUP);
+        }
+    }
+
+    private void fail(Failure failure) {
+        if (state != State.ERROR || lastFailure != failure) {
+            // App diagnostic only: no URL, response body, title, cookies or arbitrary error text.
+            Log.i("MiOSLauncherPortal", "reason=" + failure.name() + " state=" + state.name()
+                    + " visible=" + (open && hostResumed));
+        }
+        lastFailure = failure;
+        setState(State.ERROR);
+    }
+
+    private String normalizedPortal(String url) {
+        PortalUriPolicy.Evaluation result = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
+        return result.isPortal() ? result.normalizedUrl : null;
+    }
+
+    private void mainFrameFailure(WebView view, String failedUrl, Failure failure) {
+        if (view != browser || state == State.ERROR) return;
+        if (navigation.shouldReplaceWithError(normalizedPortal(failedUrl), normalizedPortal(view.getUrl()),
+                open && hostResumed)) {
+            fail(failure);
+        } else if (loggedIgnored.add(failure)) {
+            Log.i("MiOSLauncherPortal", "ignored=" + failure.name() + " state=" + state.name()
+                    + " visible=" + (open && hostResumed));
         }
     }
 
@@ -201,7 +240,14 @@ final class LauncherPortalPanel extends LinearLayout {
         // Keep the renderer visible so it can deliver onPageCommitVisible. Place an opaque
         // loading cover above it to prevent white or stale frames and accidental page taps.
         refreshStatusCover();
-        status.setText(value == State.ERROR ? R.string.launcher_portal_error : R.string.launcher_portal_loading);
+        int message = R.string.launcher_portal_loading;
+        if (value == State.ERROR) {
+            message = lastFailure == Failure.TIMEOUT ? R.string.launcher_portal_error_timeout
+                    : lastFailure == Failure.TLS ? R.string.launcher_portal_error_tls
+                    : lastFailure == Failure.NAVIGATION ? R.string.launcher_portal_error_navigation
+                    : R.string.launcher_portal_error;
+        }
+        status.setText(message);
         retry.setVisibility(value == State.ERROR ? VISIBLE : GONE);
     }
 
@@ -215,19 +261,20 @@ final class LauncherPortalPanel extends LinearLayout {
         view.setBackgroundColor(tokens.pageBg | 0xff000000);
         PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
         if (!open || state != State.READY || !PortalNativeBackdrop.allowed(url, origin, tokens.reducedTransparency)) {
-            if (PortalNativeBackdrop.allowed(url, origin, false)) {
-                view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, false), null);
+            if (open && PortalNativeBackdrop.allowed(url, origin, false)) {
+                try { view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, false), null); }
+                catch (RuntimeException ignored) { /* The renderer can exit before the callback. */ }
             }
             return;
         }
         final int generation = ++presentationGeneration;
-        view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, true), result -> {
+        try { view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, true), result -> {
             if (generation == presentationGeneration && open && state == State.READY && view == browser
                     && "true".equals(result) && url.equals(view.getUrl())
                     && origin.equals(prefs.getPortalOrigin()) && !tokens.reducedTransparency) {
                 view.setBackgroundColor(Color.TRANSPARENT);
             }
-        });
+        }); } catch (RuntimeException ignored) { /* Fail opaque on a transient presentation error. */ }
     }
 
     @SuppressWarnings("deprecation")
@@ -251,25 +298,35 @@ final class LauncherPortalPanel extends LinearLayout {
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView wv, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return false;
+                if (navigation.shouldDeferHiddenNavigation(open && hostResumed)) return true;
                 PortalUriPolicy.Evaluation target = PortalUriPolicy.evaluate(
                         request.getUrl().toString(), prefs.getPortalOrigin());
                 if (target.isPortal()) return false;
                 if (open && hostResumed && target.isAllowed() && request.hasGesture() && !request.isRedirect()) {
                     externalNavigation.accept(target.normalizedUrl);
-                } else if (state == State.LOADING) {
-                    setState(State.ERROR);
+                } else if (state == State.LOADING && request.isRedirect() && target.isAllowed()
+                        && !navigation.hasCommittedPage()) {
+                    fail(Failure.NAVIGATION);
                 }
                 return true;
             }
 
             @Override public void onPageStarted(WebView wv, String url, android.graphics.Bitmap favicon) {
                 if (wv != browser) return;
-                presentationGeneration++;
-                if (!PortalUriPolicy.evaluate(url, prefs.getPortalOrigin()).isPortal()) {
+                if (url == null || "about:blank".equals(url)) return; // Internal renderer setup is not Portal navigation.
+                if (navigation.shouldDeferHiddenNavigation(open && hostResumed)) {
                     wv.stopLoading();
-                    setState(State.ERROR);
                     return;
                 }
+                String target = normalizedPortal(url);
+                presentationGeneration++;
+                if (target == null) {
+                    // Block foreign or invalid top-level loads, including POST changes not seen by shouldOverride.
+                    wv.stopLoading();
+                    if (!navigation.hasCommittedPage() || url.equals(wv.getUrl())) fail(Failure.NAVIGATION);
+                    return;
+                }
+                navigation.begin(target);
                 wv.setBackgroundColor(tokens.pageBg | 0xff000000);
             }
 
@@ -281,9 +338,11 @@ final class LauncherPortalPanel extends LinearLayout {
                 if (!committed.isAllowed() || !committed.normalizedUrl.equals(current.normalizedUrl)) return;
                 if (!committed.isPortal()) {
                     wv.stopLoading();
-                    setState(State.ERROR);
+                    fail(Failure.NAVIGATION);
                     return;
                 }
+                if (!navigation.canCommit(committed.normalizedUrl, current.normalizedUrl)) return;
+                navigation.commit(committed.normalizedUrl);
                 setState(State.READY);
                 updateBackdrop(wv, url);
             }
@@ -293,22 +352,25 @@ final class LauncherPortalPanel extends LinearLayout {
             }
 
             @Override public void onReceivedError(WebView wv, WebResourceRequest request, WebResourceError error) {
-                if (wv == browser && request.isForMainFrame()) setState(State.ERROR);
+                if (request.isForMainFrame()) mainFrameFailure(wv, request.getUrl().toString(),
+                        error.getErrorCode() == ERROR_FAILED_SSL_HANDSHAKE ? Failure.TLS : Failure.NETWORK);
             }
 
             @Override public void onReceivedHttpError(WebView wv, WebResourceRequest request, WebResourceResponse response) {
-                if (wv == browser && request.isForMainFrame() && response.getStatusCode() >= 500) setState(State.ERROR);
+                if (request.isForMainFrame() && response.getStatusCode() >= 500) {
+                    mainFrameFailure(wv, request.getUrl().toString(), Failure.HTTP);
+                }
             }
 
             @Override public void onReceivedSslError(WebView wv, SslErrorHandler handler, SslError error) {
                 handler.cancel();
-                if (wv == browser && state == State.LOADING) setState(State.ERROR);
+                // SSL callbacks alone may be for subresources; main-frame errors carry a request witness.
             }
 
             @Override public boolean onRenderProcessGone(WebView wv, RenderProcessGoneDetail detail) {
                 if (wv == browser) {
                     destroyBrowser();
-                    setState(State.ERROR);
+                    fail(Failure.RENDERER);
                 }
                 return true;
             }
@@ -322,6 +384,7 @@ final class LauncherPortalPanel extends LinearLayout {
         WebView old = browser;
         browser = null;
         browserResumed = false;
+        navigation.reset();
         presentationGeneration++;
         page.removeView(old);
         old.destroy();

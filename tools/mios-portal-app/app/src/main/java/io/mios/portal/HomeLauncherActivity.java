@@ -2686,7 +2686,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         portalPanel.animate().cancel();
         boolean animate = tokens.panelTransitionMs > 0
                 && (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled());
-        portalPanel.setTranslationX(animate ? root.getWidth() : 0f);
+        portalPanel.setTranslationX(animate ? -root.getWidth() : 0f);
         mainColumn.setVisibility(View.INVISIBLE);
         portalPanel.showPanel();
         if (animate) portalPanel.animate().translationX(0f).setDuration(tokens.panelTransitionMs).start();
