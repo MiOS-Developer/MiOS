@@ -24538,26 +24538,33 @@ tools/native/mios-gen/src/distributed_inference.rs			2	19	eefd4ee8b523	STAY	loca
 tools/native/mios-gen/src/distributed_inference.rs			1	8	f34743d218e7	STAY	local-scoped		0				0
 tools/native/mios-gen/src/distributed_inference.rs			1	8	fca265c2fc65	STAY	local-scoped		0				0
 tools/native/mios-gen/src/distributed_inference.rs			1	9	ff7a66bff480	STAY	local-scoped		0				0
+tools/native/mios-gen/src/dock.rs			1	11	038ac3df2968	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			3	31	05fd71ad9027	STAY	midsize-why		0				0
 tools/native/mios-gen/src/dock.rs			1	17	08ae7122a995	STAY	local-scoped		0				0
+tools/native/mios-gen/src/dock.rs			2	31	1c05bb467dd2	STAY	midsize-why		0				0
 tools/native/mios-gen/src/dock.rs			2	31	2fe0c7615ca6	STAY	midsize-why		0				0
 tools/native/mios-gen/src/dock.rs			1	19	33de13fff99a	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			4	55	407d0fb553e6	MIGRATE	midsize-narrative		0				0
 tools/native/mios-gen/src/dock.rs			1	16	4088033f2225	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	17	43dd54e85b2d	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	10	4c88a07ea155	STAY	local-scoped		0				0
+tools/native/mios-gen/src/dock.rs			1	17	551a47b0cc7b	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	11	5aef4bccd437	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	3	6266267fbc13	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	10	6a94db28b4e9	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	17	6c7bf880730a	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	1	7215e83f7e8c	STAY	local-scoped		0				0
+tools/native/mios-gen/src/dock.rs			1	20	742a29b9163f	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	6	765bd1c81720	STAY	local-scoped		0				0
+tools/native/mios-gen/src/dock.rs			1	15	91a183ec1751	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			2	28	947fcdf158e0	STAY	midsize-why		0				0
+tools/native/mios-gen/src/dock.rs			3	36	9ded92f53c19	STAY	midsize-why		0				0
 tools/native/mios-gen/src/dock.rs			1	2	9e5450d0ce85	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	7	acf90644955b	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	11	b1a48f9cab09	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	19	b4618a399b0d	STAY	local-scoped		0				0
-tools/native/mios-gen/src/dock.rs			18	270	bd344ac7e8a6	MIGRATE_HEADER	overlong-hint		0				0
+tools/native/mios-gen/src/dock.rs			2	35	b6d411b0098f	STAY	midsize-why		0				0
+tools/native/mios-gen/src/dock.rs			21	332	b7b33a1066b1	MIGRATE_HEADER	overlong-hint		0				0
 tools/native/mios-gen/src/dock.rs			1	4	c4e0f65a0c63	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	19	c9face6fae60	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	13	d08f63c6e977	STAY	local-scoped		0				0
@@ -24572,6 +24579,7 @@ tools/native/mios-gen/src/dock.rs			1	14	e609ee1dc099	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	20	edcf7df0ab64	STAY	local-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	12	ee2c8cb1f3d4	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/dock.rs			1	16	ef35c74b8dd9	STAY	local-scoped		0				0
+tools/native/mios-gen/src/dock.rs			1	16	ff906f8f3eea	STAY	local-scoped		0				0
 tools/native/mios-gen/src/docs.rs			1	2	029454b061ef	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/docs.rs			3	30	0952708e6519	STAY	ai-header		0				0
 tools/native/mios-gen/src/docs.rs			1	2	0c22d28c8be3	STAY	inline-scoped		0				0
@@ -25568,6 +25576,7 @@ tools/native/mios-gen/src/main.rs			1	11	e235af615ed4	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			1	15	e3704b593439	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			1	8	e399cc9c69b4	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			1	8	e5ee037c57dc	STAY	local-scoped		0				0
+tools/native/mios-gen/src/main.rs			1	9	e691ff2d2330	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			1	21	e93acdb9be76	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			2	29	e97204be4c6b	STAY	midsize-why		0				0
 tools/native/mios-gen/src/main.rs			1	13	e987685bc7c5	STAY	local-scoped		0				0
@@ -25594,6 +25603,7 @@ tools/native/mios-gen/src/main.rs			1	12	f81da02f1601	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			1	15	f8345e3db501	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			2	31	f96a78e697ba	STAY	midsize-why		0				0
 tools/native/mios-gen/src/main.rs			1	10	fa44651402c5	STAY	local-scoped		0				0
+tools/native/mios-gen/src/main.rs			1	17	fa7b71145601	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			2	22	fb782af85e5a	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			1	14	fbdc6b824c16	STAY	local-scoped		0				0
 tools/native/mios-gen/src/main.rs			2	25	fccf8c5d5e8b	STAY	local-scoped		0				0
@@ -53451,6 +53461,7 @@ usr/share/mios/mios.toml			1	13	d13bce900b2a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	d13be98956b7	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	d14b59b83e47	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	16	d1539b4e46da	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			1	30	d16829389ebf	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	26	d16f7eecee5d	MIGRATE	fat-inline-narrative	note	0				0
 usr/share/mios/mios.toml			1	11	d179ca36c65d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	d180769cee5f	STAY	inline-scoped		0				0
@@ -53823,6 +53834,7 @@ usr/share/mios/mios.toml			1	12	e1fe3500ad2d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	e1ff7ddcea05	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	2	e20bc82b765c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	e20f46d29176	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	16	e216a162460d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	e23ceb5f8ad0	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	2	e257d5a1ffed	DROP	commented-out-code		0				0
 usr/share/mios/mios.toml			1	12	e25c50593bc7	STAY	inline-scoped		0				0

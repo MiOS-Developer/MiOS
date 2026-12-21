@@ -70,6 +70,7 @@ disconnects the capturing client. Two layers guard against this:
 | A nested session, or the host session (from inside a nested one) | **migrate** for containerized or stateless apps (Flatpak, podman/toolbox, `[desktop.dock.targets].stateless_apps`): the source closes and saves its state, then the app relaunches in the target (`flatpak run <id>` for Flatpaks) | only what the app saves itself |
 | | **stream** for every other app (native, with local state) | not available yet: the move is refused with the reason, never faked |
 | A VM (`[vm.looking_glass].domains`) | **streams only**: the VM's desktop is a local window (Looking Glass), which itself moves like any window | nothing moves *into* a VM |
+| Another MiOS machine (online on the tailnet, `[desktop.dock.targets].mesh`) | **opens there**: a Flatpak app installed on both. The other machine is asked first over Tailscale SSH (`mios-gen dock receive --check`); then the app closes here and opens on that desktop. If it does not appear there, it opens here again | the app's files stay on this machine unless the app syncs them |
 | waypipe hosts (`[desktop.dock.targets].waypipe_hosts`) | listed only when waypipe is installed | — |
 
 A live handoff of a running Wayland client between compositors is reported as

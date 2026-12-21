@@ -3,7 +3,7 @@
 // inbound/external/notifications/systems): top to bottom
 //   search      filters the apps and the windows
 //   targets     where windows can go: this compositor's outputs (local and the RDP remote display), nested sessions,
-//               the host session, VMs -- each chip says how a move really happens ("moves live", "relaunches",
+//               the host session, VMs, the other MiOS machines on the tailnet -- each chip says how a move really happens ("moves live", "relaunches",
 //               "streams only"), from `mios-gen dock targets` (tools/native/mios-gen/src/dock.rs); never a fake move
 //   windows     previews of every window, minimized ones included (DockPreview.qml: flat, edge to edge, capture-safe);
 //               select one, then pick a target (or drag the preview onto a chip) to move it
@@ -97,7 +97,7 @@ FocusScope {
     Timer { interval: DockConfig.targetsPollMs; running: ex.open && DockConfig.targetsEnabled; repeat: true; onTriggered: targetsProc.refresh() }
     function methodLabel(t) {
         const m = t && t.move ? t.move.method : "none"
-        return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "waypipe-relaunch" ? "relaunches remotely"
+        return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "mesh-relaunch" ? "opens there" : m === "waypipe-relaunch" ? "relaunches remotely"
              : (t && t.stream) ? "streams only" : "unavailable"
     }
     Process {
