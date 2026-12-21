@@ -1,4 +1,357 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/desktop/gpu_terminal.py
+// AI-hint: Renders the Alacritty config from the merged mios.toml and writes or checks the copy new homes get.
+// AI-related: usr/share/mios/mios.toml, etc/skel/.config/alacritty/alacritty.toml, automation/65-bake-hyprland.sh, automation/98-drift-checks.sh
+use crate::support::{at, config, float_repr, quiet_pipe, Json, Outcome};
+use mios_resolver::{layers, palette};
+use regex::Regex;
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+use toml::Value;
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[("gpu_terminal.py", main)];
+
+const GOLDEN: &str = "etc/skel/.config/alacritty/alacritty.toml";
+const USAGE: &str = "usage: gpu_terminal.py [-h] [--check-fixture ROOT | --write-fixture ROOT]";
+const ANSI: [&str; 8] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+];
+
+fn main(args: &[String]) -> i32 {
+    quiet_pipe();
+    let mut words = args.iter().flat_map(|arg| match arg.split_once('=') {
+        Some((flag, root)) if flag.starts_with("--") => vec![flag, root],
+        _ => vec![arg.as_str()],
+    });
+    let done = match (words.next(), words.next(), words.next()) {
+        (None, ..) => config().and_then(|data| {
+            // Not print!, which panics on a full disk.
+            std::io::stdout().write_all(render(&data)?.as_bytes())?;
+            Ok(0)
+        }),
+        (Some("-h" | "--help"), ..) => {
+            println!("{USAGE}\n\nPrint the Alacritty config of the merged mios.toml, or check or write ROOT/{GOLDEN} from the vendor tier.");
+            return 0;
+        }
+        (Some(flag @ ("--check-fixture" | "--write-fixture")), Some(root), None)
+            if !root.is_empty() && !root.starts_with('-') =>
+        {
+            fixture(&Path::new(root).join(GOLDEN), flag == "--write-fixture")
+        }
+        _ => {
+            eprintln!("{USAGE}\ngpu_terminal.py: error: expected one option with its ROOT");
+            return 2;
+        }
+    };
+    done.unwrap_or_else(|error| {
+        eprintln!("[gpu_terminal] ERROR: {error}");
+        1
+    })
+}
+
+fn fixture(path: &Path, write: bool) -> Outcome<i32> {
+    let text = render(&vendor()?)?;
+    if write {
+        write_atomic(path, &text).map_err(|error| format!("{}: {error}", path.display()))?;
+    } else if let Some(drift) = diff(path, &text)? {
+        eprintln!("[gpu_terminal] DRIFT {drift}");
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+/// The vendor tier alone: MIOS_VENDOR_TOML and MIOS_VENDOR_TOML_D, else the installed tree, else the checkout in cwd.
+fn vendor() -> Outcome<Value> {
+    let installed = Path::new("/usr/share/mios/mios.toml").is_file();
+    let tree = Path::new(if installed { "/" } else { "." });
+    let place = |name: &str, default: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| tree.join(default), PathBuf::from)
+    };
+    let mut paths = vec![place("MIOS_VENDOR_TOML", "usr/share/mios/mios.toml")];
+    paths.extend(layers::fragments(&place(
+        "MIOS_VENDOR_TOML_D",
+        "usr/lib/mios/mios.d",
+    )));
+    Ok(layers::merge_layer_files(&paths)?)
+}
+
+fn text(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+fn number(data: &Value, key: &str, default: Option<f64>) -> Outcome<f64> {
+    match at(data, key) {
+        Some(Value::Integer(value)) => Some(*value as f64),
+        Some(Value::Float(value)) => Some(*value),
+        Some(Value::String(value)) => value.trim().parse().ok(),
+        Some(_) => None,
+        None => default,
+    }
+    .filter(|value| value.is_finite())
+    .ok_or_else(|| format!("{key} is missing or not a number").into())
+}
+
+/// Alacritty adds padding.x and .y at both opposing sides, so an asymmetric [theme].padding cannot be rendered.
+fn padding(data: &Value) -> Outcome<(u64, u64)> {
+    let raw = at(data, "theme.padding").map(text).unwrap_or_default();
+    let grammar = Regex::new(r"\A([0-9]+)(?: *, *([0-9]+)(?: *, *([0-9]+) *, *([0-9]+))?)?\z")?;
+    let sides: Option<Vec<u64>> = grammar.captures(&raw).and_then(|found| {
+        found
+            .iter()
+            .skip(1)
+            .flatten()
+            .map(|side| side.as_str().parse().ok())
+            .collect()
+    });
+    let (left, top, right, bottom) = match sides.as_deref() {
+        Some([all]) => (*all, *all, *all, *all),
+        Some([x, y]) => (*x, *y, *x, *y),
+        Some([left, top, right, bottom]) => (*left, *top, *right, *bottom),
+        _ => {
+            return Err(format!(
+                "[theme].padding: '{raw}' is not a non-negative integer WT padding"
+            )
+            .into())
+        }
+    };
+    let state = at(data, "theme.scrollbar_state")
+        .map(text)
+        .unwrap_or_default();
+    if !["visible", "hidden", "always"].contains(&state.as_str()) {
+        return Err(format!(
+            "[theme].scrollbar_state: '{state}' is not one of visible, hidden, always"
+        )
+        .into());
+    }
+    if left != right || top != bottom {
+        return Err(format!("alacritty: asymmetric [theme].padding '{raw}'; Alacritty adds padding.x/.y at both opposing sides").into());
+    }
+    Ok((left, top))
+}
+
+fn render(data: &Value) -> Outcome<String> {
+    let (x, y) = padding(data)?;
+    let acrylic = at(data, "theme.acrylic")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let opacity = if acrylic {
+        number(data, "theme.opacity", Some(50.0))? / 100.0
+    } else {
+        1.0
+    };
+    let family = at(data, "theme.font.family")
+        .map(text)
+        .ok_or("theme.font.family is missing")?;
+    let size = float_repr(number(data, "theme.font.size", None)?);
+    let colors = palette::resolve(data);
+    let color = |key: &str| {
+        colors
+            .iter()
+            .find(|row| row.0.starts_with(key))
+            .map(|row| Json::Str(row.1.clone()).dumps(false, true))
+            .ok_or_else(|| format!("no colour {key}"))
+    };
+    let (bg, fg, cursor) = (color("bg")?, color("fg")?, color("cursor")?);
+    let mut out = format!(
+        "# AI-hint: Alacritty config rendered by gpu_terminal.py; window padding from mios.toml [theme].padding
+# Alacritty Configuration - Generated by MiOS
+[window]
+opacity = {opacity:.2}
+padding = {{ x = {x}, y = {y} }}
+dynamic_padding = false
+
+[font.normal]
+family = '{family}'
+
+[font]
+size = {size}
+
+[colors]
+transparent_background_colors = {acrylic}
+
+[colors.primary]
+background = {bg}
+foreground = {fg}
+
+[colors.cursor]
+text = {bg}
+cursor = {cursor}
+"
+    );
+    for (table, start) in [("normal", 0), ("bright", 8)] {
+        out.push_str(&format!("\n[colors.{table}]\n"));
+        for (index, name) in ANSI.iter().enumerate() {
+            let value = color(&format!("ansi_{}_", start + index))?;
+            out.push_str(&format!("{name} = {value}\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// One line naming the file and its first differing line, or None when it holds exactly `rendered`.
+fn diff(path: &Path, rendered: &str) -> Outcome<Option<String>> {
+    let shown = path.display();
+    let committed = match fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes)?,
+        Err(error) => {
+            return Ok(Some(format!(
+                "{shown}: cannot read the committed golden ({error}); run --write-fixture"
+            )))
+        }
+    };
+    if committed == rendered {
+        return Ok(None);
+    }
+    let end = ["<end of file>"];
+    let first = committed
+        .lines()
+        .chain(end)
+        .zip(rendered.lines().chain(end))
+        .enumerate()
+        .find(|(_, (old, new))| old != new);
+    Ok(Some(match first {
+        None => format!("{shown}: differs from the generator only in line endings"),
+        Some((index, (old, new))) => format!(
+            "{shown}:{}: committed '{old}', generator renders '{new}'",
+            index + 1
+        ),
+    }))
+}
+
+/// Durable before the rename, so a reset never leaves an empty file; keeps the mode of the file it replaces.
+fn write_atomic(path: &Path, text: &str) -> Outcome<()> {
+    let parent = path.parent().ok_or("no parent directory")?;
+    fs::create_dir_all(parent)?;
+    let mode = fs::metadata(path).map_or(0o644, |meta| meta.permissions().mode() & 0o7777);
+    let mut file = tempfile::Builder::new()
+        .prefix(".mios-write.")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    file.persist(path)?;
+    Ok(fs::File::open(parent)?.sync_all()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(theme: &str) -> Value {
+        toml::from_str(&format!(
+            "[theme]\nscrollbar_state = \"hidden\"\n{theme}\n[theme.font]\nfamily = \"F\"\nsize = 12\n[colors]\nbg = \"#363450\"\n"
+        ))
+        .unwrap()
+    }
+
+    /// The Python's output for this table, with its built-in palette under the one colour set here.
+    const RENDERED: &str = r##"# AI-hint: Alacritty config rendered by gpu_terminal.py; window padding from mios.toml [theme].padding
+# Alacritty Configuration - Generated by MiOS
+[window]
+opacity = 0.85
+padding = { x = 4, y = 2 }
+dynamic_padding = false
+
+[font.normal]
+family = 'F'
+
+[font]
+size = 12.0
+
+[colors]
+transparent_background_colors = true
+
+[colors.primary]
+background = "#363450"
+foreground = "#E7DFD3"
+
+[colors.cursor]
+text = "#363450"
+cursor = "#F35C15"
+
+[colors.normal]
+black = "#282262"
+red = "#DC271B"
+green = "#3E7765"
+yellow = "#F35C15"
+blue = "#1A407F"
+magenta = "#734F39"
+cyan = "#B7C9D7"
+white = "#E7DFD3"
+
+[colors.bright]
+black = "#948E8E"
+red = "#FF6B5C"
+green = "#5FAA8E"
+yellow = "#FF8540"
+blue = "#3D6BA8"
+magenta = "#9D7660"
+cyan = "#E0E0E0"
+white = "#FFFFFF"
+"##;
+
+    #[test]
+    fn renders_what_the_python_rendered() {
+        assert_eq!(
+            render(&data("padding = \"4, 2\"\nopacity = 85")).unwrap(),
+            RENDERED
+        );
+        let opaque = render(&data("padding = 0\nacrylic = false\nopacity = 85")).unwrap();
+        assert!(opaque.contains("\nopacity = 1.00\npadding = { x = 0, y = 0 }\n"));
+        assert!(opaque.contains("\ntransparent_background_colors = false\n"));
+        for bad in ["inf", "nan", "\"\""] {
+            assert!(render(&data(&format!("padding = 0\nopacity = {bad}"))).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_padding_alacritty_cannot_show() {
+        let error = |theme: &str| render(&data(theme)).unwrap_err().to_string();
+        for raw in ["1, 2, 3, 2", "1, 2, 1, 4"] {
+            assert_eq!(
+                error(&format!("padding = \"{raw}\"")),
+                format!("alacritty: asymmetric [theme].padding '{raw}'; Alacritty adds padding.x/.y at both opposing sides")
+            );
+        }
+        for raw in ["-1", "", "1, 2, 3", "3 ", "1.5", "3\\n"] {
+            assert!(error(&format!("padding = \"{raw}\"")).contains("not a non-negative integer"));
+        }
+        assert!(error("").contains("[theme].padding: ''"));
+    }
+
+    #[test]
+    fn a_written_copy_checks_clean_until_it_is_edited() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(GOLDEN);
+        let missing = diff(&path, RENDERED).unwrap().unwrap();
+        assert!(missing.contains("cannot read the committed golden (No such file or directory"));
+
+        write_atomic(&path, RENDERED).unwrap();
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!((mode(), diff(&path, RENDERED).unwrap()), (0o644, None));
+
+        let edited = RENDERED.replace("dynamic_padding = false", "dynamic_padding = true");
+        fs::write(&path, edited).unwrap();
+        assert!(diff(&path, RENDERED).unwrap().unwrap().ends_with(
+            "alacritty.toml:6: committed 'dynamic_padding = true', generator renders 'dynamic_padding = false'"
+        ));
+        fs::write(&path, RENDERED.trim_end()).unwrap();
+        assert!(diff(&path, RENDERED)
+            .unwrap()
+            .unwrap()
+            .ends_with("only in line endings"));
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&path, RENDERED).unwrap();
+        assert_eq!(mode(), 0o600);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+}
