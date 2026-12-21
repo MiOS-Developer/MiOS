@@ -139,7 +139,8 @@ fn exact_json(text: &str) -> Result<Json, &'static str> {
         }
         escaped = quoted && c == '\\' && !escaped;
     }
-    untag(Json::parse(&tagged).map_err(|_| INVALID)?).ok_or("holds a number outside the TOML range")
+    untag(Json::parse_exact(&tagged).map_err(|_| INVALID)?)
+        .ok_or("holds a number outside the TOML range")
 }
 
 fn untag(value: Json) -> Option<Json> {

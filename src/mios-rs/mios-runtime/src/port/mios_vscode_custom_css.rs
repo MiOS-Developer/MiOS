@@ -495,7 +495,7 @@ fn configure(file: &Path) -> Result<(), String> {
         let valid = text.as_ref().is_ok_and(valid);
         let parsed = text.map_err(Into::into).and_then(|text| match text.trim() {
             "" => Ok(settings.clone()),
-            text => Json::parse(text),
+            text => Json::parse_exact(text),
         });
         match parsed {
             Ok(parsed) => settings = parsed,
