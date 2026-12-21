@@ -14901,7 +14901,10 @@ tests/test-lane12-waiting-states.py			1	13	92261220a7cd	STAY	local-scoped		0				
 tests/test-lane12-waiting-states.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-lane12-waiting-states.py			1	10	ebbbab1cda15	STAY	local-scoped		0				0
 tests/test-launch-agent-pane-tags.py			1	11	2d744692834c	STAY	local-scoped		0				0
+tests/test-launch-agent-pane-tags.py			1	12	3ff0184e98e3	STAY	local-scoped		0				0
+tests/test-launch-agent-pane-tags.py			1	11	487f061dc6cc	STAY	local-scoped		0				0
 tests/test-launch-agent-pane-tags.py			3	43	53b573cc7dec	STAY	ai-header		0				0
+tests/test-launch-agent-pane-tags.py			1	11	5559226c987d	STAY	local-scoped		0				0
 tests/test-launch-agent-pane-tags.py			1	11	5c8a5a4ce0b8	STAY	local-scoped		0				0
 tests/test-launch-agent-pane-tags.py			1	9	6de496ddf578	STAY	local-scoped		0				0
 tests/test-launch-agent-pane-tags.py			4	34	8fe33dc68999	STAY	midsize-why		0				0
@@ -23376,10 +23379,20 @@ tools/native/generate-names-registry/tests/cli.rs			2	25	353e005fab7d	STAY	local
 tools/native/generate-names-registry/tests/cli.rs			2	34	539ecd45d19e	STAY	ai-header		0				0
 tools/native/generate-names-registry/tests/cli.rs			2	18	805cc2aa20cb	STAY	local-scoped		0				0
 tools/native/generate-names-registry/tests/cli.rs			1	14	fb12d2645df8	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/Cargo.toml			1	12	8e796601f875	STAY	local-scoped		0				0
 tools/native/mios-agent-relay/Cargo.toml			2	9	e628e8893dd4	STAY	ai-header		0				0
 tools/native/mios-agent-relay/src/agent_control.rs			2	27	4ba6126dc1c4	STAY	midsize-why		0				0
 tools/native/mios-agent-relay/src/agent_control.rs			3	25	b36095783ffb	STAY	ai-header		0				0
 tools/native/mios-agent-relay/src/agent_control.rs			2	22	cbfce83313d1	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			1	17	00e84f04bd62	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			2	29	786b5613e9da	STAY	midsize-why		0				0
+tools/native/mios-agent-relay/src/hold.rs			1	14	8edc7aabd9d4	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			2	22	a05d6d2e7c7e	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			1	13	aeab20ff53b3	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			1	13	b9efcd2e2e13	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			6	117	e6057d5ecf1c	STAY	ai-header		0				0
+tools/native/mios-agent-relay/src/hold.rs			1	17	f511b5632ee8	STAY	local-scoped		0				0
+tools/native/mios-agent-relay/src/hold.rs			2	25	fadc181ee952	STAY	local-scoped		0				0
 tools/native/mios-agent-relay/src/main.rs			2	22	025f2ef19395	STAY	local-scoped		0				0
 tools/native/mios-agent-relay/src/main.rs			1	9	07dc7a7b208f	STAY	local-scoped		0				0
 tools/native/mios-agent-relay/src/main.rs			1	15	082d73d8cdc7	STAY	local-scoped		0				0
@@ -38710,6 +38723,7 @@ usr/lib/mios/mios_worker_launch.py			1	12	10814dd2cc6e	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	12	10c5d863f30c	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	13	10f1291a53d3	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	10	125fe2651ede	STAY	local-scoped		0				0
+usr/lib/mios/mios_worker_launch.py			1	18	152da9b8515c	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	19	15698d71e17a	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	11	174db38cff82	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	10	17cbf19a632c	STAY	local-scoped		0				0
@@ -38737,6 +38751,7 @@ usr/lib/mios/mios_worker_launch.py			1	11	53c384e136d1	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	10	55242873f42c	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	25	57b81fffdfe9	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	10	5802b066f553	STAY	local-scoped		0				0
+usr/lib/mios/mios_worker_launch.py			1	19	5cbf9c964de2	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	15	5d080eee0701	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			3	33	5d9a811710cd	STAY	midsize-why		0				0
 usr/lib/mios/mios_worker_launch.py			1	11	5e159c652b4a	STAY	local-scoped		0				0
@@ -38764,6 +38779,7 @@ usr/lib/mios/mios_worker_launch.py			1	15	893537f354cb	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			4	33	8c43430977f2	STAY	midsize-why		0				0
 usr/lib/mios/mios_worker_launch.py			2	16	8e0afcc3c29f	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	19	8e8cf53c0869	STAY	local-scoped		0				0
+usr/lib/mios/mios_worker_launch.py			1	14	926deef5b3f2	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			5	31	96ce332805ca	MIGRATE	midsize-narrative		0				0
 usr/lib/mios/mios_worker_launch.py			2	23	96fd8224d0ff	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	22	9af5729ebfab	STAY	local-scoped		0				0
@@ -38777,6 +38793,7 @@ usr/lib/mios/mios_worker_launch.py			1	12	a51975189207	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			6	41	a5b4aa681f2d	MIGRATE	narrative-rationale		0				0
 usr/lib/mios/mios_worker_launch.py			1	9	a6fce4ed95c3	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			4	37	accf62c77546	STAY	midsize-why		0				0
+usr/lib/mios/mios_worker_launch.py			5	52	ace83587283d	STAY	midsize-why		0				0
 usr/lib/mios/mios_worker_launch.py			1	12	aeff1b6c86c9	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	19	af02d6f37254	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	12	afb1ada75f07	STAY	local-scoped		0				0
@@ -38801,6 +38818,7 @@ usr/lib/mios/mios_worker_launch.py			1	10	e18d386e6d57	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	24	e87c4ae36185	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			2	23	e89ae1d7c359	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	14	ebf574984516	STAY	local-scoped		0				0
+usr/lib/mios/mios_worker_launch.py			1	17	ec66b6ee865c	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	14	ee5add07c38a	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	11	eeefb5fbf145	STAY	local-scoped		0				0
 usr/lib/mios/mios_worker_launch.py			1	12	f1fdb30e84bf	STAY	local-scoped		0				0
@@ -43407,6 +43425,7 @@ usr/libexec/mios/mios-mcp-server			1	10	90f1a00e7dc8	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	16	92b2bebee327	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	9	93ffd5854d82	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	9	9678c7928077	STAY	local-scoped		0				0
+usr/libexec/mios/mios-mcp-server			2	33	9830b2e5f836	STAY	midsize-why		0				0
 usr/libexec/mios/mios-mcp-server			1	16	99f32b09014f	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	25	9a92faa822bd	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	20	9aceb2d5fe55	STAY	local-scoped		0				0

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5754,
-  "total_metadata_entries": 4369,
-  "total_hints": 4363,
-  "total_functions_indexed": 3569,
-  "total_related_links": 9690,
+  "total_files_scanned": 5755,
+  "total_metadata_entries": 4370,
+  "total_hints": 4364,
+  "total_functions_indexed": 3573,
+  "total_related_links": 9693,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -17992,6 +17992,24 @@
         "catalog",
         "call",
         "publish"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-agent-relay/src/hold.rs",
+      "hint": "The waiting half of an agent launch. The Python launcher prepares a launch, then execs this process in its place (same PID, so pane and receipt witnesses stay valid), which starts the child, waits, records the exit and releases the worker's relay identity. Replaces a 100 MB interpreter that only blocked in wait().",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py",
+        "tools/native/mios-agent-relay/src/main.rs"
+      ],
+      "functions": [
+        "main",
+        "hold",
+        "settle_worker",
+        "wait_code"
       ],
       "doc": null,
       "comment_style": "slash",
