@@ -544,6 +544,36 @@ class Dispatch(unittest.TestCase):
         for marker in cfg["mcp"]["tmux"]["workspace"]["dispatch"]["busy_markers"]:
             self.assertFalse(mod["idle"](marker+"\n"+empty), marker)
 
+    def test_faint_prompt_hint_is_empty_but_typed_text_is_a_draft(self):
+        # tmux capture-pane -e: a prompt glyph, a no-break space, then a dimmed
+        # suggestion. The hint is not a draft; the same words undimmed are.
+        glyph = "\x1b[38;5;248m❯\xa0\x1b[39m"
+        ghost = glyph + "\x1b[2mTry \"fix lint errors\"\x1b[22m"
+        self.assertTrue(any(p.search("❯ ") for p in env["IDLE_PROMPT"]))
+        self.assertTrue(mod["idle"]("output\n" + glyph))
+        self.assertTrue(mod["idle"]("output\n" + ghost))
+        self.assertFalse(mod["idle"]("output\n" + glyph + "Try \"fix lint errors\""))
+        self.assertFalse(mod["idle"]("output\n" + glyph + "typed\x1b[2m ghost\x1b[0m"))
+        self.assertFalse(mod["idle"]("output\n" + glyph + "\x1b[2mghost\x1b[22m typed"))
+        # Without the faint handling the hint reads as a typed draft: the control.
+        self.assertFalse(mod["idle"]("output\n" + mod["screen_text"](ghost)))
+        # A busy marker vetoes idle even when it is itself dimmed.
+        for marker in cfg["mcp"]["tmux"]["workspace"]["dispatch"]["busy_markers"]:
+            self.assertFalse(mod["idle"]("\x1b[2m" + marker + "\x1b[0m\n" + ghost), marker)
+
+    def test_screen_text_decodes_colour_and_faint_runs(self):
+        raw = "\x1b[38;5;2mgreen\x1b[0m \x1b[38;2;1;2;3;2mdim\x1b[22m plain\xa0end"
+        self.assertEqual(mod["screen_text"](raw), "green dim plain end")
+        self.assertEqual(mod["screen_text"](raw, faint=False), "green  plain end")
+        # 38;5;2 is a palette index, not the faint attribute.
+        self.assertEqual(mod["screen_text"]("\x1b[38;5;2mkept\x1b[0m", faint=False), "kept")
+
+    def test_can_notify_and_stalled_read_escaped_captures(self):
+        busy = "\x1b[1mWorking\x1b[0m (esc to interrupt)\n\x1b[2m› Ask Codex to do anything\x1b[0m"
+        self.assertFalse(mod["can_notify"](busy, False, True, 10**6))
+        self.assertTrue(mod["can_notify"](busy, True, True, 0))
+        self.assertTrue(mod["stalled"]("\x1b[31mGoal stalled (/goal resume)\x1b[0m\n› Ask Codex to do anything"))
+
     def test_geometry_and_zoom(self):
         self.assertTrue(mod["distorted"]([(14,8),(69,9)]))
         self.assertFalse(mod["distorted"]([(41,8),(42,9)]))
