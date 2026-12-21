@@ -20,24 +20,25 @@ resolve_glass = gen["resolve_glass"]
 glass_frost = gen["glass_frost"]
 
 
-def test_camera_action_vectors_match_canonical_paths():
+def test_application_action_vectors_match_canonical_paths():
     import json
     spec = json.loads((ROOT / "usr/share/mios/theme/application-glyphs.json").read_text(encoding="utf-8"))
     android = "{http://schemas.android.com/apk/res/android}"
     vectors = gen["render_action_glyphs"](ROOT)
-    assert len(vectors) == 9
+    assert len(vectors) == 15
     for path, content in vectors.items():
         name = Path(path).stem.removeprefix("portal_glyph_").replace("_", "-")
         doc = ET.fromstring(content)
         assert doc.attrib[android + "width"] == "24dp"
         assert doc.attrib[android + "height"] == "24dp"
+        assert (doc.attrib.get(android + "autoMirrored") == "true") == (name in {"back", "forward"})
         assert [entry.attrib[android + "pathData"] for entry in doc] == spec["glyphs"][name]
         assert all(entry.attrib[android + "strokeWidth"] == str(spec["strokeWidth"]) for entry in doc)
 
 
 class AndroidPortalThemes(unittest.TestCase):
-    def test_camera_action_vectors_are_a_lossless_projection(self):
-        test_camera_action_vectors_match_canonical_paths()
+    def test_application_action_vectors_are_a_lossless_projection(self):
+        test_application_action_vectors_match_canonical_paths()
 
     @classmethod
     def setUpClass(cls):

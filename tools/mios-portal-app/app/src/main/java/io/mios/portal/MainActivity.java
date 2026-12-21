@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -1259,9 +1260,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         reloadStopBtn.setLayoutParams(new LinearLayout.LayoutParams(reloadW, tokens.fieldHeightPx));
         reloadStopBtn.setPadding(reloadPadX, padVert, reloadPadX, padVert);
 
-        backBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.BACK, tokens.textPrimary));
-        forwardBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.FORWARD, tokens.textPrimary));
-        toolsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.TOOLS, tokens.textPrimary));
+        backBtn.setImageDrawable(applicationGlyph(R.drawable.portal_glyph_back));
+        forwardBtn.setImageDrawable(applicationGlyph(R.drawable.portal_glyph_forward));
+        toolsBtn.setImageDrawable(applicationGlyph(R.drawable.portal_glyph_menu));
 
         // Lightweight frosted glass loading placeholder shown while WebView initializes
         if (loadingPlaceholderCard != null) {
@@ -1991,11 +1992,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             originBadge.setVisibility(View.GONE);
         }
 
-        reloadStopBtn.setImageDrawable(BrowserChromeIcons.of(
-                active.isLoading ? BrowserChromeIcons.Kind.STOP : BrowserChromeIcons.Kind.RELOAD,
-                tokens.textPrimary));
-        reloadStopBtn.setContentDescription(getString(
-                active.isLoading ? R.string.action_stop : R.string.action_reload));
+        reloadStopBtn.setImageDrawable(applicationGlyph(
+                active.isLoading ? R.drawable.portal_glyph_stop : R.drawable.portal_glyph_reload));
+        setActionDescription(reloadStopBtn, getString(active.isLoading ? R.string.action_stop : R.string.action_reload));
 
         updateDockProgress();
         reloadStopBtn.setVisibility(active.isLoading || active.errorKind != TabModel.ErrorKind.NONE
@@ -2010,7 +2009,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         backBtn.setVisibility(canBack ? View.VISIBLE : View.GONE);
         forwardBtn.setEnabled(canFwd);
         toolsForwardBtn.setVisibility(canFwd ? View.VISIBLE : View.GONE);
-        tabsBtn.setImageDrawable(BrowserChromeIcons.tabCount(tabModel.count(), tokens.textPrimary));
+        int tabCount = tabModel.count();
+        tabsBtn.setImageDrawable(BrowserChromeIcons.tabCount(applicationGlyph(R.drawable.portal_glyph_tabs),
+                tabCount, tokens.textPrimary));
+        setActionDescription(tabsBtn, getResources().getQuantityString(R.plurals.action_tabs_count, tabCount, tabCount));
 
         if (active.errorKind != TabModel.ErrorKind.NONE) {
             errorOverlay.setVisibility(View.VISIBLE);
@@ -2194,7 +2196,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             });
             close.setMinimumWidth(tokens.touchTargetPx);
             close.setMinimumHeight(tokens.touchTargetPx);
-            close.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.CLOSE, tokens.textPrimary));
+            close.setImageDrawable(applicationGlyph(R.drawable.portal_glyph_close));
             close.setBackgroundColor(Color.TRANSPARENT);
 
             row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2469,9 +2471,21 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
     }
 
+    private Drawable applicationGlyph(int resource) {
+        Drawable icon = getDrawable(resource).mutate();
+        icon.setTint(tokens.textPrimary);
+        return icon;
+    }
+
+    private static void setActionDescription(ImageButton button, String description) {
+        if (description.equals(button.getContentDescription())) return;
+        button.setContentDescription(description);
+        if (Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
+    }
+
     private ImageButton makeIconButton(String description, View.OnClickListener listener) {
         ImageButton btn = new ImageButton(this);
-        btn.setContentDescription(description);
+        setActionDescription(btn, description);
         btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btn.setOnClickListener(listener);
         btn.setFocusable(true);

@@ -620,6 +620,7 @@ def render_launcher_layout(data: dict[str, Any]) -> bytes:
 
 _PORTAL_ACTION_GLYPHS = (
     "camera", "camera-off", "switch-lens", "mic", "mic-off", "fill", "frame", "settings", "close",
+    "back", "forward", "reload", "stop", "menu", "tabs",
 )
 
 
@@ -645,7 +646,8 @@ def render_action_glyphs(root: Path) -> dict[str, bytes]:
                  '<!-- Generated from usr/share/mios/theme/application-glyphs.json. -->',
                  '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
                  f'    android:width="{width:g}dp" android:height="{height:g}dp"',
-                 f'    android:viewportWidth="{width:g}" android:viewportHeight="{height:g}">']
+                 f'    android:viewportWidth="{width:g}" android:viewportHeight="{height:g}"'
+                 + (' android:autoMirrored="true">' if name in {"back", "forward"} else ">")]
         lines.extend(
             f'    <path android:pathData="{path}" android:fillColor="@android:color/transparent" '
             f'android:strokeColor="@android:color/white" android:strokeWidth="{stroke:g}" '
