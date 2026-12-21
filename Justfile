@@ -90,6 +90,11 @@ preflight:
         "$bin" build --root .; \
     fi
 
+# Release-only admission; does not run the build or modify the checkout.
+[positional-arguments]
+release-prep evidence +hosts:
+    @python3 ./tools/check-release-readiness.py "$@"
+
 check-build-urls:
     @./tools/check-build-urls.sh
 
