@@ -1043,6 +1043,59 @@ class cgl_TestContainerGCManager(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertAlmostEqual(reclaimed_mb, 192.5, places=1)
 
+    def _real_run(self, podman_ps, **changes):
+        """Prune with a fake podman and skopeo; returns the image IDs removed."""
+        units = self.root/"units"
+        (units/"web.container.d").mkdir(parents=True, exist_ok=True)
+        (units/"idle.container").write_text("[Container]\nImage=quay.io/a/stopped:1\n")
+        (units/"web.container.d/10.conf").write_text("[Container]\nImage = quay.io/a/dropin:1\n")
+        def row(name, *names, registry="quay.io"):
+            return {"Id": name, "Names": list(names), "Created": 1, "Size": 1, "RepoDigests": [f"{registry}/a/{name}@sha256:1"]}
+        images = [row("free", "quay.io/a/free:1"), row("running", "quay.io/a/running:1"),
+                  row("stopped", "quay.io/a/stopped:1"), row("dropin", "quay.io/a/dropin:1"),
+                  row("local", "localhost/tool:latest", registry="localhost"),
+                  row("aliased", "quay.io/a/aliased:1", "localhost/alias:1"),
+                  row("built", "quay.io/a/built:1"), {"Id": "nodigest", "Names": ["quay.io/a/n:1"]}]
+        removed = []
+        def run(cmd, **_):
+            if cmd[:2] == ["podman", "images"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(images), "")
+            if cmd[:2] == ["podman", "ps"]:
+                self.assertIn("--all", cmd)
+                if podman_ps is None:
+                    raise subprocess.CalledProcessError(125, cmd)
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(podman_ps), "")
+            if cmd[0] == "skopeo":
+                if changes.get("offline") or "/built@" in cmd[-1]:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            self.assertEqual(cmd[:2], ["podman", "rmi"])
+            self.assertFalse({"-f", "--force"} & set(cmd))
+            removed.append(cmd[-1])
+        gc = cgl_container_gc.ContainerGCManager
+        real = gc.unit_images
+        with patch.object(cgl_container_gc.subprocess, "run", run), \
+                patch.object(gc, "get_storage_usage_pct", lambda self: 99.0), \
+                patch.object(gc, "unit_images", staticmethod(lambda: real((str(units),)))):
+            mgr = gc()
+            mgr.execute_prune(mgr.plan_prune())
+        return removed
+
+    def test_only_an_unused_image_a_registry_holds_is_removed(self):
+        self.assertEqual(self._real_run([{"ImageID": "running"}]), ["free"])
+
+    def test_nothing_is_removed_when_use_or_registry_cannot_be_checked(self):
+        self.assertEqual(self._real_run(None), [])
+        self.assertEqual(self._real_run([], offline=True), [])
+
+    def test_the_weekly_cleanup_removes_only_old_untagged_images(self):
+        import tomllib
+        with open(os.path.join(_cgl_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            command = tomllib.load(fh)["units"]["mios-podman-gc.service"]["Service"]["ExecStart"].split()
+        self.assertEqual(command[1:4], ["image", "prune", "-f"])
+        self.assertIn("until=168h", command)
+        self.assertFalse({"-a", "--all", "system"} & set(command))
+
     def test_cli_execution_scan_mock(self):
         test_args = ["container_gc.py", "--scan", "--mock", "--json"]
         with patch.object(sys, "argv", test_args):
