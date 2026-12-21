@@ -6,7 +6,7 @@ use axum::{
         ws::{WebSocket, WebSocketUpgrade},
         Request,
     },
-    http::HeaderMap,
+    http::request::Parts,
     response::Response,
 };
 use futures_util::future::BoxFuture;
@@ -15,8 +15,8 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::WebSocketStream;
 
-/// "http" or "https": the first X-Forwarded-Proto value when it is one of them, else "http" (the server itself never speaks TLS).
-pub fn request_scheme(headers: &HeaderMap) -> String {
+/// "http" or "https": the first X-Forwarded-Proto value when it is one of them, else the `auth::Scope` scheme when it is, else "http".
+pub fn request_scheme(request: &Parts) -> String {
     todo!("port")
 }
 
@@ -28,7 +28,7 @@ pub fn strip_host_port(host: &str) -> String {
 /// The address a browser opens for service `svc`: MIOS_PUBLIC_HOST, then `public_host_cfg`, then the request's own host, then `default_host`.
 pub fn resolve_public_url(
     app: &Arc<App>,
-    headers: &HeaderMap,
+    request: &Parts,
     svc: &Value,
     default_host: &str,
     public_host_cfg: &str,
@@ -37,7 +37,7 @@ pub fn resolve_public_url(
 }
 
 /// (embeddable, embed_url) of a service card; the URL is empty when it cannot be embedded.
-pub fn embed_metadata(headers: &HeaderMap, svc: &Value, public_url: &str) -> (bool, String) {
+pub fn embed_metadata(request: &Parts, svc: &Value, public_url: &str) -> (bool, String) {
     todo!("port")
 }
 
@@ -90,12 +90,11 @@ where
 }
 
 /// The answer to a WebSocket request for a service in `services`: the upgrade, whose task connects and bridges, or a
-/// 403 for an unknown port or a path that climbs. `headers` and `query` (without "?") are the request's own.
+/// 403 for an unknown port or a path that climbs. `request` is the upgrade request itself.
 pub fn proxy_ws(
     app: &Arc<App>,
     upgrade: WebSocketUpgrade,
-    headers: &HeaderMap,
-    query: &str,
+    request: &Parts,
     port: i64,
     path: &str,
     services: &[Value],

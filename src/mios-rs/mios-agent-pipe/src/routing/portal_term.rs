@@ -1,7 +1,7 @@
 // AI-hint: Resumable Portal web terminals ([portal.terminal]): a dropped browser connection parks its ttyd session, and the same signed-in page attaches to it again.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_term.py, src/mios-rs/mios-agent-pipe/src/routing/portal.rs, src/mios-rs/mios-agent-pipe/src/routing/portal_proxy.rs
 use crate::app::App;
-use axum::extract::ws::WebSocket;
+use axum::{extract::ws::WebSocket, http::request::Parts};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -31,10 +31,9 @@ pub fn settings_or_none(merged: &Value) -> Option<Settings> {
     todo!("port")
 }
 
-/// Who the Portal signed this connection in as, or None. `signed_in` is the name the sign-in gate gave the request
-/// (`mios_portal_username`; "" when it signed in someone without a name), None when that gate did not sign it in;
-/// `cookie` is the Portal cookie, checked here.
-pub fn identity(app: &Arc<App>, signed_in: Option<&str>, cookie: Option<&str>) -> Option<String> {
+/// Who the Portal signed this connection in as, or None: "tailnet:" and the username when `auth::Scope` says the gate
+/// signed it in, else the user of a valid `portal::PORTAL_COOKIE`.
+pub fn identity(app: &Arc<App>, request: &Parts) -> Option<String> {
     todo!("port")
 }
 
@@ -52,7 +51,8 @@ pub fn page_config(settings: Option<&Settings>) -> Option<Value> {
 }
 
 /// Serve one browser connection that asked for a resumable terminal. The caller has accepted `ws` with the
-/// subprotocol "tty"; `connect` is awaited only when no parked session is taken over.
+/// subprotocol "tty"; `connect` is awaited only when no parked session is taken over. A sign-out reaches this as a failed
+/// read or write of `ws` (`auth::Scope::cut`).
 pub fn serve<'a>(
     app: &'a Arc<App>,
     ws: WebSocket,

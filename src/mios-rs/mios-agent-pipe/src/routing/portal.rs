@@ -65,7 +65,8 @@ pub fn portal_token_ok(app: &Arc<App>, token: Option<&str>) -> bool {
     todo!("port")
 }
 
-/// Whether this request or websocket is signed in; reads its headers and the marks the sign-in layer left in its extensions.
+/// Whether this request or websocket is signed in; reads its headers and its `auth::Scope`.
+/// The websocket routes are stricter: they count no bearer.
 pub fn portal_authed(app: &Arc<App>, request: &Parts) -> bool {
     todo!("port")
 }

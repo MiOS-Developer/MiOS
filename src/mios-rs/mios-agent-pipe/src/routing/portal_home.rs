@@ -9,12 +9,12 @@ use serde_json::Value;
 use crate::{app::App, kernel::config};
 
 /// `BUNDLE`: the page's built script, usr/share/mios/portal/home.js in the installed tree.
-pub fn bundle(app: &Arc<App>) -> PathBuf {
+pub fn bundle(app: &App) -> PathBuf {
     todo!("port")
 }
 
 /// The settings with the operator switches as root acts on them.
-pub fn merged(app: &Arc<App>) -> Value {
+pub fn merged(app: &App) -> Value {
     config::overlay_operator_toggles(&config::merged(app))
 }
 
@@ -24,7 +24,7 @@ pub fn glass_tokens(merged: &Value) -> Value {
     todo!("port")
 }
 
-/// GET / and /configure: a redirect to /login without a session, else the Portal, or a plain list of
+/// GET / and /configure (the person's name comes from `auth::Scope`): a redirect to /login without a session, else the Portal, or a plain list of
 /// the services while `[portal.home]` or the bundle is missing.
 pub fn home_page<'a>(app: &'a Arc<App>, request: &'a Parts) -> BoxFuture<'a, Response> {
     Box::pin(async move { todo!("port") })

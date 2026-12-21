@@ -25,7 +25,8 @@ pub struct Forward {
 }
 
 impl Forward {
-    /// The ASGI `__call__`: the service's answer, or 503 when it cannot be reached.
+    /// The ASGI `__call__`: the service's answer, or 503 when it cannot be reached. The forwarded scheme is the
+    /// request's `auth::Scope` one. A sign-out ends an open websocket through `Scope::cut`, not here.
     pub fn call(&self, request: Request) -> BoxFuture<'static, Response> {
         Box::pin(async move { todo!("port") })
     }
@@ -49,7 +50,8 @@ pub fn terminal_socket(app: &Arc<App>, variant: &str) -> String {
 }
 
 /// The apps and terminals a person's Portal shows and proxies; elsewhere the list as it is.
-pub fn visible(app: &Arc<App>, services: Vec<Value>) -> Vec<Value> {
+/// It takes `&App` because `portal::PortalServices` calls it while it is built.
+pub fn visible(app: &App, services: Vec<Value>) -> Vec<Value> {
     todo!("port")
 }
 
@@ -68,8 +70,9 @@ pub fn doors(app: &Arc<App>) -> HashMap<u16, Forward> {
     todo!("port")
 }
 
-/// Python's PersonGate, the outermost layer of a person's Portal: refuses TCP, answers /portal/session and signs
-/// every other request in as this process's own account.
+/// Python's PersonGate, the outermost layer of a person's Portal: refuses TCP (`auth::Scope::server` is set, or the
+/// request has no `Scope`), answers /portal/session and signs every other request in as this process's own account by
+/// setting `tailnet`, `signed_in` and `username` in its `Scope`.
 pub fn person_gate(app: &Arc<App>, inner: Router) -> Router {
     todo!("port")
 }
