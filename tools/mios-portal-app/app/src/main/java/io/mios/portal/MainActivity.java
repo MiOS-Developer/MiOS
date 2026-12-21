@@ -1452,8 +1452,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void applyOverlayInsets() {
-        if (mediaPreview != null) mediaPreview.setSafeInsets(insetLeft, insetTop, insetRight,
-                insetBottom + tokens.dockHeightPx + 2 * Math.round(tokens.edgeMarginPx));
+        if (mediaPreview != null) mediaPreview.setSafeInsets(insetLeft, insetTop, insetRight, insetBottom,
+                tokens.dockHeightPx + 2 * Math.round(tokens.edgeMarginPx));
         int sheetMarginX = Math.max(tokens.gapPx, Math.round(tokens.edgeMarginPx + tokens.insetPx));
         int sheetTopPad = Math.max(tokens.gapPx, Math.round(tokens.edgeMarginPx + tokens.insetPx));
         // Pin floating panes cleanly above the 56dp bottom dock when IME is closed

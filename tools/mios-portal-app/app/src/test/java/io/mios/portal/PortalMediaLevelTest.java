@@ -36,4 +36,15 @@ public final class PortalMediaLevelTest {
         assertTrue(browser.indexOf("root.addView(mediaPreview, matchParent());")
                 < browser.indexOf("root.addView(chromeOverlay"));
     }
+    @Test public void cameraStageAndControlsUseSeparateBottomInsets() throws Exception {
+        Path main = java.nio.file.Paths.get("src/main/java/io/mios/portal");
+        if (!Files.isDirectory(main)) main = java.nio.file.Paths.get("app").resolve(main);
+        String preview = new String(Files.readAllBytes(main.resolve("PortalMediaPreview.java")), java.nio.charset.StandardCharsets.UTF_8);
+        int stage = preview.indexOf("addView(viewfinder, new LayoutParams(MATCH_PARENT, MATCH_PARENT))");
+        int controls = preview.indexOf("addView(controls, new LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))");
+        assertTrue(stage >= 0 && controls > stage);
+        assertTrue(preview.contains("stageParams.setMargins(left, top, right, bottom);"));
+        assertTrue(preview.contains("bottom + dockClearance + spacing"));
+        assertTrue(preview.contains("new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.RAISED"));
+    }
 }

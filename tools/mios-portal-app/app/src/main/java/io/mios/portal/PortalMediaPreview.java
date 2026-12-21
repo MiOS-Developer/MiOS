@@ -3,7 +3,12 @@ package io.mios.portal;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCaptureSession;
@@ -18,17 +23,21 @@ import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Size;
+import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.Collections;
+
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /** App-local viewfinder and mic level only. Never gives captured data to a WebView or a peer. */
 final class PortalMediaPreview extends FrameLayout implements TextureView.SurfaceTextureListener {
@@ -39,6 +48,9 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     private final Activity owner;
     private final TextureView preview;
     private final View previewCover;
+    private final FrameLayout viewfinder;
+    private final ScrollView controls;
+    private final MiOSThemeTokens tokens;
     private final LinearLayout column;
     private final int spacing;
     private final java.util.concurrent.ExecutorService audio =
@@ -59,6 +71,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     PortalMediaPreview(Activity owner, MiOSThemeTokens tokens) {
         super(owner);
         this.owner = owner;
+        this.tokens = tokens;
         setVisibility(GONE);
         setBackgroundColor(tokens.pageBg);
         setClickable(true);
@@ -66,17 +79,26 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         column.setOrientation(LinearLayout.VERTICAL);
         spacing = Math.round(tokens.edgeMarginPx);
         column.setPadding(spacing, spacing, spacing, spacing);
+        // A theme-owned backing keeps controls legible on both dark and bright live frames.
+        GradientDrawable backing = new GradientDrawable();
+        backing.setColor(tokens.surfaceSolid | 0xff000000);
+        backing.setCornerRadius(tokens.cornerRadiusPx);
+        column.setBackground(new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                backing, new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.RAISED,
+                tokens.cornerRadiusPx, false)}));
         TextView title = text(tokens, R.string.portal_media_title);
+        title.setTextSize(tokens.fsBaseSp);
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         column.addView(title);
         column.addView(text(tokens, R.string.portal_media_local_only));
         preview = new TextureView(owner);
         preview.setSurfaceTextureListener(this);
-        FrameLayout viewfinder = new FrameLayout(owner);
+        viewfinder = new FrameLayout(owner);
         viewfinder.addView(preview, new LayoutParams(-1, -1));
         previewCover = new View(owner);
         previewCover.setBackgroundColor(tokens.pageBg);
         viewfinder.addView(previewCover, new LayoutParams(-1, -1));
-        column.addView(viewfinder, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        addView(viewfinder, new LayoutParams(MATCH_PARENT, MATCH_PARENT));
         cameraState = text(tokens, R.string.portal_media_camera_off);
         micState = text(tokens, R.string.portal_media_mic_off);
         column.addView(cameraState);
@@ -95,12 +117,13 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
             front = !front;
             ((Button) v).setText(front ? R.string.portal_media_use_back : R.string.portal_media_use_front);
         });
-        cameraButtons.addView(cameraToggle, new LinearLayout.LayoutParams(0, -2, 1));
-        cameraButtons.addView(lens, new LinearLayout.LayoutParams(0, -2, 1));
+        cameraButtons.addView(cameraToggle, buttonParams(true));
+        cameraButtons.addView(lens, buttonParams(false));
         column.addView(cameraButtons);
         column.addView(micState);
         meter = new ProgressBar(owner, null, android.R.attr.progressBarStyleHorizontal);
         meter.setMax(100);
+        meter.setProgressTintList(ColorStateList.valueOf(tokens.accent));
         meter.setContentDescription(owner.getString(R.string.portal_media_mic_level));
         column.addView(meter);
         LinearLayout micButtons = new LinearLayout(owner);
@@ -108,17 +131,22 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
             if (micRequested) stopMic();
             else if (approved(Manifest.permission.RECORD_AUDIO, MIC_PERMISSION, micState)) startMic();
         });
-        micButtons.addView(micToggle, new LinearLayout.LayoutParams(0, -2, 1));
+        micButtons.addView(micToggle, buttonParams(true));
         micButtons.addView(button(R.string.portal_media_close, v -> close()),
-                new LinearLayout.LayoutParams(0, -2, 1));
+                buttonParams(false));
         column.addView(micButtons);
-        addView(column, new LayoutParams(-1, -1));
+        controls = new ScrollView(owner);
+        controls.setClipToPadding(false);
+        controls.addView(column, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        addView(controls, new LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM));
+        setSafeInsets(0, 0, 0, 0, 0);
     }
 
     private TextView text(MiOSThemeTokens tokens, int text) {
         TextView result = new TextView(owner);
         result.setText(text);
         result.setTextColor(tokens.textPrimary);
+        result.setTextSize(tokens.fsSmSp);
         return result;
     }
 
@@ -126,14 +154,40 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         Button result = new Button(owner);
         result.setText(label);
         result.setAllCaps(false);
+        result.setTextColor(tokens.textPrimary);
+        result.setTextSize(tokens.fsSmSp);
+        result.setMinWidth(0);
+        result.setMinimumWidth(0);
+        result.setMinHeight(Math.max(tokens.touchTargetPx, Math.round(48 * tokens.density)));
+        result.setPaddingRelative(tokens.gapPx, tokens.gapPx, tokens.gapPx, tokens.gapPx);
+        result.setStateListAnimator(null);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(tokens.cornerRadiusSmPx);
+        result.setBackground(new RippleDrawable(ColorStateList.valueOf(tokens.glassActive),
+                new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.STANDARD,
+                        tokens.cornerRadiusSmPx, false), mask));
         result.setOnClickListener(click);
         return result;
     }
 
+    private LinearLayout.LayoutParams buttonParams(boolean first) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1);
+        if (first) params.setMarginEnd(tokens.gapPx);
+        params.topMargin = Math.max(1, tokens.gapPx / 2);
+        return params;
+    }
+
     boolean isOpen() { return active; }
 
-    void setSafeInsets(int left, int top, int right, int bottom) {
-        column.setPadding(left + spacing, top + spacing, right + spacing, bottom + spacing);
+    void setSafeInsets(int left, int top, int right, int bottom, int dockClearance) {
+        LayoutParams stageParams = (LayoutParams) viewfinder.getLayoutParams();
+        stageParams.setMargins(left, top, right, bottom);
+        viewfinder.setLayoutParams(stageParams);
+        LayoutParams overlayParams = (LayoutParams) controls.getLayoutParams();
+        overlayParams.setMargins(left + spacing, top + spacing, right + spacing,
+                bottom + dockClearance + spacing);
+        controls.setLayoutParams(overlayParams);
     }
 
     void destroy() {
