@@ -44,7 +44,7 @@ impl fmt::Debug for ChatStreamError {
     }
 }
 
-/// Receives one event of a stream; the producer waits for it.
+/// Receives one event of a stream; the producer waits for it. The one owner of this type for every module.
 pub type EventSink = Arc<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// Hand `value` to the callback, if there is one.

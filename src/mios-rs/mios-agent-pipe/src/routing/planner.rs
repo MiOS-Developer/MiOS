@@ -5,29 +5,13 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use crate::{
-    app::{App, Part},
-    kernel::config::toml_section,
-    py,
-};
+use crate::app::App;
 
-/// `[planner]`: a prompt within both limits is short enough to need no plan.
+/// PLANNER_SHORT_PROMPT_CHARS and PLANNER_SHORT_PROMPT_WORDS: a prompt within both is short enough to need no plan.
+/// They are `Settings::planner_short_prompt_chars` and `_words`, or 60 and 10 where those are unset.
 /// The other PLANNER_* settings are fields of `kernel::config::Config`.
-pub struct ShortPrompt {
-    /// PLANNER_SHORT_PROMPT_CHARS
-    pub chars: i64,
-    /// PLANNER_SHORT_PROMPT_WORDS
-    pub words: i64,
-}
-
-impl Part for ShortPrompt {
-    fn build(app: &App) -> Self {
-        let table = toml_section(app, "planner");
-        ShortPrompt {
-            chars: py::int(&table["short_prompt_chars"]).unwrap_or(60),
-            words: py::int(&table["short_prompt_words"]).unwrap_or(10),
-        }
-    }
+pub fn short_prompt_limits(app: &Arc<App>) -> (i64, i64) {
+    todo!("port")
 }
 
 /// `_PLANNER_SYSTEM`: the full system prompt, with every catalogue in it.
