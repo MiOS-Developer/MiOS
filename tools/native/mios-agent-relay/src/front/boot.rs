@@ -530,23 +530,7 @@ pub fn run_cli(argv: Vec<String>, held: bool) -> Res<i32> {
     if !headless {
         return wait(&mut child);
     }
-    if let Err(error) = delivery::serve_pane(child, row.clone(), &ledger) {
-        let reason = match &error {
-            Fail::Blocked(code) => code,
-            Fail::Timeout(_) => "TimeoutExpired",
-            // The text can quote the failed command, so it stays out of the pane and the receipt.
-            Fail::Other(_) => "headless_adapter_failed",
-        };
-        println!("Headless adapter stopped {reason}");
-        let status = match reason {
-            "worker_head_gone" => "head_gone_waiting_for_relaunch",
-            _ => "blocked",
-        };
-        let stopped =
-            obj! { "headless_status" => status, "blocker" => reason, "mcp_verified" => false };
-        ledger.update(launch_id, &["cli_started"], stopped)?;
-    }
-    Ok(2)
+    delivery::serve_pane(child, row.clone(), &ledger)
 }
 
 #[cfg(test)]
