@@ -693,7 +693,7 @@ mod tests {
 ["gemini", true, ["--policy", "/tmp", "/go x"], ["--policy", "/tmp", "-i", "/go x\n\nBRIEF"]],
 ["opencode", true, ["/tmp"], ["/tmp", "-m", "o", "--prompt", "BRIEF"]],
 ["opencode", true, ["--model", "x"], ["--model", "x", "--prompt", "BRIEF"]],
-["claude", true, ["--remote-control", "/go x"], ["--remote-control", "--model", "fable", "--effort", "high", "--append-system-prompt", "BRIEF", "/go x"]],
+["claude", true, ["--remote-control", "/go"], ["--remote-control", "--model", "fable", "--effort", "high", "--append-system-prompt", "BRIEF", "/go"]],
 ["agy", true, ["-i", "fix", "models"], ["-i", "BRIEF\n\nOperator instruction:\nfix", "models"]],
 ["opencode", false, ["/tmp", "/go x"], ["/tmp", "--prompt", "/go x"]],
 ["agy", false, ["--model", "x", "fix", "--mode", "y", "it"], ["--model", "x", "-i", "fix it", "--mode", "y"]],
