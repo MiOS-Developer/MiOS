@@ -5,7 +5,7 @@
 // waits, nothing logged); the mouse still moved, the HUD was dead, and nothing noticed because the process never
 // exited. It came back only when mios-shell was restarted by hand.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Subcommand;
@@ -125,29 +125,120 @@ fn log(msg: &str) {
     eprintln!("[miosd shell-watchdog] {msg}");
 }
 
-fn main_pid(unit: &str) -> u32 {
-    std::process::Command::new("systemctl")
-        .args(["--user", "show", "-p", "MainPID", "--value", unit])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+#[derive(Clone, Debug, PartialEq)]
+struct UnitState {
+    main_pid: u32,
+    active_state: String,
 }
 
-async fn probe(conn: &Connection, cfg: &Config) -> Probe {
-    let pid = main_pid(&cfg.unit);
-    if pid == 0 {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MissKind {
+    Hung,
+    Dead,
+}
+
+fn parse_unit_state(output: &str) -> UnitState {
+    let mut main_pid = 0;
+    let mut active_state = String::new();
+    for line in output.lines() {
+        if let Some(v) = line.strip_prefix("MainPID=") {
+            main_pid = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("ActiveState=") {
+            active_state = v.trim().to_owned();
+        }
+    }
+    UnitState { main_pid, active_state }
+}
+
+fn unit_state(unit: &str) -> Option<UnitState> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "show", "-p", "MainPID", "-p", "ActiveState", unit])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    Some(parse_unit_state(&text))
+}
+
+#[cfg(unix)]
+fn is_unix_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+#[cfg(not(unix))]
+fn is_unix_socket(_path: &Path) -> bool {
+    false
+}
+
+fn compositor_socket_exists(runtime_dir: &Path, wayland_display: &str) -> bool {
+    if wayland_display.is_empty() {
+        return false;
+    }
+    let candidate = if Path::new(wayland_display).is_absolute() {
+        PathBuf::from(wayland_display)
+    } else {
+        runtime_dir.join(wayland_display)
+    };
+    is_unix_socket(&candidate)
+}
+
+fn compositor_alive() -> bool {
+    let Some(display) = std::env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let uid = unsafe { libc::geteuid() };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+    if !compositor_socket_exists(&runtime, &display) {
+        return false;
+    }
+    std::process::Command::new("pgrep")
+        .args(["-u", &uid.to_string(), "-x", "Hyprland"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn decide_dead_shell_probe(
+    active_state: &str,
+    compositor_alive: bool,
+    notifications_owned: bool,
+) -> Probe {
+    if matches!(active_state, "activating" | "deactivating" | "reloading") {
         return Probe::NotOurs;
     }
+    if notifications_owned || !compositor_alive {
+        return Probe::NotOurs;
+    }
+    Probe::Missed
+}
+
+async fn notifications_owner(conn: &Connection, timeout: Duration) -> Option<u32> {
     let owner = async {
         let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
         let name = zbus::names::BusName::try_from("org.freedesktop.Notifications").ok()?;
         dbus.get_connection_unix_process_id(name).await.ok()
     };
-    match tokio::time::timeout(cfg.timeout, owner).await {
-        Ok(Some(owner)) if owner == pid => {}
-        _ => return Probe::NotOurs,
+    tokio::time::timeout(timeout, owner).await.ok().flatten()
+}
+
+async fn probe(conn: &Connection, cfg: &Config) -> (Probe, Option<MissKind>) {
+    let Some(state) = unit_state(&cfg.unit) else {
+        return (Probe::NotOurs, None);
+    };
+    if state.main_pid == 0 {
+        let owned = notifications_owner(conn, cfg.timeout).await.is_some();
+        let p = decide_dead_shell_probe(&state.active_state, compositor_alive(), owned);
+        return (p, if p == Probe::Missed { Some(MissKind::Dead) } else { None });
+    }
+    match notifications_owner(conn, cfg.timeout).await {
+        Some(owner) if owner == state.main_pid => {}
+        _ => return (Probe::NotOurs, None),
     }
     let call = conn.call_method(
         Some("org.freedesktop.Notifications"),
@@ -157,8 +248,8 @@ async fn probe(conn: &Connection, cfg: &Config) -> Probe {
         &(),
     );
     match tokio::time::timeout(cfg.timeout, call).await {
-        Ok(Ok(_)) => Probe::Answered,
-        _ => Probe::Missed,
+        Ok(Ok(_)) => (Probe::Answered, None),
+        _ => (Probe::Missed, Some(MissKind::Hung)),
     }
 }
 
@@ -179,17 +270,28 @@ async fn serve(cfg: Config) -> Result<(), String> {
     ));
     let mut watch = Watch::new(cfg.failures);
     loop {
-        let p = probe(&conn, &cfg).await;
+        let (p, kind) = probe(&conn, &cfg).await;
         if p == Probe::Missed {
-            log(&format!(
-                "the shell did not answer within {} s ({}/{})",
-                cfg.timeout.as_secs(),
-                watch.misses() + 1,
-                cfg.failures
-            ));
+            match kind {
+                Some(MissKind::Dead) => log(&format!(
+                    "the shell is not running while compositor is alive ({}/{})",
+                    watch.misses() + 1,
+                    cfg.failures
+                )),
+                _ => log(&format!(
+                    "the shell did not answer within {} s ({}/{})",
+                    cfg.timeout.as_secs(),
+                    watch.misses() + 1,
+                    cfg.failures
+                )),
+            }
         }
         if watch.observe(p) == Action::Restart {
-            log(&format!("the shell is hung: restarting {}", cfg.unit));
+            let reason = if kind == Some(MissKind::Dead) { "dead" } else { "hung" };
+            log(&format!("the shell is {reason}: restarting {}", cfg.unit));
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "reset-failed", &cfg.unit])
+                .status();
             let ok = std::process::Command::new("systemctl")
                 .args(["--user", "restart", &cfg.unit])
                 .status()
@@ -268,5 +370,44 @@ mod tests {
             let doc: Value = toml::from_str(bad).unwrap();
             assert!(Config::from_ssot(&doc).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn parses_unit_state_regardless_of_line_order() {
+        let s = parse_unit_state("ActiveState=inactive\nMainPID=0\n");
+        assert_eq!(s.main_pid, 0);
+        assert_eq!(s.active_state, "inactive");
+        let s2 = parse_unit_state("MainPID=4242\nActiveState=active\n");
+        assert_eq!(s2.main_pid, 4242);
+        assert_eq!(s2.active_state, "active");
+        let s3 = parse_unit_state("");
+        assert_eq!(s3.main_pid, 0);
+        assert_eq!(s3.active_state, "");
+    }
+
+    #[test]
+    fn dead_shell_recovery_decision_respects_transitions_and_ownership() {
+        assert_eq!(decide_dead_shell_probe("inactive", true, false), Probe::Missed);
+        assert_eq!(decide_dead_shell_probe("failed", true, false), Probe::Missed);
+        assert_eq!(decide_dead_shell_probe("active", true, false), Probe::Missed);
+        for busy in ["activating", "deactivating", "reloading"] {
+            assert_eq!(decide_dead_shell_probe(busy, true, false), Probe::NotOurs, "{busy}");
+        }
+        assert_eq!(decide_dead_shell_probe("inactive", false, false), Probe::NotOurs);
+        assert_eq!(decide_dead_shell_probe("inactive", true, true), Probe::NotOurs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compositor_socket_exists_checks_real_unix_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!compositor_socket_exists(dir.path(), ""));
+        assert!(!compositor_socket_exists(dir.path(), "wayland-1"));
+        let sock_path = dir.path().join("wayland-1");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+        assert!(compositor_socket_exists(dir.path(), "wayland-1"));
+        assert!(compositor_socket_exists(Path::new("/nonexistent"), sock_path.to_str().unwrap()));
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, b"").unwrap();
+        assert!(!compositor_socket_exists(dir.path(), "plain"));
     }
 }

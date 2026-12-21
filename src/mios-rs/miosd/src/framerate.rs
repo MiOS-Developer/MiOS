@@ -231,7 +231,7 @@ const GAMEMODE: (&str, &str, &str) = (
     "com.feralinteractive.GameMode",
 );
 const TUNED: (&str, &str, &str) = ("com.redhat.tuned", "/Tuned", "com.redhat.tuned.control");
-/// /usr/local/libexec/mios-gamemode (gamemode.ini [custom]) marks a running game here.
+/// /usr/libexec/mios/mios-gamemode (etc/gamemode.ini [custom]) marks a running game here.
 const GAMEMODE_MARK: &str = "/run/mios-power/gamemode.active";
 
 async fn property(

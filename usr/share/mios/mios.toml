@@ -1686,6 +1686,8 @@ WantedBy = 'multi-user.target'
 
 
 [units."mios-node.service".Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/containers/systemd/mios-node-container.container, automation/55-native-build.sh"
 Description = "MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon"
 Documentation = "man:mios-node(1) file:///usr/share/mios/docs/mios_engineering_master_docs.md"
@@ -14628,6 +14630,43 @@ application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/expor
 # shell owns org.freedesktop.Notifications, so mios-shell-watchdog.service (miosd) asks it GetServerInformation every
 # interval_s; after `failures` answers missing timeout_s in a row it restarts `unit` (open apps stay open:
 # KillMode=process). It judges only a shell that owns the name, never another notification daemon.
+# GameMode gameplay RAM reclamation and verified mesh offload (usr/libexec/mios/mios-gamemode-helper,
+# etc/gamemode.ini [custom]). Only peer endpoints returning HTTP 2xx at game start are written into
+# overlay_path; protected control-plane/session units can never be quiesced.
+[gaming.offload]
+enabled = true
+overlay_path = "/etc/mios/mios.d/98-gamemode-offload.toml"
+mesh_lanes_path = "/etc/mios/mios.d/67-mesh-lanes.toml"
+state_dir = "/run/mios-power"
+active_marker = "/run/mios-power/gamemode.active"
+paused_units_file = "/run/mios-power/gamemode-paused-units.json"
+status_file = "/run/mios-power/gamemode-status.json"
+probe_timeout_s = 1.5
+drop_caches = true
+compact_memory = true
+game_oom_score_adj = -500
+bg_oom_score_adj = 300
+bg_process_names = ["opencode.exe", "codex", "gnome-software"]
+quiesce_system_units = [
+    "mios-cpu-node.service",
+    "mios-llm-igpu.service",
+    "mios-llm-light.service",
+    "mios-searxng.service",
+    "mios-webtools-crawl4ai.service",
+    "mios-webtools-firecrawl-api.service",
+    "mios-webtools-firecrawl-worker.service",
+    "mios-webtools-redis.service",
+    "mios-whisper.service",
+    "mios-piper.service",
+    "mios-guacamole.service",
+    "mios-guacd.service",
+    "mios-forge.service",
+    "mios-agents.service",
+    "hermes-dashboard.service",
+    "mios-hermes-browser.service",
+    "mios-otelcol.service",
+]
+
 [desktop.shell_watchdog]
 enabled = true
 interval_s = 20
@@ -22390,6 +22429,8 @@ RestartSec = "10s"
 TimeoutStartSec = "1800s"
 
 [containers.mios-cpu-node.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 After = "network-online.target mios-webtools-firstboot.service"
 # The verified model set, not one file: the GGUF this host serves is picked at start.
 ConditionPathExists = "${MIOS_LLAMACPP_MODELS_DIR}/.ready"
@@ -22900,6 +22941,8 @@ RestartSec = "30s"
 TimeoutStartSec = "600s"
 
 [containers.mios-llm-igpu.Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 Description = "'MiOS' iGPU lane, llama.cpp Vulkan in-VM (OpenAI /v1 on loopback)"
 After = "network-online.target"
 ConditionPathExists = ["${MIOS_LLAMACPP_MODELS_DIR}/.ready", "${MIOS_LLAMACPP_IGPU_DEVICE}"]
@@ -28222,6 +28265,7 @@ unit = [
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
+    "tests/test-gamemode-offload.py",
     "tests/test-blade-reachability.sh",
     "tests/test-seat-auth-posture.sh",
     "tests/test-seat-activates-nothing.py",
@@ -30206,7 +30250,7 @@ enable = ["mios-portal-sessions.timer"]
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -30295,7 +30339,7 @@ Requisite = "graphical-session.target"
 Type = "exec"
 # A session that ends without its shutdown hook leaves mios-desktop.target running: without a compositor the shell
 # aborts, and systemd would start it again every two seconds. Skipped here, it starts with the next session.
-ExecCondition = "/usr/bin/hyprctl -q version"
+ExecCondition = "/usr/libexec/mios/mios-shell-ready"
 ExecStart = "/usr/bin/quickshell --no-duplicate --path /usr/share/mios/quickshell/Config.qml"
 # The shell launches native apps; a HUD refresh must not signal those clients or their tmux servers.
 KillMode = "process"
@@ -30315,6 +30359,20 @@ ExecStart = "/usr/bin/miosd shell-watchdog serve"
 Restart = "on-failure"
 RestartSec = 10
 [user_units."mios-shell-watchdog.service".Install]
+WantedBy = "mios-desktop.target"
+
+# Auto-registers Steam/gamescope games with Feral GameMode and refreshes game OOM protection.
+[user_units."mios-gamemode-watch.service".Unit]
+Description = "MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection)"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target gamemoded.service"
+Requisite = "graphical-session.target"
+[user_units."mios-gamemode-watch.service".Service]
+Type = "exec"
+ExecStart = "/usr/libexec/mios/mios-gamemode-watch"
+Restart = "on-failure"
+RestartSec = 5
+[user_units."mios-gamemode-watch.service".Install]
 WantedBy = "mios-desktop.target"
 
 # The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
@@ -31971,6 +32029,8 @@ comment = '# AI-hint: Masks the greenboot-success.target failure on WSL systems 
 ConditionVirtualization = '!wsl'
 
 [units."hermes-dashboard.service".Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 comment = "# AI-hint: Systemd unit file managing the Hermes-Agent dashboard service, hosting the FastAPI web server on port 9119 to provide the kanban, chat, and skills UI for the MiOS agent system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Hermes-Agent Dashboard (kanban board + chat + skills UI)"
 Documentation = 'https://github.com/NousResearch/hermes-agent'
@@ -32387,6 +32447,8 @@ ExecStart = '/usr/libexec/mios/mios-adguard-firstboot'
 WantedBy = 'multi-user.target'
 
 [units."mios-agents.service".Unit]
+StartLimitIntervalSec = "900"
+StartLimitBurst = "5"
 comment = "# AI-hint: Runs the mios-agents A2O war-room container (tmux war room + the agent CLIs + the mios-a2o muxer) as a systemd-managed container; the IDE (code-server) is mios-ide.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)"
 Documentation = 'https://github.com/mios-developer/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md'
