@@ -1,0 +1,513 @@
+// AI-hint: What the ported tools share: the merged SSOT, Python-compatible JSON text, --help/--version, HTTP and timed commands.
+// AI-related: usr/libexec/mios/mios_cli.py, usr/lib/mios/mios_toml.py
+use std::{
+    io::{Read, Write},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// `mios_toml.load_merged()`: every layer, highest first, with ports derived.
+pub fn config() -> Outcome<toml::Value> {
+    Ok(mios_resolver::resolve_merged(None, false)?)
+}
+
+/// `a.b.c` in `table`.
+pub fn at<'a>(table: &'a toml::Value, dotted: &str) -> Option<&'a toml::Value> {
+    dotted.split('.').try_fold(table, |node, key| node.get(key))
+}
+
+/// The version `mios_cli.version_string()` reports.
+pub fn version() -> String {
+    let named = std::env::var("MIOS_VERSION_FILE").unwrap_or_default();
+    [
+        named.as_str(),
+        "/usr/share/mios/VERSION",
+        "/VERSION",
+        "/etc/mios/VERSION",
+    ]
+    .iter()
+    .filter(|path| !path.is_empty())
+    .filter_map(|path| std::fs::read_to_string(path).ok())
+    .find_map(|text| {
+        text.trim()
+            .lines()
+            .next()
+            .map(|line| line.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    })
+    .unwrap_or_else(|| "unknown".into())
+}
+
+/// `mios_cli.standard_flags()`: answer an exact --version or --help before any `--`.
+pub fn standard_flags(program: &str, doc: &str, args: &[String]) -> Option<i32> {
+    let mut asked = args.iter().take_while(|arg| *arg != "--");
+    let version_asked = asked.clone().any(|arg| arg == "--version");
+    if version_asked {
+        println!("{program} {}", version());
+        return Some(0);
+    }
+    asked.any(|arg| arg == "--help").then(|| {
+        println!(
+            "usage: {program} [--help] [--version] [args...]\n\n{}",
+            doc.trim()
+        );
+        0
+    })
+}
+
+/// JSON that keeps key order and prints what Python's json.dumps prints.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    List(Vec<Json>),
+    Dict(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn parse(text: &str) -> Outcome<Json> {
+        Ok(serde_json::from_str(text)?)
+    }
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Dict(rows) => rows.iter().rev().find(|row| row.0 == key).map(|row| &row.1),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(text) => Some(text),
+            _ => None,
+        }
+    }
+    /// `json.dumps(value)`; `sort` is sort_keys, `ascii` is ensure_ascii (Python's default is true).
+    pub fn dumps(&self, sort: bool, ascii: bool) -> String {
+        let mut out = String::new();
+        self.write(&mut out, sort, ascii, (", ", ": "), None, 0);
+        out
+    }
+    /// `json.dumps(value, separators=(",", ":"))`
+    pub fn compact(&self, sort: bool, ascii: bool) -> String {
+        let mut out = String::new();
+        self.write(&mut out, sort, ascii, (",", ":"), None, 0);
+        out
+    }
+    /// `json.dumps(value, indent=width)`
+    pub fn pretty(&self, width: usize, sort: bool, ascii: bool) -> String {
+        let mut out = String::new();
+        self.write(&mut out, sort, ascii, (",", ": "), Some(width), 0);
+        out
+    }
+    fn write(
+        &self,
+        out: &mut String,
+        sort: bool,
+        ascii: bool,
+        sep: (&str, &str),
+        indent: Option<usize>,
+        depth: usize,
+    ) {
+        let line = |out: &mut String, depth: usize| {
+            if let Some(width) = indent {
+                out.push('\n');
+                out.push_str(&" ".repeat(width * depth));
+            }
+        };
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            Json::Int(value) => out.push_str(&value.to_string()),
+            Json::Float(value) => out.push_str(&float_repr(*value)),
+            Json::Str(text) => quote(out, text, ascii),
+            Json::List(rows) if rows.is_empty() => out.push_str("[]"),
+            Json::Dict(rows) if rows.is_empty() => out.push_str("{}"),
+            Json::List(rows) => {
+                out.push('[');
+                for (index, row) in rows.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(sep.0);
+                    }
+                    line(out, depth + 1);
+                    row.write(out, sort, ascii, sep, indent, depth + 1);
+                }
+                line(out, depth);
+                out.push(']');
+            }
+            Json::Dict(rows) => {
+                let mut rows: Vec<_> = rows.iter().collect();
+                if sort {
+                    rows.sort_by(|a, b| a.0.cmp(&b.0));
+                }
+                out.push('{');
+                for (index, (key, value)) in rows.into_iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(sep.0);
+                    }
+                    line(out, depth + 1);
+                    quote(out, key, ascii);
+                    out.push_str(sep.1);
+                    value.write(out, sort, ascii, sep, indent, depth + 1);
+                }
+                line(out, depth);
+                out.push('}');
+            }
+        }
+    }
+}
+
+/// Python's repr() of a float: shortest round-trip digits, exponent below 1e-4 and from 1e16.
+pub fn float_repr(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    let size = value.abs();
+    if size != 0.0 && !(1e-4..1e16).contains(&size) {
+        let text = format!("{value:e}");
+        let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+        let (sign, power) = power.strip_prefix('-').map_or(('+', power), |p| ('-', p));
+        return format!("{digits}e{sign}{power:0>2}");
+    }
+    format!("{value:?}")
+}
+
+fn quote(out: &mut String, text: &str, ascii: bool) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (ascii && (c as u32) > 0x7e) => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+impl serde::Serialize for Json {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Json::Null => to.serialize_unit(),
+            Json::Bool(value) => to.serialize_bool(*value),
+            Json::Int(value) => to.serialize_i64(*value),
+            Json::Float(value) => to.serialize_f64(*value),
+            Json::Str(value) => to.serialize_str(value),
+            Json::List(rows) => to.collect_seq(rows),
+            Json::Dict(rows) => to.collect_map(rows.iter().map(|(key, value)| (key, value))),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Json {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = Json;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                Ok(Json::Null)
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Json, E> {
+                Ok(Json::Bool(value))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Json, E> {
+                Ok(Json::Int(value))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Json, E> {
+                Ok(i64::try_from(value).map_or(Json::Float(value as f64), Json::Int))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Json, E> {
+                Ok(Json::Float(value))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Json, E> {
+                Ok(Json::Str(value.into()))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let mut rows = Vec::new();
+                while let Some(row) = seq.next_element()? {
+                    rows.push(row);
+                }
+                Ok(Json::List(rows))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+                let mut rows: Vec<(String, Json)> = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Json>()? {
+                    // A repeated key keeps its first place and its last value, as in a Python dict.
+                    match rows.iter_mut().find(|row| row.0 == key) {
+                        Some(row) => row.1 = value,
+                        None => rows.push((key, value)),
+                    }
+                }
+                Ok(Json::Dict(rows))
+            }
+        }
+        from.deserialize_any(Visit)
+    }
+}
+
+pub struct Finished {
+    /// The exit code; minus the signal number when a signal ended it, as subprocess reports.
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+}
+
+/// `subprocess.run(argv, input=…, capture_output=True, timeout=…)`; on timeout the child is killed.
+pub fn run(
+    argv: &[&str],
+    input: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> std::io::Result<Finished> {
+    use std::os::unix::process::ExitStatusExt;
+    let (program, rest) = argv
+        .split_first()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command"))?;
+    let mut child = Command::new(program)
+        .args(rest)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let feed = child
+        .stdin
+        .take()
+        .zip(input.map(<[u8]>::to_vec))
+        .map(|(mut pipe, bytes)| {
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            })
+        });
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let deadline = timeout.map(|limit| Instant::now() + limit);
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    if let Some(feed) = feed {
+        let _ = feed.join();
+    }
+    Ok(Finished {
+        code: status
+            .code()
+            .unwrap_or_else(|| -status.signal().unwrap_or(0)),
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+        timed_out,
+    })
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// One HTTP request. An HTTP error status is a Reply; only transport failures are Err.
+/// https goes through curl, with headers on its stdin so a token never reaches the process list.
+pub fn http(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Outcome<Reply> {
+    if url.starts_with("https://") {
+        return https(method, url, headers, body, timeout);
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut response = match body {
+        Some(bytes) => agent.run(request.body(bytes)?)?,
+        None => agent.run(request.body(())?)?,
+    };
+    let status = response.status().as_u16();
+    Ok(Reply {
+        status,
+        body: response
+            .body_mut()
+            .with_config()
+            .limit(256 << 20)
+            .read_to_vec()?,
+    })
+}
+
+fn https(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Outcome<Reply> {
+    if url.contains(['\n', '\r', '"', '\\'])
+        || headers
+            .iter()
+            .any(|h| h.0.contains(['\n', '\r']) || h.1.contains(['\n', '\r']))
+    {
+        return Err("a header or URL has a line break or quote".into());
+    }
+    let mut config = String::new();
+    for (name, value) in headers {
+        let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+        config.push_str(&format!("header = \"{name}: {value}\"\n"));
+    }
+    let held = body.map(|bytes| -> Outcome<_> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        config.push_str(&format!("data-binary = \"@{}\"\n", file.path().display()));
+        Ok(file)
+    });
+    let _held = held.transpose()?;
+    let limit = format!("{:.3}", timeout.as_secs_f64());
+    let done = run(
+        &[
+            "curl",
+            "-sS",
+            "-X",
+            method,
+            "--max-time",
+            &limit,
+            "-w",
+            "\n%{http_code}",
+            "-K",
+            "-",
+            "--url",
+            url,
+        ],
+        Some(config.as_bytes()),
+        Some(timeout + Duration::from_secs(2)),
+    )?;
+    if done.code != 0 {
+        return Err(String::from_utf8_lossy(&done.stderr)
+            .trim()
+            .to_owned()
+            .into());
+    }
+    let cut = done
+        .stdout
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .ok_or("curl gave no status")?;
+    let status = String::from_utf8_lossy(&done.stdout[cut + 1..]).parse()?;
+    Ok(Reply {
+        status,
+        body: done.stdout[..cut].to_vec(),
+    })
+}
+
+/// The Python interpreter's own behaviour on a closed pipe: die quietly instead of panicking in println!.
+pub fn quiet_pipe() {
+    // SAFETY: SIG_DFL is a valid disposition and no other thread runs yet.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_text_matches_python() {
+        let value =
+            Json::parse(r#"{"b":[1,2.0,null],"a":"é\n😀","e":{},"f":1e20,"g":0.00001}"#).unwrap();
+        assert_eq!(
+            value.dumps(false, true),
+            r#"{"b": [1, 2.0, null], "a": "\u00e9\n\ud83d\ude00", "e": {}, "f": 1e+20, "g": 1e-05}"#
+        );
+        assert_eq!(
+            value.compact(true, false),
+            "{\"a\":\"é\\n😀\",\"b\":[1,2.0,null],\"e\":{},\"f\":1e+20,\"g\":1e-05}"
+        );
+        assert_eq!(
+            Json::parse(r#"{"a":[1]}"#).unwrap().pretty(2, false, true),
+            "{\n  \"a\": [\n    1\n  ]\n}"
+        );
+    }
+
+    #[test]
+    fn commands_report_codes_signals_and_timeouts() {
+        assert_eq!(
+            run(&["sh", "-c", "cat; exit 3"], Some(b"hi"), None)
+                .map(|d| (d.code, d.stdout))
+                .unwrap(),
+            (3, b"hi".to_vec())
+        );
+        assert_eq!(
+            run(&["sh", "-c", "kill -9 $$"], None, None).unwrap().code,
+            -9
+        );
+        assert!(
+            run(&["sleep", "9"], None, Some(Duration::from_millis(50)))
+                .unwrap()
+                .timed_out
+        );
+    }
+
+    #[test]
+    fn http_errors_are_replies() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            request
+                .respond(tiny_http::Response::from_string("no").with_status_code(404))
+                .unwrap();
+        });
+        let reply = http(
+            "POST",
+            &url,
+            &[("X-A", "b")],
+            Some(b"{}"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        worker.join().unwrap();
+        assert_eq!((reply.status, reply.body), (404, b"no".to_vec()));
+    }
+}

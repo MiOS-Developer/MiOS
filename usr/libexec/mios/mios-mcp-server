@@ -4455,7 +4455,18 @@ def _prepare_agent_launch_argv(
     return options + deduped_launch + tail, env
 
 
-def _run_monitor_ui(mode, *, chooser_only=False):
+def _run_agent_cli(argv, tagged):
+    """Run the CLI without an interpreter waiting on it: exec it, or hand the wait to the
+    native waiter when TAGGED (a tmux context) names a pane whose tags must be cleared after."""
+    if tagged is None:
+        return mios_worker_launch.replace_process(argv)
+    mios_worker_launch.hold(globals(), {"argv": argv, "after": [
+        ["tmux", "-S", tagged["socket"], "set-option", "-pqu", "-t", tagged["pane"], option]
+        for option in mios_worker_launch.PANE_TAGS]})
+    return subprocess.call(argv)
+
+
+def _run_monitor_ui(mode, *, chooser_only=False, on_success=None):
     request = _monitor_ui_request()
     python = request["workspace"]["tui_python"]
     if not shutil.which(python):
@@ -4464,6 +4475,7 @@ def _run_monitor_ui(mode, *, chooser_only=False):
     command = [python, "/usr/libexec/mios/mios-mon.py", "--ui-mode", mode, "--ui-request-stdin"]
     if chooser_only:
         command.append("--client-chooser")
+    mios_worker_launch.hold(globals(), {"argv": command, "input": json.dumps(request), "on_success": on_success})
     return subprocess.run(command,
                           input=json.dumps(request), text=True).returncode
 
@@ -5082,9 +5094,10 @@ def main() -> int:
         print(json.dumps(_monitor_ui_request()))
         return 0
     if sys.argv[1:] in (["--workspace-menu"], ["--desktop-chat"]):
-        result = _run_monitor_ui("clients", chooser_only=sys.argv[1] == "--desktop-chat")
+        shell = ["/bin/bash", "--rcfile", "/usr/share/mios/tmux/mios-bashrc"]
+        result = _run_monitor_ui("clients", chooser_only=sys.argv[1] == "--desktop-chat", on_success=shell)
         if result == 0:
-            os.execl("/bin/bash", "/bin/bash", "--rcfile", "/usr/share/mios/tmux/mios-bashrc")
+            os.execv(shell[0], shell)
         return result
     if len(sys.argv) > 1 and sys.argv[1] in {"--workspace", "--workspace-resize"}:
         if sys.argv[1] == "--workspace-resize":
@@ -5238,6 +5251,7 @@ def main() -> int:
             os.environ.setdefault("OPENAI_BASE_URL", endpoint)
             os.environ.setdefault("OPENAI_API_BASE", endpoint)
         # Taken out of the environment so the agent's own shells cannot inherit it.
+        held = os.environ.pop(mios_worker_launch.HELD_LAUNCH_ENV, "") == "1"
         wrapper_pane = os.environ.pop(_AGENT_LAUNCH_PANE_ENV, "")
         ui = None if inspection else _agent_tmux_context()
         # A pane that already has a role belongs to another agent: a launch from
@@ -5306,7 +5320,7 @@ def main() -> int:
                 if not executable:
                     raise RuntimeError(f"{name} cloud CLI is not installed or not found on PATH")
                 arguments = _interactive_cloud_args(name, sys.argv[3:], head_args)
-                return subprocess.call([executable, *arguments])
+                return _run_agent_cli([executable, *arguments], ui if owns_pane_tags else None)
             if row["kind"] == "native":
                 executable = _resolve_native_agent_executable(cfg_cli, row)
             else:
@@ -5328,11 +5342,11 @@ def main() -> int:
                     os.environ.update(head_env)
             argv = [executable, *final_args]
             if not inspection and os.environ.get("MIOS_WORKER_LAUNCH_ID"):
-                return mios_worker_launch.run_cli(globals(), argv)
-            return subprocess.call(argv)
+                return mios_worker_launch.run_cli(globals(), argv, held=held)
+            return _run_agent_cli(argv, ui if owns_pane_tags else None)
         finally:
             if owns_pane_tags:
-                for opt in ("@mios-agent-kind", "@mios-agent-role", "@mios-agent-state"):
+                for opt in mios_worker_launch.PANE_TAGS:
                     subprocess.run(["tmux", "-S", ui["socket"], "set-option", "-pqu", "-t", ui["pane"], opt],
                                    capture_output=True, timeout=3)
 

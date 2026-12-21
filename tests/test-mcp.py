@@ -1639,6 +1639,7 @@ class TestLaunchAgentReadiness(unittest.TestCase):
              mock.patch.object(server.os, "access", return_value=True), \
              mock.patch.object(server.subprocess, "run", return_value=types.SimpleNamespace(returncode=0 if ready else 2, stderr="inference unavailable")) as probe, \
              mock.patch.object(server.subprocess, "call", return_value=0) as launch, \
+             mock.patch.object(server.mios_worker_launch, "replace_process", side_effect=lambda argv: server.subprocess.call(argv)), \
              mock.patch.object(sys, "argv", ["server", "--launch-agent", "local-agent", *arguments]), \
              mock.patch.dict(os.environ, environment or {}, clear=True):
             try:
@@ -1757,6 +1758,7 @@ class TestLaunchAgentInspection(unittest.TestCase):
              mock.patch.object(server, "_resolve_native_agent_executable", return_value="/fixture/agent"), \
              mock.patch.object(server.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as tmux, \
              mock.patch.object(server.subprocess, "call", return_value=0) as launch, \
+             mock.patch.object(server.mios_worker_launch, "replace_process", side_effect=lambda argv: server.subprocess.call(argv)), \
              mock.patch.object(server.mios_worker_launch, "run_cli", return_value=17) as worker_launch, \
              mock.patch.object(sys, "argv", ["server", "--launch-agent", "local-agent", *arguments]), \
              mock.patch.dict(os.environ, {"MIOS_WORKER_LAUNCH_ID": "launch-id"}, clear=True):
@@ -2360,6 +2362,7 @@ class TestPrepareAgentLaunchArgv(unittest.TestCase):
                      mock.patch.object(self.server.mios_worker_launch, "ensure_head_worktree", return_value=(str(root), "a" * 40, False)), \
                      mock.patch.object(self.server.os, "access", return_value=True), \
                      mock.patch.object(self.server.subprocess, "call", return_value=0) as launch, \
+                     mock.patch.object(self.server.mios_worker_launch, "replace_process", side_effect=lambda argv: self.server.subprocess.call(argv)), \
                      mock.patch.object(sys, "argv", ["server", "--launch-agent", "codex", "--", "--help"]), \
                      mock.patch.dict(os.environ, {"HOME": str(home), "MIOS_AGENT_ROLE": role}, clear=True):
                     rc = self.server.main()
@@ -2487,6 +2490,7 @@ class TestDeploySpawnFolderTrust(unittest.IsolatedAsyncioTestCase):
                  mock.patch.object(self.server, "_resolve_native_agent_executable", return_value=f"/fixture/{agent}"), \
                  mock.patch.object(self.server.os, "access", return_value=True), \
                  mock.patch.object(self.server.subprocess, "call", return_value=0) as launch, \
+                 mock.patch.object(self.server.mios_worker_launch, "replace_process", side_effect=lambda argv: self.server.subprocess.call(argv)), \
                  mock.patch.object(sys, "argv", ["server", "--launch-agent", agent, *args]), \
                  mock.patch.dict(os.environ, {"HOME": str(home_dir), "MIOS_AGENT_ROLE": "worker"}, clear=True):
                 rc = self.server.main()

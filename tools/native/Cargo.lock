@@ -2264,10 +2264,12 @@ dependencies = [
 name = "mios-agent-relay"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "mios-resolver",
  "mios-service-core",
  "serde_json",
  "sha2",
+ "signal-hook",
  "tempfile",
  "toml",
 ]
