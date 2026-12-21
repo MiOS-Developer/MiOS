@@ -14,7 +14,7 @@ pub fn rid_to_pg_id(rid: &Value) -> Option<i64> {
 }
 
 /// The connection URI of this program's own login. It can hold a password, so never log it.
-pub fn dsn(app: &Arc<App>) -> Result<String, String> {
+pub fn dsn(app: &App) -> Result<String, String> {
     todo!("port")
 }
 
@@ -33,6 +33,13 @@ pub fn query<'a>(
     params: &'a Value,
 ) -> BoxFuture<'a, Result<Vec<Value>, String>> {
     Box::pin(async move { todo!("port") })
+}
+
+/// One `SELECT` without parameters on a connection of its own, for the loaders that run in a `Part::build` (the verb
+/// catalog and the routing domains). It waits up to 2 seconds for the connection and may block, but works on any thread:
+/// the query runs on a runtime of its own in a separate thread.
+pub fn query_blocking(app: &App, sql: &str) -> Result<Vec<Value>, String> {
+    todo!("port")
 }
 
 /// A checked-out connection; dropping it returns it to the pool or closes it.

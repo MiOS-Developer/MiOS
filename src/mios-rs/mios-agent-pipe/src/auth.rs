@@ -143,6 +143,22 @@ pub fn tailnet_sign_in(app: &Arc<App>, inner: Router) -> Router {
     todo!("port")
 }
 
+/// `LocalCallers`, the layer between `tailnet_sign_in` and the routes: only an account of this machine that may use the
+/// MiOS tools gets through, and an MCP session stays with its account. Requests `tailnet_sign_in` admitted, /portal/session
+/// and `dock_pins::PATH` pass unchecked. Decisions and refusals are `mios_callers::admit` and `refusal`.
+pub fn local_callers(app: &Arc<App>, inner: Router) -> Router {
+    todo!("port")
+}
+
+/// `LocalCallers.caller`: the user number and control group behind a request's socket, None when the kernel names nobody,
+/// and whether that account may use the MiOS tools, None when PostgreSQL gives no answer.
+pub fn local_caller<'a>(
+    app: &'a Arc<App>,
+    conn: &'a Parts,
+) -> BoxFuture<'a, (Option<(u32, u64)>, Option<bool>)> {
+    Box::pin(async move { todo!("port") })
+}
+
 /// The rows PostgreSQL answers (empty for a statement without any), or None without an answer. `params` is an object
 /// that fills the `%(name)s` places. Asks the shared login database once the machines have one.
 pub fn db<'a>(

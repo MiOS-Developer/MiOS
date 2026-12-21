@@ -72,6 +72,7 @@ impl LettaMemoryClient {
 }
 
 /// A memory tool's result from the external server; None when that is off or `tool` is not a memory tool.
+/// Without a `session_id` it uses `server::registries::conv_key`.
 pub fn letta_dispatch_handler<'a>(
     app: &'a Arc<App>,
     tool: &'a str,

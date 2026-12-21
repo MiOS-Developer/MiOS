@@ -26,11 +26,11 @@ struct VerbLexicon {
 
 /// The index in use, None until `ensure_verb_lexicon` has run.
 #[derive(Default)]
-pub struct WorkerTools {
+pub struct LexiconCache {
     lexicon: Mutex<Option<Arc<VerbLexicon>>>,
 }
 
-impl Part for WorkerTools {
+impl Part for LexiconCache {
     fn build(_: &App) -> Self {
         Self::default()
     }
