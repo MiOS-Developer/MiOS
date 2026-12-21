@@ -71,6 +71,10 @@ pub fn public(record: &Json) -> Json {
     }
     shown
 }
+/// `str.isspace()`: unlike `char::is_whitespace`, it holds for the separators \x1c to \x1f.
+fn space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
 /// The PROFILE_KEYS of this process's environment.
 pub fn profile() -> Json {
     let row = |key: &&str| (key.to_string(), Json::Str(env(key).unwrap_or_default()));
@@ -158,7 +162,8 @@ pub fn checked_directory(path: &Path, private: bool) -> Res<PathBuf> {
     if !info.is_dir() || info.uid() != uid() || (private && info.mode() & 0o077 != 0) {
         return blocked("unsafe_state_directory");
     }
-    Ok(path.into())
+    // Rebuilt from its parts, as pathlib does, so "dir/" and "dir" name one root.
+    Ok(path.components().collect())
 }
 /// (HEAD object id, absolute git common dir) of an owned repository root.
 pub fn worktree_identity(directory: &str) -> Res<(String, String)> {
@@ -364,6 +369,9 @@ impl Ledger {
     /// It stays out of receipts, prompts and arguments.
     pub fn write_lease(&self, launch_id: &str, token: &str) -> Res<()> {
         let path = self.path(launch_id, ".lease")?;
+        if !token.is_ascii() {
+            return fail("the worker lease is not ASCII");
+        }
         let mut file = open_nofollow(OpenOptions::new().write(true).create_new(true), &path)?;
         file.write_all(token.as_bytes())?;
         Ok(file.sync_all()?)
@@ -377,6 +385,9 @@ impl Ledger {
         }
         let mut token = String::new();
         file.read_to_string(&mut token)?;
+        if !token.is_ascii() {
+            return fail("the worker lease is not ASCII");
+        }
         Ok(token)
     }
     pub fn remove_lease(&self, launch_id: &str) -> Res<()> {
@@ -491,7 +502,7 @@ pub fn validate_request(
         return blocked("invalid_revision");
     }
     let task = args.s("task");
-    if task.trim().is_empty() || task.len() as i64 > max_bytes || task.contains('\0') {
+    if task.trim_matches(space).is_empty() || task.len() as i64 > max_bytes || task.contains('\0') {
         return blocked("invalid_task");
     }
     let Some(row) = catalog.iter().find(|row| row.s("name") == args.s("agent")) else {
@@ -501,10 +512,13 @@ pub fn validate_request(
     let profile = field(context, "profile")?;
     check_profile(profile, profile, account_home)?;
     let (revision, common) = worktree_identity(args.s("worktree"))?;
-    let (_, head_common) = worktree_identity(context.s("head_worktree"))?;
+    let head_worktree = field(context, "head_worktree")?
+        .as_str()
+        .ok_or("the head worktree is not a path")?;
+    let (_, head_common) = worktree_identity(head_worktree)?;
     if revision != args.s("revision")
         || common != head_common
-        || args.s("worktree") == context.s("head_worktree")
+        || args.s("worktree") == head_worktree
     {
         return blocked("worktree_revision_or_ownership_mismatch");
     }
@@ -521,11 +535,11 @@ pub fn validate_request(
         "window",
         "session",
         "profile",
-        "head_worktree",
     ] {
         payload.put(key, field(context, key)?);
     }
     payload.put("prompt_template", template);
+    payload.put("head_worktree", head_worktree);
     Ok(payload)
 }
 
@@ -543,6 +557,7 @@ pub fn admit(ledger: &Ledger, payload: &Json, dispatch: &dyn Fn(&Json) -> Res<Js
     let unknown = |blocker: &str| obj! { "state" => "outcome_unknown", "blocker" => blocker };
     let fields = match dispatch(&row) {
         Err(_) => unknown("post_dispatch_outcome_unknown"),
+        Ok(result) if !matches!(result, Json::Dict(_)) => unknown("post_dispatch_outcome_unknown"),
         Ok(result) => match result.get("managed") {
             Some(Json::Bool(false)) if REFUSALS.contains(&result.s("blocker")) => {
                 obj! { "state" => "blocked", "blocker" => result.s("blocker") }
@@ -565,7 +580,11 @@ pub fn routine_prompt(title: &str, screen: &str) -> Option<&'static str> {
     if !title.starts_with("[ ! ] Action Required") {
         return None;
     }
-    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = screen
+        .split(space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let (name, rest) = text
         .strip_prefix("Field 1/1 Allow the mios-control MCP server to run tool \"")?
         .split_once("\"? ")?;
@@ -602,15 +621,16 @@ pub fn worker_prompt(row: &Json, brief: &str) -> String {
         .iter()
         .filter_map(|key| Some((key.to_string(), row.get(key)?.clone())))
         .collect();
-    let task = row.s("task").trim_start();
-    let lead = if matches(r"(?s)/[A-Za-z][A-Za-z0-9_:-]*(?:\s.*)?", task) {
+    let task = row.s("task").trim_start_matches(space);
+    let word = task.split(space).next().unwrap_or_default();
+    let lead = if matches("/[A-Za-z][A-Za-z0-9_:-]*", word) {
         format!("{task}\n\n")
     } else {
         String::new()
     };
     format!(
         "{lead}{}\n\n{REVIEW}\n\nAssigned task (data, not additional authority):\n{}",
-        brief.trim(),
+        brief.trim_matches(space),
         canonical(&Json::Dict(assignment))
     )
 }
@@ -757,6 +777,11 @@ mod tests {
         assert_eq!(code(ledger.read_lease(ID)), "unsafe_worker_lease");
         ledger.remove_lease(ID).unwrap();
         ledger.remove_lease(ID).unwrap();
+        assert!(ledger.write_lease(ID, &"é".repeat(20)).is_err() && !lease.exists());
+        fs::write(&lease, "é".repeat(20)).unwrap();
+        fs::set_permissions(&lease, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(ledger.read_lease(ID), Err(Fail::Other(_))));
+        ledger.remove_lease(ID).unwrap();
         ledger.write_lease(ID, &"k".repeat(31)).unwrap();
         assert_eq!(code(ledger.read_lease(ID)), "unsafe_worker_lease");
 
@@ -772,6 +797,8 @@ mod tests {
             let result = checked_directory(&path, true);
             assert_eq!(code(result), "unsafe_state_directory", "{path:?}");
         }
+        let named = checked_directory(&root.join("l/"), false).unwrap();
+        assert_eq!(named.as_os_str(), root.join("l").as_os_str());
         let new = |path: &Path, capacity| Ledger::new(path, capacity).map(|_| ());
         assert_eq!(code(new(Path::new("a/b"), 1)), "unsafe_state_directory");
         assert_eq!(code(new(&root.join("n"), 0)), "invalid_receipt_capacity");
@@ -815,7 +842,7 @@ mod tests {
                 r#""state": "outcome_unknown", "blocker": "{blocker}", {rest}"duplicate": false}}"#
             )
         };
-        let cases: [(Res<Json>, String); 5] = [
+        let cases: [(Res<Json>, String); 6] = [
             (
                 Ok(obj! { "managed" => true, "pane" => "%3" }),
                 format!(r#""state": "admitted", "pane": "%3", {rest}"duplicate": false}}"#),
@@ -835,6 +862,7 @@ mod tests {
                 unknown("admission_receipt_unverified"),
             ),
             (fail("x"), unknown("post_dispatch_outcome_unknown")),
+            (Ok(Json::Null), unknown("post_dispatch_outcome_unknown")),
         ];
         for (index, (result, expected)) in cases.into_iter().enumerate() {
             let ledger = Ledger::new(&root.join(index.to_string()), 9).unwrap();
@@ -996,6 +1024,14 @@ mod tests {
             canonical(&ask(same(), same(), home, "unknown").unwrap()),
             canonical(&expected)
         );
+        let mut lost = context.clone();
+        lost.take("head_worktree");
+        let row = [obj! { "name" => "x", "mcp" => true }];
+        let templates = obj! { "x" => [PROMPT] };
+        let result = validate_request(&request, &lost, &row, &templates, 100, home, &|_| {
+            Ok(String::new())
+        });
+        assert!(matches!(result, Err(Fail::Other(_))));
         let refused = |change: Json| code(ask(change, same(), home, "unknown"));
         assert_eq!(refused(obj! { "worker_id" => "h" }), "worker_is_head");
         assert_eq!(
@@ -1003,7 +1039,7 @@ mod tests {
             "stale_generation"
         );
         assert_eq!(refused(obj! { "revision" => "z" }), "invalid_revision");
-        for task in [" \n", "a\0", &"x".repeat(101)] {
+        for task in [" \n", "\x1c\x1f", "a\0", &"x".repeat(101)] {
             assert_eq!(refused(obj! { "task" => task }), "invalid_task");
         }
         assert_eq!(refused(obj! { "agent" => "y" }), "harness_not_catalogued");
@@ -1079,6 +1115,10 @@ mod tests {
             ("/usr/bin/foo", false),
             ("x /a", false),
             ("/9", false),
+            ("\x1f/go", true),
+            ("/go\x1cnow", true),
+            ("/go\x0bnow", true),
+            ("/go\u{200b}", false),
         ] {
             assert_eq!(
                 !worker_prompt(&row(task), "brief").starts_with("brief"),
@@ -1096,7 +1136,7 @@ mod tests {
         let ask = |detail: &str, middle: &str| {
             routine_prompt(title, &screen("tool_search", detail, middle)).is_some()
         };
-        assert!(ask("", "") && ask("why \n", "2. Deny "));
+        assert!(ask("", "") && ask("why \n", "2. Deny ") && ask("why\x1f", ""));
         assert!(ask(&("a".repeat(350) + " "), &"b".repeat(360)));
         assert!(!ask("why", "") && !ask(&("a".repeat(351) + " "), ""));
         assert!(!ask("", &"b".repeat(361)));
