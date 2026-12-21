@@ -270,35 +270,16 @@ fn snapshot_directory() -> Res<PathBuf> {
 
 /// The fields the Portal status view reads. Every mios-ai member can read a published snapshot, so
 /// nothing else leaves the owner: no state paths, pids, expiries, commands, sockets, messages or evidence.
-const PUBLISHED: [(&str, &[&str]); 3] = [
+const PUBLISHED: [(&str, &str); 3] = [
     (
         "agents",
-        &[
-            "agent_id",
-            "kind",
-            "label",
-            "online",
-            "stale",
-            "pending",
-            "parent_agent_id",
-            "node",
-            "session_name",
-            "source",
-        ],
+        "agent_id kind label online stale pending parent_agent_id node session_name source",
     ),
     (
         "subagents",
-        &[
-            "agent_id",
-            "pane",
-            "parent_pane",
-            "agent_kind",
-            "role",
-            "session_name",
-            "source",
-        ],
+        "agent_id pane parent_pane agent_kind role session_name source",
     ),
-    ("sources", &["kind", "source", "state"]),
+    ("sources", "kind source state"),
 ];
 
 fn publishable(frame: &Json) -> Json {
@@ -311,11 +292,11 @@ fn publishable(frame: &Json) -> Json {
             .filter(|r| matches!(r, Json::Dict(_)))
         {
             let mut kept = obj! {};
-            for (name, value) in fields.iter().filter_map(|f| Some((f, row.get(f)?))) {
+            for (name, value) in fields.split(' ').filter_map(|f| Some((f, row.get(f)?))) {
                 // A source is a member id; this caller's own relay is a path and stays here.
                 let member = value.as_str().and_then(|v| v.split('/').next());
                 let member = member.filter(|v| !v.is_empty()).unwrap_or("local");
-                match *name {
+                match name {
                     "source" => kept.put(name, member),
                     _ => kept.put(name, value),
                 }
