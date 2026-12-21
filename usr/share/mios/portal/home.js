@@ -1148,7 +1148,7 @@ html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -1157,7 +1157,21 @@ html{background:var(--c-page);overscroll-behavior:none}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:var(--mh-backdrop);
 color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%}
+/* Wallpaper is a noninteractive scene behind content, not a frosted or opaque page panel. */
+#mh-root{position:relative;z-index:1}
+#mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
+#mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
+:root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
+#mh-living-wallpaper{display:none}}
+@media (prefers-reduced-motion:reduce){
+:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+@media (prefers-reduced-transparency:reduce){
+:root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
+@media (forced-colors:active){
+:root:not([data-embed]),:root:not([data-embed]) body{background:Canvas}}
 h1,h2,h3,p{margin:0}
 a{color:var(--c-link);text-decoration:none}
 a:hover{text-decoration:underline}
@@ -3565,12 +3579,62 @@ function setStyle(boot      , px        )       {
   if (el.textContent !== css) el.textContent = css;
 }
 
+const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+
+function syncWallpaper(boot      )       {
+  const root = document.documentElement;
+  let frame = q("#mh-living-wallpaper")                            ;
+  const params = boot.wallpaper;
+  if (embedded || document.hidden || root.dataset.miosNativeBackdrop === "true" ||
+      WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
+    frame?.remove();
+    return;
+  }
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
+  const phone = matchMedia("(max-width:" + boot.phone_max_px + "px)").matches;
+  query.set("fps", String(Math.min(30, Number(params.fps), phone ? Number(params.mobileFps) : 30)));
+  query.set("dpr", String(Math.min(1, Number(params.dpr))));
+  query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
+  query.set("intro", "0");
+  query.set("portal", "1");
+  query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
+  const src = "/portal/home/wallpaper?" + query.toString();
+  if (frame?.getAttribute("src") === src) return;
+  frame?.remove();
+  frame = document.createElement("iframe");
+  frame.id = "mh-living-wallpaper";
+  frame.title = "MiOS living wallpaper";
+  frame.tabIndex = -1;
+  frame.setAttribute("aria-hidden", "true");
+  frame.sandbox.add("allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.setAttribute("src", src);
+  document.body.prepend(frame);
+}
+
+function watchWallpaper(boot      )       {
+  if (embedded) return;
+  window.addEventListener("message", (event) => {
+    const frame = q("#mh-living-wallpaper")                            ;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data?.miosWallpaper === "ready") frame.setAttribute("data-ready", "");
+    if (event.data?.miosWallpaper === "lost") frame.removeAttribute("data-ready");
+  });
+  const sync = () => syncWallpaper(boot);
+  new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
+  document.addEventListener("visibilitychange", sync);
+  for (const pref of [...WALLPAPER_PREFS, "(max-width:" + boot.phone_max_px + "px)"])
+    matchMedia(pref).addEventListener?.("change", sync);
+}
+
 function setMode(boot      , given = "")       {
   const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
   const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
   document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
   document.querySelectorAll("[data-act=mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-value") === mode)));
-  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--c-page").trim());
+  syncWallpaper(boot);
   document.querySelectorAll("[data-home-chat] iframe").forEach((f) => tintChat(f                     ));
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f                     ));
 }
@@ -4380,6 +4444,7 @@ function bootPortalHome()       {
   syncDockPresentation();
   new MutationObserver(syncDockPresentation).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-dock"] });
   wire(s);
+  watchWallpaper(boot);
   setMode(boot);
   if (!isPhone(s)) setDrawer(s, navShown(s));
   if (window.location.pathname === "/") window.history.replaceState(null, "", routeHref(place.host, place.page, place.item));

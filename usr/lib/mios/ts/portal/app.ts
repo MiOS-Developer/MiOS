@@ -117,13 +117,64 @@ function setStyle(boot: Boot, px: number): void {
   if (el.textContent !== css) el.textContent = css;
 }
 
+const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+
+function syncWallpaper(boot: Boot): void {
+  const root = document.documentElement;
+  let frame = q("#mh-living-wallpaper") as HTMLIFrameElement | null;
+  const params = boot.wallpaper;
+  if (embedded || document.hidden || root.dataset.miosNativeBackdrop === "true" ||
+      WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
+    frame?.remove();
+    return;
+  }
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
+  const phone = matchMedia("(max-width:" + boot.phone_max_px + "px)").matches;
+  // Reuse the canonical ocean, at the native Linux sim resolution and bounded page workload.
+  query.set("fps", String(Math.min(30, Number(params.fps), phone ? Number(params.mobileFps) : 30)));
+  query.set("dpr", String(Math.min(1, Number(params.dpr))));
+  query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
+  query.set("intro", "0");
+  query.set("portal", "1");
+  query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
+  const src = "/portal/home/wallpaper?" + query.toString();
+  if (frame?.getAttribute("src") === src) return;
+  frame?.remove();
+  frame = document.createElement("iframe");
+  frame.id = "mh-living-wallpaper";
+  frame.title = "MiOS living wallpaper";
+  frame.tabIndex = -1;
+  frame.setAttribute("aria-hidden", "true");
+  frame.sandbox.add("allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.setAttribute("src", src);
+  document.body.prepend(frame);
+}
+
+function watchWallpaper(boot: Boot): void {
+  if (embedded) return;
+  window.addEventListener("message", (event) => {
+    const frame = q("#mh-living-wallpaper") as HTMLIFrameElement | null;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data?.miosWallpaper === "ready") frame.setAttribute("data-ready", "");
+    if (event.data?.miosWallpaper === "lost") frame.removeAttribute("data-ready");
+  });
+  const sync = () => syncWallpaper(boot);
+  new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
+  document.addEventListener("visibilitychange", sync);
+  for (const pref of [...WALLPAPER_PREFS, "(max-width:" + boot.phone_max_px + "px)"])
+    matchMedia(pref).addEventListener?.("change", sync);
+}
+
 /** Colors: the person's choice, else [theme].mode; "auto" follows the device. */
 function setMode(boot: Boot, given = ""): void {
   const mode = given || (embedded ? "auto" : store("mode") || boot.mode || "dark");
   const light = mode === "light" || (mode === "auto" && window.matchMedia("(prefers-color-scheme:light)").matches);
   document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
   document.querySelectorAll("[data-act=mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-value") === mode)));
-  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.body).backgroundColor);
+  q("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--c-page").trim());
+  syncWallpaper(boot);
   document.querySelectorAll("[data-home-chat] iframe").forEach((f) => tintChat(f as HTMLIFrameElement));
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f as HTMLIFrameElement));
 }
@@ -968,6 +1019,7 @@ export function bootPortalHome(): void {
   syncDockPresentation();
   new MutationObserver(syncDockPresentation).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-dock"] });
   wire(s);
+  watchWallpaper(boot);
   setMode(boot);
   if (!isPhone(s)) setDrawer(s, navShown(s));
   if (window.location.pathname === "/") window.history.replaceState(null, "", routeHref(place.host, place.page, place.item));

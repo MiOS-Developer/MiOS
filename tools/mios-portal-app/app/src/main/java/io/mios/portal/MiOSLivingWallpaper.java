@@ -318,27 +318,38 @@ public final class MiOSLivingWallpaper {
         reset = false;
     }
 
-    private void setPresUniforms(float w, float h) {
+    private float presentationTime;
+    private float presentationIntro;
+    private boolean presentationReady;
+
+    private void setPresUniforms(float w, float h, boolean advance) {
+        if (!presentationReady || advance) {
+            presentationTime = wallSeconds() * SPEED;
+            presentationIntro = intro();
+            presentationReady = true;
+        }
         pres.setFloatUniform("uFieldSize", fieldW, fieldH);
         pres.setFloatUniform("uRes", w, h);
-        pres.setFloatUniform("uTime", wallSeconds() * SPEED);
+        pres.setFloatUniform("uTime", presentationTime);
         pres.setFloatUniform("uAsp", w / h);
-        pres.setFloatUniform("uIntro", intro());
+        pres.setFloatUniform("uIntro", presentationIntro);
         pres.setFloatUniform("uRef", refW, refH);
         pres.setInputShader("uField", fieldShader);
     }
 
     /** Advance (when a step is due) and present the wallpaper filling {@code w x h}. Returns false if unavailable. */
-    public boolean draw(Canvas canvas, int w, int h, float density) {
+    public boolean draw(Canvas canvas, int w, int h, float density,
+                        long minimumStepMs, boolean advance) {
         if (failed || w <= 0 || h <= 0) return false;
         try {
             ensureField(w, h, density);
             long now = SystemClock.uptimeMillis();
-            if (fieldShader == null || now - lastStepMs >= (long) (1000f / REF_FPS) - 4) {
+            if (fieldShader == null || (advance && now - lastStepMs >=
+                    Math.max(minimumStepMs, (long) (1000f / REF_FPS) - 4))) {
                 step();
             }
             if (fieldShader == null) return false;
-            setPresUniforms(w, h);
+            setPresUniforms(w, h, advance);
             canvas.drawRect(0, 0, w, h, presPaint);
             return true;
         } catch (RuntimeException e) {
@@ -351,7 +362,7 @@ public final class MiOSLivingWallpaper {
     /** A {@code HARDWARE} snapshot of the presented frame at {@code bw x bh} for the glass surfaces (GPU only). */
     public Bitmap renderHardwareBitmap(int bw, int bh) {
         if (failed || fieldShader == null || bw <= 0 || bh <= 0) return null;
-        setPresUniforms(bw, bh);
+        setPresUniforms(bw, bh, true);
         Picture pic = new Picture();
         Canvas c = pic.beginRecording(bw, bh);
         c.drawRect(0, 0, bw, bh, presPaint);

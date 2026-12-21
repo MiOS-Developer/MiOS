@@ -215,7 +215,7 @@ html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
 :where(:root){--mh-g-edge:0 0 transparent}
-:root{--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+:root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
 @media(display-mode:standalone),(display-mode:fullscreen){
 @supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
@@ -224,7 +224,21 @@ html{background:var(--c-page);overscroll-behavior:none}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:var(--mh-backdrop);
 color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%}
+/* Wallpaper is a noninteractive scene behind content, not a frosted or opaque page panel. */
+#mh-root{position:relative;z-index:1}
+#mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
+#mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
+:root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
+#mh-living-wallpaper{display:none}}
+@media (prefers-reduced-motion:reduce){
+:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+@media (prefers-reduced-transparency:reduce){
+:root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
+@media (forced-colors:active){
+:root:not([data-embed]),:root:not([data-embed]) body{background:Canvas}}
 h1,h2,h3,p{margin:0}
 a{color:var(--c-link);text-decoration:none}
 a:hover{text-decoration:underline}

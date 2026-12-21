@@ -211,7 +211,7 @@ SW_NEVER = ("/portal/home.json", "/portal/home/", "/portal/status", "/portal/sta
             "/v1/", "/api/")
 
 _PORTAL_SW = (
-    "var C='mios-portal-v24';\n"
+    "var C='mios-portal-v25';\n"
     "var SHELL=" + json.dumps(list(SW_SHELL)) + ";\n"
     "var NEVER=" + json.dumps(list(SW_NEVER)) + ";\n"
     "function never(p){return NEVER.some(function(n){return p.indexOf(n)===0;});}\n"
@@ -229,6 +229,7 @@ _PORTAL_SW = (
     "// answered here (network first, its last copy offline); everything else, NEVER above first, goes straight out.\n"
     "self.addEventListener('fetch',function(e){var req=e.request;if(req.method!=='GET')return;"
     "var u=new URL(req.url);if(u.origin!==location.origin)return;"
+    "if(u.pathname==='/portal/home/wallpaper')return;"
     "if(req.mode==='navigate'){"
     "e.respondWith(fetch(req).catch(function(){return caches.match('/portal/offline',{cacheName:C});}));return;}"
     "if(never(u.pathname)||SHELL.indexOf(u.pathname)<0)return;"
