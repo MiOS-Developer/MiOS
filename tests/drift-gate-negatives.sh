@@ -2759,6 +2759,29 @@ test_projection_registry() (
     [[ "$_NEG_GATE_OUT" == *"pod_quadlets_negtest.rs' missing from disk"* ]] || die "Projection registry did not name the absent generator"
     cp "$bak" "$toml_file"
     _neg_gate check_projection_registry || die "Projection registry failed after the generator-half restoration"
+    # The consumer kinds a reader needs: each plant is a file its generator could have
+    # written that its consumer cannot read.
+    local wl="${ROOT}/usr/share/mios/k3s-workloads/00-namespace.yaml" wsl="${ROOT}/usr/lib/wsl.conf"
+    local wbak sbak; wbak="$(mktemp)"; sbak="$(mktemp)"; cp "$wl" "$wbak"; cp "$wsl" "$sbak"
+    local stray="${ROOT}/usr/share/mios/k3s-workloads/negtest-empty-set.yaml"
+    trap 'cp "$bak" "$toml_file"; cp "$wbak" "$wl"; cp "$sbak" "$wsl"; rm -f "$bak" "$wbak" "$sbak" "$stray"' EXIT
+    sed -i '/^kind:/d' "$wl"
+    _neg_gate check_projection_registry && die "Projection registry accepted a manifest that does not say what it is"
+    [[ "$_NEG_GATE_OUT" == *"00-namespace.yaml: document 1 has no kind"* ]] || die "Projection registry did not name the manifest with no kind: ${_NEG_GATE_OUT}"
+    cp "$wbak" "$wl"
+    printf 'stray line with no assignment\n' >> "$wsl"
+    _neg_gate check_projection_registry && die "Projection registry accepted a wsl.conf line that is not key=value"
+    [[ "$_NEG_GATE_OUT" == *"usr/lib/wsl.conf: line "*"neither a section"* ]] || die "Projection registry did not name the malformed wsl.conf line: ${_NEG_GATE_OUT}"
+    cp "$sbak" "$wsl"
+    # empty-set: a row declared empty passes while it is, and fails on the first file.
+    sed -i 's|^  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference".*$|&\n  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "negtest (declared empty)", consumer = "empty-set", consumer_paths = ["usr/share/mios/k3s-workloads/negtest-*.yaml"] },|' "$toml_file"
+    grep -q 'negtest (declared empty)' "$toml_file" || die "the empty-set plant did not land"
+    _neg_gate check_projection_registry || die "Projection registry rejected an empty-set row whose set is empty: ${_NEG_GATE_OUT}"
+    : > "$stray"
+    _neg_gate check_projection_registry && die "Projection registry accepted a file in a set declared empty"
+    [[ "$_NEG_GATE_OUT" == *"is declared empty but usr/share/mios/k3s-workloads/negtest-empty-set.yaml exists"* ]] || die "Projection registry did not name the file in the empty set: ${_NEG_GATE_OUT}"
+    rm -f "$stray"; cp "$bak" "$toml_file"
+    _neg_gate check_projection_registry || die "Projection registry failed after the consumer-kind restoration"
     log "Test_projection_registry negative test passed"
 )
 
@@ -5709,11 +5732,15 @@ test_projection_coverage() {
     _neg_gate check_projection_coverage || die "check_projection_coverage failed on the unmutated tree"
     local toml="${ROOT}/usr/share/mios/mios.toml"
     local bak; bak="$(mktemp)"; cp "$toml" "$bak"
-    # A new mios-gen module is the primary plant; the Python-era globs still claim tools/.
+    # A new mios-gen module that a [generation.sync] step reaches is the primary plant; the
+    # Python-era globs still claim tools/. The crate's scope is the sync steps, not a filename.
     local planted_rel="tools/native/mios-gen/src/negtest_surface.rs"; local planted="${ROOT}/${planted_rel}"
     local short_name="${ROOT}/tools/gen-negtest-surface.py"
+    local dispatch="${ROOT}/tools/native/mios-gen/src/main.rs"
+    local dbak; dbak="$(mktemp)"; cp "$dispatch" "$dbak"
+    local pbak; pbak="$(mktemp)"
     _pc_fail() {
-        cp "$bak" "$toml"; rm -f "$bak" "$planted" "$short_name"
+        cp "$bak" "$toml"; cp "$dbak" "$dispatch"; rm -f "$bak" "$dbak" "$pbak" "$planted" "$short_name"
         unset -f _pc_fail
         die "$1"
     }
@@ -5724,6 +5751,17 @@ test_projection_coverage() {
     # walks the register forward and is silent on a generator that is on no row,
     # so before this check the plant below passed the whole gate.
     printf 'pub fn run() { let _ = std::fs::write("usr/share/mios/negtest.txt", "x"); }\n' > "$planted"
+    # On disk but reached by no sync step: a runtime tool or a library, not a generator.
+    _neg_gate check_projection_coverage || _pc_fail "check_projection_coverage called a module no [generation.sync] step reaches a generator: ${_NEG_GATE_OUT}"
+    # A step that calls a subcommand the dispatcher does not have hides its generator.
+    printf '\n[[generation.sync.steps]]\nid = "negtest.surface"\ncalls = [{ tool = "mios-gen", args = ["negtest-surface", "--root", "{root}"] }]\n' >> "$toml"
+    _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed a sync step whose subcommand is not dispatched"
+    [[ "$_NEG_GATE_OUT" == *"step 'negtest.surface' calls"*"does not dispatch"* ]] || _pc_fail "check_projection_coverage did not name the undispatched sync step: ${_NEG_GATE_OUT}"
+    # Dispatched to the planted module: now it is a generator, and it is on no row.
+    sed -i '0,/^enum Commands {$/s//enum Commands {\n    NegtestSurface,/' "$dispatch"
+    printf 'fn _negtest(c: Commands) { if let Commands::NegtestSurface = c { negtest_surface::run() } }\n' >> "$dispatch"
+    grep -q '^    NegtestSurface,$' "$dispatch" || _pc_fail "the dispatcher plant did not land (enum Commands anchor moved)"
+    cp "$toml" "$pbak"
     _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with an unregistered generator on disk"
     [[ "$_NEG_GATE_OUT" == *"$planted_rel"* ]] || _pc_fail "check_projection_coverage did not name the unregistered native generator: ${_NEG_GATE_OUT}"
 
@@ -5736,7 +5774,7 @@ test_projection_coverage() {
     # still on neither list, so the ceiling buys nothing.
     sed -i 's/^max_exempt = [0-9]*$/max_exempt = 999/' "$toml"
     _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with a plant hidden under a raised exemption ceiling"
-    cp "$bak" "$toml"
+    cp "$pbak" "$toml"
 
     # An exemption with no reason is a count, not an itemised register. Asserted
     # on the MESSAGE, not the exit code: the plant is still on disk here, so a
@@ -5748,18 +5786,18 @@ test_projection_coverage() {
         *"carries no \`reason\`"*) : ;;
         *) _pc_fail "check_projection_coverage failed for the wrong reason on a bare exemption: ${_NEG_GATE_OUT}" ;;
     esac
-    cp "$bak" "$toml"
+    cp "$pbak" "$toml"
 
     # The positive half of the same branch: the SAME plant, exempted WITH a
     # reason under a ceiling that admits it, must pass. Without this the
     # exemption path could be dead code that never grants anything.
     _pc_exempt "negative-test plant"
     _neg_gate check_projection_coverage || _pc_fail "check_projection_coverage rejected an itemised exemption within its ceiling: ${_NEG_GATE_OUT}"
-    cp "$bak" "$toml"; rm -f "$planted"
+    cp "$bak" "$toml"; cp "$dbak" "$dispatch"; rm -f "$planted"
 
     # The scope is this check's own allowlist, so narrowing it must not buy a
     # pass -- the register anchors the globs from outside.
-    sed -i 's|"tools/native/mios-gen/src/\*\.rs"|"tools/native/mios-gen/src/render_*.rs"|' "$toml"
+    sed -i 's|"tools/native/mios-unit-gen/src/lib\*\.rs"|"tools/native/mios-unit-gen/src/lib_negtest*.rs"|' "$toml"
     _neg_gate check_projection_coverage || :
     [[ "$_NEG_GATE_OUT" == *"no glob matches it"* ]] || _pc_fail "check_projection_coverage passed a narrowed native discovery glob: ${_NEG_GATE_OUT}"
     cp "$bak" "$toml"
@@ -5786,7 +5824,13 @@ PYEOF
     _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with a registry row declaring no output"
     cp "$bak" "$toml"
 
-    rm -f "$bak" "$planted"
+    # The sync scope is not optional: without its keys no projector is in scope.
+    sed -i '/^sync_dispatch = /d' "$toml"
+    _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with the sync scope key deleted"
+    [[ "$_NEG_GATE_OUT" == *"sync_dispatch"* ]] || _pc_fail "check_projection_coverage did not name the missing sync scope key: ${_NEG_GATE_OUT}"
+    cp "$bak" "$toml"
+
+    rm -f "$bak" "$dbak" "$pbak" "$planted"
     unset -f _pc_fail _pc_exempt
     _neg_gate check_projection_coverage || die "check_projection_coverage failed after restoration: ${_NEG_GATE_OUT}"
     log "check_projection_coverage negative test passed"
