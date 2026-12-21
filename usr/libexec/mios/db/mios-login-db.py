@@ -248,7 +248,7 @@ def server(folder=mios_db_login.SHARED, inside=INSIDE):
     write(folder, "hosts", hosts(view))
     # A copy cannot run it, and has the roles from the server in charge.
     write(folder, "machines.sql", "SELECT NOT pg_is_in_recovery() AS writes \\gset\n\\if :writes\n" + "".join(
-        f"SELECT 'CREATE ROLE \"{name}\" LOGIN REPLICATION IN ROLE portal' WHERE to_regrole('\"{name}\"') IS NULL \\gexec\n" for name in machines) + "\\endif\n")
+        f"SELECT 'CREATE ROLE \"{name}\" LOGIN REPLICATION IN ROLE portal' WHERE to_regrole('\"{name}\"') IS NULL \\gexec\n" for name in machines) + login["additions"] + "\\endif\n")
     if voters(view):
         write(folder, "patroni.yml", patroni(view, inside))
     else:
