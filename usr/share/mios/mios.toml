@@ -2682,6 +2682,18 @@ GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 COMMIT;
 '''
 
+# What came after the first tables. The server in charge runs this at every start, so a database that already exists gets
+# it too: every statement here must do nothing the second time.
+additions = '''
+-- The dock's pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).
+CREATE TABLE IF NOT EXISTS desktop_dock_pins (
+    account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
+    revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    pins         text NOT NULL CHECK (octet_length(pins) <= 8385)
+);
+GRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;
+'''
+
 [shared_login.settings]   # postgresql.conf
 listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] takes it to the other machines
 ssl                      = "on"
@@ -28916,6 +28928,7 @@ unit = [
     "tests/test-mios-rdp-native.py",
     "tests/test-xbox-r3-regression.py",
     "tests/test-docklamp-adversarial.py",
+    "tests/test-dock-pins-sync.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
     "tests/test-mios-xbox-build.py",
@@ -31179,6 +31192,7 @@ expand_ms = 220                   # expand / collapse animation
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
+pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.

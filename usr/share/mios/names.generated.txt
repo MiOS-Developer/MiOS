@@ -368,6 +368,7 @@ shared_login.patroni_version  MIOS_SHARED_LOGIN_PATRONI_VERSION
 shared_login.interface  MIOS_SHARED_LOGIN_INTERFACE
 shared_login.connections  MIOS_SHARED_LOGIN_CONNECTIONS
 shared_login.tables  MIOS_SHARED_LOGIN_TABLES
+shared_login.additions  MIOS_SHARED_LOGIN_ADDITIONS
 shared_login.settings.listen_addresses  MIOS_SHARED_LOGIN_SETTINGS_LISTEN_ADDRESSES
 shared_login.settings.ssl  MIOS_SHARED_LOGIN_SETTINGS_SSL
 shared_login.settings.ssl_min_protocol_version  MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION
@@ -18242,6 +18243,7 @@ desktop.dock.expand_ms  MIOS_DESKTOP_DOCK_EXPAND_MS
 desktop.dock.label_lines  MIOS_DESKTOP_DOCK_LABEL_LINES
 desktop.dock.label_min_font_px  MIOS_DESKTOP_DOCK_LABEL_MIN_FONT_PX
 desktop.dock.tooltip_delay_ms  MIOS_DESKTOP_DOCK_TOOLTIP_DELAY_MS
+desktop.dock.pins_sync_ms  MIOS_DESKTOP_DOCK_PINS_SYNC_MS
 desktop.dock.reorder_idle_ms  MIOS_DESKTOP_DOCK_REORDER_IDLE_MS
 desktop.dock.model_provision.label_progress  MIOS_DESKTOP_DOCK_MODEL_PROVISION_LABEL_PROGRESS
 desktop.dock.model_provision.label_complete  MIOS_DESKTOP_DOCK_MODEL_PROVISION_LABEL_COMPLETE

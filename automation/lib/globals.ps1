@@ -1671,6 +1671,7 @@ $script:MIOS_DESKTOP_DOCK_OSK_HEIGHT_PX = if ($env:MIOS_DESKTOP_DOCK_OSK_HEIGHT_
 $script:MIOS_DESKTOP_DOCK_OSK_LAYER = if ($env:MIOS_DESKTOP_DOCK_OSK_LAYER) { $env:MIOS_DESKTOP_DOCK_OSK_LAYER } else { 'overlay' }
 $script:MIOS_DESKTOP_DOCK_OSK_NAMESPACE = if ($env:MIOS_DESKTOP_DOCK_OSK_NAMESPACE) { $env:MIOS_DESKTOP_DOCK_OSK_NAMESPACE } else { 'mios-dock' }
 $script:MIOS_DESKTOP_DOCK_OSK_SHOW = if ($env:MIOS_DESKTOP_DOCK_OSK_SHOW) { $env:MIOS_DESKTOP_DOCK_OSK_SHOW } else { 'expanded+touch' }
+$script:MIOS_DESKTOP_DOCK_PINS_SYNC_MS = if ($env:MIOS_DESKTOP_DOCK_PINS_SYNC_MS) { $env:MIOS_DESKTOP_DOCK_PINS_SYNC_MS } else { 30000 }
 $script:MIOS_DESKTOP_DOCK_PREVIEWS_ENABLED = if ($env:MIOS_DESKTOP_DOCK_PREVIEWS_ENABLED) { $env:MIOS_DESKTOP_DOCK_PREVIEWS_ENABLED } else { 'true' }
 $script:MIOS_DESKTOP_DOCK_PREVIEWS_HEIGHT_PX = if ($env:MIOS_DESKTOP_DOCK_PREVIEWS_HEIGHT_PX) { $env:MIOS_DESKTOP_DOCK_PREVIEWS_HEIGHT_PX } else { 96 }
 $script:MIOS_DESKTOP_DOCK_PREVIEWS_INCLUDE = if ($env:MIOS_DESKTOP_DOCK_PREVIEWS_INCLUDE) { $env:MIOS_DESKTOP_DOCK_PREVIEWS_INCLUDE } else { 'all' }
@@ -7016,6 +7017,14 @@ $script:MIOS_SGLANG_MEM_FRACTION = if ($env:MIOS_SGLANG_MEM_FRACTION) { $env:MIO
 $script:MIOS_SGLANG_SERVED_NAME = if ($env:MIOS_SGLANG_SERVED_NAME) { $env:MIOS_SGLANG_SERVED_NAME } else { 'mios-heavy' }
 $script:MIOS_SGLANG_TOOL_PARSER = if ($env:MIOS_SGLANG_TOOL_PARSER) { $env:MIOS_SGLANG_TOOL_PARSER } else { 'qwen25' }
 $script:MIOS_SGLANG_VERSION = if ($env:MIOS_SGLANG_VERSION) { $env:MIOS_SGLANG_VERSION } else { 'latest' }
+$script:MIOS_SHARED_LOGIN_ADDITIONS = if ($env:MIOS_SHARED_LOGIN_ADDITIONS) { $env:MIOS_SHARED_LOGIN_ADDITIONS } else { '-- The dock''s pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).
+CREATE TABLE IF NOT EXISTS desktop_dock_pins (
+    account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
+    revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    pins         text NOT NULL CHECK (octet_length(pins) <= 8385)
+);
+GRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;
+' }
 $script:MIOS_SHARED_LOGIN_CERTIFICATE_DAYS = if ($env:MIOS_SHARED_LOGIN_CERTIFICATE_DAYS) { $env:MIOS_SHARED_LOGIN_CERTIFICATE_DAYS } else { 3650 }
 $script:MIOS_SHARED_LOGIN_CONNECTIONS = if ($env:MIOS_SHARED_LOGIN_CONNECTIONS) { $env:MIOS_SHARED_LOGIN_CONNECTIONS } else { 'hostssl  login        +portal   all  cert,hostssl  replication  +portal   all  cert,local    all          postgres       trust' }
 $script:MIOS_SHARED_LOGIN_INTERFACE = if ($env:MIOS_SHARED_LOGIN_INTERFACE) { $env:MIOS_SHARED_LOGIN_INTERFACE } else { 'tailscale0' }

@@ -11580,7 +11580,9 @@ tests/test-attest-server.sh			1	3	1ce5f02a6f9f	STAY	inline-scoped		0				0
 tests/test-attest-server.sh			3	9	293e9d2abdcc	STAY	midsize-why		0				0
 tests/test-attest-server.sh			1	5	2f6a400efa1d	STAY	local-scoped		0				0
 tests/test-attest-server.sh			1	7	325ba9c9916f	STAY	local-scoped		0				0
+tests/test-attest-server.sh			2	23	3a01d9f75475	STAY	local-scoped		0				0
 tests/test-attest-server.sh			1	3	3a9736b91d55	STAY	local-scoped		0				0
+tests/test-attest-server.sh			1	14	3fc750e6b717	STAY	local-scoped		0				0
 tests/test-attest-server.sh			1	8	417d52979cd3	STAY	local-scoped		0				0
 tests/test-attest-server.sh			3	10	461e9165b2ae	STAY	midsize-why		0				0
 tests/test-attest-server.sh			3	9	5db6755c1407	STAY	midsize-why		0				0
@@ -12582,6 +12584,10 @@ tests/test-dock-hud.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 tests/test-dock-hud.py			1	9	fef8677d6a82	STAY	local-scoped		0				0
 tests/test-dock-pane-keys.py			8	105	c7cca2f9e30f	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-dock-pane-keys.py			1	17	e608282cc1da	STAY	local-scoped		0				0
+tests/test-dock-pins-sync.py			1	8	97b4bc044e55	STAY	local-scoped		0				0
+tests/test-dock-pins-sync.py			1	10	a1f1c8397588	STAY	local-scoped		0				0
+tests/test-dock-pins-sync.py			1	15	c5ba423d0f85	STAY	local-scoped		0				0
+tests/test-dock-pins-sync.py			3	38	cfccd2f94a12	STAY	ai-header		0				0
 tests/test-docklamp-adversarial.py			1	5	009645106682	STAY	local-scoped		0				0
 tests/test-docklamp-adversarial.py			1	14	04fadf835658	STAY	local-scoped		0				0
 tests/test-docklamp-adversarial.py			1	2	171c30170297	STAY	local-scoped		0				0
@@ -20536,6 +20542,7 @@ tests/test-task-3540-q2-brief-p1-only.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0
 tests/test-task-3540-q2-brief-p1-only.py			1	14	cc23178be12f	STAY	local-scoped		0				0
 tests/test-task-3540-q2-brief-p1-only.py			1	11	e1dea491e8b4	STAY	local-scoped		0				0
 tests/test-task-3542-hyper-blocker-ship-mios.py			1	11	37d2712b55f4	STAY	local-scoped		0				0
+tests/test-task-3542-hyper-blocker-ship-mios.py			2	27	6e593fa7d3d9	STAY	midsize-why		0				0
 tests/test-task-3542-hyper-blocker-ship-mios.py			1	7	afea58a23552	STAY	local-scoped		0				0
 tests/test-task-3542-hyper-blocker-ship-mios.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-task-3543-os-release-version-id.py			1	1	09f04951af4c	STAY	inline-scoped		0				0
@@ -32708,6 +32715,17 @@ usr/lib/mios/agent-pipe/mios_pipe/devices.py			1	16	db4eef6c0a6d	STAY	inline-sco
 usr/lib/mios/agent-pipe/mios_pipe/devices.py			1	20	dfa39edd27d1	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/devices.py			2	43	e4deb08d319e	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/devices.py			1	20	eb93f4b39357	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	10	0eb4ad87cda3	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	15	1b5226111331	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			2	24	417178cfe624	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	17	422193b06824	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			3	66	6bccbaa05a4d	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	15	a753a7ccf58f	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	6	c242cc535199	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			4	51	d196f86a8def	STAY	midsize-why		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	19	e55ec6cc68ea	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	4	f641c7a1583c	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	12	fd8c15cc4ea0	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/errors.py			1	13	9a0358d22be1	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/errors.py			1	6	a7585ade5aa4	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/errors.py			2	14	ae9ec519c290	STAY	ai-header		0				0
@@ -35977,6 +35995,7 @@ usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	11	8fd6f2df1c58	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	4	9105d79fe628	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	7	91f9c520aacb	STAY	inline-scoped		0				0
@@ -36613,6 +36632,14 @@ usr/lib/mios/agent-pipe/test_mios_dispatcher.py			1	4	321d4592f772	STAY	inline-s
 usr/lib/mios/agent-pipe/test_mios_dispatcher.py			1	3	61133e2fe62f	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatcher.py			1	7	ac47d9d6db60	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_dispatcher.py			4	17	f52355134f62	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	3	0eb958577f5a	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	13	201a325f5be3	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	19	2b02c359ee59	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	11	c4916633b7e2	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			3	44	d06449da4332	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	10	ebb316c2d4d4	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_dock_pins.py			1	9	eda414824459	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_drain_handler.py			1	4	5b2a2affaab1	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_drain_handler.py			3	12	67357651924c	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_embed_backfill.py			6	19	674f70fb51eb	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/agent-pipe.md	mios-src:69bc578efc9e	19	0
@@ -51091,6 +51118,7 @@ usr/share/mios/mios.toml			1	10	6df4ffe5c903	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	5	6e0602e53f4f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	6e10880d4cb4	DROP	banner		0				0
 usr/share/mios/mios.toml			1	13	6e1afd033b1d	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			2	33	6e24494d9b2a	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	12	6e5bab19f67f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	15	6e64aabba563	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	6e9e6bec354b	STAY	local-scoped		0				0
@@ -53059,6 +53087,7 @@ usr/share/mios/mios.toml			4	45	c12515942205	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	12	c132e4a58f48	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	20	c1357c24980f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			8	144	c1430c95a5ea	MIGRATE	narrative-rationale		0				0
+usr/share/mios/mios.toml			1	20	c14310b26e39	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			8	95	c14b9be6e9a6	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			5	72	c14f95f38b09	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	9	c1536f5076d0	STAY	inline-scoped		0				0

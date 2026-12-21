@@ -8,7 +8,8 @@
 // fallback when the plugin is not loaded.
 // AI-related: usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp,
 // usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp, usr/share/mios/mios.toml [desktop.hyprland.lamp],
-// /home/mios/mios-desktop-work-1/lamp-contract.md, tests/test-mios-lamp.py
+// /home/mios/mios-desktop-work-1/lamp-contract.md, tests/test-mios-lamp.py,
+// usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py, tests/test-dock-pins-sync.py
 pragma Singleton
 import QtQuick
 import Quickshell
@@ -41,10 +42,8 @@ Singleton {
         watchChanges: false
         preload: true
         printErrors: false
-        onLoaded: lamp.parsePrefs(text())
-        onLoadFailed: {
-            if (lamp.customPinned === null) lamp.customPinned = null
-        }
+        onLoaded: { lamp.parsePrefs(text()); lamp.prefsReady = true }
+        onLoadFailed: lamp.prefsReady = true
     }
 
     function canonAppId(entryOrId) {
@@ -66,6 +65,11 @@ Singleton {
                     }
                     lamp.customPinned = p
                 }
+                if (j.sync && Number.isInteger(j.sync.revision) && j.sync.revision >= 0) {
+                    lamp.pinsRevision = j.sync.revision
+                    lamp.pinsUnsent = j.sync.unsent === true
+                }
+                if (Array.isArray(j.before_sync)) lamp.pinsBeforeSync = j.before_sync
                 if (Array.isArray(j.starred)) {
                     const s = []
                     for (const id of j.starred) {
@@ -108,8 +112,10 @@ Singleton {
         const payload = JSON.stringify({
             version: 1,
             updated_ms: Date.now(),
-            pinned: Array.isArray(lamp.customPinned) ? lamp.customPinned : [],
-            starred: Array.isArray(lamp.starredApps) ? lamp.starredApps : []
+            pinned: Array.isArray(lamp.customPinned) ? lamp.customPinned : undefined,
+            starred: Array.isArray(lamp.starredApps) ? lamp.starredApps : [],
+            sync: lamp.pinsRevision >= 0 ? { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent } : undefined,
+            before_sync: lamp.pinsBeforeSync || undefined
         })
         if (!prefsWriter.running) {
             prefsWriter.payload = payload
@@ -135,14 +141,95 @@ Singleton {
         }
     }
 
+    // ---- The same pins on every machine (mios_pipe/dock_pins.py) ----------------------------------------------------
+    // The login database the machines share keeps one ordered list per person, with a version. This machine's MiOS
+    // service asks it for the account the kernel says is asking: nothing here holds a name, a password or a token. The
+    // file above keeps the last list, so the dock is the same without a network. An edit made offline is sent later, and
+    // only when nobody changed the list meanwhile; otherwise the newer list from the database is shown.
+    property bool prefsReady: false
+    property int pinsRevision: -1               // the version the list here is based on; -1: never asked, 0: there was none
+    property bool pinsUnsent: false             // the list here has an edit the database does not have yet
+    property var pinsBeforeSync: null           // this machine's own list from before the first sync replaced it
+    property var pinsRequest: null
+    property int pinsSyncStatus: -1             // the last answer; 0: none
+    property Timer pinsTimer: Timer {
+        interval: Math.max(1000, DockConfig.pinsSyncMs)
+        running: DockConfig.loaded && DockConfig.pinsSyncMs > 0 && lamp.prefsReady && DockConfig.serviceUrl !== ""
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: lamp.syncPins()
+    }
+    // Several quick moves go out as one change.
+    property Timer pinsSoon: Timer { interval: 400; onTriggered: lamp.syncPins() }
+
+    function changePins(list) {
+        lamp.customPinned = list
+        lamp.pinsUnsent = true
+        savePrefs()
+        if (pinsTimer.running) pinsSoon.restart()
+    }
+
+    function samePins(a, b) { return JSON.stringify(a) === JSON.stringify(b) }
+
+    function takePins(answer) {
+        if (!answer || !Number.isInteger(answer.revision)) return
+        if (Array.isArray(answer.pins)) {
+            if (lamp.pinsRevision < 0 && Array.isArray(lamp.customPinned) && !samePins(lamp.customPinned, answer.pins))
+                lamp.pinsBeforeSync = lamp.customPinned
+            if (!samePins(lamp.customPinned, answer.pins)) lamp.customPinned = answer.pins
+            lamp.pinsUnsent = false
+        } else {
+            // The first machine with a list of its own shares it; an empty one says nothing about the other machines.
+            lamp.pinsUnsent = Array.isArray(lamp.customPinned) && lamp.customPinned.length > 0
+        }
+        lamp.pinsRevision = answer.revision
+        savePrefs()
+        if (lamp.pinsUnsent) pinsSoon.restart()
+    }
+
+    function syncPins() {
+        if (lamp.pinsRequest) {
+            // An answer that never comes must not end the sync; the next tick asks again.
+            if (Date.now() - lamp.pinsRequest.began < 10000) return
+            const late = lamp.pinsRequest.xhr
+            lamp.pinsRequest = null
+            late.abort()
+        }
+        const url = DockConfig.serviceUrl
+        if (!url || !lamp.prefsReady) return
+        const sent = lamp.pinsRevision >= 0 && lamp.pinsUnsent && Array.isArray(lamp.customPinned) ? lamp.customPinned.slice() : null
+        const xhr = new XMLHttpRequest()
+        const mine = { xhr: xhr, began: Date.now() }
+        lamp.pinsRequest = mine
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE || lamp.pinsRequest !== mine) return
+            lamp.pinsRequest = null
+            lamp.pinsSyncStatus = xhr.status
+            let answer = null
+            try { answer = JSON.parse(xhr.responseText) } catch (e) { return }
+            if (sent && xhr.status === 200) {
+                lamp.pinsRevision = answer.revision
+                lamp.pinsUnsent = !samePins(lamp.customPinned, sent)        // changed again while it was sent
+                savePrefs()
+                if (lamp.pinsUnsent) pinsSoon.restart()
+            } else if (sent ? xhr.status === 409 : xhr.status === 200 && !(lamp.pinsRevision >= 0 && lamp.pinsUnsent)
+                       && answer.revision !== lamp.pinsRevision) {
+                takePins(answer)
+            }
+        }
+        xhr.open(sent ? "PUT" : "GET", url + "/portal/dock-pins")
+        xhr.setRequestHeader("Accept", "application/json")
+        if (sent) xhr.setRequestHeader("Content-Type", "application/json")
+        xhr.send(sent ? JSON.stringify({ revision: lamp.pinsRevision, pins: sent }) : undefined)
+    }
+
     function pinApp(entryOrId, defaultPinned) {
         const c = canonAppId(entryOrId)
         if (!c) return false
         const list = effectivePinned(defaultPinned).slice()
         if (!list.some(id => id.toLowerCase() === c.toLowerCase())) {
             list.push(c)
-            lamp.customPinned = list
-            savePrefs()
+            changePins(list)
             return true
         }
         return false
@@ -153,8 +240,7 @@ Singleton {
         const c = canonAppId(entryOrId)
         if (!c) return false
         const list = effectivePinned(defaultPinned).filter(id => id.toLowerCase() !== c.toLowerCase())
-        lamp.customPinned = list
-        savePrefs()
+        changePins(list)
         return true
     }
 
@@ -178,8 +264,7 @@ Singleton {
         if (target === idx) return false
         const item = list.splice(idx, 1)[0]
         list.splice(target, 0, item)
-        lamp.customPinned = list
-        savePrefs()
+        changePins(list)
         return true
     }
 
@@ -188,8 +273,7 @@ Singleton {
         if (fromIndex < 0 || fromIndex >= list.length || toIndex < 0 || toIndex >= list.length || fromIndex === toIndex) return false
         const item = list.splice(fromIndex, 1)[0]
         list.splice(toIndex, 0, item)
-        lamp.customPinned = list
-        savePrefs()
+        changePins(list)
         return true
     }
 
@@ -1014,6 +1098,7 @@ Singleton {
                 plugin_origin: lamp.pluginOrigin,
                 restoring_windows: lamp.restoringWindows,
                 custom_pinned: lamp.customPinned,
+                pins_sync: { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent, status: lamp.pinsSyncStatus, before: lamp.pinsBeforeSync },
                 starred_apps: lamp.starredApps,
                 reorder_mode: lamp.reorderMode,
                 outputs: lamp.outputs,

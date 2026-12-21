@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14445 keys.
+Registry total: 14447 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -98,7 +98,7 @@ Registry total: 14445 keys.
 | `ai_tag` | 3 | `MIOS_AI_TAG_` |
 | `aihints` | 3 | `MIOS_AIHINTS_` |
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
-| `shared_login` | 25 | `MIOS_SHARED_LOGIN_` |
+| `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
 | `mcp` | 199 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
@@ -191,7 +191,7 @@ Registry total: 14445 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1264 | `MIOS_DESKTOP_` |
+| `desktop` | 1265 | `MIOS_DESKTOP_` |
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |

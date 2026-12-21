@@ -1815,6 +1815,7 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 : "${MIOS_DESKTOP_DOCK_OSK_LAYER:=overlay}"
 : "${MIOS_DESKTOP_DOCK_OSK_NAMESPACE:=mios-dock}"
 : "${MIOS_DESKTOP_DOCK_OSK_SHOW:=expanded+touch}"
+: "${MIOS_DESKTOP_DOCK_PINS_SYNC_MS:=30000}"
 : "${MIOS_DESKTOP_DOCK_PREVIEWS_ENABLED:=true}"
 : "${MIOS_DESKTOP_DOCK_PREVIEWS_HEIGHT_PX:=96}"
 : "${MIOS_DESKTOP_DOCK_PREVIEWS_INCLUDE:=all}"
@@ -7387,6 +7388,14 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SGLANG_SERVED_NAME:=mios-heavy}"
 : "${MIOS_SGLANG_TOOL_PARSER:=qwen25}"
 : "${MIOS_SGLANG_VERSION:=latest}"
+[ -n "${MIOS_SHARED_LOGIN_ADDITIONS+x}" ] || MIOS_SHARED_LOGIN_ADDITIONS='-- The dock'"'"'s pinned apps of each person, in order: the same on every machine (mios_pipe/dock_pins.py).
+CREATE TABLE IF NOT EXISTS desktop_dock_pins (
+    account_name text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
+    revision     bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    pins         text NOT NULL CHECK (octet_length(pins) <= 8385)
+);
+GRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;
+'
 : "${MIOS_SHARED_LOGIN_CERTIFICATE_DAYS:=3650}"
 : "${MIOS_SHARED_LOGIN_CONNECTIONS:=hostssl  login        +portal   all  cert,hostssl  replication  +portal   all  cert,local    all          postgres       trust}"
 : "${MIOS_SHARED_LOGIN_INTERFACE:=tailscale0}"
