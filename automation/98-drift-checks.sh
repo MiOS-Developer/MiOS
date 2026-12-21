@@ -5480,6 +5480,7 @@ main() {
     _run_check check_llms_txt
     _run_check check_native_workspace_gated
     _run_check check_units_generated
+    _run_check check_no_new_task_tests
     _assert_read_only "the gate run (re-run each check alone to name the writer)"
 
     set -e
@@ -6284,6 +6285,33 @@ check_doc_near_duplicates() {
     _need_python || return 0
     local out; out="$(cd "$ROOT" && python3 tests/test-task-276-doc-near-duplicates.py --check --root "$ROOT" 2>&1)" || { _violations_from "check_doc_near_duplicates: " "$out"; return; }
     echo "[98-drift-checks]   every design document and shipped document pair is distinct"
+}
+
+# --- no new per-task test file: tests/test-task-* only shrinks, toward one suite per domain ---
+check_no_new_task_tests() {
+    echo "[98-drift-checks] tests/test-task-* files do not exceed [tests].max_task_test_files"
+    local toml="$ROOT/usr/share/mios/mios.toml" max files n over newest
+    max="$(awk '/^\[tests\]/{m=1;next} /^\[/{m=0} m&&/^max_task_test_files[ ]*=/{print $3}' "$toml" 2>/dev/null)"
+    if [[ ! "$max" =~ ^[0-9]+$ ]]; then
+        _violation "[tests].max_task_test_files is missing or not a non-negative integer in mios.toml, so nothing bounds tests/test-task-* files"
+        return
+    fi
+    # Tracked and untracked alike: a file that is not yet staged is still a new file.
+    if ! files="$(cd "$ROOT" && { git ls-files -- 'tests/test-task-*' && git ls-files --others -- 'tests/test-task-*'; } 2>&1)"; then
+        _violation "could not list tests/test-task-* with git ls-files: ${files:-no message}"
+        return
+    fi
+    files="$(sort -u <<<"$files" | while IFS= read -r f; do [[ -n "$f" && -e "$ROOT/$f" ]] && printf '%s\n' "$f"; done)"
+    n=0; [[ -n "$files" ]] && n="$(wc -l <<<"$files")"
+    if (( n > max )); then
+        over=$(( n - max ))
+        # Name the newcomers: untracked files first, then the most recently added tracked ones.
+        newest="$(cd "$ROOT" && { git ls-files --others -- 'tests/test-task-*'; git log --diff-filter=A --name-only --format= -n 40 -- 'tests/test-task-*'; } 2>/dev/null \
+            | awk 'NF && !seen[$0]++' | head -n "$over" | paste -sd' ' -)"
+        _violation "$n tests/test-task-* files exceed [tests].max_task_test_files=$max -- add the cases to the suite for their domain (for a drift check: tests/test-drift-gate.py) instead of a new per-task file: ${newest:-newest files unknown}"
+        return
+    fi
+    echo "[98-drift-checks]   $n tests/test-task-* files <= $max"
 }
 
 # --- every tracked file is present and readable, so no corpus-scanning gate drops one in silence ---

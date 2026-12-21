@@ -17455,6 +17455,7 @@ tests.max_failure_path_leaks  MIOS_TESTS_MAX_FAILURE_PATH_LEAKS
 tests.max_toplevel_py_tests  MIOS_TESTS_MAX_TOPLEVEL_PY_TESTS
 tests.max_toplevel_sh_tests  MIOS_TESTS_MAX_TOPLEVEL_SH_TESTS
 tests.max_toplevel_ps1_tests  MIOS_TESTS_MAX_TOPLEVEL_PS1_TESTS
+tests.max_task_test_files  MIOS_TESTS_MAX_TASK_TEST_FILES
 tests.max_checks_without_negative  MIOS_TESTS_MAX_CHECKS_WITHOUT_NEGATIVE
 ci.rust_fmt.edition  MIOS_CI_RUST_FMT_EDITION
 ci.rust_fmt.workspaces  MIOS_CI_RUST_FMT_WORKSPACES
