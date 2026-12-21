@@ -1,0 +1,572 @@
+// AI-hint: Outgoing HTTP for the gateway: one request type with httpx's timeout rules, streamed bodies, and https through curl.
+// AI-related: src/mios-rs/mios-runtime/src/support.rs, usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py
+use futures_util::{Stream, StreamExt};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    io::Write,
+    pin::Pin,
+    process::Stdio,
+    sync::{LazyLock, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+/// Seconds; None waits for ever. `read` limits the wait for the headers and for each piece of the body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeout {
+    pub connect: Option<f64>,
+    pub read: Option<f64>,
+}
+
+impl From<f64> for Timeout {
+    fn from(seconds: f64) -> Self {
+        Timeout {
+            connect: Some(seconds),
+            read: Some(seconds),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub timeout: Timeout,
+    pub verify_tls: bool,
+    pub follow_redirects: bool,
+}
+
+/// A transport failure. An HTTP error status is a Response, not an Error.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    ConnectTimeout(String),
+    ReadTimeout(String),
+    Connect(String),
+    Other(String),
+}
+
+impl Error {
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Error::ConnectTimeout(_) | Error::ReadTimeout(_))
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Error::ConnectTimeout(why)
+        | Error::ReadTimeout(why)
+        | Error::Connect(why)
+        | Error::Other(why)) = self;
+        f.write_str(why)
+    }
+}
+impl std::error::Error for Error {}
+
+type Body = Pin<Box<dyn Stream<Item = Result<Vec<u8>, Error>> + Send>>;
+
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub url: String,
+    body: Body,
+}
+
+pub fn get(url: impl Into<String>) -> Request {
+    Request::new("GET", url)
+}
+
+pub fn post(url: impl Into<String>, json: &Value) -> Request {
+    let mut request = Request::new("POST", url);
+    request.body = json.to_string().into_bytes();
+    request.header("Content-Type", "application/json")
+}
+
+impl Request {
+    pub fn new(method: &str, url: impl Into<String>) -> Request {
+        Request {
+            method: method.into(),
+            url: url.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            // httpx's default
+            timeout: 5.0.into(),
+            verify_tls: true,
+            follow_redirects: false,
+        }
+    }
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+    pub fn headers(mut self, more: impl IntoIterator<Item = (String, String)>) -> Request {
+        self.headers.extend(more);
+        self
+    }
+    pub fn body(mut self, bytes: impl Into<Vec<u8>>) -> Request {
+        self.body = bytes.into();
+        self
+    }
+    pub fn timeout(mut self, limit: impl Into<Timeout>) -> Request {
+        self.timeout = limit.into();
+        self
+    }
+    pub fn verify(mut self, on: bool) -> Request {
+        self.verify_tls = on;
+        self
+    }
+    pub fn redirects(mut self, on: bool) -> Request {
+        self.follow_redirects = on;
+        self
+    }
+
+    /// Send it and wait for the status and headers; the body is read from the Response.
+    pub async fn send(mut self) -> Result<Response, Error> {
+        for _ in 0..=20 {
+            let response = if self.url.starts_with("https://") {
+                by_curl(&self).await?
+            } else {
+                plain(&self).await?
+            };
+            let to = match response.header("location") {
+                Some(to)
+                    if self.follow_redirects
+                        && matches!(response.status, 301 | 302 | 303 | 307 | 308) =>
+                {
+                    to.to_owned()
+                }
+                _ => return Ok(response),
+            };
+            let from = reqwest::Url::parse(&self.url).map_err(|e| Error::Other(e.to_string()))?;
+            let next = from.join(&to).map_err(|e| Error::Other(e.to_string()))?;
+            // Credentials stay with the origin they were given for.
+            if next.origin() != from.origin() {
+                self.headers.retain(|(name, _)| {
+                    !["authorization", "cookie"].contains(&name.to_ascii_lowercase().as_str())
+                });
+            }
+            if response.status == 303 && self.method != "HEAD"
+                || matches!(response.status, 301 | 302) && self.method == "POST"
+            {
+                self.method = "GET".into();
+                self.body.clear();
+                self.headers.retain(|(name, _)| {
+                    !["content-type", "content-length"]
+                        .contains(&name.to_ascii_lowercase().as_str())
+                });
+            }
+            self.url = next.into();
+        }
+        Err(Error::Other("too many redirects".into()))
+    }
+}
+
+impl Response {
+    /// A reply made here instead of by a server.
+    pub fn local(status: u16, json: &Value) -> Response {
+        let bytes = json.to_string().into_bytes();
+        Response {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            url: String::new(),
+            body: Box::pin(futures_util::stream::iter([Ok(bytes)])),
+        }
+    }
+    /// 2xx or 3xx, as httpx's `raise_for_status` accepts 2xx only: use `ok` for that.
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(have, _)| have.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+    /// The body in pieces, as they arrive.
+    pub fn chunks(self) -> Body {
+        self.body
+    }
+    /// The whole body; more than `limit` bytes is an error.
+    pub async fn bytes_limited(mut self, limit: usize) -> Result<Vec<u8>, Error> {
+        let mut all = Vec::new();
+        while let Some(piece) = self.body.next().await {
+            let piece = piece?;
+            if all.len() + piece.len() > limit {
+                return Err(Error::Other(format!("response is over {limit} bytes")));
+            }
+            all.extend_from_slice(&piece);
+        }
+        Ok(all)
+    }
+    pub async fn bytes(self) -> Result<Vec<u8>, Error> {
+        self.bytes_limited(256 << 20).await
+    }
+    pub async fn text(self) -> Result<String, Error> {
+        Ok(String::from_utf8_lossy(&self.bytes().await?).into_owned())
+    }
+    pub async fn json(self) -> Result<Value, Error> {
+        serde_json::from_slice(&self.bytes().await?).map_err(|e| Error::Other(e.to_string()))
+    }
+    /// The body's lines without their ends, as `aiter_lines()`.
+    pub fn lines(self) -> Pin<Box<dyn Stream<Item = Result<String, Error>> + Send>> {
+        Box::pin(futures_util::stream::unfold(
+            (self.body, Vec::<u8>::new(), false),
+            |(mut body, mut held, mut done)| async move {
+                loop {
+                    if let Some(at) = held.iter().position(|b| *b == b'\n') {
+                        let rest = held.split_off(at + 1);
+                        held.pop();
+                        if held.last() == Some(&b'\r') {
+                            held.pop();
+                        }
+                        let line = String::from_utf8_lossy(&held).into_owned();
+                        return Some((Ok(line), (body, rest, done)));
+                    }
+                    if done {
+                        if held.is_empty() {
+                            return None;
+                        }
+                        let line = String::from_utf8_lossy(&held).into_owned();
+                        return Some((Ok(line), (body, Vec::new(), true)));
+                    }
+                    match body.next().await {
+                        Some(Ok(piece)) => held.extend_from_slice(&piece),
+                        Some(Err(why)) => return Some((Err(why), (body, Vec::new(), true))),
+                        None => done = true,
+                    }
+                }
+            },
+        ))
+    }
+}
+
+async fn within<T>(
+    limit: Option<f64>,
+    work: impl std::future::Future<Output = T>,
+    why: &str,
+) -> Result<T, Error> {
+    match limit {
+        None => Ok(work.await),
+        Some(seconds) => tokio::time::timeout(duration(seconds), work)
+            .await
+            .map_err(|_| Error::ReadTimeout(why.into())),
+    }
+}
+
+fn duration(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+}
+
+/// Apply the read limit to every piece of a body.
+fn limited(body: Body, limit: Option<f64>) -> Body {
+    Box::pin(futures_util::stream::unfold(
+        Some(body),
+        move |body| async move {
+            let mut body = body?;
+            match within(limit, body.next(), "timed out reading the response").await {
+                Ok(Some(Ok(piece))) => Some((Ok(piece), Some(body))),
+                Ok(Some(Err(why))) | Err(why) => Some((Err(why), None)),
+                Ok(None) => None,
+            }
+        },
+    ))
+}
+
+fn client(connect: Option<f64>) -> Result<reqwest::Client, Error> {
+    // One pool per connect limit, because reqwest fixes it on the client.
+    static CLIENTS: LazyLock<Mutex<HashMap<Option<u64>, reqwest::Client>>> =
+        LazyLock::new(Mutex::default);
+    let key = connect.map(|s| (s * 1000.0) as u64);
+    let mut clients = CLIENTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(client) = clients.get(&key) {
+        return Ok(client.clone());
+    }
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some(seconds) = connect {
+        builder = builder.connect_timeout(duration(seconds));
+    }
+    let client = builder.build().map_err(|e| Error::Other(e.to_string()))?;
+    // A connection belongs to the runtime that opened it, and each test has its own.
+    if !cfg!(test) {
+        clients.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        next = cause.source();
+    }
+    text
+}
+
+async fn plain(request: &Request) -> Result<Response, Error> {
+    let classify = |e: reqwest::Error| match (e.is_connect(), e.is_timeout()) {
+        (true, true) => Error::ConnectTimeout(chain(&e)),
+        (true, false) => Error::Connect(chain(&e)),
+        (false, true) => Error::ReadTimeout(chain(&e)),
+        _ => Error::Other(chain(&e)),
+    };
+    let method = reqwest::Method::from_bytes(request.method.as_bytes())
+        .map_err(|e| Error::Other(e.to_string()))?;
+    let mut builder = client(request.timeout.connect)?.request(method, &request.url);
+    for (name, value) in &request.headers {
+        builder = builder.header(name, value);
+    }
+    if !request.body.is_empty() {
+        builder = builder.body(request.body.clone());
+    }
+    // The connect limit runs inside reqwest; this one covers the wait for the headers after it.
+    let limit = request
+        .timeout
+        .read
+        .map(|read| read + request.timeout.connect.unwrap_or(0.0));
+    let response = within(limit, builder.send(), "timed out waiting for the response")
+        .await?
+        .map_err(classify)?;
+    Ok(Response {
+        status: response.status().as_u16(),
+        headers: response
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect(),
+        url: request.url.clone(),
+        body: limited(
+            Box::pin(
+                response
+                    .bytes_stream()
+                    .map(move |piece| piece.map(|b| b.to_vec()).map_err(classify)),
+            ),
+            request.timeout.read,
+        ),
+    })
+}
+
+fn quoted(text: &str) -> Result<String, Error> {
+    if text.contains(['\n', '\r', '\0']) {
+        return Err(Error::Other("a header or URL has a line break".into()));
+    }
+    Ok(format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+/// The URL and headers go in on stdin, so no token reaches the process list.
+async fn by_curl(request: &Request) -> Result<Response, Error> {
+    let other = |e: std::io::Error| Error::Other(e.to_string());
+    let mut config = format!(
+        "url = {}\nrequest = {}\nheader = \"Expect:\"\n",
+        quoted(&request.url)?,
+        quoted(&request.method)?
+    );
+    for (name, value) in &request.headers {
+        config.push_str(&format!(
+            "header = {}\n",
+            quoted(&format!("{name}: {value}"))?
+        ));
+    }
+    if request.method == "HEAD" {
+        config.push_str("head\n");
+    }
+    let mut held = None;
+    if !request.body.is_empty() {
+        let mut file = tempfile::NamedTempFile::new().map_err(other)?;
+        file.write_all(&request.body).map_err(other)?;
+        config.push_str(&format!(
+            "data-binary = {}\n",
+            quoted(&format!("@{}", file.path().display()))?
+        ));
+        held = Some(file);
+    }
+    let mut command = tokio::process::Command::new("curl");
+    // -q first: the caller's ~/.curlrc must not change the request.
+    command.args([
+        "-q",
+        "-sSN",
+        "-i",
+        "--globoff",
+        "--compressed",
+        "--suppress-connect-headers",
+    ]);
+    command.args(["--proto", "=https", "-K", "-"]);
+    if let Some(seconds) = request.timeout.connect {
+        command.args(["--connect-timeout", &format!("{seconds:.3}")]);
+    }
+    if !request.verify_tls {
+        command.arg("-k");
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(other)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(config.as_bytes()).await.map_err(other)?;
+    }
+    let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(Error::Other("curl has no output".into()));
+    };
+    let mut reader = BufReader::new(stdout);
+    let limit = request
+        .timeout
+        .read
+        .map(|read| read + request.timeout.connect.unwrap_or(0.0));
+    let head = within(
+        limit,
+        async {
+            loop {
+                let (mut status, mut headers, mut line) = (0u16, Vec::new(), Vec::new());
+                loop {
+                    line.clear();
+                    if reader.read_until(b'\n', &mut line).await.unwrap_or(0) == 0 {
+                        return None;
+                    }
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end();
+                    if text.is_empty() {
+                        break;
+                    }
+                    if status == 0 {
+                        status = text.split(' ').nth(1)?.parse().ok()?;
+                    } else if let Some((name, value)) = text.split_once(':') {
+                        headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
+                    }
+                }
+                // 1xx replies come before the real one.
+                if status >= 200 {
+                    return Some((status, headers));
+                }
+            }
+        },
+        "timed out waiting for the response",
+    )
+    .await?;
+    let finish = move |mut child: tokio::process::Child| async move {
+        let mut said = String::new();
+        let _ = stderr.read_to_string(&mut said).await;
+        let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(-1);
+        let said = said.trim().to_owned();
+        match code {
+            0 => Ok(()),
+            28 => Err(Error::ConnectTimeout(said)),
+            5 | 6 | 7 | 35 | 60 => Err(Error::Connect(said)),
+            _ => Err(Error::Other(said)),
+        }
+    };
+    let Some((status, headers)) = head else {
+        return Err(finish(child)
+            .await
+            .err()
+            .unwrap_or_else(|| Error::Other("curl gave no reply".into())));
+    };
+    let body =
+        futures_util::stream::unfold(Some((reader, child, finish, held)), |state| async move {
+            let (mut reader, child, finish, held) = state?;
+            let mut piece = vec![0; 16 << 10];
+            match reader.read(&mut piece).await {
+                Ok(0) => finish(child).await.err().map(|why| (Err(why), None)),
+                Ok(n) => {
+                    piece.truncate(n);
+                    Some((Ok(piece), Some((reader, child, finish, held))))
+                }
+                Err(e) => Some((Err(Error::Other(e.to_string())), None)),
+            }
+        });
+    Ok(Response {
+        status,
+        headers,
+        url: request.url.clone(),
+        body: limited(Box::pin(body), request.timeout.read),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body as Out, http::HeaderMap, routing::any, Router};
+    use serde_json::json;
+
+    async fn server() -> String {
+        let app = Router::new()
+            .route(
+                "/echo",
+                any(|headers: HeaderMap, body: String| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .map(|v| v.to_str().unwrap().to_owned());
+                    (
+                        axum::http::StatusCode::IM_A_TEAPOT,
+                        json!({"body": body, "auth": auth}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/drip",
+                any(|| async {
+                    Out::from_stream(futures_util::stream::unfold(0, |n| async move {
+                        if n == 2 {
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                        }
+                        Some((Ok::<_, std::io::Error>(format!("li\u{e9} {n}\r\nx")), n + 1))
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        at
+    }
+
+    #[tokio::test]
+    async fn statuses_are_replies_and_reads_time_out_per_piece() {
+        let at = server().await;
+        let reply = post(format!("{at}/echo"), &json!({"a": 1}))
+            .header("Authorization", "Bearer t")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!((reply.status, reply.ok()), (418, false));
+        assert_eq!(
+            reply.json().await.unwrap(),
+            json!({"body": "{\"a\":1}", "auth": "Bearer t"})
+        );
+        let mut lines = get(format!("{at}/drip"))
+            .timeout(0.5)
+            .send()
+            .await
+            .unwrap()
+            .lines();
+        assert_eq!(lines.next().await.unwrap().unwrap(), "li\u{e9} 0");
+        assert_eq!(lines.next().await.unwrap().unwrap(), "xli\u{e9} 1");
+        assert!(lines.next().await.unwrap().unwrap_err().is_timeout());
+        assert!(lines.next().await.is_none());
+        let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
+        assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn https_failures_are_reported_and_header_breaks_refused() {
+        let refused = get("https://127.0.0.1:1/").send().await.err().unwrap();
+        assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
+        assert!(get("https://127.0.0.1:1/")
+            .header("A", "b\nurl = file:///etc/passwd")
+            .send()
+            .await
+            .is_err());
+    }
+}

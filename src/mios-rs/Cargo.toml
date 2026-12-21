@@ -4,6 +4,7 @@
 members = [
     "miosd",
     "mios-runtime",
+    "mios-agent-pipe",
     "mios-build",
     "mios-config",
     "mios-node",
