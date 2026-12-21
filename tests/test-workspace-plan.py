@@ -15,6 +15,34 @@ def load_server():
     loader.exec_module(mod)
     return mod
 
+class RetiredFleet(unittest.TestCase):
+    def test_both_processes_gone_and_no_owner(self):
+        ctx = dict(generation="new", socket="/socket", ui={})
+        row = dict(state="cli_started", generation="old", execution="headless",
+                   worker_id="w", launch_id="a"*64, cli_pid=40000001,
+                   bootstrap_pid=40000002, socket="/socket")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(w, "_tmux", return_value="") as pane:
+            root = Path(tmp)
+            state = root / "state.json"
+            state.write_text('{"agents":{}}')
+            def inspect(**changes):
+                return w._fleet_retired_receipts(ctx, [dict(row, **changes)], root)
+            self.assertEqual(inspect(), {row["launch_id"]})
+            self.assertEqual(row["state"], "cli_started")
+            for change in (dict(generation="new"), dict(cli_pid=os.getpid()),
+                           dict(bootstrap_pid=os.getpid()), dict(cli_pid=None),
+                           dict(state="dispatching"), dict(execution="interactive"),
+                           dict(socket="/other")):
+                self.assertFalse(inspect(**change))
+            pane.return_value = row["launch_id"]
+            self.assertFalse(inspect())
+            pane.return_value = ""
+            state.write_text(json.dumps({"agents":{"w":{"expires":time.time()+300}}}))
+            self.assertFalse(inspect())
+            state.write_text("broken")
+            self.assertFalse(inspect())
+
+
 class Plan(unittest.TestCase):
     def test_only_verified_head(self):
         with self.assertRaises(w.Blocked):
