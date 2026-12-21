@@ -587,10 +587,18 @@ fn bind_socket(path: &Path) -> Result<UnixListener, String> {
         return Err(format!("{} is not a private directory of this user", dir.display()));
     }
     if std::fs::symlink_metadata(path).is_ok() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(format!("another keyboard bridge answers on {}", path.display()));
+        // A shell restart starts the new bridge while the old one is still exiting (it goes on its parent's death):
+        // give it a moment before calling the seat taken.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while UnixStream::connect(path).is_ok() {
+            if Instant::now() >= deadline {
+                return Err(format!("another keyboard bridge answers on {}", path.display()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::fs::remove_file(path).map_err(|e| format!("stale {}: {e}", path.display()))?;
+        if std::fs::symlink_metadata(path).is_ok() {
+            std::fs::remove_file(path).map_err(|e| format!("stale {}: {e}", path.display()))?;
+        }
     }
     let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
@@ -690,6 +698,9 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
             if !emit(&routing.state_json()) {
                 break Ok(());
             }
+            // The journal keeps each transition (flags and the field's purpose only, never its text), so a keyboard that
+            // did not open can be traced to the input method, the seat, the keyboard check or the shell.
+            eprintln!("mios-inputd osk: {state}");
             last = state;
         }
         if let Err(e) = conn.flush() {
