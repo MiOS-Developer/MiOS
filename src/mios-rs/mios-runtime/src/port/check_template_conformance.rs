@@ -1,4 +1,716 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/check-template-conformance
+// AI-hint: Checks that tracked source files follow the [templates.*] type that claims them: hint header, script rules, body markers.
+// AI-related: usr/share/mios/templates/, usr/share/mios/mios.toml, tools/native/mios-template-conform, automation/98-drift-checks.sh
+use crate::support::{at, quiet_pipe, Outcome};
+use regex::{Regex, RegexSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs,
+    io::Read,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::Command,
+};
+use toml::Value;
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[("check-template-conformance", main)];
+
+const USAGE: &str =
+    "usage: check-template-conformance [-h] [--root ROOT] [--max-unconforming MAX_UNCONFORMING]";
+const INSTALL: &str = "[Install]";
+
+fn main(args: &[String]) -> i32 {
+    quiet_pipe();
+    check(args).unwrap_or_else(|error| {
+        eprintln!("FAIL: {error}");
+        1
+    })
+}
+
+struct Cli {
+    root: String,
+    ceiling: Option<i64>,
+    help: bool,
+    /// The first bad argument. The native checker sees the arguments first, so this is reported late.
+    bad: Option<String>,
+}
+
+fn parse(args: &[String], root: &str) -> Cli {
+    let mut cli = Cli {
+        root: root.into(),
+        ceiling: None,
+        help: false,
+        bad: None,
+    };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
+        let mut unusable = None;
+        match flag {
+            "-h" | "--help" => cli.help = true,
+            "--root" | "--max-unconforming" => match value.or_else(|| next_value(&mut rest)) {
+                None => unusable = Some(format!("argument {flag}: expected one argument")),
+                Some(value) if flag == "--root" => cli.root = value,
+                Some(value) => match value.trim().parse() {
+                    Ok(number) => cli.ceiling = Some(number),
+                    Err(_) => {
+                        unusable = Some(format!("argument {flag}: invalid int value: '{value}'"));
+                    }
+                },
+            },
+            _ => {
+                let unknown = || format!("unrecognized arguments: {arg}");
+                cli.bad.get_or_insert_with(unknown);
+            }
+        }
+        // As in argparse, an unusable value ends the parse; an unknown argument does not.
+        if unusable.is_some() {
+            cli.bad = unusable;
+            break;
+        }
+    }
+    cli
+}
+
+/// The next argument, unless it is itself an option; a negative number is a value.
+fn next_value(rest: &mut std::slice::Iter<String>) -> Option<String> {
+    let next = rest.as_slice().first()?;
+    if next.len() > 1 && next.starts_with('-') && next.parse::<f64>().is_err() {
+        return None;
+    }
+    rest.next().cloned()
+}
+
+fn check(args: &[String]) -> Outcome<i32> {
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    let home = Some(env("MIOS_THEME_ROOT"))
+        .filter(|root| !root.is_empty())
+        .unwrap_or_else(|| "/".into());
+    let home = home.as_str();
+    let cli = parse(args, home);
+    let root = Path::new(&cli.root);
+    if root.join("usr/share/mios/mios.toml").is_file() {
+        if let Some(native) = native_checker(Path::new(home)) {
+            let error = Command::new(&native)
+                .args(args)
+                .env("MIOS_THEME_ROOT", home)
+                .env("MIOS_TOML_ROOT", home)
+                .exec();
+            return Err(format!("cannot run {}: {error}", native.display()).into());
+        }
+    }
+    if cli.help {
+        println!("{USAGE}");
+        return Ok(0);
+    }
+    if let Some(bad) = cli.bad {
+        eprintln!("{USAGE}\ncheck-template-conformance: error: {bad}");
+        return Ok(2);
+    }
+
+    let tagger = Tagger::new()?;
+    let sidecar = sidecar(root);
+    let files = tagger.walk(root, &sidecar);
+    if files.is_empty() {
+        // An empty walk proves nothing, so a strict run must not pass on it.
+        let set = |name| {
+            !["", "0", "false", "no", "off"].contains(&env(name).trim().to_lowercase().as_str())
+        };
+        if set("CI") || set("MIOS_STRICT") || env("MIOS_DRIFT_REQUIRE_TOOLS") == "1" {
+            return Err(format!(
+                "no files to check in {}; template conformance cannot be enforced (strict run).",
+                cli.root
+            )
+            .into());
+        }
+        // 98-drift-checks.sh reports a skip on "Warning: mios-ai-tag".
+        eprintln!(
+            "Warning: mios-ai-tag rules found no files to check in {}; skipping conformance check (interactive run).",
+            cli.root
+        );
+        return Ok(0);
+    }
+
+    let merged = mios_resolver::resolve_merged(Some(Path::new(home)), false)?;
+    let templates = templates(&merged)?;
+    let excluded = exclusions(&merged)?;
+    let listed = Path::new(home).join("usr/share/mios/templates/conformance-grandfathered.list");
+    let listed = if listed.is_file() {
+        fs::read_to_string(listed)?
+    } else {
+        String::new()
+    };
+    let grandfathered: HashSet<&str> = listed.lines().map(str::trim).collect();
+
+    let mut checked = 0;
+    let mut failed = Vec::new();
+    for (path, rel) in &files {
+        if excluded.is_match(rel) || grandfathered.contains(rel.as_str()) {
+            continue;
+        }
+        checked += 1;
+        // The first template that claims a file is the only one it answers to.
+        let claimed = templates.iter().find(|t| t.pattern.is_match(rel));
+        if let Some(problem) =
+            claimed.and_then(|t| problem(path, rel, t, &tagger, sidecar.contains(rel)))
+        {
+            failed.push(format!("    {rel}: {problem}"));
+        }
+    }
+    let ceiling = cli
+        .ceiling
+        .or_else(|| at(&merged, "ai_tag.max_unconforming")?.as_integer())
+        .unwrap_or(0);
+    println!(
+        "[conformance] checked={checked} unconforming={} ceiling={ceiling}",
+        failed.len()
+    );
+    if !failed.is_empty() {
+        eprintln!("Non-conforming files:\n{}", failed.join("\n"));
+    }
+    if failed.len() as i64 > ceiling {
+        return Err(format!(
+            "{} unconforming files exceeds ceiling {ceiling}",
+            failed.len()
+        )
+        .into());
+    }
+    Ok(0)
+}
+
+fn native_checker(home: &Path) -> Option<PathBuf> {
+    const NAME: &str = "mios-template-conform";
+    let named = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(path) = named("MIOS_CONFORM_BIN") {
+        return Some(PathBuf::from(path)).filter(|path| path.is_file());
+    }
+    named("MIOS_NATIVE_BIN_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([
+            home.join("tools/native/target/release"),
+            home.join("tools/native/target/debug"),
+            "/usr/bin".into(),
+            "/usr/local/bin".into(),
+        ])
+        .map(|dir| dir.join(NAME))
+        .find(|path| path.is_file())
+}
+
+struct Template {
+    name: String,
+    pattern: Regex,
+    header: bool,
+    shebang_lf: bool,
+    exec_bit: bool,
+    markers: Vec<String>,
+    ordered: Vec<String>,
+    /// Unit path to the operator ruling that forbids its [Install] section.
+    rulings: HashMap<String, String>,
+}
+
+fn templates(merged: &Value) -> Outcome<Vec<Template>> {
+    let types = merged
+        .get("templates")
+        .and_then(Value::as_table)
+        .filter(|types| !types.is_empty())
+        .ok_or("[templates] section in mios.toml is missing or empty")?;
+    let rules = section(merged, "template_script_rules")?;
+    let rule = |key: &str| -> Outcome<Vec<&str>> {
+        let Some(names) = rules.and_then(|rules| rules.get(key)) else {
+            return Ok(Vec::new());
+        };
+        let names = names.as_array().ok_or_else(|| {
+            format!("[template_script_rules].{key} must be a list of template names")
+        })?;
+        names
+            .iter()
+            .map(|name| {
+                name.as_str().filter(|n| types.contains_key(*n)).ok_or_else(|| {
+                    let shown = name.to_string(); format!("[template_script_rules].{key} names '{}', which is not a [templates.*] type", shown.trim_matches('"')).into()
+                })
+            })
+            .collect()
+    };
+    let (shebang_lf, exec_bit) = (rule("shebang_lf")?, rule("exec_bit")?);
+    let mut out = Vec::new();
+    for (name, spec) in types {
+        let pattern = match spec.get("match") {
+            Some(pattern) => pattern
+                .as_str()
+                .ok_or_else(|| format!("[templates.{name}].match must be a string"))?,
+            None => "",
+        };
+        if name == "placeholders" || pattern.is_empty() {
+            continue;
+        }
+        let pattern = Regex::new(pattern).map_err(|e| format!("[templates.{name}].match: {e}"))?;
+        let strings = |key: &str| -> Outcome<Vec<String>> {
+            let Some(list) = spec.get(key) else {
+                return Ok(Vec::new());
+            };
+            list.as_array()
+                .and_then(|list| list.iter().map(|m| m.as_str().map(String::from)).collect())
+                .ok_or_else(|| format!("[templates.{name}].{key} must be a list of strings").into())
+        };
+        out.push(Template {
+            header: spec
+                .get("required_header")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            shebang_lf: shebang_lf.contains(&name.as_str()),
+            exec_bit: exec_bit.contains(&name.as_str()),
+            markers: strings("required_markers")?,
+            ordered: strings("required_ordered")?,
+            rulings: rulings(name, spec, &pattern)?,
+            name: name.clone(),
+            pattern,
+        });
+    }
+    if out.is_empty() {
+        return Err("no template compiled from [templates]".into());
+    }
+    Ok(out)
+}
+
+/// An optional top-level table; any other type there would silently switch its rules off.
+fn section<'a>(merged: &'a Value, name: &str) -> Outcome<Option<&'a toml::Table>> {
+    match merged.get(name) {
+        Some(value) => Ok(Some(
+            value
+                .as_table()
+                .ok_or_else(|| format!("[{name}] must be a table"))?,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// `[templates.<t>.install_exemptions]`: unit file name = "Ruling <id>: reason".
+fn rulings(name: &str, spec: &Value, pattern: &Regex) -> Outcome<HashMap<String, String>> {
+    let Some(rows) = spec.get("install_exemptions") else {
+        return Ok(HashMap::new());
+    };
+    let table = format!("[templates.{name}].install_exemptions");
+    let rows = rows
+        .as_table()
+        .ok_or_else(|| format!("{table} must be a table of unit = reason"))?;
+    let dest = spec.get("dest_dir").and_then(Value::as_str).unwrap_or("");
+    let dest = dest.trim_end_matches('/');
+    if dest.is_empty() && !rows.is_empty() {
+        return Err(format!("{table} needs the template's dest_dir to locate units").into());
+    }
+    let mut out = HashMap::new();
+    for (unit, reason) in rows {
+        let ruling = reason
+            .as_str()
+            .and_then(|reason| reason.trim().strip_prefix("Ruling "))
+            .and_then(|rest| rest.split(|c: char| c == ':' || c.is_whitespace()).next())
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{table} '{unit}' must give its reason as \"Ruling <id>: ...\" \
+                     -- an exemption without a ruling is a silent skip"
+                )
+            })?;
+        let rel = format!("{dest}/{unit}");
+        if !pattern.is_match(&rel) {
+            return Err(format!(
+                "{table} '{unit}' resolves to {rel}, which the template does not govern"
+            )
+            .into());
+        }
+        out.insert(rel, ruling.into());
+    }
+    Ok(out)
+}
+
+/// `[template_exclude].globs`: "name/" is a directory anywhere in the path, any other glob the whole path.
+fn exclusions(merged: &Value) -> Outcome<RegexSet> {
+    const WRONG: &str = "[template_exclude].globs must be a list of non-empty strings";
+    let mut patterns = Vec::new();
+    if let Some(globs) = section(merged, "template_exclude")?.and_then(|t| t.get("globs")) {
+        for glob in globs.as_array().ok_or(WRONG)? {
+            let glob = glob.as_str().filter(|g| !g.is_empty()).ok_or(WRONG)?;
+            if glob.ends_with('/') && glob.trim_end_matches('/').contains('/') {
+                continue; // one directory name never holds a slash, so this matches nothing
+            }
+            let (start, any, end) = if glob.ends_with('/') {
+                ("(?:^|/)", "[^/]", "/")
+            } else {
+                ("^", ".", "$")
+            };
+            let body = regex::escape(glob.trim_end_matches('/'))
+                .replace(r"\*", &format!("{any}*"))
+                .replace(r"\?", any);
+            patterns.push(format!("(?s){start}{body}{end}"));
+        }
+    }
+    Ok(RegexSet::new(patterns)?)
+}
+
+fn problem(
+    path: &Path,
+    rel: &str,
+    t: &Template,
+    tagger: &Tagger,
+    in_sidecar: bool,
+) -> Option<String> {
+    let raw = fs::read(path).ok()?;
+    let by = format!("(required by {})", t.name);
+    let content = String::from_utf8_lossy(&raw)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let head = content
+        .char_indices()
+        .nth(8192)
+        .map_or(content.len(), |c| c.0);
+    let hinted = tagger.has_hint(&content[..head]);
+    if t.header && !hinted && !in_sidecar {
+        return Some(format!("Missing AI-hint header {by}"));
+    }
+    if t.shebang_lf && !raw.starts_with(b"#!") {
+        return Some(format!("Missing first-line shebang {by}"));
+    }
+    if t.shebang_lf && raw.contains(&b'\r') {
+        return Some(format!(
+            "CR or CRLF line ending; scripts must be LF-only {by}"
+        ));
+    }
+    if t.exec_bit && !executable(path) {
+        return Some(format!("Missing executable bit {by}"));
+    }
+    if in_sidecar && !hinted {
+        return None; // a compiled port has no body to check
+    }
+    let ruling = t.rulings.get(rel);
+    if let Some(ruling) = ruling {
+        if content.contains(INSTALL) {
+            return Some(format!(
+                "Stale install exemption: the unit has '{INSTALL}'; drop it from [templates.{}].install_exemptions",
+                t.name
+            ));
+        }
+        if !content.contains(&format!("Ruling {ruling}")) {
+            return Some(format!(
+                "Install exemption cites Ruling {ruling}, but the unit does not {by}"
+            ));
+        }
+    }
+    let applies = |marker: &&String| ruling.is_none() || *marker != INSTALL;
+    if let Some(marker) = t
+        .markers
+        .iter()
+        .filter(applies)
+        .find(|marker| !content.contains(*marker))
+    {
+        return Some(format!("Missing required body marker '{marker}' {by}"));
+    }
+    let mut rest = content.as_str();
+    for marker in t.ordered.iter().filter(applies) {
+        match rest.split_once(marker) {
+            Some((_, after)) => rest = after,
+            None => {
+                return Some(format!(
+                    "Out-of-order or missing required ordered marker '{marker}' {by}"
+                ))
+            }
+        }
+    }
+    None
+}
+
+/// `os.access(path, os.X_OK)`: whether this user may run it, not whether anyone may.
+fn executable(path: &Path) -> bool {
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        // SAFETY: the pointer is a NUL-terminated string that outlives the call.
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
+}
+
+/// Which files carry a hint header, and how it reads: the same rules `mios-ai-tag` applies.
+struct Tagger {
+    skip_dir: Regex,
+    skip_file: Regex,
+    /// A wrapped hint line: indented by two or more spaces after its comment marks.
+    wrapped: Regex,
+}
+
+const EXTENSIONS: &str =
+    "bash bat bu build cfg cmd conf container cron css defaults desktop dockerignore \
+    editorconfig env fc gitattributes gitignore html if image in ini j2 jinja js kargs ks md \
+    mod mount network nft pam path pod pp preset ps1 psm1 py qml repo rs rules service sh \
+    snap socket spec sql star sudoers target te template timer tmpl toml txt volume yaml yml";
+const NAMES: &str =
+    ".bashrc .dockerignore .editorconfig .gitattributes .gitignore .profile Containerfile \
+    Dockerfile Justfile Kitfile Makefile Modelfile justfile";
+const SKIP_DIR: &str = r"(?x)(^|/)(\.git|\.venv|venv|node_modules|site-packages|__pycache__|web_dist|dist|assets|
+    \.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|target|base-qwen[^/]*|\.idea|
+    \.vscode-test|finetune/venv|\.gemini|\.rustup|\.tmp\.driveupload|tr_clone|tr_remote|
+    shellcheck-v[0-9.]+|\.agents|\.claude/commands|\.github/agents|commands/(claude|codex|
+    copilot|spark)|usr/share/mios/open-webui/system-prompts|usr/share/mios/(vendored|
+    extensions|postgres/migrations)|tests/templates/golden|docs/agy/w10-live-boot)(/|$)";
+const SKIP_FILE: &str = r"(?ix)\.(gguf|safetensors|bin|pt|pth|onnx|png|jpg|jpeg|gif|ico|webp|svg|woff2?|ttf|otf|so|o|a|
+    zip|gz|xz|zst|tar|whl|pyc|wasm|pdf|mp4|mp3|lock)$|\.json\.tmpl$|(^|
+    /)(\.mios/system-prompt\.md|\.prompt\.md|TASKS\.md|automation/lib/globals\.(sh|ps1)|
+    usr/share/mios/(names\.generated\.txt|referenced_names\.txt|
+    reference/env-baseline\.txt)|\.devcontainer/Containerfile|
+    usr/share/mios/windows/MiOS-[^/]*\.cfg)$";
+
+impl Tagger {
+    fn new() -> Outcome<Tagger> {
+        Ok(Tagger {
+            skip_dir: Regex::new(SKIP_DIR)?,
+            skip_file: Regex::new(SKIP_FILE)?,
+            wrapped: Regex::new(r"^[#/<!;\-*\s]*\s{2,}(\S.*)")?,
+        })
+    }
+
+    /// Registered compiled ports, then every taggable file git tracks, or every one on this filesystem without git.
+    fn walk(&self, root: &Path, sidecar: &BTreeSet<String>) -> Vec<(PathBuf, String)> {
+        let mut files: Vec<_> = sidecar
+            .iter()
+            .map(|rel| (root.join(rel), rel.clone()))
+            .filter(|(path, _)| path.is_file() && !is_text(path))
+            .collect();
+        let listed = Command::new("git")
+            .args(["ls-files", "-z"])
+            .current_dir(root)
+            .output();
+        let Some(listed) = listed.ok().filter(|done| done.status.success()) else {
+            if let Ok(meta) = fs::metadata(root) {
+                self.descend(root, root, meta.dev(), &mut files);
+            }
+            return files;
+        };
+        let text = String::from_utf8_lossy(&listed.stdout);
+        let mut rels: Vec<&str> = text.split('\0').filter(|rel| !rel.is_empty()).collect();
+        rels.sort_unstable();
+        files.extend(
+            rels.into_iter()
+                .filter(|rel| !self.skip_dir.is_match(rel))
+                .map(|rel| (root.join(rel), rel.to_owned()))
+                .filter(|(path, _)| self.taggable(path)),
+        );
+        files
+    }
+
+    fn descend(&self, root: &Path, dir: &Path, device: u64, files: &mut Vec<(PathBuf, String)>) {
+        if self.skip_dir.is_match(&dir.to_string_lossy()) {
+            return;
+        }
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        let mut paths: Vec<_> = entries.map(|entry| entry.path()).collect();
+        paths.sort_unstable();
+        let (dirs, plain): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
+        for path in plain {
+            if self.taggable(&path) {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                let rel = rel.to_string_lossy().into_owned();
+                files.push((path, rel));
+            }
+        }
+        for path in dirs {
+            // Links are not followed, and /proc or a network mount is not part of the tree.
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && m.dev() == device) {
+                self.descend(root, &path, device, files);
+            }
+        }
+    }
+
+    fn taggable(&self, path: &Path) -> bool {
+        let base = path.file_name().unwrap_or_default().to_string_lossy();
+        let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+        let named = match &extension {
+            Some(extension) => EXTENSIONS.split(' ').any(|known| known == extension),
+            None => false,
+        };
+        path.is_file()
+            && !self.skip_file.is_match(&path.to_string_lossy())
+            && (named
+                || NAMES.split(' ').any(|known| known == base)
+                || (extension.is_none() && start(path).starts_with(b"#!")))
+            && is_text(path)
+    }
+
+    /// Whether the first AI-hint line in the first 40, with its wrapped lines, says anything.
+    fn has_hint(&self, head: &str) -> bool {
+        const MARKS: [char; 8] = ['#', '/', '<', '!', ';', '-', '*', ' '];
+        let says = |text: &str| {
+            let text = text.trim().trim_end_matches(['-', '>']);
+            text.contains(|c: char| !c.is_whitespace() && c != '"' && c != '\'')
+        };
+        let mut lines = head.lines().take(40);
+        let hint = lines.by_ref().find_map(|line| {
+            let at = line.to_ascii_lowercase().find("ai-hint:")? + "ai-hint:".len();
+            line.get(at..).filter(|rest| !rest.is_empty())
+        });
+        hint.is_some_and(|hint| {
+            says(hint)
+                || lines
+                    .map_while(|line| {
+                        let bare = line
+                            .trim_start_matches(|c: char| MARKS.contains(&c) || c.is_whitespace())
+                            .to_ascii_lowercase();
+                        let next = ["ai-hint:", "ai-related:", "ai-functions:"];
+                        if next.iter().any(|key| bare.starts_with(key)) {
+                            return None;
+                        }
+                        Some(self.wrapped.captures(line)?.get(1)?.as_str())
+                    })
+                    .any(says)
+        })
+    }
+}
+
+/// The first 2048 bytes; empty when the file cannot be read.
+fn start(path: &Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Ok(file) = fs::File::open(path) {
+        let _ = file.take(2048).read_to_end(&mut bytes);
+    }
+    bytes
+}
+
+fn is_text(path: &Path) -> bool {
+    fs::File::open(path).is_ok() && !start(path).contains(&0)
+}
+
+/// `[aihints.<tool>]` in the checked tree: compiled ports whose hint cannot live in the file.
+fn sidecar(root: &Path) -> BTreeSet<String> {
+    let doc = fs::read_to_string(root.join("usr/share/mios/mios.toml"))
+        .ok()
+        .and_then(|text| text.parse::<Value>().ok());
+    let rows = doc.as_ref().and_then(|doc| doc.get("aihints")?.as_table());
+    rows.into_iter()
+        .flat_map(|rows| rows.values())
+        .filter_map(|row| {
+            let field = |key| row.get(key).and_then(Value::as_str).unwrap_or("").trim();
+            let path = field("path").trim_start_matches('/').replace('\\', "/");
+            let hinted = !field("hint")
+                .trim_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                .is_empty();
+            (hinted && !path.is_empty()).then_some(path)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNIT: &str = "etc/systemd/system/a.service";
+    const GOOD: &str =
+        "# AI-hint: sample unit\n[Unit]\nDescription=a\n[Install]\nWantedBy=multi-user.target\n";
+
+    fn config(text: &str) -> Outcome<Vec<Template>> {
+        templates(&text.parse()?)
+    }
+
+    fn unit(extra: &str) -> Outcome<Vec<Template>> {
+        config(&format!(
+            "[templates.unit]\nmatch = '^etc/systemd/system/[^/]+\\.service$'\n\
+             required_markers = ['[Unit]', '[Install]']\nrequired_ordered = ['[Unit]', '[Install]']\n{extra}"
+        ))
+    }
+
+    fn verdict(template: &Template, body: &str) -> Option<String> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), body).unwrap();
+        problem(file.path(), UNIT, template, &Tagger::new().unwrap(), false)
+    }
+
+    #[test]
+    fn files_get_the_verdicts_python_gave() {
+        let types = unit("").unwrap();
+        for (body, want) in [
+            (GOOD.to_owned(), None),
+            (
+                GOOD.split_once('\n').unwrap().1.to_owned(),
+                Some("Missing AI-hint header (required by unit)"),
+            ),
+            (
+                GOOD.replace("[Install]", ""),
+                Some("Missing required body marker '[Install]' (required by unit)"),
+            ),
+            (
+                "# AI-hint: x\n[Install]\n[Unit]\n".to_owned(),
+                Some("Out-of-order or missing required ordered marker '[Install]' (required by unit)"),
+            ),
+        ] {
+            assert_eq!(verdict(&types[0], &body).as_deref(), want, "{body}");
+        }
+    }
+
+    #[test]
+    fn an_install_exemption_needs_its_ruling_cited_and_still_true() {
+        let row = "dest_dir = 'etc/systemd/system/'\n[templates.unit.install_exemptions]\n";
+        let types = unit(&format!("{row}'a.service' = 'Ruling Q7: off'")).unwrap();
+        assert_eq!(
+            verdict(&types[0], "# AI-hint: x, Ruling Q7\n[Unit]\n"),
+            None
+        );
+        assert!(verdict(&types[0], "# AI-hint: x\n[Unit]\n")
+            .unwrap()
+            .contains("cites Ruling Q7"));
+        assert!(verdict(&types[0], GOOD)
+            .unwrap()
+            .starts_with("Stale install exemption"));
+        assert!(unit(&format!("{row}'a.service' = 'because'")).is_err());
+        assert!(unit(&format!("{row}'a.timer' = 'Ruling Q7: off'")).is_err());
+    }
+
+    #[test]
+    fn an_option_is_never_taken_as_a_value() {
+        let parsed = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            parse(&args, "/")
+        };
+        let cli = parsed(&["--root", "-h"]);
+        assert!(!cli.help && cli.bad.is_some());
+        assert!(parsed(&["--bogus", "-h"]).help);
+        assert!(parsed(&["--root", "--max-unconforming", "3"]).bad.is_some());
+        assert_eq!(parsed(&["--max-unconforming", "-1"]).ceiling, Some(-1));
+    }
+
+    #[test]
+    fn scripts_need_a_shebang_line_feeds_and_the_exec_bit() {
+        let types =
+            unit("[template_script_rules]\nshebang_lf = ['unit']\nexec_bit = ['unit']").unwrap();
+        let says = |body: &str| verdict(&types[0], body).unwrap();
+        assert!(says("# AI-hint: x\n").starts_with("Missing first-line shebang"));
+        assert!(says("#!/bin/sh\r\n# AI-hint: x\r\n").starts_with("CR or CRLF"));
+        assert!(says("#!/bin/sh\n# AI-hint: x\n").starts_with("Missing executable bit"));
+        assert!(unit("[template_script_rules]\nexec_bit = ['nope']").is_err());
+        assert!(config("[templates.a]\nmatch = 'x'\nrequired_markers = 'y'").is_err());
+        assert!(config("[templates.a]\nmatch = 1").is_err());
+        assert!(config("[ai_tag]\nmax_unconforming = 0").is_err());
+    }
+
+    #[test]
+    fn globs_and_hints_read_as_in_python() {
+        let globs = "[template_exclude]\nglobs = ['target/', 'tools/*/tests/*/*']";
+        let set = exclusions(&globs.parse().unwrap()).unwrap();
+        for (path, want) in [
+            ("a/target/b.rs", true),
+            ("target/b.rs", true),
+            ("a/target", false),
+            ("a/mytarget/b.rs", false),
+            ("tools/x/y/tests/a/b.sh", true),
+            ("tools/x/tests/a.sh", false),
+        ] {
+            assert_eq!(set.is_match(path), want, "{path}");
+        }
+        let nested = exclusions(&"[template_exclude]\nglobs = ['a/b/']".parse().unwrap()).unwrap();
+        assert!(!nested.is_match("a/b/c.sh"));
+        assert!(exclusions(&"template_exclude = 'x'".parse().unwrap()).is_err());
+        assert!(exclusions(&"[template_exclude]\nglobs = ['']".parse().unwrap()).is_err());
+
+        let tagger = Tagger::new().unwrap();
+        assert!(tagger.has_hint("<!-- AI-hint:  -->\n     wrapped text -->\n"));
+        assert!(tagger.has_hint("x\n// ai-hint: y"));
+        assert!(!tagger.has_hint("# AI-hint: \n# AI-related: y\n#   late"));
+        assert!(!tagger.has_hint("<!-- AI-hint: -->\ntext"));
+        assert!(!tagger.has_hint(&format!("{}# AI-hint: late", "\n".repeat(40))));
+    }
+}
