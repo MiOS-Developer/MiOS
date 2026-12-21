@@ -1,6 +1,6 @@
 // AI-hint: The process-wide dispatch gate a model call holds while it runs, and the parser for per-lane tool limits.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/scheduler/admission.py, src/mios-rs/mios-agent-pipe/src/scheduler/sched.rs
-use crate::{app::App, scheduler::sched::Permit};
+use crate::{access::authn::DispatchPrio, app::App, scheduler::sched::Permit};
 use futures_util::future::BoxFuture;
 use std::{collections::HashMap, sync::Arc};
 
@@ -14,6 +14,8 @@ pub fn parse_lane_caps(spec: &str) -> HashMap<String, i64> {
 pub struct GateGuard {
     /// None when the priority queue is switched off.
     permit: Option<Permit>,
+    /// What `ctx::set(DispatchPrio(..))` returned, for `ctx::reset`.
+    previous: Option<DispatchPrio>,
 }
 
 impl Drop for GateGuard {
