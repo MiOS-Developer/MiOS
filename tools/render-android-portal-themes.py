@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import math
 from pathlib import Path
 import re
@@ -617,6 +618,45 @@ def render_launcher_layout(data: dict[str, Any]) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+_PORTAL_ACTION_GLYPHS = (
+    "camera", "camera-off", "switch-lens", "mic", "mic-off", "fill", "frame", "settings", "close",
+)
+
+
+def render_action_glyphs(root: Path) -> dict[str, bytes]:
+    source = root / "usr/share/mios/theme/application-glyphs.json"
+    spec = json.loads(source.read_text(encoding="utf-8"))
+    box = spec.get("viewBox")
+    stroke = spec.get("strokeWidth")
+    glyphs = spec.get("glyphs")
+    if (spec.get("version") != 1 or not isinstance(box, list) or len(box) != 4 or box[:2] != [0, 0]
+            or any(type(x) not in (int, float) or not math.isfinite(x) or x <= 0 for x in box[2:])
+            or type(stroke) not in (int, float) or not math.isfinite(stroke) or stroke <= 0
+            or not isinstance(glyphs, dict)):
+        raise ValueError(f"{source}: unsupported glyph schema")
+    width, height = box[2:]
+    result: dict[str, bytes] = {}
+    for name in _PORTAL_ACTION_GLYPHS:
+        paths = glyphs.get(name)
+        if not isinstance(paths, list) or not paths or any(
+                not isinstance(path, str) or not re.fullmatch(r"[MLHVCAZmlhvcaz0-9.,+ -]+", path) for path in paths):
+            raise ValueError(f"{source}: missing or invalid glyph {name}")
+        lines = ['<?xml version="1.0" encoding="utf-8"?>',
+                 '<!-- Generated from usr/share/mios/theme/application-glyphs.json. -->',
+                 '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
+                 f'    android:width="{width:g}dp" android:height="{height:g}dp"',
+                 f'    android:viewportWidth="{width:g}" android:viewportHeight="{height:g}">']
+        lines.extend(
+            f'    <path android:pathData="{path}" android:fillColor="@android:color/transparent" '
+            f'android:strokeColor="@android:color/white" android:strokeWidth="{stroke:g}" '
+            'android:strokeLineCap="round" android:strokeLineJoin="round"/>'
+            for path in paths
+        )
+        lines.extend(("</vector>", ""))
+        result[f'drawable/portal_glyph_{name.replace("-", "_")}.xml'] = "\n".join(lines).encode("utf-8")
+    return result
+
+
 def render_all(data: dict[str, Any], root: Path | None = None, include_icons: bool = True) -> dict[str, bytes]:
     icon_bg = mios_toml.section(data, "colors").get("bg", "#363450")
     if not isinstance(icon_bg, str) or not _HEX6.fullmatch(icon_bg):
@@ -635,8 +675,10 @@ def render_all(data: dict[str, Any], root: Path | None = None, include_icons: bo
 
     files["values/mios_launcher_layout_generated.xml"] = render_launcher_layout(data)
 
-    if include_icons and root is not None:
-        files.update(render_icons(root))
+    if root is not None:
+        files.update(render_action_glyphs(root))
+        if include_icons:
+            files.update(render_icons(root))
     return files
 
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from usr/share/mios/theme/application-glyphs.json. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M3 3L21 21" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M2 9V18A2 2 0 0 0 4 20H17" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M7 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V17" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M15.5 14.5A4 4 0 0 0 10.5 9.5" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M8 13A4 4 0 0 0 12 17" android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+</vector>

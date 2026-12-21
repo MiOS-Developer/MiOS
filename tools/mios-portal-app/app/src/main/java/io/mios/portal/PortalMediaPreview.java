@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.display.DisplayManager;
@@ -36,6 +37,8 @@ import android.view.TextureView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -61,7 +64,6 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     private final FrameLayout viewfinder;
     private final ScrollView controls;
     private final LinearLayout dockRow;
-    private final Button more, closeDock;
     private final DisplayManager displayManager;
     private boolean displayListening;
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
@@ -82,7 +84,8 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "mios-mic-meter"));
     private final TextView cameraState, micState;
     private final ProgressBar meter;
-    private final Button cameraToggle, micToggle, lens, frameMode, compactFrameMode, zoomOut, zoomIn, zoomReset;
+    private final ImageButton cameraToggle, micToggle, frameMode, more, closeDock;
+    private final Button lens, compactFrameMode, zoomOut, zoomIn, zoomReset;
     private final Switch torchToggle, exposureLock;
     private boolean fillFrame = true;
     private final LinearLayout zoomControls, exposurePanel, exposureSteps;
@@ -157,11 +160,11 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         cameraState = text(tokens, R.string.portal_media_camera_off);
         micState = text(tokens, R.string.portal_media_mic_off);
         column.addView(cameraState);
-        cameraToggle = button(R.string.portal_media_dock_camera, v -> {
+        cameraToggle = dockButton(v -> {
             if (cameraRequested) stopCamera();
             else if (approved(Manifest.permission.CAMERA, CAMERA_PERMISSION, cameraState)) {
                 cameraRequested = true;
-                dockAction((Button) v, R.string.portal_media_dock_camera_stop, R.string.portal_media_camera_stop);
+                updateCameraAction();
                 cameraState.setText(R.string.portal_media_starting);
                 openCamera();
             }
@@ -212,7 +215,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         meter.setProgressTintList(ColorStateList.valueOf(tokens.accent));
         meter.setContentDescription(owner.getString(R.string.portal_media_mic_level));
         column.addView(meter);
-        micToggle = button(R.string.portal_media_dock_mic, v -> {
+        micToggle = dockButton(v -> {
             if (micRequested) stopMic();
             else if (approved(Manifest.permission.RECORD_AUDIO, MIC_PERMISSION, micState)) startMic();
         });
@@ -225,7 +228,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         dockRow.setOrientation(LinearLayout.HORIZONTAL);
         dockRow.setGravity(Gravity.CENTER_VERTICAL);
         dockRow.setVisibility(GONE);
-        frameMode = button(R.string.portal_media_frame_short, v -> toggleFrameMode());
+        frameMode = dockButton(v -> toggleFrameMode());
         dockRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int width = r - l;
             if (width <= 0) return;
@@ -233,12 +236,12 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
             frameMode.setVisibility(fits ? VISIBLE : GONE);
             compactFrameMode.setVisibility(fits ? GONE : VISIBLE);
         });
-        more = button(R.string.portal_media_dock_more, v -> setControlsCollapsed(controls.isShown()));
-        closeDock = button(R.string.action_close, v -> close());
-        dockAction(closeDock, R.string.action_close, R.string.portal_media_close);
-        dockAction(cameraToggle, R.string.portal_media_dock_camera, R.string.portal_media_camera_start);
-        dockAction(micToggle, R.string.portal_media_dock_mic, R.string.portal_media_mic_start);
-        for (Button action : new Button[]{cameraToggle, micToggle, frameMode, more, closeDock}) {
+        more = dockButton(v -> setControlsCollapsed(controls.isShown()));
+        closeDock = dockButton(v -> close());
+        dockAction(closeDock, R.drawable.portal_glyph_close, R.string.portal_media_close, false);
+        updateCameraAction();
+        updateMicAction();
+        for (ImageButton action : new ImageButton[]{cameraToggle, micToggle, frameMode, more, closeDock}) {
             dockRow.addView(action, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
         }
         setControlsCollapsed(true);
@@ -248,25 +251,31 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
 
     LinearLayout getDockRow() { return dockRow; }
 
-    private void dockAction(Button target, int label, int description) {
-        target.setText(label);
-        target.setContentDescription(target.getContext().getString(description));
-        BrowserChromeIcons.Kind icon;
-        if (label == R.string.portal_media_dock_camera) icon = BrowserChromeIcons.Kind.CAMERA;
-        else if (label == R.string.portal_media_dock_camera_stop) icon = BrowserChromeIcons.Kind.CAMERA_STOP;
-        else if (label == R.string.portal_media_dock_mic || label == R.string.portal_media_dock_mute)
-            icon = BrowserChromeIcons.Kind.MICROPHONE;
-        else if (label == R.string.portal_media_frame_short || label == R.string.portal_media_fill)
-            icon = BrowserChromeIcons.Kind.VIEWFINDER;
-        else if (label == R.string.action_close) icon = BrowserChromeIcons.Kind.CLOSE;
-        else icon = BrowserChromeIcons.Kind.SETTINGS;
-        boolean running = label == R.string.portal_media_dock_camera_stop || label == R.string.portal_media_dock_mute;
-        target.setSelected(running);
-        target.setTextColor(running ? tokens.accent : tokens.textPrimary);
-        android.graphics.drawable.Drawable glyph = BrowserChromeIcons.of(icon, running ? tokens.accent : tokens.textPrimary);
-        int size = Math.round(tokens.portalRadiusPx);
-        glyph.setBounds(0, 0, size, size);
-        target.setCompoundDrawablesRelative(null, glyph, null, null);
+    private ImageButton dockButton(OnClickListener listener) {
+        ImageButton button = new ImageButton(owner);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setStateListAnimator(null);
+        button.setOnClickListener(listener);
+        return button;
+    }
+
+    private void dockAction(ImageButton target, int glyph, int description, boolean selected) {
+        String action = owner.getString(description);
+        target.setContentDescription(action);
+        if (Build.VERSION.SDK_INT >= 26) target.setTooltipText(action);
+        target.setSelected(selected);
+        target.setImageResource(glyph);
+        target.setImageTintList(ColorStateList.valueOf(selected ? tokens.accent : tokens.textPrimary));
+    }
+
+    private void updateCameraAction() {
+        dockAction(cameraToggle, cameraRequested ? R.drawable.portal_glyph_camera : R.drawable.portal_glyph_camera_off,
+                cameraRequested ? R.string.portal_media_camera_stop : R.string.portal_media_camera_start, cameraRequested);
+    }
+
+    private void updateMicAction() {
+        dockAction(micToggle, micRequested ? R.drawable.portal_glyph_mic : R.drawable.portal_glyph_mic_off,
+                micRequested ? R.string.portal_media_mic_stop : R.string.portal_media_mic_start, micRequested);
     }
 
     private void toggleFrameMode() {
@@ -278,16 +287,15 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
 
     private void updateFrameAction() {
         int description = fillFrame ? R.string.portal_media_use_full_frame : R.string.portal_media_use_fill;
-        dockAction(frameMode, fillFrame ? R.string.portal_media_frame_short : R.string.portal_media_fill, description);
+        dockAction(frameMode, fillFrame ? R.drawable.portal_glyph_fill : R.drawable.portal_glyph_frame, description, false);
         compactFrameMode.setText(fillFrame ? R.string.portal_media_full_frame : R.string.portal_media_fill);
         compactFrameMode.setContentDescription(owner.getString(description));
     }
 
     private void setControlsCollapsed(boolean collapse) {
         controls.setVisibility(collapse ? GONE : VISIBLE);
-        dockAction(more, collapse ? R.string.portal_media_dock_more : R.string.action_done,
-                collapse ? R.string.portal_media_show_controls : R.string.portal_media_hide_controls);
-        more.setSelected(!collapse);
+        dockAction(more, R.drawable.portal_glyph_settings,
+                collapse ? R.string.portal_media_show_controls : R.string.portal_media_hide_controls, !collapse);
     }
 
     boolean closeControlsIfOpen() {
@@ -305,27 +313,35 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         column.setBackground(controlGlass);
         int inset = Math.round(value.insetPx);
         int touch = Math.min(value.dockHeightPx, Math.max(value.touchTargetPx, value.dp(48f)));
-        for (Button action : new Button[]{cameraToggle, micToggle, frameMode, more, closeDock}) {
+        for (ImageButton action : new ImageButton[]{cameraToggle, micToggle, frameMode, more, closeDock}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, touch, 1f);
             action.setLayoutParams(lp);
-            action.setMinHeight(touch);
-            action.setMinimumHeight(touch);
+
             action.setPaddingRelative(inset, 0, inset, 0);
-            action.setTextColor(value.textPrimary);
-            action.setTextSize(value.fsSmSp);
-            action.setSingleLine(true);
-            action.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            action.setMinimumWidth(0);
+            action.setMinimumHeight(touch);
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(Color.WHITE);
             mask.setCornerRadius(value.cornerRadiusSmPx);
-            action.setBackground(new RippleDrawable(ColorStateList.valueOf(value.glassActive), null, mask));
+            StateListDrawable plate = new StateListDrawable();
+            plate.addState(new int[]{android.R.attr.state_selected},
+                    new MiOSGlassDrawable(value, MiOSGlassDrawable.Variant.ACTIVE_TAB, value.cornerRadiusSmPx, false));
+            plate.addState(new int[]{android.R.attr.state_focused},
+                    new MiOSGlassDrawable(value, MiOSGlassDrawable.Variant.STANDARD, value.cornerRadiusSmPx, false));
+            plate.addState(new int[0], new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            action.setBackground(new RippleDrawable(ColorStateList.valueOf(value.glassActive), plate, mask));
         }
-        dockAction(cameraToggle, cameraRequested ? R.string.portal_media_dock_camera_stop : R.string.portal_media_dock_camera,
-                cameraRequested ? R.string.portal_media_camera_stop : R.string.portal_media_camera_start);
-        dockAction(micToggle, micRequested ? R.string.portal_media_dock_mute : R.string.portal_media_dock_mic,
-                micRequested ? R.string.portal_media_mic_stop : R.string.portal_media_mic_start);
-        dockAction(closeDock, R.string.action_close, R.string.portal_media_close);
+        updateCameraAction();
+        updateMicAction();
+        dockAction(closeDock, R.drawable.portal_glyph_close, R.string.portal_media_close, false);
         updateFrameAction();
+        android.graphics.drawable.Drawable lensIcon = owner.getDrawable(R.drawable.portal_glyph_switch_lens);
+        if (lensIcon != null) {
+            lensIcon = lensIcon.mutate();
+            lensIcon.setTint(value.textPrimary);
+            lens.setCompoundDrawablePadding(value.gapPx);
+            lens.setCompoundDrawablesRelativeWithIntrinsicBounds(lensIcon, null, null, null);
+        }
         styleSwitch(torchToggle);
         styleSwitch(exposureLock);
         setControlsCollapsed(controls.getVisibility() != VISIBLE);
@@ -887,14 +903,14 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         previewSize = null;
         previewCover.setVisibility(VISIBLE); // Never show the previous camera's frozen frame.
         clearGlassFrame();
-        dockAction(cameraToggle, R.string.portal_media_dock_camera, R.string.portal_media_camera_start);
+        updateCameraAction();
         cameraState.setText(R.string.portal_media_camera_off);
     }
 
     private void startMic() {
         micRequested = true;
         int generation = ++micGeneration;
-        dockAction(micToggle, R.string.portal_media_dock_mute, R.string.portal_media_mic_stop);
+        updateMicAction();
         micState.setText(R.string.portal_media_starting);
         audio.execute(() -> measureMic(generation));
     }
@@ -903,7 +919,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         micRequested = false;
         micGeneration++;
         meter.setProgress(0);
-        dockAction(micToggle, R.string.portal_media_dock_mic, R.string.portal_media_mic_start);
+        updateMicAction();
         micState.setText(R.string.portal_media_mic_off);
     }
 

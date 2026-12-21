@@ -38,6 +38,13 @@ public class PortalBrowserInstrumentedTest {
                 assertEquals(View.GONE, browser.getVisibility());
                 assertEquals(View.VISIBLE, camera.getVisibility());
                 assertEquals(5, camera.getChildCount());
+                for (int i = 0; i < camera.getChildCount(); i++) {
+                    assertTrue(camera.getChildAt(i) instanceof android.widget.ImageButton);
+                    android.widget.ImageButton button = (android.widget.ImageButton) camera.getChildAt(i);
+                    assertTrue(button.getDrawable().getIntrinsicWidth() >= activity.getResources()
+                            .getDisplayMetrics().density * 23f);
+                    assertTrue(button.getContentDescription().length() > 0);
+                }
                 View frame = camera.getChildAt(2);
                 assertEquals(activity.getString(R.string.portal_media_use_full_frame), frame.getContentDescription());
                 frame.performClick();

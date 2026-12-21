@@ -116,11 +116,6 @@
     <string name="launcher_status_wifi">Wi-Fi connected</string>
     <string name="launcher_status_cell">Mobile network connected</string>
     <string name="launcher_status_offline">No network detected</string>
-    <string name="portal_media_dock_camera">Camera</string>
-    <string name="portal_media_dock_camera_stop">Stop cam</string>
-    <string name="portal_media_dock_mic">Mic</string>
-    <string name="portal_media_dock_mute">Mute</string>
-    <string name="portal_media_dock_more">Controls</string>
     <string name="action_close">Close</string>
     <string name="portal_media_title">Camera and microphone</string>
     <string name="portal_media_local_only">Local preview. Nothing is saved or sent.</string>
@@ -128,7 +123,6 @@
     <string name="portal_media_camera_start">Start camera</string>
     <string name="portal_media_camera_stop">Stop camera</string>
     <string name="portal_media_lens">Lens</string>
-    <string name="portal_media_frame_short">Frame</string>
     <string name="portal_media_full_frame">Full frame</string>
     <string name="portal_media_fill">Fill</string>
     <string name="portal_media_use_full_frame">Fill is on. Show full camera frame.</string>
