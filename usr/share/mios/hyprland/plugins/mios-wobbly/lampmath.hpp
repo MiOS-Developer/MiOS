@@ -302,20 +302,14 @@ namespace MiosLamp {
             ARR,
             OBJ
         } type = eType::NUL;
-        bool                                       b   = false;
-        double                                     num = 0;
-        std::string                                str;
-        std::vector<SJson>                         arr;
-        std::vector<std::pair<std::string, SJson>> obj;
+        struct Member;
+        bool                b   = false;
+        double              num = 0;
+        std::string         str;
+        std::vector<SJson>  arr;
+        std::vector<Member> obj;
 
-        const SJson* get(std::string_view k) const {
-            if (type != eType::OBJ)
-                return nullptr;
-            for (const auto& [key, v] : obj)
-                if (key == k)
-                    return &v;
-            return nullptr;
-        }
+        const SJson* get(std::string_view k) const;
         std::string string(std::string_view k) const {
             const auto* v = get(k);
             return v && v->type == eType::STR ? v->str : std::string{};
@@ -333,6 +327,22 @@ namespace MiosLamp {
             return std::nullopt;
         }
     };
+
+    // std::vector supports incomplete elements, but instantiating std::pair
+    // inside SJson can query SJson's constructors before the type is complete.
+    struct SJson::Member {
+        std::string key;
+        SJson       value;
+    };
+
+    inline const SJson* SJson::get(std::string_view k) const {
+        if (type != eType::OBJ)
+            return nullptr;
+        for (const auto& [key, v] : obj)
+            if (key == k)
+                return &v;
+        return nullptr;
+    }
 
     class CJsonReader {
       public:
