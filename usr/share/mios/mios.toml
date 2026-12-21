@@ -16369,7 +16369,7 @@ pkgs = [
 
 [sbom.python]
 # AI-hint: Python third-party surface as build-resolved SBOM data (task_1712): automation/90-generate-sbom.sh freezes the resolved agent venv into a pinned constraints.lock and a CycloneDX component list. Versions are resolved at build, never written here.
-# AI-related: automation/90-generate-sbom.sh, automation/72-hermes-agent.sh, usr/lib/mios/agent-pipe/requirements.txt, tests/test-task-1712-pin-audit-python-third.py
+# AI-related: automation/90-generate-sbom.sh, automation/72-hermes-agent.sh, usr/lib/mios/agent-pipe/requirements.txt, tests/test-drift-gate.py
 venv = "/usr/lib/mios/agents/.venv"
 lock_name = "constraints.lock"
 components_name = "python-components.cyclonedx.json"
@@ -28987,6 +28987,7 @@ unit = [
     "tests/test-desktop-session-features.py",
     "tests/test-nanokvm-render.py",
     "tests/test-task-3160-ship-real-evaluation-suites.py",
+    "tests/test-drift-gate.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [

@@ -1,5 +1,5 @@
 # AI-hint: Pure DB-to-TOML projection contract for WS-VECTOR V5 (task_225) -- config_kv rows are the SSOT, mios.toml is a stamped, deterministic, drift-checkable generated export.
-# AI-related: usr/lib/mios/mios_db_config.py, usr/libexec/mios/materialize-config-toml.py, usr/libexec/mios/seed-db-config.py, usr/share/mios/postgres/schema-init.sql, tests/test-task-225-vector-db-ssot-export.py
+# AI-related: usr/lib/mios/mios_db_config.py, usr/libexec/mios/materialize-config-toml.py, usr/libexec/mios/seed-db-config.py, usr/share/mios/postgres/schema-init.sql, tests/test-drift-gate.py
 # AI-functions: decode_rows, project, canonical_digest, emit_toml, secret_paths, export, parse_stamp, check_export, assert_fresh
 """DB-SSOT export contract: PostgreSQL ``config_kv`` -> generated ``mios.toml``.
 
