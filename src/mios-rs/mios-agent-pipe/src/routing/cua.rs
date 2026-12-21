@@ -1,5 +1,5 @@
 // AI-hint: Computer use: POST /v1/computer-use looks at the desktop with the vision model, takes one step, and checks the screen again until the goal is reached, the step budget is spent or nothing changes.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/cua.py, src/mios-rs/mios-agent-pipe/src/routing/dispatch.rs, usr/libexec/mios/mios-smart-resize
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/cua.py, src/mios-rs/mios-agent-pipe/src/dispatch.rs, usr/libexec/mios/mios-smart-resize
 use crate::app::{App, Part};
 use axum::Router;
 use std::sync::{Arc, Mutex};
