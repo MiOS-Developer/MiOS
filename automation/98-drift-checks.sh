@@ -1000,6 +1000,7 @@ check_no_bare_port_literals() {
     echo "[98-drift-checks]   ${out}"
 }
 
+# --- validate the dotfiles registry schema and default values ---
 check_dotfiles_registry_schema() {
     # task 2037: the [dotfiles.registry.*] invariants fail at build time, not first run.
     local bin; bin="$(native_bin miosd "${MIOS_MIOSD_BIN:-}")" || {
@@ -2630,6 +2631,7 @@ check_portal_product() {
 }
 
 # Hex-literal-leak (task_2036): no [colors] palette #RRGGBB outside theme templates/fixtures/[security.hex_literal_allowlist].
+# --- forbid unmanaged palette hex literals outside theme sources and allowlists ---
 check_hex_literal_leak() {
     _need_python || return 0
     local out
@@ -6312,7 +6314,7 @@ check_adr_index() {
     echo "[98-drift-checks]   $out"
 }
 
-# --- every SQL table declared in schema-init.sql has a reader or a writer, or a registered reason ---
+# --- no tracked backup, retry-test or Python bytecode files under usr/libexec/mios ---
 check_libexec_build_cruft() {
     echo "[98-drift-checks] no tracked *.bak, *.retrytest* or __pycache__ under usr/libexec/mios"
     local hits; hits="$(git -C "$ROOT" ls-files -- usr/libexec/mios 2>/dev/null \
@@ -6496,7 +6498,7 @@ check_blade_reconcile_schema() {
 }
 
 # Law 15 mirror: mios.toml [bootstrap.sync]. Authority is mios.git.
-# --- bootstrap repository sync: shared files in MiOS-bootstrap match main repository SSOT ---
+# --- check templates resolve the same placeholders and defaults from the system SSOT ---
 check_templates_parity() {
     _need_python || return 0
     local out; out="$(python3 "$ROOT/tools/templates-parity.py" --root "$ROOT" 2>&1)" || {
