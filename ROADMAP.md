@@ -43,7 +43,7 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Source and scope |
 |---|---:|---|
 | Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |
-| Tracked files | 5,754 | Git index entries. |
+| Tracked files | 5,755 | Git index entries. |
 | Tracked size | 388 MiB | Indexed Git blob sizes, rounded to MiB. |
 | Shell / Python / PowerShell / Rust | 82k / 498k / 47k / 455k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
 | Drift checks | 312 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
