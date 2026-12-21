@@ -31,13 +31,19 @@ pub fn agent_dag_from_tasks(
 }
 
 /// Ground, run and synthesise a DAG: an event stream when `turn.streaming`, else one chat completion as JSON.
+/// Err is what Python raises before there is a response; `toolexec` reports it to the model.
 pub fn respond_agent_dag<'a>(
     app: &'a Arc<App>,
     dag: Value,
     refined: Option<Value>,
     turn: SwarmTurn,
-) -> BoxFuture<'a, Response> {
+) -> BoxFuture<'a, Result<Response, String>> {
     Box::pin(async move { todo!("port") })
+}
+
+/// `_SWARM_SYSTEM`: the planner's prompt with the agents known at start, listed in the prompt registry as `swarm`.
+pub fn swarm_system(app: &Arc<App>) -> String {
+    todo!("port")
 }
 
 /// The tasks (`target_agent`, `refined_text`, `title`) a request splits into, traced as the "plan" stage; empty when

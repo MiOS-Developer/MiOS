@@ -1,6 +1,6 @@
 // AI-hint: The mesh council: chooses the lanes that think along with an answer, streams their thoughts, and wraps client-tool turns with them.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py, src/mios-rs/mios-agent-pipe/src/routing/fanout_guards.rs, src/mios-rs/mios-agent-pipe/src/routing/mesh_answer.rs
-use crate::app::App;
+use crate::{app::App, routing::sse::EventSink};
 use axum::response::Response;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -10,13 +10,10 @@ use tokio::sync::watch;
 /// (endpoint, model)
 pub type Lane = (String, String);
 
-/// Receives one participant event; the council waits for it, so a slow reader slows the council.
-pub type EventSink = Arc<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
-
 /// Where the council's thoughts go.
 #[derive(Clone)]
 pub enum Emit {
-    /// Structured participant events (Python's `emit_event`).
+    /// Structured participant events (Python's `emit_event`). The council waits for the sink.
     Events(EventSink),
     /// Readable text with one heading per lane (Python's `emit`).
     Text(Arc<dyn Fn(String) + Send + Sync>),

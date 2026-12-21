@@ -1,13 +1,9 @@
 // AI-hint: Asks the refine model what a request wants (intent, rewritten text, web and local-state flags, tool), then corrects the answer with deterministic guards; settles plain OS actions and located weather without a model.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py, src/mios-rs/mios-agent-pipe/src/routing/routing.rs, src/mios-rs/mios-agent-pipe/src/context/time_window.rs, src/mios-rs/mios-agent-pipe/src/context/promptver.rs
-use crate::app::App;
+use crate::{app::App, routing::sse::EventSink};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::sync::Arc;
-
-/// Receives one stream event: `kind` (`start`, `done`, `error` or a delta kind), `lane` "refine", `attempt`, and
-/// `model`, `endpoint`, `text`, `finish_reason` or `error` where they apply. The refine pass waits for it.
-pub type EventSink = Arc<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// `_REFINE_SYSTEM`: the full refine prompt with the `[refine]` length limits in it, listed in the prompt registry.
 /// The model itself is sent a shorter one.
@@ -18,6 +14,8 @@ pub fn refine_system(app: &Arc<App>) -> String {
 /// The plan for a request, or None when refinement is off, fails or passes its total deadline.
 /// `history` is the chat's messages (empty for none). With `on_event` the answer is streamed to it, and
 /// `chat_template_kwargs` (the caller's) decides whether the model's thinking is shown; without it they are ignored.
+/// An event holds `kind` (`start`, `done`, `error` or a delta kind), `lane` "refine", `attempt`, and `model`,
+/// `endpoint`, `text`, `finish_reason` or `error` where they apply.
 pub fn refine_intent<'a>(
     app: &'a Arc<App>,
     user_text: &'a str,

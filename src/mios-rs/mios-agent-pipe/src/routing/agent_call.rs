@@ -1,6 +1,9 @@
 // AI-hint: One bounded call to another agent: admission, token budgets, failover, KV-slot paging and round-robin decoding.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/agent_call.py, src/mios-rs/mios-agent-pipe/src/streaming.rs, src/mios-rs/mios-agent-pipe/src/routing/dag_exec.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
-use crate::app::{App, Part};
+use crate::{
+    app::{App, Part},
+    streaming::StreamSink,
+};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::{
@@ -49,15 +52,6 @@ impl KvResident {
     }
 }
 
-/// Where a streaming call reports; it always speaks for the agent it was called with.
-#[derive(Clone)]
-pub struct StreamOutput {
-    /// `q.put((tag, name, data))` with tag "SS", "SF" or "SE": waits until there is room.
-    pub put: Arc<dyn Fn(&'static str, Value) -> BoxFuture<'static, ()> + Send + Sync>,
-    /// `q.put_nowait(("SP", name, data))`: optional progress, dropped when there is no room.
-    pub progress: Arc<dyn Fn(Value) + Send + Sync>,
-}
-
 /// `(name, text)` of the agent that answered, which is another one after failover; the text is empty when none did
 /// or the call was shed. Equal calls in flight share one request. Err when the dispatch depth is used up.
 pub fn call_agent_complete<'a>(
@@ -79,7 +73,7 @@ pub fn call_agent_stream_inner<'a>(
     cfg: &'a Value,
     body: &'a Value,
     headers: &'a [(String, String)],
-    q: StreamOutput,
+    q: Arc<dyn StreamSink>,
     prefer_cpu: bool,
 ) -> BoxFuture<'a, (String, String)> {
     Box::pin(async move { todo!("port") })
