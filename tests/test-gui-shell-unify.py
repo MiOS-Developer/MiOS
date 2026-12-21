@@ -693,6 +693,15 @@ class TestGuiShellUnify(unittest.TestCase):
             self.assertIn("mios-desktop-launch does not bypass DBusActivatable=true headless daemon invocation (Calls fails to open GUI window)",
                           contract_gnome_phosh_app_launching())
 
+    def test_search_symbol_uses_native_theme_and_text_fallback(self):
+        source = read(f"{QS}/Search.qml")
+        self.assertIn("/usr/share/icons/hicolor/scalable/actions/mios-app-search-symbolic.svg", source)
+        self.assertIn("visible: status === Image.Ready", source)
+        self.assertIn("searchGlyph.width + Glass.gap : 0", source)
+        self.assertIn("Accessible.name: placeholder.text", source)
+        self.assertIn("Accessible.ignored: true", source)
+        self.assertIn("colorizationColor: searchWindow.theme.subtle", source)
+
     def test_regression_search_glass_must_stay_the_shared_surface(self):
         """Planted Search glass defects (each a per-surface variant of the one glass) are each caught by name."""
         original = read
