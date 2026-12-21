@@ -35,6 +35,12 @@ pub mod crash_dedupe;
 pub mod crash_triage;
 pub mod crdt;
 pub mod crypto;
+pub mod cu_base;
+pub mod cu_ground;
+pub mod cu_input;
+pub mod cu_portal;
+pub mod cu_screen;
+pub mod cu_windows;
 pub mod cve_scan;
 pub mod diff_accrual;
 pub mod diff_auditor;
@@ -89,6 +95,7 @@ pub mod mios_backup_remote;
 pub mod mios_bench;
 pub mod mios_bench_storage;
 pub mod mios_blade_enroll;
+pub mod mios_boot_chain_verify;
 pub mod mios_cdi_gen;
 pub mod mios_cdp_fetch;
 pub mod mios_ceph_snap;
@@ -99,6 +106,7 @@ pub mod mios_codemode_api;
 pub mod mios_coderun_codemode;
 pub mod mios_compact;
 pub mod mios_composefs_validator;
+pub mod mios_computer_use;
 pub mod mios_computer_use_server;
 pub mod mios_core_sched;
 pub mod mios_cpu_gemm;
@@ -115,6 +123,7 @@ pub mod mios_discord_send;
 pub mod mios_docgen;
 pub mod mios_dotfiles;
 pub mod mios_dotfiles_render;
+pub mod mios_finetune_dataset;
 pub mod mios_firecrawl;
 pub mod mios_firewall_isolate;
 pub mod mios_flatpak_lockdown;
@@ -326,6 +335,12 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     crash_triage::TOOLS,
     crdt::TOOLS,
     crypto::TOOLS,
+    cu_base::TOOLS,
+    cu_ground::TOOLS,
+    cu_input::TOOLS,
+    cu_portal::TOOLS,
+    cu_screen::TOOLS,
+    cu_windows::TOOLS,
     cve_scan::TOOLS,
     diff_accrual::TOOLS,
     diff_auditor::TOOLS,
@@ -380,6 +395,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_bench::TOOLS,
     mios_bench_storage::TOOLS,
     mios_blade_enroll::TOOLS,
+    mios_boot_chain_verify::TOOLS,
     mios_cdi_gen::TOOLS,
     mios_cdp_fetch::TOOLS,
     mios_ceph_snap::TOOLS,
@@ -390,6 +406,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_coderun_codemode::TOOLS,
     mios_compact::TOOLS,
     mios_composefs_validator::TOOLS,
+    mios_computer_use::TOOLS,
     mios_computer_use_server::TOOLS,
     mios_core_sched::TOOLS,
     mios_cpu_gemm::TOOLS,
@@ -406,6 +423,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_docgen::TOOLS,
     mios_dotfiles::TOOLS,
     mios_dotfiles_render::TOOLS,
+    mios_finetune_dataset::TOOLS,
     mios_firecrawl::TOOLS,
     mios_firewall_isolate::TOOLS,
     mios_flatpak_lockdown::TOOLS,
