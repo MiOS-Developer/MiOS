@@ -14,7 +14,7 @@ use std::{
     fs::{self, OpenOptions, TryLockError},
     io::{BufRead, BufReader, Write},
     os::unix::ffi::OsStrExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command},
     sync::mpsc::{sync_channel, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
@@ -135,7 +135,7 @@ fn sync_checkpoint(directory: &str, checkpoint: &str) -> Res<(&'static str, Stri
     if !detached()? {
         return keep("branch");
     }
-    let private = std::path::PathBuf::from(out(&["rev-parse", "--absolute-git-dir"])?);
+    let private = PathBuf::from(out(&["rev-parse", "--absolute-git-dir"])?);
     let operations = [
         "index.lock",
         "MERGE_HEAD",
@@ -1136,7 +1136,7 @@ fn run(child: Child, row: Json, ledger: &Ledger, cadence: Res<Duration>) -> Res<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs::File, path::PathBuf, process::Stdio, thread::JoinHandle};
+    use std::{fs::File, process::Stdio, thread::JoinHandle};
 
     const THREAD: &str = "01234567-1234-4321-a123-abcdef012345";
 
@@ -1540,6 +1540,19 @@ mod tests {
         kept("operation");
         at(&repo.main, &["config", "mios.workspaceAutoUpdate", "false"]);
         kept("disabled");
+    }
+
+    #[test]
+    fn a_refused_head_move_restores_the_checkout() {
+        let repo = repo();
+        let mine = repo.edit("base", "local");
+        let private = at(&repo.worker, &["rev-parse", "--absolute-git-dir"]);
+        fs::write(Path::new(&private).join("HEAD.lock"), "").unwrap();
+        let failed = sync_checkpoint(repo.worker.to_str().unwrap(), &repo.old);
+        assert_eq!(failed, fail("CalledProcessError"));
+        assert_eq!(at(&repo.worker, &["rev-parse", "HEAD"]), repo.old);
+        assert_eq!(at(&repo.worker, &["status", "--porcelain"]), "M a");
+        assert_eq!(fs::read_to_string(repo.worker.join("a")).unwrap(), mine);
     }
 
     #[test]
