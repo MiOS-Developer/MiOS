@@ -48,6 +48,7 @@ mod nested_devices;
 mod nested_headless;
 mod nested_session;
 mod pod_quadlets;
+mod port;
 mod pyfmt;
 mod remote_desktop;
 mod render;
@@ -1819,6 +1820,10 @@ fn run_egress_firewall(root: &Path, check: bool) -> Result<(), (String, i32)> {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
+        return ExitCode::from(u8::try_from(tool.1(&args[1..])).unwrap_or(1));
+    }
     let cli = Cli::parse();
     let (subcommand, target, result) = match cli.command {
         Commands::Hyprland3dSpawn {

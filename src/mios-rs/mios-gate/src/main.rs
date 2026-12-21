@@ -22,6 +22,7 @@ mod laws;
 mod module_tests;
 mod negative_coverage;
 mod phases;
+mod port;
 mod powershell;
 mod profiles;
 mod projreg;
@@ -114,7 +115,14 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
+        // An exit status outside 0..=255 cannot come from a tool here; report it as a failure.
+        return ExitCode::from(u8::try_from(tool.1(&args[1..])).unwrap_or(EXIT_VIOLATIONS));
+    }
     let mut check: Option<String> = None;
+    // A check ported from Python, and the operands some of those take.
+    let mut ported: Option<port::Named> = None;
+    let mut operands: Vec<String> = Vec::new();
     let mut root: Option<String> = std::env::var("MIOS_DRIFT_ROOT").ok();
     let mut json = false;
     // image-equivalence only: what it asserts against, and for which profile.
@@ -183,11 +191,15 @@ fn main() -> ExitCode {
             "--allow-tree-only" => allow_tree_only = true,
             "--census" => census = true,
             "-h" | "--help" => {
-                print!("{USAGE}");
+                print!("{USAGE}also: {}\n", port::names().join(", "));
                 return ExitCode::from(EXIT_CLEAN);
             }
             other if check.is_none() && !other.starts_with('-') => {
                 check = Some(other.to_string());
+                ported = port::check(other);
+            }
+            other if ported.is_some() && !other.starts_with("--") => {
+                operands.push(other.to_string());
             }
             other => {
                 eprint!("mios-gate: unrecognised argument {other:?}\n{USAGE}");
@@ -276,6 +288,16 @@ fn main() -> ExitCode {
             arch,
         }),
         "version-literals-ssot" => version_literals::check(&root),
+        _ if ported.is_some() => {
+            let ctx = port::support::Ctx {
+                root: root.clone(),
+                args: operands,
+            };
+            match ported {
+                Some((name, run)) => run(&ctx).report(name),
+                None => return ExitCode::from(EXIT_CANNOT_RUN),
+            }
+        }
         _ => {
             eprint!("mios-gate: no such check {name:?}\n{USAGE}");
             return ExitCode::from(EXIT_CANNOT_RUN);
