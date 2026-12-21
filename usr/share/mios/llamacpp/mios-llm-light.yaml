@@ -138,7 +138,8 @@ models:
   # served names (mios-heavy, mios-agent-cpu and every granite4.1:8b alias); the
   # entries here make each one callable by name on a GPU-tier light lane. A CPU-only
   # host's CPU-tier map drops the agent-class entries ([llamacpp.light_cpu_tier].drop).
-  # Every GGUF is in the vendor [[ai.firstboot_models]], so every host has them. The
+  # Every GGUF is in the vendor [[ai.firstboot_models]]; a host fetches those its hardware
+  # fits ([[llamacpp.tiers.*]]). The
   # hybrid-attention entries carry no --cache-reuse: recurrent/conv state cannot be
   # shifted, and llama-server disables reuse for such models anyway.
   #
@@ -325,20 +326,9 @@ models:
     ttl: 600
 
   # ── vision grounding (cu_ground / mios-pc-vision fallback) ──────────────────
-  # INERT until BOTH GGUFs exist under /models -- the operator downloads them (the
-  # security classifier blocks the fetch for the assistant). Once present, mios-llm-light
-  # serves qwen3-vl:4b with vision on demand and cu_ground's vision fallback
-  # activates (endpoint already points here, :11450;).
-  # fleet modernization: qwen3-vl:4b -> H Company Holo1.5-7B (UI-grounding
-  # SFT, ScreenSpot-Pro ~57.9). GGUF mradermacher/Holo1.5-7B-GGUF Q4_K_M 4.68GB +
-  # mmproj-Q8_0 1.0GB. Base arch 'qwen2vl' (fine-tune of Qwen2.5-VL) is MATURE on
-  # mainline llama.cpp -> opposite of the qwen35 fork-only trap. ~5.7GB fits the 4090.
-  # Keep mmproj >= Q8_0/f16 (vision is quant-sensitive). Low-end 8GB profile: use the
-  # 3B (mradermacher/Holo1.5-3B-GGUF Q4_K_M 2.1GB + mmproj-Q8_0 0.9GB, ~3GB total).
-  # Vision/grounding lane keeps short ctx (8192) -- EXEMPT from the 128k chat mandate.
-  # STILL INERT until BOTH GGUFs exist under /models (operator places them; the
-  # security classifier blocks the assistant fetch). The served NAME stays
-  # "qwen3-vl:4b" so cu_ground / mios-pc-vision endpoints are unchanged.
+  # Off until the operator puts both files under /models: Holo1.5-7B Q4_K_M (4.68 GB) and its
+  # Q8_0 mmproj (0.86 GB) from mradermacher/Holo1.5-7B-GGUF, Apache-2.0. Do not swap in
+  # Holo1.5-3B: its licence is non-commercial. The served name stays qwen3-vl:4b.
   "qwen3-vl:4b":
     cmd: >
       /app/llama-server --model /models/holo1.5-7b.gguf

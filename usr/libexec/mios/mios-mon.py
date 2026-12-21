@@ -499,8 +499,14 @@ def get_sys_info():
 
 def get_telemetry():
     if not TEXTUAL_AVAILABLE: return 0, 0, 0, 0, "0.00"
-    cpu = psutil.cpu_percent(interval=None)
-    ram = psutil.virtual_memory().percent
+    try:
+        cpu = psutil.cpu_percent(interval=None)
+    except (OSError, ValueError, AttributeError, psutil.Error):
+        cpu = 0
+    try:
+        ram = psutil.virtual_memory().percent
+    except (OSError, ValueError, AttributeError, psutil.Error):
+        ram = 0
     c_pct = m_pct = 0
     try:
         c_pct = psutil.disk_usage('C:\\' if IS_WINDOWS else '/').percent

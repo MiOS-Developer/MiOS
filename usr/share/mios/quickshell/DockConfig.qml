@@ -38,6 +38,7 @@ Singleton {
     readonly property int labelLines: Math.max(1, num(table, "label_lines", 2))
     readonly property int labelMinFont: Math.max(1, num(table, "label_min_font_px", 9))
     readonly property int tooltipDelay: num(table, "tooltip_delay_ms", 450)
+    readonly property int pinsSyncMs: num(table, "pins_sync_ms", 30000)
     readonly property int reorderIdleMs: num(table, "reorder_idle_ms", 8000)
 
     // ---- window previews ([desktop.dock.previews]) ------------------------------------------------------------------
@@ -69,6 +70,10 @@ Singleton {
 
     // The dock backend (tools/native/mios-gen/src/dock.rs); MIOS_DOCK_BACKEND points a test session at a candidate build.
     readonly property string backend: Quickshell.env("MIOS_DOCK_BACKEND") || "/usr/bin/mios-gen"
+
+    // The MiOS service on this machine, for the account's pins (DockLamp.qml); "" until its port is known.
+    property PortalData portal: PortalData {}
+    readonly property string serviceUrl: portal.baseUrl
 
     // ---- loading ----------------------------------------------------------------------------------------------------
     property string resolver: Quickshell.env("MIOS_TOML_GET") || "/usr/bin/mios-toml-get"

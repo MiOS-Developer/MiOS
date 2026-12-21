@@ -30,8 +30,10 @@ class DiskYaml(unittest.TestCase):
         self.assertNotIn("agcount", y)
         self.assertNotIn("xfs", y)
 
-    @unittest.skipUnless(shutil.which("mios-unit-gen"), "mios-unit-gen is not on PATH")
     def test_check_and_negative_controls(self):
+        # No skip: CI builds the SSOT native catalog onto PATH before this tier, so a
+        # missing binary is a broken environment, not a reason to report green.
+        self.assertIsNotNone(shutil.which("mios-unit-gen"), "mios-unit-gen is not on PATH")
         self.assertEqual(gen(ROOT, "--check").returncode, 0)
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)

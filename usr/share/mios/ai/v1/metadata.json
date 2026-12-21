@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5748,
-  "total_metadata_entries": 4368,
-  "total_hints": 4362,
-  "total_functions_indexed": 3572,
-  "total_related_links": 9693,
+  "total_files_scanned": 5757,
+  "total_metadata_entries": 4372,
+  "total_hints": 4366,
+  "total_functions_indexed": 3573,
+  "total_related_links": 9700,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9943,6 +9943,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-dock-pins-sync.py",
+      "hint": "Two real docks (quickshell, offscreen) and one stand-in for the login database's pins: both show the same ordered list, an offline edit arrives later, and a stale one never wins.",
+      "related": [
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/quickshell/DockConfig.qml",
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-docklamp-adversarial.py",
       "hint": "Adversarial fixture tests for dock restore identity, expiry, and invalid inputs.",
       "related": [
@@ -17985,6 +17998,24 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-agent-relay/src/hold.rs",
+      "hint": "The waiting half of an agent launch. The Python launcher prepares a launch, then execs this process in its place (same PID, so pane and receipt witnesses stay valid), which starts the child, waits, records the exit and releases the worker's relay identity. Replaces a 100 MB interpreter that only blocked in wait().",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py",
+        "tools/native/mios-agent-relay/src/main.rs"
+      ],
+      "functions": [
+        "main",
+        "hold",
+        "settle_worker",
+        "wait_code"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-agent-relay/src/main.rs",
       "hint": "Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.",
       "related": [
@@ -18289,6 +18320,15 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-bake-plan/tests/golden/README.md",
+      "hint": "Provenance and intent for the retired Python bake-plan output goldens used by the native parity test.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-bake-plan/tests/golden_parity.rs",
       "hint": "Golden parity test harness for mios-bake-plan (task_2170 / task_000000023S1FPGWA9N9ARF7RX0). Pins byte/JSON output against a committed golden master and the real usr/share/mios/mios.toml [build.bake] contract, with two-sided negative controls for planted [build.bake] divergences.",
       "related": [
@@ -18297,6 +18337,18 @@
         "usr/share/mios/mios.toml",
         "automation/85-bake-plan.sh",
         "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-bake-plan/tests/parity.rs",
+      "hint": "Golden parity fixture for the retired generate-bake-plan.py oracle and native mios-bake-plan.",
+      "related": [
+        "tools/native/mios-bake-plan/src/main.rs",
+        "usr/share/mios/mios.toml [build.bake]"
       ],
       "functions": [],
       "doc": null,
@@ -26205,6 +26257,25 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+      "hint": "The dock's pinned apps, one ordered list per person in the login database the machines share, so every machine's dock shows the same ones. GET and PUT /portal/dock-pins for the desktop session on this machine; a PUT names the version it changes, and an older one never replaces a newer one.",
+      "related": [
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/mios.toml [shared_login].additions",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+      ],
+      "functions": [
+        "get",
+        "put",
+        "pin_ids",
+        "dock_pins",
+        "save_dock_pins"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/errors.py",
       "hint": "Typed exception tree + spanned operator diagnostics for SSOT config failures (task_1749).",
       "related": [],
@@ -29138,6 +29209,18 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_dock_pins.py",
+      "hint": "One person's dock pins on two machines that share a login database: order, versions, who may ask, and what an outage does. Runs on PostgreSQL where its programs are installed, with the tables of mios.toml.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/share/mios/mios.toml [shared_login].additions"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -33818,7 +33901,7 @@
       "hint": "Retry incomplete verified Day-0 model provisioning without blocking boot.",
       "related": [
         "mios-models-firstboot.service",
-        "/var/lib/mios/.models-firstboot-done"
+        "/var/lib/mios/.models-firstboot-done-v2"
       ],
       "functions": [],
       "doc": null,
@@ -35494,7 +35577,7 @@
     },
     {
       "path": "usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf",
-      "hint": "Give updater subprocesses a private session bus.",
+      "hint": "Give updater subprocesses a private session bus. An image installed from local storage has",
       "related": [],
       "functions": [],
       "doc": null,
@@ -36549,24 +36632,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "usr/libexec/mios/ai/model_matrix_alloc.py",
-      "hint": "Hardware-tiered modern model matrix allocator for Consumer, Prosumer, and Poweruser tiers.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "usr/libexec/mios/ai/paged_attention.py",
@@ -47636,24 +47701,6 @@
         "KVCompactEngine",
         "estimate_tokens",
         "summarize_turns",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/manual/_harvest/ai.md",
-      "hint": "Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from.",
-      "related": [
-        "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md",
-        "tests/test-ai.py"
-      ],
-      "functions": [
-        "ModelMatrixAllocator",
-        "detect_host_hardware",
-        "project_llama_swap_yaml",
         "main"
       ],
       "doc": null,
