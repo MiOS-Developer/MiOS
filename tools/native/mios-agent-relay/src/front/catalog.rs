@@ -1,79 +1,1222 @@
 // AI-hint: The verb, recipe and skill catalog from agent-pipe with its cache and SSOT floor, scopes, and dispatch.
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_mcp_wire.py
-#![allow(unused_imports, dead_code)]
 use super::common::*;
 use crate::{arr, obj};
 use mios_runtime::support::{self, Json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
+    io::ErrorKind,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 pub const SERVER_NAME: &str = "mios-mcp-server";
 pub const SERVER_VERSION: &str = "0.1.0";
+pub const WIRE_VERSION: &str = "2026-07-28";
+pub const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const WELL_KNOWN_CARD: &str = "/.well-known/mcp/server-card.json";
+pub const WELL_KNOWN_REGISTRY: &str = "/.well-known/mcp/registry.json";
+const VENDOR_TOML: &str = "/usr/share/mios/mios.toml";
+const TIMEOUT_S: u64 = 60;
+
+const HEAD_TOOLS: [&str; 18] = [
+    "mios_agent_next",
+    "mios_agent_plan",
+    "mios_agent_ack",
+    "mios_agent_list",
+    "mios_agent_observe",
+    "mios_agent_receive",
+    "mios_agent_register",
+    "mios_agent_send",
+    "mios_agent_unregister",
+    "mios_tmux_nested_workflow",
+    "mios_tmux_fleet_start",
+    "mios_tmux_fleet_stop",
+    "mios_tmux_worker_context",
+    "mios_tmux_worker_launch",
+    "mios_tmux_worker_status",
+    "mios_tmux_worker_stop",
+    "mios_workspace_release_slot",
+    "mios_workspace_slots",
+];
+const WORKER_TOOLS: [&str; 9] = [
+    "mios_agent_ack",
+    "mios_agent_list",
+    "mios_agent_observe",
+    "mios_agent_probe",
+    "mios_agent_receive",
+    "mios_agent_register",
+    "mios_agent_send",
+    "mios_agent_unregister",
+    "mios_agent_worker_context",
+];
+const OPERATOR_TOOLS: [&str; 6] = [
+    "mios_agent_ack",
+    "mios_agent_list",
+    "mios_agent_observe",
+    "mios_agent_receive",
+    "mios_agent_register",
+    "mios_agent_unregister",
+];
+
+fn say(text: String) {
+    eprintln!("[mios-mcp] {text}");
+}
+
+/// Fails when no valid address is configured; the server must not start then.
 pub fn agent_pipe_url() -> Res<String> {
-    unported()
+    if let Some(named) = env("MIOS_AGENT_PIPE_URL") {
+        return Ok(named.trim_end_matches('/').into());
+    }
+    match config()?.at("ports.agent_pipe") {
+        Some(Json::Int(port @ 1..=65535)) => Ok(format!("http://localhost:{port}")),
+        _ => fail("[ports].agent_pipe is missing or invalid"),
+    }
 }
+
+static CLI_SCOPES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Lossy, so a scope that is not text stays an unknown scope, which allows nothing.
 pub fn tool_scope() -> String {
-    unported()
+    std::env::var_os("MIOS_MCP_TOOL_SCOPE")
+        .map(|raw| raw.to_string_lossy().trim().to_lowercase())
+        .unwrap_or_default()
 }
-pub fn protocol_version() -> String {
-    unported()
-}
-pub fn add_scope(_scope: &str) {
-    unported()
+pub fn add_scope(scope: &str) {
+    lock(&CLI_SCOPES).push(scope.into());
 }
 pub fn active_scopes() -> Vec<String> {
-    unported()
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in std::iter::once(&tool_scope()).chain(lock(&CLI_SCOPES).iter()) {
+        for token in raw.to_lowercase().split(',').map(str::trim) {
+            if !token.is_empty() && !tokens.iter().any(|held| held == token) {
+                tokens.push(token.into());
+            }
+        }
+    }
+    tokens
 }
-/// Reads common::verified_workspace().
-pub fn scope_allows(_name: &str) -> bool {
-    unported()
+fn workspace_tools(scope: &str) -> Option<&'static [&'static str]> {
+    match scope {
+        "workspace_head" => Some(&HEAD_TOOLS),
+        "workspace_worker" => Some(&WORKER_TOOLS),
+        "workspace_operator" => Some(&OPERATOR_TOOLS),
+        _ => None,
+    }
 }
-pub fn local_worker_tools(_terminal_only: bool, _http: bool, _has_request: bool) -> bool {
-    unported()
+/// `str(value).strip()` of each entry, without the empty ones.
+fn words(rows: &[Json]) -> impl Iterator<Item = String> + '_ {
+    rows.iter()
+        .map(|row| plain(row).trim().to_owned())
+        .filter(|word| !word.is_empty())
+}
+fn plain(value: &Json) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.dumps(false, false), str::to_owned)
+}
+/// The model-facing name of a verb.
+fn facing(verb: &str, row: Option<&Json>) -> String {
+    match row.map(|row| row.s("model_name").trim()) {
+        Some(name) if !name.is_empty() => name.into(),
+        _ => verb.into(),
+    }
+}
+/// Every name `[ai.tool_catalogue]` lets a catalogue-scoped client list and call.
+fn catalogue_names(data: &toml::Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Some(table) = support::at(data, "ai.tool_catalogue").map(from_toml) else {
+        return names;
+    };
+    if table.get("enable") == Some(&Json::Bool(false)) {
+        return names;
+    }
+    for category in words(table.list("categories")) {
+        let Some(row) = table.get(&category) else {
+            continue;
+        };
+        for verb in words(row.list("verbs")) {
+            if let Some(held) = data.get("verbs").and_then(|verbs| verbs.get(&verb)) {
+                names.insert(facing(&verb, Some(&from_toml(held))));
+            }
+        }
+        names.extend(words(row.list("mcp_tools")));
+    }
+    names
+}
+fn scope_names() -> &'static BTreeSet<String> {
+    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| match support::config() {
+        Ok(data) => catalogue_names(&data),
+        // The error may quote a layer that holds secrets.
+        Err(_) => {
+            say("tool catalogue unavailable (mios.toml did not load); the scoped server lists no tools".into());
+            BTreeSet::new()
+        }
+    })
+}
+/// Scopes intersect, and an unknown one allows nothing. Reads common::verified_workspace().
+pub fn scope_allows(name: &str) -> bool {
+    active_scopes().iter().all(|scope| {
+        if scope == "catalogue" {
+            return scope_names().contains(name);
+        }
+        // Identity, relay, admission and pane tools stay bound to their role; a proven
+        // workspace session may use the ordinary task tools too.
+        workspace_tools(scope).is_some_and(|tools| {
+            tools.contains(&name)
+                || (verified_workspace().as_deref() == Some(scope)
+                    && !["mios_tmux_", "mios_workspace_", "mios_agent_"]
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix)))
+        })
+    })
+}
+/// Only witnessed local stdio may dispatch native workspace tools.
+pub fn local_worker_tools(terminal_only: bool, http: bool, has_request: bool) -> bool {
+    !http
+        && !has_request
+        && (!terminal_only
+            || active_scopes()
+                .iter()
+                .any(|scope| scope == "workspace_head" || scope == "workspace_worker"))
 }
 pub fn scope_uses_workspace_only() -> bool {
-    unported()
+    active_scopes()
+        .iter()
+        .any(|scope| workspace_tools(scope).is_some())
+}
+
+fn vendor_toml() -> PathBuf {
+    env("MIOS_TOML")
+        .or_else(|| env("MIOS_VENDOR_TOML"))
+        .unwrap_or_else(|| VENDOR_TOML.into())
+        .into()
+}
+/// [mcp] of the vendor, host and user files, read again only when one of them changes,
+/// so an edited confirm_tools holds for the next call. An unreadable layer is left out.
+fn mcp_section() -> Arc<Json> {
+    type Seen = (Vec<Option<(u64, i64, i64, u64)>>, Arc<Json>);
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let layers = [
+        vendor_toml(),
+        "/etc/mios/mios.toml".into(),
+        home().join(".config/mios/mios.toml"),
+    ];
+    let stamp = layers.iter().map(|path| {
+        let node = std::fs::metadata(path).ok()?;
+        Some((node.ino(), node.mtime(), node.mtime_nsec(), node.size()))
+    });
+    let stamp: Vec<_> = stamp.collect();
+    let mut seen = lock(&SEEN);
+    if let Some((held, section)) = &*seen {
+        if *held == stamp {
+            return section.clone();
+        }
+    }
+    let mut merged = toml::Table::new();
+    for path in &layers {
+        let layer = std::fs::read_to_string(path).ok();
+        let layer = layer.and_then(|text| text.parse::<toml::Table>().ok());
+        if let Some(toml::Value::Table(section)) = layer.and_then(|mut layer| layer.remove("mcp")) {
+            mios_resolver::merge::deep_merge_table(&mut merged, section);
+        }
+    }
+    let section = Arc::new(from_toml(&toml::Value::Table(merged)));
+    *seen = Some((stamp, section.clone()));
+    section
+}
+/// The revision this server declares, fixed for the life of the process.
+pub fn protocol_version() -> String {
+    static HELD: OnceLock<String> = OnceLock::new();
+    HELD.get_or_init(|| {
+        if let Some(named) = env("MIOS_MCP_PROTOCOL_VERSION") {
+            if !named.trim().is_empty() {
+                return named.trim().into();
+            }
+        }
+        match mcp_section().get("protocol_version") {
+            Some(value) if value.truthy() => plain(value).trim().into(),
+            _ => WIRE_VERSION.into(),
+        }
+    })
+    .clone()
 }
 pub fn elicit_confirm_tools() -> Vec<String> {
-    unported()
+    match mcp_section().at("elicitation.confirm_tools") {
+        Some(Json::List(rows)) => rows.iter().map(plain).collect(),
+        _ => Vec::new(),
+    }
 }
 /// None to proceed, else the refusal text. `elicit(message, schema)` returns (action, content).
 pub type Elicit<'a> = dyn Fn(&str, &Json) -> Result<(String, Json), String> + Send + Sync + 'a;
-pub fn elicit_gate(_elicit: Option<&Elicit>, _tool: &str, _confirm: &[String]) -> Option<String> {
-    unported()
+/// A client that cannot be asked is let through: agent-pipe's own gates still apply.
+pub fn elicit_gate(elicit: Option<&Elicit>, tool: &str, confirm: &[String]) -> Option<String> {
+    let elicit = elicit.filter(|_| confirm.iter().any(|name| name == tool))?;
+    let schema = obj! {
+        "type" => "object",
+        "properties" => obj! { "approve" => obj! {
+            "type" => "boolean", "title" => "Approve", "description" => format!("Run {tool}?"),
+        } },
+        "required" => arr!["approve"],
+    };
+    match elicit(
+        &format!("MiOS tool {tool} needs operator approval."),
+        &schema,
+    ) {
+        Err(error) if error.to_lowercase().contains("back") => None,
+        Err(error) => Some(format!("elicitation failed: {error}")),
+        Ok((action, content)) if action == "accept" && content.is_true("approve") => None,
+        Ok((action, _)) if action == "decline" => Some("operator declined".into()),
+        Ok(_) => Some("operator did not approve".into()),
+    }
+}
+
+/// Why agent-pipe gave no usable answer.
+struct NoAnswer {
+    /// No connection was made at all.
+    unreachable: bool,
+    text: String,
+}
+impl NoAnswer {
+    fn rpc(self, what: &str) -> RpcError {
+        let text = self.text;
+        rpc_error(
+            -32000,
+            if self.unreachable {
+                format!("agent-pipe unreachable: {text}")
+            } else {
+                format!("{what} failed: {text}")
+            },
+        )
+    }
+}
+fn other(text: impl Into<String>) -> NoAnswer {
+    NoAnswer {
+        unreachable: false,
+        text: text.into(),
+    }
+}
+/// `str(OSError)`
+fn errno(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    match (error.raw_os_error(), text.split_once(" (os error")) {
+        (Some(code), Some((what, _))) => format!("[Errno {code}] {what}"),
+        _ => text,
+    }
+}
+/// The reasons people know from the Python client, whatever the HTTP library calls them.
+fn no_answer(error: &(dyn std::error::Error + Send + Sync + 'static)) -> NoAnswer {
+    let text = error.to_string();
+    let unreachable = |text| NoAnswer {
+        unreachable: true,
+        text,
+    };
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::Timeout(_)) => other("timed out"),
+        Some(ureq::Error::HostNotFound | ureq::Error::ConnectionFailed) => unreachable(text),
+        Some(ureq::Error::Io(cause)) => match (cause.kind(), cause.raw_os_error()) {
+            (ErrorKind::ConnectionReset | ErrorKind::BrokenPipe, _) => other(cause.to_string()),
+            (ErrorKind::UnexpectedEof, _) => other("Remote end closed connection without response"),
+            (_, Some(_)) => unreachable(errno(cause)),
+            _ => other(text),
+        },
+        _ => other(text),
+    }
+}
+/// One agent-pipe call. An error status is an answer too: its JSON, or its text as an error.
+fn ask(
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Json>,
+    timeout_s: u64,
+) -> Result<Json, NoAnswer> {
+    let base = agent_pipe_url().map_err(|error| other(error.to_string()))?;
+    let body = body.map(|body| body.dumps(false, true));
+    let reply = support::http(
+        method,
+        &format!("{base}{path}"),
+        &[&[("Accept", "application/json")], headers].concat(),
+        body.as_ref().map(|body| body.as_bytes()),
+        Duration::from_secs(timeout_s),
+    )
+    .map_err(|error| no_answer(error.as_ref()))?;
+    let raw = String::from_utf8_lossy(&reply.body);
+    match Json::parse(&raw) {
+        Ok(data) => Ok(data),
+        Err(_) if reply.status >= 300 => Ok(obj! {
+            "success" => false, "error" => format!("HTTP {}: {raw}", reply.status),
+        }),
+        Err(error) => Err(other(error.to_string())),
+    }
+}
+fn get(path: &str, timeout_s: u64) -> Result<Json, NoAnswer> {
+    ask("GET", path, &[], None, timeout_s)
+}
+/// A positive whole number of seconds from the environment.
+fn seconds(name: &str, default: u64) -> u64 {
+    env(name)
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
+type Tools = Arc<Vec<Json>>;
+/// The last good catalog. Saving holds the lock, so two saves never share the temporary file.
+static HELD: Mutex<Option<Tools>> = Mutex::new(None);
+
+fn cache_file() -> PathBuf {
+    std::env::var_os("MIOS_MCP_TOOLS_CACHE").map_or_else(
+        || "/var/lib/mios/mcp/tools.cache.json".into(),
+        PathBuf::from,
+    )
+}
+fn save(tools: Vec<Json>) {
+    let path = cache_file();
+    let write = |text: String| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut partial = path.clone().into_os_string();
+        partial.push(".tmp");
+        std::fs::write(&partial, text)?;
+        std::fs::rename(&partial, &path)
+    };
+    let tools = Json::List(tools);
+    let text = tools.dumps(false, true);
+    let Json::List(tools) = tools else { return };
+    let mut held = lock(&HELD);
+    *held = Some(Arc::new(tools));
+    // Without a writable cache the catalog lives in memory only.
+    let _ = write(text);
+}
+fn from_disk() -> Option<Tools> {
+    match Json::parse(&std::fs::read_to_string(cache_file()).ok()?) {
+        Ok(Json::List(rows)) if !rows.is_empty() => Some(Arc::new(rows)),
+        _ => None,
+    }
 }
 pub fn tools_cache_load() -> Option<Arc<Vec<Json>>> {
-    unported()
+    lock(&HELD).clone().or_else(from_disk)
 }
+/// Serve the saved catalog, or the one mios.toml describes, before the first client connects.
 pub fn ensure_warm() {
-    unported()
+    let mut held = lock(&HELD);
+    if held.is_some() {
+        return;
+    }
+    *held = from_disk();
+    if let Some(tools) = &*held {
+        return say(format!("primed {} tools from disk cache", tools.len()));
+    }
+    let floor = ssot_floor();
+    if !floor.is_empty() {
+        say(format!(
+            "seeded {} tools from mios.toml SSOT floor",
+            floor.len()
+        ));
+        *held = Some(Arc::new(floor));
+    }
 }
+
+/// Without property descriptions that say nothing: empty, or "value for <arg>".
+fn lean_schema(schema: Option<&Json>) -> Json {
+    let Some(schema @ Json::Dict(_)) = schema else {
+        return obj! { "type" => "object", "properties" => obj! {} };
+    };
+    let mut schema = schema.clone();
+    let Json::Dict(rows) = &mut schema else {
+        return schema;
+    };
+    let props = rows.iter_mut().find(|row| row.0 == "properties");
+    if let Some((_, Json::Dict(props))) = props {
+        for (key, spec) in props {
+            let empty = spec.get("description").is_some_and(|text| {
+                let told = text.as_str().and_then(|t| t.strip_prefix("value for "));
+                !text.truthy() || told.is_some_and(|t| t.strip_prefix('$').unwrap_or(t) == key)
+            });
+            if empty {
+                spec.take("description");
+            }
+        }
+    }
+    schema
+}
+/// agent-pipe's function tools as MCP tools; rows already in that shape pass through.
+/// readOnlyHint needs a declared read permission, because clients may approve on it alone.
+fn mcp_tools(rows: &[Json]) -> Vec<Json> {
+    let config = config().ok();
+    let open = config.as_ref().and_then(|data| data.at("mcp.catalog"));
+    let listed = |key: &str, value: Option<&Json>| {
+        value.is_some_and(|value| open.is_some_and(|open| open.list(key).contains(value)))
+    };
+    let mut out = Vec::new();
+    for tool in rows {
+        let named = tool.get("name").is_some_and(Json::truthy);
+        if named && !matches!(tool.get("inputSchema"), None | Some(Json::Null)) {
+            out.push(tool.clone());
+            continue;
+        }
+        let function = tool.get("function");
+        let field = |key| function.and_then(|row| row.get(key));
+        let Some(name) = field("name").filter(|name| name.truthy()) else {
+            continue;
+        };
+        let mut row = obj! { "name" => name };
+        if let Some(text) = field("description").filter(|text| text.truthy()) {
+            row.put("description", text);
+        }
+        row.put("inputSchema", lean_schema(field("parameters")));
+        // A row with no declared tier says only that it may write.
+        let mut hints = obj! { "readOnlyHint" => false };
+        if tool.has("x-mios-permission") {
+            let destructive = tool.is_true("x-mios-destructive");
+            if tool.is_true("x-mios-read-only") && !destructive {
+                hints.put("readOnlyHint", true);
+            } else {
+                hints.put("destructiveHint", destructive);
+            }
+            hints.put(
+                "openWorldHint",
+                listed("open_world_verbs", tool.get("x-mios-verb"))
+                    || listed("open_world_verbs", Some(name))
+                    || listed("open_world_sections", tool.get("x-mios-section")),
+            );
+        }
+        row.put("annotations", hints);
+        out.push(row);
+    }
+    out
+}
+/// A verb as agent-pipe lists it: every parameter required, one with a default nullable.
+fn verb_row(verb: &str, row: &Json) -> Json {
+    let (mut props, mut required) = (obj! {}, Vec::new());
+    for (name, param) in row.get("params").map_or(&[][..], Json::rows) {
+        if !matches!(param, Json::Dict(_)) {
+            continue;
+        }
+        let mut spec = obj! {};
+        if let Some(text) = param.get("desc").filter(|text| text.truthy()) {
+            spec.put("description", text);
+        }
+        let mut kind = param.get("type").map_or("string".to_json(), Json::clone);
+        let mut choices = param.list("enum").to_vec();
+        let nullable = param.has("default");
+        if nullable {
+            kind = arr![kind, "null"];
+        }
+        if !choices.is_empty() {
+            choices.extend(nullable.then_some(Json::Null));
+            spec.put("enum", choices);
+        }
+        spec.put("type", kind);
+        required.push(name);
+        props.put(name, spec);
+    }
+    let read = row.s("permission") == "read";
+    obj! {
+        "function" => obj! {
+            "name" => facing(verb, Some(row)),
+            "description" => row.get("desc"),
+            "parameters" => obj! {
+                "type" => "object", "properties" => props,
+                "required" => required, "additionalProperties" => false,
+            },
+        },
+        "x-mios-verb" => verb,
+        "x-mios-permission" => row.get("permission"),
+        "x-mios-section" => row.get("section"),
+        "x-mios-destructive" => row.s("tier") == "destructive" || row.is_true("destructive"),
+        "x-mios-read-only" => read,
+    }
+}
+/// A recipe as agent-pipe lists it: optional text arguments and the target `os`.
+fn recipe_row(name: &str, row: &Json) -> Json {
+    let mut props = obj! {};
+    for arg in row.list("args").iter().filter_map(Json::as_str) {
+        if !arg.is_empty() {
+            props.put(arg, obj! { "type" => "string" });
+        }
+    }
+    if !props.has("os") {
+        let spec = obj! { "type" => "string", "description" => "Target OS; defaults to host" };
+        props.put("os", spec);
+    }
+    let safe = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+    let about = row.get("description").filter(|text| text.truthy());
+    obj! {
+        "function" => obj! {
+            "name" => format!("mios_recipe__{}", name.chars().map(safe).collect::<String>()),
+            "description" => about.cloned().unwrap_or_else(|| format!("MiOS OS recipe {name}").to_json()),
+            "parameters" => obj! {
+                "type" => "object", "properties" => props,
+                "required" => arr![], "additionalProperties" => true,
+            },
+        },
+        "x-mios-permission" => row.get("permission"),
+    }
+}
+/// The verbs and recipes mios.toml declares, in its order: what a client gets when agent-pipe
+/// is down and nothing is cached. Skills live in the database and are not in it.
+fn ssot_floor() -> Vec<Json> {
+    match floor_of(&vendor_toml()) {
+        Ok(tools) => tools,
+        Err(error) => {
+            say(format!("SSOT floor build failed: {error}"));
+            Vec::new()
+        }
+    }
+}
+fn floor_of(path: &Path) -> Res<Vec<Json>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| Fail::Other(format!("{}: '{}'", errno(&error), path.display())))?;
+    let data: toml::Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| Fail::Other(error.message().into()))?;
+    let table = |name: &str| data.get(name).map_or(Json::Null, from_toml);
+    let mut rows = Vec::new();
+    for (name, row) in table("verbs").rows() {
+        if row.has("section") {
+            rows.push(verb_row(name, row));
+        }
+    }
+    for (name, row) in table("recipes").rows() {
+        if matches!(row, Json::Dict(_)) {
+            rows.push(recipe_row(name, row));
+        }
+    }
+    Ok(mcp_tools(&rows))
+}
+
+fn skills(tools: &[Json]) -> BTreeSet<&str> {
+    tools
+        .iter()
+        .map(|tool| tool.s("name"))
+        .filter(|name| name.starts_with("mios_skill__"))
+        .collect()
+}
+/// A partial answer that must not replace the last good catalog: under half its size, or skills
+/// gone and none new, which is what agent-pipe serves without an error while its database is down.
+fn partial(live: &[Json], cached: &[Json]) -> bool {
+    if live.len() < (cached.len() / 2).max(1) {
+        return true;
+    }
+    let (before, now) = (skills(cached), skills(live));
+    !before.is_subset(&now) && now.is_subset(&before)
+}
+fn fetch(timeout_s: u64) -> Result<Vec<Json>, NoAnswer> {
+    let data = get("/v1/tools", timeout_s)?;
+    if let Some(error) = data.get("error").filter(|error| error.truthy()) {
+        return Err(other(format!("agent-pipe error: {}", plain(error))));
+    }
+    match data {
+        Json::Dict(_) => Ok(mcp_tools(data.list("tools"))),
+        _ => Err(other("the tool list is not an object")),
+    }
+}
+fn refresh_once() -> bool {
+    let Ok(live) = fetch(TIMEOUT_S) else {
+        return false;
+    };
+    if live.is_empty() || tools_cache_load().is_some_and(|cached| partial(&live, &cached)) {
+        return false;
+    }
+    save(live);
+    true
+}
+/// Keep the last good catalog fresh. Never returns; give it its own thread.
 pub fn refresh_loop() {
-    unported()
+    let interval = seconds("MIOS_MCP_REFRESH_INTERVAL", 30);
+    let names = || {
+        let tools = tools_cache_load().unwrap_or_default();
+        let mut names: Vec<String> = tools.iter().map(|tool| tool.s("name").into()).collect();
+        names.sort_unstable();
+        names
+    };
+    let mut before = names();
+    loop {
+        let refreshed = refresh_once();
+        if refreshed {
+            let now = names();
+            if now != before {
+                say(format!(
+                    "catalog changed ({} tools); uncached list available",
+                    now.len()
+                ));
+                before = now;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(if refreshed {
+            interval
+        } else {
+            (interval / 6).max(5)
+        }));
+    }
 }
+
 pub fn handle_tools_list() -> Result<Vec<Json>, RpcError> {
-    unported()
+    let cached = tools_cache_load();
+    let live = match fetch(seconds("MIOS_MCP_LIST_TIMEOUT", 8)) {
+        Ok(live) => live,
+        Err(NoAnswer { unreachable, text }) => {
+            let why = if unreachable {
+                format!("<urlopen error {text}>")
+            } else {
+                text
+            };
+            if let Some(cached) = cached {
+                say(format!(
+                    "/v1/tools unreachable ({why}); served {} CACHED tools",
+                    cached.len()
+                ));
+                return Ok(Arc::unwrap_or_clone(cached));
+            }
+            let floor = ssot_floor();
+            if floor.is_empty() {
+                return Err(rpc_error(
+                    -32000,
+                    format!("agent-pipe unreachable + no cache + no SSOT floor: {why}"),
+                ));
+            }
+            say(format!(
+                "/v1/tools unreachable + cold cache; served {} SSOT-floor tools (verbs+recipes from mios.toml)",
+                floor.len()
+            ));
+            return Ok(floor);
+        }
+    };
+    if let Some(cached) = cached.filter(|cached| partial(&live, cached)) {
+        say(format!(
+            "/v1/tools returned a partial set ({} tools vs {} cached); serving CACHED set (agent-pipe warming up / degrade-open)",
+            live.len(),
+            cached.len()
+        ));
+        return Ok(Arc::unwrap_or_clone(cached));
+    }
+    if !live.is_empty() {
+        save(live.clone());
+    }
+    Ok(live)
 }
 /// `without` is the mios_callers header value passed on to agent-pipe; returns a CallToolResult.
-pub fn handle_tools_call(_name: &str, _arguments: &Json, _without: &str) -> Result<Json, RpcError> {
-    unported()
+pub fn handle_tools_call(name: &str, arguments: &Json, without: &str) -> Result<Json, RpcError> {
+    if name.is_empty() {
+        return Err(rpc_error(-32602, "missing tool name"));
+    }
+    if !scope_allows(name) {
+        let scope = tool_scope();
+        return Err(rpc_error(
+            -32601,
+            format!("{name} is outside MIOS_MCP_TOOL_SCOPE={scope}"),
+        ));
+    }
+    let mut args = if arguments.truthy() {
+        arguments.clone()
+    } else {
+        obj! {}
+    };
+    let (path, body) = if let Some(skill) = name.strip_prefix("mios_skill__") {
+        ("/skills/run", obj! { "name" => skill, "params" => args })
+    } else if let Some(recipe) = name.strip_prefix("mios_recipe__") {
+        let os = args.take("os").filter(|os| *os != Json::Null);
+        let mut call = obj! { "name" => recipe, "params" => args };
+        if let Some(os) = os {
+            call.put("os", os);
+        }
+        (
+            "/v1/dispatch",
+            obj! { "tool" => "os_recipe", "args" => call },
+        )
+    } else {
+        ("/v1/dispatch", obj! { "tool" => name, "args" => args })
+    };
+    let mut headers = vec![("Content-Type", "application/json")];
+    if !without.is_empty() {
+        headers.push(("mios-without", without));
+    }
+    let reply = ask("POST", path, &headers, Some(&body), TIMEOUT_S);
+    let mut data = match reply.map_err(|error| error.rpc("dispatch"))? {
+        data @ Json::Dict(_) => data,
+        result => obj! { "success" => true, "result" => result },
+    };
+    let success = data.get("success").is_some_and(Json::truthy);
+    data.put("success", success);
+    Ok(obj! {
+        "content" => arr![obj! { "type" => "text", "text" => data.dumps(false, false) }],
+        "structuredContent" => data,
+        "isError" => !success,
+    })
+}
+fn resources(path: &str, key: &str, what: &str, refused: i64) -> Result<Vec<Json>, RpcError> {
+    let mut data = get(path, TIMEOUT_S).map_err(|error| error.rpc(what))?;
+    if let Some(error) = data.get("error").filter(|error| error.truthy()) {
+        return Err(rpc_error(refused, plain(error)));
+    }
+    match data.take(key) {
+        Some(Json::List(rows)) => Ok(rows),
+        _ if matches!(data, Json::Dict(_)) => Ok(Vec::new()),
+        _ => Err(other("the answer is not an object").rpc(what)),
+    }
 }
 pub fn handle_resources_list() -> Result<Vec<Json>, RpcError> {
-    unported()
+    resources("/v1/resources", "resources", "resources fetch", -32000)
 }
-pub fn handle_resources_read(_uri: &str) -> Result<Vec<Json>, RpcError> {
-    unported()
+pub fn handle_resources_read(uri: &str) -> Result<Vec<Json>, RpcError> {
+    if uri.is_empty() {
+        return Err(rpc_error(-32602, "missing resource uri"));
+    }
+    let mut path = String::from("/v1/resources/read?uri=");
+    for byte in uri.bytes() {
+        if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
+            path.push(byte.into());
+        } else {
+            path.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    resources(&path, "contents", "resource read", -32002)
 }
-pub fn with_output_schema(_tools: Vec<Json>) -> Vec<Json> {
-    unported()
+
+/// Give a tool that declares no output schema the one every agent-pipe reply follows.
+pub fn with_output_schema(mut tools: Vec<Json>) -> Vec<Json> {
+    let schema = obj! {
+        "type" => "object",
+        "properties" => obj! {
+            "success" => obj! { "type" => "boolean" },
+            "result" => obj! { "description" => "Tool-specific payload." },
+            "error" => obj! { "type" => arr!["string", "null"] },
+        },
+        "required" => arr!["success"],
+        "additionalProperties" => true,
+    };
+    for tool in &mut tools {
+        if !tool.get("outputSchema").is_some_and(Json::truthy) {
+            tool.put("outputSchema", &schema);
+        }
+    }
+    tools
 }
-pub fn server_card(_base_url: &str, _tools: &[Json]) -> Json {
-    unported()
+pub fn server_card(base_url: &str, tools: &[Json]) -> Json {
+    let version = protocol_version();
+    let mut versions = vec![version.as_str()];
+    versions.extend(LEGACY_VERSIONS);
+    let listed = tools
+        .iter()
+        .filter(|tool| tool.get("name").is_some_and(Json::truthy));
+    let listed = listed.map(|tool| {
+        obj! {
+            "name" => tool.get("name"),
+            "description" => tool.get("description").unwrap_or(&Json::Str(String::new())),
+            "hasOutputSchema" => tool.get("outputSchema").is_some_and(Json::truthy),
+        }
+    });
+    obj! {
+        "$schema" => "https://modelcontextprotocol.io/schemas/server-card.json",
+        "name" => SERVER_NAME,
+        "version" => SERVER_VERSION,
+        "description" => "MiOS verb, recipe and skill catalogue (local-only).",
+        "protocolVersion" => version,
+        "supportedProtocolVersions" => versions,
+        "remotes" => arr![obj! {
+            "type" => "streamable-http",
+            "url" => format!("{}/mcp", base_url.trim_end_matches('/')),
+        }],
+        "transports" => arr!["streamable-http", "stdio"],
+        "capabilities" => obj! { "tools" => obj! {}, "resources" => obj! {}, "elicitation" => obj! {} },
+        "structuredOutput" => true,
+        "tools" => listed.collect::<Vec<_>>(),
+    }
 }
-pub fn registry(_cards: &[Json]) -> Json {
-    unported()
+pub fn registry(cards: &[Json]) -> Json {
+    let servers = cards.iter().map(|card| {
+        obj! {
+            "name" => card.s("name"),
+            "version" => card.s("version"),
+            "description" => card.s("description"),
+            "remotes" => card.list("remotes"),
+            "card" => WELL_KNOWN_CARD,
+        }
+    });
+    obj! {
+        "object" => "mios.mcp.registry.local",
+        "protocolVersion" => WIRE_VERSION,
+        "servers" => servers.collect::<Vec<_>>(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `script` lines in a process of its own, so its environment and cache are its own.
+    #[test]
+    fn child() {
+        let Some(out) = env("CATALOG_CHILD_OUT") else {
+            return;
+        };
+        let rows = |rows: Result<Vec<Json>, RpcError>| match rows {
+            Ok(rows) => Json::List(rows),
+            Err(error) => arr![error.code, error.message],
+        };
+        let mut seen = Vec::new();
+        for line in env("CATALOG_CHILD").unwrap_or_default().lines() {
+            let (step, rest) = line.split_once(' ').unwrap_or((line, ""));
+            seen.push(match step {
+                "warm" => {
+                    ensure_warm();
+                    tools_cache_load().map_or(Json::Null, |t| t.to_vec().to_json())
+                }
+                "list" => rows(handle_tools_list()),
+                "refresh" => refresh_once().to_json(),
+                "loop" => {
+                    std::thread::spawn(refresh_loop);
+                    std::thread::sleep(Duration::from_millis(rest.parse().unwrap()));
+                    Json::Null
+                }
+                "card" => server_card(
+                    "http://h:1/",
+                    &with_output_schema(tools_cache_load().unwrap_or_default().to_vec()),
+                ),
+                "resources" => rows(handle_resources_list()),
+                "read" => rows(handle_resources_read(rest)),
+                "scope" => {
+                    add_scope(rest);
+                    Json::Null
+                }
+                "verified" => {
+                    set_verified_workspace(Some(rest.into()));
+                    Json::Null
+                }
+                "allows" => rest
+                    .split(' ')
+                    .map(scope_allows)
+                    .collect::<Vec<_>>()
+                    .to_json(),
+                "confirm" => elicit_confirm_tools().to_json(),
+                "write" => {
+                    let (path, text) = rest.split_once(' ').unwrap();
+                    std::fs::write(path, text.replace("\\n", "\n")).unwrap();
+                    Json::Null
+                }
+                "call" => {
+                    let (name, args) = rest.split_once(' ').unwrap();
+                    handle_tools_call(name, &Json::parse(args).unwrap(), "desktop")
+                        .unwrap_or_else(|error| arr![error.code, error.message])
+                }
+                _ => unreachable!("{line}"),
+            });
+        }
+        std::fs::write(out, Json::List(seen).dumps(false, true)).unwrap();
+    }
+
+    const FIXTURE: &str = r#"
+[mcp]
+protocol_version = " 2030-01-01 "
+[mcp.elicitation]
+confirm_tools = ["risky"]
+[mcp.catalog]
+open_world_verbs = ["zfetch"]
+open_world_sections = ["Messaging"]
+[ai.tool_catalogue]
+categories = ["web", "none"]
+[ai.tool_catalogue.web]
+verbs = ["zfetch", "alpha", "gone"]
+mcp_tools = ["mios_tmux_x"]
+[verbs.zfetch]
+section = "Web"
+desc = "Fetch \u00e9"
+permission = "read"
+[verbs.zfetch.params.url]
+desc = "value for $url"
+[verbs.zfetch.params.mode]
+desc = "How"
+enum = ["fast", "slow"]
+default = "fast"
+[verbs.alpha]
+section = "Messaging"
+model_name = " Facing "
+tier = "destructive"
+permission = "read"
+[verbs.nosection]
+desc = "left out"
+[recipes.open-folder]
+args = ["path", ""]
+"#;
+
+    type Routes = Vec<(&'static str, u16, String)>;
+    /// What each step of `script` gave and what the process said. agent-pipe answers a path with
+    /// its routes in turn, the last one again and again; without routes nothing listens.
+    fn play(script: &str, routes: Routes, extra: &[(&str, &str)]) -> (Json, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("mios.toml"), FIXTURE).unwrap();
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let url = match routes.is_empty() {
+            true => "http://127.0.0.1:1/".into(),
+            false => format!("http://{}", server.server_addr()),
+        };
+        let serving = server.clone();
+        let pipe = std::thread::spawn(move || {
+            let mut routes = routes;
+            for mut request in serving.incoming_requests() {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let hits: Vec<usize> = (0..routes.len())
+                    .filter(|at| routes[*at].0 == request.url())
+                    .collect();
+                let without = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("mios-without"));
+                let without = without.map(|h| h.value.to_string());
+                let (status, text) = match hits[..] {
+                    [] => (
+                        200,
+                        obj! { "success" => true, "at" => request.url(), "got" => body, "without" => without }
+                            .dumps(false, true),
+                    ),
+                    [only] => (routes[only].1, routes[only].2.clone()),
+                    [first, ..] => {
+                        let row = routes.remove(first);
+                        (row.1, row.2)
+                    }
+                };
+                let answer = tiny_http::Response::from_string(text).with_status_code(status);
+                request.respond(answer).unwrap();
+            }
+        });
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "front::catalog::tests::child"])
+            .arg("--nocapture")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .env("MIOS_TOML", at("mios.toml"))
+            .env("MIOS_AGENT_PIPE_URL", url)
+            .env("MIOS_MCP_TOOLS_CACHE", at("cache/tools.json"))
+            .env("CATALOG_CHILD", script)
+            .env("CATALOG_CHILD_OUT", at("out"))
+            .envs(extra.iter().copied());
+        let done = capture(cmd, None, Duration::from_secs(30)).unwrap();
+        server.unblock();
+        pipe.join().unwrap();
+        assert_eq!(done.code, 0, "{}", text(&done.stderr));
+        let out = std::fs::read_to_string(at("out")).unwrap();
+        let cache = std::fs::read_to_string(at("cache/tools.json")).unwrap_or_default();
+        (Json::parse(&out).unwrap(), text(&done.stderr), cache)
+    }
+    fn tools(names: &[&str]) -> (&'static str, u16, String) {
+        let rows: Vec<Json> = names
+            .iter()
+            .map(|name| obj! { "function" => obj! { "name" => name } })
+            .collect();
+        (
+            "/v1/tools",
+            200,
+            obj! { "tools" => rows }.dumps(false, true),
+        )
+    }
+    fn names(rows: &Json) -> Vec<&str> {
+        match rows {
+            Json::List(rows) => rows.iter().map(|row| row.s("name")).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The text the Python server gave for the same file.
+    #[test]
+    fn without_agent_pipe_the_ssot_answers_in_file_order() {
+        let (seen, said, cache) = play("list\nresources\ncall zfetch {}\nrefresh", vec![], &[]);
+        assert_eq!(
+            seen.dumps(false, false),
+            r#"[[{"name": "zfetch", "description": "Fetch é", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}, "mode": {"description": "How", "enum": ["fast", "slow", null], "type": ["string", "null"]}}, "required": ["url", "mode"], "additionalProperties": false}, "annotations": {"readOnlyHint": true, "openWorldHint": true}}, {"name": "Facing", "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}, "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}}, {"name": "mios_recipe__open_folder", "description": "MiOS OS recipe open-folder", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "os": {"type": "string", "description": "Target OS; defaults to host"}}, "required": [], "additionalProperties": true}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}}], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"], false]"#
+        );
+        assert_eq!(
+            said,
+            "[mios-mcp] /v1/tools unreachable + cold cache; served 3 SSOT-floor tools (verbs+recipes from mios.toml)\n"
+        );
+        assert_eq!(cache, "");
+        let (seen, _, _) = play("list", vec![], &[("MIOS_TOML", "/nonexistent/mios.toml")]);
+        assert_eq!(
+            seen.dumps(false, false),
+            r#"[[-32000, "agent-pipe unreachable + no cache + no SSOT floor: <urlopen error [Errno 111] Connection refused>"]]"#
+        );
+    }
+
+    #[test]
+    fn a_partial_or_failed_answer_never_replaces_the_last_good_catalog() {
+        let good = ["a", "b", "c", "mios_skill__x"];
+        let routes = vec![
+            tools(&good),
+            tools(&good[..3]),
+            tools(&good[..1]),
+            ("/v1/tools", 200, r#"{"error": "boom"}"#.into()),
+            ("/v1/tools", 500, "oops".into()),
+            tools(&["a", "mios_skill__y"]),
+        ];
+        let (seen, said, cache) = play(
+            "list\nlist\nrefresh\nlist\nlist\nrefresh\nlist",
+            routes,
+            &[],
+        );
+        let Json::List(seen) = seen else { panic!() };
+        for held in [0, 1, 3, 4] {
+            assert_eq!(names(&seen[held]), good);
+        }
+        assert_eq!(
+            (&seen[2], &seen[5]),
+            (&Json::Bool(false), &Json::Bool(true))
+        );
+        assert_eq!(names(&seen[6]), ["a", "mios_skill__y"]);
+        assert_eq!(cache, seen[6].dumps(false, true));
+        assert_eq!(
+            said,
+            "[mios-mcp] /v1/tools returned a partial set (3 tools vs 4 cached); serving CACHED set (agent-pipe warming up / degrade-open)\n\
+             [mios-mcp] /v1/tools unreachable (agent-pipe error: boom); served 4 CACHED tools\n\
+             [mios-mcp] /v1/tools unreachable (agent-pipe error: HTTP 500: oops); served 4 CACHED tools\n"
+        );
+    }
+
+    #[test]
+    fn calls_reach_the_route_of_their_kind_and_keep_refusals() {
+        let routes = vec![
+            ("/v1/resources", 200, r#"{"error": "db"}"#.into()),
+            (
+                "/v1/resources/read?uri=mios%3A%2F%2Fa%20%C3%A9~",
+                200,
+                r#"{"contents": [{"text": "x"}]}"#.into(),
+            ),
+            (
+                "/v1/resources/read?uri=q",
+                404,
+                r#"{"error": "none"}"#.into(),
+            ),
+        ];
+        let script = "call zfetch {\"a\": \"é\"}\ncall mios_skill__my.s null\ncall mios_recipe__o {\"os\": \"linux\", \"p\": 1}\n\
+                      call mios_recipe__o {\"os\": null}\ncall  {}\nresources\nread mios://a é~\nread q\nread ";
+        let (seen, _, _) = play(script, routes, &[]);
+        let Json::List(seen) = seen else { panic!() };
+        let sent: Vec<_> = seen[..4]
+            .iter()
+            .map(|row| row.get("structuredContent").unwrap())
+            .map(|row| (row.s("at"), row.s("got"), row.s("without")))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (
+                    "/v1/dispatch",
+                    r#"{"tool": "zfetch", "args": {"a": "\u00e9"}}"#,
+                    "desktop"
+                ),
+                (
+                    "/skills/run",
+                    r#"{"name": "my.s", "params": {}}"#,
+                    "desktop"
+                ),
+                (
+                    "/v1/dispatch",
+                    r#"{"tool": "os_recipe", "args": {"name": "o", "params": {"p": 1}, "os": "linux"}}"#,
+                    "desktop"
+                ),
+                (
+                    "/v1/dispatch",
+                    r#"{"tool": "os_recipe", "args": {"name": "o", "params": {}}}"#,
+                    "desktop"
+                ),
+            ]
+        );
+        assert_eq!(
+            Json::List(seen[4..].to_vec()).dumps(false, false),
+            r#"[[-32602, "missing tool name"], [-32000, "db"], [{"text": "x"}], [-32002, "none"], [-32602, "missing resource uri"]]"#
+        );
+        let routes = vec![
+            ("/v1/dispatch", 200, "[1]".into()),
+            ("/v1/dispatch", 502, "bad é".into()),
+        ];
+        let (seen, _, _) = play("call x {}\ncall x {}", routes, &[]);
+        assert_eq!(
+            seen.dumps(false, false),
+            r#"[{"content": [{"type": "text", "text": "{\"success\": true, \"result\": [1]}"}], "structuredContent": {"success": true, "result": [1]}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": false, \"error\": \"HTTP 502: bad é\"}"}], "structuredContent": {"success": false, "error": "HTTP 502: bad é"}, "isError": true}]"#
+        );
+    }
+
+    #[test]
+    fn scopes_only_narrow() {
+        let run = |script: &str, scope: &str| {
+            play(script, vec![], &[("MIOS_MCP_TOOL_SCOPE", scope)])
+                .0
+                .compact(false, true)
+        };
+        assert_eq!(
+            run(
+                "allows zfetch alpha Facing gone mios_tmux_x\ncall x {}\nscope workspace_head\nallows zfetch mios_agent_send\n\
+                 verified workspace_head\nallows zfetch mios_tmux_x mios_agent_send",
+                " Catalogue "
+            ),
+            r#"[[true,false,true,false,true],[-32601,"x is outside MIOS_MCP_TOOL_SCOPE=catalogue"],null,[false,false],null,[true,false,false]]"#
+        );
+        assert_eq!(
+            run(
+                "allows x\nscope workspace_worker\nallows x mios_agent_probe\nverified workspace_worker\n\
+                 allows x mios_agent_probe mios_agent_next mios_tmux_worker_launch\nscope odd\nallows x mios_agent_probe",
+                ""
+            ),
+            "[[true],null,[false,true],null,[true,true,false,false],null,[false,false]]"
+        );
+    }
+
+    #[test]
+    fn a_gated_tool_needs_a_yes_and_the_list_follows_the_file() {
+        let user = tempfile::tempdir().unwrap();
+        let file = user.path().join(".config/mios/mios.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let script = format!(
+            "confirm\nwrite {0} [mcp.elicitation]\\nconfirm_tools = [\"u\"]\nconfirm\nwrite {0} [broken\nconfirm",
+            file.display()
+        );
+        let home = user.path().to_str().unwrap();
+        let (seen, _, _) = play(&script, vec![], &[("HOME", home)]);
+        assert_eq!(
+            seen.compact(false, true),
+            r#"[["risky"],null,["u"],null,["risky"]]"#
+        );
+        let gate = |tool: &str, reply: Result<(&str, Json), &str>| {
+            let reply = reply.map(|(a, c)| (a.to_string(), c)).map_err(String::from);
+            elicit_gate(Some(&move |_, _| reply.clone()), tool, &["risky".into()])
+        };
+        let yes = obj! { "approve" => true };
+        assert_eq!(gate("risky", Ok(("accept", yes.clone()))), None);
+        assert_eq!(gate("safe", Ok(("decline", Json::Null))), None);
+        assert_eq!(gate("risky", Err("no Back-channel")), None);
+        assert_eq!(elicit_gate(None, "risky", &["risky".into()]), None);
+        let refused = |reply| gate("risky", reply).unwrap();
+        assert_eq!(refused(Ok(("decline", yes.clone()))), "operator declined");
+        assert_eq!(refused(Ok(("cancel", yes))), "operator did not approve");
+        assert_eq!(
+            refused(Ok(("accept", obj! { "approve" => 1 }))),
+            "operator did not approve"
+        );
+        assert_eq!(refused(Err("boom")), "elicitation failed: boom");
+    }
+
+    #[test]
+    fn the_card_and_registry_describe_this_server() {
+        let (seen, said, _) = play("warm\ncard", vec![], &[]);
+        assert_eq!(
+            said,
+            "[mios-mcp] seeded 3 tools from mios.toml SSOT floor\n"
+        );
+        let Json::List(seen) = seen else { panic!() };
+        assert_eq!(
+            seen[1].dumps(false, false),
+            r##"{"$schema": "https://modelcontextprotocol.io/schemas/server-card.json", "name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "protocolVersion": "2030-01-01", "supportedProtocolVersions": ["2030-01-01", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"], "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "transports": ["streamable-http", "stdio"], "capabilities": {"tools": {}, "resources": {}, "elicitation": {}}, "structuredOutput": true, "tools": [{"name": "zfetch", "description": "Fetch é", "hasOutputSchema": true}, {"name": "Facing", "description": "", "hasOutputSchema": true}, {"name": "mios_recipe__open_folder", "description": "MiOS OS recipe open-folder", "hasOutputSchema": true}]}"##
+        );
+        assert_eq!(
+            registry(&seen[1..]).dumps(false, false),
+            r##"{"object": "mios.mcp.registry.local", "protocolVersion": "2026-07-28", "servers": [{"name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "card": "/.well-known/mcp/server-card.json"}]}"##
+        );
+    }
 }
