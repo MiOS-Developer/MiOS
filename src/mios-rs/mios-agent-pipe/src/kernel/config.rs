@@ -1,2 +1,1961 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py
+// AI-hint: Every setting agent-pipe reads: the merged mios.toml (cached), environment overrides, ports, the lane constants, and the Portal's checked save of a person's settings.
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py, usr/lib/mios/mios_toml.py, src/mios-rs/mios-agent-pipe/src/app.rs
+use crate::{
+    app::{App, Part},
+    errors::MiosConfigError,
+    py,
+};
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+};
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
+}
+
+// ---- environment -----------------------------------------------------------------------------
+
+/// A variable without the quotes an EnvironmentFile may leave around it; `default`, verbatim, only when it is unset.
+pub fn env_str(app: &App, key: &str, default: &str) -> String {
+    match app.env().get(key) {
+        Some(value) => value.trim_matches(['\'', '"']).to_owned(),
+        None => default.to_owned(),
+    }
+}
+
+/// `env_str(key) or None`
+pub fn env_set(app: &App, key: &str) -> Option<String> {
+    Some(env_str(app, key, "")).filter(|value| !value.is_empty())
+}
+
+/// A variable, where blank and an unexpanded `${...}` placeholder count as unset ("").
+pub fn effective_env(app: &App, key: &str) -> String {
+    static UNEXPANDED: LazyLock<Regex> = LazyLock::new(|| regex(r"^\$\{[^}]+\}$"));
+    let value = env_str(app, key, "").trim().to_owned();
+    if UNEXPANDED.is_match(&value) {
+        return String::new();
+    }
+    value
+}
+
+/// 1, true, yes or on, whatever the case and the space around it.
+pub fn is_on(text: &str) -> bool {
+    matches!(
+        text.trim().to_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+// ---- the merged configuration ----------------------------------------------------------------
+
+/// The settings in use, read once and kept until `reload`: mios.toml takes a while to parse.
+struct Merged(Mutex<Option<Arc<Value>>>);
+
+impl Part for Merged {
+    fn build(app: &App) -> Self {
+        Merged(Mutex::new(app.test_toml().cloned().map(Arc::new)))
+    }
+}
+
+impl Merged {
+    fn held(&self) -> MutexGuard<'_, Option<Arc<Value>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// `mios_db_config.load_merged()`: every layer, highest first.
+pub fn merged(app: &App) -> Arc<Value> {
+    let part = app.part::<Merged>();
+    let mut held = part.held();
+    held.get_or_insert_with(|| Arc::new(load_merged(app)))
+        .clone()
+}
+
+/// `clear_cache()` and `load_merged()`. Reads and parses files: not for the async threads.
+pub fn reload(app: &App) -> Arc<Value> {
+    if app.test_toml().is_some() {
+        return merged(app);
+    }
+    let fresh = Arc::new(load_merged(app));
+    *app.part::<Merged>().held() = Some(fresh.clone());
+    fresh
+}
+
+fn load_merged(app: &App) -> Value {
+    let tiers = TierDirs::of(app);
+    let mut data = match mios_runtime::support::config() {
+        Ok(table) => py::from_toml(&table),
+        // A broken overlay must not stop the service. The error may quote a line of the file, so it stays unsaid.
+        Err(_) => {
+            crate::warning!("a settings file cannot be read or parsed and is left out");
+            merge_layers(tiers.layer_paths())
+        }
+    };
+    keep_fixed(&mut data, &tiers);
+    derive_ports(&mut data);
+    data
+}
+
+/// The table at a dotted path, {} when there is none.
+pub fn section(data: &Value, name: &str) -> Value {
+    dotted_get(data, name)
+        .filter(|found| found.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}))
+}
+
+/// The layered `[name]` table, with `$VAR` and `${VAR}` in its text replaced from the environment.
+pub fn toml_section(app: &App, name: &str) -> Value {
+    let mut table = section(&merged(app), name);
+    expand(app, &mut table);
+    table
+}
+
+fn expand(app: &App, value: &mut Value) {
+    static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"\$([A-Za-z0-9_]+|\{[^}]*\})"));
+    match value {
+        Value::String(text) if text.contains('$') => {
+            *text = VARIABLE
+                .replace_all(text, |found: &regex::Captures| {
+                    let name = &found[1];
+                    let name = name
+                        .strip_prefix('{')
+                        .and_then(|name| name.strip_suffix('}'))
+                        .unwrap_or(name);
+                    app.env()
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| found[0].to_owned())
+                })
+                .into_owned();
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| expand(app, row)),
+        Value::Object(rows) => rows.values_mut().for_each(|row| expand(app, row)),
+        _ => {}
+    }
+}
+
+/// True when a client names the MiOS agent itself, under the id or the display name `/v1/models` advertises, and not a
+/// model a lane serves. Any other name stays the caller's exact choice.
+pub fn is_agent_alias(app: &App, requested: &str) -> bool {
+    let slug = |text: &str| {
+        text.split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_lowercase()
+    };
+    let wanted = slug(requested);
+    !wanted.is_empty()
+        && [("ai", "agent_model"), ("owui", "model_id")]
+            .iter()
+            .any(|(table, key)| wanted == slug(&py::str_or_empty(&toml_section(app, table)[key])))
+}
+
+// ---- typed readers ---------------------------------------------------------------------------
+
+/// A setting's type: how Python's `cast` reads a value, None where it raises.
+pub trait Setting: Sized {
+    fn cast(value: &Value) -> Option<Self>;
+}
+
+impl Setting for i64 {
+    fn cast(value: &Value) -> Option<i64> {
+        py::int(value)
+    }
+}
+
+impl Setting for f64 {
+    fn cast(value: &Value) -> Option<f64> {
+        py::float(value)
+    }
+}
+
+/// `str(value).lower() in ("1", "true")`, which [dispatch] switches use; `cfg_bool` takes yes and on as well.
+impl Setting for bool {
+    fn cast(value: &Value) -> Option<bool> {
+        Some(matches!(
+            py::str(value).to_lowercase().as_str(),
+            "1" | "true"
+        ))
+    }
+}
+
+/// The variable, else `table[key]`, else `default`; a value that does not read is passed over and a real 0 is kept.
+pub fn cfg_num<T: Setting>(app: &App, table: &Value, env: &str, key: &str, default: T) -> T {
+    env_set(app, env)
+        .and_then(|text| T::cast(&Value::String(text)))
+        .or_else(|| T::cast(table.get(key).filter(|v| !v.is_null())?))
+        .unwrap_or(default)
+}
+
+/// `cfg_num` over `[dispatch]`.
+pub fn dispatch_num<T: Setting>(app: &App, env: &str, key: &str, default: T) -> T {
+    cfg_num(app, &app.part::<Config>().dispatch, env, key, default)
+}
+
+/// The variable, else `table[key]`, else `default`, as a switch.
+pub fn cfg_bool(app: &App, table: &Value, env: &str, key: &str, default: bool) -> bool {
+    env_set(app, env)
+        .or_else(|| table.get(key).filter(|v| !v.is_null()).map(py::str))
+        .map_or(default, |text| is_on(&text))
+}
+
+/// A `[ports]` port: its variable, the older name of it, then `[ports].<key>` moved by stack_id * 10000.
+pub fn ssot_port(
+    app: &App,
+    key: &str,
+    env_key: &str,
+    legacy_env: &str,
+) -> Result<u16, MiosConfigError> {
+    let valid = |port: i64| u16::try_from(port).ok().filter(|port| *port > 0);
+    for name in [env_key, legacy_env] {
+        let raw = Value::String(effective_env(app, name));
+        if let Some(port) = py::int(&raw).and_then(valid) {
+            return Ok(port);
+        }
+    }
+    let ports = toml_section(app, "ports");
+    let stack = ports["stack_id"].as_i64().unwrap_or(0).max(0);
+    ports[key]
+        .as_i64()
+        .and_then(|port| port.checked_add(stack.checked_mul(10000)?))
+        .and_then(valid)
+        .ok_or_else(|| {
+            MiosConfigError::new(
+                format!("ports.{key} is missing or not a valid TCP port"),
+                "ports",
+                key,
+                &format!("set [ports].{key} in mios.toml or export {env_key}"),
+            )
+        })
+}
+
+/// agent-pipe's own port.
+pub fn agent_pipe_port(app: &App) -> Result<u16, MiosConfigError> {
+    ssot_port(
+        app,
+        "agent_pipe",
+        "MIOS_PORTS_AGENT_PIPE",
+        "MIOS_PORT_AGENT_PIPE",
+    )
+}
+
+/// The `host:port` of a URL.
+pub fn hostport(url: &str) -> &str {
+    let rest = url.rsplit("://").next().unwrap_or_default();
+    rest.split('/').next().unwrap_or_default()
+}
+
+// ---- the constants ---------------------------------------------------------------------------
+
+/// What the service reads once, when it starts.
+pub struct Config {
+    /// 0 when it does not resolve; `check` then keeps the server from starting.
+    pub port: u16,
+    pub mcp_server_port: Option<i64>,
+    pub light_base: String,
+    pub light_lane: String,
+    pub backend: String,
+    pub backend_is_light: bool,
+    pub backend_model: String,
+    pub backend_hostport: String,
+    /// Where the backend's key may be sent.
+    pub auth_hostports: HashSet<String>,
+    /// The Authorization of each agent's own endpoint; the agent registry rebuilds it on each load.
+    pub agent_auth_by_hostport: Mutex<HashMap<String, String>>,
+    pub client_tools_passthrough: bool,
+    pub tool_backend: String,
+    pub tool_backend_model: String,
+    pub tool_backend_heavy: String,
+    pub tool_backend_heavy_model: String,
+    pub heavy_probe_ttl: f64,
+    pub ingress_key: String,
+    pub stack_model: String,
+    pub micro_model: String,
+    pub micro_endpoint: String,
+    /// TLS on reachability probes. A peer that does not verify reads as down.
+    pub probe_verify_tls: bool,
+    pub router_enabled: bool,
+    pub router_model: String,
+    pub router_endpoint: String,
+    pub router_timeout_s: i64,
+    pub router_max_tokens: i64,
+    /// The time limit of each first-layer classify call; None leaves each call its own.
+    pub prefilter_classify_timeout_s: Option<f64>,
+    /// How much of a turn the classifiers send: half the router's window at one character per token, within bounds.
+    pub prefilter_classify_input_chars: usize,
+    /// "model" trusts a "chat" verdict to skip the agent pipeline; "off" turns it into "agent".
+    pub prefilter_conversational_bypass_mode: String,
+    pub planner_enabled: bool,
+    pub planner_model: String,
+    pub planner_endpoint: String,
+    pub planner_timeout_s: i64,
+    pub planner_max_tokens: i64,
+    pub planner_max_nodes: i64,
+    pub planner_reflexion_cap: i64,
+    pub refine_enabled: bool,
+    pub refine_model: String,
+    pub refine_endpoint: String,
+    pub refine_timeout_s: i64,
+    pub refine_attempts: i64,
+    pub refine_max_tokens: i64,
+    pub refine_bypass_chars: i64,
+    pub judge_examples: String,
+    pub polish_enabled: bool,
+    pub polish_model: String,
+    pub polish_endpoint: String,
+    pub polish_timeout_s: i64,
+    pub polish_max_tokens: i64,
+    pub council_diversity_gate: bool,
+    pub council_diversity_threshold: f64,
+    pub council_aggregator_bypass: bool,
+    pub council_aggregator_bypass_threshold: f64,
+    pub drift_monitor_enabled: bool,
+    pub drift_monitor_threshold: f64,
+    pub drift_monitor_window: i64,
+    pub drift_monitor_min_samples: i64,
+    pub drift_monitor_axes: Vec<String>,
+    pub consensus_enabled: bool,
+    pub consensus_threshold: f64,
+    pub consensus_min_lanes: i64,
+    pub consensus_timeout_s: f64,
+    pub consensus_weight_floor: f64,
+    /// `{name, endpoint, model, weight}`; an empty endpoint or model means the refine lane's.
+    pub consensus_lanes: Vec<Value>,
+    pub pg_enabled: bool,
+    /// Postgres is the only datastore, so enabled and backed by postgres is primary.
+    pub pg_primary: bool,
+    pub memory_consolidate_enabled: bool,
+    pub memory_consolidate_interval_s: i64,
+    pub memory_consolidate_max_groups: i64,
+    pub kv_slot_persist: bool,
+    /// `[dispatch]`, its `$` references left as they are.
+    pub dispatch: Value,
+    problems: Vec<String>,
+}
+
+impl Config {
+    /// Err when a value the server cannot run without does not read. Call it once before serving.
+    pub fn check(&self) -> Result<(), String> {
+        if self.problems.is_empty() {
+            return Ok(());
+        }
+        Err(self.problems.join("\n"))
+    }
+}
+
+/// The whole number or number in a variable. Set to something else, the server must not start.
+fn strict<T: Setting>(app: &App, problems: &mut Vec<String>, key: &str, default: T) -> T {
+    let Some(text) = app.env().get(key).map(|_| env_str(app, key, "")) else {
+        return default;
+    };
+    T::cast(&Value::String(text)).unwrap_or_else(|| {
+        problems.push(format!("{key} is not a number"));
+        default
+    })
+}
+
+/// `table[key] or None`, as text.
+fn text_of(table: &Value, key: &str) -> Option<String> {
+    table
+        .get(key)
+        .filter(|value| py::truthy(value))
+        .map(py::str)
+}
+
+/// The first usable `[routing].<key>`: its variables, then the table. An unusable value is logged and passed over, so
+/// it can neither stop the service nor take effect.
+fn routing_value<T>(
+    app: &App,
+    routing: &Value,
+    key: &str,
+    names: [&str; 2],
+    accept: impl Fn(&Value) -> Option<T>,
+) -> Option<T> {
+    let set = |name: &str| {
+        let text = env_str(app, name, "");
+        (!text.trim().is_empty()).then(|| (name.to_owned(), Value::String(text)))
+    };
+    let table = routing.get(key).filter(|value| !value.is_null());
+    let layers = names
+        .into_iter()
+        .filter_map(set)
+        .chain(table.map(|value| (format!("[routing].{key}"), value.clone())));
+    for (origin, raw) in layers {
+        let value = accept(&raw);
+        if value.is_some() {
+            return value;
+        }
+        crate::warning!(
+            "routing: rejected {origin}={}; falling back to the next layer or the legacy default",
+            py::repr(&raw)
+        );
+    }
+    None
+}
+
+fn accept_timeout_s(raw: &Value) -> Option<f64> {
+    if raw.is_boolean() {
+        return None;
+    }
+    py::float(raw).filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+}
+
+/// A positive whole number of tokens in ASCII digits, as the model router reads the same key.
+fn accept_ctx_tokens(raw: &Value) -> Option<i64> {
+    match raw {
+        Value::Number(count) => count.as_i64(),
+        Value::String(text) if text.trim().bytes().all(|b| b.is_ascii_digit()) => {
+            text.trim().parse().ok()
+        }
+        _ => None,
+    }
+    .filter(|count| *count > 0)
+}
+
+fn accept_bypass_mode(raw: &Value) -> Option<String> {
+    let mode = raw.as_str()?.trim().to_lowercase();
+    matches!(mode.as_str(), "model" | "off").then_some(mode)
+}
+
+const ROUTER_CTX_DEFAULT: i64 = 16384;
+const CLASSIFY_INPUT_CHARS: (i64, i64) = (256, 2000);
+
+impl Part for Config {
+    fn build(app: &App) -> Self {
+        let mut problems = Vec::new();
+        let p = &mut problems;
+        let env = |key: &str, default: &str| env_str(app, key, default);
+        let set = |key: &str| env_set(app, key);
+        let url = |text: String| text.trim_end_matches('/').to_owned();
+        let enabled = |key: &str| {
+            !matches!(
+                env(key, "true").to_lowercase().as_str(),
+                "false" | "0" | "no"
+            )
+        };
+        let table = |name: &str| toml_section(app, name);
+
+        let port = agent_pipe_port(app).unwrap_or_else(|error| {
+            p.push(error.to_string());
+            0
+        });
+        let ports = table("ports");
+        let mcp_server_port = set("MIOS_PORTS_MCP")
+            .and_then(|text| py::int(&Value::String(text)))
+            .or_else(|| {
+                let raw = ports.get("mcp").filter(|value| !value.is_null())?;
+                let port = py::int(raw);
+                if port.is_none() {
+                    let what = format!("mcp = {} is not a valid int", py::repr(raw));
+                    let help = "set [ports].mcp to a int or remove it";
+                    p.push(MiosConfigError::new(what, "ports", "mcp", help).to_string());
+                }
+                port
+            });
+
+        let light_base = format!(
+            "http://localhost:{}",
+            set("MIOS_PORTS_LLM_LIGHT").unwrap_or_else(|| "8500".into())
+        );
+        let light_v1 = format!("{light_base}/v1");
+        let hermes_v1 = format!("http://localhost:{}/v1", env("MIOS_PORTS_HERMES", "8720"));
+        let light_wanted = is_on(&env("MIOS_AGENT_PIPE_BACKEND_LIGHT", ""));
+        let named_backend = set("MIOS_AGENT_PIPE_BACKEND");
+        let backend_is_light =
+            light_wanted && named_backend.as_deref().is_none_or(|b| b.trim().is_empty());
+        let backend = url(named_backend.unwrap_or_else(|| {
+            if light_wanted {
+                light_v1.clone()
+            } else {
+                hermes_v1.clone()
+            }
+        }));
+        let hermes = set("MIOS_HERMES_ENDPOINT")
+            .or_else(|| text_of(&table("hermes"), "endpoint"))
+            .unwrap_or_else(|| hermes_v1.clone());
+        let hermes_worker = set("MIOS_AGENTS_HERMES_ENDPOINT")
+            .or_else(|| text_of(&table("agents")["hermes"], "endpoint"))
+            .unwrap_or(hermes_v1);
+        let auth_hostports = [&backend, &url(hermes), &url(hermes_worker)]
+            .into_iter()
+            .map(|endpoint| hostport(endpoint).to_owned())
+            .collect();
+
+        let ai = table("ai");
+        let ai_model = set("MIOS_AI_MODEL");
+        let stack_model = set("MIOS_STACK_MODEL")
+            .or_else(|| ai_model.clone())
+            .unwrap_or_else(|| "granite4.1:8b".into());
+        let micro_model = set("MIOS_MICRO_MODEL")
+            .or_else(|| text_of(&ai, "micro_model"))
+            .unwrap_or_else(|| stack_model.clone());
+        let light_lane = url(env("MIOS_LLM_CPU_ENDPOINT", &light_base));
+
+        let routing = table("routing");
+        let router_ctx = routing_value(
+            app,
+            &routing,
+            "router_ctx",
+            ["MIOS_ROUTING_ROUTER_CTX", "MIOS_ROUTER_CTX"],
+            accept_ctx_tokens,
+        )
+        .unwrap_or(ROUTER_CTX_DEFAULT);
+        let (least, most) = CLASSIFY_INPUT_CHARS;
+
+        let council = match table("agent_pipe.council") {
+            nested if py::truthy(&nested) => nested,
+            _ => table("council"),
+        };
+        let drift = table("drift_monitor");
+        let consensus = table("consensus");
+        let memory = table("memory");
+        let pgvector = table("pgvector");
+        let rows = |table: &Value, key: &str| table[key].as_array().cloned().unwrap_or_default();
+        // Counts may be written as 200.0.
+        let count = |table: &Value, name: &str, key: &str, default: f64| {
+            let value = cfg_num(app, table, name, key, default);
+            if value.is_finite() {
+                value as i64
+            } else {
+                default as i64
+            }
+        };
+        let pg_enabled = cfg_bool(app, &pgvector, "MIOS_PGVECTOR_ENABLE", "enable", true);
+        let pg_backend = set("MIOS_PG_BACKEND")
+            .or_else(|| pgvector.get("db_backend").map(py::str))
+            .unwrap_or_else(|| "postgres".into());
+
+        let config = Config {
+            port,
+            mcp_server_port,
+            backend_is_light,
+            backend_model: set("MIOS_AGENT_PIPE_BACKEND_MODEL")
+                .or(ai_model)
+                .unwrap_or_else(|| "hermes-agent".into()),
+            backend_hostport: hostport(&backend).to_owned(),
+            backend,
+            auth_hostports,
+            agent_auth_by_hostport: Mutex::default(),
+            client_tools_passthrough: is_on(&env(
+                "MIOS_AGENT_PIPE_CLIENT_TOOLS_PASSTHROUGH",
+                "true",
+            )),
+            tool_backend: url(env("MIOS_AGENT_PIPE_TOOL_BACKEND", &light_v1)),
+            tool_backend_model: env("MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "granite4.1:8b"),
+            tool_backend_heavy: url(set("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY")
+                .or_else(|| text_of(&table("nodes")["local-heavy"], "endpoint"))
+                .unwrap_or_else(|| {
+                    format!(
+                        "http://localhost:{}/v1",
+                        env("MIOS_PORTS_LLM_HEAVY", "8520")
+                    )
+                })),
+            tool_backend_heavy_model: env("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY_MODEL", "mios-heavy"),
+            heavy_probe_ttl: strict(app, p, "MIOS_AGENT_PIPE_HEAVY_PROBE_TTL", 30.0),
+            ingress_key: env("MIOS_AGENT_PIPE_INGRESS_KEY", "").trim().to_owned(),
+            micro_endpoint: url(set("MIOS_MICRO_ENDPOINT")
+                .or_else(|| text_of(&ai, "micro_endpoint"))
+                .unwrap_or(light_v1)),
+            probe_verify_tls: enabled("MIOS_SECURITY_PROBE_VERIFY_TLS"),
+            router_enabled: enabled("MIOS_AGENT_PIPE_ROUTER_ENABLED"),
+            router_model: env("MIOS_AGENT_PIPE_ROUTER_MODEL", &micro_model),
+            router_endpoint: url(env("MIOS_AGENT_PIPE_ROUTER_ENDPOINT", &light_lane)),
+            router_timeout_s: strict(app, p, "MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S", 30),
+            router_max_tokens: strict(app, p, "MIOS_AGENT_PIPE_ROUTER_MAX_TOKENS", 200),
+            prefilter_classify_timeout_s: routing_value(
+                app,
+                &routing,
+                "prefilter_classify_timeout_s",
+                [
+                    "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S",
+                    "MIOS_PREFILTER_CLASSIFY_TIMEOUT_S",
+                ],
+                accept_timeout_s,
+            ),
+            prefilter_classify_input_chars: (router_ctx / 2).clamp(least, most) as usize,
+            prefilter_conversational_bypass_mode: routing_value(
+                app,
+                &routing,
+                "prefilter_conversational_bypass_mode",
+                [
+                    "MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE",
+                    "MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE",
+                ],
+                accept_bypass_mode,
+            )
+            .unwrap_or_else(|| "model".into()),
+            planner_enabled: enabled("MIOS_AGENT_PIPE_PLANNER_ENABLED"),
+            planner_model: env("MIOS_AGENT_PIPE_PLANNER_MODEL", &stack_model),
+            planner_endpoint: url(env("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", &light_base)),
+            planner_timeout_s: strict(app, p, "MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S", 30),
+            planner_max_tokens: strict(app, p, "MIOS_AGENT_PIPE_PLANNER_MAX_TOKENS", 1536),
+            planner_max_nodes: strict(app, p, "MIOS_AGENT_PIPE_PLANNER_MAX_NODES", 8),
+            planner_reflexion_cap: strict(app, p, "MIOS_AGENT_PIPE_PLANNER_REFLEXION_CAP", 2),
+            refine_enabled: enabled("MIOS_REFINE_ENABLE"),
+            refine_model: env("MIOS_REFINE_MODEL", &stack_model),
+            refine_endpoint: url(env("MIOS_REFINE_ENDPOINT", &light_base)),
+            refine_timeout_s: strict(app, p, "MIOS_REFINE_TIMEOUT_SECONDS", 30),
+            refine_attempts: strict(app, p, "MIOS_REFINE_ATTEMPTS", 2),
+            refine_max_tokens: strict(app, p, "MIOS_REFINE_MAX_TOKENS", 700),
+            refine_bypass_chars: strict(app, p, "MIOS_REFINE_BYPASS_CHARS", 24),
+            judge_examples: env(
+                "MIOS_REFLECT_JUDGE_EXAMPLES",
+                &table("reflect").get("judge_examples").map_or_else(
+                    || "a punt, refusal, 'I cannot', or 'where to look'".into(),
+                    py::str,
+                ),
+            ),
+            polish_enabled: enabled("MIOS_POLISH_ENABLE"),
+            polish_model: env("MIOS_POLISH_MODEL", &stack_model),
+            polish_endpoint: url(env("MIOS_POLISH_ENDPOINT", &light_base)),
+            polish_timeout_s: strict(app, p, "MIOS_POLISH_TIMEOUT_SECONDS", 15),
+            polish_max_tokens: strict(app, p, "MIOS_POLISH_MAX_TOKENS", 800),
+            council_diversity_gate: cfg_bool(
+                app,
+                &council,
+                "MIOS_COUNCIL_DIVERSITY_GATE",
+                "diversity_gate",
+                false,
+            ),
+            council_diversity_threshold: cfg_num(
+                app,
+                &council,
+                "MIOS_COUNCIL_DIVERSITY_THRESHOLD",
+                "diversity_threshold",
+                0.92,
+            ),
+            council_aggregator_bypass: cfg_bool(
+                app,
+                &council,
+                "MIOS_COUNCIL_AGGREGATOR_BYPASS",
+                "aggregator_bypass",
+                false,
+            ),
+            council_aggregator_bypass_threshold: cfg_num(
+                app,
+                &council,
+                "MIOS_COUNCIL_AGGREGATOR_BYPASS_THRESHOLD",
+                "aggregator_bypass_threshold",
+                0.95,
+            ),
+            drift_monitor_enabled: cfg_bool(
+                app,
+                &drift,
+                "MIOS_DRIFT_MONITOR_ENABLE",
+                "enable",
+                false,
+            ),
+            drift_monitor_threshold: cfg_num(
+                app,
+                &drift,
+                "MIOS_DRIFT_MONITOR_THRESHOLD",
+                "threshold",
+                0.2,
+            ),
+            drift_monitor_window: count(&drift, "MIOS_DRIFT_MONITOR_WINDOW", "window", 200.0),
+            drift_monitor_min_samples: count(
+                &drift,
+                "MIOS_DRIFT_MONITOR_MIN_SAMPLES",
+                "min_samples",
+                30.0,
+            ),
+            drift_monitor_axes: rows(&drift, "axes").iter().map(py::str).collect(),
+            consensus_enabled: cfg_bool(app, &consensus, "MIOS_CONSENSUS_ENABLE", "enable", false),
+            consensus_threshold: cfg_num(
+                app,
+                &consensus,
+                "MIOS_CONSENSUS_THRESHOLD",
+                "threshold",
+                0.5,
+            ),
+            consensus_min_lanes: count(&consensus, "MIOS_CONSENSUS_MIN_LANES", "min_lanes", 2.0),
+            consensus_timeout_s: cfg_num(
+                app,
+                &consensus,
+                "MIOS_CONSENSUS_TIMEOUT_S",
+                "timeout_s",
+                20.0,
+            ),
+            consensus_weight_floor: cfg_num(
+                app,
+                &consensus,
+                "MIOS_CONSENSUS_WEIGHT_FLOOR",
+                "weight_floor",
+                0.1,
+            ),
+            consensus_lanes: rows(&consensus, "lanes")
+                .into_iter()
+                .filter(Value::is_object)
+                .collect(),
+            pg_enabled,
+            pg_primary: pg_enabled && pg_backend.trim().to_lowercase() == "postgres",
+            memory_consolidate_enabled: cfg_bool(
+                app,
+                &memory,
+                "MIOS_MEMORY_CONSOLIDATE",
+                "consolidate",
+                true,
+            ),
+            memory_consolidate_interval_s: count(
+                &memory,
+                "MIOS_MEMORY_CONSOLIDATE_INTERVAL_S",
+                "consolidate_interval_s",
+                3600.0,
+            ),
+            memory_consolidate_max_groups: count(
+                &memory,
+                "MIOS_MEMORY_CONSOLIDATE_MAX_GROUPS",
+                "consolidate_max_groups",
+                200.0,
+            ),
+            kv_slot_persist: matches!(
+                env("MIOS_KV_SLOT_PERSIST", "")
+                    .trim()
+                    .to_lowercase()
+                    .as_str(),
+                "1" | "true" | "yes"
+            ) || memory
+                .get("kv_slot_persist")
+                .is_none_or(|value| is_on(&py::str(value))),
+            dispatch: section(&merged(app), "dispatch"),
+            stack_model,
+            micro_model,
+            light_lane,
+            light_base,
+            problems,
+        };
+        for problem in &config.problems {
+            crate::error!("{problem}");
+        }
+        config
+    }
+}
+
+/// The first-layer router's instructions.
+pub const ROUTER_SYSTEM: &str = r#"You are the MiOS router (Agentic-OS layer 1). Classify the user prompt into ONE of three actions and emit JSON ONLY.
+
+Actions:
+  "dispatch": the prompt maps to ONE MiOS verb call. Emit
+              {"action":"dispatch","tool":"<name>","args":{...},"reason":"<short>"}
+  "chat":     conversational (greeting/thanks/question with
+              no system effect). Emit
+              {"action":"chat","reply":"<your reply>"}
+  "agent":    multi-step / research / unclear / needs
+              several tools. Emit
+              {"action":"agent","reason":"<short>"}
+
+Rules:
+- `dispatch` only when ONE verb solves it.
+- A WRITE verb is the right pick whenever the user asks for a
+  system effect (open/close/focus/move). NEVER pick a READ verb
+  when the user clearly wants an effect.
+- Position defaults to "default" (golden+16:10 centered); set
+  explicitly only when the user named a side.
+- `chat` for greetings, thanks, one-sentence clarification.
+  REASON -> PLAN -> DELEGATE meta-rule: an 'open / find / install /
+  launch / use X' intent NEVER routes to `chat`. The downstream
+  agent has to fan out across discovery surfaces before deciding
+  if X exists -- pick `agent` so it can do that. Refusing as 'not
+  installed' without running any probe first is a defect.
+- `agent` for N>1 tools, web research, install, file editing,
+  general knowledge questions, conversational follow-through,
+  ANY 'open / find / install / launch / use' intent.
+  MiOS-Agent is both an Agentic-OS AND a generalized AI agent.
+- Write `reply` fields in ENGLISH by default; use another language
+  only if the user's own message is clearly written in it.
+- Output JSON ONLY -- no preamble, no markdown, no commentary."#;
+
+// ---- the files behind the configuration -------------------------------------------------------
+
+/// Each tier's file and its drop-in folder; the person's own tier wins over the machine's, that over the shipped one.
+pub struct TierDirs {
+    pub vendor: PathBuf,
+    pub vendor_d: PathBuf,
+    pub host: PathBuf,
+    pub host_d: PathBuf,
+    pub user: PathBuf,
+    pub user_d: PathBuf,
+}
+
+impl TierDirs {
+    pub fn of(app: &App) -> TierDirs {
+        let env = |key: &str| {
+            let value = app.env().get(key).filter(|value| !value.is_empty());
+            value.map(PathBuf::from)
+        };
+        let root = env("MIOS_TOML_ROOT");
+        let under = |path: &str| {
+            root.as_ref()
+                .map_or_else(|| Path::new("/").join(path), |root| root.join(path))
+        };
+        let beside = |file: &Path| file.with_file_name("mios.d");
+        let vendor = env("MIOS_VENDOR_TOML")
+            .or_else(|| env("MIOS_TOML"))
+            .unwrap_or_else(|| {
+                let installed = under("usr/share/mios/mios.toml");
+                if root.is_none() && !installed.exists() {
+                    return "usr/share/mios/mios.toml".into(); // a source checkout
+                }
+                installed
+            });
+        // Set but empty, this one means: no host tier.
+        let host = app
+            .env()
+            .get("MIOS_HOST_TOML")
+            .map_or_else(|| under("etc/mios/mios.toml"), PathBuf::from);
+        let user = env("MIOS_USER_TOML").unwrap_or_else(|| {
+            env("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| env("HOME").unwrap_or_else(|| "/".into()).join(".config"))
+                .join("mios/mios.toml")
+        });
+        TierDirs {
+            vendor_d: env("MIOS_VENDOR_TOML_D").unwrap_or_else(|| under("usr/lib/mios/mios.d")),
+            host_d: env("MIOS_HOST_TOML_D").unwrap_or_else(|| beside(&host)),
+            user_d: env("MIOS_USER_TOML_D").unwrap_or_else(|| beside(&user)),
+            vendor,
+            host,
+            user,
+        }
+    }
+
+    fn below_user(&self) -> Vec<PathBuf> {
+        let mut paths = vec![self.vendor.clone()];
+        paths.extend(fragments(&self.vendor_d));
+        paths.push(self.host.clone());
+        paths.extend(fragments(&self.host_d));
+        paths
+    }
+
+    /// The person's own file and its drop-ins.
+    pub fn own(&self) -> Vec<PathBuf> {
+        let mut paths = vec![self.user.clone()];
+        paths.extend(fragments(&self.user_d));
+        paths
+    }
+
+    /// Every file that may hold settings, lowest first, whether it exists or not.
+    pub fn layer_paths(&self) -> Vec<PathBuf> {
+        let mut paths = self.below_user();
+        paths.extend(self.own());
+        paths
+    }
+}
+
+/// The `*.toml` files of a drop-in folder by name; a hidden file is never a layer.
+fn fragments(folder: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name.ends_with(".toml")
+        })
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// One settings file: None when there is none, TiersUnresolved when it cannot be read or parsed.
+pub fn read_layer(path: &Path) -> Result<Option<Value>, SaveError> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path).map_err(|_| SaveError::TiersUnresolved)?;
+    let mut layer = parse_toml(&text).ok_or(SaveError::TiersUnresolved)?;
+    rename_former_keys(&mut layer);
+    Ok(Some(layer))
+}
+
+fn parse_toml(text: &str) -> Option<Value> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    Some(py::from_toml(&toml::Value::Table(table)))
+}
+
+/// The layers in `paths` that can be read, merged.
+pub fn merge_layers(paths: Vec<PathBuf>) -> Value {
+    let mut data = json!({});
+    for path in paths {
+        if let Ok(Some(layer)) = read_layer(&path) {
+            deep_merge(&mut data, layer);
+        }
+    }
+    data
+}
+
+/// Lay `src` over `dst`; an empty string never replaces a value below it.
+pub fn deep_merge(dst: &mut Value, src: Value) {
+    match (dst, src) {
+        (Value::Object(dst), Value::Object(src)) => {
+            for (key, value) in src {
+                match dst.get_mut(&key) {
+                    Some(below) => deep_merge(below, value),
+                    None => {
+                        dst.insert(key, value);
+                    }
+                }
+            }
+        }
+        (dst, src) => {
+            if src != "" || dst.is_null() {
+                *dst = src;
+            }
+        }
+    }
+}
+
+/// `each` on every value a path names; `*` stands for every key of a table.
+fn at_each(value: &mut Value, path: &[&str], each: &mut impl FnMut(&mut Value)) {
+    let Some((part, rest)) = path.split_first() else {
+        return each(value);
+    };
+    let Some(table) = value.as_object_mut() else {
+        return;
+    };
+    if *part == "*" {
+        table
+            .values_mut()
+            .for_each(|inner| at_each(inner, rest, each));
+    } else if let Some(inner) = table.get_mut(*part) {
+        at_each(inner, rest, each);
+    }
+}
+
+/// The game's former name in one raw layer, before it is merged: a higher file with the old name still wins over a
+/// lower one with the new. The peer of mios-resolver's `merge::normalize_mons_layer`.
+fn rename_former_keys(layer: &mut Value) {
+    const NAMES: (&str, &str) = ("tamagotchi", "mons");
+    const PROGRAMS: (&str, &str) = ("mios-tamagotchi", "mios-mons");
+    const FILES: (&str, &str) = ("/usr/bin/mios-tamagotchi", "/usr/bin/mios-mons");
+    const LISTED: [((&str, &str), &str); 11] = [
+        (NAMES, "rust.categories.owners.*"),
+        (NAMES, "rust.categories.roles.*"),
+        (PROGRAMS, "rust.categories.binaries"),
+        (PROGRAMS, "rust.categories.*.binary"),
+        (PROGRAMS, "rust.categories.*.crates"),
+        (NAMES, "generation.walk.excluded_sections"),
+        (FILES, "keybindings.global.controller.nav.apps.mon.exe"),
+        (PROGRAMS, "build.native.windows_only"),
+        (PROGRAMS, "build.native.windows_shared"),
+        (PROGRAMS, "build.native.categories.*.binaries"),
+        (PROGRAMS, "build.native.aliases.*.binary"),
+    ];
+    for path in [&[][..], &["rust", "categories"][..]] {
+        at_each(layer, path, &mut |table| {
+            let Some(table) = table.as_object_mut() else {
+                return;
+            };
+            if let Some(mut former) = table.shift_remove(NAMES.0) {
+                if let Some(current) = table.shift_remove(NAMES.1) {
+                    deep_merge(&mut former, current);
+                }
+                table.insert(NAMES.1.into(), former);
+            }
+        });
+    }
+    for ((former, name), path) in LISTED {
+        let rename = |value: &mut Value| {
+            if value == former {
+                *value = name.into();
+            }
+        };
+        let path: Vec<&str> = path.split('.').collect();
+        at_each(layer, &path, &mut |value| match value {
+            Value::Array(rows) => rows.iter_mut().for_each(rename),
+            value => rename(value),
+        });
+    }
+    at_each(layer, &["terminal", "popups"], &mut |popups| {
+        for (key, value) in popups.as_object_mut().into_iter().flatten() {
+            let rest = value.as_str().and_then(|v| v.strip_prefix("tamagotchi."));
+            if let Some(rest) = rest.filter(|_| key.ends_with("_source")) {
+                *value = format!("mons.{rest}").into();
+            }
+        }
+    });
+}
+
+/// Every `[ports]` value from `[ports.categories]`: base + place in `members` * stride, and `pinned` as it is. It runs
+/// after the merge, so moving a category in any tier moves its ports.
+fn derive_ports(data: &mut Value) {
+    let Some(ports) = data.get_mut("ports").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(Value::Object(categories)) = ports.get("categories").cloned() else {
+        return;
+    };
+    let categories: BTreeMap<String, Value> = categories.into_iter().collect();
+    for category in categories.values().filter(|category| category.is_object()) {
+        let number = |key: &str, default| category.get(key).map_or(Some(default), py::int);
+        let (Some(base), Some(stride)) = (number("base", 0), number("stride", 1)) else {
+            continue;
+        };
+        for (place, member) in (0i64..).zip(category["members"].as_array().into_iter().flatten()) {
+            if let Some(name) = member.as_str().filter(|name| !name.is_empty()) {
+                let port = base.saturating_add(place.saturating_mul(stride));
+                ports.insert(name.into(), port.into());
+            }
+        }
+        for (name, port) in category["pinned"].as_object().into_iter().flatten() {
+            if let Some(port) = py::int(port) {
+                ports.insert(name.clone(), port.into());
+            }
+        }
+    }
+}
+
+/// Settings that widen what a service may run or who may reach it (`[settings_page].fixed`) stay as the shipped and the
+/// machine's own files have them, whatever a person's own file says.
+fn keep_fixed(data: &mut Value, tiers: &TierDirs) {
+    fn fixed_paths(data: &Value) -> Vec<String> {
+        let named = section(data, "settings_page")["fixed"].clone();
+        let named = named.as_array().into_iter().flatten();
+        std::iter::once("settings_page")
+            .chain(named.filter_map(Value::as_str).filter(|n| !n.is_empty()))
+            .map(str::to_owned)
+            .collect()
+    }
+    /// The layer sets it, or puts a value in place of a table on the way to it.
+    fn touches(layer: &Value, dotted: &str) -> bool {
+        let mut node = layer;
+        for part in dotted.split('.') {
+            match node.as_object().map(|table| table.get(part)) {
+                None => return true,
+                Some(None) => return false,
+                Some(Some(inner)) => node = inner,
+            }
+        }
+        true
+    }
+    let names = fixed_paths(data);
+    let set_above = tiers
+        .own()
+        .iter()
+        .filter_map(|path| read_layer(path).ok()?)
+        .any(|layer| names.iter().any(|name| touches(&layer, name)));
+    if !set_above {
+        return;
+    }
+    let trusted = merge_layers(tiers.below_user());
+    for dotted in fixed_paths(&trusted) {
+        let want = dotted_get(&trusted, &dotted);
+        let (parents, leaf) = dotted.rsplit_once('.').unwrap_or(("", &dotted));
+        let mut node = Some(&mut *data);
+        for part in parents.split('.').filter(|part| !part.is_empty()) {
+            node = node.and_then(|table| {
+                let table = table.as_object_mut()?;
+                if want.is_some() && !table.get(part).is_some_and(Value::is_object) {
+                    table.insert(part.into(), json!({}));
+                }
+                table.get_mut(part)
+            });
+        }
+        let Some(table) = node.and_then(Value::as_object_mut) else {
+            continue;
+        };
+        match want {
+            Some(value) => {
+                table.insert(leaf.into(), value.clone());
+            }
+            None => {
+                table.shift_remove(leaf);
+            }
+        }
+    }
+}
+
+fn dotted_get<'a>(data: &'a Value, dotted: &str) -> Option<&'a Value> {
+    dotted
+        .split('.')
+        .try_fold(data, |node, part| node.as_object()?.get(part))
+}
+
+fn dotted_table<'a>(
+    data: &'a mut Value,
+    dotted: &str,
+) -> Option<(&'a mut Map<String, Value>, String)> {
+    let (parents, leaf) = match dotted.rsplit_once('.') {
+        Some((parents, leaf)) => (Some(parents), leaf),
+        None => (None, dotted),
+    };
+    let node = parents
+        .into_iter()
+        .flat_map(|parents| parents.split('.'))
+        .try_fold(data, |node, part| node.as_object_mut()?.get_mut(part))?;
+    Some((node.as_object_mut()?, leaf.to_owned()))
+}
+
+// ---- TOML text --------------------------------------------------------------------------------
+
+fn quote_key(key: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if !key.is_empty() && key.chars().all(bare) {
+        return key.to_owned();
+    }
+    quote(key)
+}
+
+fn quote(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            c if c != '\t' && c.is_ascii_control() => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A value in TOML's inline syntax.
+pub fn toml_inline(value: &Value) -> String {
+    match value {
+        Value::Null => "nan".into(), // JSON has no other way to hold a TOML float that is no number
+        Value::Bool(on) => on.to_string(),
+        Value::Number(_) => py::repr(value),
+        Value::String(text) => quote(text),
+        Value::Array(rows) => {
+            let rows: Vec<_> = rows.iter().map(toml_inline).collect();
+            format!("[{}]", rows.join(", "))
+        }
+        Value::Object(rows) => {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(key, value)| format!("{} = {}", quote_key(key), toml_inline(value)))
+                .collect();
+            format!("{{ {} }}", rows.join(", "))
+        }
+    }
+}
+
+/// A configuration as TOML, keys in order: plain values, then tables, then arrays of tables.
+pub fn to_toml(data: &Value) -> String {
+    fn write(data: &Value, prefix: &str) -> String {
+        let sorted: BTreeMap<&String, &Value> = data.as_object().into_iter().flatten().collect();
+        let of_tables = |value: &Value| value.get(0).is_some_and(Value::is_object);
+        let name = |key: &str| match prefix {
+            "" => quote_key(key),
+            prefix => format!("{prefix}.{}", quote_key(key)),
+        };
+        let mut lines = Vec::new();
+        for (key, value) in &sorted {
+            if !value.is_object() && !value.is_null() && !of_tables(value) {
+                lines.push(format!("{} = {}", quote_key(key), toml_inline(value)));
+            }
+        }
+        for (key, value) in sorted.iter().filter(|(_, value)| value.is_object()) {
+            let name = name(key);
+            lines.push(format!("\n[{name}]"));
+            lines.push(write(value, &name));
+        }
+        for (key, value) in sorted.iter().filter(|(_, value)| of_tables(value)) {
+            let name = name(key);
+            for row in value.as_array().into_iter().flatten() {
+                lines.push(format!("\n[[{name}]]"));
+                lines.push(write(row, &name));
+            }
+        }
+        lines.join("\n")
+    }
+    write(data, "")
+}
+
+// ---- checking a posted configuration -----------------------------------------------------------
+
+/// Why this TOML must not replace the settings; empty when it may.
+pub fn validate_config(app: &App, toml_text: &str, live: Option<&Value>) -> Vec<String> {
+    let limit = py::int(&section(&merged(app), "portal")["config_max_body_bytes"]);
+    let Some(limit) = limit.and_then(|limit| usize::try_from(limit).ok()) else {
+        crate::warning!("Portal configuration safety cap unavailable");
+        return vec!["[portal].config_max_body_bytes did not resolve".into()];
+    };
+    if toml_text.len() > limit {
+        return vec![format!(
+            "Config too large: {} bytes exceeds the {limit}-byte safety cap ([portal].config_max_body_bytes).",
+            toml_text.len()
+        )];
+    }
+    let Some(parsed) = parse_toml(toml_text) else {
+        crate::warning!("Configuration TOML parse failed");
+        return vec!["Invalid TOML syntax".into()];
+    };
+    let filled = |data: &Value, name: &str| data[name].as_object().is_some_and(|t| !t.is_empty());
+    let mut errors = Vec::new();
+    for name in ["identity", "ports"] {
+        if live.is_some_and(|live| filled(live, name)) && !filled(&parsed, name) {
+            errors.push(format!(
+                "Refusing to drop critical [{name}] section -- it is present in the live config and losing it bricks \
+                 the deploy."
+            ));
+        }
+    }
+    let user = parsed["identity"].get("mios_user");
+    if user.is_some_and(|user| user.as_str().is_none_or(|user| user.trim().is_empty())) {
+        errors.push("[identity].mios_user must be a non-empty string.".into());
+    }
+    for (key, value) in parsed["ports"].as_object().into_iter().flatten() {
+        if key == "stack_id" || value.is_object() || value.is_array() {
+            continue;
+        }
+        match value.as_i64() {
+            None => errors.push(format!("[ports].{key} must be an integer 1-65535.")),
+            Some(1..=65535) => {}
+            Some(_) => errors.push(format!("[ports].{key} is out of the valid 1-65535 range.")),
+        }
+    }
+    errors
+}
+
+/// `section.key` -> the line, from 1, that sets it.
+fn key_lines(toml_text: &str) -> HashMap<String, usize> {
+    static HEADER: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$"));
+    static KEY: LazyLock<Regex> = LazyLock::new(|| regex(r#"^([A-Za-z0-9_.\-"]+)\s*="#));
+    let (mut lines, mut table) = (HashMap::new(), String::new());
+    for (number, line) in (1..).zip(toml_text.lines()) {
+        let line = line.trim();
+        if let Some(found) = HEADER.captures(line) {
+            table = found[1].replace(['"', ' '], "");
+            lines.entry(table.clone()).or_insert(number);
+        } else if let Some(found) = KEY.captures(line) {
+            let key = found[1].replace('"', "");
+            let path = if table.is_empty() {
+                key
+            } else {
+                format!("{table}.{key}")
+            };
+            lines.entry(path).or_insert(number);
+        }
+    }
+    lines
+}
+
+/// Every value of the wrong type or range, as `{field, line, message}`: a port is 1-65535, `[identity].mios_user` is not
+/// empty, and any other plain value keeps the type of the one it replaces.
+pub fn config_field_errors(toml_text: &str, live: Option<&Value>) -> Vec<Value> {
+    fn kind(value: &Value) -> Option<&'static str> {
+        match value {
+            Value::Bool(_) => Some("boolean"),
+            Value::Number(number) if number.is_f64() => Some("number"),
+            Value::Number(_) => Some("integer"),
+            Value::String(_) => Some("string"),
+            _ => None,
+        }
+    }
+    fn walk(node: &Value, live: Option<&Value>, prefix: &str, wrong: &mut Vec<(String, String)>) {
+        for (key, value) in node.as_object().into_iter().flatten() {
+            let path = match prefix {
+                "" => key.clone(),
+                prefix => format!("{prefix}.{key}"),
+            };
+            let old = live.and_then(|live| live.as_object()?.get(key));
+            if value.is_object() {
+                walk(value, old, &path, wrong);
+                continue;
+            }
+            let (is, was) = (kind(value), old.and_then(kind));
+            let message = if prefix == "ports" && path != "ports.stack_id" && !value.is_array() {
+                match value.as_i64() {
+                    None => "must be an integer 1-65535".into(),
+                    Some(1..=65535) => continue,
+                    Some(_) => "is out of the valid 1-65535 range".into(),
+                }
+            } else if path == "identity.mios_user" {
+                if value.as_str().is_some_and(|user| !user.trim().is_empty()) {
+                    continue;
+                }
+                "must be a non-empty string".into()
+            } else {
+                match (is, was) {
+                    (Some("integer"), Some("number")) => continue,
+                    (Some(is), Some(was)) if is != was => format!("must be a {was}, not a {is}"),
+                    _ => continue,
+                }
+            };
+            wrong.push((path, message));
+        }
+    }
+    let Some(parsed) = parse_toml(toml_text) else {
+        return Vec::new(); // validate_config refuses the syntax
+    };
+    let lines = key_lines(toml_text);
+    let mut wrong = Vec::new();
+    walk(&parsed, live, "", &mut wrong);
+    wrong
+        .into_iter()
+        .map(|(field, message)| {
+            let above = field.rsplit_once('.').map_or(field.as_str(), |(at, _)| at);
+            let line = lines.get(&field).or_else(|| lines.get(above));
+            json!({"field": field, "line": line, "message": message})
+        })
+        .collect()
+}
+
+/// The TOML of a posted configuration: the body itself, or `{"toml": "<text>"}`; None when it is neither.
+pub fn portal_post_toml(content_type: &str, body: &[u8]) -> Option<String> {
+    let kind = content_type.split(';').next().unwrap_or_default().trim();
+    if !kind.eq_ignore_ascii_case("application/json") {
+        return String::from_utf8(body.to_vec()).ok();
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(envelope) => Some(envelope.get("toml")?.as_str()?.to_owned()),
+        Err(error) => {
+            crate::warning!("Invalid JSON posted to /portal/config: {error}");
+            None
+        }
+    }
+}
+
+// ---- secrets in a served configuration ----------------------------------------------------------
+
+/// What stands in place of a secret in a served configuration.
+pub const REDACTED: &str = "<redacted>";
+
+/// A copy with every secret hidden: the known keys, each `[security.secret_keys].paths` path, then every key named in
+/// its `keys`.
+pub fn redact_secrets(data: &Value) -> Value {
+    /// An array of tables on the way applies the rest of the path to each row; nothing is created.
+    fn hide_path(node: &mut Value, dotted: &str) {
+        if let Value::Array(rows) = node {
+            return rows.iter_mut().for_each(|row| hide_path(row, dotted));
+        }
+        let (part, rest) = match dotted.split_once('.') {
+            Some((part, rest)) => (part, Some(rest)),
+            None => (dotted, None),
+        };
+        match (node.as_object_mut().and_then(|t| t.get_mut(part)), rest) {
+            (Some(inner), Some(rest)) => hide_path(inner, rest),
+            (Some(inner), None) => *inner = REDACTED.into(),
+            (None, _) => {}
+        }
+    }
+    fn hide_keys(node: &mut Value, secret: &[&str]) {
+        match node {
+            Value::Array(rows) => rows.iter_mut().for_each(|row| hide_keys(row, secret)),
+            Value::Object(rows) => {
+                for (key, value) in rows {
+                    let named = |name: &&str| {
+                        let short = name.strip_prefix("MIOS_");
+                        name.eq_ignore_ascii_case(key)
+                            || short.is_some_and(|short| short.eq_ignore_ascii_case(key))
+                    };
+                    if key == "keys" && value.is_array() {
+                        continue; // the list of names itself
+                    }
+                    if secret.iter().any(named) {
+                        *value = REDACTED.into();
+                    } else {
+                        hide_keys(value, secret);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = data.clone();
+    let named = section(data, "security.secret_keys");
+    let texts = |key: &str| -> Vec<&str> {
+        let rows = named[key].as_array().into_iter().flatten();
+        rows.filter_map(Value::as_str).collect()
+    };
+    for (table, key) in [
+        ("portal", "password"),
+        ("portal", "secret"),
+        ("ai", "api_key"),
+    ] {
+        if data[table].is_object() {
+            hide_path(&mut out, &format!("{table}.{key}"));
+        }
+    }
+    for path in texts("paths").into_iter().filter(|path| !path.is_empty()) {
+        hide_path(&mut out, path);
+    }
+    hide_keys(&mut out, &texts("keys"));
+    out
+}
+
+fn has_redacted(value: &Value) -> bool {
+    match value {
+        Value::Object(rows) => rows.values().any(has_redacted),
+        Value::Array(rows) => rows.iter().any(has_redacted),
+        value => value == REDACTED,
+    }
+}
+
+/// An array with a hidden value must come back exactly as it was served: after an edit its places no longer say which
+/// secret belongs where.
+fn redacted_arrays_match(posted: &Value, served: Option<&Value>) -> bool {
+    match posted {
+        Value::Array(_) => !has_redacted(posted) || served == Some(posted),
+        Value::Object(rows) => rows.iter().all(|(key, value)| {
+            redacted_arrays_match(
+                value,
+                served.and_then(|served| served.as_object()?.get(key)),
+            )
+        }),
+        _ => true,
+    }
+}
+
+/// Every hidden value takes back the one at its path in `live`; None, to be left out, where there is none.
+fn restore_redacted(posted: Value, live: Option<&Value>) -> Option<Value> {
+    Some(match posted {
+        Value::Object(rows) => rows
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let below = live.and_then(|live| live.as_object()?.get(&key));
+                Some((key, restore_redacted(value, below)?))
+            })
+            .collect(),
+        Value::Array(rows) => (0..)
+            .zip(rows)
+            .filter_map(|(place, value)| {
+                restore_redacted(
+                    value,
+                    live.and_then(|live| live.as_array()?.get::<usize>(place)),
+                )
+            })
+            .collect(),
+        value if value == REDACTED => return live.cloned(),
+        value => value,
+    })
+}
+
+// ---- the operator's switches ---------------------------------------------------------------------
+
+/// `{dotted: bool}`: the `[security.operator_tier]` switches as root acts on them, from the file root publishes; empty
+/// while it cannot be read.
+pub fn operator_toggles_view(data: &Value) -> Map<String, Value> {
+    let path = py::str_or_empty(&section(data, "paths")["run_operator_toggles"]);
+    let view = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let Some(Value::Object(mut view)) = view else {
+        return Map::new();
+    };
+    view.retain(|_, value| value.is_boolean());
+    view
+}
+
+/// A copy that shows each published switch wherever its table exists.
+pub fn overlay_operator_toggles(data: &Value) -> Value {
+    let mut out = data.clone();
+    for (dotted, value) in operator_toggles_view(data) {
+        if let Some((table, leaf)) = dotted_table(&mut out, &dotted) {
+            table.insert(leaf, value);
+        }
+    }
+    out
+}
+
+/// The dotted keys a pattern names where `base` has their tables; `*` stands for every table there.
+fn expand_toggle(base: &Value, pattern: &str) -> Vec<String> {
+    let (parents, leaf) = pattern.rsplit_once('.').unwrap_or(("", pattern));
+    let mut found = vec![(String::new(), base)];
+    for part in parents.split('.').filter(|_| !parents.is_empty()) {
+        found = found
+            .into_iter()
+            .flat_map(|(prefix, node)| {
+                let mut tables: Vec<_> = node
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, inner)| inner.is_object() && (part == "*" || *name == part))
+                    .map(|(name, inner)| (format!("{prefix}{name}."), inner))
+                    .collect();
+                tables.sort_by(|a, b| a.0.cmp(&b.0));
+                tables
+            })
+            .collect();
+    }
+    found
+        .into_iter()
+        .map(|(prefix, _)| format!("{prefix}{leaf}"))
+        .collect()
+}
+
+/// The `[security.operator_tier]` keys this save changes, for the root helper. A typed credential is taken out of
+/// `data`, so it never lands in this account's own file. A switch counts when it differs from what root acts on, and
+/// stays, so the Portal shows what was saved. The shipped and the machine's files alone say which keys these are.
+fn take_operator_tier(
+    data: &mut Value,
+    base: &Value,
+    live: Option<&Value>,
+) -> BTreeMap<String, Value> {
+    let policy = section(base, "security.operator_tier");
+    let listed = |key: &str| -> Vec<String> {
+        let rows = policy[key].as_array().into_iter().flatten();
+        rows.map(py::str).collect()
+    };
+    let mut updates = BTreeMap::new();
+    for dotted in listed("values") {
+        let typed = dotted_table(data, &dotted).and_then(|(table, leaf)| table.shift_remove(&leaf));
+        if let Some(Value::String(text)) = typed {
+            if !text.is_empty() && text != REDACTED {
+                updates.insert(dotted, text.into());
+            }
+        }
+    }
+    let Some(live) = live else {
+        return updates;
+    };
+    let acted = operator_toggles_view(base);
+    for dotted in listed("toggles")
+        .iter()
+        .flat_map(|pattern| expand_toggle(base, pattern))
+    {
+        let value = dotted_get(data, &dotted).filter(|value| value.is_boolean());
+        if value.is_some() && value != acted.get(&dotted).or_else(|| dotted_get(live, &dotted)) {
+            updates.extend(value.cloned().map(|value| (dotted, value)));
+        }
+    }
+    updates
+}
+
+/// `mios_credentials.inbox_submit()`: queue the keys for the root helper, proved by the Portal's login.
+fn inbox_submit(
+    _base: &Value,
+    _updates: &BTreeMap<String, Value>,
+    _proof: &str,
+) -> Result<String, String> {
+    Err("the credential inbox is not ported yet".into())
+}
+
+// ---- saving a person's settings -------------------------------------------------------------------
+
+/// Why a save was refused; nothing was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// The files a save is compared with, or takes its hidden values from, did not resolve.
+    TiersUnresolved,
+    /// An array with hidden values was edited.
+    AmbiguousRedactedArray,
+    Failed(String),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SaveError::TiersUnresolved => {
+                "Refusing the save: the current config did not resolve, so it cannot be diffed or its <redacted> \
+                 markers restored; nothing was written"
+            }
+            SaveError::AmbiguousRedactedArray => {
+                "Refusing the save: a redacted array was edited or cannot be matched to its destination layer. Reload \
+                 or supply explicit values; nothing was written."
+            }
+            SaveError::Failed(why) => why,
+        })
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// What applies without the person's own files. An error rather than a gap: an empty base would copy every tier upward.
+pub fn lower_tiers(tiers: &TierDirs) -> Result<Value, SaveError> {
+    let mut base = json!({});
+    for path in tiers.below_user() {
+        if let Some(layer) = read_layer(&path)? {
+            deep_merge(&mut base, layer);
+        }
+    }
+    derive_ports(&mut base); // the posted ports are derived as well
+    Ok(base)
+}
+
+/// What `new` sets that `base` does not have or has otherwise.
+fn difference(new: &Value, base: &Value) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (key, value) in new.as_object().into_iter().flatten() {
+        match base.get(key) {
+            Some(below) if value.is_object() && below.is_object() => {
+                let inner = difference(value, below);
+                if !inner.is_empty() {
+                    out.insert(key.clone(), inner.into());
+                }
+            }
+            Some(below) if below == value => {}
+            _ => {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    out
+}
+
+/// `delta` without the values that are in use already and come from elsewhere (the environment, a drop-in): saving the
+/// whole configuration would copy them into the person's file.
+fn only_saved_here(
+    delta: Map<String, Value>,
+    live: Option<&Value>,
+    own: Option<&Value>,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (key, value) in delta {
+        let used = live.and_then(|live| live.as_object()?.get(&key));
+        let mine = own.and_then(|own| own.as_object()?.get(&key));
+        match value {
+            Value::Object(inner) if used.is_some_and(Value::is_object) => {
+                let inner = only_saved_here(inner, used, mine);
+                if !inner.is_empty() {
+                    out.insert(key, inner.into());
+                }
+            }
+            value if mine.is_some() || used != Some(&value) => {
+                out.insert(key, value);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Write what `data` changes over the shipped and the machine's settings to the person's own file, in one step.
+///
+/// Hidden values come back from the tiers below plus that file, so each secret stays in its own layer. `live` is the
+/// configuration in use, None when it did not load. A changed operator credential or switch is queued for the root
+/// helper, proved by `proof`, the password the Portal session signed in with; a queue that fails refuses the whole save.
+/// It reads and parses files: not for the async threads. One save at a time: the caller holds the lock under which it
+/// compared the settings with what the person had loaded.
+pub fn write_user_config(
+    app: &App,
+    data: &Value,
+    live: Option<&Value>,
+    proof: &str,
+) -> Result<(), SaveError> {
+    let tiers = TierDirs::of(app);
+    let base = lower_tiers(&tiers)?;
+    let own = read_layer(&tiers.user);
+    let mut data = data.clone();
+    let queued = take_operator_tier(&mut data, &base, live);
+    if has_redacted(&data) {
+        let unread = tiers.own().iter().any(|path| read_layer(path).is_err());
+        if live.is_none() || unread {
+            return Err(SaveError::TiersUnresolved);
+        }
+        let mut kept = base.clone();
+        if let Ok(Some(own)) = &own {
+            deep_merge(&mut kept, own.clone());
+        }
+        if !redacted_arrays_match(&data, Some(&redact_secrets(&kept))) {
+            return Err(SaveError::AmbiguousRedactedArray);
+        }
+        data = restore_redacted(data, Some(&kept)).unwrap_or_default();
+    }
+    let own = own.ok().flatten();
+    let delta = only_saved_here(difference(&data, &base), live, own.as_ref());
+
+    let failed = |error: std::io::Error| SaveError::Failed(error.to_string());
+    let folder = tiers.user.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(folder).map_err(failed)?;
+    // Mode 0600 from the start, and removed again unless it takes the place of the settings.
+    let mut file = tempfile::NamedTempFile::new_in(folder).map_err(failed)?;
+    file.write_all(to_toml(&delta.into()).as_bytes())
+        .map_err(failed)?;
+    if !queued.is_empty() {
+        let keys = queued.keys().cloned().collect::<Vec<_>>().join(", ");
+        match inbox_submit(&base, &queued, proof) {
+            Ok(name) => crate::info!("Queued {keys} for the operator tier (request {name})"),
+            Err(why) => {
+                crate::error!(
+                    "Refusing the save: the operator-tier keys ({keys}) could not be queued for the root helper"
+                );
+                return Err(SaveError::Failed(why));
+            }
+        }
+    }
+    file.persist(&tiers.user).map_err(|e| failed(e.error))?;
+    reload(app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PORTS: &str = "[ports]\nagent_pipe = 8640\nhermes = 9\nstack_id = 1\nmcp = 8650\n";
+
+    #[test]
+    fn values_come_from_the_environment_then_the_file_then_the_default() {
+        let app = App::for_test(
+            "[t]\na = 0\nb = 'x'\nc = '2.5'\non = 'yes'\nurl = '${HOST}/$HOST/${NONE}'\n",
+            &[
+                ("A", "'7'"),
+                ("BAD", "x"),
+                ("HOST", "h"),
+                ("EMPTY", ""),
+                ("RAW", " ${X} "),
+            ],
+        );
+        let t = toml_section(&app, "t");
+        assert_eq!(t["url"], "h/h/${NONE}");
+        assert_eq!(cfg_num(&app, &t, "A", "a", 5), 7);
+        assert_eq!(cfg_num(&app, &t, "BAD", "a", 5), 0);
+        assert_eq!(cfg_num(&app, &t, "NONE", "b", 5), 5);
+        assert_eq!(cfg_num(&app, &t, "EMPTY", "c", 1.0), 2.5);
+        assert!(cfg_bool(&app, &t, "NONE", "on", false) && !cfg_num(&app, &t, "NONE", "on", true));
+        assert_eq!(env_str(&app, "EMPTY", "d"), "");
+        assert_eq!(env_str(&app, "NONE", "'d'"), "'d'");
+        assert_eq!(effective_env(&app, "RAW"), "");
+        assert_eq!(toml_section(&app, "t.a"), json!({}));
+    }
+
+    #[test]
+    fn a_port_resolves_or_names_the_setting() {
+        let env = [
+            ("MIOS_PORTS_AGENT_PIPE", "${MIOS_X}"),
+            ("MIOS_PORT_AGENT_PIPE", "70000"),
+        ];
+        assert_eq!(agent_pipe_port(&App::for_test(PORTS, &env)), Ok(18640));
+        let named = App::for_test(PORTS, &[("MIOS_PORT_AGENT_PIPE", "81")]);
+        assert_eq!(agent_pipe_port(&named), Ok(81));
+        assert_eq!(
+            agent_pipe_port(&App::for_test("", &[])).unwrap_err().to_string(),
+            "error: ports.agent_pipe is missing or not a valid TCP port\n  --> mios.toml [ports].agent_pipe\n  help: \
+             set [ports].agent_pipe in mios.toml or export MIOS_PORTS_AGENT_PIPE"
+        );
+    }
+
+    #[test]
+    fn constants_fall_back_in_order_and_bad_ones_stop_the_server() {
+        let app = App::for_test(
+            &format!("{PORTS}[routing]\nrouter_ctx = 1000\nprefilter_conversational_bypass_mode = 'off'\n[ai]\nagent_model = 'MiOS AI'\n[dispatch]\nn = 0\n"),
+            &[
+                ("MIOS_AI_MODEL", "m"),
+                ("MIOS_PORTS_LLM_LIGHT", "81"),
+                ("MIOS_AGENT_PIPE_BACKEND_LIGHT", "on"),
+                ("MIOS_ROUTER_CTX", "many"),
+                ("MIOS_REFINE_ENDPOINT", "http://r/"),
+            ],
+        );
+        let config = app.part::<Config>();
+        assert_eq!(config.check(), Ok(()));
+        assert_eq!((config.port, config.mcp_server_port), (18640, Some(8650)));
+        assert_eq!(
+            (&*config.backend, config.backend_is_light),
+            ("http://localhost:81/v1", true)
+        );
+        assert_eq!((&*config.refine_model, &*config.router_model), ("m", "m"));
+        assert_eq!(config.refine_endpoint, "http://r");
+        assert_eq!(config.prefilter_classify_input_chars, 500);
+        assert_eq!(config.prefilter_conversational_bypass_mode, "off");
+        let hosts = ["localhost:81", "localhost:8720"].map(String::from);
+        assert_eq!(config.auth_hostports, HashSet::from(hosts));
+        assert_eq!(dispatch_num(&app, "NONE", "n", 4), 0);
+        assert!(is_agent_alias(&app, "mios_ai") && !is_agent_alias(&app, "m"));
+
+        let bad = App::for_test(PORTS, &[("MIOS_REFINE_ATTEMPTS", "two")]);
+        assert!(bad.part::<Config>().check().is_err());
+        assert!(App::for_test("", &[]).part::<Config>().check().is_err());
+    }
+
+    #[test]
+    fn a_posted_configuration_is_checked_with_the_line_of_each_error() {
+        let app = App::for_test("[portal]\nconfig_max_body_bytes = 99\n", &[]);
+        let live =
+            json!({"identity": {"mios_user": "u"}, "ports": {"a": 1}, "x": {"on": true, "f": 1.5}});
+        let posted = "[identity]\nmios_user = ' '\n[ports]\na = 0\nb = true\nstack_id = 0\n[x]\non = 1\nf = 2\n";
+        assert_eq!(
+            validate_config(&app, posted, Some(&live)),
+            [
+                "[identity].mios_user must be a non-empty string.",
+                "[ports].a is out of the valid 1-65535 range.",
+                "[ports].b must be an integer 1-65535."
+            ]
+        );
+        assert_eq!(
+            Value::from(config_field_errors(posted, Some(&live))),
+            json!([
+                {"field": "identity.mios_user", "line": 2, "message": "must be a non-empty string"},
+                {"field": "ports.a", "line": 4, "message": "is out of the valid 1-65535 range"},
+                {"field": "ports.b", "line": 5, "message": "must be an integer 1-65535"},
+                {"field": "x.on", "line": 8, "message": "must be a boolean, not a integer"}
+            ])
+        );
+        assert_eq!(validate_config(&app, "", Some(&live)).len(), 2);
+        assert_eq!(
+            validate_config(&app, "a = [", None),
+            ["Invalid TOML syntax"]
+        );
+        assert!(
+            validate_config(&app, &" ".repeat(100), None)[0].starts_with("Config too large: 100")
+        );
+        assert_eq!(validate_config(&App::for_test("", &[]), "", None).len(), 1);
+        let post = |kind, body: &str| portal_post_toml(kind, body.as_bytes());
+        assert_eq!(post("text/plain", "a = 1").as_deref(), Some("a = 1"));
+        assert_eq!(
+            post("Application/JSON; q", r#"{"toml": "a"}"#).as_deref(),
+            Some("a")
+        );
+        assert_eq!(post("application/json", r#"{"toml": 1}"#), None);
+    }
+
+    #[test]
+    fn toml_text_round_trips() {
+        let text = "a = \"q\\\"\\\\\\n\\u0007\"\nf = 1e+16\n\n[t]\nl = [[1, 2.5], [{ \"b c\" = true }]]\n\n[t.u]\n\n\n[[r]]\nn = 1\n\n[[r]]\n";
+        let data = parse_toml(text).unwrap();
+        assert_eq!(to_toml(&data), text);
+    }
+
+    const VENDOR: &str = r#"
+[identity]
+username = "user"
+default_password = "shipped"
+[portal]
+password = "shipped-pw"
+[ports.categories.agent]
+base = 8700
+stride = 10
+members = ["agent_pipe", "prefilter"]
+[security.secret_keys]
+keys = ["MIOS_GITHUB_TOKEN"]
+paths = ["identity.default_password"]
+[security.operator_tier]
+values = ["identity.default_password"]
+toggles = ["serve.*.enabled"]
+[settings_page]
+fixed = ["security.secret_keys"]
+[serve.web]
+enabled = false
+[[remotes]]
+name = "a"
+github_token = "s1"
+[tamagotchi]
+zoom = 1
+"#;
+
+    struct Place {
+        folder: tempfile::TempDir,
+        app: Arc<App>,
+    }
+
+    /// The shipped file above and a person's own.
+    fn install(own: &str) -> Place {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        std::fs::write(file("vendor.toml"), VENDOR).unwrap();
+        std::fs::write(file("own.toml"), own).unwrap();
+        let env = [
+            ("MIOS_VENDOR_TOML", file("vendor.toml")),
+            ("MIOS_VENDOR_TOML_D", file("none")),
+            ("MIOS_HOST_TOML", String::new()),
+            ("MIOS_HOST_TOML_D", file("none")),
+            ("MIOS_USER_TOML", file("own.toml")),
+        ];
+        let env = env.each_ref().map(|(key, value)| (*key, value.as_str()));
+        let app = App::for_test("", &env);
+        Place { folder, app }
+    }
+
+    impl Place {
+        fn own(&self) -> String {
+            std::fs::read_to_string(self.folder.path().join("own.toml")).unwrap()
+        }
+        fn in_use(&self) -> Value {
+            let tiers = TierDirs::of(&self.app);
+            let mut data = merge_layers(tiers.layer_paths());
+            keep_fixed(&mut data, &tiers);
+            derive_ports(&mut data);
+            data
+        }
+        fn save(&self, posted: &Value) -> Result<(), SaveError> {
+            write_user_config(&self.app, posted, Some(&self.in_use()), "login")
+        }
+    }
+
+    #[test]
+    fn a_person_cannot_change_what_only_root_decides() {
+        let place = install("[security.secret_keys]\nkeys = []\npaths = []\n[mons]\nzoom = 2\n");
+        let live = place.in_use();
+        assert_eq!(
+            live["security"]["secret_keys"]["keys"],
+            json!(["MIOS_GITHUB_TOKEN"])
+        );
+        assert_eq!(
+            (&live["mons"], &live["ports"]["prefilter"]),
+            (&json!({"zoom": 2}), &json!(8710))
+        );
+        let served = to_toml(&redact_secrets(&live));
+        for secret in ["shipped", "s1"] {
+            assert!(!served.contains(secret), "{served}");
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_only_what_changed_and_each_secret_in_its_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = install("[portal]\npassword = \"mine\"\n");
+        let mut posted = redact_secrets(&place.in_use());
+        assert_eq!(posted["portal"]["password"], REDACTED);
+        posted["identity"]["username"] = "new".into();
+        posted["orphan"] = json!({"github_token": REDACTED, "n": 1});
+        place.save(&posted).unwrap();
+        assert_eq!(
+            parse_toml(&place.own()).unwrap(),
+            json!({"identity": {"username": "new"}, "orphan": {"n": 1}, "portal": {"password": "mine"}})
+        );
+        let mode = std::fs::metadata(place.folder.path().join("own.toml")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_refused_save_writes_nothing() {
+        let place = install("[portal]\npassword = \"mine\"\n");
+        let before = place.own();
+        let served = redact_secrets(&place.in_use());
+        let mut renamed = served.clone();
+        renamed["remotes"][0]["name"] = "b".into();
+        assert_eq!(place.save(&renamed), Err(SaveError::AmbiguousRedactedArray));
+        let mut typed = served.clone();
+        typed["identity"]["default_password"] = "typed".into();
+        assert!(
+            matches!(place.save(&typed), Err(SaveError::Failed(why)) if !why.contains("typed"))
+        );
+        let unloaded = write_user_config(&place.app, &served, None, "login");
+        assert_eq!(unloaded, Err(SaveError::TiersUnresolved));
+        std::fs::write(place.folder.path().join("vendor.toml"), "[a\n").unwrap();
+        assert_eq!(
+            place.save(&json!({"a": 1})),
+            Err(SaveError::TiersUnresolved)
+        );
+        assert_eq!(place.own(), before);
+        assert_eq!(std::fs::read_dir(place.folder.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn switches_show_and_compare_with_what_root_acts_on() {
+        let place = install("");
+        let published = place.folder.path().join("toggles.json");
+        std::fs::write(
+            &published,
+            r#"{"serve.web.enabled": true, "no.table": true, "x": 1}"#,
+        )
+        .unwrap();
+        let mut base = redact_secrets(&place.in_use());
+        base["paths"] = json!({"run_operator_toggles": published});
+        let shown = overlay_operator_toggles(&base);
+        assert_eq!(shown["serve"]["web"]["enabled"], true);
+        assert!(shown.get("no").is_none());
+        assert!(take_operator_tier(&mut shown.clone(), &base, Some(&base)).is_empty());
+        let off = take_operator_tier(&mut base.clone(), &base, Some(&base));
+        assert_eq!(
+            off,
+            BTreeMap::from([("serve.web.enabled".into(), json!(false))])
+        );
+    }
+}
