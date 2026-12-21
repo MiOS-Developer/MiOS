@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from mios_pipe.routing import portal_assets
+from mios_pipe.routing.portal_glyphs_generated import MIC_ACTIVE_GLYPH
 
 Json = dict[str, Any]
 
@@ -257,6 +258,7 @@ _PAGE_CSS = (
     "body[data-wide] #bar #more button{background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
     "#mic{color:var(--c-bad);align-self:center;padding:0 var(--mh-sp-4)}"
+    "#mic svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);vertical-align:middle}"
     "#kbd{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:var(--mh-fs-lg)}"
     "#files{display:none}"
     # View-only embed (a live tile on another Portal page of this origin): the stream only, no input reaches it, and a
@@ -650,7 +652,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
             '<button type="button" id="full" hidden>Full screen</button></div>'
-            '<span id="mic" hidden role="status">&#9679; Microphone</span></nav>'
+            '<span id="mic" hidden role="status">' + MIC_ACTIVE_GLYPH + ' Microphone</span></nav>'
             '<textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the desktop"></textarea>'
             '<input type="file" id="files" multiple>'
             '<script src="/portal/osk.js"></script>'

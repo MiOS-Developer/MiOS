@@ -2,6 +2,7 @@
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/mesh.ts (the Overview of all machines), /usr/lib/mios/ts/portal/app.ts
 // AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, renderChatOff, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderJoin, renderDesktopOptions, renderAddresses, renderIdeTiles, renderMachines, renderPeer, renderSection, renderBlockedFrame
 
+import { applicationGlyph } from "./application-glyphs-generated.ts";
 import type { AppTile, DesktopAddress, DesktopOption, HostRow, HostStats, IdeTile, Link, NavItem, Tone, UnitRow, View } from "./facts.ts";
 import type { Place } from "./links.ts";
 import { routeHref } from "./links.ts";
@@ -206,10 +207,11 @@ export function renderShell(view: View, place: Place): string {
     '<div data-peer-state></div><div class="mh-frame" data-peer-frame hidden></div></section>' +
     '<div class="mh-foot" data-foot></div></main>' +
     '<nav class="mh-portal-dock mios-glass" aria-label="Portal quick actions">' +
-    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"><span>Menu</span></button>' +
-    '<button type="button" data-act="dock-find">' + dockContext(place.page).search + '</button>' +
-    '<a data-dock-home href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
-    (dockContext(place.page).showHome ? '' : ' hidden') + '>Home</a></nav>' +
+    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side" title="Navigation">' + applicationGlyph("menu") + "</button>" +
+    '<button type="button" data-act="dock-find" aria-label="' + dockContext(place.page).search +
+    '" title="' + dockContext(place.page).search + '">' + applicationGlyph("search") + '</button>' +
+    '<a data-dock-home aria-label="Home" title="Home" href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
+    (dockContext(place.page).showHome ? '' : ' hidden') + '>' + applicationGlyph("home") + '</a></nav>' +
     '<div class="mh-toast" data-toast role="status"></div></div>';
 }
 

@@ -217,7 +217,10 @@ function renderChrome(s: HomeState): void {
     home.setAttribute("href", routeHref(s.place.host, s.view.nav[0]?.id || "home"));
   }
   const search = q("[data-act=dock-find]");
-  if (search) search.textContent = context.search;
+  if (search) {
+    search.setAttribute("aria-label", context.search);
+    search.title = context.search;
+  }
   const item = s.view.nav.find((n) => n.id === s.place.page);
   const host = s.place.host ? findHost(s.view, s.place.host) : undefined;
   document.title = [item ? item.label : "", host ? host.label : "", s.view.title].filter(Boolean).join(" - ");

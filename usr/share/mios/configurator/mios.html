@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. -->
+<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,application-glyphs-generated.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MiOS Settings</title>
 </head><body><div id="ms-root"></div>
@@ -12792,11 +12792,11 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-portal-dock][data-embed="true"]{grid-template-rows:0 minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-embed="true"] .mh-portal-dock,:root[data-mios-native-dock="true"] .mh-portal-dock{display:none}
 [data-native-menu]{display:contents}
-[data-native-menu] .mh-burger span{display:none}
 :root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
 :root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
-.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:var(--mh-touch);min-width:var(--mh-touch);padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
 .mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
@@ -12805,9 +12805,8 @@ margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;border:1px solid var(--mh-line)
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
-[data-native-menu] .mh-burger::before{content:"";width:var(--mh-fs-icon);height:var(--mh-sp-7);border-block:var(--mh-focus) solid currentColor;
-background:linear-gradient(currentColor,currentColor) center/100% var(--mh-focus) no-repeat}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}
 [data-native-menu] .mh-burger:hover,.mh-menu>summary:hover,.mh-menu[open]>summary{background:var(--mh-hover)}
@@ -13140,6 +13139,31 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-raised);box-sh
 `;
 }
 
+// ---- application-glyphs-generated.ts
+const GLYPHS = {
+  "back": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M15 5L8 12L15 19\"/></svg>",
+  "camera": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V8A2 2 0 0 1 4 6Z\"/><path d=\"M16 13A4 4 0 1 1 8 13A4 4 0 0 1 16 13Z\"/></svg>",
+  "camera-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M2 9V18A2 2 0 0 0 4 20H17\"/><path d=\"M7 6H8L10 4H14L16 6H20A2 2 0 0 1 22 8V17\"/><path d=\"M15.5 14.5A4 4 0 0 0 10.5 9.5\"/><path d=\"M8 13A4 4 0 0 0 12 17\"/></svg>",
+  "capture-photo": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M17 12A5 5 0 1 1 7 12A5 5 0 0 1 17 12Z\"/></svg>",
+  "close": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M6 6L18 18 M18 6L6 18\"/></svg>",
+  "fill": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8L3 3 M16 8L21 3 M16 16L21 21 M8 16L3 21\"/></svg>",
+  "forward": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 5L16 12L9 19\"/></svg>",
+  "frame": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15\"/><path d=\"M8 8H16V16H8Z\"/></svg>",
+  "home": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 10L12 3L21 10 M5 9V20H10V14H14V20H19V9\"/></svg>",
+  "menu": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 6H20 M4 12H20 M4 18H20\"/></svg>",
+  "mic": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 6A3 3 0 0 1 15 6V12A3 3 0 0 1 9 12Z\"/><path d=\"M5 11V12A7 7 0 0 0 19 12V11 M12 19V22 M9 22H15\"/></svg>",
+  "mic-off": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 3L21 21\"/><path d=\"M9 9V12A3 3 0 0 0 13 14.8 M9.5 4.4A3 3 0 0 1 15 6V10\"/><path d=\"M5 11V12A7 7 0 0 0 16.4 17.4 M19 11V12 M12 19V22 M9 22H15\"/></svg>",
+  "record": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12Z\"/><path d=\"M14 12A2 2 0 1 1 10 12A2 2 0 0 1 14 12Z\"/></svg>",
+  "reload": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M19 8A8 8 0 1 0 20 14 M19 4V8H15\"/></svg>",
+  "search": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M16.5 10.5A6 6 0 1 1 4.5 10.5A6 6 0 0 1 16.5 10.5Z M15 15L20 20\"/></svg>",
+  "settings": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 6H9 M13 6H21 M3 12H14 M18 12H21 M3 18H6 M10 18H21\"/><path d=\"M9 4V8H13V4Z M14 10V14H18V10Z M6 16V20H10V16Z\"/></svg>",
+  "stop": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M7 5H17A2 2 0 0 1 19 7V17A2 2 0 0 1 17 19H7A2 2 0 0 1 5 17V7A2 2 0 0 1 7 5Z\"/></svg>",
+  "switch-lens": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 8H8L10 6H14L16 8H19A2 2 0 0 1 21 10V17A2 2 0 0 1 19 19H5A2 2 0 0 1 3 17V10A2 2 0 0 1 4 8Z\"/><path d=\"M9 12A3.4 3.4 0 0 1 15 12L16.5 10.5 M15 10.5H16.5V12\"/><path d=\"M15 15A3.4 3.4 0 0 1 9 15L7.5 16.5 M9 16.5H7.5V15\"/></svg>",
+  "tabs": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M8 4H19A1 1 0 0 1 20 5V16 M4 8H15A1 1 0 0 1 16 9V20H4Z\"/></svg>"
+};
+
+function applicationGlyph(name                  )         { return GLYPHS[name]; }
+
 // ---- render.ts
 function esc(value         )         {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -13325,10 +13349,11 @@ function renderShell(view      , place       )         {
     '<div data-peer-state></div><div class="mh-frame" data-peer-frame hidden></div></section>' +
     '<div class="mh-foot" data-foot></div></main>' +
     '<nav class="mh-portal-dock mios-glass" aria-label="Portal quick actions">' +
-    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"><span>Menu</span></button>' +
-    '<button type="button" data-act="dock-find">' + dockContext(place.page).search + '</button>' +
-    '<a data-dock-home href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
-    (dockContext(place.page).showHome ? '' : ' hidden') + '>Home</a></nav>' +
+    '<button class="mh-burger" type="button" data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side" title="Navigation">' + applicationGlyph("menu") + "</button>" +
+    '<button type="button" data-act="dock-find" aria-label="' + dockContext(place.page).search +
+    '" title="' + dockContext(place.page).search + '">' + applicationGlyph("search") + '</button>' +
+    '<a data-dock-home aria-label="Home" title="Home" href="' + esc(routeHref(place.host, view.nav[0]?.id || "home")) + '"' +
+    (dockContext(place.page).showHome ? '' : ' hidden') + '>' + applicationGlyph("home") + '</a></nav>' +
     '<div class="mh-toast" data-toast role="status"></div></div>';
 }
 

@@ -997,6 +997,8 @@ class TestStreamPage(unittest.TestCase):
         for part in ('id="bar"', 'id="kbd"', 'src="/portal/osk.js"', 'id="keys"', 'id="oskbtn"', 'id="devbtn"', "microphone"):
             self.assertIn(part, full, part)
             self.assertNotIn(part, tile, part)
+        self.assertIn('<span id="mic" hidden role="status">' + portal_app.MIC_ACTIVE_GLYPH + ' Microphone</span>', full)
+        self.assertNotIn(portal_app.MIC_ACTIVE_GLYPH, tile)
         self.assertIn("<body data-embed>", tile)
         self.assertIn("view.inert=true", tile)
         self.assertIn("},location.origin);", tile, "the open message goes to this origin only")
