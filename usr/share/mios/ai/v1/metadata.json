@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5519,
+  "total_files_scanned": 5520,
   "total_metadata_entries": 4316,
   "total_hints": 4310,
-  "total_functions_indexed": 3552,
-  "total_related_links": 9529,
+  "total_functions_indexed": 3559,
+  "total_related_links": 9535,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -23586,6 +23586,25 @@
       "has_shebang": true
     },
     {
+      "path": "tools/test_mios_access_shared.py",
+      "hint": "Tests that the people (account rows) come from the shared login database when the machines share one, this machine's own copy first, and from the local pgvector otherwise.",
+      "related": [
+        "usr/lib/mios/mios_access.py",
+        "usr/lib/mios/mios_db_login.py",
+        "usr/share/mios/mios.toml [shared_login]"
+      ],
+      "functions": [
+        "FakeCursor",
+        "FakeConn",
+        "fake_psycopg2",
+        "TestSharedLinks",
+        "TestFromDatabase"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/test_mios_tracked.py",
       "hint": "Fixtures for mios_tracked.py -- proves a dead git and an empty listing both raise instead of reading as a clean, empty tree.",
       "related": [
@@ -30402,6 +30421,8 @@
       ],
       "functions": [
         "_meta",
+        "_shared_links",
+        "_shared_rows",
         "from_database",
         "save",
         "load",
@@ -37967,6 +37988,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-await-compositor",
+      "hint": "ExecCondition gate for the MiOS desktop surfaces (mios-shell.service, mios-portal-home.service). Waits for the Hyprland IPC to answer before the unit starts, so a session that is slow to bring the compositor up (observed on the PS5, where theme projection holds Hyprland off the IPC for tens of seconds) does not make systemd evaluate a one-shot condition too early and skip the HUD for the whole session. Exits 0 the moment hyprctl answers; exits non-zero after the SSOT wait budget so the unit is skipped cleanly, with no Restart thrash, exactly as the one-shot `hyprctl -q version` check it replaces.",
+      "related": [
+        "usr/share/mios/mios.toml [user_units.\"mios-shell.service\"] [user_units.\"mios-portal-home.service\"] [desktop.resume].open_timeout_s",
+        "/usr/bin/hyprctl",
+        "/usr/bin/mios-toml-get"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-bake-group",
       "hint": "MiOS configuration and runtime asset for mios-bake-group.",
       "related": [
@@ -45022,24 +45056,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/containers.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-agent-bridge.container",
-      "hint": "MiOS mios-agent-bridge container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-llm-igpu.container",
-      "hint": "MiOS mios-llm-igpu container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
