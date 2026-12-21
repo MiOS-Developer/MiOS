@@ -717,7 +717,6 @@ list = [
 { ordinal = "30", name = "dns-config", script = "30-dns-config.sh", fatal = true, apply_class = "universal", access = true },
 { ordinal = "31", name = "subuid-alloc", script = "31-subuid-alloc.sh", fatal = true, apply_class = "universal", access = true },
 { ordinal = "33", name = "generate-quadlets", script = "33-generate-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
-{ ordinal = "33b", name = "generate-units", script = "33b-generate-units.sh", fatal = true, apply_class = "universal", renders = true },
 { ordinal = "34", name = "render-quadlets", script = "34-render-quadlets.sh", fatal = true, apply_class = "universal", renders = true },
 { ordinal = "35", name = "render-ports", script = "35-render-ports.sh", fatal = true, apply_class = "universal", renders = true },
 { ordinal = "36", name = "ceph-k3s", script = "36-ceph-k3s.sh", fatal = false, apply_class = "universal" },
@@ -2090,10 +2089,15 @@ fields = [
 { key = "dispatch.mode", text = "Council = equal-weight all eligible · relevance = model-picked subset" },
 { key = "dispatch.council_default", text = "Substantive turns engage the council by default" },
 { key = "dispatch.council_review_max_tokens", text = "Concise reasoning per reviewer" },
+{ key = "dispatch.council_tools", label = "Machines that think along may look things up", text = "Each may call the read-only tools (search, read, recall); its tool use shows in its thinking. Only the answer may change anything." },
+{ key = "dispatch.council_thinking_max_tokens", label = "Thinking room per machine that thinks along (tokens)", text = "On top of its reply, so its thinking is not cut off.", min = 0 },
 { key = "dispatch.council_max", label = "Processors that think along", text = "How many per question. 0: all of all machines.", min = 0 },
 { key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
+{ key = "dispatch.council_quiet_s", label = "A lane still talking keeps thinking (seconds of silence that end it)", text = "No window cuts off a lane that said a word this recently.", min = 0 },
+{ key = "dispatch.council_talk_max_s", label = "Longest a lane may keep thinking (seconds)", min = 0 },
 { key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
 { key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
+{ key = "dispatch.answer_handoff_s", label = "Hand the answer to a faster machine after (seconds)", text = "When the machine writing it has said no word by then and another one has.", min = 0 },
 { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
 { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
 { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
@@ -2481,7 +2485,10 @@ token_file = "/etc/rancher/k3s/cluster-token"
 flannel_iface = "tailscale0"
 tls_san = []
 etcd_snapshot_retention = 14
+storage_classes = ["nvme", "ssd", "hdd", "usb-storage"]
 server_storage = ["nvme", "ssd"]
+unlisted_storage = "ssd"
+servers = 3
 [k3s.tailscale_operator]
 enabled = false
 repo = "https://pkgs.tailscale.com/helmcharts"
@@ -2497,7 +2504,6 @@ oauth_secret_dir = "/etc/rancher/k3s/tailscale-operator-oauth"
 enabled = false
 kind = "ingress"
 workload = "open-webui"
-namespace = "default"
 port_key = "open_webui"
 [k3s.manifests]
 output_dir = "usr/share/mios/k3s-workloads"
@@ -3171,12 +3177,17 @@ fanout_min = 1
 fanout_max = 3
 fanout_select_mode = "model"
 fanout_select_timeout_s = 8
-council_review_timeout_s = 15.0
+council_review_timeout_s = 60.0
 council_review_max_tokens = 96
-council_settle_s = 1.0
+council_thinking_max_tokens = 1024
+council_tools = true
+council_settle_s = 30.0
+council_quiet_s = 20.0
+council_talk_max_s = 600.0
 council_additions = true
-council_beside_answer = false
+council_beside_answer = true
 answer_first_word_s = 90.0
+answer_handoff_s = 8.0
 compact_context = 65536
 max_sources = 8
 sources_registry_cap = 64
@@ -3624,6 +3635,8 @@ workspaces_dir = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
 open = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
 system_root = "/workspaces/system"
 podman_dir = "/run/mios-ide/podman"
+home = "/var/home/${MIOS_IDENTITY_USERNAME}"
+home_volume = "mios-ide-home"
 settings = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
 keybindings = ["etc/skel/.local/share/code-server/User/keybindings.json"]
 migrate_from = "${MIOS_PATHS_VAR_AGENTS_DIR}"
@@ -6243,9 +6256,10 @@ windowshade_open = "none-open"
 hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch"]
-release_tag = "mios3"
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch"]
+release_tag = "mios5"
 [desktop.hyprland.hyprglass]
+layer_blur_fallback = false
 enabled = true
 version = "0.9.0"
 hyprland_version = "0.57.2"
@@ -6253,7 +6267,7 @@ hyprland_repository = "https://github.com/hyprwm/Hyprland.git"
 source_repository = "https://github.com/hyprnux/hyprglass.git"
 build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
-patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch"]
+patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch"]
 layers = []
 [desktop.hyprland.hyprglass.config]
 fade_gamma = 6.0
@@ -7587,6 +7601,7 @@ root_padding_gb = 1
 root_label = "root"
 root_verity = true
 [deployment]
+device_class = "desktop"
 target_qcow2 = true
 target_iso = true
 target_anaconda_iso = true
@@ -8643,7 +8658,7 @@ timeout_s = 20
 [tailscale.ai_lanes]
 enabled = true
 hosts = "mios-*"
-nodes = ["local-heavy", "local-cpu", "local-llamaswap"]
+nodes = []
 timeout_s = 4
 [tailscale.exit_node_health]
 enabled = true
@@ -9914,6 +9929,7 @@ keys_color = "yellow"
 title_color = "white"
 output_color = "cyan"
 [theme.wallpaper]
+edge_mobile_fps = 15
 html_path = "/usr/share/mios/branding/living-wallpaper.html"
 windows_html_path = "C:/Windows/Web/MiOS/living-wallpaper.html"
 renderer = "native"
@@ -11506,6 +11522,76 @@ matrix = [
 { tz = "America/St_Johns", lang = "de_DE.UTF-8", hash_seed = "4242" },
 { tz = "Asia/Kolkata", lang = "POSIX", hash_seed = "random" },
 ]
+[layers]
+order = ["l0", "l1", "l2"]
+rulings = [
+{ topic = "Layer-0 image name", target = "MiOS-Core: one image on the metal, the former MiOS-Metal", now = "variants.entries.mios-metal.title", aligned = "MiOS-Core" },
+{ topic = "Layer-0 image status", target = "MiOS-Core ships: built by the same pipeline, published beside the full image", now = "variants.entries.mios-metal.status", aligned = "shipping" },
+{ topic = "MiOS-Field", target = "installer only: writes MiOS-Core to disk; not a live layer-0 hypervisor flavour", now = "metal.l1.default", aligned = "metal" },
+{ topic = "Mesh control plane", target = "headscale self-hosted on MiOS-Core (supersedes ADR-0031's hosted tailnet)", now = "headscale.enabled", aligned = "true" },
+{ topic = "Core firewall", target = "nftables only, no firewalld", now = "blade.planes.router.markers", aligned = "" },
+{ topic = "Guest DNS on a Blade", target = "AdGuard on core + headscale MagicDNS, in place of dnsmasq", now = "blade.planes.router.markers", aligned = "" },
+{ topic = "WAN uplink", target = "every Blade has its own uplink and exit gateway, not one singleton gateway", now = "blade.shapes.singleton-across-blades.roles", aligned = "" },
+{ topic = "Wi-Fi AP", target = "only Blades with an AP-capable radio run one", now = "blade.optional_planes", aligned = "" },
+{ topic = "k3s servers", target = "on MiOS-Core; image services run in layer-1 guests", now = "blade.planes.orchestrator.owner", aligned = "mini" },
+{ topic = "etcd voters", target = "any layer, at most one voter per physical machine", now = "blade.cluster.localhost_hosts", aligned = "1" },
+{ topic = "Pacemaker VM failover", target = "runs on the MiOS-Core hosts", now = "blade.planes.ha.owner", aligned = "mini" },
+{ topic = "Ceph OSDs", target = "served from MiOS-Core", now = "blade.planes.storage.owner", aligned = "mini" },
+{ topic = "Layer-0 root disk", target = "256 GB root; the rest of the disk for backends and guests", now = "bootc_install.root_min_gb", aligned = "" },
+{ topic = "Layer-1 hosting", target = "VM or systemd container on core, chosen per guest", now = "metal.l1.flavours", aligned = "" },
+{ topic = "Layer-1 tailnet identity", target = "each layer-1 guest is its own tailnet node, egress via core", now = "", aligned = "" },
+{ topic = "Accounts on core", target = "MiOS-Core carries every person from the global login DB", now = "", aligned = "" },
+{ topic = "Third etcd voter", target = "the PS5 (full image on metal) until a third Blade exists", now = "k3s.machines", aligned = "" },
+{ topic = "Variants", target = "one full image plus thin editions on MiOS-Core, not an image per variant", now = "variants.max_design_variants", aligned = "" },
+{ topic = "Core builds while hosted CI is locked", target = "the Forgejo runner on the Blades builds MiOS-Core; both registries from the start", now = "image.core_ref", aligned = "" },
+]
+[layers.l0]
+title = "MiOS-Core"
+key = "mios-core"
+layer = 0
+runs_on = "bare metal: a Blade owns its NICs, radio, TPM, boot chain, disks and dGPUs"
+summary = "the fully featured MiOS base on the metal: hypervisor, router, mesh control plane, Ceph OSDs, k3s servers and Pacemaker, hosting every layer-1 guest"
+image_ref = "image.core_ref"
+profile = "core"
+planes = ["hypervisor", "router", "radio", "mesh", "storage", "orchestrator", "ha"]
+services = ["mios-headscale", "mios-adguard", "mios-mdns-mesh", "mios-hostapd", "mios-wan-gateway", "mios-mesh-coordinator", "mios-ceph", "mios-radosgw", "k3s", "mios-k3s", "mios-pxe-hub", "mios-k3s-master", "mios-ssh-ca", "mios-attest", "mios-login-db", "mios-login-vote", "mios-registry", "mios-forgejo-runner", "mios-thermald", "mios-powerd", "mios-power-sampler", "ventulusd", "mios-fhs-sync", "mios-wol-proxy", "mios-self-heal"]
+firewall = "nftables"
+dns = "AdGuard on core answers the guests and forwards tailnet names to headscale's MagicDNS"
+root_disk = "256G"
+updates = "on its own cadence, never in lockstep with the guests"
+rollback = "a core bootc rollback never touches its guests: guest disks and state in /var are guarded"
+publish = ["local Forgejo registry", "GHCR"]
+accounts = "every person from the global login DB (core runs the login-DB client)"
+[layers.l1]
+title = "MiOS (full image)"
+key = "mios"
+layer = 1
+runs_on = "MiOS-Core, as a VM or a systemd container chosen per guest; or directly on metal where there is no Blade (single-GPU desktops, the PS5)"
+summary = "the one full MiOS image (desktop, AI plane, agents, Portal) built FROM MiOS-Core, plus thin editions layered on it"
+image_ref = "image.ref"
+profile = "full"
+built_from = "l0"
+hosting = ["vm", "systemd-container", "metal"]
+tailnet = "own node, egress via the hosting core"
+editions = ["mios-xbox", "mios-xbox-arm", "mios-ps5"]
+builder = "one builder in the fleet builds the full image; every other node pulls it from the registry"
+[layers.l2]
+title = "Nested"
+key = "nested"
+layer = 2
+runs_on = "inside a layer-1 guest"
+summary = "workloads a full image hosts in turn: k3s pods, Quadlet sidecars, devcontainers, nested VMs (Windows guests) and further MiOS guests"
+examples = ["k3s pods", "Quadlet sidecars", "devcontainers", "nested Windows guest", "nested MiOS guest"]
+[atlas]
+output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"
+block_id = "mios-ssot"
+global = "MIOS_SSOT"
+sources = ["layers", "variants.entries", "profiles", "image.ref", "image.core_ref", "image.base", "deploy.formats", "blades", "blade.type", "blade.fallback", "blade.optional_planes", "blade.placement", "blade.collapse", "blade.discovery", "blade.reconcile", "blade.mesh", "blade.cluster", "blade.fencing", "blade.storage", "blade.uplink", "blade.hardware", "blade.planes", "blade.node_kinds", "blade.shapes", "blade.shape_services", "blade.archetypes", "blade.role_shapes", "blade.capability_shapes", "blade.hardware_caps", "blade.requires", "blade.any_of", "blade.cpu_fallbacks", "blade.seat_side", "k3s.cluster", "k3s.manifests", "k3s.workloads", "k3s.stateful", "k3s.tailscale_operator.enabled", "tailscale.services", "tailscale.serve.routes", "headscale", "metal", "ports", "nodes", "lanes", "ai.endpoint", "ai.agent_model", "ai.available_models", "laws.laws", "storage.cephfs.enable", "storage.backup", "bootc_install.root_min_gb", "colors", "theme.shell", "theme.font.size", "theme.font.family"]
+reference_blades = "blades.typical_nodes"
+reference_extras = ["edge", "node"]
+[atlas.env]
+MIOS_MICRO_MODEL = "ai.micro_model"
+MIOS_LLAMACPP_DISTRIBUTED_MODEL_NAME = "llamacpp.distributed.model_name"
 [variants]
 max_design_variants = 2
 [variants.naming]
@@ -11620,7 +11706,7 @@ floor = true
 summary = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs"
 targets = ["cloud"]
 bake = 0
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical", "agent_cli", "agent_cli_build"]
 phases = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme", "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets", "render-ports", "services", "mios-dropin-fanout", "tools", "finalize", "cleanup", "ssot-lint", "drift-checks", "postcheck"]
 [profiles.dev]
 summary = "the floor plus the development userspace"
@@ -12832,6 +12918,9 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 calc(-1 * var(--mh-pad-x)) calc(-1 * var(--mh-pad-bottom))}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-framed-chrome))}
+/* A phone session leaves room for the frame controls while typing, even in a standalone PWA. */
+:root[data-visual-fit] .mh-frame.tall iframe{min-height:0}
+:root[data-visual-fit] .mh-frame[data-term] iframe{max-height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-shell-gap) - var(--mh-frame-chrome))}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:var(--mh-sp-5);padding:var(--mh-sp-4) var(--mh-sp-7);font-size:var(--mh-fs-note);border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:var(--mh-pane-max);overflow:auto;background:var(--mh-hover);padding:var(--mh-sp-6) var(--mh-sp-7);border-radius:var(--mh-rad-in);margin:var(--mh-sp-6) 0 0}
