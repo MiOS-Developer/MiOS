@@ -106,6 +106,7 @@ fn owned_bridge_helper() {
             console_sink_fd: None,
             rediscover: false,
             nested,
+            greeter: false,
         },
     )
     .unwrap();
