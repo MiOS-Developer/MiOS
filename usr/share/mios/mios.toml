@@ -29025,6 +29025,7 @@ unit = [
     "tests/test-nanokvm-render.py",
     "tests/test-task-3160-ship-real-evaluation-suites.py",
     "tests/test-drift-gate.py",
+    "tests/test-build-pipeline.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
