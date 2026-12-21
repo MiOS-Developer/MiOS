@@ -20799,11 +20799,6 @@ tests/test-tmpfs-spill.py			1	16	cbb27f4fb565	STAY	local-scoped		0				0
 tests/test-tmpfs-spill.py			1	6	da4a7fa89f87	STAY	local-scoped		0				0
 tests/test-tmpfs-spill.py			1	1	ee742ef0491a	DROP	banner		0				0
 tests/test-tmpfs-spill.py			1	14	fb6e944ddc0b	STAY	local-scoped		0				0
-tests/test-tmux-desktop-patch-applies.py			1	7	75ced1a61503	STAY	local-scoped		0				0
-tests/test-tmux-desktop-patch-applies.py			6	40	79b551aa5fdf	MIGRATE	narrative-rationale		0				0
-tests/test-tmux-desktop-patch-applies.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-tests/test-tmux-desktop-patch-applies.py			1	5	f4119c06a8a4	STAY	inline-scoped		0				0
-tests/test-tmux-desktop-patch-applies.py			1	7	f7ec63d892bd	STAY	local-scoped		0				0
 tests/test-tmux-menu-alias.py			1	6	04c85202098f	STAY	local-scoped		0				0
 tests/test-tmux-menu-alias.py			3	44	1b3b569351a2	STAY	midsize-why		0				0
 tests/test-tmux-menu-alias.py			1	4	1d3511082cc3	STAY	inline-scoped		0				0
