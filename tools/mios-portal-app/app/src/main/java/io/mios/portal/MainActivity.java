@@ -193,6 +193,31 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private int insetRight = 0;
     private OnBackInvokedCallback backCallback;
 
+    private final Bitmap[] dockCropBuffers = new Bitmap[2];
+    private final Canvas[] dockCropCanvases = new Canvas[2];
+    private final int[] browserDockLoc = new int[2];
+    private final int[] browserBackdropLoc = new int[2];
+    private int dockCropIndex;
+    private int[] dockCropRect;
+    private WebView dockCropView;
+    private WebView pendingScrollView;
+    private long lastDockCropMs;
+    private double lastDockCropCostMs;
+    private boolean dockScrollCaptureScheduled;
+
+    private final Runnable dockScrollCapture = () -> {
+        dockScrollCaptureScheduled = false;
+        captureDockCrop(pendingScrollView);
+    };
+
+    private final Runnable dockScrollSettled = () -> {
+        // Replace any throttled slot with one fresh final frame after a fling stops.
+        uiHandler.removeCallbacks(dockScrollCapture);
+        dockScrollCaptureScheduled = false;
+        captureDockCrop(pendingScrollView);
+        pendingScrollView = null;
+    };
+
     private final Runnable captureRunnable = () -> {
         captureScheduled = false;
         captureBackdropNow();
@@ -284,6 +309,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (mediaPreview != null) mediaPreview.setForeground(false);
         uiHandler.removeCallbacks(livingPulseRunnable);
         uiHandler.removeCallbacks(captureRunnable);
+        uiHandler.removeCallbacks(dockScrollCapture);
+        uiHandler.removeCallbacks(dockScrollSettled);
+        dockScrollCaptureScheduled = false;
+        pendingScrollView = null;
+        dockCropView = null;
         captureScheduled = false;
         super.onPause();
     }
@@ -303,6 +333,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         closeMediaPreview();
+        dockCropView = null;
         tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
         applyThemeAndGlass();
         refreshChrome();
@@ -519,20 +550,111 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "return colors;}catch(e){return null;}finally{s.remove();}})()";
     }
 
+    private boolean canCaptureDockCrop(WebView view) {
+        TabModel.Tab active = tabModel.getActiveTab();
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && resumed
+                && tokens != null && !tokens.reducedTransparency && view != null && active != null && webViews.get(active.id) == view
+                && active.errorKind == TabModel.ErrorKind.NONE
+                && bottomDock != null && bottomDock.isShown() && bottomDock.isHardwareAccelerated() && !anyPaneVisible()
+                && (mediaPreview == null || !mediaPreview.isOpen());
+    }
+
+    private boolean hasFreshDockCrop() {
+        return dockCropRect != null && canCaptureDockCrop(dockCropView);
+    }
+
+    private void scheduleScrollDockCapture(WebView view) {
+        if (!canCaptureDockCrop(view)) return;
+        pendingScrollView = view;
+        if (!dockScrollCaptureScheduled) {
+            dockScrollCaptureScheduled = true;
+            uiHandler.postDelayed(dockScrollCapture, PortalDockSampling.delayMs(
+                    SystemClock.uptimeMillis(), lastDockCropMs, lastDockCropCostMs));
+        }
+        uiHandler.removeCallbacks(dockScrollSettled);
+        uiHandler.postDelayed(dockScrollSettled, PortalDockSampling.SETTLE_MS);
+    }
+
+    private void captureDockCrop(WebView view) {
+        if (!canCaptureDockCrop(view) || backdropLayer == null || webContainer == null) return;
+        MiOSHostedGlassMaterial hosted = activeHostedDockGlass();
+        if (hosted != null && hosted.opaque) return;
+        long startNs = SystemClock.elapsedRealtimeNanos();
+        lastDockCropMs = SystemClock.uptimeMillis();
+        bottomDock.getLocationInWindow(browserDockLoc);
+        backdropLayer.getLocationInWindow(browserBackdropLoc);
+        int halo = Math.round(Math.max(tokens.dp(24), tokens.edgePassWidthPx * 3));
+        int[] region = PortalDockSampling.crop(backdropLayer.getWidth(), backdropLayer.getHeight(),
+                browserDockLoc[0] - browserBackdropLoc[0], browserDockLoc[1] - browserBackdropLoc[1],
+                bottomDock.getWidth(), bottomDock.getHeight(), halo);
+        if (region == null) return;
+
+        int w = Math.max(8, Math.round(region[2] * BACKDROP_SCALE));
+        int h = Math.max(8, Math.round(region[3] * BACKDROP_SCALE));
+        int next = dockCropIndex ^ 1;
+        Bitmap buffer = dockCropBuffers[next];
+        Canvas canvas = dockCropCanvases[next];
+        if (buffer == null || buffer.getWidth() != w || buffer.getHeight() != h) {
+            // A preceding frame may still be retained by the hardware canvas through its BitmapShader.
+            buffer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            dockCropBuffers[next] = buffer;
+            canvas = new Canvas(buffer);
+            dockCropCanvases[next] = canvas;
+        }
+        android.os.Trace.beginSection("MiOS_DockBackdropCrop");
+        try {
+            buffer.eraseColor(Color.TRANSPARENT);
+            int checkpoint = canvas.save();
+            try {
+                canvas.scale((float) w / region[2], (float) h / region[3]);
+                canvas.translate(-region[0], -region[1]);
+                canvas.clipRect(region[0], region[1], region[0] + region[2], region[1] + region[3]);
+                backdropView.draw(canvas);
+                webContainer.draw(canvas);
+            } finally {
+                canvas.restoreToCount(checkpoint);
+            }
+            buffer.prepareToDraw();
+            dockCropIndex = next;
+            dockCropRect = region;
+            dockCropView = view;
+            bottomDock.invalidate();
+        } catch (RuntimeException rejectedCanvas) {
+            // Keep the last usable frame; the normal full-capture/fallback path remains intact.
+        } finally {
+            android.os.Trace.endSection();
+            lastDockCropCostMs = (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000.0;
+        }
+    }
+
+    private Bitmap browserDockBackdropBitmap() {
+        return hasFreshDockCrop() ? dockCropBuffers[dockCropIndex] : getBackdropBitmap();
+    }
+
     private final MiOSGlassLayerDrawable.BackdropProvider dockBackdrop =
             new MiOSGlassLayerDrawable.BackdropProvider() {
                 private boolean mediaOpen() { return mediaPreview != null && mediaPreview.isOpen(); }
                 @Override public Bitmap getBackdropBitmap() {
-                    return mediaOpen() ? mediaPreview.getBackdropBitmap() : MainActivity.this.getBackdropBitmap();
+                    return mediaOpen() ? mediaPreview.getBackdropBitmap() : browserDockBackdropBitmap();
                 }
                 @Override public float getBackdropScaleX() {
-                    return mediaOpen() ? mediaPreview.getBackdropScaleX() : MainActivity.this.getBackdropScaleX();
+                    if (mediaOpen()) return mediaPreview.getBackdropScaleX();
+                    if (hasFreshDockCrop()) return (float) dockCropBuffers[dockCropIndex].getWidth() / dockCropRect[2];
+                    return MainActivity.this.getBackdropScaleX();
                 }
                 @Override public float getBackdropScaleY() {
-                    return mediaOpen() ? mediaPreview.getBackdropScaleY() : MainActivity.this.getBackdropScaleY();
+                    if (mediaOpen()) return mediaPreview.getBackdropScaleY();
+                    if (hasFreshDockCrop()) return (float) dockCropBuffers[dockCropIndex].getHeight() / dockCropRect[3];
+                    return MainActivity.this.getBackdropScaleY();
                 }
-                @Override public int getBackdropInsetX() { return mediaOpen() ? mediaPreview.glassStageLeft() : 0; }
-                @Override public int getBackdropInsetY() { return mediaOpen() ? mediaPreview.glassStageTop() : 0; }
+                @Override public int getBackdropInsetX() {
+                    if (mediaOpen()) return mediaPreview.glassStageLeft();
+                    return hasFreshDockCrop() ? dockCropRect[0] : 0;
+                }
+                @Override public int getBackdropInsetY() {
+                    if (mediaOpen()) return mediaPreview.glassStageTop();
+                    return hasFreshDockCrop() ? dockCropRect[1] : 0;
+                }
                 @Override public MiOSHostedGlassMaterial getHostedGlassMaterial() {
                     return mediaOpen() ? null : activeHostedDockGlass();
                 }
@@ -585,6 +707,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             // Safe fallback if a hardware layer rejects software canvas capture.
         }
         if (!captured) return;
+        dockCropView = null; // The newer full frame wins until another crop succeeds.
 
         if (loadingPlaceholderCard != null && loadingPlaceholderHost != null
                 && loadingPlaceholderHost.getVisibility() == View.VISIBLE) {
@@ -749,6 +872,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         // Single 56dp floating crystal bottom dock matching MiOS Desktop Shell / Portal specs
         bottomDockWrap = new FrameLayout(this);
         bottomDock = new FrameLayout(this);
+        bottomDock.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) dockCropView = null;
+        });
 
         dockRow = new LinearLayout(this);
         dockRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1766,7 +1892,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
 
         wv.setBackgroundColor(Color.TRANSPARENT);
-        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> scheduleBackdropCapture(80));
+        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> scheduleScrollDockCapture(wv));
         wv.setOnTouchListener((view, event) -> {
             if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
                 uiHandler.postDelayed(() -> readHostedDockGlass(wv, true), 125);
@@ -1842,6 +1968,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 clearHostedDockGlass(view);
+                if (dockCropView == view) dockCropView = null;
                 if (view instanceof PortalSwipeWebView) ((PortalSwipeWebView) view).invalidateSwipeEditor();
                 if (tabId == tabModel.getActiveTabId()) closeMediaPreview();
                 TabModel.Tab t = tabModel.findById(tabId);
