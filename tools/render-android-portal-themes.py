@@ -589,6 +589,25 @@ def render_icons(root: Path) -> dict[str, bytes]:
     return out
 
 
+def render_launcher_layout(data: dict[str, Any]) -> bytes:
+    """Project desktop status-island defaults and pinned-app order to Android."""
+    top = _table(data, "desktop", "topbar")
+    visible = _table(top, "visibility")
+    pinned = _table(data, "theme", "shell").get("dock_pinned", [])
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             '<!-- Generated from desktop.topbar and theme.shell.dock_pinned. -->',
+             '<resources>']
+    for key in ("network", "batteries", "clock", "date", "notifications", "power"):
+        lines.append(f'    <bool name="mios_launcher_show_{key}">{str(visible.get(key) is True).lower()}</bool>')
+    for key in ("clock_24h", "show_seconds"):
+        lines.append(f'    <bool name="mios_launcher_{key}">{str(top.get(key) is True).lower()}</bool>')
+    lines.append(f'    <string name="mios_launcher_date_format" translatable="false">{escape(str(top.get("date_format", "ddd d MMM")).replace("ddd", "EEE"))}</string>')
+    lines.append('    <string-array name="mios_launcher_desktop_dock" translatable="false">')
+    lines.extend(f'        <item>{escape(app)}</item>' for app in pinned if isinstance(app, str))
+    lines.extend(('    </string-array>', '</resources>', ''))
+    return "\n".join(lines).encode("utf-8")
+
+
 def render_all(data: dict[str, Any], root: Path | None = None, include_icons: bool = True) -> dict[str, bytes]:
     icon_bg = mios_toml.section(data, "colors").get("bg", "#363450")
     if not isinstance(icon_bg, str) or not _HEX6.fullmatch(icon_bg):
@@ -604,6 +623,8 @@ def render_all(data: dict[str, Any], root: Path | None = None, include_icons: bo
         files[f"{qual}/mios_theme_generated.xml"] = _render_colors_xml(colors, mode, icon_bg).encode("utf-8")
         files[f"{qual}/mios_glass_generated.xml"] = _render_glass_xml(glass, mode).encode("utf-8")
     files["values/mios_brand_generated.xml"] = _render_brand_xml(data).encode("utf-8")
+
+    files["values/mios_launcher_layout_generated.xml"] = render_launcher_layout(data)
 
     if include_icons and root is not None:
         files.update(render_icons(root))

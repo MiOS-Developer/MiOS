@@ -8,7 +8,20 @@ This is the Android-first [mobile browser roadmap](../../TASKS.md#ws-portal). Th
 
 A Pixel user should be able to open their private Portal, visit another HTTPS site in a second tab, and return to the original session without losing their place.
 
-The current [MainActivity](app/src/main/java/io/mios/portal/MainActivity.java) creates one full-screen WebView, saves its state and handles Back. The app ships a placeholder URL, a generic icon and a fixed dark system-bar color. It has no native address field, tab switcher or Android test suite.
+The Android app has a native [launcher](app/src/main/java/io/mios/portal/HomeLauncherActivity.java),
+[tabbed browser](app/src/main/java/io/mios/portal/MainActivity.java), and a separately enabled
+[MiOS input method](app/src/main/java/io/mios/portal/MiOSKeyboardService.java).
+The launcher status island uses the supported [desktop.topbar] defaults and reserves space
+for a centered camera cutout. Its Android notification and power controls open system settings;
+it does not claim desktop-only session or telemetry capabilities.
+
+The default dock projects [theme.shell].dock_pinned in order. Portal uses the shared MiOS mark,
+Terminal opens the Android Linux Terminal if installed, MiOS AI opens the configured Portal's Chat
+page, and the Files and Software seats adapt to the Android file manager and Manage apps.
+The app drawer stays first and custom Android pins are preserved. Run
+`python tools/render-android-portal-themes.py --check --no-icons --out tools/mios-portal-app/app/src/main/res`
+to verify the checked-in layout projection. An operator build may set `-PmiosMeshPortalUrl=https://portal.example/` for an optional
+Mesh Portal preset; reference builds leave it empty. The original first-increment design follows.
 
 ## Implementation plan
 

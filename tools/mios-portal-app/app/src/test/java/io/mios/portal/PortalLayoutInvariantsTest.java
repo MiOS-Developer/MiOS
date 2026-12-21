@@ -55,4 +55,18 @@ public class PortalLayoutInvariantsTest {
         assertTrue("MiOSBackdropView must scale frostSigmaPx cleanly with density",
                 bdSrc.contains("tokens.frostSigmaPx * tokens.density"));
     }
+
+    @Test
+    public void floatingSheetsUseTheCurrentKeyboardStateInTheSameInsetsPass() throws IOException {
+        Path activity = resolveAppRoot().resolve("src/main/java/io/mios/portal/MainActivity.java");
+        String src = new String(Files.readAllBytes(activity), StandardCharsets.UTF_8);
+        int listener = src.indexOf("root.setOnApplyWindowInsetsListener");
+        int end = src.indexOf("private void applyOverlayInsets()", listener);
+        assertTrue("Expected one root window-insets listener", listener >= 0 && end > listener);
+        String insetsPass = src.substring(listener, end);
+        int state = insetsPass.indexOf("imeVisible = keyboardOpen;");
+        int sheets = insetsPass.indexOf("applyOverlayInsets();");
+        assertTrue("Update keyboard visibility before calculating floating-sheet clearance",
+                state >= 0 && sheets > state);
+    }
 }

@@ -2,6 +2,10 @@
 <resources>
     <!-- Default placeholder MiOS Portal HTTPS URL. Configurable at runtime in Settings. -->
     <string name="portal_url">https://mios.your-tailnet.ts.net/</string>
+    <string name="preset_mesh_portal">Mesh Portal</string>
+    <string name="action_mios_home">MiOS Home</string>
+    <string name="loading_engine_title">MiOS Portal</string>
+    <string name="loading_engine_detail">Starting web engine…</string>
     <string name="address_hint">Enter HTTPS URL</string>
     <string name="new_tab_title">New tab</string>
     <string name="badge_portal">Portal</string>
@@ -48,4 +52,62 @@
     <string name="error_credentials_title">Embedded credentials blocked</string>
     <string name="error_invalid_title">Invalid web address</string>
     <string name="error_renderer_title">Page process stopped</string>
+
+    <!-- MiOS Glass Android Launcher strings -->
+    <string name="launcher_brand">MiOS</string>
+    <string name="launcher_mesh_subtitle">Glass Homescreen</string>
+    <string name="launcher_default_home_banner">Set MiOS as Default Home Screen</string>
+    <string name="launcher_mesh_active">Mesh Active</string>
+    <string name="launcher_mesh_standby">Mesh Standby</string>
+    <string name="launcher_mesh_offline">Offline</string>
+    <string name="launcher_uninstall">Uninstall</string>
+    <string name="launcher_refresh_wallpaper">Sync Aurora Wallpaper</string>
+    <string name="launcher_wallpaper_updated">Aurora wallpaper synced.</string>
+    <string name="launcher_search_hint">Search apps or enter https:// URL</string>
+    <string name="launcher_search_open_url">Open in MiOS Portal</string>
+    <string name="launcher_search_empty">No matching apps.</string>
+    <string name="launcher_hero_portal">MiOS Portal</string>
+    <string name="launcher_hero_portal_sub">Browser</string>
+    <string name="launcher_hero_vm">Linux VM</string>
+    <string name="launcher_hero_tailscale">Tailscale</string>
+    <string name="launcher_badge_installed">Ready</string>
+    <string name="launcher_badge_missing">Not installed</string>
+    <string name="launcher_badge_active">Active</string>
+    <string name="launcher_badge_standby">Standby</string>
+    <string name="launcher_favorites_heading">Favorites</string>
+    <string name="launcher_favorites_empty">Long-press any app in All Apps to pin it here.</string>
+    <string name="launcher_drawer_title">All Apps</string>
+    <string name="launcher_drawer_search_hint">Filter apps…</string>
+    <string name="launcher_filter_all">All</string>
+    <string name="launcher_filter_pinned">Pinned</string>
+    <string name="launcher_filter_mios_system">MiOS &amp; System</string>
+    <string name="launcher_dock_drawer">App Drawer</string>
+    <string name="launcher_dock_portal">MiOS Portal Browser</string>
+    <string name="launcher_dock_quick">Quick Controls</string>
+    <string name="launcher_quick_title">MiOS Quick Controls</string>
+    <string name="launcher_set_default_home">Set MiOS as Default Home</string>
+    <string name="launcher_already_default_home">MiOS is Default Home</string>
+    <string name="launcher_system_settings">Android System Settings</string>
+    <string name="launcher_launch_terminal">MiOS Linux Terminal</string>
+    <string name="launcher_home_settings_unavailable">Home settings unavailable on this device.</string>
+    <string name="launcher_app_missing">App is not installed.</string>
+    <string name="launcher_launch_failed">Unable to open app.</string>
+    <string name="launcher_pin_home">Pin to Home</string>
+    <string name="launcher_unpin_home">Unpin from Home</string>
+    <string name="launcher_pin_dock">Pin to Dock</string>
+    <string name="launcher_unpin_dock">Unpin from Dock</string>
+    <string name="launcher_dock_full">Dock holds up to 4 pinned apps.</string>
+    <string name="launcher_home_full">Home holds up to 12 pinned apps.</string>
+    <string name="launcher_app_info">App Info</string>
+    <string name="launcher_net_vpn">VPN</string>
+    <string name="launcher_net_wifi">Wi-Fi</string>
+    <string name="launcher_net_cell">Mobile</string>
+    <string name="launcher_net_offline">Offline</string>
+    <string name="mios_keyboard_label">MiOS Keyboard</string>
+    <string name="launcher_notification_settings">Android notification settings</string>
+    <string name="launcher_power_settings">Android battery saver settings</string>
+    <string name="launcher_desktop_terminal">Terminal</string>
+    <string name="launcher_desktop_ai">MiOS AI</string>
+    <string name="launcher_desktop_files">Files</string>
+    <string name="launcher_desktop_software">Manage apps</string>
 </resources>

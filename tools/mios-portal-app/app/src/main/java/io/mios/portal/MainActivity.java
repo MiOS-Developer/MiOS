@@ -18,7 +18,9 @@ import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -26,6 +28,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -80,12 +83,23 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private MiOSThemeTokens tokens;
     private TabModel tabModel;
     private final SparseArray<WebView> webViews = new SparseArray<>();
+    private final SparseBooleanArray tabCommitted = new SparseBooleanArray();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private Bundle pendingRestoreWebState;
+    private String pendingInitialUrl;
+    private boolean webInitInProgress = false;
+    private boolean destroyed = false;
 
     private FrameLayout root;
     private FrameLayout backdropLayer;
     private MiOSBackdropView backdropView;
     private FrameLayout webContainer;
+    private FrameLayout loadingPlaceholderHost;
+    private LinearLayout loadingPlaceholderCard;
+    private ImageView loadingPlaceholderIcon;
+    private TextView loadingPlaceholderTitle;
+    private TextView loadingPlaceholderDetail;
+    private ProgressBar loadingPlaceholderSpinner;
 
     // Bottom-bar-only chrome overlay (middleHost + single 56dp floating bottomDockWrap)
     private LinearLayout chromeOverlay;
@@ -112,6 +126,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView retryBtn;
     private TextView editAddrBtn;
     private TextView errorHomeBtn;
+    private TextView errorMeshPresetBtn;
 
     // Floating Glass Omnibox / Address Pane
     private FrameLayout omniboxOverlay;
@@ -136,6 +151,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private LinearLayout toolsCard;
     private TextView toolsTitle;
     private TextView toolsDoneBtn;
+    private TextView toolsLauncherBtn;
     private TextView toolsHomeBtn;
     private TextView toolsAiChatBtn;
     private TextView toolsBookmarkToggleBtn;
@@ -148,14 +164,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private FrameLayout settingsOverlay;
     private LinearLayout settingsCard;
     private EditText settingsUrlInput;
+    private TextView settingsMeshPresetBtn;
     private TextView settingsError;
     private TextView themeSystemBtn;
     private TextView themeLightBtn;
     private TextView themeDarkBtn;
     private Switch reducedTransparencySwitch;
 
-    private Bitmap backdropBitmap;
-    private Canvas backdropCanvas;
+    private final Bitmap[] backdropBuffers = new Bitmap[2];
+    private final Canvas[] backdropCanvases = new Canvas[2];
+    private volatile int activeBackdropIndex = 0;
     private boolean captureScheduled = false;
     private float backdropPhase = 0f;
     private boolean resumed = false;
@@ -174,16 +192,22 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         captureBackdropNow();
     };
 
+    private final Runnable deferredWebInitRunnable = this::ensureActiveTabWebViewReady;
+
+    private final Choreographer.FrameCallback firstFrameCallback = frameTimeNanos -> {
+        if (destroyed || isFinishing()) return;
+        uiHandler.post(deferredWebInitRunnable);
+    };
+
     private final Runnable livingPulseRunnable = new Runnable() {
         @Override
         public void run() {
             if (!resumed || tokens == null || tokens.reducedTransparency) return;
+            boolean glowVisible = aiModeActive
+                    || (toolsOverlay != null && toolsOverlay.getVisibility() == View.VISIBLE);
+            if (!glowVisible || toolsGlowDrawable == null) return;
             backdropPhase += 0.08f;
-            backdropView.setPhase(backdropPhase);
-            if (toolsGlowDrawable != null && (aiModeActive || toolsOverlay.getVisibility() == View.VISIBLE)) {
-                toolsGlowDrawable.setAngleDeg((backdropPhase * 45f) % 360f);
-            }
-            scheduleBackdropCapture(0);
+            toolsGlowDrawable.setAngleDeg((backdropPhase * 45f) % 360f);
             uiHandler.postDelayed(this, 120);
         }
     };
@@ -206,25 +230,28 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         registerBackHandler();
 
         if (saved != null) {
-            Bundle webState = saved.getBundle(STATE_ACTIVE_WEB);
+            pendingRestoreWebState = saved.getBundle(STATE_ACTIVE_WEB);
             TabModel.Tab active = tabModel.getActiveTab();
-            if (active != null) {
-                WebView wv = ensureWebView(active);
-                if (webState != null) {
-                    wv.restoreState(webState);
-                } else if (!active.url.isEmpty() && active.errorKind == TabModel.ErrorKind.NONE) {
-                    navigateTab(active.id, active.url, false);
-                }
-                showActiveTab();
+            if (active != null && pendingRestoreWebState == null
+                    && !active.url.isEmpty() && active.errorKind == TabModel.ErrorKind.NONE) {
+                pendingInitialUrl = active.url;
             }
-        } else if (!handleIncomingIntent(getIntent(), true)) {
+        } else if (!deferColdIncomingIntent(getIntent())) {
             TabModel.Tab active = tabModel.getActiveTab();
             if (active != null) {
-                navigateTab(active.id, prefs.getPortalHomeUrl(), false);
+                String homeUrl = prefs.getPortalHomeUrl();
+                pendingInitialUrl = homeUrl;
+                PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(homeUrl, prefs.getPortalOrigin());
+                if (ev.isAllowed()) {
+                    tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+                }
             }
         }
         refreshChrome();
         scheduleBackdropCapture(50);
+        // Defer Vanadium/WebView instantiation until after the first frame draws so cold start
+        // stays well under Android's 10s start timeout even under heavy host CPU contention.
+        Choreographer.getInstance().postFrameCallback(firstFrameCallback);
     }
 
     @Override
@@ -236,7 +263,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
     private void updateLivingPulseSchedule() {
         uiHandler.removeCallbacks(livingPulseRunnable);
-        if (resumed && tokens != null && !tokens.reducedTransparency) {
+        boolean glowVisible = aiModeActive
+                || (toolsOverlay != null && toolsOverlay.getVisibility() == View.VISIBLE);
+        if (resumed && tokens != null && !tokens.reducedTransparency && glowVisible && toolsGlowDrawable != null) {
             uiHandler.postDelayed(livingPulseRunnable, 120);
         }
     }
@@ -283,6 +312,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     Bundle webState = new Bundle();
                     wv.saveState(webState);
                     out.putBundle(STATE_ACTIVE_WEB, webState);
+                } else if (pendingRestoreWebState != null) {
+                    out.putBundle(STATE_ACTIVE_WEB, pendingRestoreWebState);
                 }
             }
         }
@@ -290,6 +321,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        Choreographer.getInstance().removeFrameCallback(firstFrameCallback);
         uiHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
@@ -302,10 +335,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
         }
         webViews.clear();
-        if (backdropBitmap != null) {
-            backdropBitmap.recycle();
-            backdropBitmap = null;
-            backdropCanvas = null;
+        for (int i = 0; i < backdropBuffers.length; i++) {
+            if (backdropBuffers[i] != null) {
+                backdropBuffers[i].recycle();
+                backdropBuffers[i] = null;
+                backdropCanvases[i] = null;
+            }
         }
         super.onDestroy();
     }
@@ -320,19 +355,21 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
     @Override
     public Bitmap getBackdropBitmap() {
-        return backdropBitmap;
+        return backdropBuffers[activeBackdropIndex];
     }
 
     @Override
     public float getBackdropScaleX() {
-        if (backdropBitmap == null || backdropLayer.getWidth() <= 0) return BACKDROP_SCALE;
-        return (float) backdropBitmap.getWidth() / (float) backdropLayer.getWidth();
+        Bitmap bmp = backdropBuffers[activeBackdropIndex];
+        if (bmp == null || backdropLayer.getWidth() <= 0) return BACKDROP_SCALE;
+        return (float) bmp.getWidth() / (float) backdropLayer.getWidth();
     }
 
     @Override
     public float getBackdropScaleY() {
-        if (backdropBitmap == null || backdropLayer.getHeight() <= 0) return BACKDROP_SCALE;
-        return (float) backdropBitmap.getHeight() / (float) backdropLayer.getHeight();
+        Bitmap bmp = backdropBuffers[activeBackdropIndex];
+        if (bmp == null || backdropLayer.getHeight() <= 0) return BACKDROP_SCALE;
+        return (float) bmp.getHeight() / (float) backdropLayer.getHeight();
     }
 
     private void scheduleBackdropCapture(long delayMs) {
@@ -349,21 +386,38 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         int bw = Math.max(8, Math.round(lw * BACKDROP_SCALE));
         int bh = Math.max(8, Math.round(lh * BACKDROP_SCALE));
-        if (backdropBitmap == null || backdropBitmap.getWidth() != bw || backdropBitmap.getHeight() != bh) {
-            if (backdropBitmap != null) backdropBitmap.recycle();
-            backdropBitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-            backdropCanvas = new Canvas(backdropBitmap);
+        int backIdx = activeBackdropIndex ^ 1;
+        Bitmap backBmp = backdropBuffers[backIdx];
+        Canvas backCanvas = backdropCanvases[backIdx];
+        if (backBmp == null || backBmp.isRecycled() || backBmp.getWidth() != bw || backBmp.getHeight() != bh) {
+            if (backBmp != null && !backBmp.isRecycled()) backBmp.recycle();
+            backBmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            backCanvas = new Canvas(backBmp);
+            backdropBuffers[backIdx] = backBmp;
+            backdropCanvases[backIdx] = backCanvas;
         }
 
+        boolean captured = false;
         try {
-            backdropCanvas.save();
-            backdropCanvas.scale((float) bw / lw, (float) bh / lh);
-            backdropLayer.draw(backdropCanvas);
-            backdropCanvas.restore();
+            backCanvas.save();
+            backCanvas.scale((float) bw / lw, (float) bh / lh);
+            backdropView.draw(backCanvas);
+            if (webContainer != null && webContainer.getWidth() > 0 && webContainer.getHeight() > 0) {
+                webContainer.draw(backCanvas);
+            }
+            backCanvas.restore();
+            backBmp.prepareToDraw();
+            activeBackdropIndex = backIdx;
+            captured = true;
         } catch (RuntimeException ignored) {
             // Safe fallback if a hardware layer rejects software canvas capture.
         }
+        if (!captured) return;
 
+        if (loadingPlaceholderCard != null && loadingPlaceholderHost != null
+                && loadingPlaceholderHost.getVisibility() == View.VISIBLE) {
+            loadingPlaceholderCard.invalidate();
+        }
         if (bottomDock != null) bottomDock.invalidate();
         if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
             errorCard.invalidate();
@@ -424,6 +478,28 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         return false;
     }
 
+    private boolean deferColdIncomingIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return false;
+        }
+        Uri data = intent.getData();
+        if (data == null) return false;
+        String raw = data.toString();
+        TabModel.Tab target = tabModel.getActiveTab();
+        if (target == null) return false;
+        hideAllPanes(null);
+        PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(raw, prefs.getPortalOrigin());
+        if (!ev.isAllowed()) {
+            pendingInitialUrl = null;
+            recordPolicyBlock(target.id, ev);
+        } else {
+            tabModel.clearError(target.id);
+            tabModel.updateCommitted(target.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+            pendingInitialUrl = ev.normalizedUrl;
+        }
+        return true;
+    }
+
     private boolean handleIncomingIntent(Intent intent, boolean coldLaunch) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
             return false;
@@ -451,6 +527,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         backdropLayer = new FrameLayout(this);
         backdropView = new MiOSBackdropView(this, tokens);
         webContainer = new FrameLayout(this);
+        buildLoadingPlaceholder();
         backdropLayer.addView(backdropView, matchParent());
         backdropLayer.addView(webContainer, matchParent());
         backdropLayer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -459,6 +536,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
         });
         root.addView(backdropLayer, matchParent());
+        // Sibling outside backdropLayer so captureBackdropNow() never self-captures the loading card.
+        root.addView(loadingPlaceholderHost, matchParent());
 
         // Bottom-bar-ONLY chrome overlay (no top bar, no stacked bottom rows)
         chromeOverlay = new LinearLayout(this);
@@ -588,6 +667,43 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         setContentView(root);
     }
 
+    private void buildLoadingPlaceholder() {
+        loadingPlaceholderHost = new FrameLayout(this);
+        loadingPlaceholderHost.setClickable(false);
+        loadingPlaceholderHost.setFocusable(false);
+
+        loadingPlaceholderCard = new LinearLayout(this);
+        loadingPlaceholderCard.setOrientation(LinearLayout.VERTICAL);
+        loadingPlaceholderCard.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        loadingPlaceholderIcon = new ImageView(this);
+        loadingPlaceholderIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        loadingPlaceholderIcon.setImageDrawable(LauncherIcons.glyph(LauncherIcons.Glyph.PORTAL, tokens.accent));
+
+        loadingPlaceholderTitle = new TextView(this);
+        loadingPlaceholderTitle.setText(R.string.loading_engine_title);
+        loadingPlaceholderTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        loadingPlaceholderTitle.setGravity(Gravity.CENTER);
+
+        loadingPlaceholderDetail = new TextView(this);
+        loadingPlaceholderDetail.setText(R.string.loading_engine_detail);
+        loadingPlaceholderDetail.setGravity(Gravity.CENTER);
+
+        loadingPlaceholderSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        loadingPlaceholderSpinner.setIndeterminate(true);
+
+        loadingPlaceholderCard.addView(loadingPlaceholderIcon);
+        loadingPlaceholderCard.addView(loadingPlaceholderTitle,
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        loadingPlaceholderCard.addView(loadingPlaceholderDetail,
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        loadingPlaceholderCard.addView(loadingPlaceholderSpinner);
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        loadingPlaceholderHost.addView(loadingPlaceholderCard, cardLp);
+    }
+
     private LinearLayout buildErrorOverlay() {
         errorOverlay = new LinearLayout(this);
         errorOverlay.setOrientation(LinearLayout.VERTICAL);
@@ -622,6 +738,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             TabModel.Tab t = tabModel.getActiveTab();
             if (t != null) navigateTab(t.id, prefs.getPortalHomeUrl(), false);
         });
+        errorMeshPresetBtn = makePillButton(getString(R.string.preset_mesh_portal), v -> applyMeshPortalPreset(true));
+        errorMeshPresetBtn.setEllipsize(TextUtils.TruncateAt.END);
+        if (!PortalUriPolicy.evaluate(getString(R.string.mesh_portal_url), null).isAllowed())
+            errorMeshPresetBtn.setVisibility(View.GONE);
 
         actions.addView(retryBtn);
         actions.addView(editAddrBtn);
@@ -632,6 +752,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         errorCard.addView(errorUrl);
         errorCard.addView(actions);
         errorCard.addView(errorHomeBtn);
+        errorCard.addView(errorMeshPresetBtn);
 
         errorOverlay.addView(errorCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return errorOverlay;
@@ -773,10 +894,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setGravity(Gravity.CENTER);
+        toolsLauncherBtn = makePillButton(getString(R.string.action_mios_home), v -> {
+            hideTools();
+            Intent home = new Intent(this, HomeLauncherActivity.class);
+            home.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(home);
+        });
         toolsHomeBtn = makePillButton(getString(R.string.action_home), v -> {
             hideTools();
             aiModeActive = false;
             updateAgentGlowState();
+            updateLivingPulseSchedule();
             TabModel.Tab t = tabModel.getActiveTab();
             if (t != null) navigateTab(t.id, prefs.getPortalHomeUrl(), false);
         });
@@ -784,6 +912,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             hideTools();
             aiModeActive = true;
             updateAgentGlowState();
+            updateLivingPulseSchedule();
             TabModel.Tab t = tabModel.getActiveTab();
             if (t != null) {
                 String aiUrl = prefs.getPortalHomeUrl().replaceFirst("/+$", "") + "/?mode=ai";
@@ -824,6 +953,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         scroll.addView(body, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         toolsCard.addView(header);
+        toolsCard.addView(toolsLauncherBtn);
         toolsCard.addView(quickRow);
         toolsCard.addView(toolsBookmarkToggleBtn);
         toolsCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -857,6 +987,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         settingsUrlInput.setSingleLine(true);
         settingsUrlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         settingsUrlInput.setHint(R.string.address_hint);
+
+        settingsMeshPresetBtn = makePillButton(getString(R.string.preset_mesh_portal), v -> applyMeshPortalPreset(true));
+        settingsMeshPresetBtn.setEllipsize(TextUtils.TruncateAt.END);
+        if (!PortalUriPolicy.evaluate(getString(R.string.mesh_portal_url), null).isAllowed())
+            settingsMeshPresetBtn.setVisibility(View.GONE);
 
         settingsError = new TextView(this);
         settingsError.setVisibility(View.GONE);
@@ -917,6 +1052,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         settingsCard.addView(title);
         settingsCard.addView(urlLabel);
         settingsCard.addView(settingsUrlInput);
+        settingsCard.addView(settingsMeshPresetBtn);
         settingsCard.addView(settingsError);
         settingsCard.addView(themeLabel);
         settingsCard.addView(themeRow);
@@ -936,6 +1072,14 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (window != null) {
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
+            WindowManager.LayoutParams wlp = window.getAttributes();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                wlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                window.setAttributes(wlp);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                wlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(wlp);
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 window.setDecorFitsSystemWindows(false);
                 WindowInsetsController ctrl = window.getInsetsController();
@@ -1030,6 +1174,35 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.TOOLS, tokens.textPrimary));
         settingsBtn.setImageDrawable(BrowserChromeIcons.of(BrowserChromeIcons.Kind.SETTINGS, tokens.textPrimary));
 
+        // Lightweight frosted glass loading placeholder shown while WebView initializes
+        if (loadingPlaceholderCard != null) {
+            int phPadH = Math.round(tokens.portalRadiusPx + tokens.insetPx);
+            int phPadV = Math.round(tokens.portalRadiusPx);
+            int screenWPh = getResources().getDisplayMetrics().widthPixels;
+            int phCardW = Math.min(Math.max(tokens.dp(220f), screenWPh - gap * 4), tokens.dp(320f));
+            FrameLayout.LayoutParams phCardLp = (FrameLayout.LayoutParams) loadingPlaceholderCard.getLayoutParams();
+            phCardLp.width = phCardW;
+            phCardLp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            phCardLp.gravity = Gravity.CENTER;
+            loadingPlaceholderCard.setLayoutParams(phCardLp);
+            loadingPlaceholderCard.setBackground(new MiOSGlassLayerDrawable(
+                    loadingPlaceholderCard, root, tokens, MiOSGlassDrawable.Variant.RAISED, tokens.cornerRadiusPx, this));
+            loadingPlaceholderCard.setPadding(phPadH, phPadV, phPadH, phPadV);
+            LinearLayout.LayoutParams phIconLp = new LinearLayout.LayoutParams(tokens.heroPx, tokens.heroPx);
+            phIconLp.bottomMargin = edge;
+            loadingPlaceholderIcon.setLayoutParams(phIconLp);
+            loadingPlaceholderIcon.setImageDrawable(LauncherIcons.glyph(LauncherIcons.Glyph.PORTAL, tokens.accent));
+            loadingPlaceholderTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsLgSp);
+            loadingPlaceholderTitle.setTextColor(tokens.textPrimary);
+            loadingPlaceholderDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+            loadingPlaceholderDetail.setTextColor(tokens.textSecondary);
+            loadingPlaceholderDetail.setPadding(0, pinnedGap * 2, 0, edge);
+            if (loadingPlaceholderSpinner.getIndeterminateDrawable() != null) {
+                loadingPlaceholderSpinner.getIndeterminateDrawable().setColorFilter(
+                        tokens.accent, android.graphics.PorterDuff.Mode.SRC_IN);
+            }
+        }
+
         // Recoverable live-glass error card
         errorOverlay.setBackgroundColor(MiOSGlassGeometry.scaleAlpha(tokens.glassScrim, scrimAlpha));
         errorOverlay.setPadding(gap, gap, gap, gap);
@@ -1055,6 +1228,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         LinearLayout.LayoutParams homeErrLp = (LinearLayout.LayoutParams) errorHomeBtn.getLayoutParams();
         homeErrLp.topMargin = edge;
         errorHomeBtn.setLayoutParams(homeErrLp);
+        stylePill(errorMeshPresetBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        errorMeshPresetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+        LinearLayout.LayoutParams meshErrLp = (LinearLayout.LayoutParams) errorMeshPresetBtn.getLayoutParams();
+        meshErrLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        meshErrLp.topMargin = edge;
+        errorMeshPresetBtn.setLayoutParams(meshErrLp);
 
         // Floating Glass Omnibox / Address Pane
         int cardPadVert = edge + inset;
@@ -1099,6 +1278,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsBrandSp);
         toolsTitle.setTextColor(tokens.textPrimary);
         stylePill(toolsDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        stylePill(toolsLauncherBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        LinearLayout.LayoutParams launcherToolLp = (LinearLayout.LayoutParams) toolsLauncherBtn.getLayoutParams();
+        launcherToolLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        launcherToolLp.topMargin = edge;
+        launcherToolLp.bottomMargin = edge;
+        toolsLauncherBtn.setLayoutParams(launcherToolLp);
         stylePill(toolsHomeBtn, MiOSGlassDrawable.Variant.PRIMARY, tokens.primaryFg);
         stylePill(toolsAiChatBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
         stylePill(toolsBookmarkToggleBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
@@ -1136,6 +1321,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         settingsUrlInput.setBackground(new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusSmPx, false));
         settingsUrlInput.setPadding(inset * 2, edge + focusPx, inset * 2, edge + focusPx);
         settingsUrlInput.setMinimumHeight(touch);
+        stylePill(settingsMeshPresetBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        settingsMeshPresetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+        LinearLayout.LayoutParams meshSetLp = (LinearLayout.LayoutParams) settingsMeshPresetBtn.getLayoutParams();
+        meshSetLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        meshSetLp.topMargin = edge;
+        settingsMeshPresetBtn.setLayoutParams(meshSetLp);
         settingsError.setTextColor(tokens.error);
         settingsError.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsXsSp);
 
@@ -1201,14 +1392,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 keyboardOpen = insetBottom > tokens.dp(120f);
             }
             chromeOverlay.setPadding(insetLeft, insetTop, insetRight, insetBottom);
-            applyOverlayInsets();
             // 100% edge-to-edge top-to-bottom WebView canvas behind status bar, cutout, and gesture bar
             webContainer.setPadding(0, 0, 0, keyboardOpen ? insetBottom : 0);
+            webContainer.dispatchApplyWindowInsets(insets);
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
                 bottomDockWrap.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
             }
-            scheduleBackdropCapture(16);
+            // Floating sheets must use the same IME state as the dock.
+            applyOverlayInsets();
+            applyWebSafeAreaInsetsToAll();
+            scheduleBackdropCapture(32);
             return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     ? WindowInsets.CONSUMED
                     : insets.consumeSystemWindowInsets();
@@ -1240,6 +1434,61 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                         sheetBottomPad);
             }
         }
+    }
+
+    private void ensureActiveTabWebViewReady() {
+        if (destroyed || isFinishing() || webInitInProgress) return;
+        uiHandler.removeCallbacks(deferredWebInitRunnable);
+        TabModel.Tab active = tabModel.getActiveTab();
+        if (active == null) return;
+        if (webViews.get(active.id) != null) {
+            updateLoadingPlaceholderVisibility(active);
+            return;
+        }
+        if (active.errorKind != TabModel.ErrorKind.NONE) {
+            pendingRestoreWebState = null;
+            pendingInitialUrl = null;
+            updateLoadingPlaceholderVisibility(active);
+            return;
+        }
+        webInitInProgress = true;
+        try {
+            WebView wv = ensureWebView(active);
+            if (pendingRestoreWebState != null) {
+                Bundle state = pendingRestoreWebState;
+                pendingRestoreWebState = null;
+                pendingInitialUrl = null;
+                wv.restoreState(state);
+                tabCommitted.put(active.id, true);
+                showActiveTab();
+            } else {
+                String url = pendingInitialUrl != null ? pendingInitialUrl : active.url;
+                pendingInitialUrl = null;
+                if (url != null && !url.isEmpty()) {
+                    PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
+                    if (ev.isAllowed()) {
+                        tabModel.clearError(active.id);
+                        tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+                        prefs.recordHistory(ev.normalizedUrl);
+                        wv.loadUrl(ev.normalizedUrl);
+                    } else {
+                        recordPolicyBlock(active.id, ev);
+                    }
+                }
+                showActiveTab();
+            }
+        } finally {
+            webInitInProgress = false;
+        }
+        refreshChrome();
+    }
+
+    private void updateLoadingPlaceholderVisibility(TabModel.Tab active) {
+        if (loadingPlaceholderHost == null) return;
+        boolean show = active != null
+                && active.errorKind == TabModel.ErrorKind.NONE
+                && (webViews.get(active.id) == null || !tabCommitted.get(active.id));
+        loadingPlaceholderHost.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     private WebView ensureWebView(TabModel.Tab tab) {
@@ -1296,7 +1545,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
 
         wv.setBackgroundColor(Color.TRANSPARENT);
-        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> scheduleBackdropCapture(24));
+        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> scheduleBackdropCapture(80));
 
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -1307,7 +1556,6 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 t.isLoading = newProgress < 100;
                 if (tabId == tabModel.getActiveTabId()) {
                     refreshChrome();
-                    scheduleBackdropCapture(60);
                 }
             }
 
@@ -1376,14 +1624,18 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
+                tabCommitted.put(tabId, true);
+                applyWebSafeAreaInsets(view);
                 syncTabNavigationState(tabId, view, url);
                 scheduleBackdropCapture(40);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                tabCommitted.put(tabId, true);
                 TabModel.Tab t = tabModel.findById(tabId);
                 if (t != null) t.isLoading = false;
+                applyWebSafeAreaInsets(view);
                 syncTabNavigationState(tabId, view, url);
                 scheduleBackdropCapture(50);
             }
@@ -1436,6 +1688,70 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         });
     }
 
+    private void applyWebSafeAreaInsetsToAll() {
+        for (int i = 0; i < webViews.size(); i++) {
+            WebView wv = webViews.valueAt(i);
+            if (wv != null) {
+                applyWebSafeAreaInsets(wv);
+            }
+        }
+    }
+
+    /**
+     * Inject idempotent pure-CSS safe-area variables so Portal headers clear the status bar /
+     * display cutout and scroll content clears the floating 56dp bottom dock while preserving
+     * 100% edge-to-edge full-bleed backgrounds behind system bars.
+     */
+    private void applyWebSafeAreaInsets(WebView wv) {
+        if (wv == null || tokens == null) return;
+        float d = tokens.density > 0f ? tokens.density : 1f;
+        int topCss = (int) Math.ceil(insetTop / d);
+        int leftCss = (int) Math.ceil(insetLeft / d);
+        int rightCss = (int) Math.ceil(insetRight / d);
+        int dockClearCss = imeVisible
+                ? (int) Math.ceil(insetBottom / d)
+                : (int) Math.ceil((insetBottom + tokens.dockHeightPx + tokens.edgeMarginPx * 2f) / d);
+        String css = buildSafeAreaCss(topCss, rightCss, leftCss, dockClearCss);
+        String js = "(function(){"
+                + "var css=" + quoteJsString(css) + ";"
+                + "var s=document.getElementById('mios-native-safe-area');"
+                + "if(!s){s=document.createElement('style');s.id='mios-native-safe-area';"
+                + "(document.head||document.documentElement).appendChild(s);}"
+                + "if(s.textContent!==css){s.textContent=css;}"
+                + "})();";
+        try {
+            wv.evaluateJavascript(js, null);
+        } catch (RuntimeException ignored) {
+            // View may be tearing down.
+        }
+    }
+
+    static String buildSafeAreaCss(int topCss, int rightCss, int leftCss, int dockClearCss) {
+        int safeTop = Math.max(0, topCss);
+        int safeRight = Math.max(0, rightCss);
+        int safeLeft = Math.max(0, leftCss);
+        int safeBottom = Math.max(0, dockClearCss);
+        return ":root{"
+                + "--mh-safe-top:max(env(safe-area-inset-top,0px)," + safeTop + "px) !important;"
+                + "--mh-safe-right:max(env(safe-area-inset-right,0px)," + safeRight + "px) !important;"
+                + "--mh-safe-left:max(env(safe-area-inset-left,0px)," + safeLeft + "px) !important;"
+                + "--mh-safe-bottom:max(env(safe-area-inset-bottom,0px)," + safeBottom + "px) !important;"
+                + "scroll-padding-top:" + (safeTop + 8) + "px;"
+                + "scroll-padding-bottom:" + (safeBottom + 8) + "px;"
+                + "}"
+                + ".mh-top{margin-top:calc(var(--mh-shell-gap,8px) + " + safeTop + "px) !important;"
+                + "padding-top:0px !important;min-height:var(--mh-top-height,48px) !important;}"
+                + "html:not(:has(.mh-shell)) body{"
+                + "padding-top:max(env(safe-area-inset-top,0px)," + safeTop + "px);"
+                + "padding-right:max(env(safe-area-inset-right,0px)," + safeRight + "px);"
+                + "padding-left:max(env(safe-area-inset-left,0px)," + safeLeft + "px);"
+                + "padding-bottom:" + safeBottom + "px;}";
+    }
+
+    private static String quoteJsString(String s) {
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'";
+    }
+
     private void syncTabNavigationState(int tabId, WebView view, String url) {
         TabModel.Tab t = tabModel.findById(tabId);
         if (t == null) return;
@@ -1454,6 +1770,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private void navigateTab(int tabId, String rawInput, boolean userTyped) {
         TabModel.Tab tab = tabModel.findById(tabId);
         if (tab == null) return;
+        pendingInitialUrl = null;
+        pendingRestoreWebState = null;
         PortalUriPolicy.Origin portalOrigin = prefs.getPortalOrigin();
         PortalUriPolicy.Evaluation ev = userTyped
                 ? PortalUriPolicy.evaluateUserInput(rawInput, portalOrigin)
@@ -1467,6 +1785,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             scheduleBackdropCapture(0);
             return;
         }
+        tabCommitted.put(tabId, false);
         tabModel.clearError(tabId);
         tabModel.updateCommitted(tabId, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
         prefs.recordHistory(ev.normalizedUrl);
@@ -1511,6 +1830,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private void showActiveTab() {
         TabModel.Tab active = tabModel.getActiveTab();
         if (active == null) return;
+        updateLoadingPlaceholderVisibility(active);
         for (int i = 0; i < webViews.size(); i++) {
             int id = webViews.keyAt(i);
             WebView wv = webViews.valueAt(i);
@@ -1677,6 +1997,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void showTabSwitcher() {
+        ensureActiveTabWebViewReady();
         hideAllPanes(tabSwitcherOverlay);
         captureBackdropNow();
         rebuildTabSwitcherList();
@@ -1783,11 +2104,13 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         rebuildToolsPane();
         showPaneAnimated(toolsOverlay, toolsCard);
         updateAgentGlowState();
+        updateLivingPulseSchedule();
     }
 
     private void hideTools() {
         hidePane(toolsOverlay, toolsCard);
         updateAgentGlowState();
+        updateLivingPulseSchedule();
     }
 
     private void rebuildToolsPane() {
@@ -1911,6 +2234,35 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         hidePane(settingsOverlay, settingsCard);
     }
 
+    private void applyMeshPortalPreset(boolean navigateNow) {
+        String meshUrl = getString(R.string.mesh_portal_url);
+        PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(meshUrl, null);
+        if (!ev.isAllowed()) return;
+        prefs.setPortalHomeUrl(ev.normalizedUrl);
+        if (settingsUrlInput != null) {
+            settingsUrlInput.setText(ev.normalizedUrl);
+        }
+        if (settingsError != null) {
+            settingsError.setVisibility(View.GONE);
+        }
+        hideSettings();
+        PortalUriPolicy.Origin portalOrigin = prefs.getPortalOrigin();
+        for (TabModel.Tab t : tabModel.getTabs()) {
+            PortalUriPolicy.Evaluation rev = PortalUriPolicy.evaluate(t.url, portalOrigin);
+            if (rev.isAllowed()) {
+                tabModel.updateCommitted(t.id, rev.normalizedUrl, rev.origin.display(), rev.isPortal(), rev.lookalikeWarning);
+            }
+        }
+        if (navigateNow) {
+            TabModel.Tab active = tabModel.getActiveTab();
+            if (active != null) {
+                navigateTab(active.id, ev.normalizedUrl, false);
+                return;
+            }
+        }
+        refreshChrome();
+    }
+
     private void saveSettings() {
         String candidate = settingsUrlInput.getText() == null ? "" : settingsUrlInput.getText().toString();
         PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluateUserInput(candidate, null);
@@ -2027,7 +2379,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
     }
 
-    TabModel getTabModelForTest() { return tabModel; }
+    TabModel getTabModelForTest() {
+        ensureActiveTabWebViewReady();
+        return tabModel;
+    }
     MiOSThemeTokens getTokensForTest() { return tokens; }
     boolean isOmniboxVisibleForTest() { return omniboxOverlay.getVisibility() == View.VISIBLE; }
     boolean isTabSwitcherVisibleForTest() { return tabSwitcherOverlay.getVisibility() == View.VISIBLE; }
@@ -2036,10 +2391,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     String getAddressTextForTest() { return addressField.getText() == null ? "" : addressField.getText().toString(); }
     String getOmniboxLabelTextForTest() { return omniboxLabel.getText() == null ? "" : omniboxLabel.getText().toString(); }
     void openOmniboxForTest() { showOmnibox(); }
-    void openTabSwitcherForTest() { showTabSwitcher(); }
+    void openTabSwitcherForTest() {
+        ensureActiveTabWebViewReady();
+        showTabSwitcher();
+    }
     void openToolsForTest() { showTools(); }
     void openSettingsForTest() { showSettings(); }
     void navigateForTest(String input) {
+        PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluateUserInput(input, prefs.getPortalOrigin());
+        if (ev.isAllowed()) {
+            ensureActiveTabWebViewReady();
+        }
         TabModel.Tab active = tabModel.getActiveTab();
         if (active != null) navigateTab(active.id, input, true);
     }

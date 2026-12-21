@@ -25,6 +25,20 @@ class AndroidPortalThemes(unittest.TestCase):
     def setUpClass(cls):
         cls.data = resolver.vendor_tree(str(ROOT))
 
+    def test_launcher_layout_projects_desktop_preferences_in_order(self):
+        data = copy.deepcopy(self.data)
+        top = data["desktop"]["topbar"]
+        shell = data["theme"]["shell"]
+        top["visibility"]["network"] = True
+        top["visibility"]["date"] = False
+        top["clock_24h"] = False
+        shell["dock_pinned"] = ["mios-ai", "mios-portal", "mios-terminal"]
+        xml = ET.fromstring(render_all(data, include_icons=False)["values/mios_launcher_layout_generated.xml"])
+        self.assertEqual(xml.find("bool[@name='mios_launcher_show_network']").text, "true")
+        self.assertEqual(xml.find("bool[@name='mios_launcher_show_date']").text, "false")
+        self.assertEqual(xml.find("bool[@name='mios_launcher_clock_24h']").text, "false")
+        self.assertEqual([x.text for x in xml.findall("string-array/item")], shell["dock_pinned"])
+
     def test_frost_formula_matches_desktop_portal(self):
         # 4 * 0.25 * sqrt(2) == 1.4142 (matches portal_home.glass_frost)
         self.assertEqual(glass_frost(0.25, 2.0), 1.4142)

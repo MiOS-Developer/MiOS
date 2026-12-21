@@ -24,6 +24,11 @@ public final class PortalPreferences {
     private static final String KEY_REDUCED_TRANSPARENCY = "reduced_transparency";
     private static final String KEY_BOOKMARKS = "portal_bookmarks";
     private static final String KEY_HISTORY = "portal_history";
+    private static final String KEY_HOME_PINS = "launcher_home_pins";
+    private static final String KEY_HOME_SEEDED = "launcher_home_seeded";
+    private static final String KEY_DOCK_PINS = "launcher_dock_pins";
+    private static final String KEY_DOCK_SEEDED = "launcher_dock_seeded";
+    private static final String KEY_WALLPAPER_MODE = "launcher_wallpaper_mode";
     private static final int MAX_BOOKMARKS = 24;
     private static final int MAX_HISTORY = 24;
 
@@ -144,5 +149,50 @@ public final class PortalPreferences {
 
     public void clearHistory() {
         prefs.edit().remove(KEY_HISTORY).apply();
+    }
+
+    public boolean isHomePinsSeeded() {
+        return prefs.getBoolean(KEY_HOME_SEEDED, false);
+    }
+
+    public List<String> getHomePinnedKeys() {
+        return LauncherModel.deserializeKeys(
+                prefs.getString(KEY_HOME_PINS, ""), LauncherModel.MAX_HOME_PINNED);
+    }
+
+    public void setHomePinnedKeys(List<String> keys) {
+        prefs.edit()
+                .putBoolean(KEY_HOME_SEEDED, true)
+                .putString(KEY_HOME_PINS, LauncherModel.serializeKeys(keys))
+                .apply();
+    }
+
+    public boolean isDockPinsSeeded() {
+        return prefs.getBoolean(KEY_DOCK_SEEDED, false);
+    }
+
+    public List<String> getDockPinnedKeys() {
+        return LauncherModel.deserializeKeys(
+                prefs.getString(KEY_DOCK_PINS, ""), LauncherModel.MAX_DOCK_PINNED);
+    }
+
+    public boolean hasCustomDockPins() {
+        return prefs.getBoolean("launcher_dock_custom", false);
+    }
+
+    public void setDockPinnedKeys(List<String> keys) {
+        prefs.edit()
+                .putBoolean(KEY_DOCK_SEEDED, true)
+                .putBoolean("launcher_dock_custom", true)
+                .putString(KEY_DOCK_PINS, LauncherModel.serializeKeys(keys))
+                .apply();
+    }
+
+    public String getSyncedWallpaperMode() {
+        return prefs.getString(KEY_WALLPAPER_MODE, "");
+    }
+
+    public void setSyncedWallpaperMode(String modeKey) {
+        prefs.edit().putString(KEY_WALLPAPER_MODE, modeKey == null ? "" : modeKey).apply();
     }
 }
