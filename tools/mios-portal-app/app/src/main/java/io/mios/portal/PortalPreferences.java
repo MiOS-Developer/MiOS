@@ -37,7 +37,8 @@ public final class PortalPreferences {
 
     public PortalPreferences(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        this.defaultPortalUrl = context.getString(R.string.portal_url);
+        this.defaultPortalUrl = PortalUriPolicy.resolveDefaultHome(
+                context.getString(R.string.mesh_portal_url), context.getString(R.string.portal_url));
     }
 
     public String getPortalHomeUrl() {

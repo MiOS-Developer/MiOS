@@ -98,6 +98,26 @@ public final class TabModel {
         return tab;
     }
 
+    /** Open the configured exact home without repurposing any existing browsing tab. */
+    public Tab openHomeTab(String homeUrl, String title) {
+        PortalUriPolicy.Evaluation home = PortalUriPolicy.evaluate(homeUrl, null);
+        if (!home.isAllowed()) return null;
+        Tab active = getActiveTab();
+        if (active != null && isExactHome(active, home.normalizedUrl)) return active;
+        for (Tab tab : tabs) {
+            if (isExactHome(tab, home.normalizedUrl)) {
+                selectTab(tab.id);
+                return tab;
+            }
+        }
+        return createTab(home.normalizedUrl, title, true);
+    }
+
+    private static boolean isExactHome(Tab tab, String normalizedHome) {
+        PortalUriPolicy.Evaluation current = PortalUriPolicy.evaluate(tab.url, null);
+        return current.isAllowed() && normalizedHome.equals(current.normalizedUrl);
+    }
+
     public boolean selectTab(int id) {
         if (findById(id) == null) return false;
         activeTabId = id;

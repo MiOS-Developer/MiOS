@@ -75,6 +75,7 @@ import java.util.List;
  * - Zero JS bridge, zero embedded credentials, strict HTTPS exact-origin validation.
  */
 public class MainActivity extends Activity implements MiOSGlassLayerDrawable.BackdropProvider {
+    static final String ACTION_OPEN_PORTAL_HOME = "io.mios.portal.action.OPEN_PORTAL_HOME";
 
     private static final String STATE_TABS = "mios_tab_model";
     private static final String STATE_ACTIVE_WEB = "mios_active_webview";
@@ -291,6 +292,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())) {
+            openLauncherPortalHome();
+            return;
+        }
         handleIncomingIntent(intent, false);
     }
 
@@ -549,6 +554,28 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
         }
         return false;
+    }
+
+    private void openLauncherPortalHome() {
+        String home = prefs.getPortalHomeUrl();
+        TabModel.Tab target = tabModel.openHomeTab(home, getString(R.string.new_tab_title));
+        if (target == null) {
+            Toast.makeText(this, R.string.launcher_portal_home_tab_limit, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        closeMediaPreview();
+        hideAllPanes(null);
+        WebView page = webViews.get(target.id);
+        if (page != null && target.errorKind == TabModel.ErrorKind.NONE) {
+            PortalUriPolicy.Evaluation visible = PortalUriPolicy.evaluate(page.getUrl(), prefs.getPortalOrigin());
+            if (visible.isAllowed() && home.equals(visible.normalizedUrl)) {
+                showActiveTab();
+                refreshChrome();
+                scheduleBackdropCapture(32);
+                return;
+            }
+        }
+        navigateTab(target.id, home, false);
     }
 
     private boolean deferColdIncomingIntent(Intent intent) {

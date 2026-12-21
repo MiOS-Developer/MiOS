@@ -2556,7 +2556,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     }
 
     private void launchPortalBrowser() {
-        Intent portal = new Intent(this, MainActivity.class);
+        Intent portal = new Intent(this, MainActivity.class).setAction(MainActivity.ACTION_OPEN_PORTAL_HOME);
         portal.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(portal);
     }
