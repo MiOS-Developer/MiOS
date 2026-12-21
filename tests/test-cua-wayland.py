@@ -48,6 +48,95 @@ CU = load_module("usr/libexec/mios/mios-computer-use", "mios_computer_use_cua")
 
 
 
+class TestHyprUinputReadback(unittest.TestCase):
+    outputs = [{"x": 0, "y": 0, "width": 3840, "height": 2160,
+                "scale": 2.5, "transform": 0}]
+
+    def setUp(self):
+        self.dev = object.__new__(CU._InputUinput)
+        self.dev._ui = Mock()
+        self.dev._btn = Mock()
+        self.env = patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "owned",
+                                          "XDG_RUNTIME_DIR": "/run/user/123"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.identity = patch.object(CU._HyprPointer, "_identity", return_value=(1, 2))
+        self.identity.start()
+        self.addCleanup(self.identity.stop)
+
+    def replies(self, *responses):
+        return patch.object(CU.subprocess, "run", side_effect=[
+            Mock(stdout=item, returncode=0) for item in responses])
+
+    def test_already_at_requested_coordinates_does_not_move(self):
+        with self.replies(json.dumps(self.outputs), "320, 240") as run:
+            self.assertEqual(self.dev.dispatch("mouse-move", ["320", "240"]), "already_positioned")
+        self.assertEqual(run.call_count, 2)
+        self.dev._ui.write.assert_not_called()
+        self.dev._btn.assert_not_called()
+
+    def test_scaled_ps5_moves_using_exact_logical_coordinates_without_abs(self):
+        with self.replies(json.dumps(self.outputs), "30, 40", "ok", "1535, 863") as run:
+            self.assertEqual(self.dev.dispatch("click", ["1535", "863"]), "position_observed")
+        self.assertEqual(run.call_args_list[2].args[0], [
+            "/usr/bin/hyprctl", "--instance", "owned", "eval",
+            "hl.dispatch(hl.dsp.cursor.move({x = 1535, y = 863}))"])
+        self.dev._ui.write.assert_not_called()
+        self.dev._btn.assert_called_once_with("left")
+
+    def test_outside_logical_bound_and_malformed_values_are_rejected(self):
+        with self.replies(json.dumps(self.outputs)) as run:
+            with self.assertRaisesRegex(ValueError, "outside"):
+                self.dev.dispatch("click", ["1536", "400"])
+            with self.assertRaisesRegex(ValueError, "Invalid pointer position"):
+                self.dev.dispatch("click", ["1+1", "400"])
+        self.assertEqual(run.call_count, 1)
+        self.dev._btn.assert_not_called()
+
+    def test_rotated_negative_origin_and_monitor_gaps(self):
+        rotated = dict(self.outputs[0], x=-864, y=60, transform=1)
+        self.assertTrue(CU._hypr_output_contains([rotated], (-864, 60)))
+        self.assertTrue(CU._hypr_output_contains([rotated], (-1, 1595)))
+        self.assertFalse(CU._hypr_output_contains([rotated], (-1, 1596)))
+        moved = dict(self.outputs[0], x=20)
+        self.assertFalse(CU._hypr_output_contains([rotated, moved], (10, 100)))
+
+    def test_mismatch_does_not_click_or_replay_movement(self):
+        with (self.replies(json.dumps(self.outputs), "30, 40", "ok", "100, 100") as run,
+              patch.object(CU.time, "monotonic", side_effect=[0, 1])):
+            with self.assertRaisesRegex(ValueError, "not observed"):
+                self.dev.dispatch("double-click", ["320", "240"])
+        self.assertEqual(sum("eval" in c.args[0] for c in run.call_args_list), 1)
+        self.dev._ui.write.assert_not_called()
+        self.dev._btn.assert_not_called()
+
+    def test_unavailable_readback_does_not_move_or_click(self):
+        with self.replies(json.dumps(self.outputs), "invalid") as run:
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                self.dev.dispatch("click", ["320", "240"])
+        self.assertEqual(run.call_count, 2)
+        self.dev._btn.assert_not_called()
+
+    def test_session_switch_refuses_actions_before_any_ipc(self):
+        with (patch.object(CU._HyprPointer, "_identity", side_effect=[(1, 2), (3, 4)]),
+              patch.object(CU.subprocess, "run") as run):
+            with self.assertRaisesRegex(ValueError, "session changed"):
+                self.dev.dispatch("click", ["320", "240"])
+        run.assert_not_called()
+        self.dev._btn.assert_not_called()
+
+    def test_native_move_does_not_even_create_uinput_device(self):
+        with (self.replies(json.dumps(self.outputs), "30, 40", "ok", "320, 240"),
+              patch.object(CU, "_input_backend", return_value="uinput"),
+              patch.object(CU, "_InputUinput") as uinput,
+              patch("builtins.print") as output):
+            self.assertEqual(CU._do_input("mouse-move", ["320", "240"]), 0)
+        uinput.assert_not_called()
+        receipt = json.loads(output.call_args.args[0])
+        self.assertEqual(receipt["backend"], "hyprland")
+        self.assertEqual(receipt["pointer_position"], "position_observed")
+
+
 class TestInvocationSessions(unittest.TestCase):
     def setUp(self):
         self.primary={"execution_target":{"id":"/private/operator/socket","platform":"linux","session_id":"operator","backend":"hyprland"},"runtime":"/private/operator","available":True,"scope":"operator"}

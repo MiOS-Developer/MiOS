@@ -63,6 +63,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -451,8 +452,113 @@ def _input_backend() -> str:
     return "uinput"
 
 
+def _pointer_target(args) -> tuple[int, int]:
+    try:
+        if len(args) < 2 or any(not re.fullmatch(r"-?[0-9]{1,8}", str(v)) for v in args[:2]):
+            raise ValueError()
+        return int(args[0]), int(args[1])
+    except (TypeError, ValueError):
+        raise ValueError("Invalid pointer position") from None
+
+
+def _hypr_output_contains(outputs, target):
+    """Global compositor layout, not capture pixels or the ABS device range."""
+    if not isinstance(outputs, list):
+        raise ValueError("Invalid Hyprland monitor layout")
+    for output in outputs:
+        if not isinstance(output, dict) or output.get("disabled") or output.get("mirrorOf") not in (None, "", "none"):
+            continue
+        x, y, w, h, transform = (output.get(k) for k in ("x", "y", "width", "height", "transform"))
+        scale = output.get("scale")
+        if (any(type(v) is not int for v in (x, y, w, h, transform))
+                or not (0 < w <= 100000 and 0 < h <= 100000)
+                or type(scale) not in (int, float) or not 0.01 <= scale <= 100
+                or not 0 <= transform <= 7):
+            continue
+        if transform % 2:
+            w, h = h, w
+        if x <= target[0] < x + w / scale and y <= target[1] < y + h / scale:
+            return True
+    return False
+
+
+class _HyprPointer:
+    """Route exactly one cursor operation to the inherited, owned compositor."""
+
+    def __init__(self):
+        self.env = dict(os.environ)
+        self.signature = self.env.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+        runtime = Path(self.env.get("XDG_RUNTIME_DIR", ""))
+        if (not re.fullmatch(r"[A-Za-z0-9_.-]+", self.signature)
+                or self.signature.isdecimal() or self.signature in (".", "..") or not runtime.is_absolute()):
+            raise ValueError("Unbound Hyprland session")
+        self.socket = runtime / "hypr" / self.signature / ".socket.sock"
+        self.identity = self._identity()
+
+    def _identity(self):
+        try:
+            meta = self.socket.lstat()
+            if (self.socket.resolve() == self.socket and stat.S_ISSOCK(meta.st_mode)
+                    and meta.st_uid == os.getuid()):
+                return meta.st_dev, meta.st_ino
+        except (OSError, RuntimeError):
+            pass
+        raise ValueError("Unverified Hyprland session socket")
+
+    def _ctl(self, *args):
+        if self.identity != self._identity():
+            raise ValueError("Hyprland session changed")
+        try:
+            result = subprocess.run(
+                ["/usr/bin/hyprctl", "--instance", self.signature, *args],
+                env=self.env, capture_output=True, text=True, timeout=0.3, check=True)
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError("Hyprland pointer command unavailable") from None
+        if self.identity != self._identity():
+            raise ValueError("Hyprland session changed")
+        return result.stdout.strip()
+
+    def position(self):
+        pos = re.fullmatch(r"(-?[0-9]{1,8}),\s*(-?[0-9]{1,8})", self._ctl("cursorpos"))
+        if not pos:
+            raise ValueError("Hyprland cursor read-back unavailable")
+        return int(pos[1]), int(pos[2])
+
+    def move(self, args):
+        target = _pointer_target(args)
+        layout = self._ctl("-j", "monitors")
+        try:
+            outputs = json.loads(layout)
+        except (ValueError, OverflowError):
+            raise ValueError("Invalid Hyprland monitor layout") from None
+        if not _hypr_output_contains(outputs, target):
+            raise ValueError("Pointer position outside the active Hyprland outputs")
+        if self.position() == target:
+            return "already_positioned"
+        x, y = target
+        # This is a fixed dispatcher; only the already bounded decimal
+        # coordinates enter the expression, never caller shell or Lua.
+        if self._ctl("eval", f"hl.dispatch(hl.dsp.cursor.move({{x = {x}, y = {y}}}))") != "ok":
+            raise ValueError("Hyprland refused pointer positioning")
+        deadline = time.monotonic() + 0.2
+        while True:
+            if self.position() == target:
+                return "position_observed"
+            if time.monotonic() >= deadline:
+                raise ValueError("Requested Hyprland pointer position not observed")
+            time.sleep(0.02)
+
+
 def _do_input(action: str, args: list[str]) -> int:
     backend = _input_backend()
+    if backend == "uinput" and action == "mouse-move" and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        try:
+            position = _HyprPointer().move(args)
+        except ValueError as error:
+            _die(str(error))
+        print(json.dumps({"ok": True, "action": action, "backend": "hyprland",
+                          "pointer_position": position}))
+        return 0
     impl = {"portal": _InputPortal, "uinput": _InputUinput}.get(backend)
     if impl is None:
         _die(f"unknown input_backend '{backend}' (auto|portal|uinput)")
@@ -505,9 +611,13 @@ class _InputUinput:
         self._ui.syn()
 
     def _move(self, x, y):
-        self._ui.write(self._e.EV_ABS, self._e.ABS_X, int(x))
-        self._ui.write(self._e.EV_ABS, self._e.ABS_Y, int(y))
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            return _HyprPointer().move([x, y])
+        x, y = _pointer_target([x, y])
+        self._ui.write(self._e.EV_ABS, self._e.ABS_X, x)
+        self._ui.write(self._e.EV_ABS, self._e.ABS_Y, y)
         self._syn()
+        return None
 
     def _btn(self, button):
         code = {"left": self._e.BTN_LEFT, "right": self._e.BTN_RIGHT,
