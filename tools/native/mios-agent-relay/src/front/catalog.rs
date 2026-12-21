@@ -2,10 +2,11 @@
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_mcp_wire.py
 use super::common::*;
 use crate::{arr, obj};
+use mios_resolver::layers;
 use mios_runtime::support::{self, Json};
 use std::{
     collections::BTreeSet,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -61,16 +62,43 @@ const OPERATOR_TOOLS: [&str; 6] = [
     "mios_agent_unregister",
 ];
 
+/// A log nobody reads any more must not end the call or the refresh.
 fn say(text: String) {
-    eprintln!("[mios-mcp] {text}");
+    let _ = writeln!(std::io::stderr(), "[mios-mcp] {text}");
 }
 
+/// The merged mios.toml, without a layer that is broken or that this account may not read:
+/// a mistake in an overlay must not close the server or empty its scope.
+fn merged() -> toml::Value {
+    support::config().unwrap_or_else(|_| {
+        let mut data = toml::Value::Table(toml::Table::new());
+        for path in layers::resolve_layer_paths(None) {
+            if let Ok(layer) = layers::merge_layer_files(&[path]) {
+                mios_resolver::merge::deep_merge(&mut data, layer);
+            }
+        }
+        mios_resolver::ports::derive_ports(&mut data);
+        data
+    })
+}
+/// [ports] and [mcp], read once more only while a layer is broken.
+fn settings() -> Arc<Json> {
+    static KEPT: OnceLock<Arc<Json>> = OnceLock::new();
+    config().unwrap_or_else(|_| {
+        let kept = || {
+            let data = merged();
+            let table = |name: &str| data.get(name).map(from_toml);
+            Arc::new(obj! { "ports" => table("ports"), "mcp" => table("mcp") })
+        };
+        KEPT.get_or_init(kept).clone()
+    })
+}
 /// Fails when no valid address is configured; the server must not start then.
 pub fn agent_pipe_url() -> Res<String> {
     if let Some(named) = env("MIOS_AGENT_PIPE_URL") {
         return Ok(named.trim_end_matches('/').into());
     }
-    match config()?.at("ports.agent_pipe") {
+    match settings().at("ports.agent_pipe") {
         Some(Json::Int(port @ 1..=65535)) => Ok(format!("http://localhost:{port}")),
         _ => fail("[ports].agent_pipe is missing or invalid"),
     }
@@ -148,14 +176,7 @@ fn catalogue_names(data: &toml::Value) -> BTreeSet<String> {
 }
 fn scope_names() -> &'static BTreeSet<String> {
     static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| match support::config() {
-        Ok(data) => catalogue_names(&data),
-        // The error may quote a layer that holds secrets.
-        Err(_) => {
-            say("tool catalogue unavailable (mios.toml did not load); the scoped server lists no tools".into());
-            BTreeSet::new()
-        }
-    })
+    NAMES.get_or_init(|| catalogue_names(&merged()))
 }
 /// Scopes intersect, and an unknown one allows nothing. Reads common::verified_workspace().
 pub fn scope_allows(name: &str) -> bool {
@@ -314,17 +335,64 @@ fn no_answer(error: &(dyn std::error::Error + Send + Sync + 'static)) -> NoAnswe
         unreachable: true,
         text,
     };
+    // curl, which serves https: no such host, no connection.
+    for code in ["curl: (6) ", "curl: (7) "] {
+        if let Some(what) = text.strip_prefix(code) {
+            return unreachable(what.into());
+        }
+    }
     match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::Timeout(ureq::Timeout::Connect)) => unreachable("timed out".into()),
         Some(ureq::Error::Timeout(_)) => other("timed out"),
         Some(ureq::Error::HostNotFound | ureq::Error::ConnectionFailed) => unreachable(text),
         Some(ureq::Error::Io(cause)) => match (cause.kind(), cause.raw_os_error()) {
             (ErrorKind::ConnectionReset | ErrorKind::BrokenPipe, _) => other(cause.to_string()),
             (ErrorKind::UnexpectedEof, _) => other("Remote end closed connection without response"),
             (_, Some(_)) => unreachable(errno(cause)),
-            _ => other(text),
+            _ => match text.split_once("failed to lookup address information: ") {
+                Some((_, what)) => unreachable(what.into()),
+                None => other(text),
+            },
         },
         _ => other(text),
     }
+}
+/// `support::http`, but straight to agent-pipe: a proxy in the environment must neither see tool
+/// arguments nor stand between two programs of this machine. The limit holds for each step.
+fn send(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    limit: Duration,
+) -> support::Outcome<support::Reply> {
+    if url.starts_with("https://") {
+        return support::http(method, url, headers, body, limit);
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_connect(Some(limit))
+        .timeout_per_read(Some(limit))
+        .timeout_per_write(Some(limit))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut response = match body {
+        Some(bytes) => agent.run(request.body(bytes)?)?,
+        None => agent.run(request.body(())?)?,
+    };
+    Ok(support::Reply {
+        status: response.status().as_u16(),
+        body: response
+            .body_mut()
+            .with_config()
+            .limit(256 << 20)
+            .read_to_vec()?,
+    })
 }
 /// One agent-pipe call. An error status is an answer too: its JSON, or its text as an error.
 fn ask(
@@ -336,7 +404,7 @@ fn ask(
 ) -> Result<Json, NoAnswer> {
     let base = agent_pipe_url().map_err(|error| other(error.to_string()))?;
     let body = body.map(|body| body.dumps(false, true));
-    let reply = support::http(
+    let reply = send(
         method,
         &format!("{base}{path}"),
         &[&[("Accept", "application/json")], headers].concat(),
@@ -448,8 +516,8 @@ fn lean_schema(schema: Option<&Json>) -> Json {
 /// agent-pipe's function tools as MCP tools; rows already in that shape pass through.
 /// readOnlyHint needs a declared read permission, because clients may approve on it alone.
 fn mcp_tools(rows: &[Json]) -> Vec<Json> {
-    let config = config().ok();
-    let open = config.as_ref().and_then(|data| data.at("mcp.catalog"));
+    let settings = settings();
+    let open = settings.at("mcp.catalog");
     let listed = |key: &str, value: Option<&Json>| {
         value.is_some_and(|value| open.is_some_and(|open| open.list(key).contains(value)))
     };
@@ -912,6 +980,8 @@ mod tests {
     }
 
     const FIXTURE: &str = r#"
+[ports]
+agent_pipe = 1
 [mcp]
 protocol_version = " 2030-01-01 "
 [mcp.elicitation]
@@ -1096,7 +1166,12 @@ args = ["path", ""]
         ];
         let script = "call zfetch {\"a\": \"é\"}\ncall mios_skill__my.s null\ncall mios_recipe__o {\"os\": \"linux\", \"p\": 1}\n\
                       call mios_recipe__o {\"os\": null}\ncall  {}\nresources\nread mios://a é~\nread q\nread ";
-        let (seen, _, _) = play(script, routes, &[]);
+        // A proxy is for the outside: agent-pipe is asked directly.
+        let proxy = [
+            ("HTTPS_PROXY", "http://127.0.0.1:1"),
+            ("HTTP_PROXY", "http://127.0.0.1:1"),
+        ];
+        let (seen, _, _) = play(script, routes, &proxy);
         let Json::List(seen) = seen else { panic!() };
         let sent: Vec<_> = seen[..4]
             .iter()
@@ -1166,6 +1241,29 @@ args = ["path", ""]
             ),
             "[[true],null,[false,true],null,[true,true,false,false],null,[false,false]]"
         );
+    }
+
+    #[test]
+    fn a_broken_overlay_is_left_out() {
+        let user = tempfile::tempdir().unwrap();
+        let file = user.path().join("mios.toml");
+        std::fs::write(&file, "[ports]\nagent_pipe = 2\n[broken\n").unwrap();
+        let extra = [
+            ("MIOS_USER_TOML", file.to_str().unwrap()),
+            ("MIOS_AGENT_PIPE_URL", ""),
+            ("MIOS_MCP_TOOL_SCOPE", "catalogue"),
+        ];
+        let (seen, said, _) = play("allows zfetch x\ncall zfetch {}\nlist", vec![], &extra);
+        let Json::List(seen) = seen else { panic!() };
+        assert_eq!(
+            Json::List(seen[..2].to_vec()).compact(false, true),
+            r#"[[true,false],[-32000,"agent-pipe unreachable: [Errno 111] Connection refused"]]"#
+        );
+        let Json::List(tools) = &seen[2] else {
+            panic!()
+        };
+        assert!(tools[0].at("annotations").unwrap().is_true("openWorldHint"));
+        assert_eq!(said.lines().count(), 1, "{said}");
     }
 
     #[test]
