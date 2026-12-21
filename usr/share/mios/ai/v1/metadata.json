@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5519,
-  "total_metadata_entries": 4316,
-  "total_hints": 4310,
-  "total_functions_indexed": 3552,
-  "total_related_links": 9529,
+  "total_files_scanned": 5758,
+  "total_metadata_entries": 4350,
+  "total_hints": 4344,
+  "total_functions_indexed": 3577,
+  "total_related_links": 9638,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -406,7 +406,7 @@
       "related": [
         "tools/native/mios-mons/src/hud.rs",
         "handoff.md",
-        "tasks.jsonl task_3778/task_3779"
+        "tasks.jsonl"
       ],
       "functions": [],
       "doc": null,
@@ -2581,8 +2581,6 @@
       "related": [
         "automation/72-hermes-agent.sh",
         "/usr/libexec/mios/mios-hermes-surface.py",
-        "hermes_cli/banner.py",
-        "cli.py",
         "usr/libexec/mios/test_mios_hermes_surface.py"
       ],
       "functions": [
@@ -2627,7 +2625,6 @@
       "hint": "Makes Hermes' MCP client work with the mcp 2.x library phase 72 installs: mcp 2.x names model fields in snake_case (is_error, input_schema, mime_type) where Hermes reads the 1.x camelCase names, so every MCP tool call failed and every MCP tool lost its parameter schema.",
       "related": [
         "automation/72-hermes-agent.sh",
-        "/usr/lib/mios/agents/hermes-agent/tools/mcp_tool.py",
         "usr/libexec/mios/test_mios_hermes_surface.py"
       ],
       "functions": [
@@ -2725,6 +2722,18 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/support.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/support/wait-live-program-trust.sh",
+      "hint": "Read-only gate for a scoped MiOS live install after notifying fapolicyd.",
+      "related": [
+        "automation/87-program-trust.sh",
+        "tests/test-wait-live-program-trust.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -4970,7 +4979,7 @@
       "path": "src/mios-rs/mios-gate/src/doc_ssot_citations.rs",
       "hint": "Checks every `[ports].<key>` (value) citation in the documents named by [docs].port_citation_docs against the [ports] SSOT table; names file, key and both values.",
       "related": [
-        "usr/share/mios/mios.toml [docs].port_citation_docs",
+        "usr/share/mios/mios.toml",
         "docs/design/mios-field-hypervisor.md",
         "src/mios-rs/mios-gate/src/doc_refs.rs"
       ],
@@ -6277,7 +6286,7 @@
       "related": [
         "automation/99-postcheck.sh",
         "automation/98-drift-checks.sh",
-        "usr/share/mios/mios.toml [build.bake].firstboot_tokens"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -6401,9 +6410,9 @@
       "path": "src/mios-rs/miosd/src/enable_wants.rs",
       "hint": "Native build-phase handler `enable-wants`: links the systemd units a [build.phases].list row names in `units` into that row's `wants_target` .wants directory, the same `ln -sf ../<unit>` an enable script ran. A missing unit file is a warning, not a failure. Replaces automation/47-init-service.sh and automation/53-enable-log-copy-service.sh.",
       "related": [
-        "usr/share/mios/mios.toml [build.phases].list",
-        "src/mios-rs/miosd/src/main.rs run_registered_phase",
-        "tools/native/mios-resolver/src/lib.rs phases::NativeHandler",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/main.rs",
+        "tools/native/mios-resolver/src/lib.rs",
         "tests/test-task-3669-m9-f7-automation-phases.py"
       ],
       "functions": [],
@@ -6534,9 +6543,8 @@
       "path": "src/mios-rs/miosd/src/ide.rs",
       "hint": "`miosd ide` (also `mios ide`) -- the ONE IDE ([ide]): `allowed` is the mios-ide user Quadlet's ExecCondition ([ide].enabled, the operator's own account, the capability markers its [blade.requires] entry names), `prepare` its ExecStartPre run as the operator (the persistent IDE home, a one-time copy-only import of the code-server data mios-agents served, the SSOT code-server settings and keybindings merged in, the applied login, the [workspace].repos checkouts), `status` what this host serves (the remote_avail \"ide\" row plus the login state, JSON) and `credentials` the root-only login report (`--show` prints a generated login, never by default).",
       "related": [
-        "usr/share/mios/mios.toml [ide] [workspace] [blade.requires] [paths].var_ide_dir",
+        "usr/share/mios/mios.toml",
         "usr/share/mios/ide/Containerfile",
-        "usr/share/containers/systemd/users/mios-ide.container",
         "usr/lib/mios/mios_credentials.py",
         "usr/libexec/mios/mios-credential",
         "tools/native/mios-service-core/src/remote_avail.rs",
@@ -6876,7 +6884,7 @@
         "src/mios-rs/miosd/src/shaderglass/zip.rs",
         "usr/share/mios/shaderglass/winecap-build/Containerfile",
         "usr/share/mios/shaderglass/patches/",
-        "usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass]",
+        "usr/share/mios/mios.toml",
         "automation/65-bake-hyprland.sh"
       ],
       "functions": [],
@@ -6966,10 +6974,9 @@
       "path": "src/mios-rs/miosd/src/stream_pair.rs",
       "hint": "miosd stream: pairs Moonlight clients with a host's Sunshine through Sunshine's own local API ([remote.sunshine]), so no one opens Sunshine's web UI -- `login` claims a Sunshine that has no login yet with one MiOS generates into secrets.env (0600 root, never printed; `--show` is the explicit root retrieval), `pair` submits the PIN Moonlight shows (GET /api/pin lists the waiting clients, POST /api/pin answers one) on this host or, from its WSL guest, on the Windows host through interop. Every request reaches the API client on stdin (curl --config -), never an argv, a log or a URL.",
       "related": [
-        "usr/share/mios/mios.toml [remote.sunshine] [remote.sunshine.windows] [units.\"mios-sunshine-login.service\"]",
+        "usr/share/mios/mios.toml",
         "src/mios-rs/miosd/src/sessions.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
-        "usr/share/containers/systemd/users/mios-sunshine.container",
         "usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
       ],
       "functions": [
@@ -7085,7 +7092,7 @@
       "related": [
         "src/mios-rs/miosd/src/workspace.rs",
         "usr/bin/mios",
-        "usr/share/mios/mios.toml [workspace.push] [ide].system_root",
+        "usr/share/mios/mios.toml",
         "usr/share/doc/mios/guides/ide.md"
       ],
       "functions": [
@@ -7126,8 +7133,7 @@
       "path": "src/mios-rs/miosd/tests/cli.rs",
       "hint": "trycmd fixtures pinning the `miosd drift-check` PASS/FAIL contract (task 2168).",
       "related": [
-        "src/drift/mod.rs",
-        "tests/cmd/*.trycmd"
+        "src/drift/mod.rs"
       ],
       "functions": [],
       "doc": null,
@@ -7809,8 +7815,7 @@
       "related": [
         "usr/libexec/mios/db/mios-db-signin.py",
         "usr/lib/mios/mios_db_login.py",
-        "usr/share/mios/mios.toml [pgvector.signin]",
-        "usr/share/containers/systemd/mios-pgvector.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -8063,7 +8068,9 @@
       "path": "tests/fixtures/tmux/desktop-role-actions.py",
       "hint": "Check real C95 desktop roles, ordinary floating applications and managed-agent guards on disposable servers.",
       "related": [
-        "tests/test-tmux-os.py; tools/native/mios-gen/src/tmux_desktop.rs; tools/native/mios-unit-gen/src/tmux_os.rs"
+        "tests/test-tmux-os.py",
+        "tools/native/mios-gen/src/tmux_desktop.rs",
+        "tools/native/mios-unit-gen/src/tmux_os.rs"
       ],
       "functions": [],
       "doc": null,
@@ -8706,7 +8713,6 @@
       "hint": "Asserts the agent browser stays off a Blade unless it has the agent-browser capability: [blade].type and the desktop archetype grant it, and [blade].type grants every capability there is, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/mios/dropins/blade-agent-browser.conf",
         "usr/libexec/mios/mios-hermes-browser",
         "usr/libexec/mios/mios-cdp-fetch"
       ],
@@ -8795,7 +8801,7 @@
         "usr/share/mios/agents/Containerfile",
         "usr/lib/systemd/system/mios-agents.service",
         "usr/share/mios/ide/Containerfile",
-        "usr/share/containers/systemd/users/mios-ide.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -8883,6 +8889,31 @@
       "path": "tests/test-ai.py",
       "hint": "Consolidated MiOS AI-stack unit tests: accelerator router, audit chain, GPU sched, model matrix, paged attention, prompt cache, self-heal, skills, spec decoding, synthetic QA, kernels, TTS, visual RAG, VRAM.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-portal-themes.py",
+      "hint": "Tests for the Android MiOS Portal SSOT theme, glass physics, brand, and icon generator.",
+      "related": [
+        "tools/render-android-portal-themes.py",
+        "usr/share/mios/mios.toml",
+        "tools/mios-portal-app/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-android-terminal-themes.py",
+      "hint": "Android Terminal color import schema and SSOT projection checks.",
+      "related": [
+        "tools/render-android-terminal-themes.py",
+        "usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -9132,11 +9163,7 @@
       "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-k3s.container",
-        "usr/lib/systemd/system/k3s.service",
-        "usr/share/containers/systemd/mios-guacd.container",
-        "usr/share/containers/systemd/mios-guacamole.container",
-        "usr/share/containers/systemd/mios-pxe-hub.container"
+        "usr/lib/systemd/system/k3s.service"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -9521,8 +9548,7 @@
       "path": "tests/test-cpu-node-memory.py",
       "hint": "Asserts the mios-cpu-node inference unit carries cgroup memory bounds from SSOT [llamacpp].cpu_node_memory_high/_max (percent of RAM, High below Max, Max below the whole box), so one CPU inference node cannot starve a small Blade into a freeze; its model file, context window and symmetric K/V type are expanded at start from the lane's model tier (read after install.env), and every tier row's KV meets the tool-safe floor.",
       "related": [
-        "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-cpu-node.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -9597,7 +9623,7 @@
       "path": "tests/test-default-apps.py",
       "hint": "Every app a file role names in mios.toml is in [desktop].flatpaks, and a Hyprland session opens each common file type with it and leaves folders and archives alone. The programs and fonts the desktop uses are declared packages.",
       "related": [
-        "usr/share/mios/mios.toml [desktop] [mios-find.aliases]",
+        "usr/share/mios/mios.toml",
         "usr/share/applications/hyprland-mimeapps.list",
         "etc/xdg/mimeapps.list"
       ],
@@ -9717,8 +9743,8 @@
       "path": "tests/test-device-role-tmux-os.py",
       "hint": "A bare-metal `device` host is offered tmux-os over the terminal transport: the entry AND the transport both list the role (miosd offers a row only when both do), a role in neither list is refused, and the generated projections (globals.sh, globals.ps1, env-baseline.txt, configurator mios.html) agree with mios.toml for the transports and entries tables.",
       "related": [
-        "usr/share/mios/mios.toml [[remote.sessions.transports]] [[remote.sessions.entries]]",
-        "src/mios-rs/miosd/src/remote_sessions.rs (Catalogue::offered)",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/remote_sessions.rs",
         "automation/lib/globals.sh",
         "automation/lib/globals.ps1",
         "usr/share/mios/reference/env-baseline.txt",
@@ -10099,14 +10125,13 @@
       "related": [
         "automation/61-flatpak-bake.sh",
         "etc/xdg/mimeapps.list",
-        "usr/share/applications/mios-portal.desktop",
+        "usr/share/mios/mios.toml",
         "usr/bin/mios-portal",
         "tools/native/mios-browser/src/main.rs",
         "usr/libexec/mios/mios-hermes-browser",
         "usr/libexec/mios/mios-app-type",
         "usr/libexec/mios/mios-launch",
-        "usr/libexec/mios/mios-open-url",
-        "usr/share/mios/mios.toml"
+        "usr/libexec/mios/mios-open-url"
       ],
       "functions": [],
       "doc": null,
@@ -10200,6 +10225,21 @@
         "TestGamePlacementBinaries",
         "TestGamePlacementLive"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-gamemode-offload.py",
+      "hint": "Unit tests for MiOS GameMode offload overlay probing, idempotent unit quiesce/restore, protected-unit guardrails, OOM adjustment classification, gamemode.ini, and polkit rules.",
+      "related": [
+        "usr/libexec/mios/mios-gamemode-helper",
+        "usr/libexec/mios/mios-gamemode",
+        "etc/gamemode.ini",
+        "usr/share/polkit-1/rules.d/50-mios-gamemode.rules",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -10674,6 +10714,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-hyprglass-surface-decorations.py",
+      "hint": "Verify paired Hyprland and HyprGlass render events, including pass order and safe listener removal.",
+      "related": [
+        "usr/share/mios/hyprland/patches/{hyprland",
+        "hyprglass}-surface-decorations.patch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-hyprland-capture-patch-live.py",
       "hint": "Live reproduction of the Hyprland 0.56.2 toplevel-capture crashes, run ONLY against a nested Hyprland the caller",
       "related": [
@@ -10707,6 +10759,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-hyprland-touch-routing.py",
+      "hint": "Exercise the exact compositor's per-device touch registry without a display or input injection.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
+        "tools/native/mios-gen/src/hyprland_build.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-ide-agents.py",
       "hint": "The IDE agent payload ([ide.agents], [ide.extensions], `mios-gen ide-agents`, the mios-ide-agents hook):",
       "related": [
@@ -10723,8 +10787,7 @@
       "path": "tests/test-ide-container.py",
       "hint": "Two-sided contract tests for the ONE IDE (mios-ide): the [ide] SSOT and its role gate, the generated user Quadlet (rootless keep-id as the operator, loopback bind, the SSOT cgroup bounds, the deployed root as the primary workspace), the tmpfiles home, the tailnet route, the availability row, and the code_server login (the IDE home, a generated login while the operator credential is the published default, the root-only report that never echoes an operator login, user-scope restarts).",
       "related": [
-        "usr/share/mios/mios.toml [ide] [containers.mios-ide]",
-        "usr/share/containers/systemd/users/mios-ide.container",
+        "usr/share/mios/mios.toml",
         "usr/lib/tmpfiles.d/50-mios.conf",
         "usr/lib/mios/mios_credentials.py",
         "usr/libexec/mios/mios-credential",
@@ -10969,6 +11032,21 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ios-portal-themes.py",
+      "hint": "Tests for iOS MiOS Portal SSOT theme/asset drift gate, Android parity, Metal shader contract, single-dock layout invariants, and ATS/WebKit security invariants.",
+      "related": [
+        "tools/render-ios-portal-themes.py",
+        "tools/render-android-portal-themes.py",
+        "tools/mios-portal-ios/",
+        "tests/test-android-portal-themes.py",
+        "tests/test-portal-glass-ssot-parity.py"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -12701,8 +12779,7 @@
       "related": [
         "usr/share/mios/owui/tools/mios_verbs.py",
         "usr/share/mios/openwebui/tools/mios_computer_use.py",
-        "usr/share/containers/systemd/mios-open-webui.container",
-        "usr/share/mios/mios.toml [containers.mios-open-webui] [verbs.open_app]",
+        "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-owui-install-tools",
         "usr/lib/mios/agent-pipe/mios_dispatch.py"
       ],
@@ -12873,6 +12950,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-portal-glass-ssot-parity.py",
+      "hint": "Black-box cross-platform SSOT & desktop-matched Glass parity acceptance suite across Web/PWA, Linux Portal, and Android Portal (io.mios.portal).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/branding/mios-app-shell.css",
+        "usr/lib/mios/ts/portal/styles.ts",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "src/mios-portal/install/mios-autoconfig.cfg",
+        "src/mios-portal/src/browser/themes/custom/shared/shared.inc.css",
+        "tools/mios-portal-app/app/src/main/java/io/mios/portal/MiOSHyprGlassShader.java"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-portal-home.sh",
       "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: the Settings page with keys and clicks, sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
       "related": [
@@ -12894,7 +12989,7 @@
       "hint": "Positive and negative controls for the Linux MiOS Portal session at sign-in: [desktop.portal].start_on_login, the mios-portal-home.service user unit (one-shot, mios-desktop.target, rendered from [user_units]) and `mios-portal --login`, which asks the compositor to open the Portal home only when the flag is true; the Linux side of MiOS-Xbox's Portal gaming home.",
       "related": [
         "usr/bin/mios-portal",
-        "usr/share/mios/mios.toml [desktop.portal] [user_units.\"mios-portal-home.service\"]",
+        "usr/share/mios/mios.toml",
         "usr/lib/systemd/user/mios-portal-home.service"
       ],
       "functions": [
@@ -13013,6 +13108,25 @@
       "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/test-postcheck-sbom-publish.py",
+      "hint": "Positive and negative controls for the publish-only SBOM gate; bake-time generation stays degrade-open.",
+      "related": [
+        "automation/90-generate-sbom.sh",
+        "automation/99-postcheck.sh",
+        ".github/workflows/mios-ci.yml"
+      ],
+      "functions": [
+        "test_bake_sbom_generation_failure_remains_degrade_open",
+        "test_ci_gates_each_publish_push",
+        "test_nonpublish_gate_degrades_open",
+        "test_publish_gate_accepts_complete_outputs",
+        "test_publish_gate_rejects_missing_and_empty_outputs"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/test-postcheck-unit-execs.sh",
@@ -13761,7 +13875,7 @@
       "hint": "Automated unit test suite for WS-AI speculative decoding multi-model lane configuration, and the light model map's invariants: unique served names, symmetric q8_0 KV on every chat entry, --jinja on every tool-calling entry.",
       "related": [
         "usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "usr/share/containers/systemd/mios-llm-heavy.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -13809,7 +13923,7 @@
       "related": [
         "usr/libexec/mios/storage/",
         "usr/libexec/mios/mios-cephfs-provision",
-        "usr/share/containers/systemd/mios-radosgw.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -13854,8 +13968,7 @@
         "usr/share/mios/mios.toml",
         "usr/lib/mios/blade.sh",
         "usr/libexec/mios/role-apply",
-        "automation/48-mios-dropin-fanout.sh",
-        "usr/share/mios/dropins/blade-stream-host.conf"
+        "automation/48-mios-dropin-fanout.sh"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -13883,7 +13996,6 @@
         "usr/lib/firewalld/services/mios-sunshine.xml",
         "usr/lib/firewalld/services/mios-steam-remote-play.xml",
         "usr/lib/systemd/system/mios-stream-firewall.service",
-        "usr/share/containers/systemd/users/mios-sunshine.container",
         "tools/native/mios-gen/src/stream_hosts.rs"
       ],
       "functions": [],
@@ -14597,8 +14709,8 @@
       "path": "tests/test-task-1908-register-template-toolchain-laws.py",
       "hint": "Law 16 template toolchain (scaffolder, conformance checker, round-trip compiler) is registered in [laws.projection_registry].surfaces, so check_projection_registry audits it like Law 8; negative cases prove a missing backing check or generator turns the gate red.",
       "related": [
-        "usr/share/mios/mios.toml [laws.projection_registry]",
-        "tools/drift-checks.py check_projection_registry",
+        "usr/share/mios/mios.toml",
+        "tools/drift-checks.py",
         "automation/98-drift-checks.sh"
       ],
       "functions": [],
@@ -14804,7 +14916,6 @@
       "hint": "Guards task_1998: templated `@` units are declared in the SSOT, keep every systemd %-specifier verbatim, and declared instances are enabled by the preset.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-llm-worker@.container",
         "usr/lib/systemd/system-preset/90-mios.preset"
       ],
       "functions": [],
@@ -15312,8 +15423,7 @@
       "hint": "Two-sided unittest suite for the task_225 DB-SSOT export contract -- proves the generated mios.toml projection is deterministic and lossless (positive controls) and that stale, divergent, secret-leaking and injection-bearing inputs are refused or classified (negative controls).",
       "related": [
         "usr/lib/mios/mios_db_ssot_export.py",
-        "usr/share/mios/postgres/schema-init.sql",
-        "tests/credential-ssot-checklist.md"
+        "usr/share/mios/postgres/schema-init.sql"
       ],
       "functions": [
         "TestDeterministicExport",
@@ -15401,7 +15511,6 @@
       "hint": "Task 2346 -- a rewrite that drops a gate registration is refused at commit time, naming the check.",
       "related": [
         "tools/check-registrations.py",
-        ".githooks/pre-commit",
         "automation/98-drift-checks.sh"
       ],
       "functions": [],
@@ -15540,8 +15649,8 @@
       "path": "tests/test-task-2496-references-dead-ports-were.py",
       "hint": "task_2496 -- a retired-port reference fails the drift check naming the port and its [ports] replacement, sourced from the SSOT.",
       "related": [
-        "usr/share/mios/mios.toml [docs].retired_port_successors",
-        "tools/drift-checks.py check_doc_port_scheme"
+        "usr/share/mios/mios.toml",
+        "tools/drift-checks.py"
       ],
       "functions": [],
       "doc": null,
@@ -15626,7 +15735,7 @@
       "hint": "task_281 follow-up: [routing].prefilter_conversational_bypass_mode is live on the",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/router.py",
-        "classify.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py",
         "refine.py;"
       ],
       "functions": [],
@@ -15638,7 +15747,8 @@
       "path": "tests/test-task-281-router-plane-keys.py",
       "hint": "Two-sided behaviour tests for task_281: the [routing] keys router_ctx,",
       "related": [
-        "usr/share/mios/mios.toml [routing]; agent-pipe mios_pipe/kernel/config.py;"
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py"
       ],
       "functions": [],
       "doc": null,
@@ -15835,7 +15945,7 @@
     },
     {
       "path": "tests/test-task-3658-m9-f1-delete-exact.py",
-      "hint": "task_3658 -- the getty@tty3..6 duplicates are gone, the kept copy resolves, ceilings were lowered.",
+      "hint": "task_3658 -- only getty@tty2 retains the /dev/null mask and file ceilings were lowered.",
       "related": [
         "usr/share/mios/mios.toml",
         "docs/agy/w10-live-boot/overlay/etc/systemd/system/"
@@ -16083,7 +16193,7 @@
       "hint": "Automated two-sided verification test suite for Milestone M4 (WS-SEC 4-Tier Zero-Trust Sandbox Ladder & Tetragon eBPF Enforcement).",
       "related": [
         "usr/lib/mios/agent-pipe/mios_isolation.py",
-        "usr/share/containers/systemd/mios-enforcer.container",
+        "usr/share/mios/mios.toml",
         "usr/libexec/mios/ai/audit_chain.py"
       ],
       "functions": [],
@@ -16558,6 +16668,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-wait-live-program-trust.sh",
+      "hint": "Exercise exact active trust publication without a live security daemon.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-wallpaper-per-output.py",
       "hint": "Wallpaper host contract: one mios-wallpaper layer per output, including outputs added later",
       "related": [
@@ -16577,6 +16696,17 @@
         "usr/share/mios/branding/living-wallpaper.html",
         "build-mios.ps1",
         "src/mios-rs/mios-build/src/verification.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-wayvnc-build-cache.py",
+      "hint": "A WayVNC cache hit must match source, patch, executable bytes and the build machine's ELF architecture.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh"
       ],
       "functions": [],
       "doc": null,
@@ -16877,8 +17007,6 @@
       "hint": "Parse the exact fetched PowerShell bytes without executing installer, resume, elevation, or provisioning code.",
       "related": [
         "Get-MiOS.ps1",
-        "bootstrap.ps1",
-        "install.ps1",
         "build-mios.ps1"
       ],
       "functions": [],
@@ -16897,6 +17025,18 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/adr/0003-sbom-not-hardcode.md, usr/share/doc/mios/manual/tests.md, PROJECT.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test_mios_diff_snapshot.py",
+      "hint": "Two-sided unit tests for the systemd pre-shutdown diff-snapshot hook (mios-diff-snapshot and mios-diff-snapshot.service), verifying atomic 0700/0600 snapshots, secret exclusion/redaction, bounded size/rotation, and fail-open negative controls (task_3211).",
+      "related": [
+        "usr/libexec/mios/mios-diff-snapshot",
+        "usr/lib/systemd/system/mios-diff-snapshot.service"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -16940,8 +17080,34 @@
       "has_shebang": false
     },
     {
+      "path": "tests/test_pg_event_bus.py",
+      "hint": "Two-sided unit tests for PostgreSQL LISTEN/NOTIFY event bus triggers on tasks and pending_action plus reactive listener helper, reconnect backoff, and fail-open fallback controls (task_3220).",
+      "related": [
+        "usr/share/mios/postgres/schema-init.sql",
+        "usr/lib/mios/agent-pipe/mios_pg_events.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test_registry_mirror.py",
+      "hint": "Deterministic isolated test suite for Docker Hub registry mirror/auth configuration and bounded HTTP 429 rate-limit retry/recovery policy (task_3431 / task_01M3QSRT0CK1T1TFNJG8YP7TYP); never touches live /etc or persists credentials.",
+      "related": [
+        "usr/libexec/mios/mios-registry-config",
+        "usr/libexec/mios/mios-bake-group",
+        "usr/lib/systemd/system/mios-registry-config.service",
+        "tests/test-registry-config.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test_var_persistence_contract.py",
-      "hint": "Offline fixture for the bootc runtime-state retention contract.",
+      "hint": "Offline two-sided fixture for the bootc runtime-state persistence contract (task_2506): classifies all shipped systemd service and tmpfiles.d write locations and rejects writes into immutable /usr.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch16-immutable-root-and-composefs-sealing.md",
@@ -17091,7 +17257,7 @@
       "hint": "gate for the Blade/guest plane boundary (task_3162). Every capability an archetype grants has a declared role shape; a guest-plane archetype never grants a Blade-plane capability.",
       "related": [],
       "functions": [],
-      "doc": "usr/share/mios/mios.toml [blade.role_shapes] [blade.capability_shapes] [blade.plane_boundary]",
+      "doc": "usr/share/mios/mios.toml",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -17470,11 +17636,53 @@
       "has_shebang": false
     },
     {
+      "path": "tools/mios-portal-app/ANDROID-BROWSER.md",
+      "hint": "First Android MiOS Portal browser increment and Pixel 7 Pro acceptance plan.",
+      "related": [
+        "tools/mios-portal-app/app/src/main/java/io/mios/portal/MainActivity.java",
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/ts/portal/app.ts",
+        "tests/portal-home/viewport.test.ts"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "tools/mios-portal-app/README.md",
       "hint": "Documentation for the MiOS Portal Android app, a minimal native WebView wrapper that gives MiOS a standalone, chrome-less mobile front-end to the MiOS Portal (the dashboard + chat UI served by mios-agent-pipe at GET / over the tailnet). Covers why this wrapper exists in the whole-system context, and three build paths for the APK: Android Studio (signed APK), command-line Gradle, and Bubblewrap TWA from the portal PWA manifest \u2014 plus the no-build PWA install option.",
       "related": [
         "mios-portal-app",
         "mios-agent-pipe"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-portal-ios/IOS-BROWSER.md",
+      "hint": "Architecture, SSOT parity, Metal shader mapping, security invariants, and build/qualification plan for MiOS Portal on iPhone (task_3827).",
+      "related": [
+        "tools/render-ios-portal-themes.py",
+        "tools/render-android-portal-themes.py",
+        "tools/mios-portal-ios/",
+        "tests/test-ios-portal-themes.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-portal-ios/README.md",
+      "hint": "Entry documentation for the native iPhone / iOS MiOS Portal browser project (SwiftUI + WKWebView + Metal).",
+      "related": [
+        "tools/mios-portal-ios/IOS-BROWSER.md",
+        "tools/render-ios-portal-themes.py",
+        "tests/test-ios-portal-themes.py"
       ],
       "functions": [],
       "doc": null,
@@ -17497,11 +17705,11 @@
       "path": "tools/mios-rust-audit.sh",
       "hint": "fast RustSec advisory gate over the committed Cargo.lock files.",
       "related": [
-        "tools/native/deny.toml (slow licence/ban scan)",
+        "tools/native/deny.toml",
         "task_2163"
       ],
       "functions": [],
-      "doc": "usr/share/mios/mios.toml [ci.rust_audit] is the SSOT (tool pin, args, lockfiles, DB cache).",
+      "doc": "usr/share/mios/mios.toml, args, lockfiles, DB cache).",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -17583,8 +17791,9 @@
     },
     {
       "path": "tools/mios_tracked.py",
-      "hint": "Lists tracked files for a gate, raising when git could not answer -- an empty listing is never reported as a clean corpus.",
+      "hint": "Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules).",
       "related": [
+        "tools/drift-checks.py",
         "tools/check-testhygiene.py",
         "tools/check-docs.py",
         "tools/check-ssot.py",
@@ -17592,6 +17801,7 @@
       ],
       "functions": [
         "tracked",
+        "walk_tree",
         "tracked_modes",
         "native_install_paths",
         "rooted_target",
@@ -17654,10 +17864,10 @@
         "tools/native/Cargo.toml",
         "automation/98-drift-checks.sh",
         "src/mios-rs/deny.toml",
-        "usr/share/mios/mios.toml [rust.supply_chain]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
-      "doc": "automation/98-drift-checks.sh check_cargo_deny; task_2030 -- cargo-deny >= 0.16 schema, also run by `just supply-chain`.",
+      "doc": "automation/98-drift-checks.sh, also run by `just supply-chain`.",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -18017,6 +18227,21 @@
         "automation/59-tools.sh",
         "Justfile",
         "tools/native/mios-bake-plan/src/latest.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-bake-plan/tests/golden_parity.rs",
+      "hint": "Golden parity test harness for mios-bake-plan (task_2170 / task_000000023S1FPGWA9N9ARF7RX0). Pins byte/JSON output against a committed golden master and the real usr/share/mios/mios.toml [build.bake] contract, with two-sided negative controls for planted [build.bake] divergences.",
+      "related": [
+        "tools/native/mios-bake-plan/src/main.rs",
+        "tools/native/mios-bake-plan/tests/golden/bake-plan-golden.json",
+        "usr/share/mios/mios.toml",
+        "automation/85-bake-plan.sh",
+        "automation/98-drift-checks.sh"
       ],
       "functions": [],
       "doc": null,
@@ -18385,9 +18610,8 @@
       "related": [
         "tools/native/mios-displays/src/model.rs",
         "usr/share/mios/displays/Displays.qml",
-        "usr/share/mios/mios.toml [desktop.displays]",
-        "tools/native/mios-gen/src/render.rs",
-        "usr/share/applications/mios-displays.desktop"
+        "usr/share/mios/mios.toml",
+        "tools/native/mios-gen/src/render.rs"
       ],
       "functions": [
         "main",
@@ -18740,7 +18964,6 @@
         "automation/manifest.json",
         "tools/manifest.json",
         "specs/manifest.json",
-        "usr/share/mios/pipe-boundaries.manifest.json",
         "automation/98-drift-checks.sh",
         "tests/drift-gate-negatives.sh"
       ],
@@ -18801,7 +19024,7 @@
       "hint": "SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).",
       "related": [
         "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
-        "usr/share/mios/mios.toml [atlas] [layers]",
+        "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/atlas.rs"
       ],
       "functions": [],
@@ -19082,7 +19305,6 @@
       "hint": "`mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-guacamole.container",
         "usr/share/doc/mios/guides/guacamole-connections.md",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs"
@@ -19139,7 +19361,7 @@
       "path": "tools/native/mios-gen/src/ide_agents.rs",
       "hint": "The IDE agent payload. [ide.agents] selects [agent_cli].tools rows; this plans and runs the newest-release",
       "related": [
-        "usr/share/mios/mios.toml [agent_cli] [ide.agents] [ide.extensions]",
+        "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-ide-agents"
       ],
       "functions": [
@@ -19663,10 +19885,10 @@
       "path": "tools/native/mios-gen/src/wsl_kernel.rs",
       "hint": "`mios-gen wsl-kernel plan|build|install|load|loadable|ready|status|remove` -- the virtual KMS device (vkms) a WSL guest (MiOS-DEV) needs for the MiOS (Hyprland) desktop ([wsl2].kms, [wsl2.kernel]). build fetches the Microsoft WSL2-Linux-Kernel tag (mode \"modules\": the running kernel's own tag, /proc/config.gz and toolchain, refusing any built-in change and checking modversions against the stock modules; mode \"kernel\": the LATEST tag with Microsoft/config-wsl, a bzImage and a modules VHD) and builds it in a no-network builder container under the build lock; install stages it root-owned under store_dir; load (mios-wsl-kms.service) insmods it and names the card with a runtime udev alias; ready gates the operator's headless desktop unit; status / remove report and revert.",
       "related": [
-        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [units.\"mios-wsl-kms.service\"] [user_units.\"mios-wsl-desktop.service\"]",
+        "usr/share/mios/mios.toml",
         "tools/native/mios-service-core/src/wsl_kms.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
-        "build-mios.ps1 (Set-MiosWslKernel)",
+        "build-mios.ps1",
         "usr/share/doc/mios/wsl-kms.md"
       ],
       "functions": [
@@ -19852,8 +20074,7 @@
       "path": "tools/native/mios-golden/tests/cli.rs",
       "hint": "trycmd whole-CLI golden masters: stdout/stderr/exit of each migration target, recorded from the current scripts via tests/run.sh (run.sh is registered as `golden`). Accept a deliberate change with TRYCMD=overwrite and review the git diff.",
       "related": [
-        "tests/run.sh",
-        "tests/cmd/*.trycmd"
+        "tests/run.sh"
       ],
       "functions": [],
       "doc": null,
@@ -19892,7 +20113,6 @@
       "hint": "Golden-master runner: executes one migration target against scratch data with logging stubs first on PATH. Usage: run.sh <oscap-gate|enroll-mok|clevis-luks-gen|cosign-policy> [args...]. Refuses to run with the real system root as its tree or scratch.",
       "related": [
         "tests/cli.rs",
-        "tests/cmd/*.trycmd",
         "tests/data"
       ],
       "functions": [],
@@ -20488,7 +20708,7 @@
       "hint": "Native MCP server launcher; spawns every server from an explicit argv (no shell string).",
       "related": [
         "usr/libexec/mios/mcp-server-runner",
-        "usr/share/mios/mios.toml [migration].use_rust_mcp_runner"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -21147,8 +21367,8 @@
       "path": "tools/native/mios-render-quadlets/tests/quadlet_snapshots.rs",
       "hint": "insta snapshots of the rendered Quadlet set (task_2169); a stripped @sha256 pin or drifted Exec line is a reviewable .snap diff.",
       "related": [
-        "usr/share/mios/mios.toml [build.quadlet_render].snapshot_dir",
-        "automation/98-drift-checks.sh check_pod_quadlets"
+        "usr/share/mios/mios.toml",
+        "automation/98-drift-checks.sh"
       ],
       "functions": [],
       "doc": null,
@@ -21818,11 +22038,11 @@
       "path": "tools/native/mios-resolver/tests/difftest.rs",
       "hint": "Differential proptest harness -- random valid mios.toml documents run through the bash/Python userenv.sh oracle and the native mios-resolver; key set and every value must match, and proptest shrinks a divergence to a minimal document.",
       "related": [
-        "tools/check-runtime.py (resolver-twin gate",
+        "tools/check-runtime.py",
         "the example-based sibling)",
         "tools/lib/userenv.sh",
         "usr/lib/mios/mios_toml.py",
-        "usr/share/mios/mios.toml [tests.difftest]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/root.md",
@@ -22052,7 +22272,7 @@
       "path": "tools/native/mios-service-core/src/tailnet.rs",
       "hint": "This host's view of the tailnet (`tailscale status --json`), shared by the session selector (miosd sessions and its web terminal logon), mios-gen render-guacamole and the availability report: this node's own tailscaled, or -- on a WSL guest such as MiOS-DEV, which runs none -- its Windows host's tailscale.exe through WSL interop, run as [os_control].windows_interop_user and bounded by [tailscale.status].timeout_ms. That status's Self is then the Windows host: the mesh host whose port forward ([firewall.windows].expose) reaches the guest. A call that gives no view says which piece is missing (interop, the Windows tailscale, the interop account).",
       "related": [
-        "usr/share/mios/mios.toml [tailscale.status] [os_control]",
+        "usr/share/mios/mios.toml",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "src/mios-rs/miosd/src/sessions.rs",
         "tools/native/mios-gen/src/guacamole.rs",
@@ -22108,7 +22328,7 @@
       "path": "tools/native/mios-service-core/src/wsl_kms.rs",
       "hint": "[wsl2].kms + [wsl2.kernel] shared by `mios-gen wsl-kernel` and the remote-session availability report: the validated SSOT table, the build manifest a staged vkms build carries, and -- probed read-only on the WSL guest itself -- whether it has the virtual KMS device (vkms) the MiOS (Hyprland) desktop needs, and if not, the one step that is missing (no build for this kernel, built but not installed, installed but not loaded, a load the kernel refused, no device alias).",
       "related": [
-        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel]",
+        "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/wsl_kernel.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "usr/share/doc/mios/wsl-kms.md"
@@ -22217,7 +22437,7 @@
       "hint": "Cargo manifest for mios-ssh-ca -- the MiOS user SSH CA signer (init, pubkey, tailnet-only certificate issuance) and the mesh SSH trust provisioner (mesh-identity).",
       "related": [
         "tools/native/Cargo.toml",
-        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
+        "usr/share/mios/mios.toml",
         "usr/lib/systemd/system/mios-ssh-ca.service",
         "usr/lib/systemd/system/mios-ssh-mesh-identity.service"
       ],
@@ -22261,7 +22481,7 @@
       "related": [
         "tools/native/mios-ssh-ca/src/lib.rs",
         "tools/native/mios-ssh-ca/src/mesh.rs",
-        "usr/share/mios/mios.toml [ssh.ca] [ssh.mesh]",
+        "usr/share/mios/mios.toml",
         "usr/lib/systemd/system/mios-ssh-ca.service",
         "usr/lib/systemd/system/mios-ssh-mesh-identity.service",
         "usr/lib/mios/mios_credentials.py"
@@ -22292,7 +22512,7 @@
       "hint": "`mios-ssh-ca mesh-identity` provisions this node's mesh SSH trust (root, at boot, idempotent): every SSH Guacamole session's private key in secrets.env when unset ([guacamole.sessions.*].private_key_key; ssh-keygen [ssh.mesh].key_type, base64, root 0600), the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made by `mesh-login` running as that login), both public keys authorized for the login's sshd in its own marked authorized_keys block, and -- on a WSL guest seen through its Windows host -- the guest's own host keys trusted under its name in [terminal.sessions].known_hosts_file, the web terminal hop's HostKeyAlias. No key material is ever printed.",
       "related": [
         "tools/native/mios-ssh-ca/src/main.rs",
-        "usr/share/mios/mios.toml [ssh.mesh] [terminal.sessions] [guacamole.sessions] [tailscale.status]",
+        "usr/share/mios/mios.toml",
         "tools/native/mios-service-core/src/tailnet.rs",
         "src/mios-rs/miosd/src/sessions.rs",
         "tools/native/mios-gen/src/guacamole.rs",
@@ -22906,7 +23126,7 @@
       "hint": "One [units.*].roles source for both the role .target Wants= and the role->unit map role-apply reads.",
       "related": [
         "usr/libexec/mios/role-apply",
-        "usr/share/mios/mios.toml [units.*].roles [blade.archetypes]",
+        "usr/share/mios/mios.toml",
         "usr/share/mios/role-units.json"
       ],
       "functions": [
@@ -22996,7 +23216,7 @@
       "path": "tools/native/mios-unit-gen/src/user_preset.rs",
       "hint": "Projects [user_preset] from the SSOT onto usr/lib/systemd/user-preset/90-mios.preset, the preset of the per-user systemd instance, and refuses user units that would install into a system-scope target.",
       "related": [
-        "usr/share/mios/mios.toml [user_preset] [user_units.*]",
+        "usr/share/mios/mios.toml",
         "usr/lib/systemd/user-preset/90-mios.preset",
         "usr/share/containers/systemd/users/"
       ],
@@ -23245,8 +23465,8 @@
       "path": "tools/projection_consumers.py",
       "hint": "Law 8 consumer leg -- runs the validator each [laws.projection_registry] row names on that row's rendered output; driven only by the SSOT tables.",
       "related": [
-        "usr/share/mios/mios.toml [laws.projection_registry.consumers]",
-        "tools/drift-checks.py check_projection_registry"
+        "usr/share/mios/mios.toml",
+        "tools/drift-checks.py"
       ],
       "functions": [],
       "doc": null,
@@ -23309,6 +23529,49 @@
       "doc": "usr/share/doc/mios/manual/tools.md",
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tools/render-android-portal-themes.py",
+      "hint": "Generate Android MiOS Portal day/night theme, glass physics, brand strings, and launcher icons from mios.toml SSOT.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/mios_toml.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "usr/share/mios/quickshell/GlassSurface.qml",
+        "tools/mios-portal-app/",
+        "tests/test-android-portal-themes.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/render-android-terminal-themes.py",
+      "hint": "Export both Android Terminal color themes from MiOS's vendor palette.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/mios_toml.py",
+        "tests/test-android-terminal-themes.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/render-ios-portal-themes.py",
+      "hint": "Generate iOS MiOS Portal SSOT theme, glass physics, brand constants, Asset Catalog colorsets, and AppIcon from mios.toml via the shared Android resolver.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tools/render-android-portal-themes.py",
+        "tools/mios-portal-ios/",
+        "tests/test-ios-portal-themes.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tools/resolver-differential-oracle.py",
@@ -23630,6 +23893,21 @@
       "has_shebang": false
     },
     {
+      "path": "tools/test_pipefail_discipline.py",
+      "hint": "Deterministic static and behavioral two-sided regression tests for shell pipefail masking (task_2436 / task_00000002C3S8RMCX4ZK46NW30V): ensures fixed automation/test pipelines propagate upstream command failures instead of masking them via grep/awk/|| true while preserving intentional grep-miss semantics.",
+      "related": [
+        "automation/24-cpu-affinity.sh",
+        "automation/61-flatpak-bake.sh",
+        "automation/70-bake-wayvnc-upstream.sh",
+        "automation/lint-python.sh",
+        "tests/test-profile-packages.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tools/test_rdp_priv_unit.py",
       "hint": "mios-rdp-priv@.service must keep CAP_SYS_PTRACE in its bounding set (TLS-KEY reads the caller's /proc/<pid>/exe, owned by the operator) while ptrace(2) stays outside its syscall filter.",
       "related": [
@@ -23848,7 +24126,7 @@
     },
     {
       "path": "usr/bin/@",
-      "hint": "Shell entry point for MiOS AI: \"@ <prompt>\" always asks MiOS AI (never a mios verb); \"@<agent> <prompt>\" hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.",
+      "hint": "Shell entry point for MiOS AI: \"@ <prompt>\" always asks MiOS AI (never a mios verb); \"@<agent> <prompt>\" (no space after @) hands the prompt to that third-party agent CLI, where <agent> is any [agent_cli].tools name that is not system_owned. The agent list comes from the layered mios.toml, never a hardcoded table.",
       "related": [
         "/usr/bin/mios",
         "/etc/profile.d/50-mios.sh",
@@ -24559,7 +24837,7 @@
       "path": "usr/lib/greenboot/check/wanted.d/45-mios-healthcheck.sh",
       "hint": "Greenboot wanted.d (warn-only) boot-health SLA: runs `miosd healthcheck` ([greenboot.healthcheck] in mios.toml) -- core units active, Hermes answering on /v1; a miss warns and never rolls the image back (task_1630).",
       "related": [
-        "/usr/bin/miosd",
+        "src/mios-rs/miosd/src/main.rs",
         "src/mios-rs/miosd/src/healthcheck.rs",
         "/usr/share/mios/mios.toml",
         "/usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh"
@@ -24609,7 +24887,7 @@
       "related": [
         "/usr/share/mios/mios.toml",
         "/etc/mios/mios.toml",
-        "/usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh"
+        "usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh"
       ],
       "functions": [],
       "doc": null,
@@ -25221,7 +25499,7 @@
         "usr/share/containers/containers.conf.d/10-mios-pasta.conf",
         "/etc/cdi/nvidia.json",
         "/etc/fapolicyd/fapolicyd.rules",
-        "usr/share/containers/systemd/mios-enforcer.container",
+        "usr/share/mios/mios.toml",
         "usr/libexec/mios/ai/audit_chain.py"
       ],
       "functions": [],
@@ -25515,17 +25793,21 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pg_events.py",
-      "hint": "MiOS system and orchestration module providing mios pg events capabilities.",
-      "related": [],
-      "functions": [
-        "__init__",
-        "subscribe",
-        "inject",
-        "stop",
-        "AgentEvent",
-        "EventBus"
+      "hint": "PostgreSQL LISTEN/NOTIFY reactive event bus with channel allowlist validation, secret-free payload parsing, bounded reconnect backoff, and fail-open polling fallback for background daemons (task_286, task_3220).",
+      "related": [
+        "usr/share/mios/postgres/schema-init.sql",
+        "usr/lib/mios/agent-pipe/test_mios_pg_events.py",
+        "tests/test_pg_event_bus.py"
       ],
-      "doc": null,
+      "functions": [
+        "validate_channel",
+        "parse_notify_payload",
+        "compute_backoff",
+        "AgentEvent",
+        "EventBus",
+        "DaemonEventWake"
+      ],
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26002,7 +26284,7 @@
         "mios_pipe/kernel/config.py (_toml_section)"
       ],
       "functions": [],
-      "doc": "usr/share/mios/mios.toml [security] host_guard*",
+      "doc": "usr/share/mios/mios.toml",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26822,7 +27104,7 @@
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]",
+        "usr/share/mios/mios.toml",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [
@@ -26900,13 +27182,13 @@
       "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table -- the installed mios.toml's, each key it lacks filled from the build's snapshot of the same SSOT table that bundle.ts writes into home.js as MIOS_VENDOR_STYLE (vendor_snapshot), so a host whose mios.toml is older than its Portal is never unstyled; style_health names the missing keys and the file, logged once and shown as an Overview notice -- an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
       "related": [
         "/usr/lib/mios/ts/portal/styles.ts",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "boot_payload)",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-        "/usr/share/mios/mios.toml [theme.portal_style] [theme.shell] [desktop.hyprland.hyprglass]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [
         "js_num",
@@ -26933,7 +27215,7 @@
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-        "/usr/share/mios/mios.toml [guacamole] [remote.sessions]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [
         "guacamole_target_roles",
@@ -27007,16 +27289,16 @@
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py",
       "hint": "The per-person MiOS Portal ([desktop.portal.person]). A signed-in person who is not an administrator gets the whole Portal (apps, terminals, agents, settings) from a Portal process that runs as their OWN Linux account (mios-portal-person@<name>.service, socket-activated on a private socket only they and the owner's Portal process may open), so the kernel, not the Portal, keeps them to their own rights and files. The owner's Portal (auth.TailnetSignIn) checks the sign-in and forwards the request (HTTP and websocket) to that socket; the person's Portal (PersonGate) admits only its own account and the owner's Portal process, by SO_PEERCRED, and signs every request in as its own account. Its web terminal is the person's own ttyd (mios-ttyd-person@<name>.service). mios-account-sync starts and stops each person's socket.",
       "related": [
-        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn._gate",
+        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py",
         "person_home)",
-        "/usr/lib/mios/agent-pipe/server.py (main)",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_terminal_socket)",
+        "/usr/lib/mios/agent-pipe/server.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/systemd/system/mios-portal-person@.socket",
         "/usr/lib/systemd/system/mios-portal-person@.service",
         "/usr/lib/systemd/system/mios-ttyd-person@.service",
         "/usr/libexec/mios/mios-ttyd-launch",
         "/usr/libexec/mios/mios-account-sync",
-        "/usr/share/mios/mios.toml [desktop.portal.person]",
+        "usr/share/mios/mios.toml",
         "/usr/lib/mios/agent-pipe/test_mios_portal_person.py"
       ],
       "functions": [
@@ -28294,8 +28576,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_a2a.py",
-      "hint": "Stdlib unit test for the extracted A2A federation publish surface (mios_a2a).",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_a2a (A2A federation publish surface).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_a2a.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28341,8 +28625,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_a2a_principal.py",
-      "hint": "Standalone assert-script unit test for mios_a2a_principal (#60 WS-6 signed A2A delegation principal). Pure stdlib, no ...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_a2a_principal (signed A2A delegation principal helpers).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_a2a_principal.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28350,8 +28636,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_aci.py",
-      "hint": "Standalone unit test for the mios_aci.normalize_output function to verify that ACI output truncation, labeling, and head/tail preservation logic corre...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_aci.normalize_output (ACI truncation and labeling).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_aci.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28359,14 +28647,12 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_agent_call.py",
-      "hint": "Stdlib assert-script for mios_agent_call. Stubs every injected dep (no",
+      "hint": "Offline unit tests for mios_agent_call (request assembly and response normalization).",
       "related": [
-        "./mios_agent_call.py"
+        "usr/lib/mios/agent-pipe/mios_agent_call.py"
       ],
-      "functions": [
-        "(test)"
-      ],
-      "doc": null,
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -28410,8 +28696,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_agentreg.py",
-      "hint": "Standalone assert-script unit test for mios_agentreg (R3 agent/node registry builders). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_agentreg (R3 agent and node registry builders).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_agentreg.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28428,8 +28716,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_arbiter.py",
-      "hint": "Standalone assert-script unit test for mios_arbiter (WS-9 out-of-process policy-arbiter decision core). Pure stdlib, no serv...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_arbiter (WS-9 out-of-process policy-arbiter core).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_arbiter.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28477,8 +28767,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_audit.py",
-      "hint": "Unit tests for mios_audit, the SEC-03 SHA-256 tamper-evident event-bus hash chain.",
-      "related": [],
+      "hint": "Unit tests for mios_audit (SEC-03 SHA-256 tamper-evident event-bus hash chain).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_audit.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28486,8 +28778,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_batch.py",
-      "hint": "Standalone assert-script unit test for mios_batch (WS-A6 batch coalescing). Stdlib + asyncio, no DB/pytest.",
-      "related": [],
+      "hint": "Stdlib asyncio unit tests for mios_batch (WS-A6 batch coalescing).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_batch.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28495,8 +28789,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_bench.py",
-      "hint": "Standalone assert-script unit test for mios_bench (agentic-capability benchmark scoring core). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_bench (pass@k, pass^k, and CLASSic benchmark scoring).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_bench.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28504,8 +28800,11 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_blades.py",
-      "hint": "Standalone assert-script unit test for mios_blades (V4/V5 blade topology + AI-related: ./mios_blades.py, ./mios_config.py, ./...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_blades (V4/V5 blade topology and admission capacity).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_blades.py",
+        "usr/lib/mios/agent-pipe/mios_config.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28513,8 +28812,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_capreg.py",
-      "hint": "Standalone assert-script unit test for mios_capreg (WS-2 unified RBAC-filtered capability manifest). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_capreg (WS-2 RBAC-filtered capability manifest).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_capreg.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28522,11 +28823,11 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_chat.py",
-      "hint": "Routing-PRECEDENCE gate for the extracted chat-completions router-brain",
+      "hint": "Routing-precedence unit tests for mios_chat.chat_completions_logic (refactor R12).",
       "related": [
-        "./mios_chat.py",
-        "./server.py",
-        "./test_server_import.py"
+        "usr/lib/mios/agent-pipe/mios_chat.py",
+        "usr/lib/mios/agent-pipe/server.py",
+        "usr/lib/mios/agent-pipe/test_server_import.py"
       ],
       "functions": [
         "_install_stubs",
@@ -28535,7 +28836,7 @@
         "_run",
         "main"
       ],
-      "doc": null,
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -28543,11 +28844,11 @@
       "path": "usr/lib/mios/agent-pipe/test_mios_classify.py",
       "hint": "Stdlib unit tests for mios_classify (layer-1 micro-LLM classifiers).",
       "related": [
-        "mios_classify.py",
-        "mios_config.py"
+        "usr/lib/mios/agent-pipe/mios_classify.py",
+        "usr/lib/mios/agent-pipe/mios_config.py"
       ],
       "functions": [],
-      "doc": null,
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -28562,8 +28863,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_codemode.py",
-      "hint": "Standalone unit test for mios_codemode logic to verify language normalization, timeout clamping, and session ID generation without requiring the ...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_codemode (language normalization and timeout clamping).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_codemode.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28587,19 +28890,21 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_cold_evict.py",
-      "hint": "Standalone assert-script unit test for mios_cold_evict (CONV-09).",
+      "hint": "Stdlib unit tests for mios_cold_evict (CONV-09 cold-eviction lifecycle).",
       "related": [
-        "./mios_cold_evict.py"
+        "usr/lib/mios/agent-pipe/mios_cold_evict.py"
       ],
       "functions": [],
-      "doc": null,
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_compact.py",
-      "hint": "Standalone assert-script unit test for mios_compact (WS-A5 rolling-summary compaction planner). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_compact (WS-A5 rolling-summary compaction planner).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_compact.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28628,8 +28933,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_cost.py",
-      "hint": "Standalone assert-script unit test for mios_cost (WS-RES-GOV cost/energy accounting, CLASSic Cost axis). Pure stdlib, no server.py/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_cost (WS-RES-GOV cost and energy accounting).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_cost.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28637,8 +28944,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_council_diversity.py",
-      "hint": "Stdlib offline unit tests for mios_council_diversity -- the council input-diversity gate (task_47 RouteMoA GAP-1) + confidence-aware aggre...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_council_diversity (diversity gate and aggregation).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_council_diversity.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28646,8 +28955,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_crl.py",
-      "hint": "Standalone assert-script unit test for mios_crl (WS-A10 cert/token revocation list). Pure stdlib, no server.py/DB/pytest/network.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_crl (WS-A10 token and certificate revocation list).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_crl.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28655,8 +28966,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_ctxpack.py",
-      "hint": "Standalone assert-script unit test for mios_ctxpack (WS-A5 priority token-budget packer). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_ctxpack (WS-A5 priority token-budget packer).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_ctxpack.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28664,8 +28977,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_cua.py",
-      "hint": "Standalone assert-script unit test for mios_cua (WS-8 perceive->act->verify computer-use loop core). Pure stdlib, no server.py/VLM/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_cua (WS-8 perceive-act-verify computer-use core).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_cua.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28673,34 +28988,32 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_daemons.py",
-      "hint": "stdlib unit test for mios_daemons -- single-iteration behaviour of the",
+      "hint": "Stdlib unit tests for mios_daemons (single-iteration background loop behaviour).",
       "related": [
-        "./mios_daemons.py"
+        "usr/lib/mios/agent-pipe/mios_daemons.py"
       ],
-      "functions": [
-        "(tests)"
-      ],
-      "doc": null,
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_dag_exec.py",
-      "hint": "Stdlib assert-test for mios_dag_exec (refactor R8 DAG execution wave).",
+      "hint": "Offline unit tests for mios_dag_exec (refactor R8 DAG execution wave).",
       "related": [
-        "./mios_dag_exec.py"
+        "usr/lib/mios/agent-pipe/mios_dag_exec.py"
       ],
-      "functions": [
-        "test"
-      ],
-      "doc": null,
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_dci.py",
-      "hint": "Standalone assert-script unit test for mios_dci (refactor R6 DCI extraction). Pure stdlib, no server.py/DB/httpx-network/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_dci (refactor R6 DCI extraction).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_dci.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28729,8 +29042,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_dispatch.py",
-      "hint": "Offline stdlib-assert test for mios_dispatch (the verb->bash dispatch chokepoint).",
-      "related": [],
+      "hint": "Offline stdlib unit tests for mios_dispatch (verb-to-bash dispatch chokepoint).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_dispatch.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28738,8 +29053,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_dispatcher.py",
-      "hint": "Standalone assert-script unit test for mios_dispatcher (WS-A11/WS-3 decomposition Stage 1c: the pure mode Dispatcher) + i...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_dispatcher (WS-A11/WS-3 Stage 1c mode dispatcher).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_dispatcher.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28774,8 +29091,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_endpoints.py",
-      "hint": "Standalone assert-script unit test for mios_endpoints (refactor R-wave leaf extraction). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_endpoints (refactor R-wave leaf extraction).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_endpoints.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28783,8 +29102,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_evict.py",
-      "hint": "Standalone assert-script unit test for mios_evict (WS-A3 parameterized-pg eviction). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_evict (WS-A3 parameterized-pg eviction cutover).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_evict.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28792,8 +29113,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_fanout.py",
-      "hint": "Standalone assert-script unit test for mios_fanout (council/swarm fan-out SELECTION; de-hardcoded to model-driven relevance)....",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_fanout (model-driven council and swarm selection).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_fanout.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28801,8 +29124,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_firewall.py",
-      "hint": "Standalone stdlib assert-script for mios_firewall (the provenance-taint + Semantic Firewall plane).",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_firewall (provenance-taint and semantic firewall).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_firewall.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28828,19 +29153,21 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_gateway_queue.py",
-      "hint": "Standalone assert-script unit test for mios_gateway_queue (CONV-03).",
+      "hint": "Stdlib unit tests for mios_gateway_queue (CONV-03 gateway queueing).",
       "related": [
-        "./mios_gateway_queue.py"
+        "usr/lib/mios/agent-pipe/mios_gateway_queue.py"
       ],
       "functions": [],
-      "doc": null,
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_gossip.py",
-      "hint": "Standalone assert-script unit test for mios_gossip (WS-A18 epidemic-gossip + SWIM anti-entropy discovery core). Pure stdlib, ...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_gossip (WS-A18 epidemic-gossip and SWIM discovery).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_gossip.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28848,8 +29175,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_grounding.py",
-      "hint": "Standalone assert-script unit test for mios_grounding (refactor R2 leaf extraction of the per-turn ENV-GROUNDING cluster)....",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_grounding (refactor R2 per-turn env grounding).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_grounding.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28857,8 +29186,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_hitl.py",
-      "hint": "Standalone unit test for mios_hitl to verify deterministic logic for Human-In-The-Loop (HITL) decision gating, scope parsing, and action blocking wit...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_hitl (WS-6 HITL decision gating and scope parsing).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_hitl.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28866,21 +29197,23 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_hitlflow.py",
-      "hint": "Stdlib assert-script for mios_hitlflow (R7 security wave) -- the HITL",
+      "hint": "Stdlib unit tests for mios_hitlflow (R7 security wave HITL approval flow).",
       "related": [
-        "mios_hitlflow.py",
-        "mios_hitl.py",
-        "mios_secset.py"
+        "usr/lib/mios/agent-pipe/mios_hitlflow.py",
+        "usr/lib/mios/agent-pipe/mios_hitl.py",
+        "usr/lib/mios/agent-pipe/mios_secset.py"
       ],
       "functions": [],
-      "doc": null,
+      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_hopbudget.py",
-      "hint": "Standalone assert-script unit test for mios_hopbudget (WS-4 hop-budget guard + effort scaling). Pure stdlib, no server.py/...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_hopbudget (WS-4 hop-budget guard and effort scaling).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_hopbudget.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28888,8 +29221,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_http_caps.py",
-      "hint": "Stdlib unit test for mios_http_caps -- the advertised-surface / capability route LOGIC extracted from server.py (refactor R-CAPS).",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_http_caps (R-CAPS advertised capability route logic).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_http_caps.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28906,8 +29241,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_interop.py",
-      "hint": "Standalone assert-script unit test for mios_interop (WS-11 3-projection: the A2A skill shape). Pure stdlib, no server.py/DB/pytest.",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_interop (WS-11 A2A skill 3-projection helpers).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_interop.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28915,8 +29252,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_jsonsalvage.py",
-      "hint": "Standalone assert-script unit test for mios_jsonsalvage.loads_lenient (lenient JSON-grammar salvage for small-model outp...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_jsonsalvage.loads_lenient (lenient JSON salvage).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_jsonsalvage.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -28924,8 +29263,10 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_kernel.py",
-      "hint": "Standalone assert-script unit test for mios_kernel (WS-A11/WS-3 decomposition Stage 1b: the pure Kernel facade). Pure stdlib ...",
-      "related": [],
+      "hint": "Stdlib unit tests for mios_kernel (WS-A11/WS-3 Stage 1b kernel facade).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_kernel.py"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
@@ -29250,7 +29591,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
+      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, a device keyboard shrinks the canvas while a pinch holds it, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
@@ -29678,7 +30019,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_subagent_sandbox.py",
-      "hint": "Unit test for mios_subagent_sandbox.py",
+      "hint": "Unit tests for mios_subagent_sandbox.py including path/symlink escapes, cap-drop, FD_CLOEXEC vs pass_fds credential handoff, and env/log scrubbing (task_3418).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -30085,7 +30426,7 @@
       "related": [
         "usr/lib/mios/ai/pgvector_hnsw.py",
         "tests/test-db.py",
-        "usr/share/containers/systemd/mios-pgvector.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -30444,6 +30785,7 @@
       "related": [
         "/usr/libexec/mios/mios-mon.py",
         "/usr/libexec/mios/mios-mcp-server",
+        "/usr/lib/mios/mios_tui_design.py",
         "/usr/lib/mios/agent-pipe/test_mios_agent_tui.py"
       ],
       "functions": [
@@ -30451,6 +30793,11 @@
         "peer_name",
         "sync_rows",
         "set_table_header",
+        "monitor_palette",
+        "glyph_set",
+        "host_sample",
+        "turn_tally",
+        "monitor_line",
         "ClientTable",
         "ClientView",
         "AgentView",
@@ -30598,7 +30945,7 @@
       "hint": "Shared declarative MiOS peer eligibility for AI lane discovery; never grants access or proves human ownership.",
       "related": [
         "usr/libexec/mios/mios-mesh-lanes",
-        "usr/share/mios/mios.toml [remote.sessions.roles] [tailscale.services]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [
         "approved_tags",
@@ -30706,7 +31053,7 @@
       "hint": "The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.",
       "related": [
         "usr/libexec/mios/mios-people",
-        "usr/share/mios/mios.toml [accounts.people] [users]",
+        "usr/share/mios/mios.toml",
         "usr/lib/mios/mios_access.py",
         "usr/libexec/mios/mios-account-sync",
         "usr/lib/mios/mios_owui_accounts.py",
@@ -30770,7 +31117,7 @@
       "related": [
         "/usr/lib/mios/avahi/mios-a2a.service.in",
         "/etc/avahi/services/mios-a2a.service",
-        "./mios-a2a-discover",
+        "usr/libexec/mios/mios-a2a-discover",
         "/usr/share/mios/mios.toml",
         "/etc/mios/mios.toml",
         "avahi-daemon.service",
@@ -30920,7 +31267,7 @@
       "related": [
         "automation/38-selinux.sh",
         "usr/libexec/mios/mios-rdp",
-        "usr/share/mios/mios.toml [remote.gnome] [ports]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [
         "_mios_selinux_tcp_matches",
@@ -31674,8 +32021,7 @@
       "path": "usr/lib/systemd/journald.conf.d/10-mios-noaudit.conf",
       "hint": "Configures systemd-journald for every MiOS host: no audit stream, no syslog-socket race, and a short sync interval so a host that hangs keeps its last seconds on disk. The kernel log is stored (ReadKMsg default); WSL2, whose kernel refuses /dev/kmsg, turns it off at runtime via the mios-wsl-journald generator.",
       "related": [
-        "/usr/lib/systemd/system-generators/mios-wsl-journald",
-        "tests/test-journald-kmsg.sh"
+        "/usr/lib/systemd/system-generators/mios-wsl-journald"
       ],
       "functions": [],
       "doc": null,
@@ -32045,7 +32391,7 @@
         "usr/libexec/mios/mios-k3s-cluster-config",
         "usr/lib/systemd/system/mios-k3s-cluster-config.service",
         "usr/lib/systemd/system/k3s.service",
-        "usr/share/containers/systemd/mios-k3s.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
@@ -32218,7 +32564,7 @@
       "path": "usr/lib/systemd/system/mios-ai-firstboot.service",
       "hint": "Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.",
       "related": [
-        "72-hermes-agent.sh",
+        "automation/72-hermes-agent.sh",
         "/usr/libexec/mios/mios-ai-firstboot",
         "mios-ai-firstboot",
         "mios-dev",
@@ -32486,7 +32832,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-cockpit-link.socket",
-      "hint": "Native Cockpit public and discovery listeners projected from the canonical ports.",
+      "hint": "Native Cockpit public ([ports].cockpit) and discovery ([ports].cockpit_link) listeners use canonical ports.",
       "related": [
         "usr/lib/systemd/system/mios-cockpit-link.service"
       ],
@@ -32668,6 +33014,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-diff-snapshot.service",
+      "hint": "Pre-shutdown/reboot oneshot service capturing a redacted, bounded configuration and git diff snapshot to /var/lib/mios/snapshots/boot-diffs before poweroff, halt, or reboot without ever blocking shutdown.",
+      "related": [
+        "usr/libexec/mios/mios-diff-snapshot",
+        "usr/lib/systemd/system/mios-pgvector-backup.service"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-doc-distill.service",
       "hint": "Day-N+1 documentation pass -- scrapes the source comments, sanitizes them and distils them into the manual, then re-renders every derived section; AI-hints are left in place and reach the docs through the index deriver instead.",
       "related": [],
@@ -32682,6 +33040,18 @@
       "related": [
         "mios-doc-distill.service",
         "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-edge-vm-tuning.service",
+      "hint": "Applies low-memory and zstd-zram VM sysctl tuning only on guests with <= 6.5 GiB RAM (desktop/server hosts >= 8 GiB stay on 99-mios.conf defaults).",
+      "related": [
+        "usr/lib/sysctl.d/99-mios.conf",
+        "usr/lib/systemd/zram-generator.conf.d/10-mios.conf"
       ],
       "functions": [],
       "doc": null,
@@ -32993,7 +33363,7 @@
       "hint": "Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.",
       "related": [
         "tools/native/mios-gen/src/gpu_topology.rs",
-        "usr/share/containers/systemd/mios-llm-heavy.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -33061,7 +33431,7 @@
         "usr/libexec/mios/mios-k3s-cluster-config",
         "usr/lib/systemd/system/k3s-agent.service",
         "usr/lib/systemd/system/k3s.service",
-        "usr/share/containers/systemd/mios-k3s.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
@@ -33148,7 +33518,7 @@
       "hint": "Validates the selected light inference backend and projects verified device access before the lane starts.",
       "related": [
         "tools/native/mios-gen/src/gpu_topology.rs",
-        "usr/share/containers/systemd/mios-llm-light.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -33368,7 +33738,7 @@
       "path": "usr/lib/systemd/system/mios-node.service",
       "hint": "Systemd service unit executing the mios-node distributed edge micro-node daemon.",
       "related": [
-        "usr/share/containers/systemd/mios-node-container.container",
+        "usr/share/mios/mios.toml",
         "automation/55-native-build.sh"
       ],
       "functions": [],
@@ -33546,7 +33916,7 @@
       "hint": "systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.",
       "related": [
         "/usr/lib/systemd/system/mios-people.service",
-        "/usr/share/mios/mios.toml [accounts.people] [users]"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -33781,7 +34151,7 @@
       "path": "usr/lib/systemd/system/mios-ras-check.service",
       "hint": "Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.",
       "related": [
-        "/usr/bin/mios-probe",
+        "src/mios-rs/mios-probe/src/main.rs",
         "src/mios-rs/mios-probe/src/ras.rs",
         "mios-ras-check.timer",
         "rasdaemon.service"
@@ -34059,7 +34429,7 @@
       "path": "usr/lib/systemd/system/mios-storage-link.service",
       "hint": "Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).",
       "related": [
-        "/usr/bin/mios-probe",
+        "src/mios-rs/mios-probe/src/main.rs",
         "src/mios-rs/mios-probe/src/storage.rs",
         "local-fs.target",
         "swap.target"
@@ -34107,8 +34477,7 @@
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-rs/miosd/src/stream_pair.rs",
-        "mios-sunshine-login.timer",
-        "usr/share/containers/systemd/users/mios-sunshine.container"
+        "mios-sunshine-login.timer"
       ],
       "functions": [],
       "doc": null,
@@ -35127,6 +35496,15 @@
         "usr/share/doc/mios/remote-desktop.md",
         "mios.toml [desktop.nested.targets.headless]"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-gnome-rfkill.service",
+      "hint": "GNOME Settings needs the packaged session RFKill provider on MiOS Hyprland. Native GNOME owns its own provider; its unit and session activation are unchanged. The stock daemon reads the real device and claims the name itself; do not register a duplicate systemd BusName.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -36465,7 +36843,7 @@
       "related": [
         "usr/lib/greenboot/check/wanted.d/55-mios-db-check.sh",
         "tests/test-db.py",
-        "usr/share/containers/systemd/mios-pgvector.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -36489,9 +36867,8 @@
       "path": "usr/libexec/mios/db/mios-db-signin.py",
       "hint": "Makes the files with which PostgreSQL (mios-pgvector) decides who may connect and what they may do, from [pgvector.signin] in mios.toml. Every kind of installation uses it, so they all end up the same.",
       "related": [
-        "usr/share/mios/mios.toml [pgvector.signin]",
+        "usr/share/mios/mios.toml",
         "usr/lib/mios/mios_db_login.py",
-        "usr/share/containers/systemd/mios-pgvector.container",
         "tests/test-database-signin.py",
         "tests/fixtures/database-signin.sh"
       ],
@@ -36823,8 +37200,7 @@
       "path": "usr/libexec/mios/diag/ebpf_trace.py",
       "hint": "Declarative eBPF kernel tracing suite and bpftrace histogram recorder (task_663, task_664).",
       "related": [
-        "usr/lib/mios/agent-pipe/mios_trace.py",
-        "tests/test-ebpf-trace.py"
+        "usr/lib/mios/agent-pipe/mios_trace.py"
       ],
       "functions": [],
       "doc": null,
@@ -37015,7 +37391,7 @@
       "hint": "Dynamic GPU Arbiter state machine (R2 Part B). Coordinates vLLM sleep mode, container pause fallback, sysfs driver binding, and QMP device hotplug for the physical RTX dGPU between AI reasoning workloads and Windows gaming guest (mios-xbox) without host reboots.",
       "related": [
         "usr/libexec/mios/mios-policy-arbiter",
-        "usr/share/containers/systemd/mios-llm-heavy.container",
+        "usr/share/mios/mios.toml",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/lanes_resolver.py"
       ],
       "functions": [],
@@ -37646,6 +38022,14 @@
       "functions": [
         "shadow",
         "packaged_logins",
+        "validate_account_name",
+        "validate_uid",
+        "validate_gid",
+        "validate_display",
+        "validate_shell",
+        "validate_home",
+        "validate_password_hash",
+        "validate_person",
         "rules",
         "plan",
         "portal_plan",
@@ -38756,6 +39140,28 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-diff-snapshot",
+      "hint": "Pre-shutdown/reboot hook that captures redacted, bounded configuration and git diff snapshots into /var/lib/mios/snapshots/boot-diffs (0700/0600, atomic publish, rotation, fail-open).",
+      "related": [
+        "usr/lib/systemd/system/mios-diff-snapshot.service",
+        "tests/test_mios_diff_snapshot.py"
+      ],
+      "functions": [
+        "_log",
+        "_clamp_uint",
+        "_is_secret_path",
+        "_redact_stream",
+        "_collect_etc",
+        "_collect_git",
+        "_prune_old",
+        "_cleanup_tmp",
+        "main"
+      ],
+      "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-directory-lookup",
       "hint": "Provides high-speed (<100ms) retrieval of the pgvector-cached directory map (parameterized pg via mios-db --pg-json) to allow agents to perform rapid file/directory lookups and navigation instead of slow filesystem crawls.",
       "related": [
@@ -39253,6 +39659,48 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-gamemode",
+      "hint": "GameMode [custom] start/end hook; delegates to root helper via systemd units allowed by 50-mios-gamemode.rules.",
+      "related": [
+        "etc/gamemode.ini",
+        "usr/libexec/mios/mios-gamemode-helper",
+        "usr/share/polkit-1/rules.d/50-mios-gamemode.rules",
+        "usr/lib/systemd/system/mios-gamemode-start.service",
+        "usr/lib/systemd/system/mios-gamemode-end.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-gamemode-helper",
+      "hint": "Root helper for GameMode gameplay sessions: probes peer offload endpoints (only writes 2xx endpoints to 98-gamemode-offload.toml), quiesces non-protected heavy system units idempotently, tunes oom_score_adj for games vs background hogs, drops page cache / compacts RAM, and restores previously healthy active units on exit.",
+      "related": [
+        "usr/share/mios/mios.toml [gaming.offload]",
+        "etc/gamemode.ini",
+        "usr/libexec/mios/mios-gamemode",
+        "usr/libexec/mios/mios-gamemode-watch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-gamemode-watch",
+      "hint": "User-session daemon watching for Steam app scopes (app-steam-app*.scope), gamescope, and Hyprland steam_app_* windows; registers games with GameMode D-Bus and refreshes game OOM protection via mios-gamemode start.",
+      "related": [
+        "usr/lib/systemd/user/mios-gamemode-watch.service",
+        "usr/libexec/mios/mios-gamemode",
+        "usr/libexec/mios/mios-gamemode-helper"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-gamepad-hypr3d",
       "hint": "Universal USB/Bluetooth controller daemon for Hypr3D (L3+R3 toggle chord, dual-stick movement & camera, RT grab & LT resize).",
       "related": [
@@ -39450,7 +39898,8 @@
       "related": [
         "usr/share/mios/mios.toml",
         "automation/20-hardware.sh",
-        "tests/test-hardware-target-profiling.sh"
+        "tests/test-hardware-target-profiling.sh",
+        "tests/test-gpu-display-routing.py"
       ],
       "functions": [],
       "doc": null,
@@ -40788,6 +41237,15 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-portal-repair-xdg",
+      "hint": "Repair only the current user's active GLib-created Portal browser alias",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-portal-tree",
       "hint": "MiOS-Portal build-copy stager and artifact verifier: copies the SSOT-rendered product tree (src/mios-portal) into a Surfer project, fills the @BUILD:<key>@ version sentinels, selects the lane mozconfig and derives the branding icon set; verify-stage re-derives that exact stage from the current tree (one implementation, bidirectional) and verify-install proves an installed tree equals the artifact.",
       "related": [
@@ -40992,7 +41450,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-registry-config",
-      "hint": "Renders [registry] from mios.toml into containers registries.conf.d mirrors and containers.conf.d pull retries, and wraps service pulls with bounded retry and a rate-limit recovery policy; never stores credentials.",
+      "hint": "Renders [registry] from mios.toml and install-time mirror/auth env into containers registries.conf.d mirrors and containers.conf.d pull retries, and wraps service pulls and registry probes with bounded 429 retry/backoff and rate-limit recovery policy; never stores credentials.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -41203,6 +41661,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-shell-ready",
+      "hint": "Non-blocking ExecCondition for mios-shell.service; checks that WAYLAND_DISPLAY socket exists and this user's Hyprland process is alive without calling blocking hyprctl IPC.",
+      "related": [
+        "usr/lib/systemd/user/mios-shell.service",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/shell_watchdog.rs"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -43447,6 +43918,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_account_sync.py",
+      "hint": "Disposable positive and planted-negative containment tests for usr/libexec/mios/mios-account-sync and its systemd unit parity (task_3765).",
+      "related": [
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/systemd/system/mios-account-sync.service",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_ai_metadata.py",
       "hint": "Characterization tests for MiOS native AI metadata extractor and validator.",
       "related": [
@@ -43590,7 +44074,6 @@
       "related": [
         "usr/libexec/mios/mios-k3s-cluster-config",
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-k3s.container",
         "usr/lib/systemd/system/k3s.service",
         "usr/lib/systemd/system/k3s-agent.service",
         "usr/lib/systemd/system/mios-k3s-cluster-config.service"
@@ -43653,7 +44136,7 @@
       "related": [
         "/usr/libexec/mios/mios-mcp-gateway",
         "/usr/libexec/mios/mios-tailscale-sync",
-        "/usr/share/mios/mios.toml [mcp.gateway] [tailscale.services.ai]",
+        "usr/share/mios/mios.toml",
         "/usr/lib/mios/agent-pipe/test_mios_portal.py"
       ],
       "functions": [
@@ -43767,9 +44250,7 @@
       "hint": "Two-sided controls for task_3433 -- both speech engines (piper, whisper) load a model baked into their bound image: no host model-store Volume, no [services] model_dir, no /var store in tmpfiles, no AssertPathExists on one.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/mios/piper/Containerfile",
-        "usr/share/containers/systemd/mios-whisper.container",
-        "usr/share/containers/systemd/mios-piper.container"
+        "usr/share/mios/piper/Containerfile"
       ],
       "functions": [
         "speech_engines",
@@ -43786,6 +44267,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_sync_to_root.py",
+      "hint": "Disposable two-sided unit tests for usr/libexec/mios/mios-sync-to-root (task_3690 / task_01M4V2NZTT5EHR2YND6YMPFVN6): proves root projection sync copies only owned tracked paths, excludes untracked host/installed artifacts under vendor-whitelisted paths from both DEST and generated AI source metadata, and fails closed on non-MiOS roots or corrupt indexes.",
+      "related": [
+        "usr/libexec/mios/mios-sync-to-root",
+        "usr/libexec/mios/mios-ai-metadata.py",
+        "tests/test-task-1700-port-root-git-tree.py"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -44698,10 +45192,10 @@
       "hint": "MiOS-Xbox join step for images that bake no password. The owner types their real password once at a MiOS host; it goes to the ADMIN account only, over the WinRM command's stdin (never in script text, arguments or output). The non-admin desktop account that AutoLogon signs in gets its own random password made on the guest itself, kept only as Winlogon's LSA secret (no DefaultPassword registry value), so the unattended credential is device-local and never the owner's. Success needs both: the admin signs in with the new password, and the guest proves AutoLogon's LSA secret signs the desktop account in. A run that stopped halfway is repaired by running it again.",
       "related": [
         "usr/libexec/mios/win/xbox/owner_password_canary.py",
-        "usr/libexec/mios/win/xbox/render_spec.py (ONE_OFF_REF)",
-        "usr/libexec/mios/win/xbox/probe.py (WinRM settings",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/libexec/mios/win/xbox/probe.py",
         "credentials)",
-        "usr/share/mios/mios.toml [windows.xbox.users]",
+        "usr/share/mios/mios.toml",
         "[windows.xbox.probe]",
         "[accounts].owner_password_min_length",
         "tests/test-mios-xbox-owner-password.py"
@@ -45022,24 +45516,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/containers.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-agent-bridge.container",
-      "hint": "MiOS mios-agent-bridge container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/containers/systemd/mios-llm-igpu.container",
-      "hint": "MiOS mios-llm-igpu container. (WS-7 pods-as-SSOT).",
-      "related": [],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -45511,10 +45987,9 @@
       "hint": "Dual-tier OCI AI artifact architecture: standard OCI ModelCars for resident inference lanes via Podman Quadlet image mounts and composefs; CNCF KitOps ModelKits for development, training corpora, SFT/DPO datasets, and LoRA adapters. Read before packaging or deploying any AI model or fine-tuning dataset.",
       "related": [
         "usr/share/doc/mios/adr/0027-dual-tier-oci-ai-artifacts.md",
-        "ROADMAP.md (task_3224..task_3227)",
-        "usr/share/mios/mios.toml [artifacts.daily]",
+        "ROADMAP.md",
+        "usr/share/mios/mios.toml",
         "[finetune.micro]",
-        "usr/share/containers/systemd/mios-llm-light.container",
         "usr/lib/bootc/bound-images.d/"
       ],
       "functions": [],
@@ -45771,7 +46246,6 @@
         "usr/share/mios/mios.toml",
         "src/mios-rs/miosd/src/compositor.rs",
         "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
         "usr/lib/systemd/system/mios-compositor.service"
       ],
       "functions": [],
@@ -46574,7 +47048,7 @@
       "path": "usr/share/doc/mios/guides/blink-shell.md",
       "hint": "Phone access to every MiOS Blade, node and MiOS-DEV from Blink Shell on iOS over the tailnet: keys, hosts, ssh into the session selector, and each host's IDE (code-server) on its serve route or an ssh tunnel.",
       "related": [
-        "usr/share/mios/mios.toml [remote.sessions] [identity] [ports] [tailscale.serve.routes.code_server]",
+        "usr/share/mios/mios.toml",
         "src/mios-rs/miosd/src/remote_sessions.rs",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/lib/mios/ts/portal/desktops.ts",
@@ -46687,7 +47161,6 @@
       "hint": "Operator guide to the Guacamole connections MiOS renders from mios.toml [guacamole]: which mesh hosts and session types get a connection, the secrets.env keys guacd signs in with server-side, the stable connection id and client URL form the session selector links to, and how to check a render.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-guacamole.container",
         "tools/native/mios-gen/src/guacamole.rs",
         "tools/native/mios-service-core/src/tailnet.rs"
       ],
@@ -48604,7 +49077,6 @@
       "hint": "Dynamic GPU Arbiter manual: state machine, vLLM sleep mode coordination, sysfs driver binding, and QMP device hotplug between AI workloads and gaming guest.",
       "related": [
         "usr/libexec/mios/gpu_arbiter.py",
-        "usr/share/containers/systemd/mios-llm-heavy.container",
         "usr/share/mios/mios.toml",
         "/run/mios/gpu-state"
       ],
@@ -49482,9 +49954,8 @@
       "related": [
         "usr/share/doc/mios/concepts/mios-metal-architecture.md",
         "usr/lib/bootc/kargs.d/01-mios-vfio.toml",
-        "usr/lib/bootc/kargs.d/20-vfio.toml",
-        "automation/75-kargs-render.sh",
         "usr/share/mios/mios.toml",
+        "automation/75-kargs-render.sh",
         "usr/libexec/mios/Xbox-Final-NoAutoSelect.xml",
         "usr/libexec/mios/vfio-check.sh",
         "usr/libexec/mios/virt-apply.sh",
@@ -49505,8 +49976,6 @@
         "automation/98-drift-checks.sh",
         "automation/99-postcheck.sh",
         "usr/lib/mios/log.sh",
-        "usr/share/mios/reference/drift-gate-index.tsv",
-        "usr/share/mios/reference/pipeline-index.tsv",
         "tools/native/mios-gen/src/indexes.rs",
         "usr/share/mios/mios.toml",
         "docs/design/doc-unified-pipeline.md"
@@ -49547,8 +50016,6 @@
       "hint": "Per-feature audit of MiOS's shipped-but-inert runtime features (greenboot, clevis/LUKS, chrony, ROCm/venus, ceph, mdevctl, freeipa/lldap, nut, guacamole/guacd, virt-v2v) classifying each as wired-from-SSOT or dead weight with file:line evidence, plus a self-contained drop-in artifact that projects [greenboot].critical_services from mios.toml into a generated env file + a rollback-safe required.d health-check, closing the triple-hardcoded critical-services gap.",
       "related": [
         "usr/share/mios/mios.toml",
-        "automation/42-chrony-render.sh",
-        "automation/43-nut-render.sh",
         "automation/78-greenboot.sh",
         "automation/13-accounts-db.sh",
         "automation/15-freeipa-client.sh",
@@ -49566,7 +50033,7 @@
         "usr/lib/systemd/system/mios-gpu-amd.service",
         "usr/lib/systemd/system/mios-sriov-init.service",
         "usr/lib/systemd/system-preset/90-mios.preset",
-        "usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh",
+        "usr/lib/greenboot/check/wanted.d/40-mios-ai-plane.sh",
         "docs/design/doc-container-runtime.md"
       ],
       "functions": [],
@@ -50185,7 +50652,7 @@
         "src/mios-rs/miosd/src/shaderglass/follow.rs",
         "usr/share/mios/shaderglass/patches/winecap-mios-portal.patch",
         "usr/bin/mios-shaderglass",
-        "usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass]",
+        "usr/share/mios/mios.toml",
         "automation/65-bake-hyprland.sh",
         "tests/test-shaderglass.py",
         "tests/test-shaderglass-state.py"
@@ -50500,13 +50967,13 @@
       "path": "usr/share/doc/mios/wsl-kms.md",
       "hint": "Operator guide for the MiOS (Hyprland) desktop on a WSL guest (MiOS-DEV): why the stock WSL kernel cannot run Hyprland, the vkms virtual KMS device MiOS builds for it ([wsl2].kms, [wsl2.kernel]: mode \"modules\" for the running Microsoft kernel, mode \"kernel\" for a whole MiOS WSL kernel from the latest tag), the build/install/load/remove verbs, the units that load it and start the headless desktop, how the remote-session rows and the Windows vnc forward follow it, and how to revert.",
       "related": [
-        "usr/share/mios/mios.toml [wsl2] [wsl2.kernel] [firewall.windows]",
+        "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/wsl_kernel.rs",
         "tools/native/mios-service-core/src/wsl_kms.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "usr/lib/systemd/system/mios-wsl-kms.service",
         "usr/lib/systemd/user/mios-wsl-desktop.service",
-        "build-mios.ps1 (Set-MiosWslKernel",
+        "build-mios.ps1",
         "Get-MiosLanExposurePlan)",
         "usr/share/doc/mios/remote-desktop.md"
       ],
@@ -50883,7 +51350,7 @@
       "hint": "ServerBox / dartssh2-safe OpenSSH drop-in for MiOS ARM Blade (Rocky Linux 10 / Android PRoot).",
       "related": [],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/ssh.md",
+      "doc": "usr/share/doc/mios/manual/mios.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -50956,7 +51423,7 @@
       "hint": "Blink Shell snip script for launching MiOS visual web environments including Open WebUI, Code-Server, Cockpit, and Guacamole.",
       "related": [
         "/usr/share/doc/mios/guides/blinkshell-codespaces-cloudshell.md",
-        "usr/share/containers/systemd/mios-open-webui.container"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [
         "main",
@@ -51023,7 +51490,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,application-glyphs-generated.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -51535,6 +52002,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/greeter/Glass.qml",
+      "hint": "Cage has no Hyprland window state. Resolve GlassSurface geometry",
+      "related": [
+        "../quickshell/Glass.qml",
+        "../quickshell/GlassSurface.qml",
+        "Theme.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/greeter/GlassButton.qml",
       "hint": "Keyboard-operable glass pill button for the MiOS greeter (Enter/Space activate, focus ring).",
       "related": [
@@ -51552,6 +52032,19 @@
       "related": [
         "usr/share/mios/greeter/shell.qml",
         "usr/share/mios/quickshell/Theme.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/greeter/LoginKeyboard.qml",
+      "hint": "Local-only keyboard for the Cage greeter. Edit only the active login",
+      "related": [
+        "usr/share/mios/greeter/shell.qml",
+        "GlassField.qml",
+        "tests/test-greeter.py"
       ],
       "functions": [],
       "doc": null,
@@ -52716,7 +53209,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,application-glyphs-generated.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
@@ -52758,8 +53251,7 @@
       "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Below three voting machines it decides at every start which one this is, and steps back when another machine took over; with three it hands the same data to Patroni, which then decides through the vote (mios-login-vote).",
       "related": [
         "usr/libexec/mios/db/mios-login-db.py",
-        "usr/share/mios/mios.toml [shared_login]",
-        "usr/share/containers/systemd/mios-login-db.container",
+        "usr/share/mios/mios.toml",
         "tests/test-login-db.py",
         "tests/test-login-db-patroni.py"
       ],
@@ -53351,6 +53843,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/quickshell/KeyboardLayout.qml",
+      "hint": "Dock and Cage login share this local-only MiOS keyboard and contact tracking.",
+      "related": [
+        "VirtualKeyboard.qml",
+        "../greeter/LoginKeyboard.qml",
+        "tests/test-greeter.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/quickshell/Keymap.qml",
       "hint": "Super+Escape keybind map: a centered glass overlay listing every desktop binding with its",
       "related": [
@@ -53500,10 +54005,11 @@
     },
     {
       "path": "usr/share/mios/quickshell/PortalLoginPopup.qml",
-      "hint": "Native Quickshell login popup for PortalData.login() (UISHELL-02 / task_212): an operator signs in to the",
+      "hint": "Operator-facing Quickshell Portal login and authenticated data popup; credentials go directly to PortalData.login() and are never persisted.",
       "related": [
         "usr/share/mios/quickshell/PortalData.qml",
-        "usr/share/mios/quickshell/PortalLogin.qml"
+        "usr/share/mios/quickshell/Theme.qml",
+        "usr/share/mios/quickshell/GlassSurface.qml"
       ],
       "functions": [],
       "doc": null,
@@ -55126,7 +55632,6 @@
       "path": "usr/share/mios/windows/quadlets/mios-llm-light.container",
       "hint": "Windows/WSL variant of mios-llm-light, projected by `mios-unit-gen windows-quadlets` from [containers.mios-llm-light] + [windows_quadlets.mios-llm-light.overlay.*]. DO NOT EDIT.",
       "related": [
-        "usr/share/containers/systemd/mios-llm-light.container",
         "usr/share/mios/mios.toml"
       ],
       "functions": [],
