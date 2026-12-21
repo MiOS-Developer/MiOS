@@ -252,11 +252,10 @@ fi
 # ==============================================================================
 log "Test 6: Systemd unit syntax validation"
 
-if [[ -f "$SERVICE_FILE" ]]; then
-    if grep -q "ExecStart=/usr/libexec/mios/mios-attest-server serve" "$SERVICE_FILE" && \
-       grep -q "Restart=always" "$SERVICE_FILE" && \
-       grep -q "StandardOutput=journal" "$SERVICE_FILE" && \
-       awk '
+# Parse the unit per section: the Keylime gate must sit in [Unit], be the only
+# ConditionPathExists there, and no section may carry WantedBy=.
+unit_gated_off() {
+    awk '
            { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
            /^\[/ { in_unit = ($0 == "[Unit]"); next }
            /^WantedBy[[:space:]]*=/ { wanted = 1 }
@@ -267,13 +266,40 @@ if [[ -f "$SERVICE_FILE" ]]; then
                    wrong_condition = 1
            }
            END { exit !(gated && !wrong_condition && !wanted) }
-       ' "$SERVICE_FILE"; then
+       ' "$1"
+}
+
+if [[ -f "$SERVICE_FILE" ]]; then
+    if grep -q "ExecStart=/usr/libexec/mios/mios-attest-server serve" "$SERVICE_FILE" && \
+       grep -q "Restart=always" "$SERVICE_FILE" && \
+       grep -q "StandardOutput=journal" "$SERVICE_FILE" && \
+       unit_gated_off "$SERVICE_FILE"; then
         assert_pass "Systemd unit mios-attest.service is valid, has no WantedBy, and is conditioned off until Keylime"
     else
         assert_fail "Systemd unit content mismatch" "$(cat "$SERVICE_FILE")"
     fi
 else
     assert_fail "Systemd unit not found at $SERVICE_FILE"
+fi
+
+# Negative controls: each planted unit must fail the section parser for its own reason.
+if [[ -f "$SERVICE_FILE" ]]; then
+    gate_line='ConditionPathExists=/usr/share/doc/mios/keylime-ready'
+    planted="${TMP_DIR}/planted.service"
+    declare -A plants=(
+        [gate-in-install]="$(grep -vxF "$gate_line" "$SERVICE_FILE"; printf '[Install]\n%s\n' "$gate_line")"
+        [second-condition]="$(sed "/^\[Unit\]/a ConditionPathExists=/etc/mios/other" "$SERVICE_FILE")"
+        [wanted-by]="$(cat "$SERVICE_FILE"; printf '[Install]\nWantedBy=multi-user.target\n')"
+        [gate-missing]="$(grep -vxF "$gate_line" "$SERVICE_FILE")"
+    )
+    for plant in gate-in-install second-condition wanted-by gate-missing; do
+        printf '%s\n' "${plants[$plant]}" > "$planted"
+        if unit_gated_off "$planted"; then
+            assert_fail "Negative control: planted unit ($plant) was accepted" "$(cat "$planted")"
+        else
+            assert_pass "Negative control: planted unit ($plant) rejected"
+        fi
+    done
 fi
 
 if command -v systemd-analyze >/dev/null 2>&1; then
