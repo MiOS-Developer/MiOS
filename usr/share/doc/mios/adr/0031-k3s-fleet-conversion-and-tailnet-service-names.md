@@ -44,6 +44,18 @@ The operator wants every service hosted as k3s across all Blades with failover, 
    `/usr/libexec/mios/mios-k3s-agent-guard --start` after review. Its node
    identity, credentials, and join server remain in the existing config.
 
+   Keep the vendor projector Wants link. For a guarded native opt-in only,
+   project the output of
+   `/usr/libexec/mios/mios-k3s-agent-guard --render-projector-dropin`
+   to the root-owned
+   `/etc/systemd/system/mios-k3s-cluster-config.service.d/99-mios-native-wsl-owner.conf`
+   as part of the same reviewed change. The condition proves the installed
+   guard, the actual loaded local worker and its launch commands before
+   skipping the generic projector; an unproven opt-in fails without
+   projecting. Without native opt-in, the condition leaves normal role
+   projection unchanged. Remove this host-only fragment on rollback together
+   with the operator's native start and SSOT opt-in fragments.
+
 3. **Failover.** Stateless: Deployments, at least two replicas where nodes allow, spread, PDBs, shortened `tolerationSeconds`. Stateful: SSOT records `data = replicate|pin` per service; pgvector and forge are pinned to one node with scheduled backups to another Blade, replicating once 3 good nodes exist. Inference: a per-node extended resource `mios.dev/granite-slot` makes two lanes on one small node unschedulable; memory comes from SSOT budgets.
 4. **Names.** On Tailscale SaaS (operator decision; headscale stays off), at most 10 Tailscale Services (`svc:`) as function-named front doors with paths or ports beneath, published by the Tailscale Kubernetes operator's HA ProxyGroup for K-class services; per-node `tailscale serve` only for B-class; one publisher per name.
 5. **Generation.** One `[k3s.workloads.<name>]` SSOT group plus `[containers.<name>]` feed both the Quadlet and the manifests; a Rust `mios-gen k3s` replaces `generate-k3s-manifests.*`; one `k3s-manifest` template; a regenerate-and-diff drift gate; secrets never in manifests.

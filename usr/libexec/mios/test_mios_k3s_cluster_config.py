@@ -18,14 +18,17 @@ fail on that tree.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import importlib.machinery
 import importlib.util
 import json
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -298,6 +301,114 @@ class TestMirroredWslFlannel(unittest.TestCase):
                 mock.patch.object(os, "execv") as execute, self.assertRaises(ValueError):
             G.start_agent()
         execute.assert_not_called()
+
+
+
+class TestNativeProjectorOwner(unittest.TestCase):
+    guard = str(G.GUARD)
+    object_path = "/org/freedesktop/systemd1/unit/mios_2dk3s_2eservice"
+    safe_dropin = "/etc/systemd/system/mios-k3s.service.d/99-native-flannel.conf"
+
+    @staticmethod
+    def command(path, *args, ignore=False):
+        return [path, [path, *args], ignore, 0, 0, 0, 0, 0, 0, 0]
+
+    def condition(self, properties=None, *, same_inode=True, text=None, network="mirrored", check=None):
+        props = {
+            "GetUnit": [self.object_path],
+            "FragmentPath": str(G.UNIT),
+            "NeedDaemonReload": False,
+            "DropInPaths": [self.safe_dropin],
+            "ExecCondition": [self.command(self.guard)],
+            "ExecStart": [self.command(self.guard, "--start")],
+            "ExecStartPre": [
+                self.command("/sbin/modprobe", "br_netfilter", ignore=True),
+                self.command("/sbin/modprobe", "overlay", ignore=True),
+            ],
+            "ExecStartPost": [],
+            **(properties or {}),
+        }
+
+        def read_bus(args, _type):
+            return props["GetUnit" if args[0] == "call" else args[-1]]
+
+        with ExitStack() as ctx:
+            ctx.enter_context(mock.patch.object(G, "_flannel_mode", return_value=G.WSL_MIRRORED_IFACE))
+            files = ctx.enter_context(mock.patch.object(G, "_root_owned_regular"))
+            ctx.enter_context(mock.patch.object(Path, "samefile", return_value=same_inode))
+            ctx.enter_context(mock.patch.object(Path, "read_text", return_value=(
+                G.PROJECTOR_CONDITION if text is None else text
+            )))
+            ctx.enter_context(mock.patch.object(G, "check_agent", side_effect=check))
+            ctx.enter_context(mock.patch.object(G, "_probe", return_value=network))
+            bus = ctx.enter_context(mock.patch.object(G, "_bus_value", side_effect=read_bus))
+            with mock.patch("builtins.print"):
+                status = G.allow_role_projection()
+        return status, files, bus
+
+    def test_non_opt_in_continues_without_local_owner_or_bus_probe(self):
+        for iface in ("tailscale0", "eth1", ""):
+            with self.subTest(iface=iface), mock.patch.object(G, "_flannel_mode", return_value=iface):
+                with mock.patch.object(G, "_verify_native_projection_owner") as owner:
+                    self.assertEqual(G.allow_role_projection(), 0)
+                    owner.assert_not_called()
+
+    def test_proven_exact_native_owner_skips_projector(self):
+        status, files, bus = self.condition()
+        self.assertEqual(status, 1)
+        self.assertEqual([c.args[0] for c in files.call_args_list],
+                         [G.UNIT, G.GUARD, G.PROJECTOR_DROPIN, Path(self.safe_dropin)])
+        self.assertEqual(bus.call_args_list[0].args[0][0], "call")
+        self.assertTrue(all(c.args[0][0] == "get-property" for c in bus.call_args_list[1:]))
+
+    def test_unproven_opt_in_fails_closed(self):
+        for kwargs in (
+            {"same_inode": False},
+            {"text": G.PROJECTOR_CONDITION + "\n"},
+            {"network": "nat"},
+            {"check": ValueError("conflicting projected role")},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(self.condition(**kwargs)[0], 255)
+        for prop, value in (
+            ("GetUnit", "not the typed object-path array"),
+            ("GetUnit", ["not/a/loaded/unit"]),
+            ("FragmentPath", "/run/systemd/generator/mios-k3s.service"),
+            ("NeedDaemonReload", True),
+            ("DropInPaths", ["/run/systemd/system/mios-k3s.service.d/override.conf"]),
+            ("ExecCondition", [self.command(self.guard, ignore=True)]),
+            ("ExecStart", [self.command("/usr/bin/k3s", "agent")]),
+            ("ExecStart", [self.command(self.guard, "--start"), self.command("/bin/false")]),
+            ("ExecStartPre", [self.command("/usr/libexec/mios/mios-k3s-cluster-config")]),
+            ("ExecStartPost", [self.command("/usr/libexec/mios/mios-k3s-cluster-config")]),
+        ):
+            with self.subTest(prop=prop):
+                self.assertEqual(self.condition({prop: value})[0], 255)
+
+    def test_root_owned_regular_path_must_not_be_symlink_writable_or_empty(self):
+        path = mock.Mock(spec=Path)
+        path.resolve.return_value = path
+        trusted = dict(st_mode=stat.S_IFREG | 0o644, st_uid=0, st_size=120)
+        path.lstat.return_value = SimpleNamespace(**trusted)
+        G._root_owned_regular(path)
+        for changes in (
+            {"st_mode": stat.S_IFLNK | 0o777},
+            {"st_mode": stat.S_IFREG | 0o664},
+            {"st_uid": 1000},
+            {"st_size": 0},
+        ):
+            path.lstat.return_value = SimpleNamespace(**{**trusted, **changes})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                G._root_owned_regular(path)
+        path.lstat.return_value = SimpleNamespace(**trusted)
+        path.resolve.return_value = Path("/other/owner")
+        with self.assertRaises(ValueError):
+            G._root_owned_regular(path)
+
+    def test_projection_dropin_is_single_condition_and_default_unit_is_untouched(self):
+        output = subprocess.check_output([sys.executable, G.__file__, "--render-projector-dropin"], text=True)
+        self.assertEqual(output, "[Service]\nExecCondition=" + self.guard + " --allow-role-projection\n")
+        self.assertIn("ExecStart=/usr/bin/k3s agent", G.SERVICE)
 
 
 class TestRender(unittest.TestCase):
