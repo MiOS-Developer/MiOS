@@ -475,10 +475,19 @@ class TestRender(unittest.TestCase):
             with self.subTest(node_ip=bad), self.assertRaises(P.ConfigError):
                 P.render(base, node_ip=bad)
 
-    def test_servers_ignore_node_ip(self):
-        # Servers get --node-ip on the Quadlet Exec (mios-gen); the drop-in stays as before.
-        section = {"role": "server-init", "token_file": "/x"}
-        self.assertEqual(P.render(section), P.render(section, node_ip="100.64.0.5"))
+    def test_both_server_roles_project_node_ip_for_native_and_quadlet(self):
+        for role in ("server-init", "server"):
+            with self.subTest(role=role):
+                section = {
+                    "role": role,
+                    "token_file": "/x",
+                    "server_url": "https://peer.example:8450",
+                }
+                self.assertNotIn("node-ip", P.render(section))
+                text = P.render(section, node_ip="100.64.0.5, fd7a:115c:a1e0::5")
+                self.assertIn('node-ip: "100.64.0.5,fd7a:115c:a1e0::5"', text)
+                with self.assertRaises(P.ConfigError):
+                    P.render(section, node_ip="127.0.0.1")
 
     def test_refusals(self):
         bad = [
@@ -587,6 +596,26 @@ class TestCli(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(os.path.exists(self.dropin))
         self.assertFalse(os.path.exists(self.marker))
+
+    def test_native_server_writes_configured_peer_ip_without_changing_role(self):
+        with open(self.host, "w") as fh:
+            fh.write(
+                '[k3s]\nnode_ip = "100.64.0.5"\n'
+                f'[k3s.cluster]\nrole = "server"\nserver_url = "https://100.67.64.122:8450"\ntoken_file = "{self.token}"\n'
+            )
+        os.makedirs(self.dir)
+        with open(self.token, "w") as fh:
+            fh.write("shared\n")
+        r = run_cli(self.host, self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.dropin) as fh:
+            text = fh.read()
+        self.assertIn('server: "https://100.67.64.122:8450"', text)
+        self.assertIn('node-ip: "100.64.0.5"', text)
+        self.assertNotIn("cluster-init", text)
+        self.assertFalse(os.path.exists(self.marker))
+        with open(self.token) as fh:
+            self.assertEqual(fh.read(), "shared\n")
 
     def test_agent_without_token_writes_nothing(self):
         self.host_role("agent", "https://100.67.64.122:8450")
